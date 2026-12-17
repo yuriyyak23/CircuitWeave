@@ -42,10 +42,20 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
 
     // Shortest nonempty CFG walk between launches. A diagonal entry must
     // traverse a real backedge, so never seed it with zero.
-    public bool TryReservations(out ImmutableArray<RamUnitReservation> reservations)
+    public bool TryReservations(out ImmutableArray<RamUnitReservation> reservations) =>
+        TryReservations(out reservations, out _);
+
+    // The legacy rows describe one physical lane each. This second projection
+    // uses the same capacity/instance semantics as the fixed schedule.
+    public bool TryReservations(out ImmutableArray<RamUnitReservation> reservations,
+        out ImmutableDictionary<string, FunctionalUnitReservation> bindings)
     {
         reservations = [];
-        if (Phases.IsDefaultOrEmpty || Phases.Length > 32 || Units.IsDefault) return false;
+        bindings = ImmutableDictionary<string, FunctionalUnitReservation>.Empty;
+        if (Phases.IsDefaultOrEmpty || Phases.Length > 32 || Units.IsDefault ||
+            (Opcode is null) != Units.IsEmpty || Opcode is not null && !SupportsTemporalUnit(Opcode))
+            return false;
+        bool combined = Opcode == "add,mul" || TryChannelCounts(Opcode, out _, out _);
         int n = Phases.Length;
         var index = new Dictionary<string, int>(StringComparer.Ordinal);
         for (int i = 0; i < n; i++)
@@ -60,7 +70,11 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
         {
             if (unit is null || string.IsNullOrEmpty(unit.Id) || !ids.Add(unit.Id) ||
                 unit.Uses.IsDefault || unit.Uses.Length < 2 || unit.Uses.Length > n ||
-                (Opcode == "mul3") != (unit.Timing is not null)) return false;
+                unit.Width is < 1 or > 64 ||
+                (Opcode == "mul3") != (unit.Timing is not null) ||
+                (combined ? unit.Opcode is not ("add" or "mul") :
+                    Opcode == "mul3" ? unit.Opcode != "mul" || unit.Width is not (32 or 64) :
+                    unit.Opcode is not null && unit.Opcode != Opcode)) return false;
             int previous = 0;
             foreach (var use in unit.Uses)
             {
@@ -90,6 +104,16 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
                 for (int j = 0; j < n; j++)
                     distance[i, j] = Math.Min(distance[i, j], distance[i, k] + distance[k, j]);
 
+        var pools = ChannelPools();
+        if (combined && (!pools.Any(p => p.Opcode == "add") || !pools.Any(p => p.Opcode == "mul"))) return false;
+        var lanes = new Dictionary<string, (RamChannelPool Pool, int Instance)>(StringComparer.Ordinal);
+        foreach (var pool in pools)
+        {
+            if (pool.PeakConcurrentIssues > pool.Capacity) return false;
+            for (int lane = 0; lane < pool.ChannelIds.Length; lane++)
+                lanes.Add(pool.ChannelIds[lane], (pool, lane));
+        }
+        var assigned = ImmutableDictionary.CreateBuilder<string, FunctionalUnitReservation>(StringComparer.Ordinal);
         var rows = ImmutableArray.CreateBuilder<RamUnitReservation>(Units.Length);
         foreach (var unit in Units)
         {
@@ -100,16 +124,31 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
                 foreach (var to in unit.Uses)
                     gap = Math.Min(gap, distance[from.Phase - 1, to.Phase - 1]);
             var reservation = new RamUnitReservation(unit.Id, 1, timing, gap == unreachable ? null : gap);
-            if (!reservation.AsFunctionalUnit().Feasible) return false;
+            var (pool, instance) = lanes[unit.Id];
+            var binding = reservation.AsFunctionalUnit() with
+            {
+                ResourceId = pool.ResourceId(),
+                Capacity = pool.Capacity,
+                Instance = instance
+            };
+            if (!binding.Feasible) return false;
+            foreach (var use in unit.Uses)
+            {
+                // Launch is cycle zero within the block. The final cycle consumes
+                // the result and commits all effects atomically.
+                int commit = expanded[use.Phase - 1] ? 3 : 0;
+                if (binding.ReadyCycle(0) > commit) return false;
+                assigned.Add(use.Result, binding);
+            }
             rows.Add(reservation);
         }
         if (TryChannelCounts(Opcode, out int add, out int mul))
         {
-            var pools = ChannelPools();
             if (pools.Length != 2 || pools[0].Opcode != "add" || pools[1].Opcode != "mul" ||
                 pools[0].Capacity != add || pools[1].Capacity != mul ||
                 pools.Any(pool => pool.PeakConcurrentIssues != pool.Capacity)) return false;
         }
+        bindings = assigned.ToImmutable();
         reservations = rows.MoveToImmutable();
         return true;
     }
@@ -208,7 +247,10 @@ public sealed record RamUnitReservation(string UnitId, int Capacity, RamUnitTimi
 }
 
 public sealed record RamChannelPool(string? Opcode, int Width, bool Signed, int Capacity,
-    int PeakConcurrentIssues, ImmutableArray<string> ChannelIds);
+    int PeakConcurrentIssues, ImmutableArray<string> ChannelIds)
+{
+    public string ResourceId() => FormattableString.Invariant($"{Opcode}/{Width}/{(Signed ? "s" : "u")}");
+}
 
 /// <summary>A fresh explicit capacity policy could not be bound to the admitted BIR.</summary>
 public sealed class RamCapacityUnavailableException : InvalidOperationException

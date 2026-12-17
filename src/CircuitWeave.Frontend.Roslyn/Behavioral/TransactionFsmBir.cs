@@ -17,6 +17,58 @@ internal sealed record TransactionMemoryRegion(IParameterSymbol Parameter,
 internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks, int Entry,
     int MaximumEdges, int IterationBound, ImmutableArray<TransactionMemoryRegion> Regions)
 {
+    internal static int SourceMaximum(BasicBlock[] blocks, BasicBlock conditionBlock,
+        IOperation limit, CancellationToken cancellationToken)
+    {
+        // Follow unique reaching definitions on the single-entry prefix only.
+        // This is a source-side candidate. Derive independently proves every
+        // incoming SSA edge (including the backedge) before materialization.
+        var prefix = conditionBlock.Predecessors.Where(p => p.Source.Ordinal < conditionBlock.Ordinal).ToArray();
+        var visitedLimits = new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
+        while (limit is ILocalReferenceOperation { Local: { RefKind: RefKind.None,
+                   Type.SpecialType: SpecialType.System_Int32 } local } && visitedLimits.Add(local))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var definitions = blocks.SelectMany(b => b.Operations.SelectMany(op => op.DescendantsAndSelf())
+                .OfType<ISimpleAssignmentOperation>()
+                .Where(a => a is { IsRef: false, Target: ILocalReferenceOperation target } &&
+                    SymbolEqualityComparer.Default.Equals(target.Local, local))
+                .Select(a => (Block: b, a.Value))).Take(2).ToArray();
+            if (definitions is not [var definition]) break;
+            // All paths reaching the loop must pass through the definition.
+            // The only permitted cycle is the separately checked latch.
+            if (prefix.Length != 1) return 0;
+            var pending = new Stack<BasicBlock>();
+            pending.Push(prefix[0].Source);
+            var visited = new HashSet<BasicBlock>();
+            while (pending.TryPop(out var current))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (current == definition.Block || !visited.Add(current)) continue;
+                if (current.Predecessors.IsEmpty) return 0;
+                foreach (var edge in current.Predecessors)
+                {
+                    if (edge.Source.Ordinal >= current.Ordinal) return 0;
+                    pending.Push(edge.Source);
+                }
+            }
+            limit = definition.Value;
+        }
+        return limit switch
+        {
+            { ConstantValue: { HasValue: true, Value: int n } } when n is > 0 and <= 256 => n,
+            IConversionOperation { IsImplicit: true, IsChecked: false, OperatorMethod: null,
+                Operand: IParameterReferenceOperation { Parameter.Type.SpecialType: SpecialType.System_Byte } } => byte.MaxValue,
+            IBinaryOperation { OperatorKind: BinaryOperatorKind.And, OperatorMethod: null, IsLifted: false,
+                LeftOperand: IParameterReferenceOperation { Parameter.Type.SpecialType: SpecialType.System_Int32 },
+                RightOperand.ConstantValue: { HasValue: true, Value: int mask } } when mask is > 0 and <= 256 => mask,
+            IBinaryOperation { OperatorKind: BinaryOperatorKind.And, OperatorMethod: null, IsLifted: false,
+                RightOperand: IParameterReferenceOperation { Parameter.Type.SpecialType: SpecialType.System_Int32 },
+                LeftOperand.ConstantValue: { HasValue: true, Value: int mask } } when mask is > 0 and <= 256 => mask,
+            _ => 0
+        };
+    }
+
     internal static TransactionFsmBir? Build(ControlFlowGraph graph, IMethodSymbol method,
         IReadOnlyList<TransactionMemoryRegion> regions, out string? refusal,
         CancellationToken cancellationToken)
@@ -39,8 +91,7 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                 loop.Incrementors.Count != 1 || loop.Condition is null)
             { refusal = "Loop must declare one induction local, initialize it, and increment it once."; return null; }
             if (loop.Condition is not BinaryExpressionSyntax condition ||
-                condition.Kind() != SyntaxKind.LessThanExpression ||
-                condition.Left.ToString() != induction.Identifier.ValueText)
+                condition.Kind() != SyntaxKind.LessThanExpression)
             { refusal = "Loop condition must be induction < bound."; return null; }
             BasicBlock[] blocks = graph.Blocks.Where(b => b.Kind == BasicBlockKind.Block).OrderBy(b => b.Ordinal).ToArray();
             if (blocks.Length is < 1 or > 64 || graph.Blocks.Any(b => b.Kind is not (BasicBlockKind.Entry or BasicBlockKind.Exit or BasicBlockKind.Block)))
@@ -61,7 +112,8 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                 { OperatorKind: BinaryOperatorKind.LessThan, OperatorMethod: null,
                     LeftOperand: ILocalReferenceOperation inductionReference } &&
                 b.BranchValue.Syntax.Span == condition.Span &&
-                inductionReference.Local.Name == induction.Identifier.ValueText);
+                inductionReference.Local.DeclaringSyntaxReferences is [var declarationSite] &&
+                declarationSite.SyntaxTree == induction.SyntaxTree && declarationSite.Span == induction.Span);
             if (conditionBlock is null || !backEdges.Any(edge => edge.Source.Ordinal >= conditionBlock.Ordinal &&
                 edge.Target.Ordinal <= conditionBlock.Ordinal) ||
                 !conditionBlock.Predecessors.Any(edge => backEdges.Any(back =>
@@ -70,18 +122,9 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
             ILocalSymbol? inductionSymbol = conditionBlock.BranchValue is IBinaryOperation conditionOperation &&
                 conditionOperation.LeftOperand is ILocalReferenceOperation left ? left.Local : null;
             var limit = ((IBinaryOperation)conditionBlock.BranchValue!).RightOperand;
-            int bound = limit switch
-            {
-                { ConstantValue: { HasValue: true, Value: int n } } when n is > 0 and <= 256 => n,
-                IConversionOperation { IsImplicit: true, IsChecked: false, OperatorMethod: null,
-                    Operand: IParameterReferenceOperation { Parameter.Type.SpecialType: SpecialType.System_Byte } } => byte.MaxValue,
-                IBinaryOperation { OperatorKind: BinaryOperatorKind.And, OperatorMethod: null, IsLifted: false,
-                    LeftOperand: IParameterReferenceOperation { Parameter.Type.SpecialType: SpecialType.System_Int32 },
-                    RightOperand.ConstantValue: { HasValue: true, Value: int mask } } when mask is > 0 and <= 256 => mask,
-                _ => 0
-            };
+            int bound = SourceMaximum(blocks, conditionBlock, limit, cancellationToken);
             if (bound == 0)
-            { refusal = "Loop requires a constant, byte formal, or int formal AND a positive constant mask up to 256."; return null; }
+            { refusal = "Loop requires a constant, byte formal, or masked int formal (1..256), directly or via a single-definition invariant int local."; return null; }
             ControlFlowBranch[] preheaders = conditionBlock.Predecessors.Where(p =>
                 p.Source.Kind == BasicBlockKind.Block && !backEdges.Any(back =>
                     back.Source.Ordinal == p.Source.Ordinal && back.Target.Ordinal == conditionBlock.Ordinal)).ToArray();

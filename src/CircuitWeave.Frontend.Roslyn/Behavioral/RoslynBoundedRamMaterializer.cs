@@ -200,26 +200,11 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                 }
                 if (deferFsm)
                 {
-                    BehavioralFunctionBoundary admittedBoundary = cyclicBoundary;
-                    string[] admittedPorts = orderedInputPorts.ToArray();
-                    int maximumEdges = bir.MaximumEdges;
-                    cyclicCapture = new(admittedBoundary, admittedPorts, maximumEdges, cyclicOrigin);
-                    string admittedModule = moduleName, admittedSemantic = semanticId;
-                    string admittedClock = clockPort, admittedOutput = readDataPort;
-                    HwToolchainIdentity admittedToolchain = toolchain;
-                    HwSourceOrigin admittedOrigin = cyclicOrigin;
+                    cyclicCapture = new(cyclicBoundary, orderedInputPorts, bir.MaximumEdges, cyclicOrigin);
                     string birPin = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(
-                        MemoryBoundaryCheckpointCodec.Encode(admittedBoundary)));
-                    var reference = BehavioralStateSnapshotTransitionInterpreter.StartTransaction(
-                        admittedBoundary, birPin, maximumEdges, cancellationToken);
-                    fsmPlan = new HardwareRamFsmPlan(birPin, reference, (sharedOpcode, token) =>
-                    {
-                        var plan = RamAllocationPlanner.Prepare(admittedBoundary, birPin, sharedOpcode, null, token);
-                        HwDesign design = Behavioral.TransactionFsmMaterializer.Build(admittedBoundary,
-                            admittedPorts, maximumEdges, admittedModule, admittedSemantic, admittedClock,
-                            admittedOutput, admittedToolchain, admittedOrigin, token, plan);
-                        return new RamMaterialization(new FailClosedHardwareIrValidator().Validate(design, token), plan);
-                    });
+                        MemoryBoundaryCheckpointCodec.Encode(cyclicBoundary)));
+                    fsmPlan = BindTransaction(cyclicBoundary, birPin, orderedInputPorts.ToArray(), bir.MaximumEdges,
+                        moduleName, semanticId, clockPort, readDataPort, toolchain, cyclicOrigin, cancellationToken);
                     return new(true, null, []);
                 }
                 HwDesign cyclicDesign = Behavioral.TransactionFsmMaterializer.Build(cyclicBoundary,

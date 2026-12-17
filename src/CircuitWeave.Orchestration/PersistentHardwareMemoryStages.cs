@@ -44,6 +44,7 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
     // validation path. It never certifies an allocation or substitutes for HWIR replay.
     internal sealed class VariantIndex
     {
+        internal HardwareRamFsmPlan? Transaction { get; set; }
         internal Dictionary<string, (CompilerStageGraph Graph, byte[] Payload)> Opened { get; } = new(StringComparer.Ordinal);
         private readonly Dictionary<(string Bir, string? Unit), HashSet<string>> architectures = [];
         private readonly Dictionary<string, HashSet<string>> designs = new(StringComparer.Ordinal);
@@ -187,8 +188,8 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
         var semantic = new CompilerStageGraph([]).Add(CompilerStep.Semantic, new
         {
             Contract = "circuitweave.memory-bir-checkpoint/v1",
-            // Helper joins and receiver aliases change extraction for the same source bytes.
-            SemanticRevision = 2, snapshotSha256, requestSha256, frozen
+            // Guarded shared continuations, including partial early exits change extraction for the same source bytes.
+            SemanticRevision = 4, snapshotSha256, requestSha256, frozen
         });
         CompilerStageGraph Graph(byte[] payload) => semantic.Add(CompilerStep.Bir,
             new { Profile = "bounded-ram-or-transaction-fsm/v1", Sha256 = Convert.ToHexStringLower(SHA256.HashData(payload)) },
@@ -251,8 +252,16 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
             if (birAddress is not null)
             {
                 bir = birEntry.Payload;
-                graph = Graph(bir);
-                RequireGraph(birEntry.Graph, graph);
+                // Explicit indexed discovery already reconstructed this graph from
+                // the same private byte array and checked the whole prefix.
+                if (verified is { } checkedBir && checkedBir.Address == birAddress &&
+                    ReferenceEquals(checkedBir.Payload, bir))
+                    graph = checkedBir.Graph;
+                else
+                {
+                    graph = Graph(bir);
+                    RequireGraph(birEntry.Graph, graph);
+                }
             }
             else
             {
@@ -266,12 +275,32 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
                 graph = Graph(bir);
             }
 
-            string? birSha256 = batch?.Reference.BirSha256 ?? frontend.GetMemoryBirSha256(frozen, bir, ct);
-            var reference = batch?.Reference ?? (birSha256 is null ? null : frontend.OpenTransaction(frozen, bir, birSha256, ct));
+            // Only the invocation-local index carries this capability. The stage
+            // graph above is still reconstructed from the requested inputs and
+            // payload before reuse, and all retained HWIR still goes through replay.
+            var transaction = batch?.Index?.Transaction;
+            if (index is not null)
+                transaction = index.Transaction = frontend.OpenTransactionPlan(frozen, bir, ct);
+            string? birSha256 = batch?.Reference.BirSha256 ?? transaction?.BirSha256 ??
+                frontend.GetMemoryBirSha256(frozen, bir, ct);
+            var reference = batch?.Reference ?? transaction?.ReferenceState ??
+                (birSha256 is null ? null : frontend.OpenTransaction(frozen, bir, birSha256, ct));
+            if (transaction is not null && (transaction.BirSha256 != birSha256 ||
+                !ReferenceEquals(transaction.ReferenceState, reference)))
+                throw new InvalidDataException("Batch transaction differs from its admitted reference.");
             if (reference is not null && (reference.BirSha256 != birSha256 || reference.NextBlock is not null ||
                 reference.EnabledEdges != 0 || reference.OutValid || reference.MaximumEnabledEdges is < 2 or > 65536))
                 throw new InvalidDataException("Memory reference state differs from the admitted BIR or reset phase.");
             birAddress ??= store.Retain(graph, bir, ct);
+            void ValidateTransaction(HwValidatedDesign candidate, RamAllocationPlan physical)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (reference is null || candidate.TransactionFsm is not { } control)
+                    throw new InvalidDataException("Missing transaction reference or control contract.");
+                RamControlBinding.ValidatePhysical(reference.LoopBound, candidate,
+                    TransactionFsmTiming.From(control), physical);
+                RamExecutionState.RequireResetImage(physical, reference, candidate.Design.Modules.Single());
+            }
             if (switchVariant)
             {
                 // Validate the supplied descendant against its own selection before discarding
@@ -295,9 +324,7 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
                     Interlocked.Increment(ref replays);
                     var replay = frontend.MaterializeTransaction(frozen, bir, checkedPlan, ct);
                     RequireReplay(replay, previous, savedHwir);
-                    if (previous.Design.Toolchain.HardwareLanguageProfile != HwClockedProfiles.TransactionFsm ||
-                        !RamArchitectureMetrics.MatchesPlan(previous.Design.Modules.Single(), checkedPlan))
-                        throw new InvalidDataException("Retained HWIR differs from its allocation.");
+                    ValidateTransaction(previous, checkedPlan);
                     RequireGraph(retained!.Value.Graph, oldGraph.Add(CompilerStep.Hwir,
                         new { Schema = HwirSchema, previous.CanonicalDigest, savedHwir.Ports, savedHwir.Nodes },
                         CompilerStep.Architecture));
@@ -309,9 +336,15 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
             }
             var partial = new HwValidationResult(true, null, []);
             if (stopAfter == CompilerStep.Bir)
+            {
+                // The batch must keep this exact admitted envelope even on a fresh
+                // extraction or when the optional discovery cache was full.
+                if (index is not null) index.Opened[birAddress] = (graph, bir);
                 return new(partial, graph, birAddress) { BirCheckpointSha256 = birAddress, BirSha256 = birSha256, ReferenceState = reference };
+            }
 
-            string implementation = frontend.SelectMemoryArchitecture(frozen, bir, ct);
+            string implementation = transaction is not null ? "transaction-fsm/v1" :
+                frontend.SelectMemoryArchitecture(frozen, bir, ct);
             if (implementation is not ("bounded-ram-1r1w/v1" or "transaction-fsm/v1"))
                 throw new InvalidDataException("Unsupported memory architecture strategy.");
             if (temporalUnit is not null && implementation != "transaction-fsm/v1")
@@ -328,8 +361,10 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
                 if (architectureEntry is null) Interlocked.Increment(ref plans);
                 else Interlocked.Increment(ref revalidations);
             }
-            var allocation = !cyclic ? null : (batch?.Budget is not null || batch?.AllowMissingBase == true) && architectureEntry is null
-                ? frontend.PlanExploration(frozen, bir, temporalUnit, ct)
+            bool exploring = (batch?.Budget is not null || batch?.AllowMissingBase == true) && architectureEntry is null;
+            var allocation = !cyclic ? null : transaction is not null
+                ? transaction.Allocate(temporalUnit, architectureEntry?.Allocation, exploring, ct)
+                : exploring ? frontend.PlanExploration(frozen, bir, temporalUnit, ct)
                 : frontend.PlanTransaction(frozen, bir, temporalUnit, architectureEntry?.Allocation, ct);
             if (cyclic && (allocation is null || allocation.BirSha256 != birSha256 || allocation.Opcode != temporalUnit))
                 throw new InvalidDataException("Allocation differs from the admitted BIR or requested opcode.");
@@ -353,12 +388,10 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
                     { BirCheckpointSha256 = birAddress, ArchitectureCheckpointSha256 = architectureAddress, BirSha256 = birSha256, ReferenceState = reference, Allocation = allocation };
 
             if (savedHwir is null) Interlocked.Increment(ref materializations);
-            HwValidationResult validation;
-            if (savedHwir is not null)
-                validation = OpenHwir(savedHwir, ct);
-            else
-                validation = allocation is null ? frontend.MaterializeMemoryBir(frozen, bir, ct, temporalUnit) :
-                    frontend.MaterializeTransaction(frozen, bir, allocation, ct);
+            HwValidationResult Materialize() => allocation is null
+                ? frontend.MaterializeMemoryBir(frozen, bir, ct, temporalUnit)
+                : transaction?.MaterializeAllocation(allocation, ct) ?? frontend.MaterializeTransaction(frozen, bir, allocation, ct);
+            var validation = savedHwir is not null ? OpenHwir(savedHwir, ct) : Materialize();
             if (!validation.Accepted || validation.Validated is not { } design)
                 return new(validation, graph, architectureAddress)
                     { BirCheckpointSha256 = birAddress, ArchitectureCheckpointSha256 = architectureAddress, BirSha256 = birSha256, ReferenceState = reference, Allocation = allocation };
@@ -369,12 +402,10 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
             if (savedHwir is not null)
             {
                 Interlocked.Increment(ref replays);
-                var replay = allocation is null ? frontend.MaterializeMemoryBir(frozen, bir, ct, temporalUnit) :
-                    frontend.MaterializeTransaction(frozen, bir, allocation, ct);
+                var replay = Materialize();
                 RequireReplay(replay, design, savedHwir);
             }
-            if (allocation is not null && !RamArchitectureMetrics.MatchesPlan(design.Design.Modules.Single(), allocation))
-                throw new InvalidDataException("Memory HWIR omitted or changed its selected temporal shared units.");
+            if (allocation is not null) ValidateTransaction(design, allocation);
             var module = design.Design.Modules.Single();
             var hwir = savedHwir ?? new HwirEntry(HwirSchema, architectureAddress, new CanonicalHwirSerializer().Serialize(design),
                 module.Ports.Select(p => p.Name).ToArray(), module.Nodes.Select(n => n.Id).ToArray());
@@ -414,7 +445,7 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
         if (retained.Keys.Length != current.Keys.Length || retained.Keys.Zip(current.Keys).Any(pair =>
             pair.First.Step != pair.Second.Step || pair.First.Digest != pair.Second.Digest ||
             !pair.First.Dependencies.SequenceEqual(pair.Second.Dependencies)))
-            throw new InvalidDataException("Memory checkpoint differs from the admitted inputs or stage dependencies.");
+            throw new InvalidDataException("Memory checkpoint differs from the admitted inputs, semantic revision or stage dependencies. Run fresh without a resume pin.");
     }
 
     private static void RequireReplay(HwValidationResult replay, HwValidatedDesign reopened, HwirEntry entry)

@@ -33,7 +33,7 @@ internal static class TransactionBoundaryProjector
                 ILocalReferenceOperation use => use.Local,
                 IVariableDeclaratorOperation declaration => declaration.Symbol,
                 _ => null
-            }).OfType<ILocalSymbol>().Where(local => !receivers.Locations.ContainsKey(local)).Distinct<ILocalSymbol>(SymbolEqualityComparer.Default)
+            }).OfType<ILocalSymbol>().Where(local => !receivers.Locations.ContainsKey(local) && !receivers.IsView(local)).Distinct<ILocalSymbol>(SymbolEqualityComparer.Default)
             .OrderBy(local => local.DeclaringSyntaxReferences.FirstOrDefault()?.Span.Start ?? int.MaxValue)
             .ToArray();
         var slots = receivers.Slots;
@@ -136,7 +136,7 @@ internal static class TransactionBoundaryProjector
                 else fields[i - locals.Length] = value;
             }
 
-            var composer = new TransactionHelperComposer(receivers, fields, Emit, ChargeHelper, ct,
+            var composer = new TransactionHelperComposer(receivers, fields, Emit, ChargeHelper, ct, memory.Invocation,
                 (array, backing, index) =>
                 {
                     string result = Fresh();
@@ -151,7 +151,7 @@ internal static class TransactionBoundaryProjector
             string Read(IArrayElementReferenceOperation array)
             {
                 string index = Address(array), result = Fresh();
-                memory.Read(array, index, result, order++);
+                memory.Read(array, index, result, order++, receivers.Backing(array.ArrayReference));
                 return result;
             }
             lowerer = new(Emit, values, arguments, ct, captures, helpers, chargeExpansion: ChargeHelper,
@@ -165,6 +165,8 @@ internal static class TransactionBoundaryProjector
                 {
                     case IExpressionStatementOperation statement:
                         Statement(statement.Operation);
+                        break;
+                    case ISimpleAssignmentOperation viewBinding when receivers.IsViewBinding(viewBinding):
                         break;
                     case ISimpleAssignmentOperation { IsImplicit: true, Target: ILocalReferenceOperation created } init
                         when receivers.Locations.TryGetValue(created.Local, out var owned):
@@ -184,7 +186,7 @@ internal static class TransactionBoundaryProjector
                         break;
                     case ISimpleAssignmentOperation { IsRef: false, Target: IArrayElementReferenceOperation array } store:
                         string address = Address(array), value = Lower(store.Value);
-                        memory.Write(array, address, value, order++);
+                        memory.Write(array, address, value, order++, receivers.Backing(array.ArrayReference));
                         break;
                     case IIncrementOrDecrementOperation { Kind: OperationKind.Increment, IsChecked: false,
                         OperatorMethod: null, Target: ILocalReferenceOperation target }:

@@ -125,8 +125,8 @@ public sealed class HardwareCompiler
             common.ReferenceState?.BirSha256 != bir || !common.Validation.Accepted)
             throw new InvalidDataException("Expected an admitted cyclic BIR with reference execution.");
 
-        var validatedBir = index.Opened.TryGetValue(birCheckpoint, out var opened)
-            ? opened : store.Open(birCheckpoint, token);
+        if (!index.Opened.TryGetValue(birCheckpoint, out var validatedBir))
+            throw new InvalidDataException("Batch discovery omitted the admitted BIR envelope.");
         var batch = new PersistentHardwareMemoryStages.BatchBir(birCheckpoint, validatedBir.Graph, validatedBir.Payload,
             budget, index, common.ReferenceState, allowMissingBase);
         var compiler = Variants(null);

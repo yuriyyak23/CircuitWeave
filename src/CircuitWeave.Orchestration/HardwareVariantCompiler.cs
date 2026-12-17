@@ -232,7 +232,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
         if (retained is null) return;
         int length = Math.Min(current.Keys.Length, retained.Keys.Length);
         if (!SameGraph(new([.. current.Keys.Take(length)]), new([.. retained.Keys.Take(length)])))
-            throw new InvalidDataException("Checkpoint differs from the admitted compilation dependencies.");
+            throw new InvalidDataException("Checkpoint differs from the admitted compilation dependencies or semantic revision. Run fresh without a resume pin.");
     }
 
     private static HwValidationResult ReopenDesign(Checkpoint checkpoint, CancellationToken token)
@@ -327,7 +327,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                     !Pin(resumeScheduleSha256) || request.StopAfter is CompilerStep.Bir or CompilerStep.Architecture))
                 throw new InvalidDataException("Expected pinned inputs, complete variant context and one schedule source.");
             stages = stages.Add(CompilerStep.Semantic, new { graph.InputsId, request.SnapshotSha256, graph.SemanticId,
-                request.SemanticContract, graph.Toolchain, Projection = "bounded-roslyn/v1", request.Policy })
+                request.SemanticContract, graph.Toolchain, Projection = "bounded-roslyn/v1", SemanticRevision = 1, request.Policy })
                 .Add(CompilerStep.Bir, new { graph.BirId, Execution = "pure-straight-line/v1" }, CompilerStep.Semantic);
 
             CompilerStageGraph? prior = null;

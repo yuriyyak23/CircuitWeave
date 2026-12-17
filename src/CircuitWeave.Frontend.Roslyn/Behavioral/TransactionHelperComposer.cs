@@ -7,10 +7,13 @@ namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 /// <summary>Bounded structured helper composition into the caller's executable scalar SSA.</summary>
 internal sealed class TransactionHelperComposer(TransactionLocalReceivers receivers, string[] fields,
     Func<BehavioralOpcode, IReadOnlyList<string>, BehavioralScalarType, IOperation, BigInteger?, int?, BehavioralConversionKind?, string> emit,
-    Action charge, CancellationToken token,
+    Action charge, CancellationToken token, TransactionInvocationPath invocation,
     Func<IArrayElementReferenceOperation, IParameterSymbol, string, string> readMemory,
     Action<IArrayElementReferenceOperation, IParameterSymbol, string, string, string?> writeMemory)
 {
+    // Guard is local to this invocation, before the enclosing call predicate.
+    // A null guard means either all paths return or all fall through.
+    private readonly record struct Exit(bool Returned, string? Value, string? Guard = null);
     private string? predicate;
     private readonly HashSet<IMethodSymbol> active = new(SymbolEqualityComparer.Default);
     private static BehavioralScalarType Type(ITypeSymbol? type) => RoslynBehavioralScalarBuilder.ScalarType(type)
@@ -18,10 +21,6 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
     private static InvalidDataException Invalid() => new("Unsupported bounded receiver helper control or effect.");
     private string Select(string condition, string yes, string no, ITypeSymbol? type, IOperation origin) =>
         yes == no ? yes : emit(BehavioralOpcode.Select, [condition, yes, no], Type(type), origin, null, null, null);
-
-    private static IParameterSymbol RootMemory(IOperation op) => op is IParameterReferenceOperation
-        { Parameter.Type: IArrayTypeSymbol { IsSZArray: true, ElementType.SpecialType: SpecialType.System_Byte } } p
-        ? p.Parameter : throw Invalid();
 
     internal Dictionary<string, int> RootStorage(IOperation? op) => TransactionLocalReceivers.Symbol(op) is { } symbol &&
         receivers.Locations.TryGetValue(symbol, out var storage) ? storage : throw Invalid();
@@ -89,15 +88,16 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
             var objects = new Dictionary<IParameterSymbol, Dictionary<string, int>>(SymbolEqualityComparer.Default);
             var memories = new Dictionary<IParameterSymbol, IParameterSymbol>(SymbolEqualityComparer.Default);
             var arguments = new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default);
-            foreach (var actual in call.Arguments.OrderBy(a => a.Syntax.SpanStart))
+            foreach (var actual in TransactionHelperFlow.Actuals(call))
             {
                 var formal = actual.Parameter ?? throw Invalid();
                 if (formal.Type.TypeKind == TypeKind.Class) objects.Add(formal, callerStorage(actual.Value));
                 else if (formal.Type is IArrayTypeSymbol)
-                    memories.Add(formal, callerMemory is null ? RootMemory(actual.Value) : callerMemory(actual.Value));
+                    memories.Add(formal, callerMemory is null ? receivers.Backing(actual.Value) : callerMemory(actual.Value));
                 else arguments.Add(formal, lowerArgument(actual.Value));
             }
             active.Add(call.TargetMethod);
+            using var frame = invocation.Enter(call);
             var objectLocals = new Dictionary<ILocalSymbol, Dictionary<string, int>>(SymbolEqualityComparer.Default);
             Dictionary<string, int> Storage(IOperation? op) => op switch
             {
@@ -122,92 +122,110 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
                 loadMemory: array => array.Indices is [var index] ? readMemory(array, Memory(array.ArrayReference), Lower(index)) : throw Invalid(),
                 effectExpression: op => Expression(op, Lower, Storage, Memory));
 
-            (bool Returned, string? Value) Execute(IEnumerable<IOperation> statements)
+            var boolean = new BehavioralScalarType("bool", 1, false, true);
+            string? JoinValue(string condition, Exit a, Exit b, IOperation origin) =>
+                a.Value is { } left && b.Value is { } right
+                    ? Select(condition, left, right, call.TargetMethod.ReturnType, origin)
+                    : a.Value ?? b.Value;
+            string? Union(string? a, string? b, IOperation origin) => a is null ? b : b is null ? a :
+                emit(BehavioralOpcode.BitwiseOr, [a, b], boolean, origin, null, null, null);
+
+            Exit Execute(TransactionHelperFlow plan, int start = 0)
             {
-                IEnumerable<IOperation> Flatten(IOperation operation) => operation switch
-                {
-                    IBlockOperation block => block.Operations.SelectMany(Flatten),
-                    IVariableDeclarationGroupOperation or IVariableDeclarationOperation =>
-                        operation.ChildOperations.SelectMany(Flatten),
-                    _ => new[] { operation }
-                };
-                var ordered = statements.SelectMany(Flatten).ToArray();
-                for (int i = 0; i < ordered.Length; i++)
+                for (int i = start; i < plan.Steps.Length; i++)
                 {
                     token.ThrowIfCancellationRequested();
                     charge();
-                    if (ordered[i] is IConditionalOperation branch)
-                        return Statement(branch, ordered.Skip(i + 1).ToArray());
-                    var flow = Statement(ordered[i]);
+                    var (statement, fork) = plan.Steps[i];
+                    var flow = Statement(statement, fork);
                     if (flow.Returned) return flow;
+                    if (flow.Guard is not { } done) continue;
+                    if (i + 1 == plan.Steps.Length) return flow;
+                    // Retired paths keep their state and result. Only the live
+                    // predecessor set executes the single continuation.
+                    var retired = fields.ToArray();
+                    var tail = OnPath(done, false, statement, () => Execute(plan, i + 1));
+                    Merge(done, retired, fields.ToArray(), statement);
+                    return new(tail.Returned, JoinValue(done, flow, tail, statement),
+                        tail.Returned ? null : Union(done, tail.Guard, statement));
                 }
-                return (false, null);
+                return default;
             }
-            (bool Returned, string? Value) Statement(IOperation statement, IReadOnlyList<IOperation>? continuation = null)
+            Exit Statement(IOperation statement, TransactionHelperFlow.Split? fork)
             {
                 switch (statement)
                 {
-                    case IBlockOperation block: return Execute(block.Operations);
-                    case IReturnOperation ret: return (true, ret.ReturnedValue is { } returnedValue ? Lower(returnedValue) : null);
-                    case IExpressionStatementOperation expression: return Statement(expression.Operation);
+                    case IReturnOperation ret: return new(true, ret.ReturnedValue is { } returnedValue ? Lower(returnedValue) : null);
                     case IInvocationOperation nested:
                         _ = Call(nested, Lower, Storage, Memory);
-                        return (false, null);
-                    case IConditionalOperation { WhenTrue: { } yes } branch:
+                        return default;
+                    case IConditionalOperation branch when fork is not null:
                     {
                         string condition = Lower(branch.Condition);
                         var before = fields.ToArray();
                         var priorLocals = new Dictionary<ILocalSymbol, string>(locals, SymbolEqualityComparer.Default);
-                        // A returning arm needs its own guarded suffix. Otherwise the branch
-                        // joins here and its fallthrough is lowered once after the merge.
-                        bool hasReturn = branch.DescendantsAndSelf().Any(op => op is IReturnOperation);
-                        var suffix = hasReturn ? continuation ?? [] : Array.Empty<IOperation>();
-                        var left = OnPath(condition, true, branch, () => Execute(new[] { yes }.Concat(suffix)));
+                        var priorObjects = objectLocals.ToArray();
+                        var priorMemories = memoryLocals.ToArray();
+                        void RestoreAliases()
+                        {
+                            objectLocals.Clear();
+                            foreach (var pair in priorObjects) objectLocals.Add(pair.Key, pair.Value);
+                            memoryLocals.Clear();
+                            foreach (var pair in priorMemories) memoryLocals.Add(pair.Key, pair.Value);
+                        }
+                        var left = OnPath(condition, true, branch, () => Execute(fork.TruePath));
                         var leftFields = fields.ToArray();
                         var leftLocals = new Dictionary<ILocalSymbol, string>(locals, SymbolEqualityComparer.Default);
                         Array.Copy(before, fields, fields.Length);
                         locals.Clear();
                         foreach (var pair in priorLocals) locals.Add(pair.Key, pair.Value);
-                        var right = OnPath(condition, false, branch, () => Execute((branch.WhenFalse is { } no ? new[] { no } : Array.Empty<IOperation>()).Concat(suffix)));
-                        // Falling off a void helper and an explicit return are equivalent
-                        // after the complete suffix has been consumed.
-                        if (left.Returned != right.Returned && !call.TargetMethod.ReturnsVoid) throw Invalid();
-                        Merge(condition, leftFields, fields.ToArray(), branch);
-                        foreach (var pair in priorLocals)
-                            locals[pair.Key] = Select(condition, leftLocals[pair.Key], locals[pair.Key], pair.Key.Type, branch);
-                        if (left.Returned || right.Returned)
-                            return (true, left.Value is null && right.Item2 is null ? null :
-                                Select(condition, left.Value ?? throw Invalid(), right.Item2 ?? throw Invalid(), call.TargetMethod.ReturnType, branch));
+                        RestoreAliases();
+                        var right = OnPath(condition, false, branch, () => Execute(fork.FalsePath));
+                        RestoreAliases();
 
-                        return !hasReturn && continuation is { Count: > 0 }
-                            ? Execute(continuation)
-                            : (false, null);
+                        Merge(condition, leftFields, fields.ToArray(), branch);
+                        var rightLocals = new Dictionary<ILocalSymbol, string>(locals, SymbolEqualityComparer.Default);
+                        locals.Clear();
+                        foreach (var pair in priorLocals)
+                            locals[pair.Key] = Select(condition, leftLocals[pair.Key], rightLocals[pair.Key], pair.Key.Type, branch);
+                        string? value = JoinValue(condition, left, right, branch);
+                        if (left.Returned && right.Returned) return new(true, value);
+                        string? Mask(Exit exit, bool positive)
+                        {
+                            if (!exit.Returned && exit.Guard is null) return null;
+                            string arm = positive ? condition :
+                                emit(BehavioralOpcode.LogicalNot, [condition], boolean, branch, null, null, null);
+                            return exit.Guard is { } guard
+                                ? emit(BehavioralOpcode.BitwiseAnd, [arm, guard], boolean, branch, null, null, null)
+                                : arm;
+                        }
+                        return new(false, value, Union(Mask(left, true), Mask(right, false), branch));
                     }
                     case IVariableDeclaratorOperation { Symbol.RefKind: RefKind.None, Symbol.Type.TypeKind: TypeKind.Class,
                         Initializer.Value: { } receiver } alias:
                         objectLocals[alias.Symbol] = Storage(receiver);
-                        return (false, null);
+                        return default;
                     case IVariableDeclaratorOperation { Symbol.RefKind: RefKind.None, Symbol.Type: IArrayTypeSymbol,
                         Initializer.Value: { } source } alias:
                         memoryLocals[alias.Symbol] = Memory(source);
-                        return (false, null);
+                        return default;
                     case IVariableDeclaratorOperation { Initializer.Value: { } value } local:
                         locals.Add(local.Symbol, Lower(value));
-                        return (false, null);
+                        return default;
                     case ISimpleAssignmentOperation { IsRef: false, Target: ILocalReferenceOperation local } assign:
                         if (!locals.ContainsKey(local.Local)) throw Invalid();
                         locals[local.Local] = Lower(assign.Value);
-                        return (false, null);
+                        return default;
                     case ISimpleAssignmentOperation { IsRef: false, Target: IArrayElementReferenceOperation array } assign:
                         if (array.Indices is not [var index]) throw Invalid();
                         var backing = Memory(array.ArrayReference);
                         string address = Lower(index);
                         string data = Lower(assign.Value);
                         writeMemory(array, backing, address, data, predicate);
-                        return (false, null);
+                        return default;
                     case ISimpleAssignmentOperation { IsRef: false, Target: IFieldReferenceOperation field } assign:
                         fields[Slot(field)] = Lower(assign.Value);
-                        return (false, null);
+                        return default;
                     case ICompoundAssignmentOperation { Target: IFieldReferenceOperation field, IsChecked: false,
                         IsLifted: false, OperatorMethod: null, InConversion.IsIdentity: true, OutConversion.IsIdentity: true } compound:
                     {
@@ -223,7 +241,7 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
                         };
                         string delta = Lower(compound.Value);
                         fields[slot] = emit(opcode, [previous, delta], Type(field.Type), compound, null, null, null);
-                        return (false, null);
+                        return default;
                     }
                     case IIncrementOrDecrementOperation { Target: IFieldReferenceOperation field, IsChecked: false,
                         IsLifted: false, OperatorMethod: null, Kind: OperationKind.Increment } increment:
@@ -232,9 +250,9 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
                         int slot = Slot(field);
                         string one = emit(BehavioralOpcode.Constant, [], Type(field.Type), increment, BigInteger.One, null, null);
                         fields[slot] = emit(BehavioralOpcode.Add, [fields[slot], one], Type(field.Type), increment, null, null, null);
-                        return (false, null);
+                        return default;
                     }
-                    case IEmptyOperation: return (false, null);
+                    case IEmptyOperation: return default;
                     default: throw Invalid();
                 }
             }

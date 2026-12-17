@@ -131,7 +131,11 @@ public sealed class CompilerStageStore
         {
             using (var output = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
-                output.Write(bytes);
+                for (int offset = 0; offset < bytes.Length; offset += 65536)
+                {
+                    token.ThrowIfCancellationRequested();
+                    output.Write(bytes, offset, Math.Min(65536, bytes.Length - offset));
+                }
                 output.Flush(true);
             }
             token.ThrowIfCancellationRequested();
@@ -192,7 +196,9 @@ public sealed class CompilerStageStore
         Interlocked.Add(ref readBytes, bytes.Length);
         if (!CryptographicOperations.FixedTimeEquals(SHA256.HashData(bytes), Convert.FromHexString(manifestSha256)))
             throw new InvalidDataException("Compiler stage manifest address mismatch.");
+        token.ThrowIfCancellationRequested();
         var entry = JsonSerializer.Deserialize<Entry>(bytes, Options);
+        token.ThrowIfCancellationRequested();
         if (entry is not { Schema: Schema, Graph.Keys.IsDefaultOrEmpty: false } || entry.Payload is null ||
             !StringComparer.Ordinal.Equals(entry.PayloadSha256,
                 Convert.ToHexStringLower(SHA256.HashData(entry.Payload))) ||
@@ -213,7 +219,11 @@ public sealed class CompilerStageStore
         if (input.Length is < 1 or > MaximumEntryBytes)
             throw new InvalidDataException("Compiler stage entry is outside its byte budget.");
         byte[] bytes = new byte[(int)input.Length];
-        input.ReadExactly(bytes);
+        for (int offset = 0; offset < bytes.Length; offset += 65536)
+        {
+            token.ThrowIfCancellationRequested();
+            input.ReadExactly(bytes.AsSpan(offset, Math.Min(65536, bytes.Length - offset)));
+        }
         if (input.ReadByte() != -1) throw new InvalidDataException("Compiler stage entry changed during read.");
         token.ThrowIfCancellationRequested();
         return bytes;

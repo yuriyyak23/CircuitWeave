@@ -80,7 +80,7 @@ public static class RamStructuralComparison
             !hwirBytes.SequenceEqual(codec.Serialize(design)))
             throw new InvalidDataException("Expected canonical validated transaction HWIR.");
         var timing = TransactionFsmTiming.From(transaction);
-        var derived = RamControlBinding.Derive(loop, design, timing, request, snapshot, hwir, rtl, metrics, plan);
+        var derived = RamControlBinding.Derive(loop, design, timing, request, snapshot, hwir, rtl, metrics, plan, canonicalOnly: true);
         if (!derived.SharedUnits.SequenceEqual(certificate.SharedUnits) ||
             derived != (certificate with { SharedUnits = derived.SharedUnits }))
             throw new InvalidDataException("RAM control certificate differs from physical bindings.");

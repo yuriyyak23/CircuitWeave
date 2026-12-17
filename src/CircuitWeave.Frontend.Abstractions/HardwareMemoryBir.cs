@@ -25,6 +25,10 @@ public sealed record HardwareMemoryBirResult(HwValidationResult Validation, byte
 /// <summary>Source extraction and materialization from an independently pinned typed BIR payload.</summary>
 public interface IPersistentHardwareMemoryFrontend
 {
+    /// <summary>Optional invocation-local allocation and lowering over one decoded cyclic boundary.</summary>
+    HardwareRamFsmPlan? OpenTransactionPlan(HardwareMemoryBirRequest request, ReadOnlyMemory<byte> payload,
+        CancellationToken token) => null;
+
     IRamTransactionState? OpenTransaction(HardwareMemoryBirRequest request, ReadOnlyMemory<byte> payload,
         string expectedBirSha256, CancellationToken token = default) =>
         null;

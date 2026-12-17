@@ -12,6 +12,7 @@ internal sealed class TransactionBoundaryMemoryProjection
     private readonly Dictionary<IParameterSymbol, Region> regions = new(SymbolEqualityComparer.Default);
     private readonly List<BehavioralMemoryOperation> operations = [];
     private string? blockId;
+    internal TransactionInvocationPath Invocation { get; } = new();
 
     internal TransactionBoundaryMemoryProjection(TransactionFsmBir bir)
     {
@@ -59,9 +60,10 @@ internal sealed class TransactionBoundaryMemoryProjection
             !regions.TryGetValue(backing, out var region) || region.Block is not { } block ||
             region.Cursor >= block.Accesses.Count)
             throw new InvalidDataException("Memory operation lacks an exact source binding.");
-        var access = block.Accesses[region.Cursor++];
-        string span = "/" + element.Syntax.SpanStart.ToString(CultureInfo.InvariantCulture);
-        if (access.Kind != kind || !access.Id.EndsWith(span, StringComparison.Ordinal) ||
+        int sequence = region.Cursor++;
+        var access = block.Accesses[sequence];
+        string expected = Invocation.AccessId(region.Source.Report.SymbolDigest!, blockId, sequence, element);
+        if (access.Kind != kind || access.SequenceOrder != sequence || access.Id != expected ||
             !region.Rows.TryGetValue(access.Id, out var row) || row.BlockId != blockId ||
             row.VersionBefore != region.Version || (kind == HwMemoryAccessKind.Read
                 ? row.ObservedVersion != region.Version || row.VersionAfter != region.Version

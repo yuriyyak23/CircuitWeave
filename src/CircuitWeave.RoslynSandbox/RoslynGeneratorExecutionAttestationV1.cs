@@ -104,6 +104,7 @@ public static class RoslynGeneratorExecutionAttestationV1Codec
         if (trustedPublicKeyPem.Length is < 1 or > 16 * 1024 ||
             !Digest(expectedPublicKeySha256) || !EqualSha(Sha(trustedPublicKeyPem), expectedPublicKeySha256) ||
             !ValidKeyId(trustedKeyId) || attestation.Schema != Schema || attestation.KeyId != trustedKeyId ||
+            !Digest(requestDocumentSha256) || !Digest(requestDigest) || !Digest(inputSnapshotSha256) ||
             attestation.RequestDocumentSha256 != Lower(requestDocumentSha256) ||
             attestation.RequestDigest != Lower(requestDigest) ||
             attestation.InputSnapshotSha256 != Lower(inputSnapshotSha256) ||

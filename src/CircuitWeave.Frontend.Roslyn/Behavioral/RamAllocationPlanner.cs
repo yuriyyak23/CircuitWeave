@@ -145,10 +145,42 @@ internal static class RamAllocationPlanner
 
         if (opcode == "mul3" && candidates.Values.Any(c => c.Type.Width is not (32 or 64)))
             throw Unavailable("Split MUL requires 32- or 64-bit wrapping operands.");
+        // Contract all uses of each physical lane into one vertex. An SSA path
+        // through unshared instructions, guarded writes or read forwarding still
+        // contributes an edge. Block arguments already cut paths at registers.
+        // This is also the retained-plan check, independent of the search order.
+        bool Acyclic(List<List<Candidate>> lanes)
+        {
+            BigInteger pending = BigInteger.Zero;
+            var vertices = new List<(BigInteger Members, BigInteger Inputs)>();
+            foreach (var lane in lanes)
+            {
+                token.ThrowIfCancellationRequested();
+                BigInteger members = 0, inputs = 0;
+                foreach (var c in lane)
+                {
+                    if (!((pending | members) & c.Bit).IsZero) return false;
+                    members |= c.Bit;
+                    inputs |= c.Ancestors;
+                }
+                pending |= members;
+                vertices.Add((members, inputs));
+            }
+            while (!pending.IsZero)
+            {
+                token.ThrowIfCancellationRequested();
+                var prior = pending;
+                foreach (var vertex in vertices)
+                    if ((pending & vertex.Inputs).IsZero) pending &= ~vertex.Members;
+                if (prior == pending) return false;
+            }
+            return true;
+        }
+
         var selected = BigInteger.Zero;
         var dependencies = BigInteger.Zero;
-        // A common feed-forward MUL -> ADD chain is acyclic even when both stages
-        // share lanes. Never permit a reverse path or same-opcode feedback.
+        // Conservative fallback for a cyclic first assignment. The split product
+        // must also have all operands ready before its launch phase.
         var multiplyBits = candidates.Values.Where(c => c.Opcode == "mul")
             .Aggregate(BigInteger.Zero, (bits, c) => bits | c.Bit);
         bool Independent(Candidate c) => (selected & c.Bit).IsZero &&
@@ -160,14 +192,39 @@ internal static class RamAllocationPlanner
             dependencies |= combined && c.Opcode == "add" ? c.Ancestors & ~multiplyBits : c.Ancestors;
         }
         var groups = new List<List<Candidate>>();
-        if (retained is null)
+        var resources = candidates.Values.GroupBy(c => (c.Opcode, c.Type.Width, c.Type.IsSigned))
+            .OrderBy(g => g.Key.Opcode, StringComparer.Ordinal).ThenBy(g => g.Key.Width).ThenBy(g => g.Key.IsSigned)
+            .Select(g => (g.Key, Rows: g.GroupBy(c => c.Use.Phase).OrderBy(row => row.Key)
+                .Select(row => row.ToArray()).ToArray())).ToArray();
+        bool cyclicAttempt = false;
+        if (retained is null && opcode != "mul3")
         {
-            // One operation per phase per unit. Cross-unit paths follow the order above.
-            foreach (var resource in candidates.Values.GroupBy(c => (c.Opcode, c.Type.Width, c.Type.IsSigned))
-                .OrderBy(g => g.Key.Opcode, StringComparer.Ordinal).ThenBy(g => g.Key.Width).ThenBy(g => g.Key.IsSigned))
+            // First try one lane per simultaneous issue, without assuming an
+            // opcode ordering. Keep canonical pool and operand steering order.
+            foreach (var pool in resources)
             {
-                var rows = resource.GroupBy(c => c.Use.Phase).OrderBy(g => g.Key)
-                    .Select(g => g.ToArray()).ToArray();
+                var rows = pool.Rows;
+                int peak = rows.Max(row => row.Length);
+                int capacity = !sized ? peak : pool.Key.Opcode == "add" ? addCount : mulCount;
+                if (capacity > peak) { groups.Clear(); break; }
+                int start = groups.Count;
+                for (int lane = 0; lane < capacity; lane++)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var members = rows.Where(row => lane < row.Length).Select(row => row[lane]).ToList();
+                    if (members.Count >= 2) groups.Add(members);
+                }
+                if (sized && groups.Count - start != capacity) { groups.Clear(); break; }
+            }
+            cyclicAttempt = !Acyclic(groups);
+            if (cyclicAttempt) groups.Clear();
+        }
+        bool checkedAssignment = groups.Count != 0;
+        if (retained is null && !checkedAssignment)
+        {
+            foreach (var resource in resources)
+            {
+                var rows = resource.Rows;
                 int available = rows.Max(row => row.Length);
                 int width = sized ? (resource.Key.Opcode == "add" ? addCount : mulCount) : available;
                 if (width > available)
@@ -223,7 +280,7 @@ internal static class RamAllocationPlanner
                 }
             }
         }
-        else
+        else if (retained is not null)
         {
             foreach (var unit in retained.Units)
             {
@@ -234,7 +291,7 @@ internal static class RamAllocationPlanner
                 foreach (var use in unit.Uses)
                 {
                     if (use?.Result is null || !candidates.TryGetValue(use.Result, out var c) ||
-                        !Independent(c) ||
+                        opcode == "mul3" && !Independent(c) ||
                         group.Count > 0 && (group[^1].Use.Phase >= c.Use.Phase || group[0].Opcode != c.Opcode ||
                             group[0].Type.Width != c.Type.Width || group[0].Type.IsSigned != c.Type.IsSigned)) throw Invalid();
                     SelectCandidate(c);
@@ -243,8 +300,13 @@ internal static class RamAllocationPlanner
                 groups.Add(group);
             }
         }
+        if (!checkedAssignment && !Acyclic(groups)) throw Invalid();
         if (groups.Count == 0 || combined && groups.Select(g => g[0].Opcode).Distinct().Count() != 2)
-            throw Unavailable("Requested capacity cannot be met: no independent operations in distinct phases satisfy the channel policy.");
+        {
+            if (cyclicAttempt && (sized || exploring))
+                throw new RamCapacityUnavailableException("Bounded lane search exhausted after cyclic steering and conservative fallback.", searchExhausted: true);
+            throw Unavailable("No compatible sharing group in distinct phases was selected.");
+        }
         var units = groups.Select((group, i) =>
         {
             string prefix = groups.Count == 1 ? "cw_ram_share_operand_" : $"cw_ram_share_operand_{i}_";

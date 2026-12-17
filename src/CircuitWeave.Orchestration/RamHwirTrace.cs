@@ -86,6 +86,13 @@ public sealed class RamHwirTrace
             }
             // All next-state equations see the same pre-edge register file.
             next = registers.ToDictionary(r => r.Id, r => Read(r.NextValue, 0), StringComparer.Ordinal);
+            for (int i = 0; i < inputs.Length; i++)
+            {
+                string id = $"cw_arg_{i}";
+                var sampled = Reference.Phase == 0 ? values[inputs[i].Name] : state[id];
+                if (next[id].Type != sampled.Type || next[id].Bits != sampled.Bits)
+                    throw new InvalidDataException($"Input {inputs[i].Name} sample or hold differs at phase {Reference.Phase}.");
+            }
             foreach (var unit in plan.Units.Where(u => u.Timing is not null))
             {
                 string stem = unit.Id.Replace("shared_fu", "mul_stage", StringComparison.Ordinal);

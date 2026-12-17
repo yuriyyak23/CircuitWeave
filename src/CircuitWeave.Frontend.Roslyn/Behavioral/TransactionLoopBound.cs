@@ -84,29 +84,61 @@ internal static class TransactionLoopBound
 
         // Prove that the increment consumes the unchanged induction value on every path.
         var seen = new HashSet<(string, string)>();
-        void CheckCarry(string block, string id)
+        void CheckCarry(string block, string id, string expected)
         {
             if (block == header.Id)
             {
-                if (id != induction.Id) throw Invalid();
+                if (id != expected) throw Invalid();
                 return;
             }
             if (!seen.Add((block, id))) return;
             if (!arguments.TryGetValue((block, id), out var phi) || phi.Type != induction.Type ||
                 phi.IncomingByPredecessor.Count == 0 ||
                 !predecessors[block].SetEquals(phi.IncomingByPredecessor.Keys)) throw Invalid();
-            foreach (var incoming in phi.IncomingByPredecessor) CheckCarry(incoming.Key, incoming.Value);
+            foreach (var incoming in phi.IncomingByPredecessor) CheckCarry(incoming.Key, incoming.Value, expected);
         }
-        CheckCarry(latch.Id, carried);
-        var bound = Definition(header, right);
-        if (bound.Type != induction.Type || comparison.EffectOrder is null ||
-            bound.EffectOrder is null || bound.EffectOrder >= comparison.EffectOrder) throw Invalid();
+        CheckCarry(latch.Id, carried, induction.Id);
+        var owner = header;
+        if (arguments.TryGetValue((header.Id, right), out var invariant))
+        {
+            if (invariant.Type != induction.Type ||
+                !predecessors[header.Id].SetEquals(invariant.IncomingByPredecessor.Keys)) throw Invalid();
+            seen.Clear();
+            CheckCarry(latch.Id, invariant.IncomingByPredecessor[latch.Id], invariant.Id);
+            var pending = new Stack<(string Block, string Value)>();
+            pending.Push((preheader, invariant.IncomingByPredecessor[preheader]));
+            seen.Clear();
+            (string Block, string Value)? origin = null;
+            while (pending.TryPop(out var item))
+            {
+                if (!seen.Add(item)) continue;
+                if (!arguments.TryGetValue(item, out var forwarding))
+                {
+                    if (origin is { } prior && prior != item) throw Invalid();
+                    origin = item;
+                    continue;
+                }
+                if (forwarding.Type != induction.Type || predecessors[item.Block].Count == 0 ||
+                    !predecessors[item.Block].SetEquals(forwarding.IncomingByPredecessor.Keys)) throw Invalid();
+                foreach (var (pred, value) in forwarding.IncomingByPredecessor)
+                {
+                    if (phases[pred].Phase >= phases[item.Block].Phase) throw Invalid();
+                    pending.Push((pred, value));
+                }
+            }
+            if (origin is not { } sourceValue) throw Invalid();
+            owner = blocks[sourceValue.Block];
+            right = sourceValue.Value;
+        }
+        var bound = Definition(owner, right);
+        if (bound.Type != induction.Type || comparison.EffectOrder is null || bound.EffectOrder is null ||
+            owner == header && bound.EffectOrder >= comparison.EffectOrder) throw Invalid();
         int? input = null;
         int iterations;
         if (bound.Opcode == BehavioralOpcode.Constant && bound.ConstantBits is { } bits && bits > 0 && bits <= 256)
             iterations = (int)bits;
         else if (bound is { Opcode: BehavioralOpcode.Convert, ConversionKind: BehavioralConversionKind.ZeroExtend,
-                     Operands: [var source] } && Definition(header, source) is { Opcode: BehavioralOpcode.Argument,
+                     Operands: [var source] } && Definition(owner, source) is { Opcode: BehavioralOpcode.Argument,
                      ArgumentOrdinal: int ordinal, Type: { Width: 8, IsSigned: false } } argument &&
                  (uint)ordinal < (uint)boundary.Parameters.Count &&
                  boundary.Parameters[ordinal].Ordinal == ordinal && boundary.Parameters[ordinal].Type == argument.Type)
@@ -114,13 +146,16 @@ internal static class TransactionLoopBound
             input = ordinal;
             iterations = byte.MaxValue;
         }
-        else if (bound is { Opcode: BehavioralOpcode.BitwiseAnd, Operands: [var argumentId, var maskId] } &&
-            Definition(header, argumentId) is { Opcode: BehavioralOpcode.Argument, ArgumentOrdinal: int parameter } masked &&
-            masked.Type == induction.Type && (uint)parameter < (uint)boundary.Parameters.Count &&
-            boundary.Parameters[parameter].Ordinal == parameter && boundary.Parameters[parameter].Type == masked.Type &&
-            Definition(header, maskId) is { Opcode: BehavioralOpcode.Constant, ConstantBits: { } mask } literal &&
-            literal.Type == induction.Type && mask > 0 && mask <= 256)
+        else if (bound is { Opcode: BehavioralOpcode.BitwiseAnd, Operands: [var first, var second] })
         {
+            var masked = Definition(owner, first);
+            var literal = Definition(owner, second);
+            if (masked.Opcode == BehavioralOpcode.Constant) (masked, literal) = (literal, masked);
+            if (masked is not { Opcode: BehavioralOpcode.Argument, ArgumentOrdinal: int parameter } ||
+                masked.Type != induction.Type || (uint)parameter >= (uint)boundary.Parameters.Count ||
+                boundary.Parameters[parameter].Ordinal != parameter || boundary.Parameters[parameter].Type != masked.Type ||
+                literal is not { Opcode: BehavioralOpcode.Constant, ConstantBits: { } mask } ||
+                literal.Type != induction.Type || mask <= 0 || mask > 256) throw Invalid();
             input = parameter;
             iterations = (int)mask;
         }

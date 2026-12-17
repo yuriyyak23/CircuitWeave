@@ -21,19 +21,57 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
     }
 
     internal static RamControlBinding Derive(RamLoopBound loop, HwValidatedDesign design, TransactionFsmTiming timing,
-        string request, string snapshot, string hwir, string? rtl, RamArchitectureMetrics architecture, RamAllocationPlan? allocation)
+        string request, string snapshot, string hwir, string? rtl, RamArchitectureMetrics architecture, RamAllocationPlan? allocation,
+        bool canonicalOnly = false)
+    {
+        if (design.Design.Modules is not [var module] || architecture.BirSha256 != loop.BirSha256 ||
+            architecture.HwirSha256 != hwir || !architecture.MatchesDesign(module) ||
+            allocation is not null && allocation.Opcode != architecture.SharedOpcode ||
+            !HardwareBuildSession.IsSha256(request) || !HardwareBuildSession.IsSha256(snapshot))
+            throw new InvalidDataException("Transaction certificate differs from the candidate.");
+        var binding = ValidatePhysical(loop, design, timing, allocation, canonicalOnly);
+        return new("circuitweave.ram-loop-bound/v1", loop, request, snapshot, architecture,
+            hwir, rtl, binding.Compare, binding.Induction, binding.Increment, binding.Completion,
+            timing.ClockPort, timing.EnablePort, binding.Units);
+    }
+
+    internal static (string Compare, string Induction, string Increment, string Completion, ImmutableArray<string> Units)
+        ValidatePhysical(RamLoopBound loop, HwValidatedDesign design, TransactionFsmTiming timing, RamAllocationPlan? allocation,
+            bool canonicalOnly = false)
     {
         static InvalidDataException Invalid() => new("Transaction control differs from the BIR loop witness.");
-        if (timing.MaximumEnabledEdges != (allocation?.MaximumEnabledEdges(loop.MaximumEnabledEdges) ?? loop.MaximumEnabledEdges) ||
-            design.Design.Toolchain.HardwareLanguageProfile != HwClockedProfiles.TransactionFsm ||
-            design.Design.Modules is not [var module] || architecture.BirSha256 != loop.BirSha256 ||
-            architecture.HwirSha256 != hwir || !architecture.MatchesDesign(module) ||
-            !HardwareBuildSession.IsSha256(request) || !HardwareBuildSession.IsSha256(snapshot))
+        if (design.Design.Toolchain.HardwareLanguageProfile != HwClockedProfiles.TransactionFsm ||
+            design.Design.Modules is not [var module] || allocation is not null && !allocation.MatchesLoop(loop) ||
+            timing.MaximumEnabledEdges != (allocation?.MaximumEnabledEdges(loop.MaximumEnabledEdges) ?? loop.MaximumEnabledEdges))
             throw Invalid();
 
         // TransactionFsmValidator already established reset/enable, one-hot edge reductions,
         // complementary guards and registered completion. Match that topology to BIR blocks.
         var nodes = module.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
+        // Canonical artifact bytes sort declarations by name. Only the structural
+        // reader lacks the original order. Fresh and replayed plans must match it.
+        var ports = module.Ports.ToDictionary(p => p.Name, StringComparer.Ordinal);
+        if (nodes.GetValueOrDefault("cw_return_drive") is not HwOutputDriveNode { Value: "cw_result" } output ||
+            nodes.GetValueOrDefault("cw_valid_drive") is not HwOutputDriveNode { Value: "cw_done" } valid ||
+            valid.OutputPort != timing.CompletionPort ||
+            !ports.Remove(timing.ClockPort) || !ports.Remove("reset") || !ports.Remove(timing.EnablePort) ||
+            !ports.Remove(output.OutputPort, out var resultPort) || resultPort.Direction != HwPortDirection.Output ||
+            !ports.Remove(valid.OutputPort) ||
+            nodes.Keys.Count(id => id.StartsWith("cw_arg_", StringComparison.Ordinal)) != ports.Count)
+            throw Invalid();
+        if (!canonicalOnly && (module.Ports[0].Name != timing.ClockPort || module.Ports[1].Name != "reset" ||
+            module.Ports[2].Name != timing.EnablePort || module.Ports[3] != resultPort ||
+            module.Ports[4].Name != timing.CompletionPort)) throw Invalid();
+        for (int i = 5; i < module.Ports.Count; i++)
+        {
+            if (nodes.GetValueOrDefault($"cw_arg_{i - 5}") is not HwRegisterNode reg ||
+                reg.Reset?.Value != new string('0', reg.Type.Width) ||
+                nodes.GetValueOrDefault(reg.NextValue) is not HwMuxNode { Condition: "cw_pc_0" } sample ||
+                !ports.Remove(sample.WhenTrue, out var port) || port.Direction != HwPortDirection.Input ||
+                !canonicalOnly && port != module.Ports[i] || reg.Type != port.Type ||
+                sample.ResultType != reg.Type || sample.WhenFalse != reg.Id)
+                throw Invalid();
+        }
         var phases = loop.Phases.ToDictionary(p => p.Block, StringComparer.Ordinal);
         int Phase(string block) => phases[block].Phase;
         string Edge(int from, int to) => $"cw_edge_{from}_{to}";
@@ -67,11 +105,14 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
             }
         }
         if (completion is null || !expected.SetEquals(nodes.Keys.Where(id => id.StartsWith("cw_edge_", StringComparison.Ordinal))) ||
-            nodes["cw_done"] is not HwRegisterNode done || done.NextValue != completion)
+            nodes["cw_done"] is not HwRegisterNode done || done.NextValue != completion ||
+            nodes.GetValueOrDefault("cw_result") is not HwRegisterNode result ||
+            result.Type != resultPort.Type || result.Reset?.Value != new string('0', result.Type.Width) ||
+            nodes.GetValueOrDefault(result.NextValue) is not HwMuxNode { WhenFalse: "cw_result" } commit ||
+            commit.Condition != completion || commit.ResultType != result.Type)
             throw Invalid();
         if (allocation is not null)
         {
-            if (!allocation.MatchesLoop(loop) || allocation.Opcode != architecture.SharedOpcode) throw Invalid();
             var plannedUnits = allocation.Units.Select(unit => unit.Id).Order(StringComparer.Ordinal);
             var actualUnits = nodes.Keys.Where(id => id.StartsWith("cw_ram_shared_fu", StringComparison.Ordinal)).Order(StringComparer.Ordinal);
             if (!plannedUnits.SequenceEqual(actualUnits)) throw Invalid();
@@ -86,9 +127,43 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
             throw Invalid();
         bool Constant(string id, int n) => nodes[id] is HwConstantNode { Type.Width: 32 } c &&
             c.BitPattern == Convert.ToString(n, 2).PadLeft(32, '0');
+        var visited = new HashSet<(int, string)>();
+        int boundPhase = header;
+        if (nodes[bound] is HwRegisterNode)
+        {
+            CheckCarry(latch, PhiInput(bound, latch, header), bound);
+            var pending = new Stack<(int Phase, string Wire)>();
+            int start = Phase(loop.Preheader);
+            pending.Push((start, PhiInput(bound, start, header)));
+            visited.Clear();
+            (int Phase, string Wire)? origin = null;
+            while (pending.TryPop(out var item))
+            {
+                if (!visited.Add(item)) continue;
+                if (nodes[item.Wire] is not HwRegisterNode)
+                {
+                    if (origin is { } priorOrigin && priorOrigin != item) throw Invalid();
+                    origin = item;
+                    continue;
+                }
+                if (incoming[item.Phase].Count == 0) throw Invalid();
+                foreach (int from in incoming[item.Phase])
+                {
+                    if (from >= item.Phase) throw Invalid();
+                    pending.Push((from, PhiInput(item.Wire, from, item.Phase)));
+                }
+            }
+            (boundPhase, bound) = origin ?? throw Invalid();
+        }
         if (loop.BoundInput is int ordinal)
         {
             string argument = $"cw_arg_{ordinal}";
+            bool Masked(string first, string second)
+            {
+                string a = Select(first, $"cw_pc_{boundPhase}"), b = Select(second, $"cw_pc_{boundPhase}");
+                return a == argument && Constant(b, loop.MaximumIterations) ||
+                    b == argument && Constant(a, loop.MaximumIterations);
+            }
             bool matches = nodes[bound] switch
             {
                 HwOperationNode { Opcode: "bitcast", Operands: [var extended] } =>
@@ -96,8 +171,8 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
                     value == argument && nodes[value] is HwRegisterNode { Type.Width: 8 } &&
                     loop.MaximumIterations == byte.MaxValue,
                 HwOperationNode { Opcode: "and", Operands: [var value, var mask] } =>
-                    value == argument && nodes[value] is HwRegisterNode { Type.Width: 32, Type.Signedness: HwSignedness.Signed } &&
-                    loop.MaximumIterations is > 0 and <= 256 && Constant(mask, loop.MaximumIterations),
+                    nodes.GetValueOrDefault(argument) is HwRegisterNode { Type.Width: 32, Type.Signedness: HwSignedness.Signed } &&
+                    loop.MaximumIterations is > 0 and <= 256 && Masked(value, mask),
                 _ => false
             };
             if (!matches) throw Invalid();
@@ -106,14 +181,13 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
 
         // Resolve mux chains only for one known active edge or phase. An unknown
         // predicate must never be treated as false when establishing the bound.
-        string Select(string id, string active, bool phase)
+        string Select(string id, string active)
         {
             int remaining = nodes.Count;
             while (nodes[id] is HwMuxNode mux)
             {
-                if (--remaining < 0 || (phase
-                    ? !mux.Condition.StartsWith("cw_pc_", StringComparison.Ordinal) || nodes[mux.Condition] is not HwRegisterNode
-                    : !expected.Contains(mux.Condition))) throw Invalid();
+                if (--remaining < 0 || !mux.Condition.StartsWith("cw_pc_", StringComparison.Ordinal) ||
+                    nodes[mux.Condition] is not HwRegisterNode) throw Invalid();
                 id = mux.Condition == active ? mux.WhenTrue : mux.WhenFalse;
             }
             return id;
@@ -122,28 +196,36 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
         {
             if (nodes[id] is not HwRegisterNode register || !id.StartsWith("cw_phi_", StringComparison.Ordinal))
                 throw Invalid();
-            return Select(register.NextValue, Edge(from, Launch(to)), false);
+            var required = incoming[to].Select(p => Edge(p, Launch(to))).ToHashSet(StringComparer.Ordinal);
+            string cursor = register.NextValue;
+            string? selected = null;
+            while (nodes.GetValueOrDefault(cursor) is HwMuxNode mux)
+            {
+                if (!required.Remove(mux.Condition) || mux.ResultType != register.Type) throw Invalid();
+                if (mux.Condition == Edge(from, Launch(to))) selected = mux.WhenTrue;
+                cursor = mux.WhenFalse;
+            }
+            if (required.Count != 0 || cursor != id || selected is null) throw Invalid();
+            return selected;
         }
         if (!Constant(PhiInput(induction, Phase(loop.Preheader), header), 0)) throw Invalid();
         string increment = PhiInput(induction, latch, header);
         if (nodes[increment] is not HwOperationNode { Opcode: "add", Operands: [var prior, var stride] } ||
-            !Constant(Select(stride, $"cw_pc_{latch}", true), 1)) throw Invalid();
-        var visited = new HashSet<(int, string)>();
-        void CheckCarry(int phase, string id)
+            !Constant(Select(stride, $"cw_pc_{latch}"), 1)) throw Invalid();
+        visited.Clear();
+        void CheckCarry(int phase, string id, string expectedValue)
         {
             if (phase == header)
             {
-                if (id != induction) throw Invalid();
+                if (id != expectedValue) throw Invalid();
                 return;
             }
             if (!visited.Add((phase, id))) return;
             if (incoming[phase].Count == 0) throw Invalid();
-            foreach (int from in incoming[phase]) CheckCarry(from, PhiInput(id, from, phase));
+            foreach (int from in incoming[phase]) CheckCarry(from, PhiInput(id, from, phase), expectedValue);
         }
-        CheckCarry(latch, Select(prior, $"cw_pc_{latch}", true));
-        return new("circuitweave.ram-loop-bound/v1", loop, request, snapshot, architecture,
-            hwir, rtl, compare.Id, induction, increment, completion,
-            timing.ClockPort, timing.EnablePort,
+        CheckCarry(latch, Select(prior, $"cw_pc_{latch}"), induction);
+        return (compare.Id, induction, increment, completion,
             [.. nodes.Keys.Where(id => id.StartsWith("cw_ram_shared_fu", StringComparison.Ordinal)).Order(StringComparer.Ordinal)]);
     }
 }

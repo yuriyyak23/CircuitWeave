@@ -2,6 +2,31 @@
 
 Действующие задачи приведены в [TODO](../TODO.md), критерии завершения — в [пакетах Стратегии 4.0](../roadmap/unified-refactoring/07_EXECUTION_PACKAGES.md), проверки — в [TEST_TODO](../TEST_TODO.md).
 
+## 17.12.2026 · AD-03–07, изменения после локального baseline
+
+Состояние до правок определено по refs/heads/master и объектам commit. Для Core HEAD 0adbe60978e558eb5fcd6bd63c7eeed252d171b8, tree e5659e16819d779eb931f3eaecf1f17123390a25. Studio HEAD e7a8dadea491cdc44ee91c8c8a39dfbfa190cd9f, tree cbb207d33811b5ea49f9e405271fa14e209e1f6a, новее исторического 8b3a0c61. HybridCPU Compilers HEAD 6478ecaf5919c4386aea2b30051a7e084e1cbadd, tree 9892e951c84e41b7a97a1ee032ab7635f667424c. Сверка Git blob с индексом в ограниченной области исходников и документов Studio (285 файлов) и HB (258 файлов) расхождений не обнаружила. Это не полный git status и не проверка untracked. Каталог docs/roadmap/hls-semantic-architecture в этом Core не найден. Действуют STRATEGY_V4.md и 07_EXECUTION_PACKAGES.md.
+
+**Implemented in code** в рамках ограниченной транзакции. [Production chains, условия допуска и handoff](COMPILER_DOMAIN.md#17122026--общая-семантика-транзакции-и-локальная-передача-hb).
+
+| Пакет | Изменение и граница |
+|---|---|
+| AD-03, DEV-01–03/08/09/19, R4-F12/17/20/23 | Единый план ветвей helper, однократный suffix после обычного join, полная идентичность доступа, локальные ссылки на банк и проверка инвариантной границы по SSA и фазам. Общий межпроцедурный CFG всех профилей и независимая проверка исполнения открыты. |
+| AD-04/05, DEV-10–13/19B/21/23, R4-F13/21 | Проверка зависимостей свернутых FU, типизированные назначения по capacity/instance и сверка control/reset до сохранения. Ограниченная эвристика. Нет общего планировщика портов, произвольных многоцикловых FU, перекрытия транзакций, Elastic и общего межпрофильного DSE. |
+| AD-06/07, DEV-06/07/15/20 | Раздельные ключи совместимости, один декодированный циклический BIR на batch, проверка сохранённых предков и replay. Перезапуск, leases и производительность не измерены. |
+| AD-01/02, DEV-04/05/24 | Контроль invocation, размера stdout и покрытия attestation. Существующие SDK, CLI и Studio contracts сохранены по исходникам. Сквозной общий Host/CLI publication для всех профилей не подтверждён. |
+| ARCH-01/02 и DEV-14–18/22 | Разные сигнатуры roots, готовность на общем фронте и hierarchy/channel composition остаются отдельными критериями. Нет нового подтверждения multi-root и Catalog admission. |
+
+**Состав правок production** в src, имена ниже относительно проектов CircuitWeave, расширение .cs. SHA-256 списка 27 файлов 19391f71aa475b6e904c29631032bb5a04bb8d3b284d45829ada46c5f4bb5cfb. Для каждого пути строка содержит lowercase SHA-256 байтов, два пробела, путь от корня с прямыми слешами и LF. Список отсортирован PowerShell Sort-Object -CaseSensitive, кодировка UTF-8 без BOM.
+
+- Frontend.Roslyn/Behavioral — TransactionHelperFlow (новый), TransactionHelperComposer, TransactionLocalReceivers, TransactionBoundaryMemoryProjection, TransactionBoundaryProjector, RoslynMemoryAccessAnalysis, TransactionFsmBir, TransactionLoopBound, RamAllocationPlanner, TransactionFsmMaterializer, RoslynBoundedRamMaterializer, MemoryBirPersistence.
+- Frontend.Abstractions — HardwareFrontend, HardwareMemoryBir, RamAllocationPlan.
+- Orchestration — CompilationResult, CompilerStageStore, HardwareCompiler, HardwareVariantCompiler, PersistentHardwareMemoryStages, RamControlBinding, RamExploration, RamHwirTrace.
+- Cli — CSharpHlsCompileService, CSharpHlsGeneratorAttestationVerifierV1, CSharpHlsRequestV2. RoslynSandbox — RoslynGeneratorExecutionAttestationV1.
+
+**Проверки этого среза.** In-process Roslyn 5.9 / .NET 11 CSharpCompilation.Emit в MemoryStream успешен для RoslynSandbox (8), Frontend.Abstractions (7), Frontend.Roslyn (97), Orchestration (50), Cli (88). Использованы локальные reference assemblies net11.0, существующие Debug GlobalUsings, ранее собранные зависимости и последовательно выпущенные в памяти изменённые компоненты. Ветка HARDWAREBRIDGE_CAPTURE_HOST и legacy BridgeHwirCompat выключены. Blocked для dotnet build и git.exe из-за ошибки запуска дочерних процессов Windows «Недостаточно ресурсов памяти для обработки этой команды». Статус BuildPassed не установлен. Исторические CI и сборки ниже относятся к другим снимкам.
+
+**NotRun** для тестов, smoke, симуляции, формальной проверки, runtime acceptance целевого kernel, fresh ADC, Studio end-to-end, performance и target QoR. **Blocked / EvidenceUnavailable** для R4-F26 и CWHLS1017 без свежего trusted capture, runtime pins и подписи. Независимая RTL equivalence отсутствует. CandidateOnly сохраняется. Открытые проверки R4-F12/17/20/21/23 включают ранние void и scalar returns, read/write после join, один backing через aliases, нулевую и максимальную итерации, неизменность phi, обратный порядок ADD/MUL, подмену edge/port и восстановление после смены revision. Тестовая очередь и gates не изменялись.
+
 ## DEV-21/24, DEV-15/20 и DEV-19 · продолжение 17.12.2026
 
 Implemented и Integrated. HardwareCompiler.ExploreRamStructureAsync использует общий ExploreCoreAsync и один admitted BIR для всех вариантов. CLI принимает --architecture ram-variants --stop-after hwir --result-format ram-structural-v1. Результат circuitweave.ram-structural-exploration/v1 содержит layouts, constraints, stage pins, feasible/infeasible rows, structural metrics и Pareto. Размер CLI envelope ограничен 8 MiB. Discovery доступен через csharp-hls ram-capabilities --result-format ram-structural-v1 с отдельной схемой circuitweave.ram-structural-capabilities/v1. Старые capabilities v1, budget-exploration/v1 и publication v5 сохраняют свои границы. Новый маршрут допускает недоступные base selections как строки отказа. BudgetPublication=false.

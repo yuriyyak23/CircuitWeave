@@ -71,6 +71,41 @@ public sealed class HardwareRamFsmPlan
         lowerWithPlan = lower ?? throw new ArgumentNullException(nameof(lower));
     }
 
+    private readonly Func<string?, RamAllocationPlan?, bool, CancellationToken, RamAllocationPlan>? allocate;
+    private readonly Func<RamAllocationPlan, CancellationToken, HwValidationResult>? emit;
+
+    public HardwareRamFsmPlan(string pin, IRamTransactionState reference,
+        Func<string?, RamAllocationPlan?, bool, CancellationToken, RamAllocationPlan> allocate,
+        Func<RamAllocationPlan, CancellationToken, HwValidationResult> emit)
+        : this(pin, reference, (opcode, token) =>
+        {
+            var plan = allocate(opcode, null, false, token);
+            return new RamMaterialization(emit(plan, token), plan);
+        })
+    {
+        this.allocate = allocate ?? throw new ArgumentNullException(nameof(allocate));
+        this.emit = emit ?? throw new ArgumentNullException(nameof(emit));
+    }
+
+    public RamAllocationPlan Allocate(string? opcode, RamAllocationPlan? retained, bool exploring, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (allocate is null) throw new NotSupportedException("This frontend does not expose separate allocation.");
+        var plan = allocate(opcode, retained, exploring, token);
+        if (plan.BirSha256 != BirSha256 || plan.Opcode != opcode)
+            throw new InvalidDataException("Physical plan differs from the requested BIR or policy.");
+        return plan;
+    }
+
+    public HwValidationResult MaterializeAllocation(RamAllocationPlan plan, CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        if (emit is null) throw new NotSupportedException("This frontend cannot consume an explicit allocation.");
+        // A public or retained plan is untrusted. Resolve every use against the
+        // same decoded boundary, without running the allocation search again.
+        return emit(Allocate(plan.Opcode, plan, false, token), token);
+    }
+
     public RamMaterialization MaterializeWithPlan(string? opcode, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();

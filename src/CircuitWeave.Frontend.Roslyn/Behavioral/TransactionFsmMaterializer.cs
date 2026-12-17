@@ -25,7 +25,8 @@ internal static class TransactionFsmMaterializer
             boundary.Parameters.Count != orderedInputPorts.Count ||
             boundary.Parameters.Where((p, i) => p.Ordinal != i).Any())
             throw new InvalidDataException("Transaction BIR exceeds the bounded FSM profile.");
-        if (allocation is not null && (!allocation.TryReservations(out _) || !allocation.MatchesChannelPolicy() ||
+        var reservations = System.Collections.Immutable.ImmutableDictionary<string, FunctionalUnitReservation>.Empty;
+        if (allocation is not null && (!allocation.TryReservations(out _, out reservations) || !allocation.MatchesChannelPolicy() ||
             allocation.Banks.IsDefault || !allocation.Banks.SequenceEqual(boundary.MemoryTargets.Select((target, ordinal) =>
                 new RamRegisterBank(target.Id, ordinal, target.ElementCount))) ||
             !allocation.Phases.SequenceEqual(body.Blocks.Select((block, i) =>
@@ -142,6 +143,10 @@ internal static class TransactionFsmMaterializer
         }
 
         var orders = TransactionMemoryVersions.Check(boundary, token);
+        // Direct materialization may not have opened a reference interpreter.
+        var loop = TransactionLoopBound.Derive(boundary, allocation?.BirSha256 ?? string.Empty, maximumEnabledEdges);
+        if (allocation is not null && !allocation.MatchesLoop(loop))
+            throw new InvalidDataException("Transaction allocation differs from the executable loop witness.");
         string[] addresses = Enumerable.Range(0, banks.Max(bank => bank.Registers.Length))
             .Select(i => Const(i, int32)).ToArray();
         string? result = null;
@@ -299,13 +304,23 @@ internal static class TransactionFsmMaterializer
         VerifyStorage();
         if (allocation?.Opcode is not null)
         {
-            foreach (var use in allocation.Units.SelectMany(unit => unit.Uses))
+            var pools = allocation.ChannelPools().ToDictionary(pool => pool.ResourceId(), StringComparer.Ordinal);
+            foreach (var unit in allocation.Units)
+            foreach (var use in unit.Uses)
             {
+                token.ThrowIfCancellationRequested();
                 var frame = frames[allocation.Phases[use.Phase - 1].Block];
-                if (frame[use.Result].Wire != use.OriginalNode ||
-                    dedicated[use.OriginalNode] is not HwOperationNode { Operands: [var lhs, var rhs] } ||
+                if (!reservations.TryGetValue(use.Result, out var binding) ||
+                    !pools.TryGetValue(binding.ResourceId, out var pool) ||
+                    pool.ChannelIds[binding.Instance] != unit.Id || binding.Capacity != pool.Capacity ||
+                    frame[use.Result].Wire != use.OriginalNode ||
+                    dedicated[use.OriginalNode] is not HwOperationNode { Operands: [var lhs, var rhs],
+                        Overflow: HwOverflowMode.Wrap, Faults: HwFaultSemantics.None } operation ||
+                    operation.Opcode != pool.Opcode || operation.ResultType.Width != pool.Width ||
+                    (operation.ResultType.Signedness == HwSignedness.Signed) != pool.Signed ||
+                    Type(frame[use.Left].Type) != operation.ResultType || Type(frame[use.Right].Type) != operation.ResultType ||
                     lhs != frame[use.Left].Wire || rhs != frame[use.Right].Wire)
-                    throw new InvalidDataException("Dedicated wires differ from the scheduled SSA operands or result.");
+                    throw new InvalidDataException("Physical lane or dedicated wires differ from the scheduled SSA operation.");
             }
             RamFsmTemporalAllocation.Apply(nodes, allocation, clock, enable, reset, token);
             RamFsmTemporalAllocation.VerifyBindings(dedicated, nodes, allocation, token);

@@ -45,7 +45,7 @@ public sealed record CompilationResult<TProfile>(
     public HwValidatedDesign RequireCandidateDesign(Func<TProfile, ClockedCandidate?> candidateSelector)
     {
         ArgumentNullException.ThrowIfNull(candidateSelector);
-        if (Outcome != CompilerOutcome.CandidateOnly ||
+        if (Invocation == Guid.Empty || Outcome != CompilerOutcome.CandidateOnly ||
             !HardwareBuildSession.IsSha256(RequestSha256) ||
             !HardwareBuildSession.IsSha256(SnapshotSha256) ||
             HwirSha256 is not { } digest || !HardwareBuildSession.IsSha256(digest) ||

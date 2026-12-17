@@ -37,11 +37,13 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
         if (boundary is null || !ReferenceEquals(boundary, captured.Boundary) ||
             captured.OrderedInputPorts.Length != boundary.Parameters.Count)
             throw new InvalidDataException("Admitted RAM omitted its typed boundary or interface.");
+        byte[] encodedBoundary = MemoryBoundaryCheckpointCodec.Encode(captured.Boundary);
+        token.ThrowIfCancellationRequested();
         byte[] bytes = EncodeMemoryBir(new MemoryBirEnvelope(MemoryBirSchemaV2,
-            MemoryBoundaryCheckpointCodec.Encode(captured.Boundary), captured.Origin,
+            encodedBoundary, captured.Origin,
             captured.OrderedInputPorts, captured.MaximumEnabledEdges, null));
         return new(new(true, null, validation.Diagnostics), bytes)
-            { BirSha256 = Convert.ToHexStringLower(SHA256.HashData(MemoryBoundaryCheckpointCodec.Encode(captured.Boundary))) };
+            { BirSha256 = Convert.ToHexStringLower(SHA256.HashData(encodedBoundary)) };
     }
 
     string IPersistentHardwareMemoryFrontend.SelectMemoryArchitecture(HardwareMemoryBirRequest request,
@@ -56,6 +58,31 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
     {
         var entry = ReadMemoryBirEnvelope(request, payload, token, out _);
         return Convert.ToHexStringLower(SHA256.HashData(entry.Boundary));
+    }
+
+    HardwareRamFsmPlan? IPersistentHardwareMemoryFrontend.OpenTransactionPlan(HardwareMemoryBirRequest request,
+        ReadOnlyMemory<byte> payload, CancellationToken token)
+    {
+        var entry = ReadMemoryBirEnvelope(request, payload, token, out var boundary);
+        if (entry.Schema != MemoryBirSchemaV2 || entry.MaximumEnabledEdges is not int maximum) return null;
+        return BindTransaction(boundary, Convert.ToHexStringLower(SHA256.HashData(entry.Boundary)),
+            entry.OrderedInputPorts, maximum, request.ModuleName, request.SemanticId, request.ClockPort,
+            request.ReadDataPort, request.Toolchain, entry.Origin, token);
+    }
+
+    private static HardwareRamFsmPlan BindTransaction(BehavioralFunctionBoundary boundary, string pin,
+        string[] ports, int maximum, string module, string semantic, string clock, string output,
+        HwToolchainIdentity toolchain, HwSourceOrigin origin, CancellationToken token)
+    {
+        var reference = BehavioralStateSnapshotTransitionInterpreter.StartTransaction(boundary, pin, maximum, token);
+        return new HardwareRamFsmPlan(pin, reference,
+            (opcode, retained, exploring, ct) => RamAllocationPlanner.Prepare(boundary, pin, opcode, retained, ct, exploring),
+            (plan, ct) =>
+            {
+                var design = TransactionFsmMaterializer.Build(boundary, ports, maximum, module, semantic,
+                    clock, output, toolchain, origin, ct, plan);
+                return new FailClosedHardwareIrValidator().Validate(design, ct);
+            });
     }
 
     IRamTransactionState? IPersistentHardwareMemoryFrontend.OpenTransaction(HardwareMemoryBirRequest request,

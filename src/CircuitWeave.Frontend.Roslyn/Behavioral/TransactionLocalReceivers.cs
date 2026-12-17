@@ -15,7 +15,24 @@ internal sealed class TransactionLocalReceivers
     }
     internal List<Slot> Slots { get; } = [];
     internal Dictionary<ISymbol, Dictionary<string, int>> Locations { get; } = new(SymbolEqualityComparer.Default);
-    internal Dictionary<IMethodSymbol, ImmutableArray<IOperation>> Updates { get; } = new(SymbolEqualityComparer.Default);
+    internal Dictionary<IMethodSymbol, TransactionHelperFlow> Updates { get; } = new(SymbolEqualityComparer.Default);
+
+    // A local view is an immutable name for one admitted backing formal. It
+    // creates neither a new logical bank nor an independent SSA version chain.
+    private readonly Dictionary<ILocalSymbol, IParameterSymbol> views = new(SymbolEqualityComparer.Default);
+    internal bool IsView(ILocalSymbol local) => views.ContainsKey(local);
+    internal IParameterSymbol Backing(IOperation? operation) => operation switch
+    {
+        ILocalReferenceOperation local when views.TryGetValue(local.Local, out var root) => root,
+        IParameterReferenceOperation { Parameter: { RefKind: RefKind.None, Type: IArrayTypeSymbol
+            { IsSZArray: true, ElementType.SpecialType: SpecialType.System_Byte } } parameter } => parameter,
+        _ => throw new InvalidDataException("Memory view requires an exact byte-array backing formal.")
+    };
+
+    internal bool IsViewBinding(ISimpleAssignmentOperation assignment) =>
+        assignment is { IsImplicit: true, IsRef: false, Target: ILocalReferenceOperation target } &&
+        views.TryGetValue(target.Local, out var root) &&
+        SymbolEqualityComparer.Default.Equals(root, Backing(assignment.Value));
 
     internal static ISymbol? Symbol(IOperation? op) => op switch
     {
@@ -94,6 +111,14 @@ internal sealed class TransactionLocalReceivers
         foreach (var declaration in body.DescendantsAndSelf().OfType<IVariableDeclaratorOperation>())
         {
             token.ThrowIfCancellationRequested();
+            if (MemoryType(declaration.Symbol.Type))
+            {
+                var backing = result.Backing(declaration.Initializer?.Value);
+                if (declaration.Symbol.RefKind != RefKind.None ||
+                    !SymbolEqualityComparer.Default.Equals(backing.ContainingSymbol, root)) throw Invalid();
+                result.views.Add(declaration.Symbol, backing);
+                continue;
+            }
             if (declaration.Symbol.Type.TypeKind != TypeKind.Class) continue;
             if (declaration.Symbol.RefKind != RefKind.None) throw Invalid();
             if (Symbol(declaration.Initializer?.Value) is { } source && result.Locations.TryGetValue(source, out var existing))
@@ -103,6 +128,20 @@ internal sealed class TransactionLocalReceivers
                 SymbolEqualityComparer.Default.Equals(declaration.Symbol.Type, creation.Type))
                 Bind(declaration.Symbol, declaration.Symbol.Type, $"local:{declaration.Syntax.SpanStart}", null);
             else throw Invalid();
+        }
+        if (result.views.Count != 0)
+        foreach (var use in body.DescendantsAndSelf().OfType<ILocalReferenceOperation>())
+        {
+            token.ThrowIfCancellationRequested();
+            if (!result.IsView(use.Local)) continue;
+            if (use.Parent is IArrayElementReferenceOperation element && element.ArrayReference == use ||
+                use.Parent is IVariableInitializerOperation { Parent: IVariableDeclaratorOperation next } &&
+                    result.IsView(next.Symbol) ||
+                use.Parent is IArgumentOperation { ArgumentKind: ArgumentKind.Explicit, Parameter: { RefKind: RefKind.None } formal,
+                    Parent: IInvocationOperation invocation } && Symbol(invocation.Instance) is { } receiver &&
+                    result.Locations.ContainsKey(receiver) && SymbolEqualityComparer.Default.Equals(use.Type, formal.Type))
+                continue;
+            throw new InvalidDataException("A transaction memory view cannot be reassigned or escape its backing bank.");
         }
         if (result.Locations.Count == 0) return result;
         // A receiver may be hidden below conversions, conditionals, or argument wrappers.
@@ -166,7 +205,6 @@ internal sealed class TransactionLocalReceivers
                     SymbolEqualityComparer.Default.Equals(p.Parameter.ContainingSymbol, method),
                 _ => false
             };
-            var updates = ImmutableArray.CreateBuilder<IOperation>();
             if (block.DescendantsAndSelf().Count() > 512) throw Invalid();
             foreach (var operation in block.DescendantsAndSelf())
             {
@@ -192,8 +230,9 @@ internal sealed class TransactionLocalReceivers
                         BoundType(a.Parameter.Type) && (!ObjectReference(a.Value) ||
                             !SymbolEqualityComparer.Default.Equals(a.Parameter.Type, a.Value.Type))))) throw Invalid();
             }
-            updates.AddRange(block.Operations);
-            result.Updates.Add(method, updates.ToImmutable());
+            var flow = TransactionHelperFlow.Build(block, token);
+            if (!method.ReturnsVoid && flow.CanFallThrough) throw Invalid();
+            result.Updates.Add(method, flow);
             foreach (var nested in block.DescendantsAndSelf().OfType<IInvocationOperation>())
                 CollectMethod(nested.TargetMethod, nested.Instance!.Type, depth + 1);
             active.Remove(method);

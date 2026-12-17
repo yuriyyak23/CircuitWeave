@@ -352,7 +352,7 @@ public static class CSharpHlsRequestReaderV2
             bool hasAttestations = snapshot.GeneratorAttestation is not null || ContainsGeneratorAttestation(snapshot.ProjectReferences);
             if (attestationSchema != hasAttestations)
                 return Refuse("CWHLS1017", "Generator execution attestation is required exactly by request schema v9.");
-            if (captureIdentitySchema && !CSharpHlsGeneratorAttestationVerifierV1.HasExactReceiptCoverage(snapshot))
+            if (captureIdentitySchema && !CSharpHlsGeneratorAttestationVerifierV1.HasExactReceiptCoverage(snapshot, cancellationToken))
                 return Refuse("CWHLS1017", "Each captured analyzer node requires its own generator attestation and distinct isolation receipt.");
             if (attestationSchema && TryFindUnattestedGeneratorInputs(snapshot, out string unattestedNode, out string unattestedAnalyzers))
                 return Refuse("CWHLS1017", $"Source-generator evidence missing at {unattestedNode}: signed generator execution attestation is required for analyzer(s) {unattestedAnalyzers}.");

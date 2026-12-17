@@ -95,7 +95,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
         static SourceMemorySsaReportV1 Refuse(string message) => RefuseMemory(message);
     }
 
-    private static bool TryInductionExtent(Compilation compilation, ILocalReferenceOperation address,
+    private static bool TryInductionExtent(Compilation compilation, BasicBlock[] blocks, ILocalReferenceOperation address,
         CancellationToken token, out int extent)
     {
         extent = 0;
@@ -111,10 +111,10 @@ public sealed partial class BoundedRoslynHardwareFrontend
             {
                 Before: [IVariableDeclarationGroupOperation { Declarations: [ { Declarators: [var init] } ] }],
                 Condition: IBinaryOperation { OperatorKind: BinaryOperatorKind.LessThan, OperatorMethod: null,
-                    LeftOperand: ILocalReferenceOperation left, RightOperand.ConstantValue: { HasValue: true, Value: int limit } },
+                    LeftOperand: ILocalReferenceOperation left } comparison,
                 AtLoopBottom: [IExpressionStatementOperation { Operation: IIncrementOrDecrementOperation
                     { Kind: OperationKind.Increment, OperatorMethod: null, Target: ILocalReferenceOperation step } }]
-            } || limit <= 0 || init.Initializer?.Value.ConstantValue is not { HasValue: true, Value: 0 } ||
+            } || init.Initializer?.Value.ConstantValue is not { HasValue: true, Value: 0 } ||
             !SymbolEqualityComparer.Default.Equals(init.Symbol, local) ||
             !SymbolEqualityComparer.Default.Equals(left.Local, local) ||
             !SymbolEqualityComparer.Default.Equals(step.Local, local)) return false;
@@ -122,8 +122,11 @@ public sealed partial class BoundedRoslynHardwareFrontend
         var flow = model.AnalyzeDataFlow(loop.Statement);
         if (flow is not { Succeeded: true } || flow.WrittenInside.Contains(local, SymbolEqualityComparer.Default))
             return false;
-        extent = limit;
-        return true;
+        var header = blocks.SingleOrDefault(b => b.BranchValue is IBinaryOperation condition &&
+            condition.Syntax.SyntaxTree == comparison.Syntax.SyntaxTree && condition.Syntax.Span == comparison.Syntax.Span);
+        if (header?.BranchValue is not IBinaryOperation check) return false;
+        extent = Behavioral.TransactionFsmBir.SourceMaximum(blocks, header, check.RightOperand, token);
+        return extent > 0;
     }
 
     private static SourceMemorySsaReportV1 RefuseMemory(string message) =>
@@ -238,6 +241,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
             foreach (BasicBlock block in sourceBlocks)
             {
                 var accesses = new List<HwMemoryAccessV1>();
+                var invocation = new Behavioral.TransactionInvocationPath();
                 // A helper's array formals denote the caller's storage. In particular, two
                 // formals may resolve to the same root parameter and must share its SSA bank.
                 var arrayBindings = new Dictionary<IParameterSymbol, IParameterSymbol>(SymbolEqualityComparer.Default);
@@ -245,7 +249,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 var activeHelpers = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
                 var memoryLocals = new Dictionary<ILocalSymbol, IParameterSymbol>(SymbolEqualityComparer.Default);
                 IParameterSymbol? RootArray(IOperation operation) => operation is ILocalReferenceOperation local
-                    ? memoryLocals.GetValueOrDefault(local.Local)
+                    ? receivers?.IsView(local.Local) == true ? receivers.Backing(local) : memoryLocals.GetValueOrDefault(local.Local)
                     : operation is IParameterReferenceOperation
                     { Parameter.Type: IArrayTypeSymbol { IsSZArray: true, ElementType.SpecialType: SpecialType.System_Byte } } reference
                     ? arrayBindings.TryGetValue(reference.Parameter, out var root) ? root :
@@ -276,15 +280,13 @@ public sealed partial class BoundedRoslynHardwareFrontend
                              possible <= int.MaxValue && possible < view.Extent)
                         length = (ulong)possible + 1;
                     else if (receivers is not null && boundedAddress is ILocalReferenceOperation induction &&
-                        TryInductionExtent(compilation, induction, cancellationToken, out var bound) &&
+                        TryInductionExtent(compilation, sourceBlocks, induction, cancellationToken, out var bound) &&
                         (ulong)bound <= view.Extent)
                         length = (ulong)bound;
                     else if (TryMaskedAddress(boundedAddress, view.Extent, out _, out var mask))
                         length = (ulong)mask + 1;
                     else return false;
-                    string id = exact.SymbolDigest + "/" + ids[block] + "/" +
-                        accesses.Count.ToString(System.Globalization.CultureInfo.InvariantCulture) + "/" +
-                        element.Syntax.SpanStart.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    string id = invocation.AccessId(exact.SymbolDigest!, ids[block], accesses.Count, element);
                     accesses.Add(new(id, view.Id, offset, length, accesses.Count, kind)
                         { IsPossibleRange = length > 1 });
                     return true;
@@ -303,6 +305,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         case IArrayElementReferenceOperation read:
                             return read.Indices.All(index => Visit(index, depth + 1)) &&
                                 Access(read, HwMemoryAccessKind.Read);
+                        case ISimpleAssignmentOperation viewBinding when receivers?.IsViewBinding(viewBinding) == true:
+                            return true;
                         case ISimpleAssignmentOperation { IsImplicit: true, Target: ILocalReferenceOperation created,
                             Value: IObjectCreationOperation or ILocalReferenceOperation or IParameterReferenceOperation } when receivers?.Locations.ContainsKey(created.Local) == true:
                             return true;
@@ -311,7 +315,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         case IInvocationOperation call when receivers?.Updates.ContainsKey(call.TargetMethod) == true:
                             return VisitHelper(call, depth + 1);
                         case IInvocationOperation call when call.Instance is null && helpers?.ContainsKey(call.TargetMethod) == true:
-                            return call.Arguments.OrderBy(a => a.Syntax.SpanStart).All(a =>
+                            return Behavioral.TransactionHelperFlow.Actuals(call).All(a =>
                                 a.ArgumentKind == ArgumentKind.Explicit && a.Parameter?.RefKind == RefKind.None &&
                                 Visit(a.Value, depth + 1));
                         case IConditionalOperation { WhenTrue: { } yes, WhenFalse: { } no } conditional when activeHelpers.Count != 0:
@@ -341,6 +345,11 @@ public sealed partial class BoundedRoslynHardwareFrontend
                             Initializer.Value: { } source } alias when activeHelpers.Count != 0:
                             if (RootArray(source) is not { } backing) return false;
                             memoryLocals[alias.Symbol] = backing;
+                            return true;
+                        case IVariableDeclaratorOperation { Symbol.RefKind: RefKind.None, Symbol.Type.TypeKind: TypeKind.Class,
+                            Initializer.Value: ILocalReferenceOperation or IParameterReferenceOperation or IInstanceReferenceOperation }
+                            when activeHelpers.Count != 0:
+                        case IEmptyOperation when activeHelpers.Count != 0:
                             return true;
                         case ILocalReferenceOperation { Local.Type: IArrayTypeSymbol }:
                             return false;
@@ -380,7 +389,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     {
                         // Resolve actuals before entering the callee. Object references carry
                         // storage identity and have no evaluation effects in this profile.
-                        foreach (var actual in call.Arguments.OrderBy(a => a.Syntax.SpanStart))
+                        foreach (var actual in Behavioral.TransactionHelperFlow.Actuals(call))
                         {
                             if (actual.ArgumentKind != ArgumentKind.Explicit || actual.Parameter is not { RefKind: RefKind.None } formal)
                                 return false;
@@ -413,9 +422,10 @@ public sealed partial class BoundedRoslynHardwareFrontend
                             scalars.Add(binding.Formal);
                         }
                         activeHelpers.Add(call.TargetMethod);
+                        using var frame = invocation.Enter(call);
                         var callerLocals = memoryLocals;
                         memoryLocals = new(SymbolEqualityComparer.Default);
-                        try { return Execute(helperBody, depth + 1, call.TargetMethod.ReturnsVoid, out _); }
+                        try { return Execute(helperBody, depth + 1); }
                         finally
                         {
                             memoryLocals = callerLocals;
@@ -429,40 +439,34 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     }
                 }
 
-                // Keep the same structured expansion order as TransactionHelperComposer.
-                // A branch includes the continuation on both paths. Each early return
-                // terminates that path, including void returns.
-                bool Execute(IEnumerable<IOperation> statements, int depth, bool returnsVoid, out bool returned)
+
+                bool Execute(Behavioral.TransactionHelperFlow plan, int depth)
                 {
-                    returned = false;
                     if (depth > 64 || --budget < 0) return false;
-                    IEnumerable<IOperation> Flatten(IOperation op) => op is IBlockOperation block
-                        ? block.Operations.SelectMany(Flatten) : new[] { op };
-                    var ordered = statements.SelectMany(Flatten).ToArray();
-                    for (int i = 0; i < ordered.Length; i++)
+                    foreach (var (statement, fork) in plan.Steps)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
                         if (--budget < 0) return false;
-                        IOperation statement = ordered[i];
-                        if (statement is IExpressionStatementOperation expression) statement = expression.Operation;
                         if (statement is IReturnOperation ret)
                         {
-                            returned = true;
                             return ret.ReturnedValue is null || Visit(ret.ReturnedValue, depth + 1);
                         }
-                        if (statement is IConditionalOperation { WhenTrue: { } yes } branch)
+                        if (fork is not null)
                         {
-                            if (!Visit(branch.Condition, depth + 1)) return false;
-                            var continuation = ordered.Skip(i + 1).ToArray();
-                            if (!Execute(new[] { yes }.Concat(continuation), depth + 1, returnsVoid, out var left) ||
-                                !Execute((branch.WhenFalse is { } no ? new[] { no } : Array.Empty<IOperation>())
-                                    .Concat(continuation), depth + 1, returnsVoid, out var right) || left != right) return false;
-                            returned = left;
-                            return true;
+                            if (!Visit(fork.Branch.Condition, depth + 1)) return false;
+                            var outer = memoryLocals;
+                            try
+                            {
+                                memoryLocals = new(outer, SymbolEqualityComparer.Default);
+                                if (!Execute(fork.TruePath, depth + 1)) return false;
+                                memoryLocals = new(outer, SymbolEqualityComparer.Default);
+                                if (!Execute(fork.FalsePath, depth + 1)) return false;
+                            }
+                            finally { memoryLocals = outer; }
+                            continue;
                         }
                         if (!Visit(statement, depth + 1)) return false;
                     }
-                    returned = returnsVoid;
                     return true;
                 }
 

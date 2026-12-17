@@ -422,7 +422,8 @@ internal sealed partial class CSharpHlsCompileService
                         } : reportPayload;
                         byte[] reportBytes = JsonSerializer.SerializeToUtf8Bytes(wireReport,
                             new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
-                        if (reportBytes.Length > 8 * 1024 * 1024)
+                        // The Host bounds the complete stdout record, including WriteLine.
+                        if (reportBytes.Length > 8 * 1024 * 1024 - Encoding.UTF8.GetByteCount(Environment.NewLine))
                             throw new InvalidDataException("Structural RAM report exceeds its 8 MiB envelope.");
                         _token.ThrowIfCancellationRequested();
                         return new(reportPayload.Variants.IsEmpty ? CompilerOutcome.Refused : CompilerOutcome.CandidateOnly,
