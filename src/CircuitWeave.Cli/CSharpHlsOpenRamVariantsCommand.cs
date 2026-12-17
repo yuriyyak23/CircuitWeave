@@ -1,3 +1,6 @@
+using CircuitWeave.Frontend;
+using CircuitWeave.HWIR;
+using CircuitWeave.Orchestration;
 using System.Security.Cryptography;
 using System.Text.Json;
 
@@ -5,11 +8,11 @@ namespace CircuitWeave.Cli;
 
 internal static class CSharpHlsOpenRamVariantsCommand
 {
-    internal static int Run(string[] args)
+    internal static int Run(string[] args, bool compare = false)
     {
         if (args is not [_, _, "--manifest", var path, "--manifest-sha256", var pin] || !Digest(pin))
         {
-            Console.Error.WriteLine("Usage: csharp-hls open-ram-variants --manifest <path> --manifest-sha256 <sha256>");
+            Console.Error.WriteLine($"Usage: csharp-hls {(compare ? "compare" : "open")}-ram-variants --manifest <path> --manifest-sha256 <sha256>");
             return 2;
         }
 
@@ -29,6 +32,7 @@ internal static class CSharpHlsOpenRamVariantsCommand
             string[] selections = ["dedicated", "add,mul", "mul3"];
             Require(variants.Length == selections.Length && publications.Length == selections.Length);
             string bir = Pin(variants[0], "birSha256"), checkpoint = Pin(variants[0], "birCheckpointSha256");
+            var comparisons = new List<object>(selections.Length);
             for (int i = 0; i < selections.Length; i++)
             {
                 string selection = selections[i];
@@ -80,6 +84,10 @@ internal static class CSharpHlsOpenRamVariantsCommand
                     Pin(witness, "architectureLineageSha256") == Pin(inventory["ram-architecture-lineage"], "sha256") &&
                     Pin(witness, "allocationSha256") == Pin(inventory["ram-allocation"], "sha256"));
 
+                if (compare)
+                    comparisons.Add(CompareVariant(selection, variant, a, witness.GetProperty("certificate"),
+                        VerifyArtifact(inventory["transition-design"]), bir, hwir, opcode));
+
                 JsonDocument Artifact(string id) => Parse(VerifyArtifact(inventory[id]));
                 byte[] VerifyArtifact(JsonElement row)
                 {
@@ -94,6 +102,16 @@ internal static class CSharpHlsOpenRamVariantsCommand
                     return bytes;
                 }
             }
+            if (compare)
+            {
+                Console.WriteLine(JsonSerializer.Serialize(new
+                {
+                    schema = "circuitweave.ram-variant-comparison/v1", status = "Compared",
+                    manifest = path, manifestSha256 = pin, requestSha256 = request, snapshotSha256 = snapshot,
+                    birSha256 = bir, birCheckpointSha256 = checkpoint, variants = comparisons
+                }, Wire));
+                return 0;
+            }
             Console.WriteLine(JsonSerializer.Serialize(new
             {
                 status = "Opened", manifest = path, manifestSha256 = pin, publication = set
@@ -106,6 +124,63 @@ internal static class CSharpHlsOpenRamVariantsCommand
             Console.Error.WriteLine(JsonSerializer.Serialize(new { status = "Refused", message = error.Message }));
             return 1;
         }
+    }
+
+    private static readonly JsonSerializerOptions Wire = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        RespectRequiredConstructorParameters = true
+    };
+
+    private static T Read<T>(JsonElement element) where T : class =>
+        element.Deserialize<T>(Wire) ?? throw new InvalidDataException("Incomplete RAM comparison evidence.");
+
+    private static object CompareVariant(string selection, JsonElement variant, JsonElement allocation,
+        JsonElement certificate, byte[] hwirBytes, string bir, string hwir, string? opcode)
+    {
+        var plan = Read<RamAllocationPlan>(allocation.GetProperty("allocation"));
+        var metrics = Read<RamArchitectureMetrics>(variant.GetProperty("metrics"));
+        var witness = Read<RamLoopBound>(certificate.GetProperty("loop"));
+        var codec = new CanonicalHwirSerializer();
+        var validation = new FailClosedHardwareIrValidator().Validate(codec.Deserialize(hwirBytes), default);
+        if (!validation.Accepted || validation.Validated is not { } design ||
+            design.CanonicalDigest != hwir || !hwirBytes.AsSpan().SequenceEqual(codec.Serialize(design)) ||
+            design.Design.Modules is not [var module] || module.Contract?.Timing is not { } timing ||
+            design.TransactionFsm is not { } transaction)
+            throw new InvalidDataException("RAM comparison requires canonical validated transaction HWIR.");
+
+        Require(metrics == Read<RamArchitectureMetrics>(allocation.GetProperty("metrics")) &&
+            metrics == Read<RamArchitectureMetrics>(certificate.GetProperty("architecture")) &&
+            metrics.BirSha256 == bir && metrics.HwirSha256 == hwir && metrics.SharedOpcode == opcode &&
+            metrics.MatchesDesign(module) && RamArchitectureMetrics.MatchesPlan(module, plan) &&
+            witness.Phases.SequenceEqual(plan.Phases));
+        int logicalBound = variant.GetProperty("logicalMaximumEnabledEdges").GetInt32();
+        int physicalBound = variant.GetProperty("physicalMaximumEnabledEdges").GetInt32();
+        Require(witness.MaximumEnabledEdges == logicalBound &&
+            physicalBound == plan.MaximumEnabledEdges(logicalBound) &&
+            transaction.MaximumEnabledEdges == physicalBound &&
+            timing.LatencyCycles == physicalBound && timing.InitiationInterval == physicalBound);
+
+        return new
+        {
+            selection, hwirSha256 = hwir, rtlSha256 = Pin(variant, "rtlSha256"), metrics,
+            hwirNodes = module.Nodes.Count,
+            muxes = module.Nodes.OfType<HwMuxNode>().Count(),
+            physicalPhases = plan.PhysicalPhaseCount(),
+            transactionTiming = new
+            {
+                model = "VariableEnabledEdges",
+                structuralMinimumEnabledEdges = transaction.MinimumEnabledEdges,
+                maximumEnabledEdges = physicalBound,
+                logicalMaximumEnabledEdges = logicalBound,
+                declaredInitiationIntervalCeilingEnabledEdges = timing.InitiationInterval
+            },
+            sharedFunctionalUnits = plan.Units.Select(u => new
+            {
+                u.Id, opcode = u.Opcode ?? plan.Opcode, u.Width, u.Signed,
+                timing = u.Timing
+            }).ToArray()
+        };
     }
 
     private static void Bind(JsonElement row, string request, string snapshot, string hwir, string rtl, bool checkRtl = true) =>

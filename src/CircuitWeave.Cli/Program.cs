@@ -15,6 +15,8 @@ public static class Program
     {
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "open-ram-variants")
             return CSharpHlsOpenRamVariantsCommand.Run(args);
+        if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "compare-ram-variants")
+            return CSharpHlsOpenRamVariantsCommand.Run(args, compare: true);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "produce")
             return await CSharpHlsProduceCommand.RunAsync(args).ConfigureAwait(false);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "attach-rtl-lineage")
