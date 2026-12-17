@@ -129,7 +129,7 @@ internal sealed partial class CSharpHlsCompileService
         {
             string strategy = ramSharedOpcode is null ? "DedicatedFsm" : "TemporalSharing";
             if (compilation.Profile is not ClockedCompilationOutcome
-                    { RamArchitecture: { } physical, Allocation: { } allocation, LoopBound: { } bound } ||
+                    { RamArchitecture: { } physical, Allocation: { } allocation, LoopBound: { } bound, Execution: { } execution } ||
                 bound.Architecture != physical || allocation.BirSha256 != ramBirSha256 ||
                 allocation.Opcode != ramSharedOpcode || !RamArchitectureMetrics.MatchesPlan(module, allocation) ||
                 physical.BirSha256 != ramBirSha256 || physical.SharedOpcode != ramSharedOpcode ||
@@ -140,6 +140,11 @@ internal sealed partial class CSharpHlsCompileService
                 schema = "circuitweave.ram-allocation/v1",
                 requestSha256, snapshotSha256 = parsed.SnapshotDigest,
                 hwirSha256 = digest, rtlSha256 = rtlPin, allocation, metrics = physical,
+                executionMap = new
+                {
+                    schema = "circuitweave.ram-execution-map/v1", execution.Phases, execution.MaximumEnabledEdges,
+                    clock = bound.Clock, enable = bound.Enable, resetDominatesHold = true
+                },
                 multiCycleUnits = allocation.Units.Where(unit => unit.Timing is not null).Select(unit => new
                 {
                     unit.Id, unit.Timing,

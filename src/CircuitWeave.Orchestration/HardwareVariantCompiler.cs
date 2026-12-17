@@ -105,6 +105,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             {
                 result = result with
                 {
+                    Execution = RamExecutionState.Bind(allocation!, reference!),
                     Allocation = allocation,
                     RamArchitecture = architecture,
                     LoopBound = reference is null ? null : RamControlBinding.Bind(reference.LoopBound,

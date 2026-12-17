@@ -26,7 +26,7 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
 {
     public Task<MemoryBirCheckpointResult> CompileAsync(HardwareMemoryBirRequest request,
         string snapshotSha256, string requestSha256, CompilerStageStore store, string? resumeSha256,
-        CancellationToken token = default, CompilerStep stopAfter = CompilerStep.Hwir, string? temporalUnit = null)
+        CancellationToken token = default, CompilerStep stopAfter = CompilerStep.Hwir, string? temporalUnit = null, bool selectCompatibleBir = false)
     {
         token.ThrowIfCancellationRequested();
         if (stopAfter is not (CompilerStep.Bir or CompilerStep.Architecture or CompilerStep.Hwir))
@@ -61,17 +61,22 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
             (CompilerStageGraph Graph, byte[] Payload)? retained = resumeSha256 is null ? null : store.Open(resumeSha256, ct);
             var last = retained?.Graph.Keys[^1].Step;
             if (last is not (null or CompilerStep.Bir or CompilerStep.Architecture or CompilerStep.Hwir) ||
-                last is { } step && step > stopAfter)
+                !selectCompatibleBir && last is { } step && step > stopAfter)
                 throw new InvalidDataException("Unsupported memory checkpoint stage or stop before resumed stage.");
 
             HwirEntry? savedHwir = last == CompilerStep.Hwir ? Decode<HwirEntry>(retained!.Value.Payload) : null;
+            if (savedHwir is not null && !Digest(savedHwir.Architecture))
+                throw new InvalidDataException("Memory HWIR has no pinned Architecture parent.");
             var architectureAddress = savedHwir?.Architecture ?? (last == CompilerStep.Architecture ? resumeSha256 : null);
             var savedArchitecture = architectureAddress is not null ? store.Open(architectureAddress, ct) : default;
             var architectureEntry = architectureAddress is not null ? Decode<ArchitectureEntry>(savedArchitecture.Payload) : null;
             if (architectureEntry is not null && (architectureEntry.Schema is not (ArchitectureSchema or CyclicArchitectureSchema) || !Digest(architectureEntry.Bir)))
                 throw new InvalidDataException("Invalid memory architecture checkpoint.");
-            if (architectureEntry is not null && architectureEntry.TemporalUnit != temporalUnit)
+            bool switchVariant = architectureEntry is not null && architectureEntry.TemporalUnit != temporalUnit;
+            if (switchVariant && (!selectCompatibleBir || architectureEntry!.Schema != CyclicArchitectureSchema))
                 throw new InvalidDataException("Memory temporal unit differs from the admitted architecture checkpoint.");
+            if (!switchVariant && last is { } resumed && resumed > stopAfter)
+                throw new InvalidDataException("Cannot stop before the resumed memory stage.");
             string? birAddress = architectureEntry?.Bir ?? (last == CompilerStep.Bir ? resumeSha256 : null);
             var birEntry = birAddress is not null ? store.Open(birAddress, ct) : default;
             byte[] bir;
@@ -98,6 +103,37 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
                 reference.EnabledEdges != 0 || reference.OutValid || reference.MaximumEnabledEdges is < 2 or > 65536))
                 throw new InvalidDataException("Memory reference state differs from the admitted BIR or reset phase.");
             birAddress ??= store.Retain(graph, bir, ct);
+            if (switchVariant)
+            {
+                // Validate the supplied descendant against its own selection before discarding
+                // physical stages. Only the common, independently admitted BIR crosses variants.
+                var source = architectureEntry!;
+                if (reference is null || source.Implementation != "transaction-fsm/v1" ||
+                    source.Allocation is not { } oldPlan || oldPlan.BirSha256 != birSha256 ||
+                    oldPlan.Opcode != source.TemporalUnit ||
+                    frontend.SelectMemoryArchitecture(frozen, bir, ct) != source.Implementation)
+                    throw new InvalidDataException("Incompatible cyclic architecture ancestor.");
+                var checkedPlan = frontend.PlanTransaction(frozen, bir, source.TemporalUnit, oldPlan, ct);
+                var checkedEntry = source with { Allocation = checkedPlan };
+                if (!JsonSerializer.SerializeToUtf8Bytes(checkedEntry, Wire).AsSpan().SequenceEqual(savedArchitecture.Payload))
+                    throw new InvalidDataException("Retained allocation differs from its BIR.");
+                var oldGraph = graph.Add(CompilerStep.Architecture, checkedEntry, CompilerStep.Bir);
+                RequireGraph(savedArchitecture.Graph, oldGraph);
+                if (savedHwir is not null)
+                {
+                    var previous = OpenHwir(savedHwir, ct).Validated!;
+                    if (previous.Design.Toolchain.HardwareLanguageProfile != HwClockedProfiles.TransactionFsm ||
+                        !RamArchitectureMetrics.MatchesPlan(previous.Design.Modules.Single(), checkedPlan))
+                        throw new InvalidDataException("Retained HWIR differs from its allocation.");
+                    RequireGraph(retained!.Value.Graph, oldGraph.Add(CompilerStep.Hwir,
+                        new { Schema = HwirSchema, previous.CanonicalDigest, savedHwir.Ports, savedHwir.Nodes },
+                        CompilerStep.Architecture));
+                }
+                ct.ThrowIfCancellationRequested();
+                architectureEntry = null;
+                architectureAddress = null;
+                savedHwir = null;
+            }
             var partial = new HwValidationResult(true, null, []);
             if (stopAfter == CompilerStep.Bir)
                 return new(partial, graph, birAddress) { BirCheckpointSha256 = birAddress, BirSha256 = birSha256, ReferenceState = reference };

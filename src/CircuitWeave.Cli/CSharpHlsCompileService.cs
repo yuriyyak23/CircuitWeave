@@ -424,7 +424,8 @@ internal sealed partial class CSharpHlsCompileService
                 else
                 {
                     var saved = await domain.CompileMemoryBirAsync(memory, new CompilerStageStore(stagePath),
-                        stageResume?.ToLowerInvariant(), _token, stopAfter ?? CompilerStep.Hwir, architectureUnit).ConfigureAwait(false);
+                        stageResume?.ToLowerInvariant(), _token, stopAfter ?? CompilerStep.Hwir, architectureUnit,
+                        selectCompatibleBir: alternateArchitecture).ConfigureAwait(false);
 
                     if (stopAfter is { } terminal)
                     {

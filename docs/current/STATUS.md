@@ -209,3 +209,7 @@ Roslyn Emit, сеанс 48246, выпустил 19 production-сборок Core 
 ## upd7 · R4-F34 и R4-F36
 
 Для mul3 общий RamArchitectureMetrics проверяет operand steering по исходному типу, восстановленному из выходного регистра. MatchesPlan сверяет этот тип с Architecture, проверяет unsigned datapath, обе половины множителя, маску, сдвиги, сумму, удержание и фазы регистров. Проверка включена в HardwareVariantCompiler, PersistentHardwareMemoryStages и CLI publication. Область этого среза — структурная проверка существующего split MUL 32/64. Независимая сверка исполнения и сопоставление каждого logical SSA operand с конкретным входным проводом остаются в работе.
+
+## upd8 · R4-F35 · Физические фазы reference execution
+
+CompileRamAsync связывает исходное логическое состояние и проверенный allocation с RamExecutionState для fresh и retained cyclic кандидатов. На физическом commit оболочка делегирует шаг существующему BIR interpreter. На подготовительных фазах mul3 сохраняется логический snapshot. Счётчик физических фронтов учитывает stall, reset и повторный запуск из idle. CLI включает executionMap v1 с физическими фазами в закреплённый ram-allocation.json. Независимое сравнение HWIR/RTL и промежуточных значений остаётся в TEST_TODO.

@@ -41,9 +41,9 @@ public sealed class HardwareCompiler
 
     public Task<MemoryBirCheckpointResult> CompileMemoryBirAsync(HardwareMemoryBirRequest input,
         CompilerStageStore store, string? resumeSha256 = null, CancellationToken token = default,
-        CompilerStep stopAfter = CompilerStep.Hwir, string? temporalUnit = null) =>
+        CompilerStep stopAfter = CompilerStep.Hwir, string? temporalUnit = null, bool selectCompatibleBir = false) =>
         (persistentMemory ?? throw new InvalidDataException("The RAM frontend cannot retain typed BIR."))
-            .CompileAsync(input, snapshot, request, store, resumeSha256, token, stopAfter, temporalUnit);
+            .CompileAsync(input, snapshot, request, store, resumeSha256, token, stopAfter, temporalUnit, selectCompatibleBir);
 
     public Task<HardwareSemanticGraph> AnalyzeAsync(ImmutableArray<ScheduleRootSource> roots,
         CancellationToken token = default)

@@ -15,6 +15,8 @@ public sealed record ClockedCompilationOutcome(ClockedCandidate? Candidate, Immu
 {
     /// <summary>Validated HWIR retained only after failed RTL emission. Never a publication candidate.</summary>
     public ClockedCandidate? PartialHwir { get; internal init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public RamExecutionState? Execution { get; internal init; }
     public RamControlBinding? LoopBound { get; internal init; }
     public CircuitWeave.Frontend.RamAllocationPlan? Allocation { get; internal init; }
     public RamArchitectureMetrics? RamArchitecture { get; internal init; }
