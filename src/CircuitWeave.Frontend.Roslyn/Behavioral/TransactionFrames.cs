@@ -93,7 +93,8 @@ internal static class TransactionFrames
                     case BehavioralMemoryReadOperation { GuardValueId: null, HoldValueId: null } read:
                         Define(read.ResultValueId, target.ElementType);
                         break;
-                    case BehavioralMemoryWriteOperation { GuardValueId: null } write when TypeOf(write.ValueId) == target.ElementType:
+                    case BehavioralMemoryWriteOperation write when TypeOf(write.ValueId) == target.ElementType &&
+                        (write.GuardValueId is null || TypeOf(write.GuardValueId).IsBoolean):
                         break;
                     default:
                         throw new InvalidDataException("Expected a typed transaction effect guarded by its CFG block.");

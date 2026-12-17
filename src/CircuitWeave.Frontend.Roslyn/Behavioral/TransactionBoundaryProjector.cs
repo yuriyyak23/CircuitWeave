@@ -84,7 +84,6 @@ internal static class TransactionBoundaryProjector
         var captureExits = new Dictionary<int, Dictionary<CaptureId, (string Value, BehavioralScalarType Type)>>();
         var memory = new TransactionBoundaryMemoryProjection(bir);
         int nextValue = 0, expansions = 0;
-        var activeReceiverHelpers = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
         void ChargeHelper()
         {
             if (++expansions > 256) throw new InvalidDataException("Cyclic helper expansion budget exceeded.");
@@ -136,6 +135,14 @@ internal static class TransactionBoundaryProjector
                 else fields[i - locals.Length] = value;
             }
 
+            var composer = new TransactionHelperComposer(receivers, fields, Emit, ChargeHelper, ct,
+                (array, backing, index) =>
+                {
+                    string result = Fresh();
+                    memory.Read(array, index, result, order++, backing);
+                    return result;
+                },
+                (array, backing, index, data, guard) => memory.Write(array, index, data, order++, backing, guard));
             BehavioralScalarExpressionLowerer? lowerer = null;
             string Lower(IOperation operation) => lowerer!.Lower(operation);
             string Address(IArrayElementReferenceOperation array) => array.Indices is [var index]
@@ -148,7 +155,7 @@ internal static class TransactionBoundaryProjector
             }
             lowerer = new(Emit, values, arguments, ct, captures, helpers, chargeExpansion: ChargeHelper,
                 stateValues: op => op is IFieldReferenceOperation field && receivers.FieldIndex(field) is int n && n >= 0
-                    ? fields[n] : null, loadMemory: Read);
+                    ? fields[n] : null, loadMemory: Read, effectExpression: op => composer.Expression(op, Lower, composer.RootStorage));
 
             void Statement(IOperation operation)
             {
@@ -169,88 +176,8 @@ internal static class TransactionBoundaryProjector
                             throw new InvalidDataException("Receiver alias identity changed.");
                         break;
                     case IInvocationOperation call when receivers.IsUpdate(call):
-                    {
-                        Dictionary<string, int> RootStorage(IOperation? op) =>
-                            TransactionLocalReceivers.Symbol(op) is { } symbol &&
-                            receivers.Locations.TryGetValue(symbol, out var storage) ? storage :
-                                throw new InvalidDataException("Unbound receiver argument.");
-                        Apply(call, Lower, RootStorage);
+                        _ = composer.Call(call, Lower, composer.RootStorage);
                         break;
-
-                        void Apply(IInvocationOperation invocation, Func<IOperation, string> lowerArgument,
-                            Func<IOperation?, Dictionary<string, int>> callerStorage)
-                        {
-                            ChargeHelper();
-                            if (activeReceiverHelpers.Count >= 8 || !activeReceiverHelpers.Add(invocation.TargetMethod) ||
-                                !receivers.Updates.TryGetValue(invocation.TargetMethod, out var helperBody))
-                                throw new InvalidDataException("Recursive or unresolved receiver helper.");
-                            // Scalar arguments snapshot their SSA values in source order. Object arguments
-                            // retain the exact caller slot map, including aliases of this or another formal.
-                            var self = callerStorage(invocation.Instance);
-                            var objects = new Dictionary<IParameterSymbol, Dictionary<string, int>>(SymbolEqualityComparer.Default);
-                            var actuals = new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default);
-                            foreach (var actual in invocation.Arguments.OrderBy(a => a.Syntax.SpanStart))
-                            {
-                                var formal = actual.Parameter ?? throw new InvalidDataException("Missing helper parameter.");
-                                if (formal.Type.TypeKind == TypeKind.Class)
-                                    objects.Add(formal, callerStorage(actual.Value));
-                                else
-                                    actuals.Add(formal, lowerArgument(actual.Value));
-                            }
-                            Dictionary<string, int> Storage(IOperation? op) => op switch
-                            {
-                                IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance } => self,
-                                IParameterReferenceOperation p when objects.TryGetValue(p.Parameter, out var slotsForArgument)
-                                    => slotsForArgument,
-                                _ => throw new InvalidDataException("Unknown helper receiver storage.")
-                            };
-                            int Slot(IFieldReferenceOperation f) => receivers.ResolveField(Storage(f.Instance), f.Field);
-                            var rhs = new BehavioralScalarExpressionLowerer(Emit, new(SymbolEqualityComparer.Default),
-                                actuals, ct, expansionDepth: activeReceiverHelpers.Count, stateValues: op =>
-                                    op is IFieldReferenceOperation f ? fields[Slot(f)] : null);
-                            foreach (var update in helperBody)
-                            {
-                                ct.ThrowIfCancellationRequested();
-                                if (update is IInvocationOperation nested)
-                                {
-                                    Apply(nested, rhs.Lower, Storage);
-                                    continue;
-                                }
-                                var target = update switch
-                                {
-                                    ISimpleAssignmentOperation { IsRef: false } a => a.Target,
-                                    ICompoundAssignmentOperation { OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply, IsChecked: false,
-                                        IsLifted: false, OperatorMethod: null, InConversion.IsIdentity: true,
-                                        OutConversion.IsIdentity: true } a => a.Target,
-                                    IIncrementOrDecrementOperation { Kind: OperationKind.Increment, IsChecked: false,
-                                        IsLifted: false, OperatorMethod: null } a => a.Target,
-                                    _ => throw new InvalidDataException("Unsupported receiver effect.")
-                                };
-                                if (target is not IFieldReferenceOperation field)
-                                    throw new InvalidDataException("Unbound receiver field.");
-                                int index = Slot(field);
-                                var fieldType = Scalar(field.Type);
-                                if (update is ISimpleAssignmentOperation simple)
-                                    fields[index] = rhs.Lower(simple.Value);
-                                else
-                                {
-                                    if (field.Type?.SpecialType != SpecialType.System_Int32)
-                                        throw new InvalidDataException("Receiver compound updates require unchecked int.");
-                                    string delta = update is ICompoundAssignmentOperation add ? rhs.Lower(add.Value) :
-                                        Emit(BehavioralOpcode.Constant, [], fieldType, update, BigInteger.One, null, null);
-                                    var opcode = update switch
-                                    {
-                                        ICompoundAssignmentOperation { OperatorKind: BinaryOperatorKind.Subtract } => BehavioralOpcode.Subtract,
-                                        ICompoundAssignmentOperation { OperatorKind: BinaryOperatorKind.Multiply } => BehavioralOpcode.Multiply,
-                                        _ => BehavioralOpcode.Add
-                                    };
-                                    fields[index] = Emit(opcode, [fields[index], delta], fieldType,
-                                        update, null, null, null);
-                                }
-                            }
-                            activeReceiverHelpers.Remove(invocation.TargetMethod);
-                        }
-                    }
                     case ISimpleAssignmentOperation { IsRef: false, Target: ILocalReferenceOperation target } assign:
                         values[target.Local] = Lower(assign.Value);
                         break;

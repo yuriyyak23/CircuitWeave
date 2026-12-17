@@ -21,7 +21,8 @@ internal sealed class BehavioralScalarExpressionLowerer(
     Func<IOperation, string?>? stateValues = null,
     IReadOnlyDictionary<ILocalSymbol, IArrayCreationOperation>? constantTables = null,
     Func<string, BehavioralScalarType, IOperation, ImmutableArray<BigInteger>, string>? emitRom = null,
-    Func<IArrayElementReferenceOperation, string>? loadMemory = null)
+    Func<IArrayElementReferenceOperation, string>? loadMemory = null,
+    Func<IOperation, string?>? effectExpression = null)
 {
     private const int MaxOwnedHelperDepth = 8;
 
@@ -30,6 +31,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
         cancellationToken.ThrowIfCancellationRequested();
         if (operation.Type is null || RoslynBehavioralScalarBuilder.ScalarType(operation.Type) is not { } type)
             throw new BehavioralExpressionRefusalException("Only built-in scalar typed expressions are supported.");
+        if (effectExpression?.Invoke(operation) is { } composed) return composed;
         switch (operation)
         {
             case IArrayElementReferenceOperation element when loadMemory is not null:

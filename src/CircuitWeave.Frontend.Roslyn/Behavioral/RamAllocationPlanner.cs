@@ -125,6 +125,7 @@ internal static class RamAllocationPlanner
                     string destination = $"{write.TargetId}@{write.OutputVersion}";
                     Input(write.IndexValueId, destination);
                     Input(write.ValueId, destination);
+                    if (write.GuardValueId is { } guard) Input(guard, destination);
                     writes[write.TargetId] = ancestors;
                 }
                 else if (effect is BehavioralMemoryReadOperation read)

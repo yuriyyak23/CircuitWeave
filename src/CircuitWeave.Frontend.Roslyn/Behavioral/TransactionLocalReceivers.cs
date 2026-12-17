@@ -111,6 +111,7 @@ internal sealed class TransactionLocalReceivers
         bool BoundType(ITypeSymbol? type) => type?.TypeKind == TypeKind.Class &&
             result.Slots.Any(slot => SymbolEqualityComparer.Default.Equals(slot.Field.ContainingType, type));
 
+        bool MemoryType(ITypeSymbol? type) => type is IArrayTypeSymbol { IsSZArray: true, ElementType.SpecialType: SpecialType.System_Byte };
         foreach (var op in body.DescendantsAndSelf())
         {
             token.ThrowIfCancellationRequested();
@@ -120,7 +121,7 @@ internal sealed class TransactionLocalReceivers
             if (op.Parent is IFieldReferenceOperation read && result.IsField(read)) continue;
 
             if (op.Parent is IArgumentOperation { ArgumentKind: ArgumentKind.Explicit, Parameter: { RefKind: RefKind.None } formal,
-                    Parent: IInvocationOperation { Parent: IExpressionStatementOperation } outer } argument &&
+                    Parent: IInvocationOperation outer } argument &&
                 argument.Value == op && SymbolEqualityComparer.Default.Equals(formal.Type, op.Type) &&
                 Symbol(outer.Instance) is { } instance && result.Locations.ContainsKey(instance))
             {
@@ -128,7 +129,7 @@ internal sealed class TransactionLocalReceivers
                 continue;
             }
             if (op.Parent is not IInvocationOperation call || call.Instance != op ||
-                call.Parent is not IExpressionStatementOperation) throw Invalid();
+                call.TargetMethod.ReturnsVoid && call.Parent is not IExpressionStatementOperation) throw Invalid();
             CollectMethod(call.TargetMethod, op.Type, 0);
         }
         return result;
@@ -142,9 +143,10 @@ internal sealed class TransactionLocalReceivers
             if (result.Updates.Count >= 64) throw Invalid();
             active.Add(method);
             if (method is not { MethodKind: MethodKind.Ordinary, IsVirtual: false, IsStatic: false,
-                    IsOverride: false, IsGenericMethod: false, IsAsync: false, ReturnsVoid: true } ||
+                    IsOverride: false, IsGenericMethod: false, IsAsync: false, ReturnsByRef: false, ReturnsByRefReadonly: false } ||
+                (!method.ReturnsVoid && RoslynBehavioralScalarBuilder.ScalarType(method.ReturnType) is null) ||
                 method.GetAttributes().Length != 0 || method.Parameters.Any(p => p.RefKind != RefKind.None ||
-                    p.IsOptional || p.IsParams || !BoundType(p.Type) && RoslynBehavioralScalarBuilder.ScalarType(p.Type) is null) ||
+                    p.IsOptional || p.IsParams || !BoundType(p.Type) && !MemoryType(p.Type) && RoslynBehavioralScalarBuilder.ScalarType(p.Type) is null) ||
                 method.DeclaringSyntaxReferences is not [var site] || site.SyntaxTree != body.Syntax.SyntaxTree ||
                 compilation.GetSemanticModel(site.SyntaxTree).GetOperation(site.GetSyntax(token), token)
                     is not IMethodBodyOperation { BlockBody: { } block }) throw Invalid();
@@ -157,29 +159,27 @@ internal sealed class TransactionLocalReceivers
                 _ => false
             };
             var updates = ImmutableArray.CreateBuilder<IOperation>();
-            void CollectStatements(IBlockOperation statements)
+            if (block.DescendantsAndSelf().Count() > 512) throw Invalid();
+            foreach (var operation in block.DescendantsAndSelf())
             {
-                foreach (var statement in statements.Operations)
-                {
-                    if (statement is IBlockOperation group) { CollectStatements(group); continue; }
-                    if (statement is not IExpressionStatementOperation { Operation: var update } ||
-                        updates.Count >= 32 || update.DescendantsAndSelf().Any(x =>
-                        x is IPropertyReferenceOperation ||
-                            x is IInvocationOperation nested && (nested != update || !ObjectReference(nested.Instance) ||
-                                nested.Arguments.Length != nested.TargetMethod.Parameters.Length ||
-                                nested.Arguments.Any(a => a.ArgumentKind != ArgumentKind.Explicit || a.Parameter?.RefKind != RefKind.None ||
-                                    BoundType(a.Parameter.Type) && (!ObjectReference(a.Value) ||
-                                        !SymbolEqualityComparer.Default.Equals(a.Parameter.Type, a.Value.Type)))) ||
-                            x is IFieldReferenceOperation field && (!ObjectReference(field.Instance) ||
-                                !SymbolEqualityComparer.Default.Equals(field.Field.ContainingType, field.Instance!.Type))))
-                        throw Invalid();
-                    updates.Add(update);
-                }
+                token.ThrowIfCancellationRequested();
+                // Branch-local scalar graphs are speculated before Select. Faulting operations require
+                // explicit guarded control lowering and remain outside this bounded profile.
+                if (operation is IBinaryOperation { OperatorKind: BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder } ||
+                    operation is ILoopOperation or ITryOperation or IThrowOperation or IAwaitOperation or
+                    IPropertyReferenceOperation or IObjectCreationOperation)
+                    throw Invalid();
+                if (operation is IFieldReferenceOperation field && (!ObjectReference(field.Instance) ||
+                    !SymbolEqualityComparer.Default.Equals(field.Field.ContainingType, field.Instance!.Type))) throw Invalid();
+                if (operation is IInvocationOperation nested && (!ObjectReference(nested.Instance) ||
+                    nested.Arguments.Length != nested.TargetMethod.Parameters.Length ||
+                    nested.Arguments.Any(a => a.ArgumentKind != ArgumentKind.Explicit || a.Parameter?.RefKind != RefKind.None ||
+                        BoundType(a.Parameter.Type) && (!ObjectReference(a.Value) ||
+                            !SymbolEqualityComparer.Default.Equals(a.Parameter.Type, a.Value.Type))))) throw Invalid();
             }
-            CollectStatements(block);
-            if (updates.Count == 0) throw Invalid();
+            updates.AddRange(block.Operations);
             result.Updates.Add(method, updates.ToImmutable());
-            foreach (var nested in updates.OfType<IInvocationOperation>())
+            foreach (var nested in block.DescendantsAndSelf().OfType<IInvocationOperation>())
                 CollectMethod(nested.TargetMethod, nested.Instance!.Type, depth + 1);
             active.Remove(method);
         }

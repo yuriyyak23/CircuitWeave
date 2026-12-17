@@ -209,11 +209,12 @@ internal static class TransactionFsmMaterializer
                             value = Mux(matches[i], image[i], value, octet);
                         Define(read.ResultValueId, value, bank.Target.ElementType);
                         break;
-                    case BehavioralMemoryWriteOperation { GuardValueId: null } write
+                    case BehavioralMemoryWriteOperation write
                         when Reference(write.ValueId).Type == bank.Target.ElementType:
                         string next = Reference(write.ValueId).Wire;
                         for (int i = 0; i < image.Length; i++)
-                            image[i] = Mux(matches[i], next, image[i], octet);
+                            image[i] = Mux(write.GuardValueId is { } guard
+                                ? Op("and", bit, matches[i], Reference(guard).Wire) : matches[i], next, image[i], octet);
                         break;
                     default:
                         throw new InvalidDataException("Guarded effects must be represented by an explicit executing BIR block.");
@@ -363,8 +364,17 @@ internal static class TransactionFsmMaterializer
                         string Previous(string wire, int cell, string data)
                         {
                             if (dedicated.GetValueOrDefault(wire) is not HwMuxNode mux || mux.ResultType != octet ||
-                                mux.WhenTrue != data || dedicated.GetValueOrDefault(mux.Condition) is not HwOperationNode
-                                    { Opcode: "eq", Operands: [var address, var constant] } ||
+                                mux.WhenTrue != data) throw Invalid();
+                            string condition = mux.Condition;
+                            if (effect is BehavioralMemoryWriteOperation { GuardValueId: { } guard })
+                            {
+                                if (dedicated.GetValueOrDefault(condition) is not HwOperationNode
+                                    { Opcode: "and", Operands: [var match, var enable] } ||
+                                    enable != frame[guard].Wire) throw Invalid();
+                                condition = match;
+                            }
+                            if (dedicated.GetValueOrDefault(condition) is not HwOperationNode
+                                { Opcode: "eq", Operands: [var address, var constant] } ||
                                 address != frame[effect.IndexValueId].Wire || constant != addresses[cell]) throw Invalid();
                             return mux.WhenFalse;
                         }

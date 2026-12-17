@@ -207,16 +207,34 @@ public sealed partial class BoundedRoslynHardwareFrontend
             foreach (BasicBlock block in sourceBlocks)
             {
                 var accesses = new List<HwMemoryAccessV1>();
+                // A helper's array formals denote the caller's storage. In particular, two
+                // formals may resolve to the same root parameter and must share its SSA bank.
+                var arrayBindings = new Dictionary<IParameterSymbol, IParameterSymbol>(SymbolEqualityComparer.Default);
+                var scalarActuals = new Dictionary<IParameterSymbol, IOperation>(SymbolEqualityComparer.Default);
+                var activeHelpers = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+                IParameterSymbol? RootArray(IOperation operation) => operation is IParameterReferenceOperation
+                    { Parameter.Type: IArrayTypeSymbol { IsSZArray: true, ElementType.SpecialType: SpecialType.System_Byte } } reference
+                    ? arrayBindings.TryGetValue(reference.Parameter, out var root) ? root :
+                        SymbolEqualityComparer.Default.Equals(reference.Parameter.ContainingSymbol, method)
+                            ? reference.Parameter : null
+                    : null;
                 bool Access(IArrayElementReferenceOperation element, HwMemoryAccessKind kind)
                 {
-                    if (element.ArrayReference is not IParameterReferenceOperation reference ||
+                    if (RootArray(element.ArrayReference) is not { } root ||
                         element.Indices is not [var address])
                         return false;
-                    if (!SymbolEqualityComparer.Default.Equals(reference.Parameter, memory))
-                        return admittedMemoryParameters?.Contains(reference.Parameter) == true;
+                    if (!SymbolEqualityComparer.Default.Equals(root, memory))
+                        return admittedMemoryParameters?.Contains(root) == true;
+                    // Resolve a by-value scalar formal only when its actual is a proven
+                    // constant. Other indices must independently satisfy the existing bounds.
+                    IOperation boundedAddress = address;
+                    var seen = new HashSet<IParameterSymbol>(SymbolEqualityComparer.Default);
+                    while (boundedAddress is IParameterReferenceOperation parameter &&
+                        seen.Add(parameter.Parameter) && scalarActuals.TryGetValue(parameter.Parameter, out var actual))
+                        boundedAddress = actual;
                     if (accesses.Count >= 512) return false;
                     ulong offset = 0, length = 1;
-                    if (address.ConstantValue is { HasValue: true, Value: int index })
+                    if (boundedAddress.ConstantValue is { HasValue: true, Value: int index })
                     {
                         if (index < 0 || (ulong)index >= view.Extent) return false;
                         offset = (ulong)index;
@@ -235,7 +253,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         predicate.Left.ToString() == induction.Local.Name &&
                         int.TryParse(predicate.Right.ToString(), out int bound) && bound > 0 && (ulong)bound <= view.Extent)
                         length = (ulong)bound;
-                    else if (TryMaskedAddress(address, view.Extent, out _, out var mask))
+                    else if (TryMaskedAddress(boundedAddress, view.Extent, out _, out var mask))
                         length = (ulong)mask + 1;
                     else return false;
                     string id = exact.SymbolDigest + "/" + ids[block] + "/" +
@@ -252,28 +270,47 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     switch (operation)
                     {
                         case ISimpleAssignmentOperation { IsRef: false, Target: IArrayElementReferenceOperation target } write:
-                            // Admitted addresses are side-effect-free. The store follows all RHS effects.
-                            return Visit(write.Value, depth + 1) && Access(target, HwMemoryAccessKind.Write);
+                            // Match C# evaluation order: the address precedes the value,
+                            // and the write follows both. Bounds are checked by Access.
+                            return target.Indices.All(index => Visit(index, depth + 1)) &&
+                                Visit(write.Value, depth + 1) && Access(target, HwMemoryAccessKind.Write);
                         case IArrayElementReferenceOperation read:
-                            return Access(read, HwMemoryAccessKind.Read);
+                            return read.Indices.All(index => Visit(index, depth + 1)) &&
+                                Access(read, HwMemoryAccessKind.Read);
                         case ISimpleAssignmentOperation { IsImplicit: true, Target: ILocalReferenceOperation created,
                             Value: IObjectCreationOperation or ILocalReferenceOperation or IParameterReferenceOperation } when receivers?.Locations.ContainsKey(created.Local) == true:
                             return true;
-                        case IFieldReferenceOperation field when receivers?.IsField(field) == true:
+                        case IFieldReferenceOperation field when receivers?.IsField(field) == true || activeHelpers.Count != 0:
                             return true;
-                        case IInvocationOperation call when receivers?.IsUpdate(call) == true ||
-                            call.Instance is null && helpers?.ContainsKey(call.TargetMethod) == true:
-                            // All effects occur in the by-value arguments, evaluated in caller order.
+                        case IInvocationOperation call when receivers?.Updates.ContainsKey(call.TargetMethod) == true:
+                            return VisitHelper(call, depth + 1);
+                        case IInvocationOperation call when call.Instance is null && helpers?.ContainsKey(call.TargetMethod) == true:
                             return call.Arguments.OrderBy(a => a.Syntax.SpanStart).All(a =>
                                 a.ArgumentKind == ArgumentKind.Explicit && a.Parameter?.RefKind == RefKind.None &&
                                 Visit(a.Value, depth + 1));
+                        case IConditionalOperation { WhenTrue: { } yes, WhenFalse: { } no } conditional when activeHelpers.Count != 0:
+                            return Visit(conditional.Condition, depth + 1) && Visit(yes, depth + 1) && Visit(no, depth + 1);
+                        case ISimpleAssignmentOperation { IsRef: false, Target: IFieldReferenceOperation field } assign
+                            when activeHelpers.Count != 0:
+                            return Visit(assign.Value, depth + 1);
+                        case ICompoundAssignmentOperation { Target: IFieldReferenceOperation } compound when activeHelpers.Count != 0:
+                            return Visit(compound.Value, depth + 1);
+                        case IIncrementOrDecrementOperation { Target: IFieldReferenceOperation } when activeHelpers.Count != 0:
+                            return true;
+                        case IBinaryOperation { OperatorMethod: null, IsLifted: false,
+                            OperatorKind: BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr } shortCircuit
+                            when receivers is not null:
+                            // Roslyn CFG normally expands root short-circuit control. Helper composition
+                            // retains branch-local field effects and joins their SSA values explicitly.
+                            return Visit(shortCircuit.LeftOperand, depth + 1) && Visit(shortCircuit.RightOperand, depth + 1);
                         case IFlowCaptureOperation capture:
                             return Visit(capture.Value, depth + 1);
                         case IFlowCaptureReferenceOperation:
                             // The definition was already visited at its ordered source point.
                             return true;
                         case IParameterReferenceOperation parameter:
-                            return !SymbolEqualityComparer.Default.Equals(parameter.Parameter, memory);
+                            return RootArray(parameter) is null &&
+                                !SymbolEqualityComparer.Default.Equals(parameter.Parameter, memory);
                         case IVariableDeclaratorOperation local when local.Symbol.RefKind == RefKind.None &&
                             Behavioral.RoslynBehavioralScalarBuilder.ScalarType(local.Symbol.Type) is not null:
                         case ISimpleAssignmentOperation { IsRef: false, Target: ILocalReferenceOperation }:
@@ -295,6 +332,99 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         default:
                             return false;
                     }
+                }
+
+                bool VisitHelper(IInvocationOperation call, int depth)
+                {
+                    if (receivers is null || depth > 64 || activeHelpers.Count >= 8 ||
+                        activeHelpers.Contains(call.TargetMethod) || !receivers.Updates.TryGetValue(call.TargetMethod, out var helperBody))
+                        return false;
+                    var arrays = new List<IParameterSymbol>();
+                    var scalars = new List<IParameterSymbol>();
+                    var pendingArrays = new List<(IParameterSymbol Formal, IParameterSymbol Root)>();
+                    var pendingScalars = new List<(IParameterSymbol Formal, IOperation Value)>();
+                    try
+                    {
+                        // Resolve actuals before entering the callee. Object references carry
+                        // storage identity and have no evaluation effects in this profile.
+                        foreach (var actual in call.Arguments.OrderBy(a => a.Syntax.SpanStart))
+                        {
+                            if (actual.ArgumentKind != ArgumentKind.Explicit || actual.Parameter is not { RefKind: RefKind.None } formal)
+                                return false;
+                            if (formal.Type is IArrayTypeSymbol { IsSZArray: true, ElementType.SpecialType: SpecialType.System_Byte })
+                            {
+                                if (RootArray(actual.Value) is not { } root ||
+                                    !SymbolEqualityComparer.Default.Equals(root, memory) && admittedMemoryParameters?.Contains(root) != true)
+                                    return false;
+                                pendingArrays.Add((formal, root));
+                            }
+                            else if (formal.Type.TypeKind == TypeKind.Class)
+                            {
+                                if (Behavioral.TransactionLocalReceivers.Symbol(actual.Value) is null &&
+                                    actual.Value is not IInstanceReferenceOperation) return false;
+                            }
+                            else
+                            {
+                                if (!Visit(actual.Value, depth + 1)) return false;
+                                pendingScalars.Add((formal, actual.Value));
+                            }
+                        }
+                        foreach (var binding in pendingArrays)
+                        {
+                            arrayBindings.Add(binding.Formal, binding.Root);
+                            arrays.Add(binding.Formal);
+                        }
+                        foreach (var binding in pendingScalars)
+                        {
+                            scalarActuals.Add(binding.Formal, binding.Value);
+                            scalars.Add(binding.Formal);
+                        }
+                        activeHelpers.Add(call.TargetMethod);
+                        try { return Execute(helperBody, depth + 1, call.TargetMethod.ReturnsVoid, out _); }
+                        finally { activeHelpers.Remove(call.TargetMethod); }
+                    }
+                    finally
+                    {
+                        foreach (var formal in arrays) arrayBindings.Remove(formal);
+                        foreach (var formal in scalars) scalarActuals.Remove(formal);
+                    }
+                }
+
+                // Keep the same structured expansion order as TransactionHelperComposer.
+                // A branch includes the continuation on both paths. Each early return
+                // terminates that path, including void returns.
+                bool Execute(IEnumerable<IOperation> statements, int depth, bool returnsVoid, out bool returned)
+                {
+                    returned = false;
+                    if (depth > 64 || --budget < 0) return false;
+                    IEnumerable<IOperation> Flatten(IOperation op) => op is IBlockOperation block
+                        ? block.Operations.SelectMany(Flatten) : new[] { op };
+                    var ordered = statements.SelectMany(Flatten).ToArray();
+                    for (int i = 0; i < ordered.Length; i++)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        if (--budget < 0) return false;
+                        IOperation statement = ordered[i];
+                        if (statement is IExpressionStatementOperation expression) statement = expression.Operation;
+                        if (statement is IReturnOperation ret)
+                        {
+                            returned = true;
+                            return ret.ReturnedValue is null || Visit(ret.ReturnedValue, depth + 1);
+                        }
+                        if (statement is IConditionalOperation { WhenTrue: { } yes } branch)
+                        {
+                            if (!Visit(branch.Condition, depth + 1)) return false;
+                            var continuation = ordered.Skip(i + 1).ToArray();
+                            if (!Execute(new[] { yes }.Concat(continuation), depth + 1, returnsVoid, out var left) ||
+                                !Execute((branch.WhenFalse is { } no ? new[] { no } : Array.Empty<IOperation>())
+                                    .Concat(continuation), depth + 1, returnsVoid, out var right) || left != right) return false;
+                            returned = left;
+                            return true;
+                        }
+                        if (!Visit(statement, depth + 1)) return false;
+                    }
+                    returned = returnsVoid;
+                    return true;
                 }
 
                 foreach (IOperation operation in block.Operations)

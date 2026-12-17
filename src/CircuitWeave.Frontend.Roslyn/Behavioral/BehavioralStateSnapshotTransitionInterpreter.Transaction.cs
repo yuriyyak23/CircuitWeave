@@ -168,9 +168,11 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                     case BehavioralMemoryReadOperation { GuardValueId: null, HoldValueId: null } read:
                         Define(read.ResultValueId, target.ElementType, bank.Elements[(int)index]);
                         break;
-                    case BehavioralMemoryWriteOperation { GuardValueId: null } write:
-                        banks[target.Id] = new(write.OutputVersion, checked(bank.Writes + 1),
-                            bank.Elements.SetItem((int)index, checked((byte)Read(write.ValueId))));
+                    case BehavioralMemoryWriteOperation write:
+                        bool enabled = write.GuardValueId is null || Read(write.GuardValueId) != 0;
+                        banks[target.Id] = enabled ? new(write.OutputVersion, checked(bank.Writes + 1),
+                            bank.Elements.SetItem((int)index, checked((byte)Read(write.ValueId)))) :
+                            bank with { SsaVersion = write.OutputVersion };
                         break;
                     default:
                         throw new InvalidDataException("Transaction guards require explicit CFG edges.");

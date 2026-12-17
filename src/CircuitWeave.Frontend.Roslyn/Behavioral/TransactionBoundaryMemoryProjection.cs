@@ -37,24 +37,26 @@ internal sealed class TransactionBoundaryMemoryProjection
         }
     }
 
-    internal void Read(IArrayElementReferenceOperation element, string index, string result, int order)
+    internal void Read(IArrayElementReferenceOperation element, string index, string result, int order, IParameterSymbol? backing = null)
     {
-        var (region, row) = Consume(element, HwMemoryAccessKind.Read);
+        var (region, row) = Consume(element, HwMemoryAccessKind.Read, backing);
         operations.Add(new BehavioralMemoryReadOperation(order, blockId!, region.Id, index,
             region.Numbers[row.VersionBefore], result));
     }
 
-    internal void Write(IArrayElementReferenceOperation element, string index, string value, int order)
+    internal void Write(IArrayElementReferenceOperation element, string index, string value, int order,
+        IParameterSymbol? backing = null, string? guard = null)
     {
-        var (region, row) = Consume(element, HwMemoryAccessKind.Write);
+        var (region, row) = Consume(element, HwMemoryAccessKind.Write, backing);
         operations.Add(new BehavioralMemoryWriteOperation(order, blockId!, region.Id, index,
-            region.Numbers[row.VersionBefore], region.Numbers[row.VersionAfter], value));
+            region.Numbers[row.VersionBefore], region.Numbers[row.VersionAfter], value) { GuardValueId = guard });
     }
 
-    private (Region Region, HwMemorySsaAccessV1 Row) Consume(IArrayElementReferenceOperation element, HwMemoryAccessKind kind)
+    private (Region Region, HwMemorySsaAccessV1 Row) Consume(IArrayElementReferenceOperation element, HwMemoryAccessKind kind, IParameterSymbol? backing)
     {
-        if (blockId is null || element.ArrayReference is not IParameterReferenceOperation parameter ||
-            !regions.TryGetValue(parameter.Parameter, out var region) || region.Block is not { } block ||
+        backing ??= (element.ArrayReference as IParameterReferenceOperation)?.Parameter;
+        if (blockId is null || backing is null ||
+            !regions.TryGetValue(backing, out var region) || region.Block is not { } block ||
             region.Cursor >= block.Accesses.Count)
             throw new InvalidDataException("Memory operation lacks an exact source binding.");
         var access = block.Accesses[region.Cursor++];
