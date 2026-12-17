@@ -114,8 +114,10 @@ internal static class RamAllocationPlanner
             if (block.Condition is { } condition) Use(condition, $"branch:{block.Id}");
             foreach (string value in block.ReturnValues) Use(value, "cw_result");
         }
-        if (candidates.Count < 2 || candidates.Values.GroupBy(c => c.Opcode).Any(g => g.Select(c => (c.Type.Width, c.Type.IsSigned)).Distinct().Count() != 1))
-            throw Unavailable("Sharing requires compatible operations in different FSM phases.");
+        if (candidates.Count < 2)
+            throw Unavailable("Requested capacity cannot be met because fewer than two matching operations occur in the BIR.");
+        if (candidates.Values.GroupBy(c => c.Opcode).Any(g => g.Select(c => (c.Type.Width, c.Type.IsSigned)).Distinct().Count() != 1))
+            throw Unavailable("Requested capacity cannot be met because matching operations have incompatible width or signedness.");
 
         if (opcode == "mul3" && candidates.Values.Any(c => c.Type.Width is not (32 or 64)))
             throw new InvalidDataException("Split MUL requires 32- or 64-bit wrapping operands.");
@@ -180,7 +182,8 @@ internal static class RamAllocationPlanner
                 groups.Add(group);
             }
         }
-        if (groups.Count == 0 || combined && groups.Select(g => g[0].Opcode).Distinct().Count() != 2) throw Unavailable("No independent cross-phase pair for requested RAM unit.");
+        if (groups.Count == 0 || combined && groups.Select(g => g[0].Opcode).Distinct().Count() != 2)
+            throw Unavailable("Requested capacity cannot be met: no independent operations in distinct phases satisfy the channel policy.");
         var units = groups.Select((group, i) =>
         {
             string prefix = groups.Count == 1 ? "cw_ram_share_operand_" : $"cw_ram_share_operand_{i}_";
@@ -211,8 +214,17 @@ internal static class RamAllocationPlanner
             return retained;
         }
         var plan = new RamAllocationPlan(pin, opcode, phases, banks, units);
-        if (!plan.TryReservations(out _))
-            throw Unavailable("RAM sharing cannot satisfy the requested channel capacity and issue constraints.");
+        if (!plan.TryReservations(out var reservations))
+            throw Unavailable("Requested capacity violates the phase-derived occupancy or issue-interval reservation constraints.");
+        if (sized)
+        {
+            var pools = plan.ChannelPools();
+            if (pools.Length != 2 || pools[0].Capacity != addCount || pools[1].Capacity != mulCount)
+                throw Unavailable("Requested addN,mulM capacity cannot be represented by the bound physical channels.");
+            foreach (var pool in pools)
+                if (pool.PeakConcurrentIssues > pool.Capacity)
+                    throw Unavailable($"Requested {pool.Opcode} capacity {pool.Capacity} is below the maximum simultaneous issue demand {pool.PeakConcurrentIssues}.");
+        }
         return plan;
     }
 

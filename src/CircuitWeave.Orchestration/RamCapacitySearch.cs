@@ -50,6 +50,16 @@ public sealed record RamCapacitySearch(int AddMin, int AddMax, int MulMin, int M
 /// split-product support arithmetic. These counts do not predict mapped DSP usage.</summary>
 public sealed record RamPhysicalBudget(int Add, int Mul)
 {
+    public static RamPhysicalBudget? Parse(string? text)
+    {
+        if (text?.Split(',') is not [var add, var mul] || !add.StartsWith("add", StringComparison.Ordinal) ||
+            !mul.StartsWith("mul", StringComparison.Ordinal) ||
+            !int.TryParse(add.AsSpan(3), NumberStyles.None, CultureInfo.InvariantCulture, out int a) ||
+            !int.TryParse(mul.AsSpan(3), NumberStyles.None, CultureInfo.InvariantCulture, out int m) ||
+            text != FormattableString.Invariant($"add{a},mul{m}")) return null;
+        return new(a, m);
+    }
+
     public bool Allows(RamPhysicalBudget usage) => Add >= usage.Add && Mul >= usage.Mul;
     public static RamPhysicalBudget Count(CircuitWeave.HWIR.HwModule module)
     {

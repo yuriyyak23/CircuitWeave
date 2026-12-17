@@ -183,7 +183,7 @@ internal sealed partial class CSharpHlsCompileService
         if (optional.Keys.Any(key => key is not ("--generator-attestation-public-key" or "--generator-attestation-public-key-sha256" or
                     "--generator-attestation-key-id" or "--producer-image-sha256" or "--producer-source-snapshot-sha256" or
                     "--capture-receipt" or "--capture-receipt-sha256" or "--packed-state" or "--packed-state-sha256" or "--schedule" or "--schedule-sha256" or "--clocked-rtl" or "--prototype-rtl-profile" or "--prototype-rtl-profile-sha256" or "--prototype-rtl-run-id" or
-                    "--bridge-workspace" or "--bridge-key-file" or "--bridge-retention-manifest" or "--bridge-retention-sha256" or "--bridge-collect" or "--stage-store" or "--resume-stage" or "--schedule-store" or "--resume-schedule" or "--compare-forwarding" or "--snapshot-input" or "--stop-after" or "--result-format" or "--source-display-root" or "--schedule-circt" or "--validation-mode" or "--run-policy-session" or "--run-policy-result" or "--temporal-unit" or "--architecture" or "--architecture-unit")))
+                    "--bridge-workspace" or "--bridge-key-file" or "--bridge-retention-manifest" or "--bridge-retention-sha256" or "--bridge-collect" or "--stage-store" or "--resume-stage" or "--schedule-store" or "--resume-schedule" or "--compare-forwarding" or "--snapshot-input" or "--stop-after" or "--result-format" or "--source-display-root" or "--schedule-circt" or "--validation-mode" or "--run-policy-session" or "--run-policy-result" or "--temporal-unit" or "--architecture" or "--architecture-unit" or "--ram-operator-budget")))
             return new(CompilerOutcome.Refused, null, true);
         return await new CSharpHlsCompileService(token).ExecuteAsync(input, optional).ConfigureAwait(false);
     }
@@ -261,6 +261,10 @@ internal sealed partial class CSharpHlsCompileService
         string[]? capacities = architecture == "ram-variants" && capacitySearch is null
             ? (architectureUnit ?? HardwareCompiler.DefaultRamVariantCapacity).Split('/')
             : null;
+        var requestedBudget = RamPhysicalBudget.Parse(optional.GetValueOrDefault("--ram-operator-budget"));
+        if (optional.ContainsKey("--ram-operator-budget") && (requestedBudget is null || architecture != "ram-variants" ||
+            optional.GetValueOrDefault("--stop-after") != "hwir"))
+            return new(CompilerOutcome.Refused, "RAM operator budgets require ram-variants and --stop-after hwir.", true);
         bool ramStageOnly = optional.ContainsKey("--stop-after") && optional.ContainsKey("--stage-store");
         if (architecture is not ("fixed" or "temporal" or "fsm" or "ram-variants") ||
             (architecture == "ram-variants"
@@ -442,7 +446,7 @@ internal sealed partial class CSharpHlsCompileService
                     {
                         exploration = await domain.ExploreRamVariantsAsync(memory, checkpointStore!,
                             stageResume?.ToLowerInvariant(), _token, emitRtl: stopAfter is null,
-                            capacities: capacities, search: capacitySearch).ConfigureAwait(false);
+                            capacities: capacities, search: capacitySearch, budget: requestedBudget).ConfigureAwait(false);
                     }
                     catch (RamVariantBackendException failure)
                     {
@@ -450,6 +454,21 @@ internal sealed partial class CSharpHlsCompileService
                             failure.ArchitectureCheckpoint, failure.HwirCheckpoint, failure.Selection);
                     }
                     var variants = exploration.Variants;
+                    if (requestedBudget is not null)
+                    {
+                        // v5 publications require the base triple. A budget can remove any or all rows.
+                        // Expose this capability through a distinct, stage-only response.
+                        return new(variants.IsEmpty ? CompilerOutcome.Refused : CompilerOutcome.CandidateOnly,
+                            JsonSerializer.Serialize(new
+                            {
+                                schema = "circuitweave.ram-budget-exploration/v1",
+                                status = variants.IsEmpty ? "Infeasible" : "CandidateOnly",
+                                requestSha256, snapshotSha256 = parsed.SnapshotDigest,
+                                requestedBudget, capacitySearch, requestedChannels = capacities,
+                                variants, infeasible = exploration.Infeasible,
+                                publication = "NotRun", verification = "NotRun"
+                            }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
+                    }
                     var publications = new List<JsonElement>(variants.Length);
                     var invocation = Guid.NewGuid();
                     string? setManifest = null, setManifestSha256 = null;

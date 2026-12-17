@@ -96,6 +96,8 @@ internal sealed class TransactionLocalReceivers
             else throw Invalid();
         }
         if (result.Locations.Count == 0) return result;
+        // A receiver may be hidden below conversions, conditionals, or argument wrappers.
+        // Inspect every reference to a bound identity and admit only the uses modeled below.
         foreach (var op in body.DescendantsAndSelf())
         {
             token.ThrowIfCancellationRequested();
@@ -103,6 +105,9 @@ internal sealed class TransactionLocalReceivers
             if (op.Parent is IVariableInitializerOperation { Parent: IVariableDeclaratorOperation alias } &&
                 result.Locations.ContainsKey(alias.Symbol)) continue;
             if (op.Parent is IFieldReferenceOperation read && result.IsField(read)) continue;
+            if (op.Parent is IArgumentOperation) throw Invalid();
+            if (op.Parent is IConversionOperation conversion && conversion.Conversion.IsIdentity &&
+                conversion.Parent is IVariableInitializerOperation) continue;
             if (op.Parent is not IInvocationOperation call || call.Instance != op ||
                 call.Parent is not IExpressionStatementOperation) throw Invalid();
             var method = call.TargetMethod;

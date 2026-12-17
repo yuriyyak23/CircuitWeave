@@ -9,3 +9,4 @@ StraightLineScheduleEntryChecks.Run();
 TypedStateSnapshotCommitEntryChecks.Run();
 RamWiringChecks.Run();
 await RamVariantPipelineChecks.Run();
+await StatefulRamMilestoneChecks.Run();
