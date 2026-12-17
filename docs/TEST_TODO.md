@@ -202,3 +202,7 @@ Inputs: pinned Core request/capture and original BIR with a conditional expressi
 ## upd8 · RTL и публикации RAM variant set
 
 Запустить штатный produce с закреплённым cyclic request, --architecture ram-variants --stage-store DIR --resume-stage BIR --result-format compilation-v1. Сверить три отдельных manifest, общий BIR и request/snapshot, адреса Architecture/HWIR, digest RTL и связи allocation, architecture lineage и loop witness каждого варианта. Повторить при отказе эмиттера и отмене во время подготовки. До первого commit должны быть готовы все три RTL. При отказе во время публикации проверить, что каждый завершённый manifest остаётся целостным. Публикации атомарны по отдельности. Независимое сравнение RTL остаётся отдельным долгом.
+
+## upd8 · Атомарная публикация набора RAM/FSM
+
+Через produce с ram-variants, BIR resume и compilation-v1 опубликовать набор дважды. Проверить общий ram-variants-<requestSha256>.json, digest ответа, отдельный каталог поколения, три дочерних manifest и их HWIR/RTL, allocation, loop-bound и architecture lineage pins. В параллельных запусках читатель должен видеть целое поколение. Прервать эмиссию, запись каждого дочернего manifest и общий commit до File.Move. Старый общий manifest и все указанные им файлы должны оставаться побайтово прежними. После успешного File.Move отмена не отзывает commit. Проверить подмену дочернего manifest, запрет reparse point и сохранность одиночной публикации. Незавершённые поколения могут остаться на диске, их сборка мусора вне этого среза.

@@ -56,12 +56,49 @@ internal sealed partial class CSharpHlsCompileService
         }));
     }
 
-    private static JsonElement ReadVariantPublication(CSharpHlsCompileResponse response)
+    private static JsonElement ReadVariantPublication(CSharpHlsCompileResponse response, RamVariantCheckpoint variant,
+        string request, string snapshot, string workspace)
     {
-        if (response.Outcome != CompilerOutcome.CandidateOnly || response.Payload is null)
+        if (response.Outcome != CompilerOutcome.CandidateOnly || response.Publication != PublicationOutcome.Committed || response.Payload is null)
             throw new InvalidDataException("RAM variant publication did not commit.");
         using var document = JsonDocument.Parse(response.Payload);
-        return document.RootElement.Clone();
+        var root = document.RootElement;
+        string expected = Path.Combine(workspace, "studio.project.json");
+        if (root.GetProperty("publication").GetString() != expected ||
+            root.GetProperty("requestSha256").GetString() != request ||
+            root.GetProperty("snapshotSha256").GetString() != snapshot ||
+            root.GetProperty("hwirSha256").GetString() != variant.HwirSha256 ||
+            root.GetProperty("manifestSha256").GetString() != Sha(File.ReadAllBytes(expected)))
+            throw new InvalidDataException("RAM variant manifest pins differ from the committed candidate.");
+        var artifacts = root.GetProperty("artifacts").EnumerateArray()
+            .ToDictionary(a => a.GetProperty("id").GetString()!, a => a.GetProperty("sha256").GetString());
+        if (variant.RtlSha256 is null || artifacts.GetValueOrDefault("transition-rtl") != variant.RtlSha256 ||
+            artifacts.GetValueOrDefault("transition-design") != variant.HwirSha256 ||
+            new[] { "ram-allocation", "ram-loop-bound", "ram-architecture-lineage" }
+                .Any(id => !Digest(artifacts.GetValueOrDefault(id) ?? "")))
+            throw new InvalidDataException("RAM variant artifact pins or lineage are incomplete.");
+        return root.Clone();
+    }
+
+    private static void CommitVariantSet(string path, byte[] manifest, CancellationToken token)
+    {
+        string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                stream.Write(manifest);
+                stream.Flush(flushToDisk: true);
+            }
+            token.ThrowIfCancellationRequested();
+            File.Move(temporary, path, overwrite: true);
+        }
+        finally
+        {
+            try { File.Delete(temporary); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
     }
 
     private async Task<CSharpHlsCompileResponse> PublishTransitionAsync<TProfile>(CompilationResult<TProfile> compilation,

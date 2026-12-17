@@ -423,14 +423,23 @@ internal sealed partial class CSharpHlsCompileService
                     var variants = await domain.CompileRamVariantsAsync(memory, new CompilerStageStore(stagePath!),
                         birCheckpoint, _token, emitRtl: stopAfter is null).ConfigureAwait(false);
                     var publications = new List<JsonElement>(variants.Length);
+                    var invocation = Guid.NewGuid();
+                    string? setManifest = null, setManifestSha256 = null;
                     if (stopAfter is null)
                     {
+                        string workspace = Path.GetFullPath(inputSpec.Workspace);
+                        if ((File.GetAttributes(workspace) & FileAttributes.ReparsePoint) != 0)
+                            throw new InvalidDataException("RAM variant set workspace cannot be a reparse point.");
+                        string generation = Path.Combine(workspace, $"ram-set-{invocation:N}");
+                        var generationFolder = Directory.CreateDirectory(generation);
+                        if ((generationFolder.Attributes & FileAttributes.ReparsePoint) != 0)
+                            throw new InvalidDataException("RAM variant generation cannot be a reparse point.");
                         foreach (var item in variants)
                         {
                             _token.ThrowIfCancellationRequested();
                             var variantOutcome = item.Candidate ?? throw new InvalidDataException("Missing RAM variant candidate.");
                             string suffix = item.Selection == "add,mul" ? "add-mul" : item.Selection;
-                            string variantWorkspace = Path.Combine(inputSpec.Workspace, $"ram-{requestSha256}-{suffix}");
+                            string variantWorkspace = Path.Combine(generation, suffix);
                             var folder = Directory.CreateDirectory(variantWorkspace);
                             if ((folder.Attributes & FileAttributes.ReparsePoint) != 0)
                                 throw new InvalidDataException("RAM variant workspace cannot be a reparse point.");
@@ -439,16 +448,28 @@ internal sealed partial class CSharpHlsCompileService
                                 true, null, null, memoryBirCheckpointSha256: item.BirCheckpointSha256,
                                 ramBirSha256: item.BirSha256, ramSharedOpcode: variantOutcome.Profile.Allocation!.Opcode,
                                 variantCheckpoint: item, publicationSuffix: suffix).ConfigureAwait(false);
-                            publications.Add(ReadVariantPublication(response));
+                            if (response.Publication != PublicationOutcome.Committed)
+                                return response;
+                            publications.Add(ReadVariantPublication(response, item, requestSha256, parsed.SnapshotDigest!, variantWorkspace));
                         }
+                        setManifest = Path.Combine(workspace, $"ram-variants-{requestSha256}.json");
                     }
-                    return new(CompilerOutcome.CandidateOnly, JsonSerializer.Serialize(new
+                    var report = new
                     {
-                        schema = "circuitweave.ram-variant-set/v1", status = "CandidateOnly", invocation = Guid.NewGuid(),
+                        schema = "circuitweave.ram-variant-set/v1", status = "CandidateOnly", invocation,
                         requestSha256, snapshotSha256 = parsed.SnapshotDigest, producerImageSha256,
                         producerSourceSnapshotSha256, companionSha256 = request.Companion.Sha256,
                         variants, publications, publication = stopAfter is null ? "Committed" : "NotRun", verification = "NotRun"
-                    }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
+                    };
+                    var wire = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+                    if (setManifest is null)
+                        return new(CompilerOutcome.CandidateOnly, JsonSerializer.Serialize(report, wire));
+
+                    byte[] manifest = JsonSerializer.SerializeToUtf8Bytes(report, wire);
+                    setManifestSha256 = Sha(manifest);
+                    string payload = JsonSerializer.Serialize(new { setManifest, setManifestSha256, report }, wire);
+                    CommitVariantSet(setManifest, manifest, _token);
+                    return new(CompilerOutcome.CandidateOnly, payload, Publication: PublicationOutcome.Committed);
                 }
                 HardwareRamAnalysis analysis;
                 string? memoryBirCheckpointSha256 = null;
