@@ -125,7 +125,19 @@ internal sealed partial class CSharpHlsCompileService
                     "--capture-receipt" or "--capture-receipt-sha256" or "--packed-state" or "--packed-state-sha256" or "--schedule" or "--schedule-sha256" or "--clocked-rtl" or "--prototype-rtl-profile" or "--prototype-rtl-profile-sha256" or "--prototype-rtl-run-id" or
                     "--bridge-workspace" or "--bridge-key-file" or "--bridge-retention-manifest" or "--bridge-retention-sha256" or "--bridge-collect" or "--stage-store" or "--resume-stage" or "--schedule-store" or "--resume-schedule" or "--compare-forwarding" or "--snapshot-input" or "--stop-after" or "--result-format" or "--source-display-root" or "--schedule-circt" or "--validation-mode" or "--run-policy-session" or "--run-policy-result" or "--temporal-unit" or "--architecture" or "--architecture-unit" or "--ram-operator-budget")))
             return new(CompilerOutcome.Refused, null, true);
-        return await new CSharpHlsCompileService(token).ExecuteAsync(input, optional).ConfigureAwait(false);
+        try
+        {
+            var response = await new CSharpHlsCompileService(token).ExecuteAsync(input, optional).ConfigureAwait(false);
+            if (response.Outcome == CompilerOutcome.CandidateOnly &&
+                response.Publication != (optional.ContainsKey("--stop-after") ? PublicationOutcome.NotRun : PublicationOutcome.Committed))
+                throw new InvalidDataException("The requested execution scope and publication outcome disagree.");
+            return response;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return new(CompilerOutcome.Cancelled, JsonSerializer.Serialize(new
+                { status = "Cancelled", publication = "NotRun", verification = "NotRun" }), true);
+        }
     }
 
     private static async Task<byte[]> ReadRequestAsync(string path, CancellationToken token, int maximum = CSharpHlsRequestReaderV2.MaxRequestBytes)
@@ -1136,6 +1148,7 @@ internal sealed partial class CSharpHlsCompileService
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or JsonException or HwCanonicalException)
         {
+            _token.ThrowIfCancellationRequested();
             return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS2003", message = ex.Message }), true);
         }
     }

@@ -115,7 +115,7 @@ internal static class CSharpHlsPublicationService
                 Publication: PublicationOutcome.Committed),
             PublicationOutcome.Cancelled => new(CompilerOutcome.Cancelled, JsonSerializer.Serialize(new
                 { status = "Cancelled", publication = "Cancelled" }), true, PublicationOutcome.Cancelled),
-            _ => new(CompilerOutcome.CandidateOnly, JsonSerializer.Serialize(new
+            _ => new(CompilerOutcome.Refused, JsonSerializer.Serialize(new
                 { status = "Refused", code = "CWHLS2003", publication = "Failed", message = publicationResult.Failure }),
                 true, PublicationOutcome.Failed)
         };

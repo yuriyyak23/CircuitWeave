@@ -79,11 +79,18 @@ internal static class CSharpHlsOpenRamVariantsCommand
             ? set.GetProperty("capacities").EnumerateArray().Select(item => item.GetString()
                 ?? throw new InvalidDataException("Missing RAM variant capacity.")).ToArray()
             : [singleCapacity ? Text(set, "capacity") : HardwareCompiler.DefaultRamVariantCapacity];
-        if (search is not null) Require(search.Matches(capacities));
+        Require(capacities.Length <= RamCapacitySearch.MaximumPairs);
+        if (search is not null)
+        {
+            Require(search.Matches(capacities));
+            if (search.Policies().Except(capacities, StringComparer.Ordinal).Any())
+                Require(set.TryGetProperty("infeasible", out _));
+        }
+        if (current) Require(Text(set, "verification") == "NotRun");
         if (current && set.TryGetProperty("infeasible", out var refusals))
         {
             var rejected = Read<RamInfeasibleSelection[]>(refusals);
-            Require(rejected.All(r => r is { Required: null } && !string.IsNullOrWhiteSpace(r.Reason)) &&
+            Require(rejected.All(r => r is { Required: null, Available: null, IsLowerBound: false } && !string.IsNullOrWhiteSpace(r.Reason)) &&
                 rejected.Select(r => r.Selection).SequenceEqual(
                     search?.Policies().Except(capacities, StringComparer.Ordinal) ?? []));
         }
@@ -110,6 +117,11 @@ internal static class CSharpHlsOpenRamVariantsCommand
             string folder = Path.Combine(generation, selection.Replace(',', '-'));
             string childPath = Path.Combine(folder, "studio.project.json");
             Require(Text(publication, "publication") == childPath);
+            if (current)
+                Require(Text(publication, "schema") == CSharpHlsCompilationResult.SchemaV1 &&
+                    Text(publication, "status") == "CandidateOnly" && Text(publication, "publicationStatus") == "CandidateOnly" &&
+                    Text(publication, "verification") == "NotRun" && Text(publication, "policy") == "NotEstablished" &&
+                    publication.GetProperty("independentlyVerified").ValueKind == JsonValueKind.False);
             Bind(publication, request, snapshot, hwir, rtl, checkRtl: false);
             foreach (string key in new[] { "companionSha256", "producerImageSha256", "producerSourceSnapshotSha256" })
                 Require(Pin(publication, key) == Pin(set, key));
@@ -269,7 +281,7 @@ internal static class CSharpHlsOpenRamVariantsCommand
     private static JsonDocument Parse(byte[] bytes) =>
         JsonDocument.Parse(bytes, new JsonDocumentOptions { AllowDuplicateProperties = false, MaxDepth = 64 });
 
-    private static byte[] ReadPinned(string path, string pin, int maximum)
+    internal static byte[] ReadPinned(string path, string pin, int maximum)
     {
         for (string? entry = path; entry is not null; entry = Path.GetDirectoryName(entry))
             Require((File.GetAttributes(entry) & FileAttributes.ReparsePoint) == 0);

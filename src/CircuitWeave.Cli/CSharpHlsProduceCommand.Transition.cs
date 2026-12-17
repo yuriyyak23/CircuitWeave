@@ -78,15 +78,16 @@ internal sealed partial class CSharpHlsCompileService
     {
         if (response.Outcome != CompilerOutcome.CandidateOnly || response.Publication != PublicationOutcome.Committed || response.Payload is null)
             throw new InvalidDataException("RAM variant publication did not commit.");
-        using var document = JsonDocument.Parse(response.Payload);
+        using var document = JsonDocument.Parse(response.Payload, new JsonDocumentOptions { AllowDuplicateProperties = false });
         var root = document.RootElement;
         string expected = Path.Combine(workspace, "studio.project.json");
         if (root.GetProperty("publication").GetString() != expected ||
             root.GetProperty("requestSha256").GetString() != request ||
             root.GetProperty("snapshotSha256").GetString() != snapshot ||
             root.GetProperty("hwirSha256").GetString() != variant.HwirSha256 ||
-            root.GetProperty("manifestSha256").GetString() != Sha(File.ReadAllBytes(expected)))
+            root.GetProperty("manifestSha256").GetString() is not { } manifestPin || !Digest(manifestPin))
             throw new InvalidDataException("RAM variant manifest pins differ from the committed candidate.");
+        _ = CSharpHlsOpenRamVariantsCommand.ReadPinned(expected, manifestPin, 8 * 1024 * 1024);
         var artifacts = root.GetProperty("artifacts").EnumerateArray()
             .ToDictionary(a => a.GetProperty("id").GetString()!, a => a.GetProperty("sha256").GetString());
         if (variant.RtlSha256 is null || artifacts.GetValueOrDefault("transition-rtl") != variant.RtlSha256 ||

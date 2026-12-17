@@ -41,7 +41,8 @@ internal static class CSharpHlsProduceCommand
             (response.StandardError ? Console.Error : Console.Out).WriteLine(response.Payload ?? Usage);
             if (response.Outcome == Orchestration.CompilerOutcome.Cancelled) return 130;
             return response.Outcome == Orchestration.CompilerOutcome.CandidateOnly &&
-                response.Publication is Orchestration.PublicationOutcome.NotRun or Orchestration.PublicationOutcome.Committed
+                response.Publication == (optional.ContainsKey("--stop-after")
+                    ? Orchestration.PublicationOutcome.NotRun : Orchestration.PublicationOutcome.Committed)
                 ? 0 : 2;
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
