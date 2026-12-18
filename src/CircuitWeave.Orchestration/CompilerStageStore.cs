@@ -132,6 +132,7 @@ public sealed class CompilerStageStore
         if (entries.Length >= MaximumEntries || entries.Sum(file => file.Length) > maximumStoreBytes - bytes.Length)
             throw new InvalidOperationException("Compiler stage store entry budget exhausted.");
         string pending = Path.Combine(directory, ".cw-stage.pending");
+        bool owned = false;
         try
         {
             if (File.Exists(pending))
@@ -142,6 +143,7 @@ public sealed class CompilerStageStore
             }
             using (var output = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
+                owned = true;
                 for (int offset = 0; offset < bytes.Length; offset += 65536)
                 {
                     token.ThrowIfCancellationRequested();
@@ -153,12 +155,13 @@ public sealed class CompilerStageStore
             // A retained checkpoint becomes authoritative before the local cache entry is visible.
             commitRetained?.Invoke(graph, bytes, token);
             File.Move(pending, path, overwrite: false);
+            owned = false;
             Interlocked.Increment(ref writes);
             Interlocked.Add(ref writtenBytes, bytes.Length);
         }
         finally
         {
-            if (File.Exists(pending))
+            if (owned && File.Exists(pending))
             {
                 if (File.GetAttributes(pending).HasFlag(FileAttributes.ReparsePoint))
                     throw new InvalidDataException("Linked compiler stage pending entry.");

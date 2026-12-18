@@ -22,6 +22,7 @@ internal sealed class HardwareBridgeStageRetention : IDisposable
             throw new InvalidDataException("Bridge retention requires the stage store, workspace, key file and pinned reopen manifest.");
 #if HARDWAREBRIDGE_CAPTURE_HOST
         token.ThrowIfCancellationRequested();
+        VerifyCaptureAssembly(token);
         byte[] manifest = ReadBounded(options[Required[2]], 1024 * 1024);
         if (Convert.ToHexStringLower(SHA256.HashData(manifest)) != options[Required[3]])
             throw new InvalidDataException("Bridge reopen manifest address mismatch.");
@@ -56,11 +57,32 @@ internal sealed class HardwareBridgeStageRetention : IDisposable
         }
         finally { CryptographicOperations.ZeroMemory(key); }
 #else
-        throw new InvalidDataException("This Host was built without BridgeCaptureProject support.");
+        throw new InvalidDataException("This Host was built without HardwareBridge capture support.");
 #endif
     }
 
 #if HARDWAREBRIDGE_CAPTURE_HOST
+    // Build pin consistency only. The deployment owner still controls the
+    // bootstrap, runtime and lifetime of the loaded images.
+    private static void VerifyCaptureAssembly(CancellationToken token)
+    {
+        var pins = System.Reflection.CustomAttributeExtensions
+            .GetCustomAttributes<System.Reflection.AssemblyMetadataAttribute>(typeof(HardwareBridgeStageRetention).Assembly)
+            .Where(item => item.Key == "BridgeCaptureAssemblySha256").ToArray();
+#if !PINNED_BRIDGE_CAPTURE_SDK
+        if (pins.Length == 0) return; // Existing project-reference builds.
+#endif
+        var sdk = typeof(CoreHlsCaptureEngineV1).Assembly;
+        if (pins is not [{ Value: { Length: 64 } pin }] || !pin.All(char.IsAsciiHexDigit) ||
+            sdk.GetName().Name != "HardwareBridge.CSharpCapture" || !Path.IsPathFullyQualified(sdk.Location))
+            throw new InvalidDataException("Invalid HardwareBridge deployment pin.");
+        using var stream = new FileStream(sdk.Location, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (stream.Length is < 1 or > 128 * 1024 * 1024 ||
+            !CryptographicOperations.FixedTimeEquals(SHA256.HashData(stream), Convert.FromHexString(pin)))
+            throw new InvalidDataException("The capture SDK differs from the CLI build pin.");
+        token.ThrowIfCancellationRequested();
+    }
+
     private readonly CoreHlsCaptureEngineV1 engine;
     private readonly CoreHlsProjectRetentionV1 expected;
 

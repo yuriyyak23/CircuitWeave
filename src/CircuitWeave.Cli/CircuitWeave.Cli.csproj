@@ -19,12 +19,45 @@
     <Error Condition="'$(BridgeHwirProject)' != '' and !Exists('$(BridgeHwirProject)')"
            Text="CWINT0201 MissingBridge: requested opt-in BridgeHwirProject is unavailable." />
   </Target>
-  <PropertyGroup Condition="'$(BridgeCaptureProject)' != ''">
+  <PropertyGroup Condition="'$(BridgeCaptureProject)' != '' or '$(BridgeCaptureAssembly)' != ''">
     <DefineConstants>$(DefineConstants);HARDWAREBRIDGE_CAPTURE_HOST</DefineConstants>
   </PropertyGroup>
-  <ItemGroup Condition="'$(BridgeCaptureProject)' != ''">
+  <ItemGroup Condition="'$(BridgeCaptureProject)' != '' and '$(BridgeCaptureAssembly)' == '' and '$(BridgeCaptureAssemblySha256)' == ''">
     <ProjectReference Include="$(BridgeCaptureProject)" />
   </ItemGroup>
+  <PropertyGroup Condition="'$(BridgeCaptureAssembly)' != ''">
+    <DefineConstants>$(DefineConstants);PINNED_BRIDGE_CAPTURE_SDK</DefineConstants>
+  </PropertyGroup>
+  <!-- A provisioned SDK is an explicit alternative to the local project edge. -->
+  <ItemGroup Condition="'$(BridgeCaptureAssembly)' != ''">
+    <AssemblyMetadata Include="BridgeCaptureAssemblySha256" Value="$(BridgeCaptureAssemblySha256)" />
+    <Reference Include="HardwareBridge.CSharpCapture">
+      <HintPath>$(BridgeCaptureAssembly)</HintPath>
+      <Private>true</Private>
+    </Reference>
+  </ItemGroup>
+  <Target Name="ValidatePinnedCaptureSdk" BeforeTargets="PrepareForBuild;ResolveAssemblyReferences"
+          Condition="'$(BridgeCaptureAssembly)' != '' or '$(BridgeCaptureAssemblySha256)' != ''">
+    <Error Condition="'$(BridgeCaptureProject)' != ''"
+           Text="Select exactly one HardwareBridge source, either a project or a pinned SDK." />
+    <Error Condition="'$(BridgeCaptureAssembly)' == '' or !Exists('$(BridgeCaptureAssembly)') or !$([System.IO.Path]::IsPathFullyQualified('$(BridgeCaptureAssembly)'))"
+           Text="BridgeCaptureAssembly must name an absolute path to the provisioned SDK." />
+    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(BridgeCaptureAssemblySha256)', '^[a-fA-F0-9]{64}$'))"
+           Text="BridgeCaptureAssemblySha256 must pin the SDK bytes." />
+    <GetFileHash Files="$(BridgeCaptureAssembly)" Algorithm="SHA256">
+      <Output TaskParameter="Hash" PropertyName="_CaptureSdkHash" />
+    </GetFileHash>
+    <Error Condition="'$(_CaptureSdkHash)' != '$(BridgeCaptureAssemblySha256)'"
+           Text="HardwareBridge SDK digest mismatch." />
+    <GetAssemblyIdentity AssemblyFiles="$(BridgeCaptureAssembly)">
+      <Output TaskParameter="Assemblies" ItemName="_CaptureSdkIdentity" />
+    </GetAssemblyIdentity>
+    <PropertyGroup>
+      <_CaptureSdkName>@(_CaptureSdkIdentity)</_CaptureSdkName>
+    </PropertyGroup>
+    <Error Condition="!$([System.String]::Copy('$(_CaptureSdkName)').StartsWith('HardwareBridge.CSharpCapture,'))"
+           Text="Expected the HardwareBridge.CSharpCapture SDK." />
+  </Target>
   <ItemGroup>
     <PackageReference Include="Microsoft.CodeAnalysis" />
   </ItemGroup>

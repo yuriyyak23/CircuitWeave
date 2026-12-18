@@ -608,61 +608,42 @@ internal sealed partial class CSharpHlsCompileService
                         hwirPin: selected.CheckpointSha256, publicationSuffix: "ram-v2-" + selected.CheckpointSha256![..24])
                         .ConfigureAwait(false);
                 }
-                HardwareRamAnalysis analysis;
-                string? memoryBirCheckpointSha256 = null;
-                string? retainedRamBirSha256 = null, architecturePin = null, hwirPin = null;
-                IRamTransactionState? retainedReference = null;
-                if (stagePath is null)
-                    analysis = await domain.Memory.AnalyzeBoundedRamAsync(memory.Source, memory.ModuleName, memory.SemanticId,
-                        memory.ClockPort, memory.ReadDataPort, memory.InitialBytes, memory.AdditionalImages,
-                        memory.MemoryAliasing, memory.Toolchain, _token).ConfigureAwait(false);
-                else
+                if (stopAfter is { } terminal)
                 {
                     var saved = await domain.CompileMemoryBirAsync(memory, checkpointStore!,
-                        stageResume?.ToLowerInvariant(), _token, stopAfter ?? CompilerStep.Hwir, architectureUnit,
+                        stageResume?.ToLowerInvariant(), _token, terminal, architectureUnit,
                         selectCompatibleBir: alternateArchitecture).ConfigureAwait(false);
-
-                    if (stopAfter is { } terminal)
+                    if (!saved.Validation.Accepted)
+                        return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new
+                        { status = "Refused", diagnostics = saved.Validation.Diagnostics }));
+                    if (alternateArchitecture && saved.ReferenceState is null)
+                        throw new InvalidDataException("An explicit RAM FSM stage requires cyclic BIR.");
+                    if (saved.Stages.Keys[^1].Step != terminal)
+                        throw new InvalidDataException("Memory compiler stopped at a different stage.");
+                    return new(CompilerOutcome.CandidateOnly, JsonSerializer.Serialize(new
                     {
-                        if (!saved.Validation.Accepted)
-                            return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new
-                            { status = "Refused", diagnostics = saved.Validation.Diagnostics }));
-                        if (alternateArchitecture && saved.ReferenceState is null)
-                            throw new InvalidDataException("An explicit RAM FSM stage requires cyclic BIR.");
-                        if (saved.Stages.Keys[^1].Step != terminal)
-                            throw new InvalidDataException("Memory compiler stopped at a different stage.");
-                        return new(CompilerOutcome.CandidateOnly, JsonSerializer.Serialize(new
-                        {
-                            schema = terminal == CompilerStep.Bir ? "circuitweave.memory-bir-stage-result/v1"
-                                : "circuitweave.memory-stage-result/v1",
-                            status = "CandidateOnly", stage = terminal.ToString(),
-                            invocation = Guid.NewGuid(), requestSha256, snapshotSha256 = parsed.SnapshotDigest,
-                            producerImageSha256, producerSourceSnapshotSha256, companionSha256 = request.Companion.Sha256,
-                            saved.CheckpointSha256, saved.BirCheckpointSha256, saved.ArchitectureCheckpointSha256,
-                            channelPools = saved.Allocation?.ChannelPools(),
-                            hwirCanonicalDigest = saved.Validation.Validated?.CanonicalDigest, independentlyVerified = false,
-                            saved.Stages, publication = "NotRun", verification = "NotRun"
-                        }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
-                    }
-                    analysis = new(saved.Validation) { RetainedAllocation = saved.Allocation };
-                    memoryBirCheckpointSha256 = saved.BirCheckpointSha256;
-                    retainedRamBirSha256 = saved.BirSha256;
-                    architecturePin = saved.ArchitectureCheckpointSha256;
-                    hwirPin = saved.CheckpointSha256;
-                    retainedReference = saved.ReferenceState;
+                        schema = terminal == CompilerStep.Bir ? "circuitweave.memory-bir-stage-result/v1"
+                            : "circuitweave.memory-stage-result/v1",
+                        status = "CandidateOnly", stage = terminal.ToString(),
+                        invocation = Guid.NewGuid(), requestSha256, snapshotSha256 = parsed.SnapshotDigest,
+                        producerImageSha256, producerSourceSnapshotSha256, companionSha256 = request.Companion.Sha256,
+                        saved.CheckpointSha256, saved.BirCheckpointSha256, saved.ArchitectureCheckpointSha256,
+                        channelPools = saved.Allocation?.ChannelPools(),
+                        hwirCanonicalDigest = saved.Validation.Validated?.CanonicalDigest, independentlyVerified = false,
+                        saved.Stages, publication = "NotRun", verification = "NotRun"
+                    }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
                 }
-                if (architecture == "fsm" && analysis.Validation.Accepted && analysis.Fsm is null &&
-                    analysis.Validation.Validated?.Design.Toolchain.HardwareLanguageProfile != HwClockedProfiles.TransactionFsm)
-                    throw new InvalidDataException("Explicit FSM RAM architecture requires a cyclic transaction FSM analysis.");
-                var outcome = await domain.Variants(null).CompileRamAsync(analysis, emit, _token,
-                    temporalUnit: architectureUnit, retainedBirSha256: retainedRamBirSha256,
-                    retainedReference: retainedReference).ConfigureAwait(false);
+
+                var (checkpoint, outcome) = await domain.CompileRamAsync(memory, emit, checkpointStore,
+                    stageResume?.ToLowerInvariant(), architectureUnit, architecture == "fsm", alternateArchitecture,
+                    _token).ConfigureAwait(false);
                 return await PublishTransitionAsync(outcome, null, [], request, parsed, requestSha256,
                     producerImageSha256, producerSourceSnapshotSha256, inputSpec.Workspace, captureSupplements,
                     unifiedResult, schedule: null, scheduledRoots: null,
-                    memoryBirCheckpointSha256: memoryBirCheckpointSha256,
-                    ramBirSha256: analysis.Fsm?.BirSha256 ?? retainedRamBirSha256, ramSharedOpcode: architectureUnit,
-                    architecturePin: architecturePin, hwirPin: hwirPin).ConfigureAwait(false);
+                    memoryBirCheckpointSha256: checkpoint?.BirCheckpointSha256,
+                    ramBirSha256: checkpoint?.BirSha256 ?? outcome.Profile.Allocation?.BirSha256,
+                    ramSharedOpcode: architectureUnit, architecturePin: checkpoint?.ArchitectureCheckpointSha256,
+                    hwirPin: checkpoint?.CheckpointSha256).ConfigureAwait(false);
             }
             if (parsed.PackedTransition is { } direct)
             {

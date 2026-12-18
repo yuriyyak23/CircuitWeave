@@ -161,6 +161,8 @@ internal static class RamAllocationPlanner
                 else if (effect is BehavioralMemoryReadOperation read)
                 {
                     Input(read.IndexValueId, read.ResultValueId);
+                    if (read.GuardValueId is { } predicate) Input(predicate, read.ResultValueId);
+                    if (read.HoldValueId is { } hold) Input(hold, read.ResultValueId);
                     // The port stage precedes FU issue. Keep the entire same-block
                     // address and forwarding cone available combinationally.
                     if (policy is not null) neededByReads |= ancestors;

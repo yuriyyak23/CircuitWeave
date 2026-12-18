@@ -11,15 +11,16 @@ public sealed record ElasticPipelineCandidate(string WrapperSystemVerilog, strin
     string CoreHwirDigest, string WrapperSha256, Guid Invocation, string RequestSha256,
     string SnapshotSha256, string CoreHwirSha256)
 {
+    [System.Text.Json.Serialization.JsonIgnore]
     public ElasticHandshakePlan? HandshakePlan { get; internal init; }
 }
 
-/// <summary>Physical contract for the supported single-flight, globally enabled pipeline.</summary>
+/// <summary>Physical contract for the supported globally enabled pipeline.</summary>
 public sealed class ElasticHandshakePlan
 {
     internal ElasticHandshakePlan(Guid invocation, string request, string snapshot, string hwir,
         string canonicalHwir, string rtl, string module, string wrapper, string enable,
-        string reset, ImmutableArray<string> validStages)
+        string reset, ImmutableArray<string> validStages, ImmutableArray<HwPortContract> ports)
     {
         Invocation = invocation;
         RequestSha256 = request;
@@ -32,6 +33,7 @@ public sealed class ElasticHandshakePlan
         EnablePort = enable;
         ResetPort = reset;
         ValidStages = validStages;
+        Ports = ports;
     }
 
     public Guid Invocation { get; }
@@ -44,6 +46,8 @@ public sealed class ElasticHandshakePlan
     public string WrapperModule { get; }
     public string EnablePort { get; }
     public string ResetPort { get; }
+    public ImmutableArray<HwPortContract> Ports { get; }
+    public int LatencyEnabledEdges => ValidStages.Length;
     /// <summary>Register identifiers in input-to-output order.</summary>
     public ImmutableArray<string> ValidStages { get; }
 }
@@ -77,21 +81,14 @@ internal static class FixedPipelineElastic
             module.Ports.Any(p => !Identifier(p.Name)) ||
             module.Ports.Select(p => p.Name).Distinct(StringComparer.Ordinal).Count() != module.Ports.Count)
             throw new InvalidDataException("Invalid wrapper or core identifiers.");
+        if (validation.Validated.FixedPipeline is not { } pipeline)
+            throw new InvalidDataException("Missing fixed-pipeline control mapping.");
         var registers = module.Nodes.OfType<HwRegisterNode>().ToArray();
-        if (module.Nodes.Any(n => n is not (HwRegisterNode or HwOperationNode or HwMuxNode or
-            HwRomReadNode or HwConstantNode or HwOutputDriveNode)))
-            throw new InvalidDataException("Elastic lowering does not support additional state or effects.");
-        if (registers.Length == 0 || registers[0].Enable is not { } enable ||
-            registers.Any(r => r.Enable != enable || r.EnablePolicy != HwRegisterEnablePolicy.ResetDominatesHold))
-            throw new InvalidDataException("Expected a common reset-dominant stage enable.");
+        string enable = pipeline.EnablePort;
         var port = module.Ports.ToDictionary(p => p.Name, StringComparer.Ordinal);
-        bool BitInput(string name) => port.TryGetValue(name, out var p) && p.Direction == HwPortDirection.Input &&
-            p.Kind == HwSignalKind.Data && p.Type.Width == 1;
-        if (!BitInput(enable) || !BitInput(HwClockedProfiles.ValidInput) ||
-            !port.TryGetValue(HwClockedProfiles.ValidOutput, out var valid) ||
-            valid.Direction != HwPortDirection.Output || valid.Type.Width != 1 ||
-            enable == HwClockedProfiles.ValidInput || port.ContainsKey("in_ready") || port.ContainsKey("out_ready") || port.ContainsKey("core_instance"))
-            throw new InvalidDataException("Pipeline handshake ports conflict or have invalid types.");
+        if (port.ContainsKey("in_ready") || port.ContainsKey("out_ready") || port.ContainsKey("core_instance") ||
+            registers.Any(r => r.EnablePolicy != HwRegisterEnablePolicy.ResetDominatesHold))
+            throw new InvalidDataException("Pipeline handshake conflicts with the global stall contract.");
         // Replacing the external enable is sound only when it is purely
         // control. A payload operand would observe the wrapper's stall logic.
         if (module.Nodes.Any(node => node switch
@@ -107,26 +104,6 @@ internal static class FixedPipelineElastic
         if (resetPorts is not [var resetPort] || registers.Any(r => r.Reset is null || r.Reset.Signal != resetPort.Name ||
             r.Reset.Kind != HwResetKind.Synchronous || r.Reset.Polarity != HwResetPolarity.ActiveHigh))
             throw new InvalidDataException("Expected a common synchronous active-high reset.");
-        // The global stall protocol requires a reset-cleared valid shift chain
-        // controlled by the same enable as every payload stage.
-        var validDrives = module.Nodes.OfType<HwOutputDriveNode>()
-            .Where(d => d.OutputPort == HwClockedProfiles.ValidOutput).ToArray();
-        if (validDrives is not [var validDrive])
-            throw new InvalidDataException("Expected one pipeline valid driver.");
-        var byId = registers.ToDictionary(r => r.Id, StringComparer.Ordinal);
-        var visited = new HashSet<string>(StringComparer.Ordinal);
-        var validStages = new Stack<string>();
-        string cursor = validDrive.Value;
-        while (cursor != HwClockedProfiles.ValidInput)
-        {
-            if (!visited.Add(cursor) || !byId.TryGetValue(cursor, out var stage) ||
-                stage.Type.Width != 1 || stage.Reset?.Value != "0")
-                throw new InvalidDataException("Valid must traverse reset-cleared pipeline registers.");
-            validStages.Push(stage.Id);
-            cursor = stage.NextValue;
-        }
-        if (visited.Count == 0)
-            throw new InvalidDataException("A stalled pipeline requires registered valid state.");
         var digest = Convert.ToHexStringLower(SHA256.HashData(coreRtl));
         if (!string.Equals(digest, coreRtlSha256, StringComparison.Ordinal))
             throw new InvalidDataException("Core RTL digest mismatch.");
@@ -137,13 +114,17 @@ internal static class FixedPipelineElastic
 
         var plan = new ElasticHandshakePlan(compilation.Invocation, request, snapshot,
             candidate.HwirSha256, design.CanonicalDigest, digest, module.Name, wrapperModule,
-            enable, resetPort.Name, [.. validStages]);
+            enable, resetPort.Name, pipeline.ValidStages,
+            [.. module.Ports.Where(p => p.Name != enable),
+                new HwPortContract("out_ready", HwPortDirection.Input, new(1),
+                    ClockDomain: port[HwClockedProfiles.ValidOutput].ClockDomain),
+                new HwPortContract("in_ready", HwPortDirection.Output, new(1),
+                    ClockDomain: port[HwClockedProfiles.ValidInput].ClockDomain)]);
 
-        var external = module.Ports.Where(p => p.Name != enable).ToArray();
         static string Escape(string id) => "\\" + id + " ";
         string Declaration(HwPortContract p) =>
-            $"{(p.Direction == HwPortDirection.Input ? "input" : "output")} logic {(p.Type.Width == 1 ? "" : $"[{p.Type.Width - 1}:0] ")}{Escape(p.Name)}";
-        var declarations = external.Select(Declaration).Concat(["input logic out_ready", "output logic in_ready"]);
+            $"{(p.Direction == HwPortDirection.Input ? "input" : "output")} logic {(p.Type.Signedness == HwSignedness.Signed ? "signed " : "")}{(p.Type.Width == 1 ? "" : $"[{p.Type.Width - 1}:0] ")}{Escape(p.Name)}";
+        var declarations = plan.Ports.Select(Declaration);
         string internalEnable = "cw_elastic_enable";
         while (port.ContainsKey(internalEnable)) internalEnable += "_";
         string internalValid = "cw_elastic_valid";
@@ -151,7 +132,7 @@ internal static class FixedPipelineElastic
         var text = new StringBuilder();
         text.AppendLine("// Candidate only. Global stall preserves all pipeline stages.");
         text.AppendLine("// core-rtl-sha256: " + digest);
-        text.AppendLine($"module {Escape(wrapperModule)}({string.Join(", ", declarations.Select(d => d))});");
+        text.AppendLine($"module {Escape(plan.WrapperModule)}({string.Join(", ", declarations)});");
         text.AppendLine($"  logic {internalEnable};");
         text.AppendLine($"  logic {internalValid};");
         text.AppendLine($"  assign {Escape(HwClockedProfiles.ValidOutput)} = {internalValid} && !{Escape(plan.ResetPort)};");

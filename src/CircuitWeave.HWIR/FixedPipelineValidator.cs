@@ -4,8 +4,10 @@ namespace CircuitWeave.HWIR;
 
 internal static class FixedPipelineValidator
 {
-    internal static string? Check(HwModule module, int latency, CancellationToken token)
+    internal static string? Check(HwModule module, int latency, CancellationToken token,
+        out HwFixedPipelineInterface? pipeline)
     {
+        pipeline = null;
         var registers = module.Nodes.OfType<HwRegisterNode>().ToArray();
         if (registers.Length == 0 || latency is < 1 or > 64 ||
             registers[0].Enable is not { } enable || registers.Any(r => r.Enable != enable) ||
@@ -79,6 +81,7 @@ internal static class FixedPipelineValidator
             return "Every pipeline output must reach the declared latency.";
         var validDrivers = outputs.Where(o => o.OutputPort == HwClockedProfiles.ValidOutput).ToArray();
         if (validDrivers is not [var driver]) return "Pipeline output-valid needs exactly one driver.";
+        var validStages = new string[latency];
         string value = driver.Value;
         for (int i = 0; i < latency; i++)
         {
@@ -86,8 +89,11 @@ internal static class FixedPipelineValidator
                 entry.Node is not HwRegisterNode { Reset.Value: "0" } register ||
                 register.Type != new HwBitVectorType(1))
                 return "Pipeline output-valid must be a reset-to-zero register chain.";
+            validStages[latency - 1 - i] = register.Id;
             value = register.NextValue;
         }
-        return value == HwClockedProfiles.ValidInput ? null : "Pipeline valid chain must start at input-valid.";
+        if (value != HwClockedProfiles.ValidInput) return "Pipeline valid chain must start at input-valid.";
+        pipeline = new(enable, [.. validStages]);
+        return null;
     }
 }

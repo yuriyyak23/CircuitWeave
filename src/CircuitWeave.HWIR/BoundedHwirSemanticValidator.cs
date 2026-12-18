@@ -77,12 +77,13 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
             Error("HWI0300", "Clocked profile has no qualified cross-module temporal composition.");
 
         HwTransactionFsmInterface? transactionInterface = null;
+        HwFixedPipelineInterface? pipelineInterface = null;
         Dictionary<string, HwModule> modules = design.Modules.ToDictionary(m => m.Id, StringComparer.Ordinal);
         foreach (HwModule? module in design.Modules.OrderBy(m => m.Id, StringComparer.Ordinal))
         {
             cancellationToken.ThrowIfCancellationRequested();
             CheckModule(module, modules, profile, Error, cancellationToken,
-                allowPrototypeProvenanceGap, out HwTransactionFsmInterface? moduleTransactionInterface);
+                allowPrototypeProvenanceGap, out HwTransactionFsmInterface? moduleTransactionInterface, out pipelineInterface);
             transactionInterface ??= moduleTransactionInterface;
         }
 
@@ -92,7 +93,7 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
             string digest = new CanonicalHwirSerializer().ComputeSha256(design);
             return new(true, new HwValidatedDesign(design, digest, [])
             {
-                TransactionFsm = transactionInterface
+                TransactionFsm = transactionInterface, FixedPipeline = pipelineInterface
             }, []);
         }
         catch (HwCanonicalException e)
@@ -134,8 +135,9 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
     private static void CheckModule(HwModule m, Dictionary<string,HwModule> modules,
         string profile, Action<string,string> error, CancellationToken ct,
         bool allowPrototypeProvenanceGap,
-        out HwTransactionFsmInterface? transactionInterface)
+        out HwTransactionFsmInterface? transactionInterface, out HwFixedPipelineInterface? pipelineInterface)
     {
+        pipelineInterface = null;
         transactionInterface = null;
         void Error(string code, string message) => error(code, $"Module '{m.Id}': {message}");
         if (!ValidOrigin(m.Origin, allowPrototypeProvenanceGap: allowPrototypeProvenanceGap))
@@ -374,7 +376,7 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
             Error("HWI0308", "Module exceeds the aggregate 4096-word ROM budget.");
 
         if (pipeline && contract.Timing is { } timing &&
-            FixedPipelineValidator.Check(m, timing.LatencyCycles, ct) is { } problem)
+            FixedPipelineValidator.Check(m, timing.LatencyCycles, ct, out pipelineInterface) is { } problem)
             Error("HWI0304", problem);
         if (temporal && contract.Timing is { } temporalTiming &&
             TemporalValidator.Check(m, temporalTiming.LatencyCycles, ct) is { } temporalProblem)

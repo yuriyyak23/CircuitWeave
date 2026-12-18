@@ -90,7 +90,10 @@ internal static class TransactionFrames
                     throw new InvalidDataException("Transaction index must be a signed int.");
                 switch (effect)
                 {
-                    case BehavioralMemoryReadOperation { GuardValueId: null, HoldValueId: null } read:
+                    case BehavioralMemoryReadOperation read when
+                        read.GuardValueId is null && read.HoldValueId is null ||
+                        read.GuardValueId is { } guard && TypeOf(guard).IsBoolean &&
+                        read.HoldValueId is { } hold && TypeOf(hold) == target.ElementType:
                         Define(read.ResultValueId, target.ElementType);
                         break;
                     case BehavioralMemoryWriteOperation write when TypeOf(write.ValueId) == target.ElementType &&

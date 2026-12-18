@@ -38,11 +38,12 @@ internal sealed class TransactionBoundaryMemoryProjection
         }
     }
 
-    internal void Read(IOperation element, string index, string result, int order, IParameterSymbol? backing = null)
+    internal void Read(IOperation element, string index, string result, int order, IParameterSymbol? backing = null,
+        string? guard = null, string? hold = null)
     {
         var (region, row) = Consume(element, HwMemoryAccessKind.Read, backing);
         operations.Add(new BehavioralMemoryReadOperation(order, blockId!, region.Id, index,
-            region.Numbers[row.VersionBefore], result));
+            region.Numbers[row.VersionBefore], result) { GuardValueId = guard, HoldValueId = hold });
     }
 
     internal void Write(IOperation element, string index, string value, int order,

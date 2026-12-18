@@ -136,13 +136,19 @@ internal static class TransactionBoundaryProjector
                 else fields[i - locals.Length] = value;
             }
 
+            string ReadBank(IOperation element, IParameterSymbol backing, string index, string? guard)
+            {
+                // Inactive helper values cannot escape the enclosing select. Give
+                // the disabled read an explicit, typed SSA fallback.
+                string? hold = guard is null ? null : Emit(BehavioralOpcode.Constant, [],
+                    RoslynBehavioralScalarBuilder.ScalarType(element.Type) ??
+                        throw new InvalidDataException("Expected a typed byte load."), element, BigInteger.Zero, null, null);
+                string result = Fresh();
+                memory.Read(element, index, result, order++, backing, guard, hold);
+                return result;
+            }
             var composer = new TransactionHelperComposer(receivers, fields, Emit, ChargeHelper, ct, memory.Invocation,
-                (array, backing, index) =>
-                {
-                    string result = Fresh();
-                    memory.Read(array, index, result, order++, backing);
-                    return result;
-                },
+                ReadBank,
                 (array, backing, index, data, guard) => memory.Write(array, index, data, order++, backing, guard));
             BehavioralScalarExpressionLowerer? lowerer = null;
             string Lower(IOperation operation) => lowerer!.Lower(operation);
@@ -150,9 +156,8 @@ internal static class TransactionBoundaryProjector
                 ? Lower(index) : throw new InvalidDataException("Transaction memory requires one index.");
             string Read(IArrayElementReferenceOperation array)
             {
-                string index = Address(array), result = Fresh();
-                memory.Read(array, index, result, order++, receivers.Backing(array.ArrayReference));
-                return result;
+                string index = Address(array);
+                return ReadBank(array, receivers.Backing(array.ArrayReference), index, composer.ReadGuard);
             }
             lowerer = new(Emit, values, arguments, ct, captures, helpers, chargeExpansion: ChargeHelper,
                 stateValues: op => op is IFieldReferenceOperation field && receivers.FieldIndex(field) is int n && n >= 0

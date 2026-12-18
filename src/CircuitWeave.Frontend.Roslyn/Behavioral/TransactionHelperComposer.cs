@@ -8,13 +8,14 @@ namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 internal sealed class TransactionHelperComposer(TransactionLocalReceivers receivers, string[] fields,
     Func<BehavioralOpcode, IReadOnlyList<string>, BehavioralScalarType, IOperation, BigInteger?, int?, BehavioralConversionKind?, string> emit,
     Action charge, CancellationToken token, TransactionInvocationPath invocation,
-    Func<IOperation, IParameterSymbol, string, string> readMemory,
+    Func<IOperation, IParameterSymbol, string, string?, string> readMemory,
     Action<IOperation, IParameterSymbol, string, string, string?> writeMemory)
 {
     // Guard is local to this invocation, before the enclosing call predicate.
     // A null guard means either all paths return or all fall through.
     private readonly record struct Exit(bool Returned, string? Value, string? Guard = null);
     private string? predicate;
+    internal string? ReadGuard => predicate;
     private readonly HashSet<IMethodSymbol> active = new(SymbolEqualityComparer.Default);
     private static BehavioralScalarType Type(ITypeSymbol? type) => RoslynBehavioralScalarBuilder.ScalarType(type)
         ?? throw new InvalidDataException("Helper requires a scalar value.");
@@ -123,9 +124,10 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
                 if (array.Indices is not [var index]) throw Invalid();
                 string address = Lower(index);
                 if (Choice(array.ArrayReference) is not { } view)
-                    return readMemory(array, Memory(array.ArrayReference), address);
-                return Select(view.Guard, readMemory(array, view.Yes, address),
-                    readMemory(array, view.No, address), array.Type, array);
+                    return readMemory(array, Memory(array.ArrayReference), address, predicate);
+                string yes = OnPath(view.Guard, true, array, () => readMemory(array, view.Yes, address, predicate));
+                string no = OnPath(view.Guard, false, array, () => readMemory(array, view.No, address, predicate));
+                return Select(view.Guard, yes, no, array.Type, array);
             }
             int Slot(IFieldReferenceOperation f) => receivers.ResolveField(Storage(f.Instance), f.Field);
             var locals = new Dictionary<ILocalSymbol, string>(SymbolEqualityComparer.Default);
@@ -150,7 +152,7 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
                 if (op is not IPropertyReferenceOperation property || !receivers.IsSpanIndex(property))
                     return Expression(op, Lower, Storage, Memory, Choice);
                 var (bank, address) = SpanAddress(property, false);
-                return readMemory(property, bank, address);
+                return readMemory(property, bank, address, predicate);
             }
             rhs = new(emit, locals, arguments, token, expansionDepth: active.Count,
                 stateValues: op => op is IFieldReferenceOperation f ? fields[Slot(f)] : null,

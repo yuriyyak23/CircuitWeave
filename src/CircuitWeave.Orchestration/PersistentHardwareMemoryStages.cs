@@ -28,6 +28,8 @@ public sealed record MemoryBirCheckpointResult(HwValidationResult Validation, Co
     public string? BirSha256 { get; init; }
     public string? ArchitectureCheckpointSha256 { get; init; }
     public RamAllocationPlan? Allocation { get; init; }
+    // Computed only when exact emission requests a pin of the replayed artifact.
+    [JsonIgnore] internal string? ReplayedHwirSha256 { get; init; }
 }
 
 public readonly record struct MemoryStageMetrics(long Extractions, long FreshPlans, long PlanRevalidations,
@@ -235,8 +237,8 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
         var semantic = new CompilerStageGraph([]).Add(CompilerStep.Semantic, new
         {
             Contract = "circuitweave.memory-bir-checkpoint/v1",
-            // Guarded shared continuations, including partial early exits change extraction for the same source bytes.
-            SemanticRevision = 4, snapshotSha256, requestSha256, frozen
+            // Guarded helper loads now carry explicit predicates and inactive values.
+            SemanticRevision = 5, snapshotSha256, requestSha256, frozen
         });
         CompilerStageGraph Graph(byte[] payload)
         {
@@ -314,7 +316,16 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
                 bir = birEntry.Payload;
                 // Explicit indexed discovery already reconstructed this graph from
                 // the same private byte array and checked the whole prefix.
-                if (verified is { } checkedBir && checkedBir.Address == birAddress &&
+                if (batch?.Index?.Transaction is not null && batch.Address == birAddress &&
+                    ReferenceEquals(batch.Index.Frozen, frozen) && ReferenceEquals(batch.Payload, bir) &&
+                    batch.Graph.Keys is [{ Step: CompilerStep.Semantic } admitted, { Step: CompilerStep.Bir }] &&
+                    admitted.Digest == semantic.Keys[0].Digest)
+                {
+                    // Prepared variants consume the immutable transaction. No payload
+                    // bytes cross into decoding, planning or lowering in this branch.
+                    graph = batch.Graph;
+                }
+                else if (verified is { } checkedBir && checkedBir.Address == birAddress &&
                     ReferenceEquals(checkedBir.Payload, bir))
                     graph = checkedBir.Graph;
                 else
@@ -335,9 +346,8 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
                 graph = Graph(bir);
             }
 
-            // Only the invocation-local index carries this capability. The stage
-            // graph above is still reconstructed from the requested inputs and
-            // payload before reuse, and all retained HWIR still goes through replay.
+            // Only an invocation-local index can supply the prepared transaction.
+            // Retained physical stages still go through allocation and HWIR replay.
             var transaction = batch?.Index?.Transaction;
             if (transaction is not null) Interlocked.Increment(ref reusedTransactions);
             else if (batch is null)
@@ -487,7 +497,12 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
             string hwirAddress = savedHwir is not null ? resumeSha256! :
                 store.Retain(graph, JsonSerializer.SerializeToUtf8Bytes(hwir, Wire), ct);
             return new(validation, graph, hwirAddress)
-                { BirCheckpointSha256 = birAddress, ArchitectureCheckpointSha256 = architectureAddress, BirSha256 = birSha256, ReferenceState = reference, Allocation = allocation };
+            {
+                BirCheckpointSha256 = birAddress, ArchitectureCheckpointSha256 = architectureAddress,
+                BirSha256 = birSha256, ReferenceState = reference, Allocation = allocation,
+                ReplayedHwirSha256 = requirePhysical && savedHwir is not null
+                    ? Convert.ToHexStringLower(SHA256.HashData(savedHwir.Bytes)) : null
+            };
         }, token);
     }
 

@@ -79,8 +79,10 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 }
                 else if (e is BehavioralMemoryReadOperation read)
                 {
+                    if (read.GuardValueId is { } predicate) Use(predicate);
+                    if (read.HoldValueId is { } hold) Use(hold);
                     accesses[bank].Add(new RamBankAccess(phase.Phase, position, e.IndexValueId,
-                        read.ResultValueId, e.InputVersion, null) { RequiredReadOrders = [.. deps.Where(d => d >= 0)] });
+                        read.ResultValueId, e.InputVersion, null) { GuardValueId = read.GuardValueId, RequiredReadOrders = [.. deps.Where(d => d >= 0)] });
                     deps[bank] = position;
                     producers.Add(read.ResultValueId, deps);
                 }
@@ -226,8 +228,10 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 // Each source read observes its exact SSA input, including earlier writes in this block.
                 switch (effect)
                 {
-                    case BehavioralMemoryReadOperation { GuardValueId: null, HoldValueId: null } read:
-                        Define(read.ResultValueId, target.ElementType, bank.Elements[(int)index]);
+                    case BehavioralMemoryReadOperation read:
+                        Define(read.ResultValueId, target.ElementType,
+                            read.GuardValueId is { } predicate && Read(predicate) == 0
+                                ? Read(read.HoldValueId!) : bank.Elements[(int)index]);
                         break;
                     case BehavioralMemoryWriteOperation write:
                         bool enabled = write.GuardValueId is null || Read(write.GuardValueId) != 0;

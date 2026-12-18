@@ -66,6 +66,14 @@ internal sealed partial class CSharpHlsCompileService
                 format = options.GetValueOrDefault("--result-format"),
                 terminal = options.GetValueOrDefault("--stop-after")
             };
+            if (decision.CandidatePermitted || decision.EffectiveMode is not null ||
+                decision.RequestedMode.ToString() != mode || decision.RunId != session.RunId ||
+                decision.SnapshotSha256 != snapshot)
+                return PolicyRefusal(mode, "InvalidPolicyRequest", "Unexpected policy decision for an unestablished execution.");
+            if (sessionPin is not null && (string.IsNullOrWhiteSpace(selection.architecture) ||
+                JsonSerializer.SerializeToElement(selection).EnumerateObject().Any(field =>
+                    field.Value.ValueKind == JsonValueKind.String && field.Value.GetString()!.Length > 32768)))
+                return PolicyRefusal(mode, "InvalidPolicyRequest", "Policy selection exceeds the host contract.");
             string? attemptDigest = sessionPin is null ? null :
                 Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
                 {
@@ -98,6 +106,8 @@ internal sealed partial class CSharpHlsCompileService
                     selection, refusal = refusal.RootElement
                 });
             }
+            if (result.Length > 64 * 1024)
+                return PolicyRefusal(mode, "InvalidPolicyRequest", "Policy refusal exceeds the wire budget.");
             string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             bool owned = false;
             try

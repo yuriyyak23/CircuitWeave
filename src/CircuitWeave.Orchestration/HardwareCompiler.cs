@@ -77,6 +77,44 @@ public sealed class HardwareCompiler
         CancellationToken token = default, CompilerStep stopAfter = CompilerStep.Hwir, bool selectCompatibleBir = false) =>
         CompileMemoryBirAsync(input, store, resumeSha256, token, stopAfter, policy.Selection(), selectCompatibleBir);
 
+    /// <summary>Compile from the admitted input or the compatible retained prefix.
+    /// Exact physical selection is handled by CompileExactRamAsync and CompileSelectedRamAsync.</summary>
+    public async Task<(MemoryBirCheckpointResult? Checkpoint, CompilationResult<ClockedCompilationOutcome> Result)>
+        CompileRamAsync(HardwareMemoryBirRequest input, bool emitRtl, CompilerStageStore? store = null,
+            string? resumeSha256 = null, string? temporalUnit = null, bool requireFsm = false,
+            bool selectCompatibleBir = false, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        ArgumentNullException.ThrowIfNull(input);
+        if (!input.HasValidMemoryBackings())
+            throw new InvalidDataException("Invalid RAM backing contract.");
+        MemoryBirCheckpointResult? saved = null;
+        HardwareRamAnalysis analysis;
+        if (store is null)
+        {
+            if (resumeSha256 is not null || !input.Receivers.IsDefault || input.MemoryBackings is not null)
+                throw new InvalidDataException("RAM resume, receiver images and explicit groups require a stage store.");
+            analysis = await Memory.AnalyzeBoundedRamAsync(input.Source, input.ModuleName, input.SemanticId,
+                input.ClockPort, input.ReadDataPort, input.InitialBytes, input.AdditionalImages,
+                input.MemoryAliasing, input.Toolchain, token).ConfigureAwait(false);
+        }
+        else
+        {
+            saved = await CompileMemoryBirAsync(input, store, resumeSha256, token, CompilerStep.Hwir,
+                temporalUnit, selectCompatibleBir).ConfigureAwait(false);
+            if (saved.Validation.Accepted && saved.Allocation is not null)
+                return (saved, await CompilePhysicalAsync(Variants(null), saved, temporalUnit, emitRtl, token)
+                    .ConfigureAwait(false));
+            analysis = new(saved.Validation);
+        }
+        if (requireFsm && analysis.Validation.Accepted && analysis.Fsm is null &&
+            analysis.Validation.Validated?.Design.Toolchain.HardwareLanguageProfile != HwClockedProfiles.TransactionFsm)
+            throw new InvalidDataException("Explicit FSM RAM architecture requires a cyclic transaction FSM analysis.");
+        var result = await Variants(null).CompileRamAsync(analysis, emitRtl, token, temporalUnit)
+            .ConfigureAwait(false);
+        return (saved, result);
+    }
+
     /// <summary>Never reselect an ancestor or allocate from a BIR-only pin.</summary>
     public Task<MemoryBirCheckpointResult> ResumeRamPhysicalAsync(HardwareMemoryBirRequest input,
         CompilerStageStore store, string checkpoint, RamStagedPolicy policy, CancellationToken token = default) =>
@@ -121,14 +159,10 @@ public sealed class HardwareCompiler
             saved.Validation.Validated is not { } design || design.Design.Modules is not [var module])
             throw new InvalidDataException("Exploration row differs from the retained physical stage chain.");
         token.ThrowIfCancellationRequested();
-        string hwir = Convert.ToHexStringLower(SHA256.HashData(new CanonicalHwirSerializer().Serialize(design)));
-        if (selected.HwirSha256 != hwir ||
+        if (saved.ReplayedHwirSha256 is not { } hwir || selected.HwirSha256 != hwir ||
             selected.Metrics != RamArchitectureMetrics.Read(module, selected.BirSha256, hwir, opcode))
             throw new InvalidDataException("Exploration metrics or HWIR pin differ from the selected design.");
         var result = await CompilePhysicalAsync(Variants(null), saved, opcode, true, token).ConfigureAwait(false);
-        if (result.Outcome is CompilerOutcome.CandidateOnly or CompilerOutcome.BackendFailed &&
-            result.HwirSha256 != hwir)
-            throw new InvalidDataException("Backend result lost the selected HWIR identity.");
         return (saved, result);
     }
 
@@ -149,6 +183,10 @@ public sealed class HardwareCompiler
         var result = await compiler.CompileRamAsync(new(saved.Validation) { RetainedAllocation = allocation },
             emitRtl, token, opcode, bir, saved.ReferenceState).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
+        if (saved.ReplayedHwirSha256 is { } replayed &&
+            result.Outcome is CompilerOutcome.CandidateOnly or CompilerOutcome.BackendFailed &&
+            result.HwirSha256 != replayed)
+            throw new InvalidDataException("Backend result lost the selected HWIR identity.");
         if (result.Outcome == CompilerOutcome.CandidateOnly)
         {
             var (candidate, reopened) = result.OpenClockedPublication(request, snapshot);

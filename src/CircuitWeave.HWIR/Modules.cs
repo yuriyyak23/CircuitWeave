@@ -23,7 +23,15 @@ public sealed record HwValidatedDesign(HwDesign Design, string CanonicalDigest,
     /// This metadata is intentionally outside HwDesign and its canonical identity.
     /// </summary>
     public HwTransactionFsmInterface? TransactionFsm { get; internal init; }
+
+    /// <summary>Derived from the validated register graph. Outside canonical design bytes.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public HwFixedPipelineInterface? FixedPipeline { get; internal init; }
 }
+
+/// <summary>Common enable and ordered reset-cleared valid registers, from input to output.</summary>
+public sealed record HwFixedPipelineInterface(string EnablePort,
+    System.Collections.Immutable.ImmutableArray<string> ValidStages);
 
 /// <summary>Validated variable-latency transaction completion and handshake signals.</summary>
 public sealed record HwTransactionFsmInterface(int MinimumEnabledEdges,

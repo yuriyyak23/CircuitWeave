@@ -207,8 +207,8 @@ internal static partial class TransactionFsmMaterializer
                     if (!portRows.Remove((phase, position), out var row) || banks[row.Bank] != bank ||
                         row.Address != effect.IndexValueId || row.Region != bank.Target.BackingRegionId ||
                         row.InputVersion != effect.InputVersion) throw new InvalidDataException("Invalid scheduled memory identity.");
-                    if (effect is BehavioralMemoryReadOperation { GuardValueId: null, HoldValueId: null } load &&
-                        row.OutputVersion is null && row.Data == load.ResultValueId && row.Guard is null)
+                    if (effect is BehavioralMemoryReadOperation load &&
+                        row.OutputVersion is null && row.Data == load.ResultValueId && row.Guard == load.GuardValueId)
                         Define(load.ResultValueId, Fresh(row.ReadRegister()), bank.Target.ElementType);
                     else if (effect is not BehavioralMemoryWriteOperation store || row.OutputVersion != store.OutputVersion ||
                         row.Data != store.ValueId || row.Guard != store.GuardValueId ||
@@ -220,10 +220,12 @@ internal static partial class TransactionFsmMaterializer
                 var matches = addresses.Take(image.Length).Select(address => Op("eq", bit, index.Wire, address)).ToArray();
                 switch (effect)
                 {
-                    case BehavioralMemoryReadOperation { GuardValueId: null, HoldValueId: null } read:
+                    case BehavioralMemoryReadOperation read:
                         string value = image[0];
                         for (int i = 1; i < image.Length; i++)
                             value = Mux(matches[i], image[i], value, octet);
+                        if (read.GuardValueId is { } predicate)
+                            value = Mux(Reference(predicate).Wire, value, Reference(read.HoldValueId!).Wire, octet);
                         Define(read.ResultValueId, value, bank.Target.ElementType);
                         break;
                     case BehavioralMemoryWriteOperation write
@@ -303,7 +305,11 @@ internal static partial class TransactionFsmMaterializer
                 {
                     string address = addresses[0];
                     foreach (var (read, _) in reads)
-                        address = Select(Sample(read), Wire(read, read.Address), address, int32);
+                    {
+                        string active = Sample(read);
+                        if (read.Guard is { } predicate) active = Logic("and", active, Wire(read, predicate));
+                        address = Select(active, Wire(read, read.Address), address, int32);
+                    }
                     string bus = bank.Registers[0];
                     for (int i = 1; i < bank.Registers.Length; i++)
                         bus = Select(Logic("eq", address, addresses[i]), bank.Registers[i], bus, octet);
@@ -315,6 +321,13 @@ internal static partial class TransactionFsmMaterializer
                             string hit = Logic("eq", address, Wire(prior, prior.Address));
                             if (prior.Guard is { } guard) hit = Logic("and", hit, Wire(prior, guard));
                             value = Select(hit, Wire(prior, prior.Data), value, octet);
+                        }
+                        if (read.Guard is { } predicate)
+                        {
+                            var block = body.Blocks[read.Phase - 1];
+                            if (orders[block.Id].Effects[read.Order] is not BehavioralMemoryReadOperation
+                                { HoldValueId: { } hold }) throw BadPort();
+                            value = Select(Wire(read, predicate), value, Wire(read, hold), octet);
                         }
                         string id = read.ReadRegister();
                         string input = Select(Sample(read), value, id, octet);
@@ -496,6 +509,13 @@ internal static partial class TransactionFsmMaterializer
                         else if (effect is BehavioralMemoryReadOperation read)
                         {
                             string wire = frame[read.ResultValueId].Wire;
+                            if (read.GuardValueId is { } predicate)
+                            {
+                                if (dedicated.GetValueOrDefault(wire) is not HwMuxNode gate ||
+                                    gate.ResultType != octet || gate.Condition != frame[predicate].Wire ||
+                                    gate.WhenFalse != frame[read.HoldValueId!].Wire) throw Invalid();
+                                wire = gate.WhenTrue;
+                            }
                             for (int i = image.Length - 1; i > 0; i--) wire = Previous(wire, i, image[i]);
                             if (wire != image[0]) throw Invalid();
                         }
