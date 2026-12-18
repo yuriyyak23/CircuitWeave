@@ -9,7 +9,8 @@ internal static class CSharpHlsGeneratorAttestationVerifierV1
 {
     private sealed record Node(CSharpHlsGeneratorInputCaptureV1? Inputs,
         IReadOnlyList<CSharpHlsGeneratedSourceV1>? Outputs, CSharpHlsGeneratorObservationV1? Observation,
-        RoslynGeneratorExecutionAttestationV1? Attestation, IReadOnlyList<CSharpHlsSnapshotFileV1> Files);
+        RoslynGeneratorExecutionAttestationV1? Attestation, IReadOnlyList<CSharpHlsSnapshotFileV1> Files,
+        CSharpHlsProjectNodeSnapshotV1? Project = null);
 
     private static IEnumerable<Node> Nodes(CSharpHlsSnapshotV1 root, CancellationToken token)
     {
@@ -33,7 +34,7 @@ internal static class CSharpHlsGeneratorAttestationVerifierV1
             if (node is null || node.ProjectReferences is null)
                 throw new InvalidDataException("Missing captured project or child list.");
             yield return new(node.GeneratorInputs, node.GeneratedSources, node.GeneratorObservation,
-                node.GeneratorAttestation, node.Sources);
+                node.GeneratorAttestation, node.Sources, node);
             Enqueue(node.ProjectReferences);
         }
     }
@@ -69,6 +70,55 @@ internal static class CSharpHlsGeneratorAttestationVerifierV1
         var request = RoslynGeneratorSandboxRequestJsonV2.Read(bytes, expectedSha256);
         token.ThrowIfCancellationRequested();
         return request.RequestDigest == signed.RequestDigest;
+    }
+
+    /// <summary>
+    /// Checks independently supplied sandbox request bytes for every attested node.
+    /// The caller must obtain the pins from its trusted capture boundary, never from
+    /// the snapshot or attestation being verified.
+    /// </summary>
+    internal static bool HasUnconfirmedWithPinnedRequests(CSharpHlsSnapshotV1 snapshot,
+        CSharpHlsGeneratorAttestationTrustV1? trust,
+        IReadOnlyDictionary<string, ReadOnlyMemory<byte>> requestsByExternalSha256, string configuration,
+        CancellationToken token = default)
+    {
+        try
+        {
+            if (requestsByExternalSha256 is null ||
+                HasUnconfirmedAnalyzerOutputs(snapshot, trust, pinnedCapture: true, token)) return true;
+            var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (Node node in Nodes(snapshot, token))
+            {
+                token.ThrowIfCancellationRequested();
+                if (node.Attestation is not { } signed) continue;
+                string pin = signed.RequestDocumentSha256;
+                if (!used.Add(pin) || !requestsByExternalSha256.TryGetValue(pin, out var bytes) ||
+                    bytes.Length is < 2 or > RoslynGeneratorSandboxRequestJsonV2.MaximumDocumentBytes) return true;
+                // The codec independently hashes the supplied document against the
+                // external pin before its contents are used.
+                var request = RoslynGeneratorSandboxRequestJsonV2.Read(bytes.Span, pin);
+                if (request.RequestDigest != signed.RequestDigest) return true;
+                var generated = (node.Outputs ?? []).Select(row => row.Path).ToHashSet(StringComparer.Ordinal);
+                var sources = node.Files.Where(file => !generated.Contains(file.Path)).ToArray();
+                if (generated.Count != (node.Outputs?.Count ?? 0) ||
+                    sources.Length + generated.Count != node.Files.Count) return true;
+                var project = node.Project;
+                var compilation = project is null ? snapshot with { Sources = sources } :
+                    new CSharpHlsSnapshotV1(snapshot.Coverage, project.AssemblyName, "", sources,
+                        project.MetadataReferences, project.Defines, project.SourceRoot,
+                        GeneratorInputs: project.GeneratorInputs, LanguageVersion: project.LanguageVersion,
+                        OutputType: project.OutputType);
+                CSharpHlsGeneratedSourceManifestV1.ValidateObserverCompilationIdentity(compilation,
+                    project?.Configuration ?? configuration, request);
+                token.ThrowIfCancellationRequested();
+            }
+            return used.Count != requestsByExternalSha256.Count;
+        }
+        catch (Exception error) when (error is InvalidDataException or ArgumentException or
+            FormatException or CryptographicException or JsonException)
+        {
+            return true;
+        }
     }
 
     public static bool HasUnconfirmedAnalyzerOutputs(CSharpHlsSnapshotV1 snapshot,

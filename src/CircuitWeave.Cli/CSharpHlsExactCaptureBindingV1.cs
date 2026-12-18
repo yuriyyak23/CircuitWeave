@@ -68,7 +68,8 @@ internal static class CSharpHlsExactCaptureBindingV1
                     "--capture" or "--capture-sha256" or "--context" or "--context-sha256" or
                     "--request" or "--request-sha256" or "--output" or
                     "--generator-attestation-public-key" or "--generator-attestation-public-key-sha256" or
-                    "--generator-attestation-key-id") || !options.TryAdd(args[i], args[i + 1]))
+                    "--generator-attestation-key-id" or "--generator-request-pins" or
+                    "--generator-request-pins-sha256") || !options.TryAdd(args[i], args[i + 1]))
                     throw new ArgumentException("Unknown, duplicated or valueless exact-capture-bind option.");
             }
             foreach (string required in new[] { "--evaluation", "--evaluation-sha256", "--contract", "--contract-sha256", "--evidence-root",
@@ -168,7 +169,6 @@ internal static class CSharpHlsExactCaptureBindingV1
             evaluation.Inputs is null || evaluation.Graph is null || evaluation.Graph.Nodes is null ||
             evaluation.Graph.Edges is null || evaluation.UnknownDependencies is null || evaluation.UnknownDependencies.Count != 0)
             throw new InvalidDataException("Evaluation sidecar is unsupported, incomplete, or reports an unknown dependency.");
-        ValidatePinManifest(evaluation, pinManifest, contractSha256, contractPath, contractManifestPath);
         if (!DigestMatches(contractBytes, contractSha256) || evaluation.Contract.Sha256 != contractSha256 ||
             evaluation.Contract.Version != CandidateContractVersion || evaluation.Contract.Owner != CandidateContractOwner ||
             evaluation.Contract.ApprovalStatus != CandidateApprovalStatus ||
@@ -192,6 +192,26 @@ internal static class CSharpHlsExactCaptureBindingV1
             evaluation.Graph.Nodes.Select(node => node.Id).Distinct(StringComparer.Ordinal).Count() != evaluation.Graph.Nodes.Count ||
             evaluation.Inputs.Select(input => input.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != evaluation.Inputs.Count)
             throw new InvalidDataException("Evaluation sidecar has empty or ambiguous SDK, input, or graph identity.");
+        ValidatePinManifest(evaluation, pinManifest, contractSha256, contractPath, contractManifestPath);
+        // The externally pinned manifest authenticates the inventory. Do not
+        // accept a self-reported SDK list that omits or duplicates inventory rows.
+        var sdkComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        Dictionary<string, (long Length, string Sha256)> sdkInventory = new(sdkComparer);
+        foreach (SdkFile sdk in evaluation.Evaluator.SdkFiles)
+        {
+            if (sdk is null || !Path.IsPathFullyQualified(sdk.Path) || !IsDigest(sdk.Sha256) ||
+                sdk.ByteLength < 1 || !sdkInventory.TryAdd(Path.GetFullPath(sdk.Path), (sdk.ByteLength, sdk.Sha256)))
+                throw new InvalidDataException("SDK inventory contains an invalid or duplicate identity.");
+        }
+        var sdkInputs = evaluation.Inputs.Where(input => input.Kind == "evaluator-sdk").ToArray();
+        if (sdkInputs.Length != sdkInventory.Count || sdkInputs.Any(input =>
+            !Path.IsPathFullyQualified(input.Path) ||
+            !sdkInventory.TryGetValue(Path.GetFullPath(input.Path), out var pin) ||
+            pin != (input.ByteLength, input.Sha256)))
+            throw new InvalidDataException("SDK inventory does not exactly match the externally pinned input manifest.");
+        EvaluationNode rootNode = evaluation.Graph.Nodes.Single(node => node.Id == evaluation.Graph.RootNodeId);
+        if (!DictionaryEqual(rootNode.GlobalProperties, pinManifest.GlobalProperties))
+            throw new InvalidDataException("Root node globals differ from the externally pinned invocation.");
         foreach (EvaluationInput input in evaluation.Inputs)
         {
             if (input is null || !IsDigest(input.Sha256) || input.ByteLength < 0 || input.Order < 0 ||
@@ -224,7 +244,7 @@ internal static class CSharpHlsExactCaptureBindingV1
         foreach (CompileItem compileItem in evaluation.Graph.Nodes.SelectMany(node => node.CompileItems))
         {
             if (compileItem is null || !IsDigest(compileItem.Sha256) || compileItem.Order < 0 ||
-                !evaluation.Inputs.Any(input => input.Path == compileItem.Path &&
+                !evaluation.Inputs.Any(input => input.Kind == "compile-source" && input.Path == compileItem.Path &&
                     input.ByteLength == compileItem.ByteLength && input.Sha256 == compileItem.Sha256))
                 throw new InvalidDataException("An evaluated compile item is missing from the exact input inventory.");
         }
@@ -237,7 +257,7 @@ internal static class CSharpHlsExactCaptureBindingV1
             throw new InvalidDataException("Evaluation graph node is missing compiler, package, or generator lineage fields.");
         HashSet<string> nodeIds = evaluation.Graph.Nodes.Select(node => node.Id).ToHashSet(StringComparer.Ordinal);
         if (!nodeIds.Contains(evaluation.Graph.RootNodeId) || evaluation.Graph.Nodes.Any(node =>
-            !evaluation.Inputs.Any(input => input.Path == node.ProjectInputId) ||
+            !evaluation.Inputs.Any(input => input.Kind == "project" && input.Path == node.ProjectInputId) ||
             node.AssetsInputId is not null && !evaluation.Inputs.Any(input => input.Path == node.AssetsInputId)))
             throw new InvalidDataException("Evaluation graph root or project/assets input binding is unresolved.");
         if (evaluation.Graph.Edges.Any(edge => edge is null))
@@ -252,6 +272,22 @@ internal static class CSharpHlsExactCaptureBindingV1
             if (!nodeIds.Contains(edge.ToNodeId))
                 throw new InvalidDataException("Evaluated project edge points to an unknown node.");
         }
+        // Every non-root must be reachable by project references. Reject cycles
+        // before traversing generator or imported-project evidence.
+        var successors = evaluation.Graph.Edges.ToLookup(e => e.FromNodeId, e => e.ToNodeId, StringComparer.Ordinal);
+        var active = new HashSet<string>(StringComparer.Ordinal);
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        void Visit(string id)
+        {
+            if (visited.Contains(id)) return;
+            if (!active.Add(id)) throw new InvalidDataException("Cyclic evaluated project graph.");
+            foreach (string child in successors[id]) Visit(child);
+            active.Remove(id);
+            visited.Add(id);
+        }
+        Visit(evaluation.Graph.RootNodeId);
+        if (visited.Count != nodeIds.Count)
+            throw new InvalidDataException("Unreachable node in the evaluated project graph.");
         JsonElement limits = evaluation.Limits;
         if (limits.ValueKind != JsonValueKind.Object || limits.EnumerateObject().Count() != 9 ||
             !limits.TryGetProperty("arbitraryTargetsExecuted", out JsonElement arbitraryTargetsExecuted) ||
@@ -380,8 +416,9 @@ internal static class CSharpHlsExactCaptureBindingV1
         {
             if (node.AssetsInputId is null) continue;
             EvaluationInput assets = evaluation.Inputs.Single(input => input.Path == node.AssetsInputId);
-            byte[] bytes = ReadBounded(ResolveEvidencePath(evidenceRoot, assets.ArtifactPath),
-                128 * 1024 * 1024, "project assets file");
+            if (assets.Kind != "project-assets") throw new InvalidDataException("Wrong assets input role.");
+            byte[] bytes = ReadPinned(ResolveEvidencePath(evidenceRoot, assets.ArtifactPath),
+                assets.Sha256, 128 * 1024 * 1024, "project assets file");
             RejectDuplicateProperties(bytes);
             using JsonDocument document = JsonDocument.Parse(bytes);
             if (!document.RootElement.TryGetProperty("libraries", out JsonElement libraries) ||

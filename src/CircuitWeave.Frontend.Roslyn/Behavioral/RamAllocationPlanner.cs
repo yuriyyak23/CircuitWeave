@@ -71,12 +71,13 @@ internal static class RamAllocationPlanner
             var loop = program?.Bound ?? TransactionLoopBound.Derive(boundary, pin, null);
             var layouts = program?.Layouts ?? BehavioralStateSnapshotTransitionInterpreter.BankLayouts(
                 boundary, phases, TransactionMemoryVersions.Check(boundary, token), token);
-            var schedule = RamMemorySchedule.Create(policy, layouts, loop, token, channels);
+            var schedule = program is null ? RamMemorySchedule.Create(policy, layouts, loop, token, channels)
+                : program.PortSchedule.Bind(policy, channels, token);
             if (retained is not null && !schedule.SameSchedule(retained.MemorySchedule)) throw Invalid();
             return result with { MemorySchedule = schedule };
         }
         if (retained is not null && (policy is null) != (retained.MemorySchedule is null)) throw Invalid();
-        if (policy is not null && registered is null)
+        if (policy is not null && registered is null && !RamAllocationPlan.TryChannelCounts(opcode, out _, out _))
         {
             var portPlan = BindPorts([]);
             if (retained is null && exploring && portPlan.PhysicalPhaseCount() > RamAllocationPlan.MaximumPhysicalPhases)

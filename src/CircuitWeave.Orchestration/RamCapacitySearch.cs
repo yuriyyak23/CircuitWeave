@@ -118,6 +118,12 @@ public enum RamSearchDisposition
     AtomicWriteLanesExceeded
 }
 
+/// <summary>SDK outcome. Infeasibility is scoped to the enumerated physical plans.</summary>
+public enum RamSynthesisStatus { Feasible, ProvenInfeasible, SearchExhausted, Unsupported, Cancelled, BackendFailed }
+
+public sealed record RamSynthesisResult(RamSynthesisStatus Status, string Reason,
+    RamExplorationReport? Report = null, RamVariantBackendException? BackendFailure = null);
+
 public sealed record RamSearchOutcome(RamSearchDisposition Disposition,
     System.Collections.Immutable.ImmutableArray<string> ReasonCodes);
 

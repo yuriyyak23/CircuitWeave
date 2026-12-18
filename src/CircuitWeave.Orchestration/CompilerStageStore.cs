@@ -49,10 +49,13 @@ public sealed class CompilerStageStore
     public Func<CompilerStageGraph, CancellationToken, IEnumerable<string>>? FindWorkspaceCheckpoints { private get; init; }
     internal bool HasPrefixIndex => FindWorkspaceCheckpoints is not null;
 
-    private long opens, indexedQueries, readBytes, writes, writtenBytes, validatedEntries, retainedReads, discoveredEntries;
+    private long opens, indexedQueries, readBytes, writes, writtenBytes, validatedEntries, retainedReads, discoveredEntries,
+        discoveryBytes, prefixMisses;
     public CompilerStageStoreMetrics Metrics => new(Interlocked.Read(ref opens), Interlocked.Read(ref readBytes),
         Interlocked.Read(ref writes), Interlocked.Read(ref writtenBytes), Interlocked.Read(ref validatedEntries))
-        { IndexedQueries = Interlocked.Read(ref indexedQueries), RetainedReads = Interlocked.Read(ref retainedReads), DiscoveredEntries = Interlocked.Read(ref discoveredEntries) };
+        { IndexedQueries = Interlocked.Read(ref indexedQueries), RetainedReads = Interlocked.Read(ref retainedReads),
+            DiscoveredEntries = Interlocked.Read(ref discoveredEntries), DiscoveryPayloadBytes = Interlocked.Read(ref discoveryBytes),
+            PrefixMisses = Interlocked.Read(ref prefixMisses) };
 
     internal IEnumerable<(string Address, CompilerStageGraph Graph, byte[] Payload)> Discover(
         CompilerStageGraph prefix, CompilerStep terminal, CancellationToken token,
@@ -76,6 +79,7 @@ public sealed class CompilerStageStore
                 ? (prior.Graph, prior.Payload) : Open(pin, token);
             Interlocked.Increment(ref discoveredEntries);
             bytes += entry.Payload.Length;
+            Interlocked.Add(ref discoveryBytes, entry.Payload.Length);
             if (bytes > 1024L * 1024 * 1024)
                 throw new InvalidDataException("Workspace checkpoint discovery byte budget exceeded.");
             var keys = entry.Graph.Keys;
@@ -84,6 +88,7 @@ public sealed class CompilerStageStore
                 key.Dependencies.SequenceEqual(keys[i].Dependencies)).All(match => match);
             if (!matches && HasPrefixIndex)
                 throw new InvalidDataException("Indexed checkpoint differs from the requested compiler stage prefix.");
+            if (!matches) Interlocked.Increment(ref prefixMisses);
             if (matches && keys[^1].Step <= terminal)
                 yield return (pin, entry.Graph, entry.Payload);
         }
@@ -270,4 +275,8 @@ public readonly record struct CompilerStageStoreMetrics(long ManifestOpens, long
     public long IndexedQueries { get; init; }
     public long RetainedReads { get; init; }
     public long DiscoveredEntries { get; init; }
+    [JsonIgnore]
+    public long DiscoveryPayloadBytes { get; init; }
+    [JsonIgnore]
+    public long PrefixMisses { get; init; }
 }

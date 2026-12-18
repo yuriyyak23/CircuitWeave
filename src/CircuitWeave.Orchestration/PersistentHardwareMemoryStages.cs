@@ -262,6 +262,9 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
                     ? discoveredArchitecture
                     : store.Open(architectureAddress, ct) : default;
             var architectureEntry = architectureAddress is not null ? Decode<ArchitectureEntry>(savedArchitecture.Payload, batch?.Index) : null;
+            if (requirePhysical && (architectureEntry is null || architectureAddress is null ||
+                last == CompilerStep.Hwir && savedHwir?.Architecture != architectureAddress))
+                throw Incompatible("Exact physical resume requires the pinned Architecture ancestor.");
             if (architectureEntry is not null && (architectureEntry.Schema is not (ArchitectureSchema or CyclicArchitectureSchema) || !Digest(architectureEntry.Bir)))
                 throw new InvalidDataException("Invalid memory architecture checkpoint.");
             bool switchVariant = architectureEntry is not null && architectureEntry.TemporalUnit != temporalUnit;
@@ -393,6 +396,10 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
                 else Interlocked.Increment(ref revalidations);
             }
             bool exploring = (batch?.Budget is not null || batch?.AllowMissingBase == true) && architectureEntry is null;
+            // Exact publication must always enter the retained-plan validation branch.
+            // Passing null to Allocate/PlanTransaction would invoke a fresh search.
+            if (requirePhysical && (!cyclic || architectureEntry?.Allocation is null))
+                throw Incompatible("Exact physical resume requires the retained allocation.");
             var allocation = !cyclic ? null : transaction is not null
                 ? transaction.Allocate(temporalUnit, architectureEntry?.Allocation, exploring, ct)
                 : exploring ? frontend.PlanExploration(frozen, bir, temporalUnit, ct)

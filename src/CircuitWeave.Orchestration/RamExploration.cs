@@ -37,6 +37,7 @@ public sealed record RamExplorationReport(string RequestSha256, string SnapshotS
     [System.Text.Json.Serialization.JsonIgnore]
     public RamArchitectureIntent? Intent { get; internal init; }
     public string Schema => Intent is null ? "circuitweave.ram-structural-exploration/v1" :
+        Intent.Policies.Any(p => p.AddChannels.HasValue) ? "circuitweave.ram-sdk-exploration/v1" :
         "circuitweave.ram-structural-exploration/v3";
     public string Status => Intent is not null ? Outcome.Disposition.ToString() : Variants.IsEmpty ? "Infeasible" : "CandidateOnly";
     [System.Text.Json.Serialization.JsonIgnore]
@@ -62,6 +63,8 @@ public static class RamStructuralComparison
         var bounded = rows.Take(maximumRows + 1).ToArray();
         if (bounded.Length > maximumRows || bounded.Any(r => r is null ||
                 string.IsNullOrWhiteSpace(r.Selection) || r.Metrics is null || r.Timing is null ||
+                r.Selection != (r.Metrics.SharedOpcode ?? "dedicated") ||
+                !HardwareBuildSession.IsSha256(r.Metrics.HwirSha256) ||
                 !HardwareBuildSession.IsSha256(r.Metrics.BirSha256) || r.Costs.Any(cost => cost < 0)) ||
             bounded.Select(r => r.Metrics.BirSha256).Distinct(StringComparer.Ordinal).Skip(1).Any())
             throw new InvalidDataException("Expected a bounded comparison of one RAM BIR.");

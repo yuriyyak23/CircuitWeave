@@ -70,6 +70,64 @@ internal static class CSharpHlsRunPolicyReaderV1
     internal sealed record Resolution(ValidationMode RequestedMode, ValidationMode EffectiveMode,
         Session Session, Result Result);
 
+    // Evidence is supplied by the stage that performed the check. A missing check
+    // is never interpreted as a successful check.
+    internal sealed record PolicyEvidence(string Id, DiagnosticReason Reason, CheckOutcome Outcome);
+    internal sealed record PolicyDecision(ValidationMode RequestedMode, ValidationMode? EffectiveMode,
+        string RunId, string SnapshotSha256, string PolicySha256, bool CandidatePermitted,
+        IReadOnlyList<PolicyEvidence> Checks);
+
+    internal static PolicyDecision Evaluate(ValidationMode mode, Session session,
+        IReadOnlyList<PolicyEvidence> evidence)
+    {
+        if (!Enum.IsDefined(mode) || session.RequestedMode != mode.ToString() ||
+            !Sha256(session.SnapshotSha256) || string.IsNullOrWhiteSpace(session.RunId) ||
+            string.IsNullOrWhiteSpace(session.ProducerId) || string.IsNullOrWhiteSpace(session.SemanticProfile))
+            throw new InvalidDataException("Invalid policy session.");
+        string[] required = ["compile-inputs", "byte-identity", "isolation", "root-ownership", "hwir-legality"];
+        if (mode != ValidationMode.Prototype) required = [.. required, "engineering-session-lock"];
+        if (mode == ValidationMode.Qualification) required = [.. required, "independent-qualification"];
+        if (evidence.Count > MaximumRows || evidence.Any(x => x is null ||
+                string.IsNullOrWhiteSpace(x.Id) || x.Id.Length > MaximumStringLength ||
+                !Enum.IsDefined(x.Reason) || !Enum.IsDefined(x.Outcome)) ||
+            evidence.Select(x => x.Id).Distinct(StringComparer.Ordinal).Count() != evidence.Count)
+            throw new InvalidDataException("Invalid policy evidence.");
+        var supplied = evidence.ToDictionary(x => x.Id, StringComparer.Ordinal);
+        foreach (string id in required)
+            supplied.TryAdd(id, new(id, ExpectedReason(id), CheckOutcome.NotRun));
+        if (supplied.Count > MaximumRows) throw new InvalidDataException("Too many policy checks.");
+        var ordered = supplied.Values.OrderBy(x => x.Id, StringComparer.Ordinal).ToArray();
+        static DiagnosticReason ExpectedReason(string id) => id switch
+        {
+            "compile-inputs" => DiagnosticReason.RequiredInput,
+            "byte-identity" => DiagnosticReason.Integrity,
+            "isolation" => DiagnosticReason.Isolation,
+            "root-ownership" or "hwir-legality" => DiagnosticReason.Semantic,
+            "engineering-session-lock" => DiagnosticReason.Provenance,
+            "independent-qualification" => DiagnosticReason.Qualification,
+            _ => throw new InvalidDataException("Unknown required policy check.")
+        };
+        bool permitted = required.All(id => ordered.Any(x => x.Id == id &&
+                x.Reason == ExpectedReason(id) && x.Outcome == CheckOutcome.Passed)) &&
+            ordered.All(x => x.Outcome == CheckOutcome.Passed ||
+                mode == ValidationMode.Prototype && x.Outcome == CheckOutcome.Warning &&
+                x.Reason is DiagnosticReason.Provenance or DiagnosticReason.Qualification);
+        // Canonical JSON array order and fixed property order define this local digest.
+        byte[] canonical = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            schema = "circuitweave.csharp-hls-policy-decision/v1",
+            mode = mode.ToString(),
+            session.RunId,
+            session.SnapshotSha256,
+            session.ProducerId,
+            session.SemanticProfile,
+            required = required.Order(StringComparer.Ordinal).ToArray(),
+            checks = ordered.Select(x => new { x.Id, reason = x.Reason.ToString(), outcome = x.Outcome.ToString() }).ToArray()
+        });
+        return new(mode, permitted ? mode : null, session.RunId, session.SnapshotSha256,
+            Convert.ToHexString(SHA256.HashData(canonical)).ToLowerInvariant(), permitted, ordered);
+    }
+
     /// <summary>
     /// Resolves the versioned policy pair against an explicit caller request. This is a
     /// reader-only boundary: it does not select a mode for legacy commands or activate a host route.

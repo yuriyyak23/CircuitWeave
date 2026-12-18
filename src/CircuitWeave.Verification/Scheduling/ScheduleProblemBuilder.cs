@@ -117,8 +117,8 @@ public static class ScheduleProblemBuilder
         var resourceRows = new Dictionary<string, ScheduleResourceCapacity>(StringComparer.Ordinal);
         foreach (ScheduleResourceCapacity? resource in resources)
             if (resource is null || !Identity(resource.Id) || resource.Capacity < 1 ||
-                resource.IssueIntervalCycles != 1 || !resourceRows.TryAdd(resource.Id, resource))
-                return ScheduleProblemBuildResult.Reject("Resources require unique identities, positive capacity, and supported issue interval 1.");
+                resource.IssueIntervalCycles is < 1 or > 32 || !resourceRows.TryAdd(resource.Id, resource))
+                return ScheduleProblemBuildResult.Reject("Resources require unique identities, positive capacity, and issue interval in [1, 32].");
 
         var operationIds = new HashSet<string>(StringComparer.Ordinal);
         var resultProducers = new Dictionary<string, string>(StringComparer.Ordinal);

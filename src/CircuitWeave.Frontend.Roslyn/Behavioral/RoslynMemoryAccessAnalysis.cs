@@ -248,21 +248,22 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 var scalarActuals = new Dictionary<IParameterSymbol, IOperation>(SymbolEqualityComparer.Default);
                 var activeHelpers = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
                 var memoryLocals = new Dictionary<ILocalSymbol, IParameterSymbol>(SymbolEqualityComparer.Default);
-                IParameterSymbol? RootArray(IOperation operation) => operation is ILocalReferenceOperation local
-                    ? receivers?.IsView(local.Local) == true ? receivers.Backing(local) : memoryLocals.GetValueOrDefault(local.Local)
-                    : operation is IParameterReferenceOperation
-                    { Parameter.Type: IArrayTypeSymbol { IsSZArray: true, ElementType.SpecialType: SpecialType.System_Byte } } reference
-                    ? arrayBindings.TryGetValue(reference.Parameter, out var root) ? root :
-                        SymbolEqualityComparer.Default.Equals(reference.Parameter.ContainingSymbol, method)
-                            ? reference.Parameter : null
-                    : null;
+                IParameterSymbol? RootArray(IOperation operation) =>
+                    operation is ILocalReferenceOperation local && receivers?.IsView(local.Local) == true
+                        ? receivers.Backing(local)
+                        : Behavioral.TransactionStorageIdentity.ResolveByteArray(operation, memoryLocals, arrayBindings, method);
                 bool Access(IArrayElementReferenceOperation element, HwMemoryAccessKind kind)
                 {
                     if (RootArray(element.ArrayReference) is not { } root ||
                         element.Indices is not [var address])
                         return false;
-                    if (!SymbolEqualityComparer.Default.Equals(root, memory))
-                        return admittedMemoryParameters?.Contains(root) == true;
+                    switch (Behavioral.TransactionStorageIdentity.Compare(root, memory, admittedMemoryParameters))
+                    {
+                        case Behavioral.TransactionStorageIdentity.Relation.Disjoint:
+                            return true;
+                        case Behavioral.TransactionStorageIdentity.Relation.MayAlias:
+                            return false;
+                    }
                     // A by-value formal carries the range proven at its caller's evaluation site.
                     IOperation boundedAddress = address;
                     var seen = new HashSet<IParameterSymbol>(SymbolEqualityComparer.Default);

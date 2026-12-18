@@ -13,8 +13,19 @@ public enum RamRegisteredOperations { None, Add, Subtract, Multiply, AddAndMulti
 
 /// <summary>Versioned constraints for the existing cyclic allocator. The canonical
 /// selection participates only in architecture and descendant checkpoint identity.</summary>
-public readonly record struct RamStagedPolicy(RamMemoryPortPolicy? Ports, RamRegisteredOperations Operations)
+[method: System.Text.Json.Serialization.JsonConstructor]
+public readonly record struct RamStagedPolicy(RamMemoryPortPolicy? Ports, RamRegisteredOperations Operations,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    int? AddChannels = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    int? MulChannels = null)
 {
+    public RamStagedPolicy(RamMemoryPortPolicy? ports, RamRegisteredOperations operations)
+        : this(ports, operations, null, null) { }
+
+    public void Deconstruct(out RamMemoryPortPolicy? ports, out RamRegisteredOperations operations) =>
+        (ports, operations) = (Ports, Operations);
+
     public string? Opcode() => Operations switch
     {
         RamRegisteredOperations.None => null, RamRegisteredOperations.Add => "add",
@@ -25,6 +36,13 @@ public readonly record struct RamStagedPolicy(RamMemoryPortPolicy? Ports, RamReg
 
     public string Selection()
     {
+        if (AddChannels.HasValue || MulChannels.HasValue)
+        {
+            if (Ports is not { WritePorts: >= 1 and <= 4 } || Operations != RamRegisteredOperations.None ||
+                AddChannels is not > 0 || MulChannels is not > 0)
+                throw new InvalidDataException("Invalid composed channel and port constraints.");
+            return FormattableString.Invariant($"v2-r1w{Ports.WritePorts}+add{AddChannels},mul{MulChannels}");
+        }
         string? opcode = Opcode();
         if (Ports is { WritePorts: < 1 or > 4 } || Ports is null && opcode is null)
             throw new InvalidDataException("Expected a supported port or registered FU constraint.");
@@ -34,6 +52,12 @@ public readonly record struct RamStagedPolicy(RamMemoryPortPolicy? Ports, RamReg
 
     public static RamStagedPolicy? Parse(string? selection)
     {
+        if (selection is not null && selection.StartsWith("v2-r1w", StringComparison.Ordinal))
+        {
+            if (selection.Length < 9 || !selection.AsSpan(8).StartsWith("add", StringComparison.Ordinal) || selection[6] is < '1' or > '4' || selection[7] != '+' ||
+                !RamAllocationPlan.TryChannelCounts(selection[8..], out int add, out int mul)) return null;
+            return new RamStagedPolicy(new(selection[6] - '0'), RamRegisteredOperations.None, add, mul);
+        }
         if (selection is null || !selection.StartsWith("v1-", StringComparison.Ordinal)) return null;
         var tail = selection[3..];
         RamMemoryPortPolicy? ports = null;
@@ -121,30 +145,41 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
         to.OutputVersion is null ? RamMemoryHazard.Raw : RamMemoryHazard.Waw;
 
     public static RamMemorySchedule Create(RamMemoryPortPolicy policy, ImmutableArray<RamBankLayout> banks,
-        RamLoopBound loop, CancellationToken token, ImmutableArray<RamSharedUnit> units = default)
+        RamLoopBound loop, CancellationToken token, ImmutableArray<RamSharedUnit> units = default) =>
+        new Prepared(banks, loop).Bind(policy, units, token);
+
+    /// <summary>One immutable BIR scope. Only hazard edges survive across physical selections.
+    /// The lane, read readiness, atomic write demand and commit cycles are always rebound.</summary>
+    public sealed class Prepared(ImmutableArray<RamBankLayout> banks, RamLoopBound loop)
+    {
+        private ImmutableArray<RamMemoryDependency> dependencies;
+
+        public RamMemorySchedule Bind(RamMemoryPortPolicy policy, ImmutableArray<RamSharedUnit> units,
+            CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            var accesses = AllocateAccesses(policy, banks, loop, token, units);
+            // DeriveDependencies depends only on stable bank, phase, source order,
+            // read/write kind and CFG. AllocateAccesses preserves that order.
+            var edges = ImmutableInterlocked.InterlockedCompareExchange(ref dependencies, default, default);
+            if (edges.IsDefault)
+            {
+                edges = DeriveDependencies(accesses, loop, token);
+                token.ThrowIfCancellationRequested();
+                ImmutableInterlocked.InterlockedCompareExchange(ref dependencies, edges, default);
+            }
+            return new(policy, accesses, edges);
+        }
+    }
+
+    private static ImmutableArray<RamScheduledMemoryAccess> AllocateAccesses(RamMemoryPortPolicy policy,
+        ImmutableArray<RamBankLayout> banks, RamLoopBound loop, CancellationToken token,
+        ImmutableArray<RamSharedUnit> units)
     {
         if (policy.WritePorts is < 1 or > 4 || banks.IsDefaultOrEmpty ||
             banks.Select(b => b.BackingRegion).Distinct(StringComparer.Ordinal).Count() != banks.Length ||
             loop.Phases.Length is < 1 or > 32) throw new InvalidDataException("Invalid RAM port domain.");
         var rows = ImmutableArray.CreateBuilder<RamScheduledMemoryAccess>();
-        var phases = loop.Phases.ToDictionary(p => p.Block);
-        var paths = new HashSet<(int From, int To, bool Carried)>();
-        foreach (var start in loop.Phases)
-        {
-            var queue = new Queue<(RamControlPhase Phase, bool Carried)>();
-            queue.Enqueue((start, false));
-            while (queue.TryDequeue(out var item))
-            {
-                token.ThrowIfCancellationRequested();
-                foreach (string? successor in new[] { item.Phase.TrueTarget, item.Phase.FalseTarget })
-                {
-                    if (successor is null) continue;
-                    var target = phases[successor];
-                    bool carried = item.Carried || item.Phase.Block == loop.Latch && successor == loop.Header;
-                    if (paths.Add((start.Phase, target.Phase, carried))) queue.Enqueue((target, carried));
-                }
-            }
-        }
         // One next-free cycle per independent backing region. A producer in
         // another bank delays issue only when its registered data is required.
         foreach (var group in banks.SelectMany(b => b.Accesses.Select(a => (Bank: b, Access: a)))
@@ -182,12 +217,54 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
             for (int i = first; i < rows.Count; i++)
                 if (rows[i].OutputVersion.HasValue) rows[i] = rows[i] with { Cycle = commit };
         }
+        return rows.ToImmutable();
+    }
+
+    // Reconstruct the full reachable hazard relation on replay. Checking each
+    // supplied edge in isolation would allow a deleted RAW or backedge to pass.
+    internal bool MatchesLoop(RamLoopBound loop)
+    {
+        if (Accesses.IsDefault || Accesses.Length > 512 || Dependencies.IsDefault ||
+            Dependencies.Length > 16384 || Accesses.Any(a => a is null ||
+                (uint)a.Bank >= loop.Banks.Length || a.Phase < 1 || a.Phase > loop.Phases.Length)) return false;
+        for (int bank = 0; bank < loop.Banks.Length; bank++)
+            if (Accesses.Count(a => a.Bank == bank && a.OutputVersion is null) != loop.Banks[bank].ReadCount ||
+                Accesses.Count(a => a.Bank == bank && a.OutputVersion.HasValue) != loop.Banks[bank].WriteCount)
+                return false;
+        try { return Dependencies.SequenceEqual(DeriveDependencies(Accesses, loop, default)); }
+        catch (InvalidDataException) { return false; }
+    }
+
+    private static ImmutableArray<RamMemoryDependency> DeriveDependencies(
+        ImmutableArray<RamScheduledMemoryAccess> rows, RamLoopBound loop, CancellationToken token)
+    {
+        var phases = new Dictionary<string, RamControlPhase>(StringComparer.Ordinal);
+        foreach (var phase in loop.Phases)
+            if (phase is null || string.IsNullOrEmpty(phase.Block) || !phases.TryAdd(phase.Block, phase))
+                throw new InvalidDataException("Ambiguous RAM control phase.");
+        var paths = new HashSet<(int From, int To, bool Carried)>();
+        foreach (var start in loop.Phases)
+        {
+            var queue = new Queue<(RamControlPhase Phase, bool Carried)>();
+            queue.Enqueue((start, false));
+            while (queue.TryDequeue(out var item))
+            {
+                token.ThrowIfCancellationRequested();
+                foreach (string? successor in new[] { item.Phase.TrueTarget, item.Phase.FalseTarget })
+                {
+                    if (successor is null) continue;
+                    if (!phases.TryGetValue(successor, out var target)) throw new InvalidDataException("Missing RAM successor.");
+                    bool carried = item.Carried || item.Phase.Block == loop.Latch && successor == loop.Header;
+                    if (paths.Add((start.Phase, target.Phase, carried))) queue.Enqueue((target, carried));
+                }
+            }
+        }
         var dependencies = ImmutableArray.CreateBuilder<RamMemoryDependency>();
-        for (int i = 0; i < rows.Count; i++)
+        for (int i = 0; i < rows.Length; i++)
         {
             token.ThrowIfCancellationRequested();
             var x = rows[i];
-            for (int j = 0; j < rows.Count; j++)
+            for (int j = 0; j < rows.Length; j++)
             {
                 var y = rows[j];
                 if (x.Bank != y.Bank || x.OutputVersion is null && y.OutputVersion is null) continue;
@@ -198,6 +275,6 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
                 if (dependencies.Count > 16384) throw new InvalidDataException("RAM dependency graph exceeds the edge limit.");
             }
         }
-        return new(policy, rows.ToImmutable(), dependencies.ToImmutable());
+        return dependencies.ToImmutable();
     }
 }

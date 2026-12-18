@@ -36,8 +36,8 @@ public static class CSharpHlsScheduling
         var operations = problem.Operations;
         if (operations.Any(op => op.RequiredResourceId is null || op.ResourceOccupancyCycles != 1 ||
             op.ResultLatencyCycles is not (>= 0 and <= 1_000_000)) ||
-            problem.Resources.Any(resource => resource.Capacity > 128))
-            throw new InvalidDataException("SSP requires explicit, single-cycle resource occupancy and bounded latency.");
+            problem.Resources.Any(resource => resource.Capacity > 128 || resource.IssueIntervalCycles != 1))
+            throw new InvalidDataException("SSP requires unit issue interval, single-cycle occupancy and bounded latency.");
 
         var resourceIndex = problem.Resources.Select((r, i) => (r.Id, i))
             .ToDictionary(row => row.Id, row => row.i, StringComparer.Ordinal);

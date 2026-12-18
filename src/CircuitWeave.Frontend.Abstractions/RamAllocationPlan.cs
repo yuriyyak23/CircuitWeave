@@ -1,6 +1,8 @@
 using System.Collections.Immutable;
 using CircuitWeave.HWIR;
 
+[assembly: System.Runtime.CompilerServices.TypeForwardedTo(typeof(CircuitWeave.Frontend.FunctionalUnitReservation))]
+
 namespace CircuitWeave.Frontend;
 
 /// <summary>Physical decisions for one cyclic RAM boundary. Each bank is a register array.
@@ -21,6 +23,11 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
     public static bool TryChannelCounts(string? policy, out int add, out int mul)
     {
         add = mul = 0;
+        if (policy is not null && policy.StartsWith("v2-r1w", StringComparison.Ordinal))
+        {
+            if (policy.Length < 9 || policy[6] is < '1' or > '4' || policy[7] != '+') return false;
+            policy = policy[8..];
+        }
         if (policy is null || !policy.StartsWith("add", StringComparison.Ordinal)) return false;
         int split = policy.IndexOf(",mul", StringComparison.Ordinal);
         return split > 3 && Count(policy.AsSpan(3, split - 3), out add) &&
@@ -66,7 +73,7 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
         bindings = ImmutableDictionary<string, FunctionalUnitReservation>.Empty;
         string? registered = RegisteredOpcode(Opcode);
         if (Phases.IsDefaultOrEmpty || Phases.Length > 32 || Units.IsDefault || Banks.IsDefaultOrEmpty ||
-            (Opcode is null || MemorySchedule is not null && registered is null) != Units.IsEmpty ||
+            (Opcode is null || MemorySchedule is not null && registered is null && !TryChannelCounts(Opcode, out _, out _)) != Units.IsEmpty ||
             RamMemoryPortPolicy.Parse(Opcode) != MemorySchedule?.Policy || Opcode is not null && !SupportsTemporalUnit(Opcode))
             return false;
         bool combined = (registered ?? Opcode) == "add,mul" || TryChannelCounts(Opcode, out _, out _);
@@ -98,6 +105,9 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
             {
                 if (use is null || use.Phase <= previous || use.Phase > n ||
                     string.IsNullOrEmpty(use.Result) || !results.Add(use.Result) ||
+                    string.IsNullOrEmpty(use.Left) || string.IsNullOrEmpty(use.Right) ||
+                    use.Consumers.IsDefault || use.Consumers.Any(string.IsNullOrEmpty) ||
+                    use.Consumers.Distinct(StringComparer.Ordinal).Count() != use.Consumers.Length ||
                     string.IsNullOrEmpty(use.OriginalNode) || !originals.Add(use.OriginalNode)) return false;
                 previous = use.Phase;
             }
@@ -202,7 +212,7 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
                 witness.PreheaderVersion < 0 || witness.LatchVersion < 0)
                 return false;
         }
-        return true;
+        return MemorySchedule?.MatchesLoop(loop) ?? true;
     }
 
     public bool MatchesChannelPolicy()
@@ -231,22 +241,6 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
 
     public int MaximumEnabledEdges(int logicalMaximum) =>
         checked(1 + (logicalMaximum - 1) / Phases.Length * PhysicalPhaseCount());
-}
-
-/// <summary>Reservation of one indexed instance. Gaps are measured along executable
-/// paths in enabled cycles. Null means no second launch within the observed scope.</summary>
-public sealed record FunctionalUnitReservation(string ResourceId, int Capacity, int Instance,
-    int ResultLatency, int Occupancy, int IssueInterval, int? MinimumLaunchGap)
-{
-    public bool Feasible => !string.IsNullOrWhiteSpace(ResourceId) && Instance >= 0 && Instance < Capacity &&
-        ResultLatency >= 0 && Occupancy >= 1 && IssueInterval >= 1 &&
-        (MinimumLaunchGap is null || MinimumLaunchGap >= Math.Max(Occupancy, IssueInterval));
-
-    public int ReadyCycle(int launch)
-    {
-        if (!Feasible || launch < 0) throw new InvalidDataException("Invalid functional unit reservation.");
-        return checked(launch + ResultLatency);
-    }
 }
 
 public sealed record RamOperatorDemand(int Add, int Mul);

@@ -128,7 +128,7 @@ public static class ScheduleCertificateVerifier
         Dictionary<string, int> capacities = new(StringComparer.Ordinal);
         foreach (ScheduleResourceCapacity? resource in problem.Resources)
             if (resource is null || !Identity(resource.Id) || resource.Capacity < 1 ||
-                resource.IssueIntervalCycles < 1 || resource.IssueIntervalCycles != 1 ||
+                resource.IssueIntervalCycles is < 1 or > MaxResourceOccupancy ||
                 !capacities.TryAdd(resource.Id, resource.Capacity))
                 return Refuse("Resource capacity/issue-interval model is invalid or unsupported.");
         foreach (ScheduleOperationProfile operation in operations.Values)
@@ -192,19 +192,28 @@ public static class ScheduleCertificateVerifier
     {
         refusal = null;
         HashSet<(string Resource, int Instance, long Cycle)> occupied = [];
+        var intervals = problem.Resources.ToDictionary(r => r.Id, r => r.IssueIntervalCycles, StringComparer.Ordinal);
         foreach ((string operationId, ScheduleOperationProfile operation) in operations)
         {
             if (operation.RequiredResourceId is not { } resourceId) continue;
             int start = assignments[operationId].StartCycle;
-            for (int offset = 0; offset < operation.ResourceOccupancyCycles; offset++)
+            int lane = assignments[operationId].ResourceInstance!.Value;
+            var binding = new CircuitWeave.Frontend.FunctionalUnitReservation(resourceId, capacities[resourceId],
+                lane, operation.ResultLatencyCycles!.Value, operation.ResourceOccupancyCycles,
+                intervals[resourceId], problem.InitiationInterval);
+            if (!binding.Feasible)
+            {
+                refusal = $"Resource '{resourceId}' instance {lane} cannot relaunch at the requested II.";
+                return false;
+            }
+            for (int offset = 0; offset < binding.ReservedCycles; offset++)
             {
                 long cycle = problem.InitiationInterval is { } ii
                     ? ((long)start + offset) % ii
                     : (long)start + offset;
-                int instance = assignments[operationId].ResourceInstance!.Value;
-                if (!occupied.Add((resourceId, instance, cycle)))
+                if (!occupied.Add((resourceId, lane, cycle)))
                 {
-                    refusal = $"Resource '{resourceId}' instance {instance} overlaps at cycle/residue {cycle}.";
+                    refusal = $"Resource '{resourceId}' instance {lane} overlaps at cycle/residue {cycle}.";
                     return false;
                 }
             }

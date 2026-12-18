@@ -107,14 +107,14 @@ internal sealed partial class CSharpHlsCompileService
 
     private sealed class GeneratorAdmissionException(string message) : InvalidOperationException(message);
 
-    private void VerifyGeneratorAttestations(CSharpHlsSnapshotV1 snapshot,
-        string publicKeyPath, string expectedPublicKeySha256, string trustedKeyId, bool pinnedCapture)
+    private void VerifyGeneratorAttestations(CSharpHlsSnapshotV1 snapshot, string configuration,
+        IReadOnlyDictionary<string, string> options, IReadOnlyDictionary<string, ReadOnlyMemory<byte>> root)
     {
-        if (!CSharpHlsGeneratorAttestationTrustReaderV1.TryRead(Path.GetFullPath(publicKeyPath),
-                expectedPublicKeySha256, trustedKeyId,
+        if (!CSharpHlsGeneratorAttestationTrustReaderV1.TryRead(options,
                 out CSharpHlsGeneratorAttestationTrustV1? trust, out string? trustError) || trust is null)
             throw new GeneratorAdmissionException(trustError ?? "Pinned generator attestation trust is invalid.");
-        if (CSharpHlsGeneratorAttestationVerifierV1.HasUnconfirmedAnalyzerOutputs(snapshot, trust, pinnedCapture, _token))
+        if (CSharpHlsGeneratorAttestationVerifierV1.HasUnconfirmedWithPinnedRequests(snapshot, trust,
+                trust.PinnedSandboxRequests ?? root, configuration, _token))
             throw new GeneratorAdmissionException("CWHLS1017: generator signature, key pin, node inputs, receipt, output manifest or freshness check failed.");
     }
 
@@ -123,7 +123,7 @@ internal sealed partial class CSharpHlsCompileService
         if (token.IsCancellationRequested) return Cancelled();
         var optional = new Dictionary<string, string>(input.Options, StringComparer.Ordinal);
         if (optional.Keys.Any(key => key is not ("--root-sandbox-request" or "--root-sandbox-request-sha256" or "--generator-attestation-public-key" or "--generator-attestation-public-key-sha256" or
-                    "--generator-attestation-key-id" or "--producer-image-sha256" or "--producer-source-snapshot-sha256" or
+                    "--generator-attestation-key-id" or "--generator-request-pins" or "--generator-request-pins-sha256" or "--producer-image-sha256" or "--producer-source-snapshot-sha256" or
                     "--capture-receipt" or "--capture-receipt-sha256" or "--packed-state" or "--packed-state-sha256" or "--schedule" or "--schedule-sha256" or "--clocked-rtl" or "--prototype-rtl-profile" or "--prototype-rtl-profile-sha256" or "--prototype-rtl-run-id" or
                     "--bridge-workspace" or "--bridge-key-file" or "--bridge-retention-manifest" or "--bridge-retention-sha256" or "--bridge-collect" or "--stage-store" or "--resume-stage" or "--schedule-store" or "--resume-schedule" or "--compare-forwarding" or "--snapshot-input" or "--stop-after" or "--result-format" or "--source-display-root" or "--schedule-circt" or "--validation-mode" or "--run-policy-session" or "--run-policy-result" or "--temporal-unit" or "--architecture" or "--architecture-unit" or "--ram-operator-budget" or "--ram-max-edges" or "--ram-max-ii")))
             return new(CompilerOutcome.Refused, null, true);
@@ -260,7 +260,8 @@ internal sealed partial class CSharpHlsCompileService
             }
         }
         bool ramStageOnly = optional.ContainsKey("--stop-after") && optional.ContainsKey("--stage-store");
-        if (architecture is not ("fixed" or "temporal" or "fsm" or "ram-variants") ||
+        if (architectureUnit?.StartsWith("v2-", StringComparison.Ordinal) == true ||
+            architecture is not ("fixed" or "temporal" or "fsm" or "ram-variants") ||
             (architecture == "ram-variants"
                 ? !extendedSearch && capacitySearch is null && !HardwareCompiler.ValidRamVariantCapacities(capacities!)
                 : (architecture == "temporal") != (architectureUnit is not null)) ||
@@ -287,31 +288,15 @@ internal sealed partial class CSharpHlsCompileService
         }
         string[] policyOptions = ["--validation-mode", "--run-policy-session", "--run-policy-result"];
         bool hasAnyPolicyOption = policyOptions.Any(optional.ContainsKey);
-        if (hasAnyPolicyOption)
+        if (hasAnyPolicyOption && (!policyOptions.All(name => !string.IsNullOrWhiteSpace(optional.GetValueOrDefault(name))) ||
+            optional.GetValueOrDefault("--validation-mode") is not ("Prototype" or "Engineering" or "Qualification") ||
+            !hasAllImageIdentity))
         {
             // An explicit mode cannot enter the legacy publisher. This is a
             // preflight refusal, never a fabricated session/result or check receipt.
             string? requested = optional.GetValueOrDefault("--validation-mode");
-            bool complete = policyOptions.All(name => !string.IsNullOrWhiteSpace(optional.GetValueOrDefault(name)));
-            string? mode = requested is "Prototype" or "Engineering" or "Qualification" ? requested : null;
-            string blocker = !complete || mode is null ? "InvalidPolicyRequest" : mode switch
-            {
-                "Prototype" => "ExecutionIsolationReceiptUnavailable",
-                "Engineering" => "SessionLockUnavailable",
-                _ => "IndependentQualificationEvidenceUnavailable"
-            };
-            return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new
-            {
-                status = "Refused", code = "CWHLS2010", requestedMode = mode, effectiveMode = (string?)null,
-                reasonCode = blocker, publication = "NotRun", verification = "NotRun",
-                message = blocker switch
-                {
-                    "InvalidPolicyRequest" => "Expected a supported explicit validation mode and both session and result paths.",
-                    "ExecutionIsolationReceiptUnavailable" => "Prototype policy publication requires a verifiable isolation receipt bound to this producer execution.",
-                    "SessionLockUnavailable" => "Engineering requires an accepted input and tool session lock before execution.",
-                    _ => "Qualification requires approved independent pins and an evidence decision for this execution."
-                }
-            }), true);
+            return PolicyRefusal(requested, "InvalidPolicyRequest",
+                "Expected a supported mode, session, result path and producer identity pins.");
         }
         string[] rtlOptions = ["--prototype-rtl-profile", "--prototype-rtl-profile-sha256", "--prototype-rtl-run-id"];
         bool isolatedRtl = rtlOptions.Any(optional.ContainsKey);
@@ -355,6 +340,9 @@ internal sealed partial class CSharpHlsCompileService
             string producerImageSha256 = optional["--producer-image-sha256"].ToLowerInvariant();
             string producerSourceSnapshotSha256 = optional["--producer-source-snapshot-sha256"].ToLowerInvariant();
             CSharpHlsRequestV2 request = parsed.Request;
+            if (hasAnyPolicyOption)
+                return await RefuseUnestablishedPolicyAsync(optional, requestSha256, parsed.SnapshotDigest!,
+                    producerImageSha256, producerSourceSnapshotSha256, request.ProfileId).ConfigureAwait(false);
             var captureSupplements = ReadCaptureReceipt(optional, bytes, requestSha256, request, transition is not null, segmented);
             bool hasGeneratorAttestations = request.Snapshot.GeneratorAttestation is not null ||
                 ContainsProjectAttestations(request.Snapshot.ProjectReferences);
@@ -366,8 +354,7 @@ internal sealed partial class CSharpHlsCompileService
             {
                 if (!signedOptions || !schemaSupportsGeneratorAttestations)
                     throw new GeneratorAdmissionException("CWHLS1017: request schema with generator attestations requires the externally pinned public key and key id.");
-                VerifyGeneratorAttestations(request.Snapshot, optional["--generator-attestation-public-key"],
-                    optional["--generator-attestation-public-key-sha256"], optional["--generator-attestation-key-id"], request.CaptureSha256 is not null);
+                var rootRequests = new Dictionary<string, ReadOnlyMemory<byte>>(StringComparer.OrdinalIgnoreCase);
                 if (sandboxPath is not null)
                 {
                     try
@@ -377,6 +364,7 @@ internal sealed partial class CSharpHlsCompileService
                         if (!CSharpHlsGeneratorAttestationVerifierV1.MatchesRootDocument(request.Snapshot,
                             document, sandboxPin!.ToLowerInvariant(), _token))
                             throw new GeneratorAdmissionException("Frozen sandbox document differs from the signed root request.");
+                        rootRequests.Add(sandboxPin!, document);
                     }
                     catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException
                         or ArgumentException or JsonException or FormatException)
@@ -384,7 +372,11 @@ internal sealed partial class CSharpHlsCompileService
                         throw new GeneratorAdmissionException("Cannot authenticate the canonical root sandbox document.");
                     }
                 }
+                VerifyGeneratorAttestations(request.Snapshot, request.Configuration, optional, rootRequests);
             }
+            else if (optional.ContainsKey("--generator-request-pins") || optional.ContainsKey("--generator-request-pins-sha256") ||
+                     request.CaptureSha256 is not null && !CSharpHlsGeneratorAttestationVerifierV1.HasExactReceiptCoverage(request.Snapshot, _token))
+                throw new GeneratorAdmissionException("CWHLS1017: signed node coverage differs from the generator request inventory.");
             else if (request.SchemaVersion == CSharpHlsRequestReaderV2.SchemaWithGeneratorAttestations)
                 throw new GeneratorAdmissionException("CWHLS1017: request schema v9 has no signed generator observation.");
             _token.ThrowIfCancellationRequested();

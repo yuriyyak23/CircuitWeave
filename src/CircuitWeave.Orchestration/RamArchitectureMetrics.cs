@@ -201,9 +201,9 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
         var nodes = module.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
         units = nodes.Keys.Count(id => id == unit || id.StartsWith(unit + "_", StringComparison.Ordinal));
         muxes = nodes.Keys.Count(id => id.StartsWith(operand, StringComparison.Ordinal));
-        if (opcode is null || CircuitWeave.Frontend.RamMemoryPortPolicy.Parse(opcode) is not null &&
-            CircuitWeave.Frontend.RamAllocationPlan.RegisteredOpcode(opcode) is null) return units == 0 && muxes == 0;
         bool sized = CircuitWeave.Frontend.RamAllocationPlan.TryChannelCounts(opcode, out int add, out int mul);
+        if (opcode is null || !sized && CircuitWeave.Frontend.RamMemoryPortPolicy.Parse(opcode) is not null &&
+            CircuitWeave.Frontend.RamAllocationPlan.RegisteredOpcode(opcode) is null) return units == 0 && muxes == 0;
         if (units == 0 || !CircuitWeave.Frontend.RamAllocationPlan.SupportsTemporalUnit(opcode)) return false;
         string? registered = CircuitWeave.Frontend.RamAllocationPlan.RegisteredOpcode(opcode);
         int visited = 0;

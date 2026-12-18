@@ -37,7 +37,10 @@ public sealed record CSharpHlsSemanticContextBindingResultV1(
 public sealed record CSharpHlsGeneratorAttestationTrustV1(
     string KeyId,
     byte[] PublicKeyPem,
-    string PublicKeySha256);
+    string PublicKeySha256)
+{
+    public IReadOnlyDictionary<string, ReadOnlyMemory<byte>>? PinnedSandboxRequests { get; init; }
+}
 
 /// <summary>
 /// Creates the semantic request without evaluating or rebuilding a capture. The capture's exact bytes,
@@ -144,7 +147,7 @@ public static class CSharpHlsSemanticRequestFactoryV1
             if (capture.SdkVersion != context.Toolchain.SdkVersion)
                 return Refuse("CWHLS1006", "Semantic context SDK does not match the SDK recorded in the capture.");
 
-            if (HasUnobservedGenerators(capture.Snapshot, generatorTrust))
+            if (HasUnobservedGenerators(capture.Snapshot, generatorTrust, capture.Configuration))
                 return Refuse("CWHLS1017", "Captured analyzer inputs require a distinct, trusted signed manifest per project node, including zero outputs.");
             string requestSchema = capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithIncomingGlobalProperties
                 ? CSharpHlsRequestReaderV2.SchemaWithIncomingGlobalProperties
@@ -351,7 +354,7 @@ public static class CSharpHlsSemanticRequestFactoryV1
                 return BindRefuse("CWHLS1013", "Semantic context configuration does not match the captured project configuration.");
             if (capture.SdkVersion != context.Toolchain.SdkVersion)
                 return BindRefuse("CWHLS1006", "Semantic context SDK does not match the SDK recorded in the capture.");
-            if (HasUnobservedGenerators(capture.Snapshot, generatorTrust))
+            if (HasUnobservedGenerators(capture.Snapshot, generatorTrust, capture.Configuration))
                 return BindRefuse("CWHLS1017", "Captured analyzer inputs require a distinct, trusted signed manifest per project node, including zero outputs.");
 
             string requestSchema = capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithIncomingGlobalProperties
@@ -408,8 +411,9 @@ public static class CSharpHlsSemanticRequestFactoryV1
     public static string Sha256(ReadOnlySpan<byte> bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
 
     private static bool HasUnobservedGenerators(CSharpHlsSnapshotV1 snapshot,
-        CSharpHlsGeneratorAttestationTrustV1? generatorTrust) =>
-        CSharpHlsGeneratorAttestationVerifierV1.HasUnconfirmedAnalyzerOutputs(snapshot, generatorTrust);
+        CSharpHlsGeneratorAttestationTrustV1? generatorTrust, string configuration) =>
+        CSharpHlsGeneratorAttestationVerifierV1.HasUnconfirmedWithPinnedRequests(snapshot, generatorTrust,
+            generatorTrust?.PinnedSandboxRequests ?? new Dictionary<string, ReadOnlyMemory<byte>>(StringComparer.OrdinalIgnoreCase), configuration);
 
     // Request schemas v4+ distinguish an observed empty output set from an absent output record.
     // The capture remains byte-identical; only the canonical request view receives empty arrays.

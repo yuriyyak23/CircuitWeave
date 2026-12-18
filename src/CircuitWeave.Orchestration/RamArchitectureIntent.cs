@@ -36,6 +36,8 @@ public sealed record RamArchitectureIntent(ImmutableArray<RamStagedPolicy> Polic
         var channels = ImmutableArray.CreateBuilder<RamChannelCapacity>();
         foreach (var selection in selections)
         {
+            if (selection is null || selection.StartsWith("v2-", StringComparison.Ordinal))
+                throw new InvalidDataException("Expected a v3 channel pair or staged policy.");
             if (RamStagedPolicy.Parse(selection) is { } policy) staged.Add(policy);
             else if (RamAllocationPlan.TryChannelCounts(selection, out int add, out int mul)) channels.Add(new(add, mul));
             else throw new InvalidDataException("Unsupported RAM architecture policy.");

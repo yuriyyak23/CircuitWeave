@@ -259,7 +259,7 @@ public sealed record CSharpHlsGeneratedSourceManifestV1(string Schema,
             throw new InvalidDataException("Generated-source attachment exceeds the captured project graph file or byte bounds.");
     }
 
-    private static void ValidateObserverCompilationIdentity(CSharpHlsSnapshotV1 snapshot,
+    internal static void ValidateObserverCompilationIdentity(CSharpHlsSnapshotV1 snapshot,
         string configuration, RoslynGeneratorSandboxRequest request)
     {
         CSharpHlsGeneratorInputCaptureV1 capturedInputs = snapshot.GeneratorInputs ?? new([], [], [], []);
@@ -298,7 +298,7 @@ public sealed record CSharpHlsGeneratedSourceManifestV1(string Schema,
             HashSet<string> seen = new(pathComparer);
             foreach (RoslynSandboxBlob blob in observerFiles)
             {
-                if (!seen.Add(blob.VirtualPath) || !expected.TryGetValue(blob.VirtualPath, out CSharpHlsSnapshotFileV1? row) ||
+                if (!expected.TryGetValue(blob.VirtualPath, out CSharpHlsSnapshotFileV1? row) || !seen.Add(row.Path) ||
                     row.Sha256 != blob.Sha256 || !Convert.FromBase64String(row.Base64).AsSpan().SequenceEqual(blob.Bytes))
                     throw new InvalidDataException("Observer " + category + " bytes or virtual path differ from the frozen compiler snapshot: " + blob.VirtualPath);
             }

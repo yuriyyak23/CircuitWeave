@@ -99,6 +99,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
         Dictionary<(string, string), BehavioralMemoryBlockVersion> Versions,
         ImmutableDictionary<string, RamBankSnapshot> Initial)
     {
+        internal RamMemorySchedule.Prepared PortSchedule { get; } = new(Layouts, Bound);
         internal ImmutableArray<RamFieldLayout> Fields { get; } = [.. Boundary.StateTargets.Select((t, i) =>
             new RamFieldLayout(t.Id, i, t.Type.Width, t.Type.IsSigned, t.InitialBits!.Value))];
 

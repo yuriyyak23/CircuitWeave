@@ -50,7 +50,11 @@ internal sealed record CSharpHlsCompilationResult(CompilationResult<HlsProfileRe
         string producerSourceSnapshotSha256, RamPhysicalPublication physical)
     {
         if (Domain.Profile.ProfileId != HwClockedProfiles.TransactionFsm ||
-            CircuitWeave.Frontend.RamStagedPolicy.Parse(physical.Selection) is null ||
+            !RamArchitectureIntent.SupportedPolicies.Contains(physical.Selection, StringComparer.Ordinal) ||
+            new[] { physical.BirSha256, physical.BirCheckpointSha256, physical.ArchitectureCheckpointSha256,
+                physical.HwirCheckpointSha256, physical.HwirSha256, physical.RtlSha256,
+                physical.AllocationSha256, physical.LineageSha256 }
+                .Any(pin => pin is not { Length: 64 } || !pin.All(char.IsAsciiHexDigitLower)) ||
             physical.HwirSha256 != HwirSha256 || physical.RtlSha256 != ArtifactSha("transition-rtl") ||
             physical.AllocationSha256 != ArtifactSha("ram-allocation") ||
             physical.LineageSha256 != ArtifactSha("ram-architecture-lineage"))

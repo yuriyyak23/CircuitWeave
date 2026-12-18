@@ -81,7 +81,7 @@ public sealed class HardwareCompiler
 
     public static bool ValidRamVariantCapacities(IReadOnlyList<string> capacities) =>
         capacities.Count > 0 &&
-        capacities.All(value => RamAllocationPlan.TryChannelCounts(value, out _, out _)) &&
+        capacities.All(value => value?.StartsWith("add", StringComparison.Ordinal) == true && RamAllocationPlan.TryChannelCounts(value, out _, out _)) &&
         capacities.Distinct(StringComparer.Ordinal).Count() == capacities.Count;
 
     public static ImmutableArray<string> RamVariantSelections(IReadOnlyList<string> capacities, bool allowEmpty = false)
@@ -126,8 +126,46 @@ public sealed class HardwareCompiler
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested && limit.IsCancellationRequested)
         {
-            throw new TimeoutException("RAM architecture search exceeded its time budget.");
+            throw new RamSearchTimeoutException();
         }
+    }
+
+    private sealed class RamSearchTimeoutException()
+        : TimeoutException("RAM architecture search exceeded its time budget.");
+
+    /// <summary>Typed SDK adapter. Corrupt checkpoints and broken compiler invariants still throw.</summary>
+    public async Task<RamSynthesisResult> SynthesizeRamAsync(HardwareMemoryBirRequest input,
+        CompilerStageStore store, RamArchitectureIntent intent, string? birCheckpoint = null,
+        CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(intent);
+        if (token.IsCancellationRequested) return new(RamSynthesisStatus.Cancelled, "callerCancelled");
+        if (persistentMemory is null) return new(RamSynthesisStatus.Unsupported, "missingPersistentFrontend");
+        if (intent.OperatorBudget is { Add: < 0 } or { Mul: < 0 })
+            return new(RamSynthesisStatus.Unsupported, "invalidOperatorBudget");
+        try { _ = intent.Selections(); }
+        catch (InvalidDataException) { return new(RamSynthesisStatus.Unsupported, "unsupportedPolicy"); }
+
+        try
+        {
+            var report = await ExploreRamArchitecturesAsync(input, store, intent, birCheckpoint, token)
+                .ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            if (!report.Variants.IsEmpty) return new(RamSynthesisStatus.Feasible, "candidateFound", report);
+            // Resource minima apply only to the selected implementations. A failed
+            // coloring, a measured overrun or an unsupported lane count is no proof.
+            bool proven = report.Infeasible.Length == report.RequestedSelections.Length &&
+                !report.Infeasible.IsEmpty && report.Infeasible.All(r => !r.SearchExhausted &&
+                    (r.IsLowerBound && r.Required is { } minimum && r.Available is { } budget &&
+                     !budget.Allows(minimum) || r.AtomicWriteDemand is not null));
+            return proven ? new(RamSynthesisStatus.ProvenInfeasible, "enumeratedPlanLowerBounds", report)
+                : new(RamSynthesisStatus.SearchExhausted, "noFeasiblePlanFound", report);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        { return new(RamSynthesisStatus.Cancelled, "callerCancelled"); }
+        catch (RamSearchTimeoutException) { return new(RamSynthesisStatus.SearchExhausted, "timeBudgetExceeded"); }
+        catch (RamVariantBackendException error)
+        { return new(RamSynthesisStatus.BackendFailed, "backendFailed", BackendFailure: error); }
     }
 
     private async Task<RamVariantSearchResult> ExploreCoreAsync(HardwareMemoryBirRequest input, CompilerStageStore store,

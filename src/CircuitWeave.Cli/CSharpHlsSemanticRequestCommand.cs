@@ -22,7 +22,8 @@ internal static class CSharpHlsSemanticRequestCommand
             for (int i = 2; i < args.Length; i += 2)
             {
                 if (i + 1 >= args.Length || args[i] is not ("--capture" or "--capture-sha256" or "--context" or "--output" or "--transition" or
-                    "--generator-attestation-public-key" or "--generator-attestation-public-key-sha256" or "--generator-attestation-key-id") ||
+                    "--generator-attestation-public-key" or "--generator-attestation-public-key-sha256" or "--generator-attestation-key-id" or
+                    "--generator-request-pins" or "--generator-request-pins-sha256") ||
                     !options.TryAdd(args[i], args[i + 1]))
                     throw new ArgumentException("Unknown, duplicated or valueless request-from-capture option.");
             }

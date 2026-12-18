@@ -86,6 +86,12 @@ internal sealed class TransactionHelperFlow
                 token.ThrowIfCancellationRequested();
                 if (--remaining < 0) throw new InvalidDataException("Cyclic helper expansion budget exceeded.");
                 var op = ordered[i];
+                // Control transfers must be represented by the shared successor model.
+                // Treating an unknown statement as an effect leaf would lose its edges.
+                if (op is ILoopOperation or ISwitchOperation or IBranchOperation or ITryOperation or
+                    IThrowOperation or IUsingOperation or ILockOperation or ILabeledOperation or
+                    ILocalFunctionOperation || op.Kind is OperationKind.YieldReturn or OperationKind.YieldBreak)
+                    throw new InvalidDataException("Unsupported transaction helper control transfer.");
                 if (op is IConditionalOperation { WhenTrue: { } yes } branch)
                 {
                     var left = Plan([yes], depth + 1);

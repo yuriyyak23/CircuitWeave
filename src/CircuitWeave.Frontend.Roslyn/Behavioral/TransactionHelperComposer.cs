@@ -108,12 +108,8 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
                 _ => throw Invalid()
             };
             var memoryLocals = new Dictionary<ILocalSymbol, IParameterSymbol>(SymbolEqualityComparer.Default);
-            IParameterSymbol Memory(IOperation op) => op switch
-            {
-                IParameterReferenceOperation p when memories.TryGetValue(p.Parameter, out var root) => root,
-                ILocalReferenceOperation l when memoryLocals.TryGetValue(l.Local, out var root) => root,
-                _ => throw Invalid()
-            };
+            IParameterSymbol Memory(IOperation op) =>
+                TransactionStorageIdentity.ResolveByteArray(op, memoryLocals, memories) ?? throw Invalid();
             int Slot(IFieldReferenceOperation f) => receivers.ResolveField(Storage(f.Instance), f.Field);
             var locals = new Dictionary<ILocalSymbol, string>(SymbolEqualityComparer.Default);
             BehavioralScalarExpressionLowerer? rhs = null;
