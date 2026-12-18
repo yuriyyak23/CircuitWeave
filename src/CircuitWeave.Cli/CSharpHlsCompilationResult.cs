@@ -174,17 +174,18 @@ internal static class CSharpHlsPublicationService
                     throw new InvalidDataException("Selected HWIR differs from the publication artifact.");
                 if (index is not null && indexSha256 is not null)
                     VerifyIndex(result, index, indexSha256,
-                        companionSha256, hwirArtifactId);
+                        companionSha256, hwirArtifactId, publication.ValidatedDesign.CanonicalDigest);
                 return prepare(result);
             }, token);
     }
 
     private static void VerifyIndex(CSharpHlsCompilationResult result, CSharpHlsDesignIndexV1 index,
-        string indexSha256, string companionSha256, string hwirArtifactId)
+        string indexSha256, string companionSha256, string hwirArtifactId, string validatorDigest)
     {
         var selected = index.Roots.Single(r => r.RootId == index.DefaultRootId);
         if (index.SnapshotSha256 != result.SnapshotSha256 || index.CompanionSha256 != companionSha256 ||
-            selected.DesignArtifactId != hwirArtifactId || selected.CanonicalHwirSha256 != result.HwirSha256)
+            selected.DesignArtifactId != hwirArtifactId || selected.CanonicalHwirSha256 != result.HwirSha256 ||
+            selected.ValidatorDigest != validatorDigest || selected.DesignArtifactSha256 != result.HwirSha256)
             throw new InvalidDataException("Compilation result and published design index disagree.");
         var artifacts = result.Domain.Artifacts.ToDictionary(a => a.Id, StringComparer.Ordinal);
         bool Matches(string id, StudioArtifactKind kind, string? sha) =>

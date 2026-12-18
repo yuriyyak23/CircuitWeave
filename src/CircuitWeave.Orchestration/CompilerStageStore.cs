@@ -195,20 +195,24 @@ public sealed class CompilerStageStore
         }
     }
 
-    private FileStream LockStore(CancellationToken token)
+    private FileStream LockStore(CancellationToken token) =>
+        AcquireWriter(Path.Combine(directory, ".cw-stage.lock"), token);
+
+    internal static FileStream AcquireWriter(string path, CancellationToken token)
     {
-        string path = Path.Combine(directory, ".cw-stage.lock");
         long start = System.Diagnostics.Stopwatch.GetTimestamp();
         while (true)
         {
             token.ThrowIfCancellationRequested();
-            if (File.Exists(path) && File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))
+            if (new FileInfo(path).LinkTarget is not null ||
+                File.Exists(path) && File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))
                 throw new InvalidDataException("Linked compiler stage lock.");
             try
             {
                 return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             }
-            catch (IOException ex) when ((ex.HResult & 0xffff) is 32 or 33 &&
+            catch (IOException ex) when (((ex.HResult & 0xffff) is 32 or 33 ||
+                OperatingSystem.IsLinux() && (ex.HResult & 0xffff) == 11) &&
                 System.Diagnostics.Stopwatch.GetElapsedTime(start) < TimeSpan.FromSeconds(10))
             {
                 if (token.WaitHandle.WaitOne(25)) token.ThrowIfCancellationRequested();
@@ -220,24 +224,42 @@ public sealed class CompilerStageStore
     {
         string path = Location(manifestSha256);
         long readStart = System.Diagnostics.Stopwatch.GetTimestamp();
-        byte[] bytes;
+        byte[]? bytes = null;
         try { bytes = Read(path, token); }
-        catch (FileNotFoundException) when (openRetained is not null)
+        catch (FileNotFoundException) when (openRetained is not null) { }
+        long localBytes = bytes?.Length ?? 0;
+        var address = Convert.FromHexString(manifestSha256);
+        long readEnd = System.Diagnostics.Stopwatch.GetTimestamp();
+        bool validAddress = bytes is not null &&
+            CryptographicOperations.FixedTimeEquals(SHA256.HashData(bytes), address);
+        long validationStart = System.Diagnostics.Stopwatch.GetTimestamp();
+        long hashTicks = validationStart - readEnd;
+        if (!validAddress)
         {
-            bytes = openRetained(manifestSha256, token)
-                ?? throw new FileNotFoundException("Checkpoint is unavailable in the local store and retained project.", path);
-            if (bytes.Length is < 1 or > MaximumEntryBytes)
+            // Recover only from the same authoritative address. Leave a conflicting
+            // local file untouched and never fall back on link or size violations.
+            token.ThrowIfCancellationRequested();
+            var retained = openRetained?.Invoke(manifestSha256, token);
+            if (retained is null)
+            {
+                if (bytes is null)
+                    throw new FileNotFoundException("Checkpoint is unavailable in the local store and retained project.", path);
+                throw new InvalidDataException("Compiler stage manifest address mismatch.");
+            }
+            if (retained.Length is < 1 or > MaximumEntryBytes)
                 throw new InvalidDataException("Retained checkpoint exceeds the stage entry budget.");
+            bytes = (byte[])retained.Clone();
             Interlocked.Increment(ref retainedReads);
+            Interlocked.Add(ref readBytes, bytes.Length);
+            validationStart = System.Diagnostics.Stopwatch.GetTimestamp();
+            if (!CryptographicOperations.FixedTimeEquals(SHA256.HashData(bytes), address))
+                throw new InvalidDataException("Retained compiler stage manifest address mismatch.");
         }
         Interlocked.Increment(ref opens);
-        Interlocked.Add(ref readBytes, bytes.Length);
-        Interlocked.Add(ref readTicks, System.Diagnostics.Stopwatch.GetTimestamp() - readStart);
-        long validationStart = System.Diagnostics.Stopwatch.GetTimestamp();
-        if (!CryptographicOperations.FixedTimeEquals(SHA256.HashData(bytes), Convert.FromHexString(manifestSha256)))
-            throw new InvalidDataException("Compiler stage manifest address mismatch.");
+        Interlocked.Add(ref readBytes, localBytes);
+        Interlocked.Add(ref readTicks, validationStart - readStart - hashTicks);
         token.ThrowIfCancellationRequested();
-        var entry = JsonSerializer.Deserialize<Entry>(bytes, Options);
+        var entry = JsonSerializer.Deserialize<Entry>(bytes!, Options);
         token.ThrowIfCancellationRequested();
         if (entry is not { Schema: Schema, Graph.Keys.IsDefaultOrEmpty: false } || entry.Payload is null ||
             !StringComparer.Ordinal.Equals(entry.PayloadSha256,
@@ -247,7 +269,7 @@ public sealed class CompilerStageStore
         ValidateGraph(entry.Graph);
         token.ThrowIfCancellationRequested();
         Interlocked.Increment(ref validatedEntries);
-        Interlocked.Add(ref validationTicks, System.Diagnostics.Stopwatch.GetTimestamp() - validationStart);
+        Interlocked.Add(ref validationTicks, hashTicks + System.Diagnostics.Stopwatch.GetTimestamp() - validationStart);
         return (entry.Graph, entry.Payload);
     }
 

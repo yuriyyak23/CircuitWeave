@@ -49,7 +49,7 @@ internal static class RamAllocationPlanner
         }
         if (body.Blocks.Count is < 2 or > 32 || boundary.MemoryTargets.Count is < 1 or > 4 ||
             boundary.MemoryTargets.Any(t => t.ElementOffset != 0 || t.ElementType.Width != 8 ||
-                t.ElementCount is < 2 or > 16 || !System.Numerics.BitOperations.IsPow2(t.ElementCount)) ||
+                !RamAllocationPlan.SupportsBankDepth(t.ElementCount)) ||
             boundary.MemoryTargets.Select(t => t.BackingRegionId).Distinct(StringComparer.Ordinal).Count() !=
                 boundary.MemoryTargets.Count)
             throw new InvalidDataException("RAM allocation requires bounded independent register banks.");

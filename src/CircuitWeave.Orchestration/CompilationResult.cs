@@ -41,15 +41,58 @@ public sealed record CompilationResult<TProfile>(
     ImmutableArray<CompilationStageRecord> Stages, ImmutableArray<CompilerArtifact> Artifacts,
     string? ManifestSha256, TProfile Profile)
 {
+    // Keep the compiler-issued envelope private and off the wire. A public record copy
+    // must not be able to relabel an already materialized candidate for another run.
+    private CompilationResult<TProfile>? Issued { get; init; }
+
+    private byte[]? RootBytes { get; init; }
+
+    internal CompilationResult<TProfile> BindResult(byte[]? rootBytes = null) =>
+        this with { Issued = this, RootBytes = rootBytes };
+
+    /// <summary>Copy the exact admitted scalar root for a design set without serializing mutable projections again.</summary>
+    public (byte[] Bytes, string Sha256) CopyRootArtifact(string expectedRequest, string expectedSnapshot)
+    {
+        RequireIssuedResult();
+        if (Profile is not HardwareRootCompilation { Outcome: CompilerOutcome.CandidateOnly } ||
+            Outcome != CompilerOutcome.CandidateOnly || Invocation == Guid.Empty || ManifestSha256 is not null ||
+            RequestSha256 != expectedRequest || SnapshotSha256 != expectedSnapshot ||
+            !HardwareBuildSession.IsSha256(expectedRequest) || !HardwareBuildSession.IsSha256(expectedSnapshot) ||
+            RootBytes is not { Length: > 0 } bytes || HwirSha256 is not { } digest ||
+            Artifacts is not [var artifact] ||
+            artifact != new CompilerArtifact("root-design", "HardwareIr", "root.hwir.json", bytes.Length, digest))
+            throw new InvalidDataException("Expected a complete scalar root for the admitted request and snapshot.");
+        return ((byte[])bytes.Clone(), digest);
+    }
+
+    private void RequireIssuedResult()
+    {
+        if (Issued is not { } original || original.Invocation != Invocation ||
+            original.RequestSha256 != RequestSha256 || original.SnapshotSha256 != SnapshotSha256 ||
+            original.HwirSha256 != HwirSha256 || original.Outcome != Outcome ||
+            original.Diagnostics != Diagnostics || original.Stages != Stages ||
+            original.Artifacts != Artifacts || original.ManifestSha256 != ManifestSha256 ||
+            !ReferenceEquals(original.Profile, Profile))
+            throw new InvalidDataException("Compilation result differs from the compiler-issued run.");
+    }
+
     /// <summary>Returns a detached, validated design only for a complete candidate compilation.</summary>
     public HwValidatedDesign RequireCandidateDesign(Func<TProfile, ClockedCandidate?> candidateSelector)
     {
         ArgumentNullException.ThrowIfNull(candidateSelector);
+        RequireIssuedResult();
         if (Invocation == Guid.Empty || Outcome != CompilerOutcome.CandidateOnly ||
             !HardwareBuildSession.IsSha256(RequestSha256) ||
             !HardwareBuildSession.IsSha256(SnapshotSha256) ||
             HwirSha256 is not { } digest || !HardwareBuildSession.IsSha256(digest) ||
-            candidateSelector(Profile) is not { } candidate || candidate.HwirSha256 != digest)
+            Diagnostics.IsDefault || Diagnostics.Any(d => d is null || d.Severity == HwDiagnosticSeverity.Error) ||
+            candidateSelector(Profile) is not { } candidate || candidate.HwirSha256 != digest ||
+            !ReferenceEquals(candidate, Profile switch
+            {
+                ClockedCompilationOutcome clocked => clocked.Candidate,
+                HardwareVariantResult variant => variant.Candidate,
+                _ => null
+            }))
             throw new InvalidDataException("Compilation result does not contain a pinned candidate design.");
 
         return candidate.OpenPinnedDesign(digest);
@@ -58,6 +101,7 @@ public sealed record CompilationResult<TProfile>(
     /// <summary>Open validated HWIR for inspection following a failed RTL emission.</summary>
     public HwValidatedDesign OpenPartialHwir(string expectedRequest, string expectedSnapshot)
     {
+        RequireIssuedResult();
         if (Outcome != CompilerOutcome.BackendFailed || Invocation == Guid.Empty || ManifestSha256 is not null ||
             !HardwareBuildSession.IsSha256(expectedRequest) || !HardwareBuildSession.IsSha256(expectedSnapshot) ||
             RequestSha256 != expectedRequest || SnapshotSha256 != expectedSnapshot ||

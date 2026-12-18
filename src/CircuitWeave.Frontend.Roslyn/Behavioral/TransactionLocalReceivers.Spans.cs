@@ -26,7 +26,7 @@ internal sealed partial class TransactionLocalReceivers
         static int Endpoint(IOperation? value)
         {
             if (value is IConversionOperation { IsImplicit: true, Operand: var operand }) value = operand;
-            return value?.ConstantValue is { HasValue: true, Value: int n } && n is >= 0 and <= 16
+            return value?.ConstantValue is { HasValue: true, Value: int n } && n is >= 0 and <= RamAllocationPlan.MaximumBankElements
                 ? n : throw Invalid();
         }
         foreach (var declaration in block.DescendantsAndSelf().OfType<IVariableDeclaratorOperation>())
@@ -58,7 +58,9 @@ internal sealed partial class TransactionLocalReceivers
                 int end = range.RightOperand is null
                     ? prior.Length ?? throw Invalid()
                     : Endpoint(range.RightOperand);
-                if (start > end || end > (prior.Length ?? 16) || prior.Offset + end > 16) throw Invalid();
+                // The exact backing extent and each indexed access are checked by RoslynMemoryAccessAnalysis.
+                if (start > end || end > (prior.Length ?? RamAllocationPlan.MaximumBankElements) ||
+                    prior.Offset + end > RamAllocationPlan.MaximumBankElements) throw Invalid();
                 view = new(prior.Array, prior.Offset + start, end - start, readOnly);
             }
             else throw Invalid();

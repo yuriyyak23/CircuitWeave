@@ -9,12 +9,14 @@ internal static class TemporalAllocation
     private static readonly HashSet<string> SupportedOpcodes = new(StringComparer.Ordinal)
         { "add", "sub", "mul", "and", "or", "xor" };
 
+    internal static bool Supports(string? opcode) => opcode is not null && SupportedOpcodes.Contains(opcode);
+
     internal static ImmutableArray<HwOperationNode> Bind(HwModule module, string opcode, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(module);
         token.ThrowIfCancellationRequested();
         if (module.Instances.Count != 0 || module.Contract?.Kind != HwModuleKind.Clocked ||
-            !SupportedOpcodes.Contains(opcode))
+            !Supports(opcode))
             throw new InvalidDataException("Temporal allocation requires a standalone clocked module and a supported binary opcode.");
 
         var selected = module.Nodes.OfType<HwOperationNode>()

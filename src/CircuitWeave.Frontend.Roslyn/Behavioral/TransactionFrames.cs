@@ -30,8 +30,7 @@ internal static class TransactionFrames
         }
         var targets = boundary.MemoryTargets.ToDictionary(t => t.Id, StringComparer.Ordinal);
         if (targets.Values.Any(t => string.IsNullOrWhiteSpace(t.BackingRegionId) ||
-                t.ElementOffset != 0 || t.ElementCount is < 2 or > 16 ||
-                !System.Numerics.BitOperations.IsPow2(t.ElementCount) || t.InitialElements.IsDefault ||
+                t.ElementOffset != 0 || !RamAllocationPlan.SupportsBankDepth(t.ElementCount) || t.InitialElements.IsDefault ||
                 t.InitialElements.Length != t.ElementCount || t.InitialElements.Any(v => v > byte.MaxValue) ||
                 !BehavioralScalarTypeRules.IsCanonical(t.ElementType) || t.ElementType is not { Width: 8, IsSigned: false }) ||
             targets.Values.Select(t => t.BackingRegionId).Distinct(StringComparer.Ordinal).Count() != targets.Count)

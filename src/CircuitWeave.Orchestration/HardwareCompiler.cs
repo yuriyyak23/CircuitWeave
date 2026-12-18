@@ -453,16 +453,17 @@ public sealed class HardwareCompiler
         var root = await scalar.CompileAsync(source, binding, token).ConfigureAwait(false);
         var diagnostics = root.Frontend.Admission.Diagnostics.Concat(root.Validation?.Diagnostics ?? []);
         string? digest = null;
+        byte[]? bytes = null;
         ImmutableArray<CompilerArtifact> artifacts = [];
         if (root.Outcome == CompilerOutcome.CandidateOnly)
         {
-            byte[] bytes = new CanonicalHwirSerializer().Serialize(root.Validation!.Validated!);
+            bytes = new CanonicalHwirSerializer().Serialize(root.Validation!.Validated!);
             digest = Convert.ToHexStringLower(SHA256.HashData(bytes));
             artifacts = [new("root-design", "HardwareIr", "root.hwir.json", bytes.Length, digest)];
         }
         token.ThrowIfCancellationRequested();
-        return new(run, request, snapshot, digest, root.Outcome, [.. diagnostics],
-            Stages(root.Validation, false), artifacts, null, root);
+        return new CompilationResult<HardwareRootCompilation>(run, request, snapshot, digest, root.Outcome, [.. diagnostics],
+            Stages(root.Validation, false), artifacts, null, root).BindResult(bytes);
     }
 
     public async Task<CompilationResult<ClockedCompilationOutcome>> CompileAsync(
@@ -497,10 +498,10 @@ public sealed class HardwareCompiler
             if (candidate.RtlSha256 is { } rtl)
                 artifacts.Add(new("transition-rtl", "SystemVerilog", "transition.sv", candidate.RtlLength, rtl));
         }
-        return new(run, request, snapshot, candidate?.HwirSha256,
+        return new CompilationResult<ClockedCompilationOutcome>(run, request, snapshot, candidate?.HwirSha256,
             result.Outcome, result.Diagnostics,
             Stages(result.Outcome == CompilerOutcome.Refused ? validation with { Accepted = false } : validation,
-                candidate?.RtlSha256 is not null, result.Outcome == CompilerOutcome.BackendFailed), artifacts.ToImmutable(), null, result);
+                candidate?.RtlSha256 is not null, result.Outcome == CompilerOutcome.BackendFailed), artifacts.ToImmutable(), null, result).BindResult();
     }
 
     private static ImmutableArray<CompilationStageRecord> Stages(HwValidationResult? validation, bool rtl, bool backendFailed = false) =>

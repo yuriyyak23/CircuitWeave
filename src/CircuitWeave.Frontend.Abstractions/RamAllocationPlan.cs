@@ -11,6 +11,13 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
     ImmutableArray<RamControlPhase> Phases, ImmutableArray<RamRegisterBank> Banks,
     ImmutableArray<RamSharedUnit> Units)
 {
+    /// <summary>SDK register banks. The Studio v3/v2 interchange profile is narrower.</summary>
+    public const int MaximumBankElements = 32;
+    public const int MaximumPublishedBankElements = 16;
+
+    public static bool SupportsBankDepth(int elements) =>
+        elements is >= 2 and <= MaximumBankElements && System.Numerics.BitOperations.IsPow2(elements);
+
     // Derived from the admitted body on both fresh and retained paths. Never trust
     // a serialized estimate in place of counting the actual lowered operators.
     [System.Text.Json.Serialization.JsonIgnore]
@@ -205,8 +212,7 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
         var targets = new HashSet<string>(StringComparer.Ordinal);
         for (int i = 0; i < Banks.Length; i++)
         {
-            if (Banks[i] is not { } bank || bank.Ordinal != i || bank.Elements is < 2 or > 16 ||
-                !System.Numerics.BitOperations.IsPow2(bank.Elements) || string.IsNullOrWhiteSpace(bank.Target) || !targets.Add(bank.Target) ||
+            if (Banks[i] is not { } bank || bank.Ordinal != i || !SupportsBankDepth(bank.Elements) || string.IsNullOrWhiteSpace(bank.Target) || !targets.Add(bank.Target) ||
                 loop.Banks[i] is not { } witness || witness.Target != bank.Target ||
                 witness.ReadCount < 0 || witness.WriteCount < 0 || witness.HeaderVersion < 0 ||
                 witness.PreheaderVersion < 0 || witness.LatchVersion < 0)

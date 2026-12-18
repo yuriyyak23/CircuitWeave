@@ -72,8 +72,8 @@ public sealed class ScheduleStageStore
         var bytes = JsonSerializer.SerializeToUtf8Bytes(new Entry(Schema, key.Digest,
             key.Dependencies.Single(), certificate), Options);
         if (bytes.Length > MaximumBytes) throw new InvalidDataException("Schedule entry exceeds budget.");
-        using var gate = new FileStream(Path.Combine(directory, ".cw-schedule.lock"),
-            FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        using var gate = CompilerStageStore.AcquireWriter(Path.Combine(directory, ".cw-schedule.lock"), token);
+        token.ThrowIfCancellationRequested();
         if (File.Exists(path))
         {
             if (!bytes.AsSpan().SequenceEqual(Read(path, token)))
@@ -83,17 +83,24 @@ public sealed class ScheduleStageStore
         if (Directory.EnumerateFiles(directory, "*.cw-schedule").Take(1024).Count() == 1024)
             throw new InvalidOperationException("Schedule store entry budget exhausted.");
         string pending = Path.Combine(directory, ".cw-schedule.pending");
+        if (new FileInfo(pending).LinkTarget is not null ||
+            File.Exists(pending) && File.GetAttributes(pending).HasFlag(FileAttributes.ReparsePoint))
+            throw new InvalidDataException("Linked pending schedule entry.");
         File.Delete(pending);
+        bool owned = false;
         try
         {
             using (var output = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
+                owned = true;
+                token.ThrowIfCancellationRequested();
                 output.Write(bytes);
                 output.Flush(true);
             }
             token.ThrowIfCancellationRequested();
             File.Move(pending, path);
+            owned = false;
         }
-        finally { File.Delete(pending); }
+        finally { if (owned) File.Delete(pending); }
     }
 }

@@ -211,8 +211,7 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
         {
             cancellationToken.ThrowIfCancellationRequested();
             int imageLength = region?.InitialBytes.Length ?? 0;
-            if (region is null || region.Parameter is null || region.Report is null || imageLength is < 2 or > 16 ||
-                (imageLength & (imageLength - 1)) != 0 ||
+            if (region is null || region.Parameter is null || region.Report is null || !RamAllocationPlan.SupportsBankDepth(imageLength) ||
                 !parameters.Add(region.Parameter) || !ordinals.Add(region.Parameter.Ordinal) ||
                 !SymbolEqualityComparer.Default.Equals(method.Parameters.ElementAtOrDefault(region.Parameter.Ordinal), region.Parameter) ||
                 region.Parameter.Type is not IArrayTypeSymbol { IsSZArray: true, ElementType.SpecialType: SpecialType.System_Byte } ||

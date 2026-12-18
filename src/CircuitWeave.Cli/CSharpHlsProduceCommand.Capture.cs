@@ -22,7 +22,13 @@ internal sealed partial class CSharpHlsCompileService
         if (!options.TryGetValue("--capture-receipt-sha256", out var pin) && !supplied) return [];
         if (path is null || !Path.IsPathFullyQualified(path) || !Digest(pin))
             throw new InvalidDataException("A capture receipt requires an absolute path and SHA-256 pin.");
-        using var stream = File.OpenRead(path);
+        var receiptFile = new FileInfo(path);
+        if (receiptFile.Attributes.HasFlag(FileAttributes.ReparsePoint))
+            throw new InvalidDataException("Linked capture receipt.");
+        for (var parent = receiptFile.Directory; parent is not null; parent = parent.Parent)
+            if (parent.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                throw new InvalidDataException("Linked capture receipt directory.");
+        using var stream = receiptFile.OpenRead();
         if (stream.Length is < 1 or > 32768) throw new InvalidDataException("Invalid capture receipt size.");
         var payload = new byte[(int)stream.Length];
         stream.ReadExactly(payload);
@@ -40,6 +46,9 @@ internal sealed partial class CSharpHlsCompileService
         if (r.Schema != "hardwarebridge/csc-request-binding-receipt/v1" ||
             r.RunId is not { Length: 32 } || !r.RunId.All(Uri.IsHexDigit) ||
             !Identity(r.BuildRunId, 128) || !Identity(r.NodeKey, 512) ||
+            !Identity(r.Configuration, 64) || !Identity(r.TargetFramework, 128) || !Identity(r.SdkVersion, 64) ||
+            !Digest(r.SnapshotSha256) || !Digest(r.RequestSha256) || !Digest(r.ReceiptSha256) ||
+            r.ScalarRequestSha256 is not null && !Digest(r.ScalarRequestSha256) ||
             !Digest(r.CscLogSha256) || !Digest(r.CompilerSha256) || !Digest(r.ResponseSha256) ||
             !Digest(r.TargetInputReceiptSha256) || !Digest(r.CaptureSha256) || !Digest(r.ProjectSha256) ||
             r.RequestSha256 != requestSha256 || r.CaptureSha256 != request.CaptureSha256 ||

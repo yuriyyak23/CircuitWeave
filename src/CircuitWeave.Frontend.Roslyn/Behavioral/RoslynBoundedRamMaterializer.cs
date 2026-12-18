@@ -134,9 +134,8 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                         { IsSZArray: true, ElementType.SpecialType: SpecialType.System_Byte })
                         .Any(parameter => Behavioral.RoslynBehavioralScalarBuilder.ScalarType(parameter.Type) is null &&
                             (receiverImages.IsDefaultOrEmpty || !receiverImages.Any(r => r?.ParameterOrdinal == parameter.Ordinal))) ||
-                    initialBytes.Length is < 2 or > 16 || (initialBytes.Length & (initialBytes.Length - 1)) != 0 ||
-                    additionalImages.Values.Any(image => image.Length is < 2 or > 16 ||
-                        (image.Length & (image.Length - 1)) != 0) ||
+                    !RamAllocationPlan.SupportsBankDepth(initialBytes.Length) ||
+                    additionalImages.Values.Any(image => !RamAllocationPlan.SupportsBankDepth(image.Length)) ||
                     toolchain.HardwareLanguageProfile is not (HwClockedProfiles.BoundedRam1R1W or HwClockedProfiles.TransactionFsm) ||
                     method.GetAttributes().Concat(method.ContainingType.GetAttributes())
                         .Concat(method.ContainingAssembly.GetAttributes()).Any(attribute =>

@@ -113,7 +113,9 @@ public sealed class CirctCliBackend : IHardwareBackend
         cancellationToken.ThrowIfCancellationRequested();
         return Task.FromResult(new HardwareBackendResult(false, [],
             [new HwDiagnostic("HWC0709", HwDiagnosticSeverity.Error,
-                "Candidate-only CIRCT backend cannot emit accepted RTL without independent evidence.")],
+                "Generic CIRCT emission lacks run, request, source, symbol and isolation profile pins. " +
+                "Use EmitIsolatedPrototypeCandidateAsync for pinned Linux CandidateOnly output. " +
+                "Independent RTL evidence is still required for acceptance.")],
             null));
     }
 }

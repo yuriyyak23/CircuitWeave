@@ -36,7 +36,8 @@ public sealed record RamExplorationReport(string RequestSha256, string SnapshotS
 {
     [System.Text.Json.Serialization.JsonIgnore]
     public RamArchitectureIntent? Intent { get; internal init; }
-    public string Schema => Intent is null ? "circuitweave.ram-structural-exploration/v1" :
+    public string Schema => Banks.Any(bank => bank.Elements > RamAllocationPlan.MaximumPublishedBankElements)
+        ? "circuitweave.ram-sdk-exploration/v1" : Intent is null ? "circuitweave.ram-structural-exploration/v1" :
         Intent.Policies.Any(p => p.AddChannels.HasValue) ? "circuitweave.ram-sdk-exploration/v1" :
         "circuitweave.ram-structural-exploration/v3";
     public string Status => Intent is not null ? Outcome.Disposition.ToString() : Variants.IsEmpty ? "Infeasible" : "CandidateOnly";
@@ -70,6 +71,41 @@ public static class RamStructuralComparison
             throw new InvalidDataException("Expected a bounded comparison of one RAM BIR.");
         return new([.. Objectives.Select(m => m.Name)], "Minimize",
             [.. RamArchitectureMetrics.ParetoSelections(bounded.Select(r => (r.Selection, r.Costs)))]);
+    }
+
+    /// <summary>Rank feasible, non-dominated physical implementations in the caller's
+    /// objective order. Equal costs use the canonical selection name as a stable tie break.</summary>
+    public static ImmutableArray<RamStructuralRow> Rank(RamExplorationReport report,
+        ImmutableArray<string> priorities)
+    {
+        ArgumentNullException.ThrowIfNull(report);
+        if (priorities.IsDefaultOrEmpty || priorities.Length > Objectives.Length ||
+            priorities.Distinct(StringComparer.Ordinal).Count() != priorities.Length)
+            throw new ArgumentException("Expected distinct structural objectives.", nameof(priorities));
+        var columns = Objectives.Select((metric, index) => (metric.Name, index))
+            .ToDictionary(pair => pair.Name, pair => pair.index, StringComparer.Ordinal);
+        if (priorities.Any(name => name is null || !columns.ContainsKey(name)))
+            throw new ArgumentException("Unknown structural objective.", nameof(priorities));
+
+        var rows = report.StructuralRows;
+        if (rows.IsDefault || report.Variants.IsDefault || rows.Length != report.Variants.Length ||
+            !HardwareBuildSession.IsSha256(report.BirSha256))
+            throw new InvalidDataException("Incomplete RAM comparison.");
+        var front = Pareto(rows).Selections.ToHashSet(StringComparer.Ordinal);
+        foreach (var (row, variant) in rows.Zip(report.Variants))
+            if (variant is null || variant.Selection != row.Selection || variant.BirSha256 != report.BirSha256 ||
+                variant.BirCheckpointSha256 != report.BirCheckpointSha256 || variant.Metrics != row.Metrics ||
+                variant.HwirSha256 != row.Metrics.HwirSha256 || row.Metrics.BirSha256 != report.BirSha256 ||
+                variant.PhysicalMaximumEnabledEdges != row.Timing.MaximumEnabledEdges ||
+                row.DeclaredInitiationIntervalCeilingEnabledEdges != row.Timing.MaximumEnabledEdges)
+                throw new InvalidDataException("Structural row differs from the selected physical variant.");
+
+        var candidates = rows.Where(row => front.Contains(row.Selection))
+            .Select(row => (Row: row, row.Costs));
+        var ordered = candidates.OrderBy(item => item.Costs[columns[priorities[0]]]);
+        foreach (var priority in priorities.Skip(1))
+            ordered = ordered.ThenBy(item => item.Costs[columns[priority]]);
+        return [.. ordered.ThenBy(item => item.Row.Selection, StringComparer.Ordinal).Select(item => item.Row)];
     }
 
     /// <summary>Reconstruct a published control certificate from pinned canonical bytes.

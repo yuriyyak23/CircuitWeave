@@ -28,7 +28,7 @@ internal static partial class TransactionFsmMaterializer
             throw new InvalidDataException("Transaction BIR exceeds the bounded FSM profile.");
         var banks = boundary.MemoryTargets.Select((target, ordinal) => new MemoryBank(target, ordinal)).ToArray();
         if (banks.Any(b => Type(b.Target.ElementType) != octet || b.Target.ElementOffset != 0 ||
-                b.Target.ElementCount is < 2 or > 16 || !System.Numerics.BitOperations.IsPow2(b.Target.ElementCount) ||
+                !RamAllocationPlan.SupportsBankDepth(b.Target.ElementCount) ||
                 b.Target.InitialElements.Length != b.Target.ElementCount || b.Target.InitialElements.Any(v => v > 255)) ||
             banks.Select(b => b.Target.BackingRegionId).Distinct(StringComparer.Ordinal).Count() != banks.Length ||
             banks.Any(left => banks.Any(right => left != right &&

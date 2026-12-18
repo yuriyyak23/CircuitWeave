@@ -118,7 +118,29 @@ public sealed record CompilerStageGraph(ImmutableArray<CompilerStageKey> Keys)
         Add(CompilerStep.Publication, new { requestSha256, evidenceSha256, publicationPolicy, inventorySha256 },
             Keys.Any(k => k.Step == CompilerStep.Rtl) ? [CompilerStep.Hwir, CompilerStep.Rtl] : [CompilerStep.Hwir]);
 
-    public ImmutableArray<CompilerStep> InvalidatedBy(CompilerStageGraph next) =>
-        [.. Keys.Concat(next.Keys).Where(key => !next.Keys.Any(n => n.Digest == key.Digest) ||
-            !Keys.Any(old => old.Digest == key.Digest)).Select(k => k.Step).Distinct()];
+    public ImmutableArray<CompilerStep> InvalidatedBy(CompilerStageGraph next)
+    {
+        ArgumentNullException.ThrowIfNull(next);
+        // A stage is reusable only when its full key and dependency chain match.
+        // Report invalidation in pipeline order so callers can drop downstream state.
+        var old = Keys.ToDictionary(key => key.Step);
+        var current = next.Keys.ToDictionary(key => key.Step);
+        var invalidated = ImmutableArray.CreateBuilder<CompilerStep>();
+        // Architecture and schedule are siblings. Only invalidate actual descendants.
+        var changed = new HashSet<string>(StringComparer.Ordinal);
+        foreach (CompilerStep step in Enum.GetValues<CompilerStep>())
+        {
+            bool had = old.TryGetValue(step, out var previous);
+            bool has = current.TryGetValue(step, out var replacement);
+            if (had != has || (had && (previous!.Digest != replacement!.Digest ||
+                !previous.Dependencies.SequenceEqual(replacement.Dependencies) ||
+                previous.Dependencies.Any(changed.Contains))))
+            {
+                invalidated.Add(step);
+                if (had) changed.Add(previous!.Digest);
+                if (has) changed.Add(replacement!.Digest);
+            }
+        }
+        return invalidated.ToImmutable();
+    }
 }

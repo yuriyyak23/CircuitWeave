@@ -198,6 +198,26 @@ internal sealed partial class CSharpHlsCompileService
 
     private async Task<CSharpHlsCompileResponse> ExecuteAsync(CSharpHlsCompileInput inputSpec, Dictionary<string, string> optional)
     {
+        string[] imageNames = ["--producer-image-sha256", "--producer-source-snapshot-sha256"];
+        bool hasAnyImageIdentity = imageNames.Any(optional.ContainsKey);
+        bool hasAllImageIdentity = imageNames.All(optional.ContainsKey);
+        string[] policyOptions = ["--validation-mode", "--run-policy-session", "--run-policy-result"];
+        string? policyPin = optional.GetValueOrDefault("--run-policy-session-sha256");
+        bool hasAnyPolicyOption = policyOptions.Any(optional.ContainsKey) || optional.ContainsKey("--run-policy-session-sha256");
+        if (hasAnyPolicyOption && (!policyOptions.All(name => !string.IsNullOrWhiteSpace(optional.GetValueOrDefault(name))) ||
+            optional.GetValueOrDefault("--validation-mode") is not ("Prototype" or "Engineering" or "Qualification") ||
+            !hasAllImageIdentity || imageNames.Any(name => !Digest(optional[name])) ||
+            optional.ContainsKey("--run-policy-session-sha256") && !Digest(policyPin)))
+        {
+            // An explicit mode cannot enter the legacy publisher. This is a
+            // preflight refusal, never a fabricated session/result or check receipt.
+            string? requested = optional.GetValueOrDefault("--validation-mode");
+            if (requested == "Prototype" && policyOptions.All(optional.ContainsKey) && !hasAllImageIdentity)
+                return PolicyRefusal(requested, "ExecutionIsolationReceiptUnavailable",
+                    "Prototype requires producer pins and a verifiable isolation receipt bound to this producer execution.");
+            return PolicyRefusal(requested, "InvalidPolicyRequest",
+                "Expected a supported mode, session, result path and producer identity pins.");
+        }
         string? format = optional.GetValueOrDefault("--result-format");
         bool extendedSearch = format == "ram-structural-v3";
         bool exactPublication = format == "ram-compilation-v2";
@@ -277,30 +297,11 @@ internal sealed partial class CSharpHlsCompileService
             return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new
             { status = "Refused", code = "CWHLS1017", message = "Root sandbox comparison requires the frozen document, its independent SHA-256 and all signer pins." }), true);
         bool hasAllAttestationOptions = attestationNames.All(optional.ContainsKey);
-        string[] imageNames = ["--producer-image-sha256", "--producer-source-snapshot-sha256"];
-        bool hasAnyImageIdentity = imageNames.Any(optional.ContainsKey);
-        bool hasAllImageIdentity = imageNames.All(optional.ContainsKey);
         if (hasAnyAttestationOption != hasAllAttestationOptions || hasAnyImageIdentity != hasAllImageIdentity ||
             hasAllImageIdentity && imageNames.Any(name => !Digest(optional[name])))
         {
             return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new
             { status = "Refused", code = "CWHLS2003", message = "Producer image identity and generator attestation options must each be supplied as complete, valid groups." }), true);
-        }
-        string[] policyOptions = ["--validation-mode", "--run-policy-session", "--run-policy-result"];
-        string? policyPin = optional.GetValueOrDefault("--run-policy-session-sha256");
-        bool hasAnyPolicyOption = policyOptions.Any(optional.ContainsKey) || policyPin is not null;
-        if (hasAnyPolicyOption && (!policyOptions.All(name => !string.IsNullOrWhiteSpace(optional.GetValueOrDefault(name))) ||
-            optional.GetValueOrDefault("--validation-mode") is not ("Prototype" or "Engineering" or "Qualification") ||
-            !hasAllImageIdentity || policyPin is not null && !Digest(policyPin)))
-        {
-            // An explicit mode cannot enter the legacy publisher. This is a
-            // preflight refusal, never a fabricated session/result or check receipt.
-            string? requested = optional.GetValueOrDefault("--validation-mode");
-            if (requested == "Prototype" && policyOptions.All(optional.ContainsKey) && !hasAllImageIdentity)
-                return PolicyRefusal(requested, "ExecutionIsolationReceiptUnavailable",
-                    "Prototype requires producer pins and a verifiable isolation receipt bound to this producer execution.");
-            return PolicyRefusal(requested, "InvalidPolicyRequest",
-                "Expected a supported mode, session, result path and producer identity pins.");
         }
         string[] rtlOptions = ["--prototype-rtl-profile", "--prototype-rtl-profile-sha256", "--prototype-rtl-run-id"];
         bool isolatedRtl = rtlOptions.Any(optional.ContainsKey);
@@ -472,6 +473,14 @@ internal sealed partial class CSharpHlsCompileService
                 };
                 if (ram.Receivers is not null && checkpointStore is null)
                     throw new InvalidDataException("RAM receiver images require --stage-store for persisted execution.");
+                // The straight 1R1W profile still supports larger images. Only cyclic
+                // register banks are constrained by Studio's allocation readers.
+                void RequirePublishedDepth(bool cyclic)
+                {
+                    if (cyclic && ram.InitialBytes.Length > RamAllocationPlan.MaximumPublishedBankElements)
+                        throw new InvalidDataException("Cyclic RAM publication supports at most 16 bytes per bank. Larger register banks require the SDK.");
+                }
+                RequirePublishedDepth(variantSet || exactPublication || alternateArchitecture || architecture == "fsm");
                 if (variantSet)
                 {
                     if (structuralReport)
@@ -616,6 +625,7 @@ internal sealed partial class CSharpHlsCompileService
                     if (!saved.Validation.Accepted)
                         return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new
                         { status = "Refused", diagnostics = saved.Validation.Diagnostics }));
+                    RequirePublishedDepth(saved.ReferenceState is not null);
                     if (alternateArchitecture && saved.ReferenceState is null)
                         throw new InvalidDataException("An explicit RAM FSM stage requires cyclic BIR.");
                     if (saved.Stages.Keys[^1].Step != terminal)
@@ -637,6 +647,7 @@ internal sealed partial class CSharpHlsCompileService
                 var (checkpoint, outcome) = await domain.CompileRamAsync(memory, emit, checkpointStore,
                     stageResume?.ToLowerInvariant(), architectureUnit, architecture == "fsm", alternateArchitecture,
                     _token).ConfigureAwait(false);
+                RequirePublishedDepth(outcome.Profile.Allocation is not null || checkpoint?.ReferenceState is not null);
                 return await PublishTransitionAsync(outcome, null, [], request, parsed, requestSha256,
                     producerImageSha256, producerSourceSnapshotSha256, inputSpec.Workspace, captureSupplements,
                     unifiedResult, schedule: null, scheduledRoots: null,
@@ -866,7 +877,6 @@ internal sealed partial class CSharpHlsCompileService
             {
                 return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS2002", diagnostics = validated.Diagnostics }));
             }
-            var canonicalSerializer = new CanonicalHwirSerializer();
             CSharpHlsRtlAttemptV1 rtlAttempt = isolatedRtl
                 ? await DispatchPrototypeRtlAsync(validated.Validated, optional, request.Toolchain, requestSha256,
                     selectedRoot.SourceSha256.ToLowerInvariant(), binding.Source.SymbolDigest!, parsed,
@@ -909,6 +919,7 @@ internal sealed partial class CSharpHlsCompileService
                     continue;
                 }
 
+                var rootCompilation = primary;
                 HardwareFrontendResult rootResult;
                 HwValidatedDesign rootValidated;
                 if (rootBinding.BindingId == binding.BindingId)
@@ -922,6 +933,7 @@ internal sealed partial class CSharpHlsCompileService
                         string.Join(",", rootBinding.Source.ParameterTypes) + "):" + rootBinding.Source.ReturnType;
                     HardwareSourceRequest rootRequest = parsed.Inputs.CreateRequest(toolchain, selector);
                     var secondary = await domain.CompileAsync(rootRequest, rootBinding, _token).ConfigureAwait(false);
+                    rootCompilation = secondary;
                     rootResult = secondary.Profile.Frontend;
                     rootSourceDependencies[companionRoot.RootId] = rootResult.OwnedBodySourcePaths ?? [];
                     if (secondary.Outcome == CompilerOutcome.NeedsContract)
@@ -958,8 +970,7 @@ internal sealed partial class CSharpHlsCompileService
                     ? rtlAttempt : EmitSelectedRootRtl(rootValidated, request.Toolchain);
                 rootRtlAttempts[companionRoot.RootId] = rootRtlAttempt;
                 rootValidatedDesigns[companionRoot.RootId] = rootValidated;
-                byte[] canonicalHwir = canonicalSerializer.Serialize(rootValidated);
-                string canonicalHwirSha256 = Sha(canonicalHwir);
+                var (canonicalHwir, canonicalHwirSha256) = rootCompilation.CopyRootArtifact(requestSha256, parsed.SnapshotDigest!);
                 (string Status, CSharpHlsSourceHwirMappingV1[] Rows, int Omitted) sourceHwirMap =
                     BuildSourceHwirMappings(request, rootValidated, rootResult.SourceMaps, canonicalHwir, canonicalHwirSha256,
                     new CSharpHlsSourceHwirRootIdentityV1(companionRoot.SourcePath,
