@@ -5,7 +5,7 @@ using CircuitWeave.Contracts;
 
 namespace CircuitWeave.Cli;
 
-internal static class CSharpHlsExactCaptureBindingV1
+internal static partial class CSharpHlsExactCaptureBindingV1
 {
     private const string EvaluationSchema = "hybridcpu.hardwarebridge.csharp-hls-exact-evaluation/v1";
     private const string EvaluationSchemaWithGeneratorInputs = "hybridcpu.hardwarebridge.csharp-hls-exact-evaluation/v2";
@@ -71,7 +71,8 @@ internal static class CSharpHlsExactCaptureBindingV1
                     "--generator-attestation-key-id" or "--generator-request-pins" or
                     "--generator-request-pins-sha256" or "--sdk-import-closure" or
                     "--sdk-import-closure-sha256" or "--sdk-input-manifest" or "--sdk-input-manifest-sha256" or
-                    "--sdk-build-run-id" or "--evaluation-csc-binding" or "--evaluation-csc-binding-sha256") || !options.TryAdd(args[i], args[i + 1]))
+                    "--sdk-build-run-id" or "--evaluation-csc-binding" or "--evaluation-csc-binding-sha256") &&
+                    !ExecutionOptions.Contains(args[i], StringComparer.Ordinal) || !options.TryAdd(args[i], args[i + 1]))
                     throw new ArgumentException("Unknown, duplicated or valueless exact-capture-bind option.");
             }
             foreach (string required in new[] { "--evaluation", "--evaluation-sha256", "--contract", "--contract-sha256", "--evidence-root",
@@ -83,6 +84,9 @@ internal static class CSharpHlsExactCaptureBindingV1
                 "--sdk-input-manifest", "--sdk-input-manifest-sha256", "--sdk-build-run-id"];
             bool closurePathSupplied = closureOptions.Any(options.ContainsKey);
             bool cscBinding = options.ContainsKey("--evaluation-csc-binding");
+            bool execution = ExecutionOptions.Any(options.ContainsKey);
+            if (execution && (!cscBinding || !ExecutionOptions.All(options.ContainsKey)))
+                throw new ArgumentException("Execution review requires a pinned Csc binding and all observer inputs.");
             if (cscBinding != options.ContainsKey("--evaluation-csc-binding-sha256") || cscBinding && !closurePathSupplied)
                 throw new ArgumentException("Evaluation/Csc binding requires a digest and the complete graph option group.");
             if (closurePathSupplied && !closureOptions.All(options.ContainsKey))
@@ -130,11 +134,13 @@ internal static class CSharpHlsExactCaptureBindingV1
                     CSharpHlsSdkImportClosureV1Reader.CorrelateCsc(report, closureBytes, requestBytes, parsed.Request,
                         options["--sdk-build-run-id"], options["--capture-sha256"].ToLowerInvariant(),
                         options["--request-sha256"].ToLowerInvariant(), closure.ManifestSha256);
+                    if (execution) ReviewExecution(options, report, closureBytes);
                 }
                 if (reportedComplete != closure.SdkClosureComplete)
                     throw new InvalidDataException("Evaluation and pinned graph disagree on SDK closure completeness.");
                 if (!closure.SdkClosureComplete)
-                    throw new InvalidDataException("DiagnosticOnly sdkClosureComplete=false. Missing " +
+                    throw new InvalidDataException((execution ? "Observer signature and interval correlated. Authority not established. " : "") +
+                        "DiagnosticOnly sdkClosureComplete=false. Missing " +
                         string.Join(", ", closure.RemainingEvidence));
             }
             if (!reportedComplete)

@@ -14,6 +14,8 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
     private const string SemanticMemoryBirSchema = "circuitweave.memory-semantic-input/v1";
     private const string MemoryBirSchemaV2 = "circuitweave.memory-materialization-input/v2";
     private const string SharedMemoryBirSchema = "circuitweave.memory-materialization-input/shared-root/v1";
+    private const string GroupSchema = "circuitweave.memory-materialization-input/grouped-roots/v1";
+    private sealed record GroupedEnvelope(string Schema, KeyValuePair<int, int>[] Backings, MemoryBirEnvelope Input);
     private const int MemoryBirMaximumBytes = 8 * 1024 * 1024;
     private sealed record MemoryBirEnvelope(string Schema, byte[] Boundary, HwSourceOrigin Origin,
         string[] OrderedInputPorts, int? MaximumEnabledEdges, string? CanonicalHwirDigest);
@@ -29,10 +31,13 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
     HardwareMemoryBirResult IPersistentHardwareMemoryFrontend.ExtractMemoryBir(HardwareMemoryBirRequest request,
         CancellationToken token)
     {
+        if (!request.HasValidMemoryBackings())
+            throw new InvalidDataException("Mixed alias groups require a canonical backing and one image per group.");
         var validation = ExtractBoundedRamCore(request.Source, request.ModuleName, request.SemanticId,
             request.ClockPort, request.ReadDataPort, request.InitialBytes, request.AdditionalImages,
             request.MemoryAliasing, request.Toolchain, out var boundary, out _, out var cyclicCapture,
-            deferFsm: false, deferMaterialization: true, cancellationToken: token, receiverImages: request.Receivers);
+            deferFsm: false, deferMaterialization: true, cancellationToken: token, receiverImages: request.Receivers,
+            memoryBackings: request.MemoryBackings);
         if (!validation.Accepted || cyclicCapture is not { } captured)
             return new(validation, null);
         if (boundary is null || !ReferenceEquals(boundary, captured.Boundary) ||
@@ -43,7 +48,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
         byte[] bytes = EncodeMemoryBir(new MemoryBirEnvelope(
             request.MemoryAliasing == HardwareMemoryAliasing.AllSameStorage ? SharedMemoryBirSchema : MemoryBirSchemaV2,
             encodedBoundary, captured.Origin,
-            captured.OrderedInputPorts, captured.MaximumEnabledEdges, null));
+            captured.OrderedInputPorts, captured.MaximumEnabledEdges, null), request);
         return new(new(true, null, validation.Diagnostics), bytes)
             { BirSha256 = Convert.ToHexStringLower(SHA256.HashData(encodedBoundary)) };
     }
@@ -100,9 +105,11 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
             maximum, token);
     }
 
-    private static byte[] EncodeMemoryBir(MemoryBirEnvelope envelope)
+    private static byte[] EncodeMemoryBir(MemoryBirEnvelope envelope, HardwareMemoryBirRequest request)
     {
-        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(envelope, MemoryBirWire);
+        byte[] bytes = request.MemoryBackings is { } groups
+            ? JsonSerializer.SerializeToUtf8Bytes(new GroupedEnvelope(GroupSchema, [.. groups], envelope), MemoryBirWire)
+            : JsonSerializer.SerializeToUtf8Bytes(envelope, MemoryBirWire);
         if (bytes.Length > MemoryBirMaximumBytes)
             throw new InvalidDataException("Memory materialization checkpoint exceeds its byte budget.");
         return bytes;
@@ -176,8 +183,21 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
         token.ThrowIfCancellationRequested();
         if (payload.Length is < 1 or > MemoryBirMaximumBytes)
             throw new InvalidDataException("Memory materialization checkpoint exceeds its byte budget.");
-        var entry = JsonSerializer.Deserialize<MemoryBirEnvelope>(payload.Span, MemoryBirWire)
-            ?? throw new InvalidDataException("Missing memory checkpoint envelope.");
+        if (!request.HasValidMemoryBackings())
+            throw new InvalidDataException("Invalid memory alias contract.");
+        MemoryBirEnvelope entry;
+        if (request.MemoryBackings is { } groups)
+        {
+            var grouped = JsonSerializer.Deserialize<GroupedEnvelope>(payload.Span, MemoryBirWire);
+            if (grouped is not { Schema: GroupSchema, Backings.Length: >= 3 and <= 4,
+                    Input: { Schema: MemoryBirSchemaV2, MaximumEnabledEdges: not null } } ||
+                !grouped.Backings.SequenceEqual(groups))
+                throw new InvalidDataException("RAM backing identities differ from the admitted alias groups.");
+            entry = grouped.Input;
+        }
+        else
+            entry = JsonSerializer.Deserialize<MemoryBirEnvelope>(payload.Span, MemoryBirWire)
+                ?? throw new InvalidDataException("Missing memory checkpoint envelope.");
         bool legacyV1 = entry.Schema == MemoryBirSchema;
         bool legacySemantic = entry.Schema == SemanticMemoryBirSchema;
         bool shared = entry.Schema == SharedMemoryBirSchema;
@@ -216,7 +236,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
             throw new InvalidDataException("Receiver images differ from the pinned BIR.");
         var images = new[] { request.InitialBytes }.Concat(request.AdditionalImages.OrderBy(item => item.Key)
             .Select(item => item.Value)).ToArray();
-        if (!shared && request.MemoryAliasing != (images.Length == 1 ? HardwareMemoryAliasing.Unspecified : HardwareMemoryAliasing.Disjoint) ||
+        if (!shared && request.MemoryBackings is null && request.MemoryAliasing != (images.Length == 1 ? HardwareMemoryAliasing.Unspecified : HardwareMemoryAliasing.Disjoint) ||
             boundary.MemoryTargets.Count != images.Length ||
             boundary.MemoryTargets.Where((target, ordinal) =>
                 !target.InitialElements.SequenceEqual(images[ordinal].ToArray().Select(value => (ulong)value))).Any())

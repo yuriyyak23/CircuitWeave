@@ -49,11 +49,8 @@ internal sealed partial class TransactionLocalReceivers
     private readonly Dictionary<ILocalSymbol, IParameterSymbol> views = new(SymbolEqualityComparer.Default);
     internal bool IsView(ILocalSymbol local) => views.ContainsKey(local);
     private IMethodSymbol? owner;
-    private IParameterSymbol? sharedRoot;
-    internal IParameterSymbol Canonical(IParameterSymbol root) =>
-        sharedRoot is not null && SymbolEqualityComparer.Default.Equals(root.ContainingSymbol, owner) &&
-        root.Type is IArrayTypeSymbol { IsSZArray: true, ElementType.SpecialType: SpecialType.System_Byte }
-            ? sharedRoot : root;
+    private readonly Dictionary<IParameterSymbol, IParameterSymbol> backings = new(SymbolEqualityComparer.Default);
+    internal IParameterSymbol Canonical(IParameterSymbol root) => backings.GetValueOrDefault(root, root);
     internal IParameterSymbol Backing(IOperation? operation) =>
         Canonical(TransactionStorageIdentity.ResolveByteArray(operation, views, null, owner)
         ?? throw new InvalidDataException("Memory view requires an exact byte-array backing formal."));
@@ -85,9 +82,12 @@ internal sealed partial class TransactionLocalReceivers
         call.Arguments.All(a => a.ArgumentKind == ArgumentKind.Explicit && a.Parameter?.RefKind == RefKind.None);
 
     internal static TransactionLocalReceivers Collect(Compilation compilation, IMethodSymbol root, IOperation body,
-        ImmutableArray<RamReceiverImage> images, Func<SyntaxTree, bool> isPinned, CancellationToken token, IParameterSymbol? commonBacking = null)
+        ImmutableArray<RamReceiverImage> images, Func<SyntaxTree, bool> isPinned, CancellationToken token, IReadOnlyDictionary<int, int>? memoryBackings = null)
     {
-        var result = new TransactionLocalReceivers { owner = root, sharedRoot = commonBacking };
+        var result = new TransactionLocalReceivers { owner = root };
+        if (memoryBackings is not null)
+            foreach (var (ordinal, backing) in memoryBackings)
+                result.backings.Add(root.Parameters[ordinal], root.Parameters[backing]);
         static InvalidDataException Invalid() => new("RAM receivers require pinned, non-null, nonescaping objects with exact storage identities and bounded field updates.");
         var storage = new Dictionary<string, (ITypeSymbol Type, Dictionary<string, int> Fields)>(StringComparer.Ordinal);
         void Bind(ISymbol symbol, ITypeSymbol type, string id, RamReceiverImage? image)

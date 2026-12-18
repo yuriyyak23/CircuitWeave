@@ -3,11 +3,21 @@ using CircuitWeave.Orchestration;
 
 namespace CircuitWeave.Cli;
 
-public sealed class ModuloSearchExhaustedException(int attempts, int maximumStartCycle)
-    : InvalidOperationException("Bounded modulo search exhausted without a certificate.")
+public sealed class ModuloSearchExhaustedException(int attempts, int maximumStartCycle, ModuloScheduleOutcome outcome, int resourceMinimumII)
+    : InvalidOperationException(outcome switch
+    {
+        ModuloScheduleOutcome.ResourceBound => "Resource demand exceeds the requested initiation interval.",
+        ModuloScheduleOutcome.RecurrenceBound => "Loop recurrence exceeds the requested initiation interval.",
+        _ => "Bounded modulo search exhausted without a certificate."
+    })
 {
+    public ModuloSearchExhaustedException(int attempts, int maximumStartCycle)
+        : this(attempts, maximumStartCycle, ModuloScheduleOutcome.SearchExhausted, 1) { }
+
     public int Attempts { get; } = attempts;
     public int MaximumStartCycle { get; } = maximumStartCycle;
+    public ModuloScheduleOutcome Outcome { get; } = outcome;
+    public int ResourceMinimumII { get; } = resourceMinimumII;
 }
 
 public static partial class CSharpHlsScheduling
@@ -16,7 +26,8 @@ public static partial class CSharpHlsScheduling
         int searchBudget = 20_000, CancellationToken cancellationToken = default)
     {
         var result = ModuloScheduling.ScheduleModulo(problem, maximumStartCycle, searchBudget, cancellationToken);
-        var certificate = result.Certificate ?? throw new ModuloSearchExhaustedException(result.Attempts, result.MaximumStartCycle);
-        return CheckedSchedule(problem, certificate, cancellationToken);
+        var certificate = result.Certificate ?? throw new ModuloSearchExhaustedException(result.Attempts, result.MaximumStartCycle, result.Outcome, result.ResourceMinimumII);
+        cancellationToken.ThrowIfCancellationRequested();
+        return ProjectVerifiedSchedule(problem, certificate);
     }
 }

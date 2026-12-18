@@ -9,6 +9,24 @@ public sealed record HardwareMemoryBirRequest(HardwareBindingSource Source, stri
     IReadOnlyDictionary<int, ReadOnlyMemory<byte>> AdditionalImages, HardwareMemoryAliasing MemoryAliasing,
     HwToolchainIdentity Toolchain)
 {
+    /// <summary>Exact storage contract for mixed alias groups. Keys are all byte[] formal
+    /// ordinals. Values name the first formal of each disjoint backing. The first
+    /// backing owns InitialBytes, the other representatives own AdditionalImages.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public System.Collections.Immutable.ImmutableSortedDictionary<int, int>? MemoryBackings { get; init; }
+
+    public bool HasValidMemoryBackings()
+    {
+        if (MemoryAliasing != HardwareMemoryAliasing.ExplicitGroups) return MemoryBackings is null;
+        if (MemoryBackings is not { Count: >= 3 and <= 4 } map ||
+            map.KeyComparer != Comparer<int>.Default || map.Any(pair =>
+                (uint)pair.Key >= Source.ParameterTypes.Count || pair.Value < 0 || pair.Value > pair.Key ||
+                !map.TryGetValue(pair.Value, out int first) || first != pair.Value)) return false;
+        int[] roots = map.Where(pair => pair.Key == pair.Value).Select(pair => pair.Key).ToArray();
+        return roots.Length >= 2 && roots.Length < map.Count &&
+            AdditionalImages.Keys.Order().SequenceEqual(roots.Skip(1));
+    }
+
     // Equal identities denote the same non-null object. Distinct identities certify disjoint storage.
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public System.Collections.Immutable.ImmutableArray<RamReceiverImage> Receivers { get; init; }

@@ -153,7 +153,9 @@ public enum HardwareMemoryAliasing
     Unspecified = 0,
     Disjoint = 1,
     // SDK opt-in. All byte[] formals share the first image and one SSA chain.
-    AllSameStorage = 2
+    AllSameStorage = 2,
+    // Persistent SDK only. Every byte[] formal names its canonical backing ordinal.
+    ExplicitGroups = 3
 }
 
 public interface IHardwareSchedulingFrontend

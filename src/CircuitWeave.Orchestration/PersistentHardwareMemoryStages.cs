@@ -38,6 +38,8 @@ public readonly record struct MemoryStageMetrics(long Extractions, long FreshPla
     [JsonIgnore] public long EnvelopeBytesDecoded { get; init; }
     [JsonIgnore] public long BirPayloadBytesHashed { get; init; }
     [JsonIgnore] public long RetainedBirReads { get; init; }
+    [JsonIgnore] public long DecodeTicks { get; init; }
+    [JsonIgnore] public long BirHashTicks { get; init; }
     [JsonIgnore] public long PreparedTransactions { get; init; }
     [JsonIgnore] public long ReusedTransactions { get; init; }
 }
@@ -46,10 +48,12 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
     IManagedWorkScheduler work)
 {
     private long extractions, plans, revalidations, materializations, replays, decodes, reusedDecodes;
+    private long decodeTicks, birHashTicks;
     private long decodedBytes, hashedBytes, retainedBirReads, preparations, reusedTransactions;
     public MemoryStageMetrics Metrics => new(Interlocked.Read(ref extractions), Interlocked.Read(ref plans),
         Interlocked.Read(ref revalidations), Interlocked.Read(ref materializations), Interlocked.Read(ref replays))
         {
+            DecodeTicks = Interlocked.Read(ref decodeTicks), BirHashTicks = Interlocked.Read(ref birHashTicks),
             EnvelopeDecodes = Interlocked.Read(ref decodes), ReusedEnvelopeDecodes = Interlocked.Read(ref reusedDecodes),
             EnvelopeBytesDecoded = Interlocked.Read(ref decodedBytes), BirPayloadBytesHashed = Interlocked.Read(ref hashedBytes),
             RetainedBirReads = Interlocked.Read(ref retainedBirReads), PreparedTransactions = Interlocked.Read(ref preparations),
@@ -170,12 +174,12 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
 
     internal Task<MemoryBirCheckpointResult> ResumePhysicalAsync(HardwareMemoryBirRequest request,
         string snapshotSha256, string requestSha256, CompilerStageStore store, string checkpoint,
-        RamStagedPolicy policy, CancellationToken token)
+        string? opcode, CancellationToken token)
     {
         if (!HardwareBuildSession.IsSha256(checkpoint))
             throw new InvalidDataException("Expected a pinned physical RAM checkpoint.");
         return CompileCoreAsync(request, snapshotSha256, requestSha256, store, checkpoint, null,
-            token, CompilerStep.Hwir, policy.Selection(), requirePhysical: true);
+            token, CompilerStep.Hwir, opcode, requirePhysical: true);
     }
 
     // A batch owns the validated bytes just for this invocation. Never cache the handle
@@ -205,7 +209,9 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
             !Digest(request.Source.SourceDigest!) || request.AdditionalImages.Count > 3 ||
             request.InitialBytes.Length is < 2 or > 4096 ||
             request.AdditionalImages.Any(row => row.Key < 0 || row.Value.Length is < 2 or > 4096) ||
-            request.AdditionalImages.Count != 0 && request.MemoryAliasing != HardwareMemoryAliasing.Disjoint)
+            !request.HasValidMemoryBackings() ||
+            request.AdditionalImages.Count != 0 && request.MemoryAliasing is not
+                (HardwareMemoryAliasing.Disjoint or HardwareMemoryAliasing.ExplicitGroups))
             throw new InvalidDataException("Expected independently pinned bounded memory inputs.");
         if (!request.Receivers.IsDefault && (request.Receivers.Length is < 1 or > 16 ||
             request.Receivers.Any(r => r is null || r.Fields is not { Count: > 0 and <= 16 } ||
@@ -234,7 +240,9 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
         });
         CompilerStageGraph Graph(byte[] payload)
         {
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
             string digest = Convert.ToHexStringLower(SHA256.HashData(payload));
+            Interlocked.Add(ref birHashTicks, System.Diagnostics.Stopwatch.GetTimestamp() - start);
             Interlocked.Add(ref hashedBytes, payload.Length);
             return semantic.Add(CompilerStep.Bir,
                 new { Profile = "bounded-ram-or-transaction-fsm/v1", Sha256 = digest }, CompilerStep.Semantic);
@@ -332,7 +340,7 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
             // payload before reuse, and all retained HWIR still goes through replay.
             var transaction = batch?.Index?.Transaction;
             if (transaction is not null) Interlocked.Increment(ref reusedTransactions);
-            else if (index is not null || requirePhysical)
+            else if (batch is null)
             {
                 transaction = frontend.OpenTransactionPlan(frozen, bir, ct);
                 if (transaction is not null) Interlocked.Increment(ref preparations);
@@ -366,10 +374,11 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
                 if (reference is null || source.Implementation != "transaction-fsm/v1" ||
                     source.Allocation is not { } oldPlan || oldPlan.BirSha256 != birSha256 ||
                     oldPlan.Opcode != source.TemporalUnit ||
-                    frontend.SelectMemoryArchitecture(frozen, bir, ct) != source.Implementation)
+                    transaction is null && frontend.SelectMemoryArchitecture(frozen, bir, ct) != source.Implementation)
                     throw new InvalidDataException("Incompatible cyclic architecture ancestor.");
                 Interlocked.Increment(ref revalidations);
-                var checkedPlan = frontend.PlanTransaction(frozen, bir, source.TemporalUnit, oldPlan, ct);
+                var checkedPlan = transaction?.Allocate(source.TemporalUnit, oldPlan, false, ct) ??
+                    frontend.PlanTransaction(frozen, bir, source.TemporalUnit, oldPlan, ct);
                 var checkedEntry = source with { Allocation = checkedPlan };
                 if (!JsonSerializer.SerializeToUtf8Bytes(checkedEntry, Wire).AsSpan().SequenceEqual(savedArchitecture.Payload))
                     throw new InvalidDataException("Retained allocation differs from its BIR.");
@@ -379,7 +388,8 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
                 {
                     var previous = OpenHwir(savedHwir, ct).Validated!;
                     Interlocked.Increment(ref replays);
-                    var replay = frontend.MaterializeTransaction(frozen, bir, checkedPlan, ct);
+                    var replay = transaction?.MaterializeAllocation(checkedPlan, ct) ??
+                        frontend.MaterializeTransaction(frozen, bir, checkedPlan, ct);
                     RequireReplay(replay, previous, savedHwir);
                     ValidateTransaction(previous, checkedPlan);
                     RequireGraph(retained!.Value.Graph, oldGraph.Add(CompilerStep.Hwir,
@@ -508,8 +518,9 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
         }
         Interlocked.Increment(ref decodes);
         Interlocked.Add(ref decodedBytes, bytes.Length);
-        var value = JsonSerializer.Deserialize<T>(bytes, Wire) ?? throw new InvalidDataException("Missing memory stage payload.");
-        return value;
+        long start = System.Diagnostics.Stopwatch.GetTimestamp();
+        try { return JsonSerializer.Deserialize<T>(bytes, Wire) ?? throw new InvalidDataException("Missing memory stage payload."); }
+        finally { Interlocked.Add(ref decodeTicks, System.Diagnostics.Stopwatch.GetTimestamp() - start); }
     }
 
     public const string IncompatibleCheckpoint = "incompatibleMemoryCheckpoint";

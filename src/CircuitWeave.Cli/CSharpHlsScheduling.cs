@@ -118,6 +118,11 @@ public static partial class CSharpHlsScheduling
         cancellationToken.ThrowIfCancellationRequested();
         var check = ScheduleCertificateVerifier.Verify(problem, certificate);
         if (!check.Feasible) throw new InvalidDataException(check.Refusal);
+        return ProjectVerifiedSchedule(problem, certificate);
+    }
+
+    private static CSharpHlsScheduleV1 ProjectVerifiedSchedule(ScheduleProblemInput problem, ScheduleCertificate certificate)
+    {
         var stages = certificate.Assignments.GroupBy(a => a.StartCycle).OrderBy(g => g.Key)
             .Select(g => new ScheduledStageV1(g.Key, g.Select(a => a.OperationId).ToImmutableArray())).ToImmutableArray();
         return new(problem, certificate, stages);

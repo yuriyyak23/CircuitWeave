@@ -81,7 +81,7 @@ public sealed class HardwareCompiler
     public Task<MemoryBirCheckpointResult> ResumeRamPhysicalAsync(HardwareMemoryBirRequest input,
         CompilerStageStore store, string checkpoint, RamStagedPolicy policy, CancellationToken token = default) =>
         (persistentMemory ?? throw new InvalidDataException("The RAM frontend cannot retain typed BIR."))
-            .ResumePhysicalAsync(input, snapshot, request, store, checkpoint, policy, token);
+            .ResumePhysicalAsync(input, snapshot, request, store, checkpoint, policy.Selection(), token);
 
     /// <summary>Resume a specific physical implementation and emit only from its replayed HWIR.
     /// A backend failure preserves partial HWIR and never returns a publication candidate.</summary>
@@ -94,6 +94,42 @@ public sealed class HardwareCompiler
             throw new InvalidDataException("Exact resume replaced the selected physical checkpoint.");
         return (saved, await CompilePhysicalAsync(Variants(null), saved, policy.Selection(), true, token)
             .ConfigureAwait(false));
+    }
+
+    /// <summary>Emit one approved HWIR row from SDK exploration. The caller pins
+    /// the row independently. The stored lineage and bounds are replayed before
+    /// invoking the backend. A prior candidate never transfers run authority.</summary>
+    public async Task<(MemoryBirCheckpointResult Checkpoint, CompilationResult<ClockedCompilationOutcome> Result)>
+        CompileSelectedRamAsync(HardwareMemoryBirRequest input, CompilerStageStore store,
+            RamVariantCheckpoint selected, CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(selected);
+        token.ThrowIfCancellationRequested();
+        if (selected.Selection is not { Length: > 0 and <= 128 } || selected.RtlSha256 is not null ||
+            selected.Selection != "dedicated" && !RamAllocationPlan.SupportsTemporalUnit(selected.Selection))
+            throw new InvalidDataException("Expected an HWIR-only RAM exploration selection.");
+        string? opcode = selected.Selection == "dedicated" ? null : selected.Selection;
+        var stages = persistentMemory ?? throw new InvalidDataException("The RAM frontend cannot retain typed BIR.");
+        var saved = await stages.ResumePhysicalAsync(input, snapshot, request, store,
+            selected.HwirCheckpointSha256, opcode, token).ConfigureAwait(false);
+        if (saved.CheckpointSha256 != selected.HwirCheckpointSha256 ||
+            saved.ArchitectureCheckpointSha256 != selected.ArchitectureCheckpointSha256 ||
+            saved.BirCheckpointSha256 != selected.BirCheckpointSha256 || saved.BirSha256 != selected.BirSha256 ||
+            saved.ReferenceState is not { } reference || saved.Allocation is not { } allocation ||
+            reference.MaximumEnabledEdges != selected.LogicalMaximumEnabledEdges ||
+            allocation.MaximumEnabledEdges(reference.MaximumEnabledEdges) != selected.PhysicalMaximumEnabledEdges ||
+            saved.Validation.Validated is not { } design || design.Design.Modules is not [var module])
+            throw new InvalidDataException("Exploration row differs from the retained physical stage chain.");
+        token.ThrowIfCancellationRequested();
+        string hwir = Convert.ToHexStringLower(SHA256.HashData(new CanonicalHwirSerializer().Serialize(design)));
+        if (selected.HwirSha256 != hwir ||
+            selected.Metrics != RamArchitectureMetrics.Read(module, selected.BirSha256, hwir, opcode))
+            throw new InvalidDataException("Exploration metrics or HWIR pin differ from the selected design.");
+        var result = await CompilePhysicalAsync(Variants(null), saved, opcode, true, token).ConfigureAwait(false);
+        if (result.Outcome is CompilerOutcome.CandidateOnly or CompilerOutcome.BackendFailed &&
+            result.HwirSha256 != hwir)
+            throw new InvalidDataException("Backend result lost the selected HWIR identity.");
+        return (saved, result);
     }
 
     private async Task<CompilationResult<ClockedCompilationOutcome>> CompilePhysicalAsync(
@@ -126,7 +162,8 @@ public sealed class HardwareCompiler
                 throw new InvalidDataException("Emitted candidate differs from the retained physical plan.");
         }
         else if (result.Outcome == CompilerOutcome.BackendFailed &&
-            result.OpenPartialHwir(request, snapshot).CanonicalDigest != design.CanonicalDigest)
+            (!ReferenceEquals(result.Profile.Allocation, allocation) ||
+                result.OpenPartialHwir(request, snapshot).CanonicalDigest != design.CanonicalDigest))
             throw new InvalidDataException("Backend failure differs from the retained physical plan.");
         return result;
     }
