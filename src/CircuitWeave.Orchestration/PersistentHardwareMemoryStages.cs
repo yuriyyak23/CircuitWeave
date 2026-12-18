@@ -93,7 +93,8 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
     }
 
     private string? Discover(CompilerStageStore store, CompilerStageGraph semantic, CompilerStep terminal,
-        string? unit, VariantIndex? index, CancellationToken token, out Dictionary<string, (CompilerStageGraph Graph, byte[] Payload)> opened, string? pinnedBir = null,
+        string? unit, VariantIndex? index, CancellationToken token, out Dictionary<string, (CompilerStageGraph Graph, byte[] Payload)> opened,
+        Dictionary<byte[], object> decoded, string? pinnedBir = null,
         (string Address, CompilerStageGraph Graph, byte[] Payload)? verified = null)
     {
         opened = index?.Opened ?? new(StringComparer.Ordinal);
@@ -115,9 +116,9 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
             void Remember(object entry)
             {
                 // Charge decoded entries against the same invocation-local byte budget.
-                if (index is null || !cached || payload.Length > remaining / 3) return;
+                if (!cached || payload.Length > remaining / 3) return;
                 remaining -= 3 * payload.Length;
-                index.Decoded.TryAdd(payload, entry);
+                (index?.Decoded ?? decoded).TryAdd(payload, entry);
             }
             switch (graph.Keys[^1].Step)
             {
@@ -243,8 +244,9 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
         {
             Dictionary<string, (CompilerStageGraph Graph, byte[] Payload)> discovered = batch?.Index?.Opened ?? new(StringComparer.Ordinal);
             (string Address, CompilerStageGraph Graph, byte[] Payload)? verified = null;
+            var decoded = new Dictionary<byte[], object>(ReferenceEqualityComparer.Instance);
             if (resumeSha256 is null)
-                resumeSha256 = Discover(store, semantic, stopAfter, temporalUnit, index, ct, out discovered);
+                resumeSha256 = Discover(store, semantic, stopAfter, temporalUnit, index, ct, out discovered, decoded);
             else if (index is not null)
             {
                 var prefix = semantic;
@@ -255,7 +257,7 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
                     RequireGraph(pinned.Graph, prefix);
                     verified = (resumeSha256, pinned.Graph, pinned.Payload);
                 }
-                Discover(store, prefix, stopAfter, temporalUnit, index, ct, out discovered, resumeSha256, verified);
+                Discover(store, prefix, stopAfter, temporalUnit, index, ct, out discovered, decoded, resumeSha256, verified);
             }
             (CompilerStageGraph Graph, byte[] Payload)? retained = batch is not null && resumeSha256 == batch.Address
                 ? (batch.Graph, batch.Payload) : verified is { } explicitBir ? (explicitBir.Graph, explicitBir.Payload) :
@@ -268,7 +270,7 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
                 !selectCompatibleBir && last is { } step && step > stopAfter)
                 throw new InvalidDataException("Unsupported memory checkpoint stage or stop before resumed stage.");
 
-            HwirEntry? savedHwir = last == CompilerStep.Hwir ? Decode<HwirEntry>(retained!.Value.Payload, batch?.Index) : null;
+            HwirEntry? savedHwir = last == CompilerStep.Hwir ? Decode<HwirEntry>(retained!.Value.Payload, batch?.Index, decoded) : null;
             if (savedHwir is not null && !Digest(savedHwir.Architecture))
                 throw new InvalidDataException("Memory HWIR has no pinned Architecture parent.");
             var architectureAddress = savedHwir?.Architecture ?? (last == CompilerStep.Architecture ? resumeSha256 : null);
@@ -276,7 +278,7 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
                 ? discovered.TryGetValue(architectureAddress, out var discoveredArchitecture)
                     ? discoveredArchitecture
                     : store.Open(architectureAddress, ct) : default;
-            var architectureEntry = architectureAddress is not null ? Decode<ArchitectureEntry>(savedArchitecture.Payload, batch?.Index) : null;
+            var architectureEntry = architectureAddress is not null ? Decode<ArchitectureEntry>(savedArchitecture.Payload, batch?.Index, decoded) : null;
             if (requirePhysical && (architectureEntry is null || architectureAddress is null ||
                 last == CompilerStep.Hwir && savedHwir?.Architecture != architectureAddress))
                 throw Incompatible("Exact physical resume requires the pinned Architecture ancestor.");
@@ -496,9 +498,10 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
         MaxDepth = 16
     };
 
-    private T Decode<T>(byte[] bytes, VariantIndex? index = null) where T : class
+    private T Decode<T>(byte[] bytes, VariantIndex? index = null, Dictionary<byte[], object>? decodedCache = null) where T : class
     {
-        if (index is not null && index.Decoded.TryGetValue(bytes, out var entry) && entry is T decoded)
+        var cache = index?.Decoded ?? decodedCache;
+        if (cache is not null && cache.TryGetValue(bytes, out var entry) && entry is T decoded)
         {
             Interlocked.Increment(ref reusedDecodes);
             return decoded;

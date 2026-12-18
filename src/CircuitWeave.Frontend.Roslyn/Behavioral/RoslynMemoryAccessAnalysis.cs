@@ -321,7 +321,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         TryInductionExtent(compilation, sourceBlocks, induction, cancellationToken, out var bound) &&
                         (ulong)bound <= view.Extent)
                         length = (ulong)bound;
-                    else if (TryMaskedAddress(boundedAddress, view.Extent, out _, out var mask))
+                    else if (TryMaskedAddress(boundedAddress, view.Extent, out _, out var mask, allowExpression: true))
                         length = (ulong)mask + 1;
                     else return false;
                     if (span is not null)
@@ -613,7 +613,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 high = counter.End - 1L;
                 return true;
             }
-            if (TryMaskedAddress(expression, extent, out _, out int mask))
+            if (TryMaskedAddress(expression, extent, out _, out int mask, allowExpression: true))
             {
                 high = mask;
                 return true;
@@ -633,7 +633,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
         return true;
     }
 
-    private static bool TryMaskedAddress(IOperation index, ulong extent, out IParameterSymbol? address, out int mask)
+    private static bool TryMaskedAddress(IOperation index, ulong extent, out IParameterSymbol? address, out int mask,
+        bool allowExpression = false)
     {
         address = null;
         mask = -1;
@@ -669,10 +670,40 @@ public sealed partial class BoundedRoslynHardwareFrontend
             mask = bits;
             return true;
         }
-        if (index is not ILocalReferenceOperation { Local: { RefKind: RefKind.None,
-                Type.SpecialType: SpecialType.System_Int32 } } || bits < 0 || (ulong)bits >= extent)
+        if (bits < 0 || (ulong)bits >= extent)
             return false;
+        if (index is not ILocalReferenceOperation { Local: { RefKind: RefKind.None,
+                Type.SpecialType: SpecialType.System_Int32 } } &&
+            !(allowExpression && IsPureIntExpression(index))) return false;
         mask = bits;
         return true;
+    }
+
+    // The mask bounds the result independently of intermediate unchecked
+    // arithmetic. Preserve the expression itself in BIR; this proves only its
+    // address range. Exclude calls, mutable references, faults and conversions.
+    private static bool IsPureIntExpression(IOperation operation)
+    {
+        int budget = 64;
+        bool Visit(IOperation value, int depth)
+        {
+            if (--budget < 0 || depth > 16 ||
+                value.Type?.SpecialType != SpecialType.System_Int32) return false;
+            return value switch
+            {
+                ILiteralOperation => true,
+                ILocalReferenceOperation { Local.RefKind: RefKind.None } => true,
+                IParameterReferenceOperation { Parameter.RefKind: RefKind.None } => true,
+                IParenthesizedOperation group => Visit(group.Operand, depth + 1),
+                IConversionOperation { OperatorMethod: null, Conversion.IsIdentity: true } copy =>
+                    Visit(copy.Operand, depth + 1),
+                IBinaryOperation { OperatorMethod: null, IsChecked: false, IsLifted: false,
+                    OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or
+                        BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr } binary =>
+                    Visit(binary.LeftOperand, depth + 1) && Visit(binary.RightOperand, depth + 1),
+                _ => false
+            };
+        }
+        return Visit(operation, 0);
     }
 }

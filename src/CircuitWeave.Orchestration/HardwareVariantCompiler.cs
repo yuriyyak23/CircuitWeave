@@ -96,7 +96,14 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
 
         var result = await clocked.CompileAsync(new(validation, emitRtl), token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
-        if (bir is not null && result is { Outcome: CompilerOutcome.CandidateOnly, Candidate: { } candidate })
+        // An emitter failure still owns the validated physical state and control mapping.
+        var candidate = result.Outcome switch
+        {
+            CompilerOutcome.CandidateOnly => result.Candidate,
+            CompilerOutcome.BackendFailed => result.PartialHwir,
+            _ => null
+        };
+        if (bir is not null && candidate is not null)
         {
             try
             {

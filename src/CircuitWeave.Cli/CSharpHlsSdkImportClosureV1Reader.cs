@@ -25,9 +25,10 @@ internal static class CSharpHlsSdkImportClosureV1Reader
         if (evaluation.ValueKind != JsonValueKind.Object ||
             Text(evaluation, "schemaVersion") != "hybridcpu.hardwarebridge.csharp-hls-exact-evaluation/v2")
             throw new InvalidDataException("SDK import closure requires the version 2 evaluation contract.");
+        if (closureBytes.Length > MaxBytes || manifestBytes.Length > 2 * 1024 * 1024)
+            throw new InvalidDataException("SDK closure or input manifest exceeds its byte limit.");
         CheckDigest(closureBytes, expectedSha256, "closure");
         CheckDigest(manifestBytes, expectedManifestSha256, "input pin manifest");
-        if (closureBytes.Length > MaxBytes) throw new InvalidDataException("SDK closure exceeds byte limit.");
         RejectDuplicates(closureBytes);
         using JsonDocument closureDoc = JsonDocument.Parse(closureBytes.ToArray(), new JsonDocumentOptions { MaxDepth = 64 });
         JsonElement graph = closureDoc.RootElement;
@@ -197,12 +198,15 @@ internal static class CSharpHlsSdkImportClosureV1Reader
                 sourceIdentity = request.SourceIdentity
             }))
             throw new InvalidDataException("HB compiler graph or snapshot identity mismatch.");
-        var projects = new Dictionary<string, string?>(StringComparer.Ordinal) { [""] = request.Snapshot.ProjectSha256 };
+        var projects = new Dictionary<string, (string? Sha, string Framework, string Configuration)>(StringComparer.Ordinal)
+        {
+            [""] = (request.Snapshot.ProjectSha256, request.Snapshot.TargetFramework, request.Configuration)
+        };
         var pending = new Queue<CSharpHlsProjectNodeSnapshotV1>(request.Snapshot.ProjectReferences ?? []);
         while (pending.TryDequeue(out var child))
         {
             if (projects.Count >= 100 || string.IsNullOrEmpty(child.ProjectId) ||
-                !projects.TryAdd(child.ProjectId, child.ProjectSha256))
+                !projects.TryAdd(child.ProjectId, (child.ProjectSha256, child.TargetFramework, child.Configuration)))
                 throw new InvalidDataException("Ambiguous compiler project identity.");
             foreach (var nested in child.ProjectReferences) pending.Enqueue(nested);
         }
@@ -215,13 +219,14 @@ internal static class CSharpHlsSdkImportClosureV1Reader
                 "responseSha256", "cscLogSha256", "targetInputReceiptSha256", "observationSha256", "cscInputsSha256");
             string? id = row.GetProperty("projectId").GetString();
             string key = Text(row, "nodeKey"), launch = Text(row, "launchRunId");
-            if (id == "" || !projects.Remove(id ?? "", out string? project) || project != Text(row, "projectSha256") ||
-                !IsDigest(project!) || string.IsNullOrWhiteSpace(key) || key.Length > 256 || key.Any(char.IsControl) ||
+            if (id == "" || !projects.Remove(id ?? "", out var project) || project.Sha != Text(row, "projectSha256") ||
+                !IsDigest(project.Sha!) || string.IsNullOrWhiteSpace(key) || key.Length > 256 || key.Any(char.IsControl) ||
                 !keys.Add(key) || launch.Length != 32 || !launch.All(char.IsAsciiHexDigitLower) ||
                 !launches.Add(launch) || row.EnumerateObject().Any(p =>
                     p.Name.EndsWith("Sha256", StringComparison.Ordinal) && !IsDigest(p.Value.GetString()!)))
                 throw new InvalidDataException("Missing, duplicated or malformed compiler launch.");
-            var matched = nodes.Single(n => Text(n, "projectSha256") == project &&
+            var matched = nodes.Single(n => Text(n, "projectSha256") == project.Sha &&
+                Text(n, "targetFramework") == project.Framework && Text(n, "configuration") == project.Configuration &&
                 Text(n.GetProperty("projectAssets"), "sha256") == Text(row, "assetsSha256") &&
                 Text(n, "sdkVersion") == request.Toolchain.SdkVersion);
             nodes.Remove(matched);

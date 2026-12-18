@@ -30,10 +30,14 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
     /// <summary>Digest of the exact compilation and allocation, for a reviewer to pin before execution.</summary>
     public static string CandidateDigest(CompilationResult<ClockedCompilationOutcome> compilation)
     {
-        var (candidate, design) = compilation.OpenClockedPublication(compilation.RequestSha256, compilation.SnapshotSha256);
-        if (compilation.Profile.Allocation is not { } plan || candidate.RtlSha256 is null)
+        var (candidate, _) = compilation.OpenClockedPublication(compilation.RequestSha256, compilation.SnapshotSha256);
+        return DigestOpened(compilation, candidate);
+    }
+
+    private static string DigestOpened(CompilationResult<ClockedCompilationOutcome> compilation, ClockedCandidate candidate)
+    {
+        if (compilation.Profile is not { Allocation: { } plan, LoopBound: { } derived } || candidate.RtlSha256 is null)
             throw new InvalidDataException("Expected a complete RAM RTL candidate.");
-        var derived = RamControlBinding.RequireExact(compilation, design, candidate, plan);
         return Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
         {
             schema = "circuitweave.ram-evidence-candidate/v1",
@@ -59,9 +63,11 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
             throw new InvalidDataException("External review binding pin mismatch.");
         var link = JsonSerializer.Deserialize<Binding>(owned, Strict);
         if (link is not { Schema: "circuitweave.ram-evidence-binding/v1" } ||
-            link.CompilerInvocation != compilation.Invocation.ToString("D") || link.RunId != expectedRunId ||
-            link.CandidateSha256 != CandidateDigest(compilation))
+            link.CompilerInvocation != compilation.Invocation.ToString("D") || link.RunId != expectedRunId)
             throw new InvalidDataException("Review binding differs from the candidate or compiler invocation.");
+        var (candidate, _) = compilation.OpenClockedPublication(compilation.RequestSha256, compilation.SnapshotSha256);
+        if (link.CandidateSha256 != DigestOpened(compilation, candidate))
+            throw new InvalidDataException("Review binding differs from the exact RAM candidate.");
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         while (!toolImage.IsEmpty)
         {
@@ -72,7 +78,7 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
         }
         if (link.ToolSha256 != Convert.ToHexStringLower(hash.GetHashAndReset()))
             throw new InvalidDataException("Tool image pin mismatch.");
-        var result = Open(compilation, expectedRunId, link.ManifestSha256, manifest, invocation, constraints, artifacts, token);
+        var result = OpenManifest(compilation, candidate, expectedRunId, link.ManifestSha256, manifest, invocation, constraints, artifacts, token);
         if (result.Submission.VerificationScopeId != link.Scope || result.Submission.ProducerId != link.Producer ||
             result.Target != link.Target || result.ToolSha256 != link.ToolSha256)
             throw new InvalidDataException("Observation scope, producer, target or tool differs from the approved run.");
@@ -94,6 +100,17 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
         IReadOnlyList<ReadOnlyMemory<byte>> artifacts, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
+        var (candidate, _) = compilation.OpenClockedPublication(compilation.RequestSha256, compilation.SnapshotSha256);
+        return OpenManifest(compilation, candidate, expectedRunId, expectedManifestSha256, manifest, invocation,
+            constraints, artifacts, token);
+    }
+
+    private static RamEvidenceImport OpenManifest(CompilationResult<ClockedCompilationOutcome> compilation,
+        ClockedCandidate candidate, string expectedRunId, string expectedManifestSha256, ReadOnlySpan<byte> manifest,
+        ReadOnlySpan<byte> invocation, ReadOnlySpan<byte> constraints,
+        IReadOnlyList<ReadOnlyMemory<byte>> artifacts, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
         static string Hash(ReadOnlySpan<byte> bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
         static bool Label(string? value) => !string.IsNullOrWhiteSpace(value) && value.Length <= 256 &&
             !value.Any(char.IsControl);
@@ -104,7 +121,6 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
         byte[] owned = manifest.ToArray();
         if (Hash(owned) != expectedManifestSha256) throw new InvalidDataException("Evidence manifest pin mismatch.");
         var report = JsonSerializer.Deserialize<Manifest>(owned, Strict) ?? throw new InvalidDataException("Missing evidence manifest.");
-        var (candidate, design) = compilation.OpenClockedPublication(compilation.RequestSha256, compilation.SnapshotSha256);
         if (report.Schema != "circuitweave.ram-external-evidence/v1" || report.RunId != expectedRunId ||
             report.Scope is not ("IndependentCSharp" or "RtlSimulation" or "Formal" or "Target") ||
             !Label(report.Producer) || !Label(report.Target) || !HardwareBuildSession.IsSha256(report.ToolSha256) ||
@@ -116,7 +132,6 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
             report.BirSha256 != witness.Loop.BirSha256 || report.HwirSha256 != candidate.HwirSha256 ||
             report.HwirSha256 != witness.HwirSha256 || candidate.RtlSha256 is null ||
             report.RtlSha256 != candidate.RtlSha256 || report.RtlSha256 != witness.RtlSha256 ||
-            design.Design.Modules is not [var module] || !RamArchitectureMetrics.MatchesPlan(module, plan) ||
             report.Artifacts.Length != artifacts.Count || report.Artifacts.Distinct(StringComparer.Ordinal).Count() != artifacts.Count)
             throw new InvalidDataException("Independent evidence differs from the exact RAM candidate or invocation.");
         if ((report.Scope == "Target") != (report.Measurements.Count > 0) ||

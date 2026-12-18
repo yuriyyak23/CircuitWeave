@@ -101,19 +101,22 @@ internal sealed partial class CSharpHlsCompileService
     private static void CommitVariantSet(string path, byte[] manifest, CancellationToken token)
     {
         string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        bool owned = false;
         try
         {
             using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
+                owned = true;
                 stream.Write(manifest);
                 stream.Flush(flushToDisk: true);
             }
             token.ThrowIfCancellationRequested();
             File.Move(temporary, path, overwrite: true);
+            owned = false;
         }
         finally
         {
-            try { File.Delete(temporary); }
+            try { if (owned) File.Delete(temporary); }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }
@@ -200,9 +203,9 @@ internal sealed partial class CSharpHlsCompileService
             if (compilation.Profile is not ClockedCompilationOutcome
                     { RamArchitecture: { } physical, Allocation: { } allocation, LoopBound: { } bound, Execution: { } execution } ||
                 bound.Architecture != physical || allocation.BirSha256 != ramBirSha256 ||
-                allocation.Opcode != ramSharedOpcode || !RamArchitectureMetrics.MatchesPlan(module, allocation) ||
+                allocation.Opcode != ramSharedOpcode ||
                 physical.BirSha256 != ramBirSha256 || physical.SharedOpcode != ramSharedOpcode ||
-                physical.HwirSha256 != digest || !physical.MatchesDesign(module))
+                physical.HwirSha256 != digest)
                 throw new InvalidDataException("RAM shared functional unit does not match the declared architecture strategy.");
             if (!allocation.TryReservations(out var unitReservations))
                 throw new InvalidDataException("RAM unit reservations do not match the schedule.");

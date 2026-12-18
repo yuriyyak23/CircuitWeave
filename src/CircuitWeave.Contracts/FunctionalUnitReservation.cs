@@ -18,7 +18,7 @@ public sealed record FunctionalUnitReservation(string ResourceId, int Capacity, 
     {
         private readonly HashSet<(string Resource, int Instance, long Cycle)> occupied = [];
         private readonly int? period;
-        // Occupancy only grows. For a one-cycle request every lane below
+        // For a one-cycle request every lane below
         // this cursor is known occupied at the same cycle (or residue).
         private readonly Dictionary<(string Resource, long Cycle), int> firstFree = [];
 
@@ -56,21 +56,47 @@ public sealed record FunctionalUnitReservation(string ResourceId, int Capacity, 
             return false;
         }
 
+        /// <summary>Reserve one branch of a bounded search. Nested branches must
+        /// backtrack their own placements. Release this lane on failure or cancellation.</summary>
+        public bool TryBranch(FunctionalUnitReservation binding, int launch, Func<bool> search)
+        {
+            ArgumentNullException.ThrowIfNull(search);
+            if (!TryReserve(binding, launch, out _)) return false;
+            bool accepted = false;
+            try
+            {
+                accepted = search();
+                return accepted;
+            }
+            finally
+            {
+                if (!accepted)
+                    for (int offset = 0; offset < binding.ReservedCycles; offset++)
+                    {
+                        long cycle = Cycle(launch, offset);
+                        occupied.Remove((binding.ResourceId, binding.Instance, cycle));
+                        firstFree.Remove((binding.ResourceId, cycle));
+                    }
+            }
+        }
+
+        private long Cycle(int launch, int offset) =>
+            period is int p ? ((long)launch + offset) % p : (long)launch + offset;
+
         public bool TryReserve(FunctionalUnitReservation binding, int launch, out long conflict)
         {
             conflict = -1;
             if (!binding.Feasible || launch < 0 || period is int ii && binding.ReservedCycles > ii)
                 return false;
-            long Cycle(int offset) => period is int p ? ((long)launch + offset) % p : (long)launch + offset;
             for (int offset = 0; offset < binding.ReservedCycles; offset++)
             {
-                long cycle = Cycle(offset);
+                long cycle = Cycle(launch, offset);
                 if (!occupied.Contains((binding.ResourceId, binding.Instance, cycle))) continue;
                 conflict = cycle;
                 return false;
             }
             for (int offset = 0; offset < binding.ReservedCycles; offset++)
-                occupied.Add((binding.ResourceId, binding.Instance, Cycle(offset)));
+                occupied.Add((binding.ResourceId, binding.Instance, Cycle(launch, offset)));
             return true;
         }
     }

@@ -44,13 +44,20 @@ internal sealed partial class TransactionLocalReceivers
                 (conversion.OperatorMethod is null ||
                  SymbolEqualityComparer.Default.Equals(conversion.OperatorMethod.ContainingType, type)))
                 view = new(array, 0, null, readOnly);
+            else if (source is ILocalReferenceOperation copy && SpanOf(copy.Local) is { } copied &&
+                SymbolEqualityComparer.Default.Equals(copy.Type, type))
+                view = copied;
             else if (source is IImplicitIndexerReferenceOperation { Instance: ILocalReferenceOperation parent,
                 Argument: IRangeOperation range, IndexerSymbol: IMethodSymbol { Name: "Slice" } slice } &&
                 SymbolEqualityComparer.Default.Equals(slice.ContainingType, type) &&
                 SpanOf(parent.Local) is { } prior && prior.ReadOnly == readOnly)
             {
                 int start = range.LeftOperand is null ? 0 : Endpoint(range.LeftOperand);
-                int end = Endpoint(range.RightOperand);
+                // An omitted end is provable only for a view whose length was
+                // already fixed by a preceding slice.
+                int end = range.RightOperand is null
+                    ? prior.Length ?? throw Invalid()
+                    : Endpoint(range.RightOperand);
                 if (start > end || end > (prior.Length ?? 16) || prior.Offset + end > 16) throw Invalid();
                 view = new(prior.Array, prior.Offset + start, end - start, readOnly);
             }
@@ -62,6 +69,8 @@ internal sealed partial class TransactionLocalReceivers
             token.ThrowIfCancellationRequested();
             if (!spans.ContainsKey(local.Local)) continue;
             if (local.Parent is IPropertyReferenceOperation access && IsSpanIndex(access) ||
+                local.Parent is IVariableInitializerOperation { Parent: IVariableDeclaratorOperation copy }
+                    && spans.ContainsKey(copy.Symbol) ||
                 local.Parent is IImplicitIndexerReferenceOperation { Parent: IVariableInitializerOperation
                     { Parent: IVariableDeclaratorOperation next } } && spans.ContainsKey(next.Symbol)) continue;
             throw Invalid();

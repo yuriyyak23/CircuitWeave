@@ -73,7 +73,9 @@ public sealed record CompilationResult<TProfile>(
         RequireClockedEvidence(partial);
         if (HwirSha256 != partial.HwirSha256)
             throw new InvalidDataException("Partial HWIR differs from its compilation result.");
-        return partial.OpenPinnedDesign(partial.HwirSha256);
+        var design = partial.OpenPinnedDesign(partial.HwirSha256);
+        RequireRamLineage(partial, design);
+        return design;
     }
 
     /// <summary>Bind an unpublished clocked result to its intended request before staging any files.</summary>
@@ -91,7 +93,20 @@ public sealed record CompilationResult<TProfile>(
         };
         var design = RequireCandidateDesign(_ => candidate);
         RequireClockedEvidence(candidate);
+        RequireRamLineage(candidate, design);
         return (candidate, design);
+    }
+
+    // Scalar FSMs have no memory witness. Once any RAM metadata is present the
+    // complete reset image, physical schedule and control binding must agree.
+    private void RequireRamLineage(ClockedCandidate candidate, HwValidatedDesign design)
+    {
+        if (Profile is not ClockedCompilationOutcome ram ||
+            ram.Allocation is null && ram.LoopBound is null && ram.Execution is null && ram.RamArchitecture is null)
+            return;
+        if (ram.Allocation is not { } plan || this is not CompilationResult<ClockedCompilationOutcome> result)
+            throw new InvalidDataException("Incomplete RAM physical lineage.");
+        _ = RamControlBinding.RequireExact(result, design, candidate, plan);
     }
 
     private void RequireClockedEvidence(ClockedCandidate candidate)
