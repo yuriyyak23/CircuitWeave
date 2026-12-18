@@ -22,7 +22,7 @@ The raw UIv2 checks remain managed test-only evidence: native GUI/UIA and accept
 
 Current build, run, publication, and UIv2 evidence was moved from the process temporary directory to:
 
-`C:\Users\Yuriy\Desktop\HybridCPU Compilers\HWEnv\TempEnv\HardwareBridge\20261216\cross-project-v3\`
+`C:\Users\Yuriy\Desktop\HybridCPU Compilers\TempEnv\HardwareBridge\20261216\cross-project-v3\`
 
 - Core build log: 794,301 bytes, SHA-256 `e3ca6efccdc81b14d5bb7dc4f4e9daae60970cc115130ef1d04c651151f8f2d4`.
 - Core runner log: 1,923 bytes, SHA-256 `f52614e542c67ff6d30d623f913080989c06b4dbab1e965eb54d4bbbbbe0e60cd`.

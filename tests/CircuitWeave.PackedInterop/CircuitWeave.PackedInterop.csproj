@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <HardwareBridgeArtifactsPath Condition="'$(HardwareBridgeArtifactsPath)' == '' and '$(HardwareBridgeRoot)' != ''">$([System.IO.Path]::GetFullPath('$(HardwareBridgeRoot)/../../../HWEnv/Artifacts/HardwareBridge/BuildCache'))</HardwareBridgeArtifactsPath>
+    <HardwareBridgeArtifactsPath Condition="'$(HardwareBridgeArtifactsPath)' == '' and '$(HardwareBridgeRoot)' != ''">$([System.IO.Path]::GetFullPath('$(HardwareBridgeRoot)/../../../artifacts/HardwareBridge/BuildCache'))</HardwareBridgeArtifactsPath>
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>

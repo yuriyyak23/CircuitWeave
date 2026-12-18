@@ -447,3 +447,13 @@ FodyWeavers.xsd
 !/schemas/fixtures/csharp-hls-target-resolved-analyzer-inventory-v1/negative/admission-promoted.json
 
 
+
+# Generated data at any depth. Source samples remain versioned.
+/artifacts/
+/TempEnv/
+/HWEnv/
+**/.artifacts/
+**/artifacts/
+**/TempEnv/
+**/.nuget/
+**/.dotnet/
