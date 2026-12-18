@@ -38,14 +38,14 @@ internal sealed class TransactionBoundaryMemoryProjection
         }
     }
 
-    internal void Read(IArrayElementReferenceOperation element, string index, string result, int order, IParameterSymbol? backing = null)
+    internal void Read(IOperation element, string index, string result, int order, IParameterSymbol? backing = null)
     {
         var (region, row) = Consume(element, HwMemoryAccessKind.Read, backing);
         operations.Add(new BehavioralMemoryReadOperation(order, blockId!, region.Id, index,
             region.Numbers[row.VersionBefore], result));
     }
 
-    internal void Write(IArrayElementReferenceOperation element, string index, string value, int order,
+    internal void Write(IOperation element, string index, string value, int order,
         IParameterSymbol? backing = null, string? guard = null)
     {
         var (region, row) = Consume(element, HwMemoryAccessKind.Write, backing);
@@ -53,9 +53,9 @@ internal sealed class TransactionBoundaryMemoryProjection
             region.Numbers[row.VersionBefore], region.Numbers[row.VersionAfter], value) { GuardValueId = guard });
     }
 
-    private (Region Region, HwMemorySsaAccessV1 Row) Consume(IArrayElementReferenceOperation element, HwMemoryAccessKind kind, IParameterSymbol? backing)
+    private (Region Region, HwMemorySsaAccessV1 Row) Consume(IOperation element, HwMemoryAccessKind kind, IParameterSymbol? backing)
     {
-        backing ??= (element.ArrayReference as IParameterReferenceOperation)?.Parameter;
+        backing ??= ((element as IArrayElementReferenceOperation)?.ArrayReference as IParameterReferenceOperation)?.Parameter;
         if (blockId is null || backing is null ||
             !regions.TryGetValue(backing, out var region) || region.Block is not { } block ||
             region.Cursor >= block.Accesses.Count)

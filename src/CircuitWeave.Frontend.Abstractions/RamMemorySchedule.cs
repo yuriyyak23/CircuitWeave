@@ -215,9 +215,11 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
                     var port = new FunctionalUnitReservation("read/" + bank.BackingRegion, 1, 0, 1, 1, 1, null);
                     // Preserve program order even if a previous read waited on another bank.
                     int earliest = Math.Max(issue, free[bank.Ordinal]);
-                    if (!calendar.TryPlace(port, earliest, RamAllocationPlan.MaximumPhysicalPhases - 1,
+                    // Keep the measured demand even above the physical limit. The planner
+                    // classifies that outcome after accounting for every phase and FU.
+                    if (!calendar.TryPlace(port, earliest, earliest,
                         token, out issue, out lane))
-                        throw new InvalidDataException("No registered read slot within the physical phase limit.");
+                        throw new InvalidDataException("Registered read conflicts with its bank readiness.");
                     ready.Add(a.Order, free[bank.Ordinal] = port.ReadyCycle(issue));
                 }
                 rows.Add(new(bank.Ordinal, bank.BackingRegion, a.Phase, a.Order, a.IndexValue, a.DataValue,

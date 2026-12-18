@@ -100,7 +100,8 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
             if (additionalImages is null || additionalImages.Count > 3 ||
                 additionalImages.Keys.Any(ordinal => ordinal < 0 || ordinal >= method.Parameters.Length))
                 return Refuse("Additional RAM images must name at most three exact formal ordinals.", source.Path);
-            if (aliasing != (additionalImages.Count == 0 ? HardwareMemoryAliasing.Unspecified : HardwareMemoryAliasing.Disjoint))
+            bool sharedRoot = aliasing == HardwareMemoryAliasing.AllSameStorage && additionalImages.Count == 0;
+            if (!sharedRoot && aliasing != (additionalImages.Count == 0 ? HardwareMemoryAliasing.Unspecified : HardwareMemoryAliasing.Disjoint))
                 return Refuse("Multiple RAM images require explicit disjoint memory semantics.", source.Path);
             if (!receiverImages.IsDefaultOrEmpty && method.DeclaringSyntaxReferences.Single().GetSyntax(cancellationToken)
                 .DescendantNodes().OfType<ForStatementSyntax>().Any() == false)
@@ -116,8 +117,9 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                     method.IsVirtual || method.IsOverride || method.ReturnsByRef || method.ReturnsByRefReadonly ||
                     method.MethodKind != MethodKind.Ordinary || method.ReturnType.SpecialType is not (SpecialType.System_Byte or SpecialType.System_Int32) ||
                     method.Parameters.Any(parameter => parameter.RefKind != RefKind.None) ||
-                    cyclicMemories.Length is < 1 or > 4 || additionalImages.Count != cyclicMemories.Length - 1 ||
-                    !additionalImages.Keys.ToHashSet().SetEquals(cyclicMemories.Skip(1).Select(parameter => parameter.Ordinal)) ||
+                    cyclicMemories.Length is < 1 or > 4 ||
+                    (sharedRoot ? cyclicMemories.Length < 2 :
+                        !additionalImages.Keys.ToHashSet().SetEquals(cyclicMemories.Skip(1).Select(parameter => parameter.Ordinal))) ||
                     method.Parameters.Where(parameter => parameter.Type is not IArrayTypeSymbol
                         { IsSZArray: true, ElementType.SpecialType: SpecialType.System_Byte })
                         .Any(parameter => Behavioral.RoslynBehavioralScalarBuilder.ScalarType(parameter.Type) is null &&
@@ -149,7 +151,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                 }
                 if (!PinSource(cyclicSyntax.SyntaxTree)) return Refuse("Missing or stale RAM root source pin.", source.Path);
                 var receivers = Behavioral.TransactionLocalReceivers.Collect(owner.Compilation, method, rootBody,
-                    receiverImages, PinSource, cancellationToken);
+                    receiverImages, PinSource, cancellationToken, sharedRoot ? cyclicMemories[0] : null);
                 var helpers = Behavioral.OwnedScalarExpressions.Collect(owner.Compilation, rootBody,
                     PinSource, cancellationToken, receivers.Updates.Keys.ToHashSet<IMethodSymbol>(SymbolEqualityComparer.Default));
                 if (helpers.Keys.Any(helper => !SymbolEqualityComparer.Default.Equals(helper.ContainingType,
@@ -157,13 +159,13 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                     return Refuse("RAM helpers must be pure scalar methods of the same pinned type.", source.Path);
                 var cyclicRegions = new List<Behavioral.TransactionMemoryRegion>(cyclicMemories.Length);
                 ControlFlowGraph? cyclicGraph = null;
-                for (int index = 0; index < cyclicMemories.Length; index++)
+                for (int index = 0; index < (sharedRoot ? 1 : cyclicMemories.Length); index++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     IParameterSymbol cyclicMemory = cyclicMemories[index];
                     ReadOnlyMemory<byte> image = index == 0 ? initialBytes : additionalImages[cyclicMemory.Ordinal];
                     var cyclicRegion = new HwMemoryRegionV1(cyclicMemory.Name, (ulong)image.Length,
-                        cyclicMemories.Where(other => !SymbolEqualityComparer.Default.Equals(other, cyclicMemory))
+                        cyclicMemories.Where(other => !sharedRoot && !SymbolEqualityComparer.Default.Equals(other, cyclicMemory))
                             .Select(other => other.Name).ToHashSet(StringComparer.Ordinal));
                     var cyclicView = new HwMemoryViewV1(cyclicMemory.Name + ".view", cyclicRegion.Id, 0, cyclicRegion.Extent);
                     SourceMemorySsaReportV1 cyclicReport = AnalyzeResolvedMemory(exact, owner.Compilation,
@@ -177,7 +179,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                     cyclicRegions.Add(new(cyclicMemory, image, cyclicReport));
                 }
                 Behavioral.TransactionFsmBir? bir = Behavioral.TransactionFsmBir.Build(cyclicGraph!,
-                    method, cyclicRegions, out string? refusal, cancellationToken);
+                    method, cyclicRegions, out string? refusal, cancellationToken, sharedRoot);
                 if (bir is null) return Refuse(refusal ?? "Cyclic RAM control flow is unsupported.", source.Path);
                 var cyclicLine = cyclicSyntax.GetLocation().GetLineSpan().StartLinePosition;
                 HwSourceOrigin cyclicOrigin = new(source.Repository, source.Commit, source.Path.Replace('\\', '/'),
@@ -215,7 +217,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                 if (cyclicValidation.Accepted) projectedBoundary = cyclicBoundary;
                 return cyclicValidation;
             }
-            if (additionalImages.Count != 0)
+            if (sharedRoot || additionalImages.Count != 0)
                 return Refuse("Additional RAM images are admitted only by the bounded cyclic route.", source.Path);
             if (initialBytes.Length is < 2 or > 4096 || (initialBytes.Length & (initialBytes.Length - 1)) != 0 ||
                 toolchain.HardwareLanguageProfile != HwClockedProfiles.BoundedRam1R1W ||

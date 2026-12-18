@@ -76,7 +76,7 @@ internal static class TransactionBoundaryProjector
         string CapturePhi(int ordinal, int capture) => $"capture_{BlockId(ordinal)}_{capture}";
         string Phi(int ordinal, int local) => $"phi_{BlockId(ordinal)}_{local}";
         var parameters = method.Parameters.Where(p => !receivers.Locations.ContainsKey(p) && !bir.Regions.Any(r =>
-            SymbolEqualityComparer.Default.Equals(r.Parameter, p))).ToArray();
+            SymbolEqualityComparer.Default.Equals(r.Parameter, receivers.Canonical(p)))).ToArray();
         var ordinals = new Dictionary<IParameterSymbol, int>(SymbolEqualityComparer.Default);
         for (int i = 0; i < parameters.Length; i++) ordinals.Add(parameters[i], i);
         var blocks = new List<BehavioralFunctionBodyBlock>();

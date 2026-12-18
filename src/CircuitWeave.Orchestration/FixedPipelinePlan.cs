@@ -31,6 +31,8 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
     {
         var check = ScheduleCertificateVerifier.Verify(problem, certificate);
         if (!check.Feasible) throw new InvalidDataException(check.Refusal);
+        if (problem.InitiationInterval is not (null or 1) || problem.Dependences.Any(edge => edge.IterationDistance != 0))
+            throw new InvalidDataException("Fixed lowering cannot implement periodic feedback or a non-unit II.");
         if (problem.Operations.Any(op => op.ResultLatencyCycles is not (>= 0 and <= 64) || op.RequiredResourceId is null ||
                 op.ResourceOccupancyCycles != 1) || problem.Resources.Any(r => r.IssueIntervalCycles != 1) ||
             certificate.Assignments.Any(a => a.StartCycle >= 64) ||

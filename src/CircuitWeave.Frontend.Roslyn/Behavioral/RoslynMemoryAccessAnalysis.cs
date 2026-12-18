@@ -252,14 +252,26 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 IParameterSymbol? RootArray(IOperation operation) =>
                     Behavioral.TransactionStorageIdentity.StripIdentity(operation) is ILocalReferenceOperation local && receivers?.IsView(local.Local) == true
                         ? receivers.Backing(local)
-                        : Behavioral.TransactionStorageIdentity.ResolveByteArray(operation, memoryLocals, arrayBindings, method);
-                bool Access(IArrayElementReferenceOperation element, HwMemoryAccessKind kind)
+                        : Behavioral.TransactionStorageIdentity.ResolveByteArray(operation, memoryLocals, arrayBindings, method)
+                            is { } root ? receivers?.Canonical(root) ?? root : null;
+                bool Access(IOperation element, HwMemoryAccessKind kind)
                 {
-                    if (element.Indices is not [var address]) return false;
-                    var root = RootArray(element.ArrayReference);
+                    Behavioral.TransactionLocalReceivers.SpanView? span = null;
+                    IOperation address, reference;
+                    if (element is IArrayElementReferenceOperation { Indices: [var indexValue] } array)
+                        (address, reference) = (indexValue, array.ArrayReference);
+                    else if (element is IPropertyReferenceOperation { Instance: ILocalReferenceOperation instance } property &&
+                        receivers?.IsSpanIndex(property) == true && receivers.SpanOf(instance.Local) is { } binding)
+                    {
+                        span = binding;
+                        if (span.ReadOnly && kind == HwMemoryAccessKind.Write) return false;
+                        (address, reference) = (property.Arguments[0].Value, binding.Array);
+                    }
+                    else return false;
+                    var root = RootArray(reference);
                     if (root is null)
                     {
-                        if (Behavioral.TransactionStorageIdentity.Lookup(element.ArrayReference, choices) is not { } choice)
+                        if (Behavioral.TransactionStorageIdentity.Lookup(reference, choices) is not { } choice)
                             return false;
                         var left = Behavioral.TransactionStorageIdentity.Compare(choice.Yes, memory, admittedMemoryParameters);
                         var right = Behavioral.TransactionStorageIdentity.Compare(choice.No, memory, admittedMemoryParameters);
@@ -312,6 +324,12 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     else if (TryMaskedAddress(boundedAddress, view.Extent, out _, out var mask))
                         length = (ulong)mask + 1;
                     else return false;
+                    if (span is not null)
+                    {
+                        if (offset + length > (span.Length is int count ? (ulong)count : view.Extent)) return false;
+                        offset += (ulong)span.Offset;
+                        if (offset + length > view.Extent) return false;
+                    }
                     string id = invocation.AccessId(exact.SymbolDigest!, ids[block], accesses.Count, element);
                     accesses.Add(new(id, view.Id, offset, length, accesses.Count, kind)
                         { IsPossibleRange = length > 1 });
@@ -323,6 +341,21 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     if (--budget < 0 || depth > 64) return false;
                     switch (operation)
                     {
+                        case IVariableDeclaratorOperation declaration when receivers?.SpanOf(declaration.Symbol) is { } window:
+                            if (RootArray(window.Array) is not { } backingArray) return false;
+                            return Behavioral.TransactionStorageIdentity.Compare(backingArray, memory, admittedMemoryParameters) switch
+                            {
+                                Behavioral.TransactionStorageIdentity.Relation.Disjoint => true,
+                                Behavioral.TransactionStorageIdentity.Relation.MustAlias =>
+                                    (ulong)(window.Offset + (window.Length ?? 0)) <= view.Extent,
+                                _ => false
+                            };
+                        case ISimpleAssignmentOperation { IsRef: false, Target: IPropertyReferenceOperation indexed } store
+                            when receivers?.IsSpanIndex(indexed) == true:
+                            return Visit(indexed.Arguments[0].Value, depth + 1) && Visit(store.Value, depth + 1) &&
+                                Access(indexed, HwMemoryAccessKind.Write);
+                        case IPropertyReferenceOperation load when receivers?.IsSpanIndex(load) == true:
+                            return Visit(load.Arguments[0].Value, depth + 1) && Access(load, HwMemoryAccessKind.Read);
                         case ISimpleAssignmentOperation { IsRef: false, Target: IArrayElementReferenceOperation target } write:
                             // Match C# evaluation order: the address precedes the value,
                             // and the write follows both. Bounds are checked by Access.

@@ -13,6 +13,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
     private const string MemoryBirSchema = "circuitweave.memory-materialization-input/v1";
     private const string SemanticMemoryBirSchema = "circuitweave.memory-semantic-input/v1";
     private const string MemoryBirSchemaV2 = "circuitweave.memory-materialization-input/v2";
+    private const string SharedMemoryBirSchema = "circuitweave.memory-materialization-input/shared-root/v1";
     private const int MemoryBirMaximumBytes = 8 * 1024 * 1024;
     private sealed record MemoryBirEnvelope(string Schema, byte[] Boundary, HwSourceOrigin Origin,
         string[] OrderedInputPorts, int? MaximumEnabledEdges, string? CanonicalHwirDigest);
@@ -39,7 +40,8 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
             throw new InvalidDataException("Admitted RAM omitted its typed boundary or interface.");
         byte[] encodedBoundary = MemoryBoundaryCheckpointCodec.Encode(captured.Boundary);
         token.ThrowIfCancellationRequested();
-        byte[] bytes = EncodeMemoryBir(new MemoryBirEnvelope(MemoryBirSchemaV2,
+        byte[] bytes = EncodeMemoryBir(new MemoryBirEnvelope(
+            request.MemoryAliasing == HardwareMemoryAliasing.AllSameStorage ? SharedMemoryBirSchema : MemoryBirSchemaV2,
             encodedBoundary, captured.Origin,
             captured.OrderedInputPorts, captured.MaximumEnabledEdges, null));
         return new(new(true, null, validation.Diagnostics), bytes)
@@ -64,7 +66,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
         ReadOnlyMemory<byte> payload, CancellationToken token)
     {
         var entry = ReadMemoryBirEnvelope(request, payload, token, out var boundary);
-        if (entry.Schema != MemoryBirSchemaV2 || entry.MaximumEnabledEdges is not int maximum) return null;
+        if (entry.Schema is not (MemoryBirSchemaV2 or SharedMemoryBirSchema) || entry.MaximumEnabledEdges is not int maximum) return null;
         return BindTransaction(boundary, Convert.ToHexStringLower(SHA256.HashData(entry.Boundary)),
             entry.OrderedInputPorts, maximum, request.ModuleName, request.SemanticId, request.ClockPort,
             request.ReadDataPort, request.Toolchain, entry.Origin, token);
@@ -90,7 +92,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
         ReadOnlyMemory<byte> payload, string expectedBirSha256, CancellationToken token)
     {
         var entry = ReadMemoryBirEnvelope(request, payload, token, out var boundary);
-        if (entry.Schema != MemoryBirSchemaV2 || entry.MaximumEnabledEdges is not int maximum) return null;
+        if (entry.Schema is not (MemoryBirSchemaV2 or SharedMemoryBirSchema) || entry.MaximumEnabledEdges is not int maximum) return null;
         string pin = Convert.ToHexStringLower(SHA256.HashData(entry.Boundary));
         if (maximum < 2 || pin != expectedBirSha256)
             throw new InvalidDataException("Reference execution requires the pinned cyclic semantic BIR.");
@@ -126,7 +128,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
         ReadOnlyMemory<byte> payload, string? opcode, RamAllocationPlan? retained, CancellationToken token, bool exploring)
     {
         var entry = ReadMemoryBirEnvelope(request, payload, token, out var boundary);
-        if (entry.MaximumEnabledEdges is null || entry.Schema != MemoryBirSchemaV2)
+        if (entry.MaximumEnabledEdges is null || entry.Schema is not (MemoryBirSchemaV2 or SharedMemoryBirSchema))
             throw new InvalidDataException("Cyclic architecture planning requires a semantic v2 BIR.");
         return RamAllocationPlanner.Prepare(boundary, Convert.ToHexStringLower(SHA256.HashData(entry.Boundary)),
             opcode, retained, token, exploring);
@@ -178,7 +180,10 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
             ?? throw new InvalidDataException("Missing memory checkpoint envelope.");
         bool legacyV1 = entry.Schema == MemoryBirSchema;
         bool legacySemantic = entry.Schema == SemanticMemoryBirSchema;
-        if (entry.Schema is not (MemoryBirSchema or SemanticMemoryBirSchema or MemoryBirSchemaV2) ||
+        bool shared = entry.Schema == SharedMemoryBirSchema;
+        if (shared != (request.MemoryAliasing == HardwareMemoryAliasing.AllSameStorage) ||
+            shared && (entry.MaximumEnabledEdges is null || request.AdditionalImages.Count != 0) ||
+            entry.Schema is not (MemoryBirSchema or SemanticMemoryBirSchema or MemoryBirSchemaV2 or SharedMemoryBirSchema) ||
             legacySemantic && (entry.MaximumEnabledEdges is null || entry.CanonicalHwirDigest is not null) ||
             entry.Boundary is not { Length: > 0 } ||
             entry.Origin is not { Role: HwSourceRole.Primary } origin ||
@@ -211,7 +216,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
             throw new InvalidDataException("Receiver images differ from the pinned BIR.");
         var images = new[] { request.InitialBytes }.Concat(request.AdditionalImages.OrderBy(item => item.Key)
             .Select(item => item.Value)).ToArray();
-        if (request.MemoryAliasing != (images.Length == 1 ? HardwareMemoryAliasing.Unspecified : HardwareMemoryAliasing.Disjoint) ||
+        if (!shared && request.MemoryAliasing != (images.Length == 1 ? HardwareMemoryAliasing.Unspecified : HardwareMemoryAliasing.Disjoint) ||
             boundary.MemoryTargets.Count != images.Length ||
             boundary.MemoryTargets.Where((target, ordinal) =>
                 !target.InitialElements.SequenceEqual(images[ordinal].ToArray().Select(value => (ulong)value))).Any())

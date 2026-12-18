@@ -220,7 +220,7 @@ internal sealed class TransactionInvocationPath
             System.Text.Encoding.UTF8.GetBytes(site)));
     }
 
-    internal string AccessId(string symbol, string block, int sequence, IArrayElementReferenceOperation element)
+    internal string AccessId(string symbol, string block, int sequence, IOperation element)
     {
         // Keep the public root-only source report representation stable.
         string origin = path.Length == 0 ? symbol : Site(symbol + "/" + path, element.Syntax);

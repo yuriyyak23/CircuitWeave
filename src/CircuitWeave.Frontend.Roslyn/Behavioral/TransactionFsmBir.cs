@@ -71,7 +71,7 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
 
     internal static TransactionFsmBir? Build(ControlFlowGraph graph, IMethodSymbol method,
         IReadOnlyList<TransactionMemoryRegion> regions, out string? refusal,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool sharedRoot = false)
     {
         refusal = null;
         if (graph is null || method is null || regions is null || regions.Count is < 1 or > 4)
@@ -163,7 +163,7 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
             string headerId = MemoryId(conditionBlock.Ordinal);
             string latchId = MemoryId(backEdges[0].Source.Ordinal);
             if (!ValidateRegions(graph, method, regions, entry, headerId, latchId,
-                    cancellationToken, out refusal)) return null;
+                    cancellationToken, sharedRoot, out refusal)) return null;
             var result = ImmutableArray.CreateBuilder<TransactionBlock>(blocks.Length);
             foreach (BasicBlock b in blocks)
             {
@@ -188,7 +188,7 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
 
     private static bool ValidateRegions(ControlFlowGraph graph, IMethodSymbol method,
         IReadOnlyList<TransactionMemoryRegion> regions, int entryOrdinal, string headerId, string latchId,
-        CancellationToken cancellationToken, out string? refusal)
+        CancellationToken cancellationToken, bool sharedRoot, out string? refusal)
     {
         refusal = null;
         var parameters = new HashSet<IParameterSymbol>(SymbolEqualityComparer.Default);
@@ -197,6 +197,12 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
         string? symbolDigest = null;
         int[] memoryOrdinals = method.Parameters.Where(parameter => parameter.Type is IArrayTypeSymbol
             { IsSZArray: true, ElementType.SpecialType: SpecialType.System_Byte }).Select(parameter => parameter.Ordinal).ToArray();
+        if (sharedRoot)
+        {
+            if (memoryOrdinals.Length is < 2 or > 4 || regions.Count != 1)
+            { refusal = "Shared roots require one canonical region for two to four formals."; return false; }
+            memoryOrdinals = [memoryOrdinals[0]];
+        }
         if (!memoryOrdinals.ToHashSet().SetEquals(regions.Select(region => region?.Parameter.Ordinal ?? -1)))
         { refusal = "Every byte-array state parameter must have exactly one explicit memory region."; return false; }
         foreach (TransactionMemoryRegion? region in regions)

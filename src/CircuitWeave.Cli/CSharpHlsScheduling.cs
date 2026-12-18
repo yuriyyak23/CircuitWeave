@@ -15,7 +15,7 @@ public sealed record CSharpHlsScheduleV1(ScheduleProblemInput Problem, ScheduleC
     ImmutableArray<ScheduledStageV1> Stages);
 
 /// <summary>Feasibility only. The scalar candidate's timing contract is never changed by a solver result.</summary>
-public static class CSharpHlsScheduling
+public static partial class CSharpHlsScheduling
 {
     public static async Task<CSharpHlsScheduleV1> ScheduleAsync(this BoundedRoslynHardwareFrontend frontend,
         HardwareSourceRequest request, HardwareBindingEntry binding, string clockDomain, long periodPicoseconds,
@@ -109,6 +109,13 @@ public static class CSharpHlsScheduling
             assignments.Add(new(operations[i].Id, start[i], resource, instance));
         }
         var certificate = new ScheduleCertificate(digest, assignments.MoveToImmutable());
+        return CheckedSchedule(problem, certificate, cancellationToken);
+    }
+
+    private static CSharpHlsScheduleV1 CheckedSchedule(ScheduleProblemInput problem,
+        ScheduleCertificate certificate, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
         var check = ScheduleCertificateVerifier.Verify(problem, certificate);
         if (!check.Feasible) throw new InvalidDataException(check.Refusal);
         var stages = certificate.Assignments.GroupBy(a => a.StartCycle).OrderBy(g => g.Key)

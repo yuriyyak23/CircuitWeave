@@ -18,6 +18,9 @@ public sealed record FunctionalUnitReservation(string ResourceId, int Capacity, 
     {
         private readonly HashSet<(string Resource, int Instance, long Cycle)> occupied = [];
         private readonly int? period;
+        // Occupancy only grows. For a one-cycle request every lane below
+        // this cursor is known occupied at the same cycle (or residue).
+        private readonly Dictionary<(string Resource, long Cycle), int> firstFree = [];
 
         public Calendar(int? initiationInterval = null)
         {
@@ -36,13 +39,19 @@ public sealed record FunctionalUnitReservation(string ResourceId, int Capacity, 
                 period is int ii && pool.ReservedCycles > ii) return false;
             long last = period is int p ? Math.Min(latest, (long)earliest + p - 1) : latest;
             for (long cycle = earliest; cycle <= last; cycle++)
-            for (int lane = 0; lane < pool.Capacity; lane++)
             {
                 token.ThrowIfCancellationRequested();
-                if (!TryReserve(pool with { Instance = lane }, (int)cycle, out _)) continue;
-                launch = (int)cycle;
-                instance = lane;
-                return true;
+                var key = (pool.ResourceId, period is int modulus ? cycle % modulus : cycle);
+                int first = pool.ReservedCycles == 1 ? firstFree.GetValueOrDefault(key) : 0;
+                for (int lane = first; lane < pool.Capacity; lane++)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (!TryReserve(pool with { Instance = lane }, (int)cycle, out _)) continue;
+                    if (pool.ReservedCycles == 1) firstFree[key] = lane + 1;
+                    launch = (int)cycle;
+                    instance = lane;
+                    return true;
+                }
             }
             return false;
         }

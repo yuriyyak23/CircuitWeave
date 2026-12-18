@@ -8,8 +8,8 @@ namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 internal sealed class TransactionHelperComposer(TransactionLocalReceivers receivers, string[] fields,
     Func<BehavioralOpcode, IReadOnlyList<string>, BehavioralScalarType, IOperation, BigInteger?, int?, BehavioralConversionKind?, string> emit,
     Action charge, CancellationToken token, TransactionInvocationPath invocation,
-    Func<IArrayElementReferenceOperation, IParameterSymbol, string, string> readMemory,
-    Action<IArrayElementReferenceOperation, IParameterSymbol, string, string, string?> writeMemory)
+    Func<IOperation, IParameterSymbol, string, string> readMemory,
+    Action<IOperation, IParameterSymbol, string, string, string?> writeMemory)
 {
     // Guard is local to this invocation, before the enclosing call predicate.
     // A null guard means either all paths return or all fall through.
@@ -131,10 +131,31 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
             var locals = new Dictionary<ILocalSymbol, string>(SymbolEqualityComparer.Default);
             BehavioralScalarExpressionLowerer? rhs = null;
             string Lower(IOperation op) => rhs!.Lower(op);
+            (IParameterSymbol Bank, string Address) SpanAddress(IPropertyReferenceOperation property, bool write)
+            {
+                if (property.Instance is not ILocalReferenceOperation local ||
+                    receivers.SpanOf(local.Local) is not { } span || write && span.ReadOnly) throw Invalid();
+                var bank = Memory(span.Array);
+                var index = property.Arguments[0].Value;
+                string address = Lower(index);
+                if (span.Offset != 0)
+                {
+                    string delta = emit(BehavioralOpcode.Constant, [], Type(index.Type), property, span.Offset, null, null);
+                    address = emit(BehavioralOpcode.Add, [address, delta], Type(index.Type), property, null, null, null);
+                }
+                return (bank, address);
+            }
+            string? Effect(IOperation op)
+            {
+                if (op is not IPropertyReferenceOperation property || !receivers.IsSpanIndex(property))
+                    return Expression(op, Lower, Storage, Memory, Choice);
+                var (bank, address) = SpanAddress(property, false);
+                return readMemory(property, bank, address);
+            }
             rhs = new(emit, locals, arguments, token, expansionDepth: active.Count,
                 stateValues: op => op is IFieldReferenceOperation f ? fields[Slot(f)] : null,
                 loadMemory: Read,
-                effectExpression: op => Expression(op, Lower, Storage, Memory, Choice));
+                effectExpression: Effect);
 
             var boolean = new BehavioralScalarType("bool", 1, false, true);
             string? JoinValue(string condition, Exit a, Exit b, IOperation origin) =>
@@ -178,6 +199,16 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
                         }
                         else memoryLocals[alias.Symbol] = Memory(source);
                         return default;
+                    case IVariableDeclaratorOperation declaration when receivers.SpanOf(declaration.Symbol) is { } span:
+                        _ = Memory(span.Array);
+                        return default;
+                    case ISimpleAssignmentOperation { IsRef: false, Target: IPropertyReferenceOperation property } store
+                        when receivers.IsSpanIndex(property):
+                    {
+                        var location = SpanAddress(property, true);
+                        writeMemory(property, location.Bank, location.Address, Lower(store.Value), predicate);
+                        return default;
+                    }
                     case IVariableDeclaratorOperation { Initializer.Value: { } value } local:
                         locals[local.Symbol] = Lower(value);
                         return default;

@@ -114,6 +114,11 @@ public sealed class ClockedCandidate
 public sealed class HardwareClockedCompilation(IManagedWorkScheduler managedWork,
     Func<HwValidatedDesign, string> emitSystemVerilog)
 {
+    internal Task<ElasticPipelineCandidate> LowerElasticAsync<T>(CompilationResult<T> compilation,
+        string request, string snapshot, string wrapperModule, CancellationToken token) =>
+        managedWork.RunCpuBoundAsync(ct => FixedPipelineElastic.Wrap(compilation,
+            request, snapshot, wrapperModule, emitSystemVerilog, ct), token);
+
     public Task<ClockedCompilationOutcome> CompileAsync(ClockedCompilationRequest request,
         CancellationToken token = default)
     {

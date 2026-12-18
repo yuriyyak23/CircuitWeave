@@ -38,6 +38,12 @@ public sealed class HardwareCompiler
     private readonly string request;
     private readonly string snapshot;
 
+    /// <summary>SDK opt-in for a globally stalled wrapper around this session's
+    /// unpublished fixed candidate. No verification or promotion is implied.</summary>
+    public Task<ElasticPipelineCandidate> LowerElasticAsync<T>(CompilationResult<T> compilation,
+        string wrapperModule, CancellationToken token = default) =>
+        clocked.LowerElasticAsync(compilation, request, snapshot, wrapperModule, token);
+
     public HardwareCompiler(string requestSha256, string snapshotSha256, IHardwareFrontend frontend,
         IManagedWorkScheduler work, Func<HwValidatedDesign, string> emitSystemVerilog)
     {

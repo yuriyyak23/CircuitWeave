@@ -32,14 +32,14 @@ public sealed class HardwareMemoryStages(IHardwareMemoryFrontend frontend, IMana
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(additionalImages);
-        if (additionalImages.Count == 0)
+        if (additionalImages.Count == 0 && memoryAliasing == HardwareMemoryAliasing.Unspecified)
             return ExtractBoundedRamAsync(source, moduleName, semanticId, clockPort,
                 readDataPort, initialBytes, toolchain, cancellationToken);
-        if (memoryAliasing != HardwareMemoryAliasing.Disjoint)
+        if (memoryAliasing != (additionalImages.Count == 0 ? HardwareMemoryAliasing.AllSameStorage : HardwareMemoryAliasing.Disjoint))
             throw new ArgumentException("Nonempty additional RAM images require an explicit disjoint-aliasing declaration.",
                 nameof(memoryAliasing));
         ValidateImage(initialBytes, nameof(initialBytes));
-        if (additionalImages.Count is < 1 or > 3)
+        if (additionalImages.Count > 3)
             throw new ArgumentException("Expected one to three additional RAM images.", nameof(additionalImages));
         var frozenImages = new Dictionary<int, ReadOnlyMemory<byte>>();
         foreach (var (ordinal, image) in additionalImages)
@@ -63,7 +63,8 @@ public sealed class HardwareMemoryStages(IHardwareMemoryFrontend frontend, IMana
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(additionalImages);
         ValidateImage(initialBytes, nameof(initialBytes));
-        if (additionalImages.Count > 3 || memoryAliasing != (additionalImages.Count == 0
+        if (additionalImages.Count > 3 || !(additionalImages.Count == 0 && memoryAliasing == HardwareMemoryAliasing.AllSameStorage) &&
+            memoryAliasing != (additionalImages.Count == 0
                 ? HardwareMemoryAliasing.Unspecified : HardwareMemoryAliasing.Disjoint))
             throw new ArgumentException("Additional RAM images require explicit disjoint storage.", nameof(additionalImages));
         var images = new Dictionary<int, ReadOnlyMemory<byte>>();
@@ -78,7 +79,7 @@ public sealed class HardwareMemoryStages(IHardwareMemoryFrontend frontend, IMana
         return managedWork.RunCpuBoundAsync(ct => frontend is IHardwareRamAnalysisFrontend analyzer
             ? analyzer.AnalyzeBoundedRam(pinned, moduleName, semanticId, clockPort, readDataPort,
                 initial, images, memoryAliasing, toolchain, ct)
-            : images.Count == 0
+            : images.Count == 0 && memoryAliasing == HardwareMemoryAliasing.Unspecified
                 ? new HardwareRamAnalysis(frontend.ExtractBoundedRam(pinned, moduleName, semanticId, clockPort,
                     readDataPort, initial, toolchain, ct))
                 : new HardwareRamAnalysis(new(false, null, [new("CW-RAM-FE-001", HwDiagnosticSeverity.Error,

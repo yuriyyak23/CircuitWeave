@@ -244,12 +244,20 @@ internal static class RamAllocationPlanner
                 int capacity = !sized ? peak : pool.Key.Opcode == "add" ? addCount : mulCount;
                 if (capacity > peak) { groups.Clear(); break; }
                 int start = groups.Count;
-                for (int lane = 0; lane < capacity; lane++)
+                // Each typed pool has its own calendar. In this combinational
+                // route an enabled phase consumes one issue slot per instance.
+                var calendar = new FunctionalUnitReservation.Calendar();
+                var resource = new FunctionalUnitReservation(pool.Key.Opcode, capacity, 0, 0, 1, 1, null);
+                var lanes = Enumerable.Range(0, capacity).Select(_ => new List<Candidate>()).ToArray();
+                foreach (var row in rows)
+                foreach (var operation in row.Take(capacity))
                 {
-                    token.ThrowIfCancellationRequested();
-                    var members = rows.Where(row => lane < row.Length).Select(row => row[lane]).ToList();
-                    if (members.Count >= 2) groups.Add(members);
+                    int phase = operation.Use.Phase;
+                    if (!calendar.TryPlace(resource, phase, phase, token, out _, out int lane))
+                        throw Invalid();
+                    lanes[lane].Add(operation);
                 }
+                groups.AddRange(lanes.Where(members => members.Count >= 2));
                 if (sized && groups.Count - start != capacity) { groups.Clear(); break; }
             }
             cyclicAttempt = !Acyclic(groups);

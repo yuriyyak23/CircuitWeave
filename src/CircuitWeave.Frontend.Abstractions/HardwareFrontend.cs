@@ -40,8 +40,8 @@ public interface IHardwareMemoryFrontend
         IReadOnlyDictionary<int, ReadOnlyMemory<byte>> additionalImages,
         HardwareMemoryAliasing memoryAliasing, HwToolchainIdentity toolchain,
         CancellationToken cancellationToken = default) =>
-        additionalImages is null || (additionalImages.Count != 0 &&
-            memoryAliasing != HardwareMemoryAliasing.Disjoint)
+        additionalImages is null || additionalImages.Count != 0 ||
+            memoryAliasing != HardwareMemoryAliasing.Unspecified
             ? new(false, null, [new("CW-RAM-FE-001", HwDiagnosticSeverity.Error,
                 "This RAM frontend does not support the requested explicit initial-image aliasing.")])
             : ExtractBoundedRam(source, moduleName, semanticId, clockPort, readDataPort,
@@ -151,7 +151,9 @@ public interface IHardwareRamAnalysisFrontend : IHardwareMemoryFrontend
 public enum HardwareMemoryAliasing
 {
     Unspecified = 0,
-    Disjoint = 1
+    Disjoint = 1,
+    // SDK opt-in. All byte[] formals share the first image and one SSA chain.
+    AllSameStorage = 2
 }
 
 public interface IHardwareSchedulingFrontend

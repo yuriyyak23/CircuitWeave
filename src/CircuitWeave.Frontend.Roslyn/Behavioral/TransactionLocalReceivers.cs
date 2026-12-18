@@ -7,7 +7,7 @@ namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 
 /// <summary>Scalar replacement for exact nonescaping receivers. Formal images explicitly
 /// attest non-null storage identity. Local allocations always have distinct identities.</summary>
-internal sealed class TransactionLocalReceivers
+internal sealed partial class TransactionLocalReceivers
 {
     internal sealed record Slot(string StorageId, IFieldSymbol Field, ulong? Initial)
     {
@@ -49,9 +49,14 @@ internal sealed class TransactionLocalReceivers
     private readonly Dictionary<ILocalSymbol, IParameterSymbol> views = new(SymbolEqualityComparer.Default);
     internal bool IsView(ILocalSymbol local) => views.ContainsKey(local);
     private IMethodSymbol? owner;
+    private IParameterSymbol? sharedRoot;
+    internal IParameterSymbol Canonical(IParameterSymbol root) =>
+        sharedRoot is not null && SymbolEqualityComparer.Default.Equals(root.ContainingSymbol, owner) &&
+        root.Type is IArrayTypeSymbol { IsSZArray: true, ElementType.SpecialType: SpecialType.System_Byte }
+            ? sharedRoot : root;
     internal IParameterSymbol Backing(IOperation? operation) =>
-        TransactionStorageIdentity.ResolveByteArray(operation, views, null, owner)
-        ?? throw new InvalidDataException("Memory view requires an exact byte-array backing formal.");
+        Canonical(TransactionStorageIdentity.ResolveByteArray(operation, views, null, owner)
+        ?? throw new InvalidDataException("Memory view requires an exact byte-array backing formal."));
 
     internal bool IsViewBinding(ISimpleAssignmentOperation assignment) =>
         assignment is { IsImplicit: true, IsRef: false, Target: ILocalReferenceOperation target } &&
@@ -80,9 +85,9 @@ internal sealed class TransactionLocalReceivers
         call.Arguments.All(a => a.ArgumentKind == ArgumentKind.Explicit && a.Parameter?.RefKind == RefKind.None);
 
     internal static TransactionLocalReceivers Collect(Compilation compilation, IMethodSymbol root, IOperation body,
-        ImmutableArray<RamReceiverImage> images, Func<SyntaxTree, bool> isPinned, CancellationToken token)
+        ImmutableArray<RamReceiverImage> images, Func<SyntaxTree, bool> isPinned, CancellationToken token, IParameterSymbol? commonBacking = null)
     {
-        var result = new TransactionLocalReceivers { owner = root };
+        var result = new TransactionLocalReceivers { owner = root, sharedRoot = commonBacking };
         static InvalidDataException Invalid() => new("RAM receivers require pinned, non-null, nonescaping objects with exact storage identities and bounded field updates.");
         var storage = new Dictionary<string, (ITypeSymbol Type, Dictionary<string, int> Fields)>(StringComparer.Ordinal);
         void Bind(ISymbol symbol, ITypeSymbol type, string id, RamReceiverImage? image)
@@ -234,6 +239,7 @@ internal sealed class TransactionLocalReceivers
                 _ => false
             };
             if (block.DescendantsAndSelf().Count() > 512) throw Invalid();
+            result.CollectSpans(block, compilation, token);
             foreach (var operation in block.DescendantsAndSelf())
             {
                 token.ThrowIfCancellationRequested();
@@ -248,7 +254,7 @@ internal sealed class TransactionLocalReceivers
                 // explicit guarded control lowering and remain outside this bounded profile.
                 if (operation is IBinaryOperation { OperatorKind: BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder } ||
                     operation is ILoopOperation and not IForLoopOperation or ITryOperation or IThrowOperation or IAwaitOperation or
-                    IPropertyReferenceOperation or IObjectCreationOperation)
+                    IObjectCreationOperation || operation is IPropertyReferenceOperation property && !result.IsSpanIndex(property))
                     throw Invalid();
                 if (operation is IFieldReferenceOperation field && (!ObjectReference(field.Instance) ||
                     !SymbolEqualityComparer.Default.Equals(field.Field.ContainingType, field.Instance!.Type))) throw Invalid();
