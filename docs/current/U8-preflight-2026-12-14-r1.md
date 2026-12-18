@@ -27,7 +27,7 @@ The R43–R47 receipts are local markdown records, not an immutable signed packa
 
 ## HardwareBridge R15–R18 evidence
 
-HardwareBridge status: [R15](../../../HybridCPU%20Compilers/Compilers/HybridCPU_Compiler/HardwareBridge/Docs/current/STATUS.md#r15--disposable-direct-csc-analyzer-config-consumption-witness--2026-12-14), [R16](../../../HybridCPU%20Compilers/Compilers/HybridCPU_Compiler/HardwareBridge/Docs/current/STATUS.md#r16--current-universal-capture-graph-recheck--2026-12-14), [R17](../../../HybridCPU%20Compilers/Compilers/HybridCPU_Compiler/HardwareBridge/Docs/current/STATUS.md#r17--independent-disposable-evidence-manifest-verifier--2026-12-14), and [R18](../../../HybridCPU%20Compilers/Compilers/HybridCPU_Compiler/HardwareBridge/Docs/current/STATUS.md#r18--fresh-current-head-reader-and-capture-graph-replay--2026-12-14).
+HardwareBridge status: [R15](../../../HybridCPU%20Compilers/Compilers/HybridCPU_Compiler/HardwareBridge/Docs/current/STATUS.md), [R16](../../../HybridCPU%20Compilers/Compilers/HybridCPU_Compiler/HardwareBridge/Docs/current/STATUS.md), [R17](../../../HybridCPU%20Compilers/Compilers/HybridCPU_Compiler/HardwareBridge/Docs/current/STATUS.md), and [R18](../../../HybridCPU%20Compilers/Compilers/HybridCPU_Compiler/HardwareBridge/Docs/current/STATUS.md).
 
 | Slice | Retained evidence and byte verification | Recorded command outcomes |
 |---|---|---|

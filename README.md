@@ -4,7 +4,7 @@
 
 CircuitWeave is an architecture-first, fail-closed hardware compiler and structural composition research platform. It develops a path from admitted C# compiler inputs to executable behavioral semantics, physical architecture variants, portable HWIR and SystemVerilog candidates. Its companion [CircuitWeave Studio](https://github.com/yuriyyak23/CircuitWeave.Studio) provides the engineering workbench; [HardwareBridge](https://github.com/yuriyyak23/HybridCPU-Compilers/tree/master/Compilers/HybridCPU_Compiler/HardwareBridge) captures and retains compiler inputs for the applicable routes.
 
-> **Development status — 2026-12-17.** Selected bounded Roslyn and C# HLS paths have concrete production implementations, including stateful RAM/FSM, resource sharing and retained architecture variants. This is not unrestricted C# synthesis, general pipeline synthesis or independently qualified RTL. Native production CIRCT `EmitAsync` refuses `HWC0709`; supported managed candidate paths have a separate scope. See [current status](docs/current/STATUS.md), [test backlog](docs/TEST_TODO.md) and the [producer contract](docs/csharp-hls-producer.md).
+> **Development status.** The bounded C# HLS paths include stateful RAM/FSM, resource sharing and retained architecture variants. Opt-in structural v3 exploration and exact staged RAM publication v2 are available as candidate routes. Native production CIRCT EmitAsync returns HWC0709. [Current status](docs/current/STATUS.md) · [Test backlog](docs/TEST_TODO.md) · [Producer contract](docs/csharp-hls-producer.md)
 
 ## Architecture 4.0
 
@@ -51,7 +51,7 @@ This diagram describes the target ownership and data flow. Existing scalar/sched
 | Design exploration | `HardwareCompiler.CompileRamVariantsAsync`, bounded capacity search, retained RAM variant sets and structural Pareto comparison. | Structural counts and enabled-edge bounds are not mapped area, Fmax, throughput or power. Target-aware PPA exploration requires separate tool evidence. |
 | Execution checks | Allocation/operand/consumer wiring checks, retained HWIR replay, phase reference model and bounded two-state `RamHwirTrace` with regression/mutation tests. | Not universal equivalence, four-state RTL simulation or independent hardware qualification. |
 | Incremental compilation | Semantic/BIR, Architecture and HWIR checkpoints, scheduled stage retention, compatible BIR reuse and authoritative workspace discovery for supported RAM paths. | Full cross-profile dependency invalidation, lifecycle, efficient reuse and recovery acceptance remain open. |
-| Results and interchange | Typed `CompilationResult`, candidate publication, retained partial HWIR/checkpoint references on supported backend failures and versioned Studio artifacts. | Consumer contract alignment, complete partial-artifact transport and end-to-end acceptance remain open. |
+| Results and interchange | Typed `CompilationResult`, candidate publication, retained partial HWIR/checkpoint references on supported backend failures and versioned Studio artifacts. | Studio consumes structural v3 and exact staged v2 in the local tree. End-to-end acceptance and broader partial-artifact transport remain open. |
 
 See the [Compiler Domain](docs/current/COMPILER_DOMAIN.md), [execution packages](docs/roadmap/unified-refactoring/07_EXECUTION_PACKAGES.md), [HLS semantic slices](docs/roadmap/unified-refactoring/08_SEMANTIC_SLICES.md), [TODO](docs/TODO.md) and [test backlog](docs/TEST_TODO.md) for exact contracts and outstanding work.
 
