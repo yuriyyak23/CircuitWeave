@@ -123,7 +123,16 @@ public sealed class CompilerStageStore
         {
             byte[] existing = Read(path, token);
             if (!bytes.AsSpan().SequenceEqual(existing))
-                throw new InvalidDataException("Conflicting immutable compiler stage entry.");
+            {
+                // A failed cache read may already have been recovered by Open. Only
+                // reuse the address when the authority still owns these exact bytes.
+                token.ThrowIfCancellationRequested();
+                if (openRetained?.Invoke(digest, token) is not { } retained ||
+                    !bytes.AsSpan().SequenceEqual(retained))
+                    throw new InvalidDataException("Conflicting immutable compiler stage entry.");
+                Interlocked.Increment(ref retainedReads);
+                token.ThrowIfCancellationRequested();
+            }
             commitRetained?.Invoke(graph, bytes, token);
             return digest;
         }

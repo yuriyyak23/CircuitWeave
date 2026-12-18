@@ -65,6 +65,24 @@ public sealed record CompilationResult<TProfile>(
         return ((byte[])bytes.Clone(), digest);
     }
 
+    /// <summary>Validate a requested stage stop independently of checkpoint availability.</summary>
+    public void RequireStageStop(CompilerStep expected, string request, string snapshot, bool requireCheckpoint)
+    {
+        RequireIssuedResult();
+        if (Profile is not HardwareVariantResult variant || variant.StopAfter != expected ||
+            variant.Stages.Keys.IsDefaultOrEmpty || variant.Stages.Keys[^1].Step != expected ||
+            Outcome != CompilerOutcome.CandidateOnly || Invocation == Guid.Empty || ManifestSha256 is not null ||
+            request != RequestSha256 || snapshot != SnapshotSha256 || variant.PartialHwir is not null ||
+            requireCheckpoint && !HardwareBuildSession.IsSha256(variant.CheckpointSha256) ||
+            (expected >= CompilerStep.Schedule) != (variant.Certificate is not null) ||
+            (expected >= CompilerStep.Hwir) != (variant.Candidate is not null) ||
+            (expected == CompilerStep.Rtl) != (variant.Candidate?.RtlSha256 is not null) ||
+            HwirSha256 != variant.Candidate?.HwirSha256)
+            throw new InvalidDataException("Stage result differs from the requested stop or admitted inputs.");
+        if (variant.Candidate is { } candidate) RequireClockedEvidence(candidate);
+        else if (!Artifacts.IsEmpty) throw new InvalidDataException("Unexpected artifacts before HWIR.");
+    }
+
     private void RequireIssuedResult()
     {
         if (Issued is not { } original || original.Invocation != Invocation ||
@@ -132,7 +150,7 @@ public sealed record CompilationResult<TProfile>(
         var candidate = Profile switch
         {
             ClockedCompilationOutcome { Outcome: CompilerOutcome.CandidateOnly, PartialHwir: null, Candidate: { } value } => value,
-            HardwareVariantResult { PartialHwir: null, Candidate: { } value } => value,
+            HardwareVariantResult { StopAfter: null, PartialHwir: null, Candidate: { } value } => value,
             _ => throw new InvalidDataException("Missing clocked publication candidate.")
         };
         var design = RequireCandidateDesign(_ => candidate);

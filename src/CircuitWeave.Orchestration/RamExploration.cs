@@ -79,6 +79,12 @@ public static class RamStructuralComparison
         ImmutableArray<string> priorities)
     {
         ArgumentNullException.ThrowIfNull(report);
+        var columns = ValidatePriorities(priorities);
+        return RankValidated(report, priorities, columns);
+    }
+
+    internal static Dictionary<string, int> ValidatePriorities(ImmutableArray<string> priorities)
+    {
         if (priorities.IsDefaultOrEmpty || priorities.Length > Objectives.Length ||
             priorities.Distinct(StringComparer.Ordinal).Count() != priorities.Length)
             throw new ArgumentException("Expected distinct structural objectives.", nameof(priorities));
@@ -87,6 +93,12 @@ public static class RamStructuralComparison
         if (priorities.Any(name => name is null || !columns.ContainsKey(name)))
             throw new ArgumentException("Unknown structural objective.", nameof(priorities));
 
+        return columns;
+    }
+
+    private static ImmutableArray<RamStructuralRow> RankValidated(RamExplorationReport report,
+        ImmutableArray<string> priorities, Dictionary<string, int> columns)
+    {
         var rows = report.StructuralRows;
         if (rows.IsDefault || report.Variants.IsDefault || rows.Length != report.Variants.Length ||
             !HardwareBuildSession.IsSha256(report.BirSha256))

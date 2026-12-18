@@ -19,6 +19,8 @@ public sealed record HardwareVariantResult(CompilerStageGraph Stages,
     ClockedCandidate? Candidate,
     ScheduleCertificate? Certificate, ImmutableArray<ScheduledRootBinding> Roots, ImmutableArray<ScheduledValueBinding> Values)
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public CompilerStep? StopAfter { get; internal init; }
     public ClockedCandidate? PartialHwir { get; internal init; }
     public ImmutableArray<ConditionalUnitBinding> ConditionalUnits { get; internal init; } = [];
     public string? CheckpointSha256 { get; internal init; }
@@ -271,7 +273,15 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             pair.First.Step == pair.Second.Step && pair.First.Digest == pair.Second.Digest &&
             pair.First.Dependencies.SequenceEqual(pair.Second.Dependencies));
 
-    private static void RequirePrefix(CompilerStageGraph current, CompilerStageGraph? retained)
+    internal static CompilerStageGraph SemanticStages(HardwareSemanticGraph graph) =>
+        new CompilerStageGraph([]).Add(CompilerStep.Semantic, new
+        {
+            graph.InputsId, SnapshotSha256 = graph.InputsId, graph.SemanticId,
+            graph.SemanticContract, graph.Toolchain, Projection = "bounded-roslyn/v1",
+            SemanticRevision = 1, Policy = "CandidateOnly"
+        }).Add(CompilerStep.Bir, new { graph.BirId, Execution = "pure-straight-line/v1" }, CompilerStep.Semantic);
+
+    internal static void RequirePrefix(CompilerStageGraph current, CompilerStageGraph? retained)
     {
         if (retained is null) return;
         int length = Math.Min(current.Keys.Length, retained.Keys.Length);
@@ -343,8 +353,8 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                 Status(stages, refused: true), [], null, new(stages, null, null, [], []) { CheckpointSha256 = checkpointPin });
         CompilationResult<HardwareVariantResult> Partial(ScheduleCertificate? certificate = null,
             ImmutableArray<ScheduledRootBinding> roots = default, ImmutableArray<ConditionalUnitBinding> units = default) =>
-            new(invocation, c.RequestSha256, graph.InputsId, null, CompilerOutcome.CandidateOnly, [],
-                Status(stages, refused: false), [], null, new(stages, null, certificate, roots.IsDefault ? [] : roots, []) { ConditionalUnits = units.IsDefault ? [] : units, CheckpointSha256 = checkpointPin });
+            new CompilationResult<HardwareVariantResult>(invocation, c.RequestSha256, graph.InputsId, null, CompilerOutcome.CandidateOnly, [],
+                Status(stages, refused: false), [], null, new(stages, null, certificate, roots.IsDefault ? [] : roots, []) { StopAfter = request.StopAfter, ConditionalUnits = units.IsDefault ? [] : units, CheckpointSha256 = checkpointPin }).BindResult();
         try
         {
             static bool Name(string s) => s is { Length: > 0 and <= 128 } &&
@@ -353,7 +363,8 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             static bool Pin(string s) => s is { Length: 64 } && s.All(char.IsAsciiHexDigit);
             if (expectedRequest is not null && c.RequestSha256 != expectedRequest ||
                 expectedSnapshot is not null && graph.InputsId != expectedSnapshot ||
-                !Pin(request.SnapshotSha256) || request.SnapshotSha256 != graph.InputsId || !Pin(c.RequestSha256) ||
+                !HardwareBuildSession.IsSha256(request.SnapshotSha256) || request.SnapshotSha256 != graph.InputsId ||
+                !HardwareBuildSession.IsSha256(c.RequestSha256) ||
                 string.IsNullOrWhiteSpace(request.SemanticContract) || request.SemanticContract != graph.SemanticContract ||
                 string.IsNullOrWhiteSpace(request.ModuleName) ||
                 request.Target is null || string.IsNullOrWhiteSpace(request.Target.Name) ||
@@ -377,9 +388,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                 resumeScheduleSha256 is not null && (store is null || solve is not null || request.Certificate is not null ||
                     !Pin(resumeScheduleSha256) || request.StopAfter is CompilerStep.Bir or CompilerStep.Architecture))
                 throw new InvalidDataException("Expected pinned inputs, complete variant context and one schedule source.");
-            stages = stages.Add(CompilerStep.Semantic, new { graph.InputsId, request.SnapshotSha256, graph.SemanticId,
-                request.SemanticContract, graph.Toolchain, Projection = "bounded-roslyn/v1", SemanticRevision = 1, request.Policy })
-                .Add(CompilerStep.Bir, new { graph.BirId, Execution = "pure-straight-line/v1" }, CompilerStep.Semantic);
+            stages = SemanticStages(graph);
 
             CompilerStageGraph? prior = null;
             Checkpoint? checkpoint = null;
@@ -556,7 +565,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                 artifacts.ToImmutable(), null, new(stages, compiled.Outcome == CompilerOutcome.CandidateOnly ? candidate : null,
                     certificate, prepared.Roots, values)
                 {
-                    PartialHwir = compiled.PartialHwir, ForwardingRegisters = plan.Registers.Length,
+                    StopAfter = request.StopAfter, PartialHwir = compiled.PartialHwir, ForwardingRegisters = plan.Registers.Length,
                     ConditionalUnits = prepared.ConditionalUnits, CheckpointSha256 = checkpointPin
                 }).BindResult();
         }

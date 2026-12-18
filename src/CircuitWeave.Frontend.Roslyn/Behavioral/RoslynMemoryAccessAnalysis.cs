@@ -382,6 +382,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         case ISimpleAssignmentOperation { IsRef: false, Target: IFieldReferenceOperation field } assign
                             when activeHelpers.Count != 0:
                             return Visit(assign.Value, depth + 1);
+                        case ICompoundAssignmentOperation localUpdate when receivers is not null &&
+                            Behavioral.TransactionBoundaryProjector.LocalUpdate(localUpdate) is not null:
+                            return Visit(localUpdate.Value, depth + 1);
                         case ICompoundAssignmentOperation { Target: IFieldReferenceOperation } compound when activeHelpers.Count != 0:
                             return Visit(compound.Value, depth + 1);
                         case IIncrementOrDecrementOperation { Target: IFieldReferenceOperation } when activeHelpers.Count != 0:

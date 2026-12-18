@@ -12,6 +12,19 @@ namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 /// <summary>Projects a source-admitted transaction into the common typed CFG.</summary>
 internal static class TransactionBoundaryProjector
 {
+    internal static BehavioralOpcode? LocalUpdate(ICompoundAssignmentOperation operation) =>
+        operation is { Target: ILocalReferenceOperation { Local.RefKind: RefKind.None,
+                Type.SpecialType: SpecialType.System_Int32 }, Value.Type.SpecialType: SpecialType.System_Int32,
+            IsChecked: false, IsLifted: false, OperatorMethod: null,
+            InConversion.IsIdentity: true, OutConversion.IsIdentity: true }
+            ? operation.OperatorKind switch
+            {
+                BinaryOperatorKind.Add => BehavioralOpcode.Add,
+                BinaryOperatorKind.Subtract => BehavioralOpcode.Subtract,
+                BinaryOperatorKind.Multiply => BehavioralOpcode.Multiply,
+                _ => null
+            } : null;
+
     internal static BehavioralFunctionBoundary Build(TransactionFsmBir bir, IMethodSymbol method,
         CancellationToken ct, IReadOnlyDictionary<IMethodSymbol, IOperation> helpers, TransactionLocalReceivers receivers,
         SortedDictionary<string, string> pinnedSources)
@@ -186,6 +199,16 @@ internal static class TransactionBoundaryProjector
                     case IInvocationOperation call when receivers.IsUpdate(call):
                         _ = composer.Call(call, Lower, composer.RootStorage);
                         break;
+                    case ICompoundAssignmentOperation { Target: ILocalReferenceOperation accumulator } update
+                        when LocalUpdate(update) is { } opcode:
+                    {
+                        if (!values.TryGetValue(accumulator.Local, out var previous))
+                            throw new InvalidDataException("Missing accumulator value before local update.");
+                        string delta = Lower(update.Value);
+                        values[accumulator.Local] = Emit(opcode, [previous, delta], Scalar(accumulator.Local.Type),
+                            update, null, null, null);
+                        break;
+                    }
                     case ISimpleAssignmentOperation { IsRef: false, Target: ILocalReferenceOperation target } assign:
                         values[target.Local] = Lower(assign.Value);
                         break;

@@ -818,8 +818,8 @@ internal sealed partial class CSharpHlsCompileService
                 if (stopAfter is { } stage && variant.Outcome == CompilerOutcome.CandidateOnly)
                 {
                     _token.ThrowIfCancellationRequested();
-                    if (variant.Profile.Stages.Keys[^1].Step != stage)
-                        throw new InvalidDataException("Compiler stopped at a different stage.");
+                    variant.RequireStageStop(stage, requestSha256, parsed.SnapshotDigest!, checkpointStore is not null);
+                    alternate?.RequireStageStop(stage, requestSha256, parsed.SnapshotDigest!, checkpointStore is not null);
                     var report = new
                     {
                         schema = "circuitweave.compiler-stage-result/v1",

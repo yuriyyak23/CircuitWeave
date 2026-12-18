@@ -29,6 +29,13 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                    Type.SpecialType: SpecialType.System_Int32 } local } && visitedLimits.Add(local))
         {
             cancellationToken.ThrowIfCancellationRequested();
+            // A compound update is also a definition, even when the initializer
+            // is the only simple assignment in the loop's predecessor graph.
+            if (blocks.Any(b => b.Operations.SelectMany(op => op.DescendantsAndSelf()).Any(op =>
+                op is ICompoundAssignmentOperation { Target: ILocalReferenceOperation update } &&
+                    SymbolEqualityComparer.Default.Equals(update.Local, local) ||
+                op is IIncrementOrDecrementOperation { Target: ILocalReferenceOperation step } &&
+                    SymbolEqualityComparer.Default.Equals(step.Local, local)))) return 0;
             var definitions = blocks.SelectMany(b => b.Operations.SelectMany(op => op.DescendantsAndSelf())
                 .OfType<ISimpleAssignmentOperation>()
                 .Where(a => a is { IsRef: false, Target: ILocalReferenceOperation target } &&
@@ -143,6 +150,8 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
             static IEnumerable<IOperation> Flatten(IOperation operation)
             { yield return operation; foreach (IOperation child in operation.ChildOperations) foreach (IOperation nested in Flatten(child)) yield return nested; }
             if (blocks.Any(b => b.Operations.SelectMany(Flatten).Any(op =>
+                op is ICompoundAssignmentOperation { Target: ILocalReferenceOperation update } &&
+                    SymbolEqualityComparer.Default.Equals(update.Local, inductionSymbol) ||
                 op is ISimpleAssignmentOperation assignment && assignment.Target is ILocalReferenceOperation assigned &&
                     SymbolEqualityComparer.Default.Equals(assigned.Local, inductionSymbol) &&
                     (b.Ordinal != preheaders[0].Source.Ordinal || !IsInitializer(assignment)) ||

@@ -239,6 +239,15 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
                     case ISimpleAssignmentOperation { IsRef: false, Target: IFieldReferenceOperation field } assign:
                         fields[Slot(field)] = Lower(assign.Value);
                         return default;
+                    case ICompoundAssignmentOperation { Target: ILocalReferenceOperation accumulator } update
+                        when TransactionBoundaryProjector.LocalUpdate(update) is { } localOpcode:
+                    {
+                        if (!locals.TryGetValue(accumulator.Local, out var previous)) throw Invalid();
+                        string delta = Lower(update.Value);
+                        locals[accumulator.Local] = emit(localOpcode, [previous, delta], Type(accumulator.Local.Type),
+                            update, null, null, null);
+                        return default;
+                    }
                     case ICompoundAssignmentOperation { Target: IFieldReferenceOperation field, IsChecked: false,
                         IsLifted: false, OperatorMethod: null, InConversion.IsIdentity: true, OutConversion.IsIdentity: true } compound:
                     {

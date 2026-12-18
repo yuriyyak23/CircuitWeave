@@ -297,6 +297,39 @@ public sealed class HardwareCompiler
         { return new(RamSynthesisStatus.BackendFailed, "backendFailed", BackendFailure: error); }
     }
 
+    /// <summary>Explore one admitted transaction and replay the highest-ranked feasible HWIR.
+    /// Backend failure retains the selected HWIR and never silently selects a different plan.</summary>
+    public async Task<(RamSynthesisResult Search, RamVariantCheckpoint? Selected,
+        CompilationResult<ClockedCompilationOutcome>? Compilation)> CompileRankedRamAsync(
+        HardwareMemoryBirRequest input, CompilerStageStore store, RamArchitectureIntent intent,
+        ImmutableArray<string> priorities, string? birCheckpoint = null, CancellationToken token = default)
+    {
+        RamStructuralComparison.ValidatePriorities(priorities);
+        var search = await SynthesizeRamAsync(input, store, intent, birCheckpoint, token).ConfigureAwait(false);
+        if (search.Status != RamSynthesisStatus.Feasible) return (search, null, null);
+        var report = search.Report ?? throw new InvalidDataException("Feasible search omitted its physical rows.");
+        var winner = RamStructuralComparison.Rank(report, priorities).First();
+        var selected = report.Variants.Single(row => row.Selection == winner.Selection);
+        try
+        {
+            var (_, compilation) = await CompileSelectedRamAsync(input, store, selected, token).ConfigureAwait(false);
+            if (compilation.Outcome == CompilerOutcome.BackendFailed)
+            {
+                var failure = new RamVariantBackendException(selected.Selection, compilation,
+                    selected.BirCheckpointSha256, selected.ArchitectureCheckpointSha256, selected.HwirCheckpointSha256);
+                return (new(RamSynthesisStatus.BackendFailed, "backendFailed", report, failure), selected, compilation);
+            }
+            if (compilation.Outcome != CompilerOutcome.CandidateOnly ||
+                compilation.Profile.Candidate?.RtlSha256 is null || compilation.HwirSha256 != selected.HwirSha256)
+                throw new InvalidDataException("Ranked compilation omitted the selected physical candidate.");
+            return (search, selected, compilation);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return (new(RamSynthesisStatus.Cancelled, "callerCancelled", report), selected, null);
+        }
+    }
+
     private async Task<RamVariantSearchResult> ExploreCoreAsync(HardwareMemoryBirRequest input, CompilerStageStore store,
         string? birCheckpoint, CancellationToken token, bool emitRtl, IReadOnlyList<string>? capacities,
         RamCapacitySearch? search, RamPhysicalBudget? budget, bool allowMissingBase, RamArchitectureIntent? intent = null)
@@ -419,23 +452,31 @@ public sealed class HardwareCompiler
     public Task<HardwareSemanticGraph> AnalyzeAsync(ImmutableArray<ScheduleRootSource> roots,
         CancellationToken token = default)
     {
-        if (roots.IsDefaultOrEmpty || roots.Any(r => r.Request.SourceInputsDigest != snapshot))
-            throw new InvalidDataException("Scheduling source differs from the admitted snapshot.");
+        RequireRoots(roots);
         return scheduling.AnalyzeAsync(roots, token);
     }
 
     public async Task<HardwareSemanticGraph> AnalyzeAsync(ImmutableArray<ScheduleRootSource> roots,
         CompilerStageStore store, string resumeSha256, CancellationToken token = default)
     {
-        if (roots.IsDefaultOrEmpty || roots.Any(root => root.Request.SourceInputsDigest != snapshot))
-            throw new InvalidDataException("Scheduling source differs from the admitted snapshot.");
+        RequireRoots(roots);
         var entry = store.Open(resumeSha256, token);
         var payload = HardwareVariantCompiler.ReadCheckpoint(entry.Graph, entry.Payload);
         var graph = payload.Semantic is { } retained
             ? SemanticCheckpointCodec.Decode(retained, roots, token)
             : await AnalyzeAsync(roots, token).ConfigureAwait(false);
+        HardwareVariantCompiler.RequirePrefix(HardwareVariantCompiler.SemanticStages(graph), entry.Graph);
         graph.Resume = (resumeSha256, entry.Graph, payload);
         return graph;
+    }
+
+    private void RequireRoots(ImmutableArray<ScheduleRootSource> roots)
+    {
+        if (roots.IsDefaultOrEmpty || roots.Length > 16 ||
+            roots.Any(root => root?.Request?.SourceInputsDigest != snapshot ||
+                string.IsNullOrWhiteSpace(root.Binding?.BindingId)) ||
+            roots.Select(root => root.Binding.BindingId).Distinct(StringComparer.Ordinal).Count() != roots.Length)
+            throw new InvalidDataException("Expected distinct scheduling roots from the admitted snapshot.");
     }
 
     public HardwareVariantCompiler Variants(
