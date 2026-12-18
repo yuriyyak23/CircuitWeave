@@ -125,7 +125,7 @@ internal sealed partial class CSharpHlsCompileService
         if (optional.Keys.Any(key => key is not ("--root-sandbox-request" or "--root-sandbox-request-sha256" or "--generator-attestation-public-key" or "--generator-attestation-public-key-sha256" or
                     "--generator-attestation-key-id" or "--generator-request-pins" or "--generator-request-pins-sha256" or "--producer-image-sha256" or "--producer-source-snapshot-sha256" or
                     "--capture-receipt" or "--capture-receipt-sha256" or "--packed-state" or "--packed-state-sha256" or "--schedule" or "--schedule-sha256" or "--clocked-rtl" or "--prototype-rtl-profile" or "--prototype-rtl-profile-sha256" or "--prototype-rtl-run-id" or
-                    "--bridge-workspace" or "--bridge-key-file" or "--bridge-retention-manifest" or "--bridge-retention-sha256" or "--bridge-collect" or "--stage-store" or "--resume-stage" or "--schedule-store" or "--resume-schedule" or "--compare-forwarding" or "--snapshot-input" or "--stop-after" or "--result-format" or "--source-display-root" or "--schedule-circt" or "--validation-mode" or "--run-policy-session" or "--run-policy-result" or "--temporal-unit" or "--architecture" or "--architecture-unit" or "--ram-operator-budget" or "--ram-max-edges" or "--ram-max-ii")))
+                    "--bridge-workspace" or "--bridge-key-file" or "--bridge-retention-manifest" or "--bridge-retention-sha256" or "--bridge-collect" or "--stage-store" or "--resume-stage" or "--schedule-store" or "--resume-schedule" or "--compare-forwarding" or "--snapshot-input" or "--stop-after" or "--result-format" or "--source-display-root" or "--schedule-circt" or "--validation-mode" or "--run-policy-session" or "--run-policy-result" or "--run-policy-session-sha256" or "--temporal-unit" or "--architecture" or "--architecture-unit" or "--ram-operator-budget" or "--ram-max-edges" or "--ram-max-ii")))
             return new(CompilerOutcome.Refused, null, true);
         try
         {
@@ -287,14 +287,18 @@ internal sealed partial class CSharpHlsCompileService
             { status = "Refused", code = "CWHLS2003", message = "Producer image identity and generator attestation options must each be supplied as complete, valid groups." }), true);
         }
         string[] policyOptions = ["--validation-mode", "--run-policy-session", "--run-policy-result"];
-        bool hasAnyPolicyOption = policyOptions.Any(optional.ContainsKey);
+        string? policyPin = optional.GetValueOrDefault("--run-policy-session-sha256");
+        bool hasAnyPolicyOption = policyOptions.Any(optional.ContainsKey) || policyPin is not null;
         if (hasAnyPolicyOption && (!policyOptions.All(name => !string.IsNullOrWhiteSpace(optional.GetValueOrDefault(name))) ||
             optional.GetValueOrDefault("--validation-mode") is not ("Prototype" or "Engineering" or "Qualification") ||
-            !hasAllImageIdentity))
+            !hasAllImageIdentity || policyPin is not null && !Digest(policyPin)))
         {
             // An explicit mode cannot enter the legacy publisher. This is a
             // preflight refusal, never a fabricated session/result or check receipt.
             string? requested = optional.GetValueOrDefault("--validation-mode");
+            if (requested == "Prototype" && policyOptions.All(optional.ContainsKey) && !hasAllImageIdentity)
+                return PolicyRefusal(requested, "ExecutionIsolationReceiptUnavailable",
+                    "Prototype requires producer pins and a verifiable isolation receipt bound to this producer execution.");
             return PolicyRefusal(requested, "InvalidPolicyRequest",
                 "Expected a supported mode, session, result path and producer identity pins.");
         }
@@ -591,6 +595,19 @@ internal sealed partial class CSharpHlsCompileService
                     pending.Complete();
                     return new(CompilerOutcome.CandidateOnly, payload, Publication: PublicationOutcome.Committed);
                 }
+                if (exactPublication)
+                {
+                    var (selected, exact) = await domain.CompileExactRamAsync(memory, checkpointStore!,
+                        stageResume!.ToLowerInvariant(), RamStagedPolicy.Parse(architectureUnit)!.Value, _token)
+                        .ConfigureAwait(false);
+                    return await PublishTransitionAsync(exact, null, [], request, parsed, requestSha256,
+                        producerImageSha256, producerSourceSnapshotSha256, inputSpec.Workspace, captureSupplements,
+                        unifiedResult, schedule: null, scheduledRoots: null,
+                        memoryBirCheckpointSha256: selected.BirCheckpointSha256, ramBirSha256: selected.BirSha256,
+                        ramSharedOpcode: architectureUnit, architecturePin: selected.ArchitectureCheckpointSha256,
+                        hwirPin: selected.CheckpointSha256, publicationSuffix: "ram-v2-" + selected.CheckpointSha256![..24])
+                        .ConfigureAwait(false);
+                }
                 HardwareRamAnalysis analysis;
                 string? memoryBirCheckpointSha256 = null;
                 string? retainedRamBirSha256 = null, architecturePin = null, hwirPin = null;
@@ -601,16 +618,9 @@ internal sealed partial class CSharpHlsCompileService
                         memory.MemoryAliasing, memory.Toolchain, _token).ConfigureAwait(false);
                 else
                 {
-                    var saved = exactPublication
-                        ? await domain.ResumeRamPhysicalAsync(memory, checkpointStore!, stageResume!.ToLowerInvariant(),
-                            RamStagedPolicy.Parse(architectureUnit)!.Value, _token).ConfigureAwait(false)
-                        : await domain.CompileMemoryBirAsync(memory, checkpointStore!,
+                    var saved = await domain.CompileMemoryBirAsync(memory, checkpointStore!,
                         stageResume?.ToLowerInvariant(), _token, stopAfter ?? CompilerStep.Hwir, architectureUnit,
                         selectCompatibleBir: alternateArchitecture).ConfigureAwait(false);
-                    if (exactPublication && (saved.ReferenceState is null || saved.Allocation?.Opcode != architectureUnit ||
-                        !string.Equals(stageResume, saved.ArchitectureCheckpointSha256, StringComparison.OrdinalIgnoreCase) &&
-                        !string.Equals(stageResume, saved.CheckpointSha256, StringComparison.OrdinalIgnoreCase)))
-                        throw new InvalidDataException("Expected the exact selected RAM Architecture or HWIR checkpoint.");
 
                     if (stopAfter is { } terminal)
                     {
@@ -652,8 +662,7 @@ internal sealed partial class CSharpHlsCompileService
                     unifiedResult, schedule: null, scheduledRoots: null,
                     memoryBirCheckpointSha256: memoryBirCheckpointSha256,
                     ramBirSha256: analysis.Fsm?.BirSha256 ?? retainedRamBirSha256, ramSharedOpcode: architectureUnit,
-                    architecturePin: architecturePin, hwirPin: hwirPin,
-                    publicationSuffix: exactPublication ? "ram-v2-" + hwirPin![..24] : null).ConfigureAwait(false);
+                    architecturePin: architecturePin, hwirPin: hwirPin).ConfigureAwait(false);
             }
             if (parsed.PackedTransition is { } direct)
             {

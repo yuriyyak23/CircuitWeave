@@ -28,6 +28,42 @@ public sealed record RamArchitectureIntent(ImmutableArray<RamStagedPolicy> Polic
             where ports != 0 || operations != RamRegisteredOperations.None
             select new RamStagedPolicy(ports == 0 ? null : new(ports), operations).Selection()];
 
+    /// <summary>Explicit SDK-only joint search. Preserve independent channel choices and
+    /// evaluate each requested register-bank policy both alone and with sized lanes.
+    /// Registered FU implementations have fixed lane selection and are never silently resized.</summary>
+    public static RamArchitectureIntent JointSearch(RamCapacitySearch capacities,
+        ImmutableArray<RamMemoryPortPolicy> ports, ImmutableArray<RamRegisteredOperations> registered,
+        RamPhysicalBudget? budget = null, int? maximumEnabledEdges = null, int? maximumInitiationInterval = null)
+    {
+        if (capacities is not { Valid: true } || ports.IsDefaultOrEmpty || ports.Length > 4 ||
+            ports.Any(p => p is not { WritePorts: >= 1 and <= 4 }) || ports.Distinct().Count() != ports.Length ||
+            registered.IsDefault || registered.Length > 4 || registered.Distinct().Count() != registered.Length ||
+            registered.Any(op => !Enum.IsDefined(op) || op == RamRegisteredOperations.None) ||
+            budget is { Add: < 0 } or { Mul: < 0 })
+            throw new InvalidDataException("Unsupported joint memory or compute search domain.");
+        long pairs = ((long)capacities.AddMax - capacities.AddMin + 1) *
+            ((long)capacities.MulMax - capacities.MulMin + 1);
+        if ((pairs + registered.Length) * (ports.Length + 1L) + ports.Length > RamCapacitySearch.MaximumPairs)
+            throw new InvalidDataException("Joint resource search exceeds the policy budget.");
+        var channels = ImmutableArray.CreateBuilder<RamChannelCapacity>();
+        for (long add = capacities.AddMin; add <= capacities.AddMax; add++)
+            for (long mul = capacities.MulMin; mul <= capacities.MulMax; mul++)
+                channels.Add(new((int)add, (int)mul));
+        var staged = ImmutableArray.CreateBuilder<RamStagedPolicy>();
+        foreach (var op in registered.Order()) staged.Add(new(null, op));
+        foreach (var policy in ports.OrderBy(p => p.WritePorts))
+        {
+            staged.Add(new(policy, RamRegisteredOperations.None));
+            foreach (var op in registered.Order()) staged.Add(new(policy, op));
+            foreach (var pair in channels)
+                staged.Add(new(policy, RamRegisteredOperations.None, pair.Add, pair.Mul));
+        }
+        var result = new RamArchitectureIntent(staged.ToImmutable(), channels.ToImmutable(), budget,
+            maximumEnabledEdges, maximumInitiationInterval);
+        _ = result.Selections();
+        return result;
+    }
+
     public static RamArchitectureIntent Parse(IReadOnlyList<string> selections, RamPhysicalBudget? budget = null)
     {
         if (selections.Count is < 1 or > RamCapacitySearch.MaximumPairs)

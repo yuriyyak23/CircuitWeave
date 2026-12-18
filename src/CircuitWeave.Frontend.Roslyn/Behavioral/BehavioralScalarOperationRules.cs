@@ -142,17 +142,26 @@ internal static class BehavioralScalarOperationRules
         source = null!;
         destination = null!;
         kind = default;
-        if (conversion.OperatorMethod is not null || conversion.IsChecked ||
+        if (conversion.OperatorMethod is not null ||
             !conversion.Conversion.IsNumeric || conversion.Operand.Type is null || conversion.Type is null ||
             RoslynBehavioralScalarBuilder.ScalarType(conversion.Operand.Type) is not { IsBoolean: false } sourceType ||
             RoslynBehavioralScalarBuilder.ScalarType(conversion.Type) is not { IsBoolean: false } destinationType ||
             !TryGetConversionKind(sourceType, destinationType, out BehavioralConversionKind conversionKind))
+            return false;
+        // Checked conversion can be represented by the same bit transform only
+        // when the source's entire signed/unsigned domain fits the destination.
+        if (conversion.IsChecked && !CheckedConversionCannotOverflow(sourceType, destinationType))
             return false;
         source = sourceType;
         destination = destinationType;
         kind = conversionKind;
         return true;
     }
+
+    private static bool CheckedConversionCannotOverflow(BehavioralScalarType source,
+        BehavioralScalarType destination) =>
+        source.IsSigned == destination.IsSigned && destination.Width >= source.Width ||
+        !source.IsSigned && destination.IsSigned && destination.Width > source.Width;
 
     public static bool HasValidSignature(BehavioralOpcode opcode,
         IReadOnlyList<BehavioralScalarType> operands, BehavioralScalarType result)

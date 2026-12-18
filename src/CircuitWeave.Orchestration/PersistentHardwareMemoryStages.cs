@@ -35,15 +35,26 @@ public readonly record struct MemoryStageMetrics(long Extractions, long FreshPla
 {
     public long EnvelopeDecodes { get; init; }
     public long ReusedEnvelopeDecodes { get; init; }
+    [JsonIgnore] public long EnvelopeBytesDecoded { get; init; }
+    [JsonIgnore] public long BirPayloadBytesHashed { get; init; }
+    [JsonIgnore] public long RetainedBirReads { get; init; }
+    [JsonIgnore] public long PreparedTransactions { get; init; }
+    [JsonIgnore] public long ReusedTransactions { get; init; }
 }
 
 public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFrontend frontend,
     IManagedWorkScheduler work)
 {
     private long extractions, plans, revalidations, materializations, replays, decodes, reusedDecodes;
+    private long decodedBytes, hashedBytes, retainedBirReads, preparations, reusedTransactions;
     public MemoryStageMetrics Metrics => new(Interlocked.Read(ref extractions), Interlocked.Read(ref plans),
         Interlocked.Read(ref revalidations), Interlocked.Read(ref materializations), Interlocked.Read(ref replays))
-        { EnvelopeDecodes = Interlocked.Read(ref decodes), ReusedEnvelopeDecodes = Interlocked.Read(ref reusedDecodes) };
+        {
+            EnvelopeDecodes = Interlocked.Read(ref decodes), ReusedEnvelopeDecodes = Interlocked.Read(ref reusedDecodes),
+            EnvelopeBytesDecoded = Interlocked.Read(ref decodedBytes), BirPayloadBytesHashed = Interlocked.Read(ref hashedBytes),
+            RetainedBirReads = Interlocked.Read(ref retainedBirReads), PreparedTransactions = Interlocked.Read(ref preparations),
+            ReusedTransactions = Interlocked.Read(ref reusedTransactions)
+        };
 
     // Invocation-local reverse links only. A match selects a checkpoint for the normal
     // validation path. It never certifies an allocation or substitutes for HWIR replay.
@@ -220,9 +231,13 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
             // Guarded shared continuations, including partial early exits change extraction for the same source bytes.
             SemanticRevision = 4, snapshotSha256, requestSha256, frozen
         });
-        CompilerStageGraph Graph(byte[] payload) => semantic.Add(CompilerStep.Bir,
-            new { Profile = "bounded-ram-or-transaction-fsm/v1", Sha256 = Convert.ToHexStringLower(SHA256.HashData(payload)) },
-            CompilerStep.Semantic);
+        CompilerStageGraph Graph(byte[] payload)
+        {
+            string digest = Convert.ToHexStringLower(SHA256.HashData(payload));
+            Interlocked.Add(ref hashedBytes, payload.Length);
+            return semantic.Add(CompilerStep.Bir,
+                new { Profile = "bounded-ram-or-transaction-fsm/v1", Sha256 = digest }, CompilerStep.Semantic);
+        }
 
         return work.RunCpuBoundAsync<MemoryBirCheckpointResult>(ct =>
         {
@@ -285,6 +300,7 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
 
             if (birAddress is not null)
             {
+                if (batch is null) Interlocked.Increment(ref retainedBirReads);
                 bir = birEntry.Payload;
                 // Explicit indexed discovery already reconstructed this graph from
                 // the same private byte array and checked the whole prefix.
@@ -313,8 +329,13 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
             // graph above is still reconstructed from the requested inputs and
             // payload before reuse, and all retained HWIR still goes through replay.
             var transaction = batch?.Index?.Transaction;
-            if (index is not null)
-                transaction = index.Transaction = frontend.OpenTransactionPlan(frozen, bir, ct);
+            if (transaction is not null) Interlocked.Increment(ref reusedTransactions);
+            else if (index is not null || requirePhysical)
+            {
+                transaction = frontend.OpenTransactionPlan(frozen, bir, ct);
+                if (transaction is not null) Interlocked.Increment(ref preparations);
+                if (index is not null) index.Transaction = transaction;
+            }
             string? birSha256 = batch?.Reference.BirSha256 ?? transaction?.BirSha256 ??
                 frontend.GetMemoryBirSha256(frozen, bir, ct);
             var reference = batch?.Reference ?? transaction?.ReferenceState ??
@@ -477,13 +498,15 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
 
     private T Decode<T>(byte[] bytes, VariantIndex? index = null) where T : class
     {
-        if (index is not null && index.Decoded.Remove(bytes, out var entry) && entry is T decoded)
+        if (index is not null && index.Decoded.TryGetValue(bytes, out var entry) && entry is T decoded)
         {
             Interlocked.Increment(ref reusedDecodes);
             return decoded;
         }
         Interlocked.Increment(ref decodes);
-        return JsonSerializer.Deserialize<T>(bytes, Wire) ?? throw new InvalidDataException("Missing memory stage payload.");
+        Interlocked.Add(ref decodedBytes, bytes.Length);
+        var value = JsonSerializer.Deserialize<T>(bytes, Wire) ?? throw new InvalidDataException("Missing memory stage payload.");
+        return value;
     }
 
     public const string IncompatibleCheckpoint = "incompatibleMemoryCheckpoint";

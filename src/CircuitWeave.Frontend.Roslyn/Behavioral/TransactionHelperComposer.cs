@@ -154,7 +154,7 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
                         memoryLocals[alias.Symbol] = Memory(source);
                         return default;
                     case IVariableDeclaratorOperation { Initializer.Value: { } value } local:
-                        locals.Add(local.Symbol, Lower(value));
+                        locals[local.Symbol] = Lower(value);
                         return default;
                     case ISimpleAssignmentOperation { IsRef: false, Target: ILocalReferenceOperation local } assign:
                         if (!locals.ContainsKey(local.Local)) throw Invalid();
@@ -194,6 +194,16 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
                         int slot = Slot(field);
                         string one = emit(BehavioralOpcode.Constant, [], Type(field.Type), increment, BigInteger.One, null, null);
                         fields[slot] = emit(BehavioralOpcode.Add, [fields[slot], one], Type(field.Type), increment, null, null, null);
+                        return default;
+                    }
+                    case IIncrementOrDecrementOperation { Target: ILocalReferenceOperation counter, IsChecked: false,
+                        IsLifted: false, OperatorMethod: null, Kind: OperationKind.Increment } increment
+                        when increment.Parent?.Parent is IForLoopOperation &&
+                            counter.Type?.SpecialType == SpecialType.System_Int32:
+                    {
+                        string previous = locals[counter.Local];
+                        string one = emit(BehavioralOpcode.Constant, [], Type(counter.Type), increment, BigInteger.One, null, null);
+                        locals[counter.Local] = emit(BehavioralOpcode.Add, [previous, one], Type(counter.Type), increment, null, null, null);
                         return default;
                     }
                     case IEmptyOperation: return default;

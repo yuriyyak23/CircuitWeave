@@ -103,7 +103,7 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
     internal bool MatchesReservations(RamAllocationPlan plan)
     {
         var regions = new Dictionary<int, string>();
-        var reads = new HashSet<(int Phase, int Bank, int Cycle)>();
+        var nextRead = new Dictionary<(int Phase, int Bank), int>();
         var writes = new Dictionary<(int Phase, int Bank), int>();
         int phase = 0, order = -1;
         foreach (var access in Accesses)
@@ -116,7 +116,9 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
             if (!regions.TryAdd(access.Bank, access.Region) && regions[access.Bank] != access.Region) return false;
             if (access.OutputVersion is null)
             {
-                if (access.Lane != 0 || !reads.Add((phase, access.Bank, access.Cycle))) return false;
+                var key = (phase, access.Bank);
+                if (access.Lane != 0 || access.Cycle < nextRead.GetValueOrDefault(key)) return false;
+                nextRead[key] = access.Cycle + 1;
             }
             else
             {
@@ -177,6 +179,7 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
         ImmutableArray<RamSharedUnit> units)
     {
         if (policy.WritePorts is < 1 or > 4 || banks.IsDefaultOrEmpty ||
+            banks.Where((b, i) => b.Ordinal != i).Any() ||
             banks.Select(b => b.BackingRegion).Distinct(StringComparer.Ordinal).Count() != banks.Length ||
             loop.Phases.Length is < 1 or > 32) throw new InvalidDataException("Invalid RAM port domain.");
         var rows = ImmutableArray.CreateBuilder<RamScheduledMemoryAccess>();
@@ -212,8 +215,7 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
                     a.GuardValueId, a.InputVersion, a.OutputVersion, issue, lane));
                 if (rows.Count > 512) throw new InvalidDataException("RAM port schedule exceeds the access limit.");
             }
-            int commit = free.Max() + (units.IsDefaultOrEmpty ? 0 : units.Where(u => u.Uses.Any(use => use.Phase == group.Key))
-                .Select(u => u.Timing?.ResultLatency ?? 0).DefaultIfEmpty().Max());
+            int commit = RamAllocationPlan.CommitWhenReady(group.Key, free.Max(), units);
             for (int i = first; i < rows.Count; i++)
                 if (rows[i].OutputVersion.HasValue) rows[i] = rows[i] with { Cycle = commit };
         }

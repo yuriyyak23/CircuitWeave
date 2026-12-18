@@ -11,6 +11,75 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
     string RunId, string Target, string ToolSha256, string ConstraintsSha256,
     ImmutableDictionary<string, decimal> Measurements)
 {
+    // v1 observations remain unbound to a compiler invocation. Only OpenBound
+    // consumes an independently pinned link between the two run identities.
+    public Guid? CompilerInvocation { get; private init; }
+    public string? BindingSha256 { get; private init; }
+    public string? CandidateSha256 { get; private init; }
+
+    private sealed record Binding(string Schema, string CompilerInvocation, string CandidateSha256,
+        string RunId, string ManifestSha256, string Scope, string Producer, string Target, string ToolSha256);
+
+    private static readonly JsonSerializerOptions Strict = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase, AllowDuplicateProperties = false,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        RespectRequiredConstructorParameters = true, RespectNullableAnnotations = true, MaxDepth = 16
+    };
+
+    /// <summary>Digest of the exact compilation and allocation, for a reviewer to pin before execution.</summary>
+    public static string CandidateDigest(CompilationResult<ClockedCompilationOutcome> compilation)
+    {
+        var (candidate, design) = compilation.OpenClockedPublication(compilation.RequestSha256, compilation.SnapshotSha256);
+        if (compilation.Profile.Allocation is not { } plan || candidate.RtlSha256 is null)
+            throw new InvalidDataException("Expected a complete RAM RTL candidate.");
+        var derived = RamControlBinding.RequireExact(compilation, design, candidate, plan);
+        return Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            schema = "circuitweave.ram-evidence-candidate/v1",
+            compilerInvocation = compilation.Invocation.ToString("D"),
+            compilation.RequestSha256, compilation.SnapshotSha256, candidate.HwirSha256, candidate.RtlSha256,
+            allocation = plan, control = derived
+        }, Strict)));
+    }
+
+    /// <summary>Review-only. The caller obtains expectedBindingSha256 from an authority
+    /// independent of the external tool. No simulation or proof status is inferred.</summary>
+    public static RamEvidenceImport OpenBound(CompilationResult<ClockedCompilationOutcome> compilation,
+        string expectedRunId, string expectedBindingSha256, ReadOnlySpan<byte> binding,
+        ReadOnlySpan<byte> manifest, ReadOnlySpan<byte> invocation, ReadOnlySpan<byte> constraints,
+        ReadOnlySpan<byte> toolImage, IReadOnlyList<ReadOnlyMemory<byte>> artifacts,
+        CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        if (binding.Length is < 1 or > 8192 || toolImage.Length is < 1 or > 512 * 1024 * 1024)
+            throw new InvalidDataException("Invalid binding or tool image size.");
+        byte[] owned = binding.ToArray();
+        if (Convert.ToHexStringLower(SHA256.HashData(owned)) != expectedBindingSha256)
+            throw new InvalidDataException("External review binding pin mismatch.");
+        var link = JsonSerializer.Deserialize<Binding>(owned, Strict);
+        if (link is not { Schema: "circuitweave.ram-evidence-binding/v1" } ||
+            link.CompilerInvocation != compilation.Invocation.ToString("D") || link.RunId != expectedRunId ||
+            link.CandidateSha256 != CandidateDigest(compilation))
+            throw new InvalidDataException("Review binding differs from the candidate or compiler invocation.");
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        while (!toolImage.IsEmpty)
+        {
+            token.ThrowIfCancellationRequested();
+            int count = Math.Min(toolImage.Length, 1024 * 1024);
+            hash.AppendData(toolImage[..count]);
+            toolImage = toolImage[count..];
+        }
+        if (link.ToolSha256 != Convert.ToHexStringLower(hash.GetHashAndReset()))
+            throw new InvalidDataException("Tool image pin mismatch.");
+        var result = Open(compilation, expectedRunId, link.ManifestSha256, manifest, invocation, constraints, artifacts, token);
+        if (result.Submission.VerificationScopeId != link.Scope || result.Submission.ProducerId != link.Producer ||
+            result.Target != link.Target || result.ToolSha256 != link.ToolSha256)
+            throw new InvalidDataException("Observation scope, producer, target or tool differs from the approved run.");
+        return result with { CompilerInvocation = compilation.Invocation, BindingSha256 = expectedBindingSha256,
+            CandidateSha256 = link.CandidateSha256 };
+    }
+
     private sealed record Manifest(string Schema, string RunId, string Scope, string Producer,
         string RequestSha256, string SnapshotSha256, string BirSha256, string Selection,
         string HwirSha256, string RtlSha256, string Target, string ToolSha256,
@@ -34,12 +103,7 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
             throw new InvalidDataException("Invalid evidence inventory bounds.");
         byte[] owned = manifest.ToArray();
         if (Hash(owned) != expectedManifestSha256) throw new InvalidDataException("Evidence manifest pin mismatch.");
-        var report = JsonSerializer.Deserialize<Manifest>(owned, new JsonSerializerOptions
-        {
-            PropertyNamingPolicy = JsonNamingPolicy.CamelCase, AllowDuplicateProperties = false,
-            UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
-            RespectRequiredConstructorParameters = true, RespectNullableAnnotations = true, MaxDepth = 6
-        }) ?? throw new InvalidDataException("Missing evidence manifest.");
+        var report = JsonSerializer.Deserialize<Manifest>(owned, Strict) ?? throw new InvalidDataException("Missing evidence manifest.");
         var (candidate, design) = compilation.OpenClockedPublication(compilation.RequestSha256, compilation.SnapshotSha256);
         if (report.Schema != "circuitweave.ram-external-evidence/v1" || report.RunId != expectedRunId ||
             report.Scope is not ("IndependentCSharp" or "RtlSimulation" or "Formal" or "Target") ||

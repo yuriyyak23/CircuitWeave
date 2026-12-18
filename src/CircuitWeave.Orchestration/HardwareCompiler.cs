@@ -77,6 +77,54 @@ public sealed class HardwareCompiler
         (persistentMemory ?? throw new InvalidDataException("The RAM frontend cannot retain typed BIR."))
             .ResumePhysicalAsync(input, snapshot, request, store, checkpoint, policy, token);
 
+    /// <summary>Resume a specific physical implementation and emit only from its replayed HWIR.
+    /// A backend failure preserves partial HWIR and never returns a publication candidate.</summary>
+    public async Task<(MemoryBirCheckpointResult Checkpoint, CompilationResult<ClockedCompilationOutcome> Result)>
+        CompileExactRamAsync(HardwareMemoryBirRequest input, CompilerStageStore store, string checkpoint,
+            RamStagedPolicy policy, CancellationToken token = default)
+    {
+        var saved = await ResumeRamPhysicalAsync(input, store, checkpoint, policy, token).ConfigureAwait(false);
+        if (checkpoint != saved.ArchitectureCheckpointSha256 && checkpoint != saved.CheckpointSha256)
+            throw new InvalidDataException("Exact resume replaced the selected physical checkpoint.");
+        return (saved, await CompilePhysicalAsync(Variants(null), saved, policy.Selection(), true, token)
+            .ConfigureAwait(false));
+    }
+
+    private async Task<CompilationResult<ClockedCompilationOutcome>> CompilePhysicalAsync(
+        HardwareVariantCompiler compiler, MemoryBirCheckpointResult saved, string? opcode, bool emitRtl,
+        CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (saved.Stages.Keys.IsDefaultOrEmpty || saved.Stages.Keys[^1].Step != CompilerStep.Hwir ||
+            saved.BirCheckpointSha256 is not { } parent || !HardwareBuildSession.IsSha256(parent) ||
+            saved.ArchitectureCheckpointSha256 is not { } architecture || !HardwareBuildSession.IsSha256(architecture) ||
+            saved.CheckpointSha256 is not { } hwir || !HardwareBuildSession.IsSha256(hwir) ||
+            saved.BirSha256 is not { } bir || !HardwareBuildSession.IsSha256(bir) ||
+            saved.Allocation is not { } allocation || allocation.Opcode != opcode || allocation.BirSha256 != bir ||
+            saved.ReferenceState?.BirSha256 != bir || !saved.Validation.Accepted ||
+            saved.Validation.Validated is not { } design)
+            throw new InvalidDataException("Expected the complete retained transaction and physical stage chain.");
+        var result = await compiler.CompileRamAsync(new(saved.Validation) { RetainedAllocation = allocation },
+            emitRtl, token, opcode, bir, saved.ReferenceState).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        if (result.Outcome == CompilerOutcome.CandidateOnly)
+        {
+            var (candidate, reopened) = result.OpenClockedPublication(request, snapshot);
+            if (!ReferenceEquals(result.Profile.Allocation, allocation) ||
+                reopened.CanonicalDigest != design.CanonicalDigest ||
+                candidate.HwirSha256 != result.HwirSha256 || emitRtl != (candidate.RtlSha256 is not null) ||
+                result.Profile.LoopBound is not { } witness || witness.RequestSha256 != request ||
+                witness.SnapshotSha256 != snapshot || witness.Loop.BirSha256 != bir ||
+                witness.Architecture.SharedOpcode != opcode || witness.HwirSha256 != candidate.HwirSha256 ||
+                witness.RtlSha256 != candidate.RtlSha256)
+                throw new InvalidDataException("Emitted candidate differs from the retained physical plan.");
+        }
+        else if (result.Outcome == CompilerOutcome.BackendFailed &&
+            result.OpenPartialHwir(request, snapshot).CanonicalDigest != design.CanonicalDigest)
+            throw new InvalidDataException("Backend failure differs from the retained physical plan.");
+        return result;
+    }
+
     public const string DefaultRamVariantCapacity = "add2,mul2";
 
     public static bool ValidRamVariantCapacities(IReadOnlyList<string> capacities) =>
@@ -244,25 +292,16 @@ public sealed class HardwareCompiler
                 achieved.Add(new(selection, required));
             }
             else throw new InvalidDataException("RAM budget accounting requires validated HWIR.");
-            var result = await compiler.CompileRamAsync(new(saved.Validation) { RetainedAllocation = allocation },
-                emitRtl, token, opcode, bir, saved.ReferenceState).ConfigureAwait(false);
+            var result = await CompilePhysicalAsync(compiler, saved, opcode, emitRtl, token).ConfigureAwait(false);
             if (result.Outcome == CompilerOutcome.BackendFailed)
             {
-                var partial = result.OpenPartialHwir(request, snapshot);
-                if (partial.CanonicalDigest != saved.Validation.Validated?.CanonicalDigest)
-                    throw new InvalidDataException("RAM backend failure refers to a different physical plan.");
                 throw new RamVariantBackendException(selection, result, birCheckpoint, architecture, hwir);
             }
             if (result.Outcome != CompilerOutcome.CandidateOnly)
                 throw new InvalidDataException("RAM variant refused: " + string.Join(", ", result.Diagnostics.Select(d => d.Message)));
-            var (candidate, design) = result.OpenClockedPublication(request, snapshot);
-            if (result.Profile.LoopBound is not { } witness || witness.Loop.BirSha256 != bir ||
-                witness.RequestSha256 != request || witness.SnapshotSha256 != snapshot ||
-                witness.Architecture.SharedOpcode != opcode || witness.HwirSha256 != candidate.HwirSha256 ||
-                witness.RtlSha256 != candidate.RtlSha256 || emitRtl != (candidate.RtlSha256 is not null) ||
-                saved.Validation.Validated?.CanonicalDigest != design.CanonicalDigest)
-                throw new InvalidDataException("RAM variant lineage differs from the pinned candidate.");
-            var measured = RamStructuralComparison.Measure(selection, design.Design.Modules.Single(), allocation,
+            var candidate = result.Profile.Candidate!;
+            var witness = result.Profile.LoopBound!;
+            var measured = RamStructuralComparison.Measure(selection, validated.Design.Modules.Single(), allocation,
                 witness, candidate.TransactionTiming ?? throw new InvalidDataException("Missing RAM timing."));
             if (measured.PhysicalOperators != achieved[^1].Operators)
                 throw new InvalidDataException("Candidate and checkpoint physical counts differ.");

@@ -249,7 +249,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 var activeHelpers = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
                 var memoryLocals = new Dictionary<ILocalSymbol, IParameterSymbol>(SymbolEqualityComparer.Default);
                 IParameterSymbol? RootArray(IOperation operation) =>
-                    operation is ILocalReferenceOperation local && receivers?.IsView(local.Local) == true
+                    Behavioral.TransactionStorageIdentity.StripIdentity(operation) is ILocalReferenceOperation local && receivers?.IsView(local.Local) == true
                         ? receivers.Backing(local)
                         : Behavioral.TransactionStorageIdentity.ResolveByteArray(operation, memoryLocals, arrayBindings, method);
                 bool Access(IArrayElementReferenceOperation element, HwMemoryAccessKind kind)
@@ -276,6 +276,13 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     {
                         if (index < 0 || (ulong)index >= view.Extent) return false;
                         offset = (ulong)index;
+                    }
+                    else if (receivers is not null && boundedAddress is ILocalReferenceOperation counter &&
+                             receivers.TryInductionRange(counter.Local, out var range))
+                    {
+                        if (range.First < 0 || (ulong)range.End > view.Extent) return false;
+                        offset = (ulong)range.First;
+                        length = (ulong)(range.End - range.First);
                     }
                     else if (localMasks.TryGetValue(boundedAddress, out uint possible) &&
                              possible <= int.MaxValue && possible < view.Extent)
@@ -364,8 +371,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
                                 increment.Type?.SpecialType == SpecialType.System_Int32:
                         case IVariableDeclarationGroupOperation or IVariableDeclarationOperation or IVariableInitializerOperation:
                         case IExpressionStatementOperation or IReturnOperation or IParenthesizedOperation or ILiteralOperation:
-                        case IConversionOperation { OperatorMethod: null, IsChecked: false } conversion
-                            when conversion.Conversion.IsIdentity || conversion.Conversion.IsNumeric ||
+                        case IConversionOperation { OperatorMethod: null } conversion
+                            when conversion.Conversion.IsIdentity ||
+                                 Behavioral.BehavioralScalarOperationRules.TryGetBuiltInConversion(conversion, out _, out _, out _) ||
                                  Behavioral.BehavioralScalarOperationRules.IsImplicitIntegerLiteral(conversion):
                         case IBinaryOperation { OperatorMethod: null, IsChecked: false, IsLifted: false } binary
                             when Behavioral.BehavioralScalarOperationRules.TryGetBinaryOpcode(binary.OperatorKind, out _):

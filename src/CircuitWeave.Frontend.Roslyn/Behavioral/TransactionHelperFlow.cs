@@ -60,13 +60,56 @@ internal sealed class TransactionHelperFlow
     internal static IEnumerable<IArgumentOperation> Actuals(IInvocationOperation call) =>
         call.Arguments.OrderBy(a => a.Syntax.SpanStart);
 
-    internal static TransactionHelperFlow Build(IBlockOperation body, CancellationToken token)
+    internal static TransactionHelperFlow Build(IBlockOperation body, CancellationToken token,
+        Action<ILocalSymbol, int, int>? bindRange = null)
     {
         // No individual invocation can exceed the existing caller expansion budget.
         int remaining = 256;
+        // Expand only a proved induction variable. Both projections see the
+        // same declaration, body and increment sites in source evaluation order.
+        int TripCount(IForLoopOperation loop)
+        {
+            if (loop.Before is not [IVariableDeclarationGroupOperation { Declarations:
+                    [{ Declarators: [var init] }] }] ||
+                init.Symbol is not { RefKind: RefKind.None, Type.SpecialType: SpecialType.System_Int32 } ||
+                init.Initializer?.Value.ConstantValue is not { HasValue: true, Value: int first } ||
+                loop.Condition is not IBinaryOperation { OperatorMethod: null, IsLifted: false,
+                    OperatorKind: BinaryOperatorKind.LessThan, LeftOperand: ILocalReferenceOperation test,
+                    RightOperand.ConstantValue: { HasValue: true, Value: int end } } ||
+                loop.AtLoopBottom is not [IExpressionStatementOperation { Operation:
+                    IIncrementOrDecrementOperation { Kind: OperationKind.Increment, IsChecked: false,
+                        OperatorMethod: null, Target: ILocalReferenceOperation step } }] ||
+                !SymbolEqualityComparer.Default.Equals(test.Local, init.Symbol) ||
+                !SymbolEqualityComparer.Default.Equals(step.Local, init.Symbol) ||
+                (long)end - first is < 1 or > 32)
+                throw new InvalidDataException("Expected a bounded int helper induction.");
+            foreach (var op in loop.Body.DescendantsAndSelf())
+            {
+                if (op is ILoopOperation or IBranchOperation ||
+                    op is ILocalReferenceOperation local &&
+                    SymbolEqualityComparer.Default.Equals(local.Local, init.Symbol) &&
+                    local.Parent is not (IBinaryOperation or IConversionOperation or
+                        IArrayElementReferenceOperation or IArgumentOperation { Parameter.RefKind: RefKind.None }))
+                    throw new InvalidDataException("Helper induction must be read-only and single-entry.");
+            }
+            bindRange?.Invoke(init.Symbol, first, end);
+            return end - first;
+        }
+
         IEnumerable<IOperation> Flatten(IOperation op)
         {
             token.ThrowIfCancellationRequested();
+            if (op is IForLoopOperation loop)
+            {
+                int trips = TripCount(loop);
+                foreach (var init in Flatten(loop.Before[0])) yield return init;
+                for (int i = 0; i < trips; i++)
+                {
+                    foreach (var item in Flatten(loop.Body)) yield return item;
+                    foreach (var item in Flatten(loop.AtLoopBottom[0])) yield return item;
+                }
+                yield break;
+            }
             if (op is IBlockOperation or IVariableDeclarationGroupOperation or IVariableDeclarationOperation)
             {
                 foreach (var child in op.ChildOperations)
@@ -78,7 +121,7 @@ internal sealed class TransactionHelperFlow
         TransactionHelperFlow Plan(IEnumerable<IOperation> statements, int depth)
         {
             if (depth > 64) throw new InvalidDataException("Transaction helper control exceeds the nesting limit.");
-            var ordered = statements.SelectMany(Flatten).ToArray();
+            var ordered = statements.SelectMany(Flatten).Take(remaining + 1).ToArray();
             var steps = ImmutableArray.CreateBuilder<(IOperation, Split?)>();
             bool canFallThrough = true;
             for (int i = 0; i < ordered.Length; i++)

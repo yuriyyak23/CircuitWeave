@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using CircuitWeave.Orchestration;
 using Policy = CircuitWeave.Cli.CSharpHlsRunPolicyReaderV1;
@@ -35,10 +36,43 @@ internal sealed partial class CSharpHlsCompileService
             if (File.GetAttributes(input).HasFlag(FileAttributes.ReparsePoint))
                 return PolicyRefusal(mode, "InvalidPolicyRequest", "Linked policy session.");
             byte[] bytes = await ReadRequestAsync(input, _token, 64 * 1024).ConfigureAwait(false);
+            string? sessionPin = options.GetValueOrDefault("--run-policy-session-sha256");
+            if (sessionPin is not null && !CryptographicOperations.FixedTimeEquals(
+                SHA256.HashData(bytes), Convert.FromHexString(sessionPin)))
+                return PolicyRefusal(mode, "SessionPinMismatch", "Session bytes differ from the host pin.");
             if (!Policy.TryReadSession(bytes, mode, out var session, out _) || session is null ||
                 !Policy.MatchesRequest(session, request, snapshot, Policy.ProducerIdForPins(image, source), profile))
                 return PolicyRefusal(mode, "SessionMismatch", "Session differs from the admitted request or producer.");
-            var decision = Policy.Evaluate(Enum.Parse<Policy.ValidationMode>(mode), session, []);
+            var decision = Policy.Evaluate(Enum.Parse<Policy.ValidationMode>(mode), session,
+                [new("request-sha256", Policy.DiagnosticReason.Integrity, Policy.CheckOutcome.Passed)]);
+            // A v1 runId names the request, not a unique launch. A pinned session opts
+            // into an attempt-specific refusal only. No executor receipt is implied.
+            Guid attempt = Guid.NewGuid();
+            var selection = new
+            {
+                architecture = options.GetValueOrDefault("--architecture", "fixed"),
+                unit = options.GetValueOrDefault("--architecture-unit"),
+                temporalUnit = options.GetValueOrDefault("--temporal-unit"),
+                operatorBudget = options.GetValueOrDefault("--ram-operator-budget"),
+                maximumEdges = options.GetValueOrDefault("--ram-max-edges"),
+                maximumII = options.GetValueOrDefault("--ram-max-ii"),
+                resume = options.GetValueOrDefault("--resume-stage"),
+                resumeSchedule = options.GetValueOrDefault("--resume-schedule"),
+                forwarding = options.GetValueOrDefault("--compare-forwarding"),
+                packedState = options.GetValueOrDefault("--packed-state-sha256"),
+                prototypeProfile = options.GetValueOrDefault("--prototype-rtl-profile-sha256"),
+                prototypeRun = options.GetValueOrDefault("--prototype-rtl-run-id"),
+                schedule = options.GetValueOrDefault("--schedule-sha256"),
+                format = options.GetValueOrDefault("--result-format"),
+                terminal = options.GetValueOrDefault("--stop-after")
+            };
+            string? attemptDigest = sessionPin is null ? null :
+                Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+                {
+                    schema = "circuitweave.csharp-hls-policy-attempt/v1", attempt,
+                    sessionSha256 = sessionPin.ToLowerInvariant(), policySha256 = decision.PolicySha256,
+                    requestSha256 = request, snapshotSha256 = snapshot, selection
+                })));
             string reason = mode switch
             {
                 "Prototype" => "ExecutionIsolationReceiptUnavailable",
@@ -54,6 +88,16 @@ internal sealed partial class CSharpHlsCompileService
                 checks = decision.Checks.Select(c => new { id = c.Id, reason = c.Reason.ToString(), outcome = c.Outcome.ToString() }),
                 publication = "NotRun", verification = "NotRun"
             });
+            if (sessionPin is not null)
+            {
+                using var refusal = JsonDocument.Parse(result);
+                result = JsonSerializer.SerializeToUtf8Bytes(new
+                {
+                    schema = "circuitweave.csharp-hls-policy-refusal/v2", attempt,
+                    sessionSha256 = sessionPin.ToLowerInvariant(), attemptSha256 = attemptDigest,
+                    selection, refusal = refusal.RootElement
+                });
+            }
             string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             bool owned = false;
             try

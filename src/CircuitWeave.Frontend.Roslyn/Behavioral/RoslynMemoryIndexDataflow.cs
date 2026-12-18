@@ -45,8 +45,11 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         if (index.Type?.SpecialType == SpecialType.System_Int32 &&
                             index.DescendantsAndSelf().All(op => op is ILocalReferenceOperation or
                                 IParameterReferenceOperation or ILiteralOperation or IParenthesizedOperation or
-                                IBinaryOperation { OperatorMethod: null, IsChecked: false, IsLifted: false } or
-                                IConversionOperation { OperatorMethod: null, IsChecked: false }))
+                                IBinaryOperation { OperatorMethod: null, IsChecked: false, IsLifted: false } ||
+                                op is IConversionOperation { OperatorMethod: null } conversion &&
+                                    (conversion.Conversion.IsIdentity ||
+                                     Behavioral.BehavioralScalarOperationRules.TryGetBuiltInConversion(
+                                         conversion, out _, out _, out _))))
                             actions.Add((null, index, true));
                         break;
                     default:

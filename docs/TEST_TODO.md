@@ -280,3 +280,7 @@ DEV-19, R4-F20/34–36. Проверить receiver compound unchecked int Subtr
 DEV-15/20, R4-F16/19/22/24/26. Проверить explicit BIR prefix discovery с reuse проверенного envelope, corrupt prefix/parent rejection и равенство HB artifact addresses после устранения повторного hashing. HB-enabled Host build остаётся у владельца Host. Проверить bounded generator graph traversal, включая cyclic malformed object graph. Выполнение NotRun.
 
 DEV-01–03/06–13/15/19/19B/20/21/23/24, R4-F16/19/20/22/24/26/27/34–36, AD-01–07. Долг локального среза Core 5aeb39b перечислен в [handoff 18.12](current/CORE_BOUNDED_HANDOFF_20261218.md). Проверки совместных port/channel планов, retained hazard coverage, генераторных pins на всём графе, atomic policy refusal и независимого evidence остаются NotRun. В этой задаче тесты не создавались и не запускались.
+
+Долг 18 декабря по docs/current/CORE_ARCHITECTURE_DELTA_20261218.md:5–12. NotRun для HB negative probes и Csc correlation, generator freshness, policy attempt v2, checked widening, physical plan и exact resume, совместного поиска, учёта decode/reuse, независимой связи candidate/run/tool. Нет подтверждения reader-conformance, last-good при отмене, restart/GC или независимой эквивалентности RTL.
+
+AD-03/04/05 · DEV-01–03/08/09/10–13/19/19B/21/23 · продолжение 18 декабря. NotRun для общего обхода счётных helper loops с early return, alias views, диапазонов индекса и зависимых чтений между банками. Нужна независимая проверка порядка эффектов, готовности зарегистрированных результатов и atomic commit на свежем и сохранённом плане.

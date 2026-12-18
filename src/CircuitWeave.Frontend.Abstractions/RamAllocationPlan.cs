@@ -230,9 +230,19 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
 
     public int IssuePhase(int phase) => LaunchPhase(phase) + ReadCycles(phase);
 
-    public int CommitOffset(int phase) => ReadCycles(phase) +
-        Units.Where(unit => unit.Timing is not null && unit.Uses.Any(use => use.Phase == phase))
-            .Select(unit => unit.Timing!.ResultLatency).DefaultIfEmpty().Max();
+    public int CommitOffset(int phase) => CommitWhenReady(phase, ReadCycles(phase), Units);
+
+    // All lanes issue after the last registered read. The atomic commit waits
+    // for every result, including results used only by a guard or successor.
+    internal static int CommitWhenReady(int phase, int reads, ImmutableArray<RamSharedUnit> units)
+    {
+        int commit = reads;
+        if (!units.IsDefaultOrEmpty)
+            foreach (var unit in units)
+                if (unit.Timing is { } timing && unit.Uses.Any(use => use.Phase == phase))
+                    commit = Math.Max(commit, checked(reads + timing.ResultLatency));
+        return commit;
+    }
 
     public int LaunchPhase(int phase) => CommitOffset(phase) == 0 ? phase :
         Phases.Length + 1 + Enumerable.Range(1, phase - 1).Sum(CommitOffset);

@@ -69,7 +69,9 @@ internal static class CSharpHlsExactCaptureBindingV1
                     "--request" or "--request-sha256" or "--output" or
                     "--generator-attestation-public-key" or "--generator-attestation-public-key-sha256" or
                     "--generator-attestation-key-id" or "--generator-request-pins" or
-                    "--generator-request-pins-sha256") || !options.TryAdd(args[i], args[i + 1]))
+                    "--generator-request-pins-sha256" or "--sdk-import-closure" or
+                    "--sdk-import-closure-sha256" or "--sdk-input-manifest" or "--sdk-input-manifest-sha256" or
+                    "--sdk-build-run-id" or "--evaluation-csc-binding" or "--evaluation-csc-binding-sha256") || !options.TryAdd(args[i], args[i + 1]))
                     throw new ArgumentException("Unknown, duplicated or valueless exact-capture-bind option.");
             }
             foreach (string required in new[] { "--evaluation", "--evaluation-sha256", "--contract", "--contract-sha256", "--evidence-root",
@@ -77,6 +79,14 @@ internal static class CSharpHlsExactCaptureBindingV1
                 "--capture", "--capture-sha256",
                 "--context", "--context-sha256", "--request", "--request-sha256", "--output" })
                 if (!options.ContainsKey(required)) throw new ArgumentException("Missing option " + required + ".");
+            string[] closureOptions = ["--sdk-import-closure", "--sdk-import-closure-sha256",
+                "--sdk-input-manifest", "--sdk-input-manifest-sha256", "--sdk-build-run-id"];
+            bool closurePathSupplied = closureOptions.Any(options.ContainsKey);
+            bool cscBinding = options.ContainsKey("--evaluation-csc-binding");
+            if (cscBinding != options.ContainsKey("--evaluation-csc-binding-sha256") || cscBinding && !closurePathSupplied)
+                throw new ArgumentException("Evaluation/Csc binding requires a digest and the complete graph option group.");
+            if (closurePathSupplied && !closureOptions.All(options.ContainsKey))
+                throw new ArgumentException("Expected the pinned HB graph, SDK input manifest and independent build run ID.");
             if (!CSharpHlsGeneratorAttestationTrustReaderV1.TryRead(options, out var generatorTrust, out string? trustError))
                 throw new InvalidDataException(trustError);
 
@@ -98,9 +108,37 @@ internal static class CSharpHlsExactCaptureBindingV1
             RejectDuplicateProperties(contractManifestBytes);
             PinManifest pinManifest = JsonSerializer.Deserialize<PinManifest>(contractManifestBytes, StrictJson)
                 ?? throw new InvalidDataException("Contract pin manifest is empty.");
-            ValidateEvaluation(evaluation, pinManifest, contractBytes, options["--contract-sha256"], contractManifestBytes,
+            bool reportedComplete = ValidateEvaluation(evaluation, pinManifest, contractBytes, options["--contract-sha256"], contractManifestBytes,
                 options["--contract-manifest-sha256"], options["--contract"], options["--contract-manifest"],
                 options["--evidence-root"]);
+            if (closurePathSupplied)
+            {
+                byte[] closureBytes = ReadPinned(options["--sdk-import-closure"],
+                    options["--sdk-import-closure-sha256"], 64 * 1024 * 1024, "SDK import closure");
+                byte[] sdkManifest = ReadPinned(options["--sdk-input-manifest"], options["--sdk-input-manifest-sha256"],
+                    2 * 1024 * 1024, "SDK input inventory");
+                var closure = CSharpHlsSdkImportClosureV1Reader.Read(closureBytes, options["--sdk-import-closure-sha256"],
+                    sdkManifest, options["--sdk-input-manifest-sha256"], options["--sdk-build-run-id"],
+                    JsonSerializer.SerializeToElement(evaluation, StrictJson));
+                if (cscBinding)
+                {
+                    var report = ReadPinned(options["--evaluation-csc-binding"], options["--evaluation-csc-binding-sha256"],
+                        1024 * 1024, "evaluation/Csc binding");
+                    var parsed = CSharpHlsRequestReaderV2.Read(requestBytes, options["--request-sha256"]);
+                    if (parsed.Status != "Ready" || parsed.Request is null)
+                        throw new InvalidDataException(parsed.Code + ": " + parsed.Message);
+                    CSharpHlsSdkImportClosureV1Reader.CorrelateCsc(report, closureBytes, requestBytes, parsed.Request,
+                        options["--sdk-build-run-id"], options["--capture-sha256"].ToLowerInvariant(),
+                        options["--request-sha256"].ToLowerInvariant(), closure.ManifestSha256);
+                }
+                if (reportedComplete != closure.SdkClosureComplete)
+                    throw new InvalidDataException("Evaluation and pinned graph disagree on SDK closure completeness.");
+                if (!closure.SdkClosureComplete)
+                    throw new InvalidDataException("DiagnosticOnly sdkClosureComplete=false. Missing " +
+                        string.Join(", ", closure.RemainingEvidence));
+            }
+            if (!reportedComplete)
+                throw new InvalidDataException("Exact capture binding requires a complete SDK/import closure; evaluator reports sdkClosureComplete=false.");
 
             CSharpHlsSemanticRequestContextV1 context = ReadContext(contextBytes);
             CSharpHlsSemanticRequestFactoryResultV1 generated = CSharpHlsSemanticRequestFactoryV1.Create(
@@ -156,7 +194,7 @@ internal static class CSharpHlsExactCaptureBindingV1
         }
     }
 
-    private static void ValidateEvaluation(EvaluationDocument evaluation, PinManifest pinManifest,
+    private static bool ValidateEvaluation(EvaluationDocument evaluation, PinManifest pinManifest,
         byte[] contractBytes, string contractSha256,
         byte[] contractManifestBytes, string contractManifestSha256, string contractPath,
         string contractManifestPath, string evidenceRoot)
@@ -209,9 +247,8 @@ internal static class CSharpHlsExactCaptureBindingV1
             !sdkInventory.TryGetValue(Path.GetFullPath(input.Path), out var pin) ||
             pin != (input.ByteLength, input.Sha256)))
             throw new InvalidDataException("SDK inventory does not exactly match the externally pinned input manifest.");
-        EvaluationNode rootNode = evaluation.Graph.Nodes.Single(node => node.Id == evaluation.Graph.RootNodeId);
-        if (!DictionaryEqual(rootNode.GlobalProperties, pinManifest.GlobalProperties))
-            throw new InvalidDataException("Root node globals differ from the externally pinned invocation.");
+        // ValidatePinManifest checks invocation globals. The node has the additional
+        // MSBuild-owned IsGraphBuild property, checked in ValidateCaptureCrosswalk.
         foreach (EvaluationInput input in evaluation.Inputs)
         {
             if (input is null || !IsDigest(input.Sha256) || input.ByteLength < 0 || input.Order < 0 ||
@@ -310,8 +347,6 @@ internal static class CSharpHlsExactCaptureBindingV1
             !limits.TryGetProperty("packageAssetsEvidence", out JsonElement packageAssetsEvidence) ||
             packageAssetsEvidence.ValueKind != JsonValueKind.String || packageAssetsEvidence.GetString() != "EvidenceUnavailable")
             throw new InvalidDataException("Evaluation capability limits are absent or malformed.");
-        if (sdkClosureComplete.ValueKind != JsonValueKind.True)
-            throw new InvalidDataException("Exact capture binding requires a complete SDK/import closure; evaluator reports sdkClosureComplete=false.");
         if (packageAssetsSupported.GetBoolean() == false && evaluation.Graph.Nodes.Any(node => node.PackageIdentities.Count != 0) ||
             updateProbeSupported.GetBoolean() == false && evaluation.Graph.Nodes.Any(node => node.UpdateProvenance.Count != 0))
             throw new InvalidDataException("Evaluation reports unsupported package or Update coverage required by this graph.");
@@ -328,6 +363,7 @@ internal static class CSharpHlsExactCaptureBindingV1
         if (evaluation.SchemaVersion == EvaluationSchemaWithGeneratorInputs && evaluation.Inputs.Any(input =>
             input.Kind == "generator-input" && string.IsNullOrWhiteSpace(input.ArtifactPath)))
             throw new InvalidDataException("Generator input identity is missing its evidence-pack bytes.");
+        return sdkClosureComplete.ValueKind == JsonValueKind.True;
     }
 
     private static void ValidatePinManifest(EvaluationDocument evaluation, PinManifest manifest,

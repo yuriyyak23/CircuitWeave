@@ -4,7 +4,7 @@ using CircuitWeave.HWIR;
 namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 
 /// <summary>Maps typed BIR blocks and edge arguments to the bounded transaction FSM.</summary>
-internal static class TransactionFsmMaterializer
+internal static partial class TransactionFsmMaterializer
 {
     internal static HwDesign Build(BehavioralFunctionBoundary boundary,
         IReadOnlyList<string> orderedInputPorts, int maximumEnabledEdges,
@@ -26,13 +26,6 @@ internal static class TransactionFsmMaterializer
             boundary.Parameters.Count != orderedInputPorts.Count ||
             boundary.Parameters.Where((p, i) => p.Ordinal != i).Any())
             throw new InvalidDataException("Transaction BIR exceeds the bounded FSM profile.");
-        var reservations = System.Collections.Immutable.ImmutableDictionary<string, FunctionalUnitReservation>.Empty;
-        if (allocation is not null && (!allocation.TryReservations(out _, out reservations) || !allocation.MatchesChannelPolicy() ||
-            allocation.Banks.IsDefault || !allocation.Banks.SequenceEqual(boundary.MemoryTargets.Select((target, ordinal) =>
-                new RamRegisterBank(target.Id, ordinal, target.ElementCount))) ||
-            !allocation.Phases.SequenceEqual(body.Blocks.Select((block, i) =>
-                new RamControlPhase(block.Id, i + 1, block.TrueTarget, block.FalseTarget)))))
-            throw new InvalidDataException("RAM allocation changed the ordered banks, extents or control edges.");
         var banks = boundary.MemoryTargets.Select((target, ordinal) => new MemoryBank(target, ordinal)).ToArray();
         if (banks.Any(b => Type(b.Target.ElementType) != octet || b.Target.ElementOffset != 0 ||
                 b.Target.ElementCount is < 2 or > 16 || !System.Numerics.BitOperations.IsPow2(b.Target.ElementCount) ||
@@ -58,10 +51,17 @@ internal static class TransactionFsmMaterializer
         if (reserved.Count != ports.Count || reserved.Any(p => p.StartsWith("cw_", StringComparison.Ordinal)))
             throw new InvalidDataException("Transaction FSM ports overlap control or reserved signal names.");
 
+        if (program is not null && (!ReferenceEquals(program.Boundary, boundary) ||
+            program.Bound.BirSha256 != allocation?.BirSha256 || program.Bound.MaximumEnabledEdges != maximumEnabledEdges))
+            throw new InvalidDataException("Physical plan differs from the admitted transaction program.");
+        var orders = program?.Orders ?? TransactionMemoryVersions.Check(boundary, token);
+        // Direct materialization may not have opened a reference interpreter.
+        var loop = program?.Bound ?? TransactionLoopBound.Derive(boundary, allocation?.BirSha256 ?? string.Empty, maximumEnabledEdges);
+        var layouts = program?.Layouts ?? BehavioralStateSnapshotTransitionInterpreter.BankLayouts(boundary, loop.Phases, orders, token);
+        var physical = PhysicalPlan.Bind(boundary, loop, layouts, allocation, [.. ports], clock, token);
+        var reservations = physical.Reservations;
         var nodes = new List<HwNode>();
         var globalDefinitions = new HashSet<string>(StringComparer.Ordinal);
-        var bindings = allocation?.Units.SelectMany(unit => unit.Uses)
-            .ToDictionary(use => use.Result, StringComparer.Ordinal);
         var meanings = new Dictionary<string, BehavioralHwirOperationMeaning>(StringComparer.Ordinal);
         string[] inputRegisters = boundary.Parameters.Select(p => $"cw_arg_{p.Ordinal}").ToArray();
         var options = new BehavioralFunctionHwirMaterializationOptions(moduleName, moduleName, semanticId,
@@ -99,9 +99,7 @@ internal static class TransactionFsmMaterializer
         static string Bits(int v, int width) => Convert.ToString((long)v, 2).PadLeft(width, '0');
         static string Pc(int n) => $"cw_pc_{n}";
         string zero = Const(0, bit), one = Const(1, bit);
-        var slots = allocation?.Phases.ToDictionary(p => p.Block, p => p.Phase, StringComparer.Ordinal) ??
-            body.Blocks.Select((block, i) => (block.Id, Phase: i + 1))
-                .ToDictionary(entry => entry.Id, entry => entry.Phase, StringComparer.Ordinal);
+        var slots = physical.Phases.ToDictionary(p => p.Block, p => p.Phase, StringComparer.Ordinal);
         var edges = new Dictionary<(int From, int To), string>();
         void Edge(int from, int to, string predicate)
         {
@@ -110,13 +108,13 @@ internal static class TransactionFsmMaterializer
                 throw new InvalidDataException("Repeated transaction edge.");
             nodes.Add(new HwMuxNode(id, Pc(from), predicate, zero, bit));
         }
-        int Launch(int phase) => allocation?.LaunchPhase(phase) ?? phase;
+        int Launch(int phase) => physical.Launches[phase - 1];
         Edge(0, Launch(slots[body.EntryBlock]), one);
         foreach (int phase in slots.Values)
         {
             int launch = Launch(phase);
             if (launch == phase) continue;
-            int count = allocation!.CommitOffset(phase);
+            int count = physical.CommitOffsets[phase - 1];
             for (int i = 0; i < count; i++)
                 Edge(launch + i, i + 1 == count ? phase : launch + i + 1, one);
         }
@@ -144,17 +142,9 @@ internal static class TransactionFsmMaterializer
         }
 
         token.ThrowIfCancellationRequested();
-        if (program is not null && (!ReferenceEquals(program.Boundary, boundary) ||
-            program.Bound.BirSha256 != allocation?.BirSha256 || program.Bound.MaximumEnabledEdges != maximumEnabledEdges))
-            throw new InvalidDataException("Physical plan differs from the admitted transaction program.");
-        var orders = program?.Orders ?? TransactionMemoryVersions.Check(boundary, token);
-        // Direct materialization may not have opened a reference interpreter.
-        var loop = program?.Bound ?? TransactionLoopBound.Derive(boundary, allocation?.BirSha256 ?? string.Empty, maximumEnabledEdges);
-        if (allocation is not null && !allocation.MatchesLoop(loop))
-            throw new InvalidDataException("Transaction allocation differs from the executable loop witness.");
         string[] addresses = Enumerable.Range(0, banks.Max(bank => bank.Registers.Length))
             .Select(i => Const(i, int32)).ToArray();
-        var schedule = allocation?.MemorySchedule;
+        var schedule = physical.Allocation?.MemorySchedule;
         var portRows = schedule?.Accesses.ToDictionary(a => (a.Phase, a.Order));
         string? result = null;
         string? returnBlock = null;
@@ -188,7 +178,7 @@ internal static class TransactionFsmMaterializer
                         Define(instruction.Result, inputRegisters[n], instruction.Type);
                         continue;
                     }
-                    var binding = bindings?.GetValueOrDefault(instruction.Result);
+                    var binding = physical.Uses.GetValueOrDefault(instruction.Result);
                     // Keep the dedicated identity stable when an operation is folded into a shared FU.
                     string id = Fresh(allocation is null ? null : RamAllocationPlanner.OriginalNode(instruction.Opcode, phase, position));
                     if (binding is not null && (binding.OriginalNode != id || binding.Phase != phase ||
@@ -378,7 +368,7 @@ internal static class TransactionFsmMaterializer
             Register(wire, Type(argument.Type), next, Bits(0, argument.Type.Width));
         }
 
-        for (int phase = 0; phase <= (allocation?.PhysicalPhaseCount() ?? slots.Count); phase++)
+        for (int phase = 0; phase <= physical.PhysicalPhases; phase++)
         {
             string[] incoming = edges.Where(edge => edge.Key.To == phase).Select(edge => edge.Value).ToArray();
             if (incoming.Length == 0) throw new InvalidDataException("Transaction state has no incoming edge.");
@@ -405,7 +395,7 @@ internal static class TransactionFsmMaterializer
         VerifyStorage();
         if (allocation is { Units.IsEmpty: false })
         {
-            var pools = allocation.ChannelPools().ToDictionary(pool => pool.ResourceId(), StringComparer.Ordinal);
+            var pools = physical.Pools;
             foreach (var unit in allocation.Units)
             foreach (var use in unit.Uses)
             {
@@ -517,9 +507,7 @@ internal static class TransactionFsmMaterializer
             }
         }
 
-        maximumEnabledEdges = allocation?.MaximumEnabledEdges(maximumEnabledEdges) ?? maximumEnabledEdges;
-        var timing = new HwTimingContract(maximumEnabledEdges, maximumEnabledEdges, clock);
-        var contract = new HwHardwareContract(semanticId, HwModuleKind.Clocked, ports.ToArray(), timing, reset);
+        var contract = new HwHardwareContract(semanticId, HwModuleKind.Clocked, physical.Ports, physical.Timing, reset);
         var module = new HwModule(moduleName, moduleName, contract.Ports, nodes.ToArray(), [], contract, origin,
             ClockDomains: [new(clock, HwClockEdge.Rising, resetSignal)]);
         return new("hwir/v0.1", moduleName, [module],

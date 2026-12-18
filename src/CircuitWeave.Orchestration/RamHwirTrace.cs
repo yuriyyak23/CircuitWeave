@@ -26,10 +26,9 @@ public sealed class RamHwirTrace
     {
         var (candidate, design) = compilation.OpenClockedPublication(compilation.RequestSha256, compilation.SnapshotSha256);
         if (compilation.Profile is not { Allocation: { } allocation, Execution: { Phase: 0, EnabledEdges: 0 } execution } ||
-            candidate.TransactionTiming is not { } timing || design.Design.Modules is not [var module] ||
-            !RamArchitectureMetrics.MatchesPlan(module, allocation) || execution.Logical.BirSha256 != allocation.BirSha256)
+            candidate.TransactionTiming is not { } timing || design.Design.Modules is not [var module])
             throw new InvalidDataException("Expected a pinned RAM transaction at reset.");
-        RamExecutionState.RequireResetImage(allocation, execution.Logical, module);
+        _ = RamControlBinding.RequireExact(compilation, design, candidate, allocation);
         plan = allocation;
         Reference = execution;
         nodes = module.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);

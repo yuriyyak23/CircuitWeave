@@ -17,6 +17,12 @@ internal sealed class TransactionLocalReceivers
     internal Dictionary<ISymbol, Dictionary<string, int>> Locations { get; } = new(SymbolEqualityComparer.Default);
     internal Dictionary<IMethodSymbol, TransactionHelperFlow> Updates { get; } = new(SymbolEqualityComparer.Default);
 
+    private readonly Dictionary<ILocalSymbol, (int First, int End)> inductionRanges =
+        new(SymbolEqualityComparer.Default);
+
+    internal bool TryInductionRange(ILocalSymbol local, out (int First, int End) range) =>
+        inductionRanges.TryGetValue(local, out range);
+
     // The CFG operation is the call site, not its span. Bind once per admitted
     // receiver graph. Argument evaluation still runs in the caller on every use.
     private readonly Dictionary<IInvocationOperation, TransactionHelperFlow.CallEdge> calls =
@@ -42,13 +48,10 @@ internal sealed class TransactionLocalReceivers
     // creates neither a new logical bank nor an independent SSA version chain.
     private readonly Dictionary<ILocalSymbol, IParameterSymbol> views = new(SymbolEqualityComparer.Default);
     internal bool IsView(ILocalSymbol local) => views.ContainsKey(local);
-    internal IParameterSymbol Backing(IOperation? operation) => operation switch
-    {
-        ILocalReferenceOperation local when views.TryGetValue(local.Local, out var root) => root,
-        IParameterReferenceOperation { Parameter: { RefKind: RefKind.None, Type: IArrayTypeSymbol
-            { IsSZArray: true, ElementType.SpecialType: SpecialType.System_Byte } } parameter } => parameter,
-        _ => throw new InvalidDataException("Memory view requires an exact byte-array backing formal.")
-    };
+    private IMethodSymbol? owner;
+    internal IParameterSymbol Backing(IOperation? operation) =>
+        TransactionStorageIdentity.ResolveByteArray(operation, views, null, owner)
+        ?? throw new InvalidDataException("Memory view requires an exact byte-array backing formal.");
 
     internal bool IsViewBinding(ISimpleAssignmentOperation assignment) =>
         assignment is { IsImplicit: true, IsRef: false, Target: ILocalReferenceOperation target } &&
@@ -79,7 +82,7 @@ internal sealed class TransactionLocalReceivers
     internal static TransactionLocalReceivers Collect(Compilation compilation, IMethodSymbol root, IOperation body,
         ImmutableArray<RamReceiverImage> images, Func<SyntaxTree, bool> isPinned, CancellationToken token)
     {
-        var result = new TransactionLocalReceivers();
+        var result = new TransactionLocalReceivers { owner = root };
         static InvalidDataException Invalid() => new("RAM receivers require pinned, non-null, nonescaping objects with exact storage identities and bounded field updates.");
         var storage = new Dictionary<string, (ITypeSymbol Type, Dictionary<string, int> Fields)>(StringComparer.Ordinal);
         void Bind(ISymbol symbol, ITypeSymbol type, string id, RamReceiverImage? image)
@@ -155,10 +158,14 @@ internal sealed class TransactionLocalReceivers
         {
             token.ThrowIfCancellationRequested();
             if (!result.IsView(use.Local)) continue;
-            if (use.Parent is IArrayElementReferenceOperation element && element.ArrayReference == use ||
-                use.Parent is IVariableInitializerOperation { Parent: IVariableDeclaratorOperation next } &&
+            IOperation view = use;
+            while (view.Parent is IConversionOperation wrapper &&
+                TransactionStorageIdentity.StripIdentity(wrapper) == use)
+                view = wrapper;
+            if (view.Parent is IArrayElementReferenceOperation element && element.ArrayReference == view ||
+                view.Parent is IVariableInitializerOperation { Parent: IVariableDeclaratorOperation next } &&
                     result.IsView(next.Symbol) ||
-                use.Parent is IArgumentOperation { ArgumentKind: ArgumentKind.Explicit, Parameter: { RefKind: RefKind.None } formal,
+                view.Parent is IArgumentOperation { ArgumentKind: ArgumentKind.Explicit, Parameter: { RefKind: RefKind.None } formal,
                     Parent: IInvocationOperation invocation } && Symbol(invocation.Instance) is { } receiver &&
                     result.Locations.ContainsKey(receiver) && SymbolEqualityComparer.Default.Equals(use.Type, formal.Type))
                 continue;
@@ -240,7 +247,7 @@ internal sealed class TransactionLocalReceivers
                 // Branch-local scalar graphs are speculated before Select. Faulting operations require
                 // explicit guarded control lowering and remain outside this bounded profile.
                 if (operation is IBinaryOperation { OperatorKind: BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder } ||
-                    operation is ILoopOperation or ITryOperation or IThrowOperation or IAwaitOperation or
+                    operation is ILoopOperation and not IForLoopOperation or ITryOperation or IThrowOperation or IAwaitOperation or
                     IPropertyReferenceOperation or IObjectCreationOperation)
                     throw Invalid();
                 if (operation is IFieldReferenceOperation field && (!ObjectReference(field.Instance) ||
@@ -251,7 +258,8 @@ internal sealed class TransactionLocalReceivers
                         BoundType(a.Parameter.Type) && (!ObjectReference(a.Value) ||
                             !SymbolEqualityComparer.Default.Equals(a.Parameter.Type, a.Value.Type))))) throw Invalid();
             }
-            var flow = TransactionHelperFlow.Build(block, token);
+            var flow = TransactionHelperFlow.Build(block, token,
+                (local, first, end) => result.inductionRanges.Add(local, (first, end)));
             if (flow.HasInvalidFallthrough(method.ReturnsVoid)) throw Invalid();
             result.Updates.Add(method, flow);
             foreach (var nested in block.DescendantsAndSelf().OfType<IInvocationOperation>())

@@ -11,6 +11,26 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
     string CompareNode, string InductionRegister, string IncrementNode, string CompletionEdge,
     string Clock, string Enable, ImmutableArray<string> SharedUnits)
 {
+    internal static RamControlBinding RequireExact(CompilationResult<ClockedCompilationOutcome> compilation,
+        HwValidatedDesign design, ClockedCandidate candidate, RamAllocationPlan allocation)
+    {
+        if (compilation.Profile.LoopBound is not { } witness || witness.SharedUnits.IsDefault ||
+            compilation.Profile.RamArchitecture != witness.Architecture ||
+            compilation.Profile.Execution is not { Phase: 0, EnabledEdges: 0 } execution ||
+            execution.Logical.BirSha256 != allocation.BirSha256 ||
+            execution.MaximumEnabledEdges != candidate.TransactionTiming?.MaximumEnabledEdges ||
+            !execution.Phases.SequenceEqual(RamExecutionState.Describe(allocation)) ||
+            design.Design.Modules is not [var module] || !RamArchitectureMetrics.MatchesPlan(module, allocation))
+            throw new InvalidDataException("RAM execution, reservations or control witness differ from the candidate.");
+        RamExecutionState.RequireResetImage(allocation, execution.Logical, module);
+        var derived = Bind(execution.Logical.LoopBound, design, candidate, compilation.RequestSha256,
+            compilation.SnapshotSha256, witness.Architecture, allocation);
+        if (!derived.SharedUnits.SequenceEqual(witness.SharedUnits) ||
+            derived != (witness with { SharedUnits = derived.SharedUnits }))
+            throw new InvalidDataException("RAM control witness differs from the admitted loop or physical implementation.");
+        return derived;
+    }
+
     internal static RamControlBinding Bind(RamLoopBound loop, HwValidatedDesign design, ClockedCandidate candidate,
         string request, string snapshot, RamArchitectureMetrics architecture, RamAllocationPlan? allocation)
     {
