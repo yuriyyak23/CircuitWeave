@@ -248,15 +248,27 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 var scalarActuals = new Dictionary<IParameterSymbol, IOperation>(SymbolEqualityComparer.Default);
                 var activeHelpers = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
                 var memoryLocals = new Dictionary<ILocalSymbol, IParameterSymbol>(SymbolEqualityComparer.Default);
+                var choices = new Dictionary<ISymbol, Behavioral.TransactionStorageIdentity.Choice>(SymbolEqualityComparer.Default);
                 IParameterSymbol? RootArray(IOperation operation) =>
                     Behavioral.TransactionStorageIdentity.StripIdentity(operation) is ILocalReferenceOperation local && receivers?.IsView(local.Local) == true
                         ? receivers.Backing(local)
                         : Behavioral.TransactionStorageIdentity.ResolveByteArray(operation, memoryLocals, arrayBindings, method);
                 bool Access(IArrayElementReferenceOperation element, HwMemoryAccessKind kind)
                 {
-                    if (RootArray(element.ArrayReference) is not { } root ||
-                        element.Indices is not [var address])
-                        return false;
+                    if (element.Indices is not [var address]) return false;
+                    var root = RootArray(element.ArrayReference);
+                    if (root is null)
+                    {
+                        if (Behavioral.TransactionStorageIdentity.Lookup(element.ArrayReference, choices) is not { } choice)
+                            return false;
+                        var left = Behavioral.TransactionStorageIdentity.Compare(choice.Yes, memory, admittedMemoryParameters);
+                        var right = Behavioral.TransactionStorageIdentity.Compare(choice.No, memory, admittedMemoryParameters);
+                        if (left == Behavioral.TransactionStorageIdentity.Relation.MayAlias ||
+                            right == Behavioral.TransactionStorageIdentity.Relation.MayAlias) return false;
+                        if (left == Behavioral.TransactionStorageIdentity.Relation.Disjoint &&
+                            right == Behavioral.TransactionStorageIdentity.Relation.Disjoint) return true;
+                        root = memory;
+                    }
                     switch (Behavioral.TransactionStorageIdentity.Compare(root, memory, admittedMemoryParameters))
                     {
                         case Behavioral.TransactionStorageIdentity.Relation.Disjoint:
@@ -283,6 +295,12 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         if (range.First < 0 || (ulong)range.End > view.Extent) return false;
                         offset = (ulong)range.First;
                         length = (ulong)(range.End - range.First);
+                    }
+                    else if (receivers is not null && TrySliceRange(boundedAddress, receivers, view.Extent,
+                                 out var sliceOffset, out var sliceLength))
+                    {
+                        offset = sliceOffset;
+                        length = sliceLength;
                     }
                     else if (localMasks.TryGetValue(boundedAddress, out uint possible) &&
                              possible <= int.MaxValue && possible < view.Extent)
@@ -351,6 +369,20 @@ public sealed partial class BoundedRoslynHardwareFrontend
                                 !SymbolEqualityComparer.Default.Equals(parameter.Parameter, memory);
                         case IVariableDeclaratorOperation { Symbol.RefKind: RefKind.None, Symbol.Type: IArrayTypeSymbol,
                             Initializer.Value: { } source } alias when activeHelpers.Count != 0:
+                            if (Behavioral.TransactionStorageIdentity.Lookup(source, choices) is { } copied)
+                            {
+                                choices[alias.Symbol] = copied;
+                                return true;
+                            }
+                            if (Behavioral.TransactionStorageIdentity.ResolveChoice(source, RootArray) is { } choice)
+                            {
+                                if (Behavioral.TransactionStorageIdentity.Compare(choice.Yes, choice.No, admittedMemoryParameters)
+                                    == Behavioral.TransactionStorageIdentity.Relation.MayAlias) return false;
+                                if (SymbolEqualityComparer.Default.Equals(choice.Yes, choice.No))
+                                    memoryLocals[alias.Symbol] = choice.Yes;
+                                else choices[alias.Symbol] = choice;
+                                return true;
+                            }
                             if (RootArray(source) is not { } backing) return false;
                             memoryLocals[alias.Symbol] = backing;
                             return true;
@@ -393,6 +425,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     var bindingEdge = receivers.BindCall(call);
                     var arrays = new List<IParameterSymbol>();
                     var scalars = new List<IParameterSymbol>();
+                    var pendingChoices = new Dictionary<ISymbol, Behavioral.TransactionStorageIdentity.Choice>(SymbolEqualityComparer.Default);
                     var pendingArrays = new List<(IParameterSymbol Formal, IParameterSymbol Root)>();
                     var pendingScalars = new List<(IParameterSymbol Formal, IOperation Value)>();
                     try
@@ -405,6 +438,11 @@ public sealed partial class BoundedRoslynHardwareFrontend
                                 return false;
                             if (formal.Type is IArrayTypeSymbol { IsSZArray: true, ElementType.SpecialType: SpecialType.System_Byte })
                             {
+                                if (Behavioral.TransactionStorageIdentity.Lookup(actual.Value, choices) is { } selected)
+                                {
+                                    pendingChoices.Add(formal, selected);
+                                    continue;
+                                }
                                 if (RootArray(actual.Value) is not { } root ||
                                     !SymbolEqualityComparer.Default.Equals(root, memory) && admittedMemoryParameters?.Contains(root) != true)
                                     return false;
@@ -433,11 +471,14 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         }
                         activeHelpers.Add(call.TargetMethod);
                         using var frame = invocation.Enter(call);
+                        var callerChoices = choices;
+                        choices = pendingChoices;
                         var callerLocals = memoryLocals;
                         memoryLocals = new(SymbolEqualityComparer.Default);
                         try { return Execute(bindingEdge.Body, depth + 1); }
                         finally
                         {
+                            choices = callerChoices;
                             memoryLocals = callerLocals;
                             activeHelpers.Remove(call.TargetMethod);
                         }
@@ -460,9 +501,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
                             ? ret.ReturnedValue is null || Visit(ret.ReturnedValue, level + 1)
                             : Visit(statement, level + 1);
                     }
-                    bool Split(IConditionalOperation branch, int level, Func<bool> yes, Func<bool> no)
+                    bool Split(IOperation branch, int level, Func<bool> yes, Func<bool> no)
                     {
-                        if (level >= 64 || --budget < 0 || !Visit(branch.Condition, level + 1)) return false;
+                        if (level >= 64 || --budget < 0 || !Visit(Behavioral.TransactionHelperFlow.Predicate(branch), level + 1)) return false;
                         var outer = memoryLocals;
                         try
                         {
@@ -517,6 +558,48 @@ public sealed partial class BoundedRoslynHardwareFrontend
             return Refuse(exception.Message);
         }
     }
+    // A dynamic window is a range on the original backing, never a separate
+    // version chain. Preserve the original addition in executable SSA.
+    private static bool TrySliceRange(IOperation address, Behavioral.TransactionLocalReceivers receivers,
+        ulong extent, out ulong offset, out ulong length)
+    {
+        offset = length = 0;
+        bool Range(IOperation expression, int depth, out long low, out long high)
+        {
+            low = high = 0;
+            if (depth > 4 || expression.Type?.SpecialType != SpecialType.System_Int32) return false;
+            if (expression.ConstantValue is { HasValue: true, Value: int constant } && constant >= 0)
+            {
+                low = high = constant;
+                return true;
+            }
+            if (expression is ILocalReferenceOperation local &&
+                receivers.TryInductionRange(local.Local, out var counter) && counter.First >= 0)
+            {
+                low = counter.First;
+                high = counter.End - 1L;
+                return true;
+            }
+            if (TryMaskedAddress(expression, extent, out _, out int mask))
+            {
+                high = mask;
+                return true;
+            }
+            if (expression is not IBinaryOperation { OperatorKind: BinaryOperatorKind.Add,
+                OperatorMethod: null, IsChecked: false, IsLifted: false } sum ||
+                !Range(sum.LeftOperand, depth + 1, out long a, out long b) ||
+                !Range(sum.RightOperand, depth + 1, out long c, out long d)) return false;
+            low = a + c;
+            high = b + d;
+            return high <= int.MaxValue;
+        }
+        if (address is not IBinaryOperation { OperatorKind: BinaryOperatorKind.Add } ||
+            !Range(address, 0, out long first, out long last) || (ulong)last >= extent) return false;
+        offset = (ulong)first;
+        length = (ulong)(last - first + 1);
+        return true;
+    }
+
     private static bool TryMaskedAddress(IOperation index, ulong extent, out IParameterSymbol? address, out int mask)
     {
         address = null;

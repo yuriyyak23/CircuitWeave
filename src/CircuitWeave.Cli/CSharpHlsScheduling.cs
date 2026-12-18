@@ -93,15 +93,19 @@ public static class CSharpHlsScheduling
 
         // SSP limits aggregate issue counts. Assign interchangeable physical instances
         // deterministically within each cycle and check the original problem independently.
-        var usage = new Dictionary<(string, int), int>();
+        var calendar = new FunctionalUnitReservation.Calendar(dedicatedPipeline ? 1 : problem.InitiationInterval);
         var assignments = ImmutableArray.CreateBuilder<ScheduleAssignment>(operations.Length);
         for (int i = 0; i < operations.Length; i++)
         {
             string resource = operations[i].RequiredResourceId!;
             // Concurrent transactions overlap across cycles of a fixed II=1 pipeline.
-            var key = (resource, dedicatedPipeline ? 0 : start[i]);
-            int instance = usage.GetValueOrDefault(key);
-            usage[key] = instance + 1;
+            cancellationToken.ThrowIfCancellationRequested();
+            var pool = problem.Resources[resourceIndex[resource]];
+            var binding = new FunctionalUnitReservation(resource, pool.Capacity, 0,
+                operations[i].ResultLatencyCycles!.Value, operations[i].ResourceOccupancyCycles,
+                pool.IssueIntervalCycles, dedicatedPipeline ? 1 : problem.InitiationInterval);
+            if (!calendar.TryPlace(binding, start[i], start[i], cancellationToken, out _, out int instance))
+                throw new InvalidDataException("No free physical instance for the returned SSP assignment.");
             assignments.Add(new(operations[i].Id, start[i], resource, instance));
         }
         var certificate = new ScheduleCertificate(digest, assignments.MoveToImmutable());

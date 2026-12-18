@@ -240,7 +240,7 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
         if (!units.IsDefaultOrEmpty)
             foreach (var unit in units)
                 if (unit.Timing is { } timing && unit.Uses.Any(use => use.Phase == phase))
-                    commit = Math.Max(commit, checked(reads + timing.ResultLatency));
+                    commit = Math.Max(commit, FunctionalUnitReservation.ResultReadyAt(reads, timing.ResultLatency));
         return commit;
     }
 

@@ -17,6 +17,30 @@ internal static class TransactionStorageIdentity
         declaredDisjoint?.Contains(left) == true && declaredDisjoint.Contains(right)
             ? Relation.Disjoint : Relation.MayAlias;
 
+    // A captured boolean chooses one of two immutable backing references.
+    // The selector is a by-value input, never an expression to re-evaluate.
+    internal sealed record Choice(IParameterSymbol Selector, IParameterSymbol Yes, IParameterSymbol No);
+
+    // Follow a captured branch across call boundaries by symbol, never by
+    // syntax or formal name. A copied view still denotes the same alternatives.
+    internal static T? Lookup<T>(IOperation operation, IReadOnlyDictionary<ISymbol, T> bindings)
+        where T : class => StripIdentity(operation) switch
+    {
+        ILocalReferenceOperation local => bindings.GetValueOrDefault(local.Local),
+        IParameterReferenceOperation formal => bindings.GetValueOrDefault(formal.Parameter),
+        _ => null
+    };
+
+    internal static Choice? ResolveChoice(IOperation operation, Func<IOperation, IParameterSymbol?> resolve)
+    {
+        if (StripIdentity(operation) is not IConditionalOperation { IsRef: false,
+            Condition: IParameterReferenceOperation { Parameter: { RefKind: RefKind.None,
+                Type.SpecialType: SpecialType.System_Boolean } selector },
+            WhenTrue: { } left, WhenFalse: { } right } ||
+            resolve(left) is not { } yes || resolve(right) is not { } no) return null;
+        return new(selector, yes, no);
+    }
+
     // An identity conversion evaluates exactly its operand and cannot change
     // the backing object. Never peel a runtime cast or a user-defined operator.
     internal static IOperation? StripIdentity(IOperation? operation)

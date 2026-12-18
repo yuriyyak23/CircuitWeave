@@ -8,7 +8,7 @@ namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 /// Each split has one continuation in its parent block. A return has no successor.</summary>
 internal sealed class TransactionHelperFlow
 {
-    internal sealed record Split(IConditionalOperation Branch, TransactionHelperFlow TruePath,
+    internal sealed record Split(IOperation Branch, TransactionHelperFlow TruePath,
         TransactionHelperFlow FalsePath);
 
     private ImmutableArray<(IOperation Statement, Split? Fork)> Steps { get; }
@@ -30,7 +30,7 @@ internal sealed class TransactionHelperFlow
     // Memory SSA projection only needs the ordered, reachable effect sites.
     internal T Project<T>(T fallthrough, int depth,
         Func<IOperation, int, T> leaf,
-        Func<IConditionalOperation, int, Func<T>, Func<T>, T> split,
+        Func<IOperation, int, Func<T>, Func<T>, T> split,
         Func<T, bool> stop, CancellationToken token, Func<T, bool>? partial = null,
         Func<IOperation, T, Func<T>, T>? resume = null)
     {
@@ -55,6 +55,9 @@ internal sealed class TransactionHelperFlow
         return Walk(this, depth, 0);
     }
 
+    internal static IOperation Predicate(IOperation branch) =>
+        branch is IConditionalOperation conditional ? conditional.Condition : branch;
+
     internal sealed record CallEdge(TransactionHelperFlow Body, ImmutableArray<IArgumentOperation> Arguments);
 
     internal static IEnumerable<IArgumentOperation> Actuals(IInvocationOperation call) =>
@@ -65,27 +68,48 @@ internal sealed class TransactionHelperFlow
     {
         // No individual invocation can exceed the existing caller expansion budget.
         int remaining = 256;
+        var tripCounts = new Dictionary<IForLoopOperation, (int Trips, bool Runtime)>(ReferenceEqualityComparer.Instance);
         // Expand only a proved induction variable. Both projections see the
         // same declaration, body and increment sites in source evaluation order.
-        int TripCount(IForLoopOperation loop)
+        int TripCount(IForLoopOperation loop, out bool runtime)
         {
+            if (tripCounts.TryGetValue(loop, out var cached))
+            {
+                runtime = cached.Runtime;
+                return cached.Trips;
+            }
             if (loop.Before is not [IVariableDeclarationGroupOperation { Declarations:
                     [{ Declarators: [var init] }] }] ||
                 init.Symbol is not { RefKind: RefKind.None, Type.SpecialType: SpecialType.System_Int32 } ||
                 init.Initializer?.Value.ConstantValue is not { HasValue: true, Value: int first } ||
                 loop.Condition is not IBinaryOperation { OperatorMethod: null, IsLifted: false,
                     OperatorKind: BinaryOperatorKind.LessThan, LeftOperand: ILocalReferenceOperation test,
-                    RightOperand.ConstantValue: { HasValue: true, Value: int end } } ||
+                    RightOperand: var bound } ||
                 loop.AtLoopBottom is not [IExpressionStatementOperation { Operation:
                     IIncrementOrDecrementOperation { Kind: OperationKind.Increment, IsChecked: false,
                         OperatorMethod: null, Target: ILocalReferenceOperation step } }] ||
                 !SymbolEqualityComparer.Default.Equals(test.Local, init.Symbol) ||
-                !SymbolEqualityComparer.Default.Equals(step.Local, init.Symbol) ||
-                (long)end - first is < 1 or > 32)
+                !SymbolEqualityComparer.Default.Equals(step.Local, init.Symbol))
                 throw new InvalidDataException("Expected a bounded int helper induction.");
+            // A by-value formal cannot change during the loop. The mask
+            // bounds every possible trip count, including zero.
+            runtime = !bound.ConstantValue.HasValue;
+            int end = bound switch
+            {
+                { ConstantValue: { HasValue: true, Value: int limit } } => limit,
+                IBinaryOperation { OperatorKind: BinaryOperatorKind.And, OperatorMethod: null,
+                    IsLifted: false, Type.SpecialType: SpecialType.System_Int32,
+                    LeftOperand: IParameterReferenceOperation { Parameter: { RefKind: RefKind.None,
+                        Type.SpecialType: SpecialType.System_Int32 } },
+                    RightOperand.ConstantValue: { HasValue: true, Value: int mask } }
+                    when first == 0 && mask is > 0 and <= 32 => mask,
+                _ => throw new InvalidDataException("Unproved helper loop upper bound.")
+            };
+            if ((long)end - first is < 1 or > 32)
+                throw new InvalidDataException("Helper induction exceeds expansion limit.");
             foreach (var op in loop.Body.DescendantsAndSelf())
             {
-                if (op is ILoopOperation or IBranchOperation ||
+                if (op is IBranchOperation ||
                     op is ILocalReferenceOperation local &&
                     SymbolEqualityComparer.Default.Equals(local.Local, init.Symbol) &&
                     local.Parent is not (IBinaryOperation or IConversionOperation or
@@ -93,6 +117,7 @@ internal sealed class TransactionHelperFlow
                     throw new InvalidDataException("Helper induction must be read-only and single-entry.");
             }
             bindRange?.Invoke(init.Symbol, first, end);
+            tripCounts.Add(loop, (end - first, runtime));
             return end - first;
         }
 
@@ -101,11 +126,16 @@ internal sealed class TransactionHelperFlow
             token.ThrowIfCancellationRequested();
             if (op is IForLoopOperation loop)
             {
-                int trips = TripCount(loop);
+                int nesting = 1;
+                for (var parent = loop.Parent; parent is not null; parent = parent.Parent)
+                    if (parent is ILoopOperation && ++nesting > 2)
+                        throw new InvalidDataException("Helper loop nesting exceeds two levels.");
+                int trips = TripCount(loop, out bool runtime);
                 foreach (var init in Flatten(loop.Before[0])) yield return init;
                 for (int i = 0; i < trips; i++)
                 {
-                    foreach (var item in Flatten(loop.Body)) yield return item;
+                    if (runtime) yield return loop;
+                    else foreach (var item in Flatten(loop.Body)) yield return item;
                     foreach (var item in Flatten(loop.AtLoopBottom[0])) yield return item;
                 }
                 yield break;
@@ -129,6 +159,15 @@ internal sealed class TransactionHelperFlow
                 token.ThrowIfCancellationRequested();
                 if (--remaining < 0) throw new InvalidDataException("Cyclic helper expansion budget exceeded.");
                 var op = ordered[i];
+                if (op is IForLoopOperation iteration)
+                {
+                    // Reuse the ordinary split/phi and retired-path machinery.
+                    // The synthetic counter advances outside the guard and
+                    // has no uses after this loop.
+                    steps.Add((op, new Split(iteration.Condition!, Plan([iteration.Body], depth + 1),
+                        Plan([], depth + 1))));
+                    continue;
+                }
                 // Control transfers must be represented by the shared successor model.
                 // Treating an unknown statement as an effect leaf would lose its edges.
                 if (op is ILoopOperation or ISwitchOperation or IBranchOperation or ITryOperation or

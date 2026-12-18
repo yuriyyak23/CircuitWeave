@@ -191,7 +191,7 @@ public static class ScheduleCertificateVerifier
         IReadOnlyDictionary<string, int> capacities, out string? refusal)
     {
         refusal = null;
-        HashSet<(string Resource, int Instance, long Cycle)> occupied = [];
+        var occupied = new CircuitWeave.Frontend.FunctionalUnitReservation.Calendar(problem.InitiationInterval);
         var intervals = problem.Resources.ToDictionary(r => r.Id, r => r.IssueIntervalCycles, StringComparer.Ordinal);
         foreach ((string operationId, ScheduleOperationProfile operation) in operations)
         {
@@ -206,16 +206,10 @@ public static class ScheduleCertificateVerifier
                 refusal = $"Resource '{resourceId}' instance {lane} cannot relaunch at the requested II.";
                 return false;
             }
-            for (int offset = 0; offset < binding.ReservedCycles; offset++)
+            if (!occupied.TryReserve(binding, start, out long cycle))
             {
-                long cycle = problem.InitiationInterval is { } ii
-                    ? ((long)start + offset) % ii
-                    : (long)start + offset;
-                if (!occupied.Add((resourceId, lane, cycle)))
-                {
-                    refusal = $"Resource '{resourceId}' instance {lane} overlaps at cycle/residue {cycle}.";
-                    return false;
-                }
+                refusal = $"Resource '{resourceId}' instance {lane} overlaps at cycle/residue {cycle}.";
+                return false;
             }
         }
         return true;

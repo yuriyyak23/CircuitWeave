@@ -25,11 +25,14 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
     internal Dictionary<string, int> RootStorage(IOperation? op) => TransactionLocalReceivers.Symbol(op) is { } symbol &&
         receivers.Locations.TryGetValue(symbol, out var storage) ? storage : throw Invalid();
 
+    internal sealed record BoundView(string Guard, IParameterSymbol Yes, IParameterSymbol No);
+
     internal string? Expression(IOperation op, Func<IOperation, string> lower,
-        Func<IOperation?, Dictionary<string, int>> storage, Func<IOperation, IParameterSymbol>? memory = null)
+        Func<IOperation?, Dictionary<string, int>> storage, Func<IOperation, IParameterSymbol>? memory = null,
+        Func<IOperation, BoundView?>? viewOf = null)
     {
         if (op is IInvocationOperation call && receivers.Updates.ContainsKey(call.TargetMethod))
-            return Call(call, lower, storage, memory) ?? throw Invalid();
+            return Call(call, lower, storage, memory, viewOf) ?? throw Invalid();
         if (op is IBinaryOperation { OperatorMethod: null, IsLifted: false,
             OperatorKind: BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr } binary)
         {
@@ -76,7 +79,8 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
     }
 
     internal string? Call(IInvocationOperation call, Func<IOperation, string> lowerArgument,
-        Func<IOperation?, Dictionary<string, int>> callerStorage, Func<IOperation, IParameterSymbol>? callerMemory = null)
+        Func<IOperation?, Dictionary<string, int>> callerStorage, Func<IOperation, IParameterSymbol>? callerMemory = null,
+        Func<IOperation, BoundView?>? callerView = null)
     {
         token.ThrowIfCancellationRequested();
         charge();
@@ -87,12 +91,15 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
             var edge = receivers.BindCall(call);
             var self = callerStorage(call.Instance);
             var objects = new Dictionary<IParameterSymbol, Dictionary<string, int>>(SymbolEqualityComparer.Default);
+            var choices = new Dictionary<ISymbol, BoundView>(SymbolEqualityComparer.Default);
             var memories = new Dictionary<IParameterSymbol, IParameterSymbol>(SymbolEqualityComparer.Default);
             var arguments = new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default);
             foreach (var actual in edge.Arguments)
             {
                 var formal = actual.Parameter ?? throw Invalid();
                 if (formal.Type.TypeKind == TypeKind.Class) objects.Add(formal, callerStorage(actual.Value));
+                else if (formal.Type is IArrayTypeSymbol && callerView?.Invoke(actual.Value) is { } captured)
+                    choices.Add(formal, captured);
                 else if (formal.Type is IArrayTypeSymbol)
                     memories.Add(formal, callerMemory is null ? receivers.Backing(actual.Value) : callerMemory(actual.Value));
                 else arguments.Add(formal, lowerArgument(actual.Value));
@@ -110,14 +117,24 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
             var memoryLocals = new Dictionary<ILocalSymbol, IParameterSymbol>(SymbolEqualityComparer.Default);
             IParameterSymbol Memory(IOperation op) =>
                 TransactionStorageIdentity.ResolveByteArray(op, memoryLocals, memories) ?? throw Invalid();
+            BoundView? Choice(IOperation op) => TransactionStorageIdentity.Lookup(op, choices);
+            string Read(IArrayElementReferenceOperation array)
+            {
+                if (array.Indices is not [var index]) throw Invalid();
+                string address = Lower(index);
+                if (Choice(array.ArrayReference) is not { } view)
+                    return readMemory(array, Memory(array.ArrayReference), address);
+                return Select(view.Guard, readMemory(array, view.Yes, address),
+                    readMemory(array, view.No, address), array.Type, array);
+            }
             int Slot(IFieldReferenceOperation f) => receivers.ResolveField(Storage(f.Instance), f.Field);
             var locals = new Dictionary<ILocalSymbol, string>(SymbolEqualityComparer.Default);
             BehavioralScalarExpressionLowerer? rhs = null;
             string Lower(IOperation op) => rhs!.Lower(op);
             rhs = new(emit, locals, arguments, token, expansionDepth: active.Count,
                 stateValues: op => op is IFieldReferenceOperation f ? fields[Slot(f)] : null,
-                loadMemory: array => array.Indices is [var index] ? readMemory(array, Memory(array.ArrayReference), Lower(index)) : throw Invalid(),
-                effectExpression: op => Expression(op, Lower, Storage, Memory));
+                loadMemory: Read,
+                effectExpression: op => Expression(op, Lower, Storage, Memory, Choice));
 
             var boolean = new BehavioralScalarType("bool", 1, false, true);
             string? JoinValue(string condition, Exit a, Exit b, IOperation origin) =>
@@ -143,7 +160,7 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
                 {
                     case IReturnOperation ret: return new(true, ret.ReturnedValue is { } returnedValue ? Lower(returnedValue) : null);
                     case IInvocationOperation nested:
-                        _ = Call(nested, Lower, Storage, Memory);
+                        _ = Call(nested, Lower, Storage, Memory, Choice);
                         return default;
                     case IVariableDeclaratorOperation { Symbol.RefKind: RefKind.None, Symbol.Type.TypeKind: TypeKind.Class,
                         Initializer.Value: { } receiver } alias:
@@ -151,7 +168,15 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
                         return default;
                     case IVariableDeclaratorOperation { Symbol.RefKind: RefKind.None, Symbol.Type: IArrayTypeSymbol,
                         Initializer.Value: { } source } alias:
-                        memoryLocals[alias.Symbol] = Memory(source);
+                        if (Choice(source) is { } copied) choices[alias.Symbol] = copied;
+                        else if (TransactionStorageIdentity.ResolveChoice(source, Memory) is { } view &&
+                            arguments.ContainsKey(view.Selector))
+                        {
+                            if (SymbolEqualityComparer.Default.Equals(view.Yes, view.No))
+                                memoryLocals[alias.Symbol] = view.Yes;
+                            else choices[alias.Symbol] = new(arguments[view.Selector], view.Yes, view.No);
+                        }
+                        else memoryLocals[alias.Symbol] = Memory(source);
                         return default;
                     case IVariableDeclaratorOperation { Initializer.Value: { } value } local:
                         locals[local.Symbol] = Lower(value);
@@ -162,10 +187,21 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
                         return default;
                     case ISimpleAssignmentOperation { IsRef: false, Target: IArrayElementReferenceOperation array } assign:
                         if (array.Indices is not [var index]) throw Invalid();
-                        var backing = Memory(array.ArrayReference);
+                        var selected = Choice(array.ArrayReference);
                         string address = Lower(index);
                         string data = Lower(assign.Value);
-                        writeMemory(array, backing, address, data, predicate);
+                        if (selected is null) writeMemory(array, Memory(array.ArrayReference), address, data, predicate);
+                        else
+                        {
+                            void WriteArm(IParameterSymbol backing, bool positive) =>
+                                OnPath(selected.Guard, positive, array, () =>
+                                {
+                                    writeMemory(array, backing, address, data, predicate);
+                                    return true;
+                                });
+                            WriteArm(selected.Yes, true);
+                            WriteArm(selected.No, false);
+                        }
                         return default;
                     case ISimpleAssignmentOperation { IsRef: false, Target: IFieldReferenceOperation field } assign:
                         fields[Slot(field)] = Lower(assign.Value);
@@ -210,10 +246,10 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
                     default: throw Invalid();
                 }
             }
-            Exit Split(IConditionalOperation branch, int depth, Func<Exit> yes, Func<Exit> no)
+            Exit Split(IOperation branch, int depth, Func<Exit> yes, Func<Exit> no)
             {
                 charge();
-                string condition = Lower(branch.Condition);
+                string condition = Lower(TransactionHelperFlow.Predicate(branch));
                 var before = fields.ToArray();
                 var priorLocals = new Dictionary<ILocalSymbol, string>(locals, SymbolEqualityComparer.Default);
                 var priorObjects = objectLocals.ToArray();

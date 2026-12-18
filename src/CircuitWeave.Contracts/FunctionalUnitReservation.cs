@@ -12,9 +12,71 @@ public sealed record FunctionalUnitReservation(string ResourceId, int Capacity, 
 
     public int ReservedCycles => Math.Max(Occupancy, IssueInterval);
 
+    /// <summary>Atomic occupancy check in one enabled-cycle domain. Use one
+    /// table per mutually exclusive phase, or a periodic table for overlap.</summary>
+    public sealed class Calendar
+    {
+        private readonly HashSet<(string Resource, int Instance, long Cycle)> occupied = [];
+        private readonly int? period;
+
+        public Calendar(int? initiationInterval = null)
+        {
+            if (initiationInterval is <= 0) throw new ArgumentOutOfRangeException(nameof(initiationInterval));
+            period = initiationInterval;
+        }
+
+        /// <summary>Choose the earliest available cycle, then the lowest instance.
+        /// A fixed launch (including atomic writes) has a singleton window.</summary>
+        public bool TryPlace(FunctionalUnitReservation pool, int earliest, int latest,
+            CancellationToken token, out int launch, out int instance)
+        {
+            launch = instance = -1;
+            token.ThrowIfCancellationRequested();
+            if (pool.Instance != 0 || !pool.Feasible || earliest < 0 || latest < earliest ||
+                period is int ii && pool.ReservedCycles > ii) return false;
+            long last = period is int p ? Math.Min(latest, (long)earliest + p - 1) : latest;
+            for (long cycle = earliest; cycle <= last; cycle++)
+            for (int lane = 0; lane < pool.Capacity; lane++)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!TryReserve(pool with { Instance = lane }, (int)cycle, out _)) continue;
+                launch = (int)cycle;
+                instance = lane;
+                return true;
+            }
+            return false;
+        }
+
+        public bool TryReserve(FunctionalUnitReservation binding, int launch, out long conflict)
+        {
+            conflict = -1;
+            if (!binding.Feasible || launch < 0 || period is int ii && binding.ReservedCycles > ii)
+                return false;
+            long Cycle(int offset) => period is int p ? ((long)launch + offset) % p : (long)launch + offset;
+            for (int offset = 0; offset < binding.ReservedCycles; offset++)
+            {
+                long cycle = Cycle(offset);
+                if (!occupied.Contains((binding.ResourceId, binding.Instance, cycle))) continue;
+                conflict = cycle;
+                return false;
+            }
+            for (int offset = 0; offset < binding.ReservedCycles; offset++)
+                occupied.Add((binding.ResourceId, binding.Instance, Cycle(offset)));
+            return true;
+        }
+    }
+
     public int ReadyCycle(int launch)
     {
         if (!Feasible || launch < 0) throw new InvalidDataException("Invalid functional unit reservation.");
-        return checked(launch + ResultLatency);
+        return ResultReadyAt(launch, ResultLatency);
+    }
+
+    // Shared by fixed issue, RAM commit planning and registered memory reads.
+    public static int ResultReadyAt(int launch, int latency)
+    {
+        if (launch < 0 || latency < 0)
+            throw new InvalidDataException("Invalid launch cycle or result latency.");
+        return checked(launch + latency);
     }
 }
