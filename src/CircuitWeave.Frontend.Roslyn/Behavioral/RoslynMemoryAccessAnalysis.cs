@@ -110,7 +110,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
         if (model.GetOperation(loop, token) is not IForLoopOperation
             {
                 Before: [IVariableDeclarationGroupOperation { Declarations: [ { Declarators: [var init] } ] }],
-                Condition: IBinaryOperation { OperatorKind: BinaryOperatorKind.LessThan, OperatorMethod: null,
+                Condition: IBinaryOperation { OperatorKind: BinaryOperatorKind.LessThan or BinaryOperatorKind.LessThanOrEqual,
+                    IsLifted: false, OperatorMethod: null,
                     LeftOperand: ILocalReferenceOperation left } comparison,
                 AtLoopBottom: [IExpressionStatementOperation { Operation: IIncrementOrDecrementOperation
                     { Kind: OperationKind.Increment, OperatorMethod: null, Target: ILocalReferenceOperation step } }]

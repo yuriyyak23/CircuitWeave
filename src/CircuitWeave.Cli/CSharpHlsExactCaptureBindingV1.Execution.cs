@@ -243,7 +243,7 @@ internal static partial class CSharpHlsExactCaptureBindingV1
             Require("compiler", c.CompilerSha256, id);
             Require("project", Value("projectSha256"), id, 32);
             Require("assets", Value("assetsSha256"), id, 128);
-            Require("response", launch.ResponseSha256, id, 2);
+            long responseLength = Require("response", launch.ResponseSha256, id, 2);
             string targetPin = launch.TargetInputReceiptSha256;
             long targetLength = Require("targetReceipt", targetPin, id, 2);
             if (scoped || cursor < statement.Raw.Length && statement.Raw[cursor]?.Role == "targetArtifact")
@@ -304,10 +304,22 @@ internal static partial class CSharpHlsExactCaptureBindingV1
             }
             if (cursor >= statement.Raw.Length || statement.Raw[cursor] is not { } generated)
                 throw Invalid("generated receipt");
-            Require("generatedReceipt", generated.Sha256, id, 32);
+            long generatedLength = Require("generatedReceipt", generated.Sha256, id, 32);
             string logPin = Value("cscLogSha256");
             long logLength = Require("launchLog", logPin, id, 4);
             if (!scoped) continue;
+            var receiptBytes = ReadPinned(Artifact(generated.Sha256), generated.Sha256, 32 * MiB, "generated receipt");
+            if (receiptBytes.LongLength != generatedLength) throw Invalid("generated receipt length");
+            using var receiptDoc = JsonDocument.Parse(receiptBytes, new JsonDocumentOptions { AllowDuplicateProperties = false });
+            var generatedReceipt = receiptDoc.RootElement;
+            if (generatedReceipt.GetProperty("schema").GetString() != "hybridcpu.csc-generated-output-capture/v1" ||
+                generatedReceipt.GetProperty("qualification").GetString() != "DiagnosticOnly" ||
+                generatedReceipt.GetProperty("admission").GetString() != "NotAdmitted" ||
+                generatedReceipt.GetProperty("childExitCode").GetInt32() != 0 ||
+                generatedReceipt.GetProperty("executablePath").GetString() != imagePath ||
+                generatedReceipt.GetProperty("executableSha256").GetString() != c.CompilerSha256 ||
+                generatedReceipt.GetProperty("responseSha256").GetString() != launch.ResponseSha256)
+                throw Invalid("generated receipt launch identity");
             var log = ReadPinned(Artifact(logPin), logPin, 4 * MiB, "launch log");
             if (log.LongLength != logLength) throw Invalid("launch log length");
             using var lines = new StringReader(new UTF8Encoding(false, true).GetString(log));
@@ -317,30 +329,78 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                 using var entry = JsonDocument.Parse(lines.ReadLine() ?? throw Invalid("short launch log"),
                     new JsonDocumentOptions { AllowDuplicateProperties = false });
                 var record = entry.RootElement;
+                string kind = line switch { 0 => "launch", 1 => "response-snapshot", _ => "result" };
+                if (record.GetProperty("schema").GetString() != "hybridcpu.csc-launch-probe/v1" ||
+                    record.GetProperty("record").GetString() != kind ||
+                    record.GetProperty("runId").GetString() != launch.LaunchRunId)
+                    throw Invalid("launch log schema, order or run");
+                if (line > 0 && (record.GetProperty("responseSha256").GetString() != launch.ResponseSha256 ||
+                    record.GetProperty("responseBytes").GetInt64() != responseLength) ||
+                    line == 1 && !record.GetProperty("sourceHeldReadOnlyUntilChildExit").GetBoolean())
+                    throw Invalid("launch response snapshot");
                 var timestamp = record.GetProperty("timestampUtc").GetDateTimeOffset();
                 if (timestamp.Offset != TimeSpan.Zero || timestamp < previous || timestamp > i.ObservationFinishedUtc)
                     throw Invalid("launch timestamp");
                 previous = timestamp;
-                if (line == 0 && (record.GetProperty("targetExecutablePath").GetString() != imagePath ||
+                if (line == 0 && (record.GetProperty("nodeKey").GetString() != id ||
+                    record.GetProperty("buildRunId").GetString() != c.BuildRunId ||
+                    record.GetProperty("probePid").GetInt64() != generatedReceipt.GetProperty("probePid").GetInt64() ||
+                    record.GetProperty("probeSha256").GetString() != c.ProbeSha256 ||
+                    record.GetProperty("targetExecutableSha256").GetString() != c.CompilerSha256 ||
+                    record.GetProperty("expectedExecutableSha256").GetString() != c.CompilerSha256 ||
+                    !record.GetProperty("targetPathPinMatched").GetBoolean() ||
+                    !record.GetProperty("targetHashPinMatched").GetBoolean() ||
+                    !record.GetProperty("targetInputCaptureEnabled").GetBoolean() ||
+                    record.GetProperty("targetExecutablePath").GetString() != imagePath ||
                     record.GetProperty("stdio").GetString() != "no-inherited-handles" ||
                     record.GetProperty("environment").GetString() != "allowlist-private-temp"))
                     throw Invalid("launch isolation");
                 if (line != 2) continue;
-                if (record.GetProperty("generatedOutputCaptureStatus").GetString() != "Captured" ||
+                if (record.GetProperty("status").GetString() != "Exited" ||
+                    !record.GetProperty("childStarted").GetBoolean() ||
+                    record.GetProperty("childPid").GetInt64() != generatedReceipt.GetProperty("childPid").GetInt64() ||
+                    record.GetProperty("targetInputCaptureStatus").GetString() != "Captured" ||
+                    record.GetProperty("targetInputCaptureSha256").GetString() != targetPin ||
+                    record.GetProperty("compilerOutputCaptureStatus").GetString() != "Captured" ||
+                    record.GetProperty("generatedOutputCaptureStatus").GetString() != "Captured" ||
                     record.GetProperty("generatedOutputReceiptSha256").GetString() != generated.Sha256 ||
                     record.GetProperty("childExitCode").GetInt32() != 0 ||
                     record.GetProperty("verifiedAppContainerSid").GetString() != options["--observer-appcontainer-sid"] ||
                     !record.GetProperty("childProcessTreeExitConfirmed").GetBoolean())
                     throw Invalid("scoped compiler completion");
+                var files = generatedReceipt.GetProperty("files");
+                var pins = record.GetProperty("generatedOutputPins");
+                if (files.GetArrayLength() != pins.GetArrayLength()) throw Invalid("generated output count");
+                int index = 0;
+                var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var file in files.EnumerateArray())
+                {
+                    var item = pins[index++];
+                    var path = item.GetProperty("path").GetString();
+                    var digest = item.GetProperty("sha256").GetString();
+                    long length = item.GetProperty("bytes").GetInt64();
+                    if (string.IsNullOrWhiteSpace(path) || !paths.Add(path) ||
+                        file.GetProperty("path").GetString()?.Replace('\\', '/') != path ||
+                        length < 0 || file.GetProperty("bytes").GetInt64() != length ||
+                        digest is null || !Pin(digest) || file.GetProperty("sha256").GetString() != digest)
+                        throw Invalid("generated file inventory");
+                }
+                var roles = new HashSet<string>(StringComparer.Ordinal);
                 var outputs = record.GetProperty("compilerOutputPins");
                 if (outputs.GetArrayLength() is < 1 or > 2) throw Invalid("compiler output count");
                 int ordinal = 0;
                 foreach (var output in outputs.EnumerateArray())
                 {
+                    var role = output.GetProperty("role").GetString();
+                    var path = output.GetProperty("path").GetString();
+                    if (output.EnumerateObject().Count() != 4 || role is not ("out" or "refout") ||
+                        !roles.Add(role) || string.IsNullOrWhiteSpace(path) || !paths.Add(path))
+                        throw Invalid("compiler output identity");
                     string digest = output.GetProperty("sha256").GetString() ?? throw Invalid("output digest");
                     if (Require(ordinal++ == 0 ? "compilerOutput0" : "compilerOutput1", digest, id, 128) !=
                         output.GetProperty("bytes").GetInt64()) throw Invalid("compiler output length");
                 }
+                if (!roles.Contains("out")) throw Invalid("missing compiler assembly");
             }
             if (lines.ReadLine() is not null) throw Invalid("extra launch records");
         }

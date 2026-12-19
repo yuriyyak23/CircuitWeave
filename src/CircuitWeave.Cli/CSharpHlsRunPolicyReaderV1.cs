@@ -77,6 +77,17 @@ internal static class CSharpHlsRunPolicyReaderV1
         string RunId, string SnapshotSha256, string PolicySha256, bool CandidatePermitted,
         IReadOnlyList<PolicyEvidence> Checks);
 
+    private static DiagnosticReason? ExpectedReason(string id) => id switch
+    {
+        "compile-inputs" => DiagnosticReason.RequiredInput,
+        "byte-identity" or "request-sha256" => DiagnosticReason.Integrity,
+        "isolation" or "process-isolation" => DiagnosticReason.Isolation,
+        "typed-semantics" or "root-ownership" or "hwir-legality" => DiagnosticReason.Semantic,
+        "engineering-session-lock" or "independent-provenance" => DiagnosticReason.Provenance,
+        "independent-qualification" or "qualification" => DiagnosticReason.Qualification,
+        _ => null
+    };
+
     internal static PolicyDecision Evaluate(ValidationMode mode, Session session,
         IReadOnlyList<PolicyEvidence> evidence)
     {
@@ -94,19 +105,10 @@ internal static class CSharpHlsRunPolicyReaderV1
             throw new InvalidDataException("Invalid policy evidence.");
         var supplied = evidence.ToDictionary(x => x.Id, StringComparer.Ordinal);
         foreach (string id in required)
-            supplied.TryAdd(id, new(id, ExpectedReason(id), CheckOutcome.NotRun));
+            supplied.TryAdd(id, new(id, ExpectedReason(id) ??
+                throw new InvalidDataException("Unregistered mandatory check."), CheckOutcome.NotRun));
         if (supplied.Count > MaximumRows) throw new InvalidDataException("Too many policy checks.");
         var ordered = supplied.Values.OrderBy(x => x.Id, StringComparer.Ordinal).ToArray();
-        static DiagnosticReason ExpectedReason(string id) => id switch
-        {
-            "compile-inputs" => DiagnosticReason.RequiredInput,
-            "byte-identity" or "request-sha256" => DiagnosticReason.Integrity,
-            "isolation" => DiagnosticReason.Isolation,
-            "root-ownership" or "hwir-legality" => DiagnosticReason.Semantic,
-            "engineering-session-lock" => DiagnosticReason.Provenance,
-            "independent-qualification" => DiagnosticReason.Qualification,
-            _ => throw new InvalidDataException("Unknown required policy check.")
-        };
         // Check the identity and reason of every supplied observation before it
         // contributes to a decision, including optional observations.
         if (ordered.Any(x => x.Reason != ExpectedReason(x.Id)))
@@ -188,20 +190,10 @@ internal static class CSharpHlsRunPolicyReaderV1
             refusal = PolicyRefusal.ResultSessionMismatch;
             return false;
         }
-        // A syntactically valid diagnostic pair may contain missing or refused
-        // checks. Only the same mode-specific decision can resolve a bound pair.
-        try
-        {
-            var decision = Evaluate(requestedMode, resolution.Session, resolution.Result.Checks
-                .Select(check => new PolicyEvidence(check.Id, check.Reason, check.Outcome)).ToArray());
-            if (decision.CandidatePermitted && decision.EffectiveMode == resolution.EffectiveMode &&
-                resolution.Result.Stages.All(stage => stage.Outcome is StageOutcome.Passed or StageOutcome.NotRun))
-                return true;
-        }
-        catch (InvalidDataException)
-        {
-            // Unknown check identities and mismatched reasons fail the bound read.
-        }
+        // Binding diagnostics cannot establish execution or authorize publication.
+        // Missing mandatory checks and failed stages remain visible to the caller.
+        if (resolution.Result.Checks.All(check => ExpectedReason(check.Id) == check.Reason))
+            return true;
         resolution = null;
         refusal = PolicyRefusal.InvalidResultEnvelope;
         return false;
@@ -302,7 +294,7 @@ internal static class CSharpHlsRunPolicyReaderV1
                 !String(root, "effectiveMode", out string effective) || !String(root, "snapshotSha256", out string digest) ||
                 !String(root, "producerId", out string producer) || !String(root, "semanticProfile", out string profile) ||
                 !String(root, "disposition", out string disposition) || disposition != "CandidateOnly" ||
-                !Modes.Contains(requested) || effective != expected.RequestedMode ||
+                !Modes.Contains(requested) || !Sha256(digest) || effective != expected.RequestedMode ||
                 new Session(run, requested, digest, producer, profile) != expected ||
                 !Checks(root.GetProperty("checks"), effective, out var checks) ||
                 !Stages(root.GetProperty("stageResults"), out var stages))
@@ -319,6 +311,10 @@ internal static class CSharpHlsRunPolicyReaderV1
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(checks);
         ArgumentNullException.ThrowIfNull(stages);
+        if (checks.Count > MaximumRows || stages.Count > MaximumRows ||
+            stages.Any(stage => stage.Id is not { Length: > 0 and <= MaximumStringLength }) ||
+            checks.Any(check => ExpectedReason(check.Id) != check.Reason))
+            throw new InvalidDataException("Invalid check registration or result size.");
         byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(new
         {
             schemaVersion = Schema,
@@ -371,7 +367,7 @@ internal static class CSharpHlsRunPolicyReaderV1
         return text.Length > 0 && text.Length <= MaximumStringLength && text.Trim() == text;
     }
 
-    private static bool Sha256(string value) => value.Length == 64 && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+    private static bool Sha256(string? value) => value is { Length: 64 } && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
 
     private static bool Checks(JsonElement value, string mode, out IReadOnlyList<(string Id, DiagnosticReason Reason, CheckOutcome Outcome)> checks)
     {

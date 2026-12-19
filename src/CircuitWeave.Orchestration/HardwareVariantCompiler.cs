@@ -398,23 +398,11 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
     private sealed class BatchBir(HardwareSemanticGraph graph)
     {
         internal readonly Lazy<byte[]> Semantic = new(() => SemanticCheckpointCodec.Encode(graph));
-        private PreparedHardwareSchedule? lastPlan;
-        private byte[]? lastEncoding;
-
-        // A batch is enumerated serially. Only the exact prepared instance
-        // may reuse its private encoding, never a matching target name.
-        internal byte[] EncodeArchitecture(PreparedHardwareSchedule plan, CancellationToken token)
-        {
-            token.ThrowIfCancellationRequested();
-            if (ReferenceEquals(lastPlan, plan) && lastEncoding is not null) return lastEncoding;
-            lastPlan = null;
-            lastEncoding = null;
-            var encoded = ArchitectureCheckpointCodec.Encode(plan);
-            token.ThrowIfCancellationRequested();
-            if (encoded.Length <= 16 * 1024 * 1024)
-                (lastPlan, lastEncoding) = (plan, encoded);
-            return encoded;
-        }
+        // At most one key per request (64). Never keep a batch of potentially
+        // large designs alive solely for replay after preflight.
+        internal readonly Dictionary<string, WeakReference<PreparedHardwareSchedule>> Prepared = new(StringComparer.Ordinal);
+        internal readonly CompilerStageGraph Prefix = SemanticStages(graph);
+        internal readonly ArchitectureCheckpointCodec.BatchEncoding Encoding = new();
         private byte[]? payload;
         internal byte[] Payload => payload ??= EncodeBir(Semantic.Value);
     }
@@ -542,18 +530,18 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
         }
         // Check all supplied problems and certificates before the first store
         // write or yield. Solver results are checked when the solver returns.
-        var bir = SemanticStages(graph).Keys[^1];
+        var semantic = new BatchBir(graph);
+        var bir = semantic.Prefix.Keys[^1];
         foreach (var request in variants)
         {
             token.ThrowIfCancellationRequested();
             if (request.StopAfter == CompilerStep.Bir) continue;
-            var prepared = await graph.PrepareAsync(scheduling, request.Constraints, bir, token).ConfigureAwait(false);
+            var prepared = await graph.PrepareAsync(scheduling, request.Constraints, bir, token, semantic.Prepared).ConfigureAwait(false);
             if (request.Certificate is { } supplied)
                 FixedPipelinePlan.ValidateSchedule(prepared.Problem, supplied);
         }
         // One batch owns the immutable semantic payload. Each variant still admits
         // its own constraints, verifies certificates and retains its own stage pins.
-        var semantic = new BatchBir(graph);
         foreach (var variant in variants)
         {
             token.ThrowIfCancellationRequested();
@@ -593,7 +581,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
         try
         {
             if (batchSemantic is null) ValidateVariant(graph, request, discover);
-            stages = SemanticStages(graph);
+            stages = batchSemantic?.Prefix ?? SemanticStages(graph);
 
             var clock = new HwSequentialClockIntent(request.ModuleName, c.ClockPort, HwClockEdge.Rising,
                 new(c.ResetPort, HwResetKind.Synchronous, HwResetPolarity.ActiveHigh, c.OutputResetBits), c.EnablePort, null);
@@ -695,16 +683,16 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             architectureInputs ??= ArchitectureInputs();
             if (checkpoint?.ArchitectureInputs is { } pinnedInputs && pinnedInputs != architectureInputs)
                 throw new InvalidDataException("Checkpoint architecture differs from the current constraints or target.");
-            var prepared = await graph.PrepareAsync(scheduling, c, stages.Keys[^1], token).ConfigureAwait(false);
+            var prepared = await graph.PrepareAsync(scheduling, c, stages.Keys[^1], token, batchSemantic?.Prepared).ConfigureAwait(false);
             if (checkpoint?.Architecture is { } retainedArchitecture)
             {
                 // A canonical, internally consistent schedule problem can still belong
                 // to another root set. Recompose from the admitted projections once.
-                prepared = ArchitectureCheckpointCodec.Reopen(retainedArchitecture, prepared, token);
+                prepared = ArchitectureCheckpointCodec.Reopen(retainedArchitecture, prepared, token, batchSemantic?.Encoding);
             }
             byte[]? architecture = checkpoint?.Architecture;
             if (stageStore is not null)
-                architecture ??= batchSemantic?.EncodeArchitecture(prepared, token) ?? ArchitectureCheckpointCodec.Encode(prepared);
+                architecture ??= batchSemantic?.Encoding.EncodeArchitecture(prepared, token) ?? ArchitectureCheckpointCodec.Encode(prepared);
             stages = stages.Add(CompilerStep.Architecture, new { request.Target, graph.ImplementationId, Model = HwClockedProfiles.FixedPipeline,
                 Clock = clock, request.DedicatedForwarding, Sharing = "exact-same-cycle/v1", prepared.ConditionalUnits, c.PeriodPicoseconds,
                 Timing = c.Timing.OrderBy(t => t.Signature, StringComparer.Ordinal),

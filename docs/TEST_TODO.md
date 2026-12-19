@@ -2,6 +2,15 @@
 Очередь отражает незакрытые production-проверки. Статусы относятся только к перечисленным локальным срезам; компиляция исходников в памяти не считается запуском тестов или доказательством runtime-поведения. Ни одна из проверок ниже не означает независимую верификацию RTL.
 - R4-F27, отдельный поток Host. Через штатные `RunAsync` и stage-only API подать одинаковый stage-only preview с `ResumeCheckpoint`. Ожидать отказ публикации и сохранение прежнего manifest в `RunAsync`, допустимую stage-only операцию с валидными pins в предназначенном API и отдельную проверку полной resume-публикации. Host в текущий прогон Core не входил.
 
+## Core 4.0 · SDK и контракты от 19.12.2026
+
+База по refs 1d4f5d51. [Контракты и передача HB](current/CORE_AD_HANDOFF_20261219.md). Проверки ниже имеют статус NotRun.
+
+- Проверить bound reader с диагностикой CandidateOnly и отказами стадий, подмену reason и попытку засчитать process-isolation вместо isolation. Проверить отдельный отказ CWHLS2010 во всех explicit modes.
+- Сопоставить новый запуск HB v2 с launch log, generated receipt, ordered compiler outputs, перестановкой ролей, заменой PID, run и длины response. Для retention проверить дубликаты roots, связанные пути и отзыв live ownership.
+- Сопоставить C# и BIR для i <= bound при 0, 255, 256, byte и masked int. Проверить максимальный адрес и отказы mutable limits. Проверить batch A/B/A с отменой и неверным последним сертификатом, повторное открытие и канонические байты.
+- Проверить совпадение elastic sidecar при replay, смену глубины и сброс под backpressure. Сопоставить RAM v2 при разных tool, constraints и отсутствующих измерениях.
+
 ## upd6 §34 · Semantic Core и проверка индексов в cyclic BIR
 
 17.12.2026, сеанс 3037. Roslyn 5.9 Emit в памяти успешно скомпилировал 19 production-сборок portable CLI по снимку 387 исходников C# и 19 csproj, включая Frontend.Abstractions (6 исходников), Frontend.Roslyn (93), Orchestration (45) и CLI (83). Digest по методике сеанса 25029 — `db71d6a9d5a13fdc29507809ec82dd0a19cf09292b0c506e9e6f354fe7197b0f`. При повторном чтении 406 входов расхождений нет. Использованы .NET 11.0.1 reference pack, CodeAnalysis из SDK 11.0.101, Preview и синтетические implicit usings. Без MSBuild, генераторов, анализаторов, Bridge compat, HardwareBridge, Studio, Templates, тестовых проектов, тестовых исходников и запуска программ. В общем дереве HEAD менялся, срез идентифицируется digest.

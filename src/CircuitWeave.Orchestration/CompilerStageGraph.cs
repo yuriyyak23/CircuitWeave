@@ -63,7 +63,8 @@ public sealed class HardwareSemanticGraph
     }
 
     internal async Task<PreparedHardwareSchedule> PrepareAsync(HardwareSchedulingStages stages,
-        HardwareScheduleRequest constraints, CompilerStageKey bir, CancellationToken token)
+        HardwareScheduleRequest constraints, CompilerStageKey bir, CancellationToken token,
+        Dictionary<string, WeakReference<PreparedHardwareSchedule>>? batch = null)
     {
         // The legacy joint-result certificate also binds the specific request envelope.
         // Forwarding policy changes physical storage only. Both variants can share
@@ -73,13 +74,20 @@ public sealed class HardwareSemanticGraph
         lock (_gate)
         {
             token.ThrowIfCancellationRequested();
-            if (_prepared is { } hit && hit.Key == key) return hit.Problem;
+            if (batch is not null && batch.TryGetValue(key, out var previous) &&
+                previous.TryGetTarget(out var existing)) return existing;
+            if (_prepared is { } hit && hit.Key == key)
+            {
+                if (batch is not null) batch[key] = new(hit.Problem);
+                return hit.Problem;
+            }
         }
         var prepared = await stages.PrepareAsync(this, constraints, token).ConfigureAwait(false);
         lock (_gate)
         {
             token.ThrowIfCancellationRequested();
             _prepared = (key, prepared);
+            if (batch is not null) batch[key] = new(prepared);
         }
         return prepared;
     }

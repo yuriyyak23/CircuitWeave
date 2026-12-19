@@ -62,7 +62,7 @@ internal static class TransactionLoopBound
         BehavioralInstruction Definition(BehavioralFunctionBodyBlock block, string id) =>
             block.Instructions.SingleOrDefault(i => i.Result == id) ?? throw Invalid();
         var comparison = Definition(header, header.Condition ?? throw Invalid());
-        if (comparison.Opcode != BehavioralOpcode.LessThan || comparison.Operands is not [var left, var right] ||
+        if (comparison.Opcode is not (BehavioralOpcode.LessThan or BehavioralOpcode.LessThanOrEqual) || comparison.Operands is not [var left, var right] ||
             !comparison.Type.IsBoolean || comparison.Type.Width != 1 ||
             comparison.Type.ClrType is not ("bool" or "global::System.Boolean")) throw Invalid();
         var arguments = body.BlockArguments.ToDictionary(p => (p.BlockId, p.Id));
@@ -135,7 +135,7 @@ internal static class TransactionLoopBound
             owner == header && bound.EffectOrder >= comparison.EffectOrder) throw Invalid();
         int? input = null;
         int iterations;
-        if (bound.Opcode == BehavioralOpcode.Constant && bound.ConstantBits is { } bits && bits > 0 && bits <= 256)
+        if (bound.Opcode == BehavioralOpcode.Constant && bound.ConstantBits is { } bits && bits <= 256)
             iterations = (int)bits;
         else if (bound is { Opcode: BehavioralOpcode.Convert, ConversionKind: BehavioralConversionKind.ZeroExtend,
                      Operands: [var source] } && Definition(owner, source) is { Opcode: BehavioralOpcode.Argument,
@@ -160,6 +160,8 @@ internal static class TransactionLoopBound
             iterations = (int)mask;
         }
         else throw Invalid();
+        if (comparison.Opcode == BehavioralOpcode.LessThanOrEqual) iterations++;
+        if (iterations is < 1 or > 256) throw Invalid();
         int derivedMaximum = 1 + (iterations + 1) * blocks.Count;
         if (maximum is not null && maximum != derivedMaximum) throw Invalid();
 

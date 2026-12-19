@@ -45,14 +45,36 @@ internal static class ArchitectureCheckpointCodec
         return bytes;
     }
 
-    internal static PreparedHardwareSchedule Reopen(byte[] bytes, PreparedHardwareSchedule admitted, CancellationToken token)
+    internal sealed class BatchEncoding
+    {
+        private PreparedHardwareSchedule? lastPlan;
+        private byte[]? lastEncoding;
+
+        // A batch is enumerated serially. Only the exact prepared instance
+        // may reuse its private encoding, never a matching target name.
+        internal byte[] EncodeArchitecture(PreparedHardwareSchedule plan, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            if (ReferenceEquals(lastPlan, plan) && lastEncoding is not null) return lastEncoding;
+            lastPlan = null;
+            lastEncoding = null;
+            var encoded = Encode(plan);
+            token.ThrowIfCancellationRequested();
+            if (encoded.Length <= 16 * 1024 * 1024)
+                (lastPlan, lastEncoding) = (plan, encoded);
+            return encoded;
+        }
+    }
+
+    internal static PreparedHardwareSchedule Reopen(byte[] bytes, PreparedHardwareSchedule admitted,
+        CancellationToken token, BatchEncoding? batch = null)
     {
         ArgumentNullException.ThrowIfNull(bytes);
         token.ThrowIfCancellationRequested();
         if (bytes.Length is < 1 or > MaximumBytes) throw new InvalidDataException("Invalid checkpoint size.");
         // Equality to the canonical encoding of the independently composed
         // problem checks both lineage and encoding.
-        if (!bytes.AsSpan().SequenceEqual(Encode(admitted)))
+        if (!bytes.AsSpan().SequenceEqual(batch?.EncodeArchitecture(admitted, token) ?? Encode(admitted)))
             throw new InvalidDataException("Architecture checkpoint differs from the admitted BIR composition.");
         token.ThrowIfCancellationRequested();
         // The exact canonical bytes were produced from this independently admitted

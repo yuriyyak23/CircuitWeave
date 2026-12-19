@@ -61,9 +61,10 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
             }
             limit = definition.Value;
         }
-        return limit switch
+        bool inclusive = conditionBlock.BranchValue is IBinaryOperation { OperatorKind: BinaryOperatorKind.LessThanOrEqual };
+        int upper = limit switch
         {
-            { ConstantValue: { HasValue: true, Value: int n } } when n is > 0 and <= 256 => n,
+            { ConstantValue: { HasValue: true, Value: int n } } when n is >= 0 and <= 256 => n,
             IConversionOperation { IsImplicit: true, IsChecked: false, OperatorMethod: null,
                 Operand: IParameterReferenceOperation { Parameter.Type.SpecialType: SpecialType.System_Byte } } => byte.MaxValue,
             IBinaryOperation { OperatorKind: BinaryOperatorKind.And, OperatorMethod: null, IsLifted: false,
@@ -72,8 +73,11 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
             IBinaryOperation { OperatorKind: BinaryOperatorKind.And, OperatorMethod: null, IsLifted: false,
                 RightOperand: IParameterReferenceOperation { Parameter.Type.SpecialType: SpecialType.System_Int32 },
                 LeftOperand.ConstantValue: { HasValue: true, Value: int mask } } when mask is > 0 and <= 256 => mask,
-            _ => 0
+            _ => -1
         };
+        // Keep unknown limits distinct from the valid singleton range 0..0.
+        int trips = upper + (inclusive ? 1 : 0);
+        return trips is >= 1 and <= 256 ? trips : 0;
     }
 
     internal static TransactionFsmBir? Build(ControlFlowGraph graph, IMethodSymbol method,
@@ -98,8 +102,8 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                 loop.Incrementors.Count != 1 || loop.Condition is null)
             { refusal = "Loop must declare one induction local, initialize it, and increment it once."; return null; }
             if (loop.Condition is not BinaryExpressionSyntax condition ||
-                condition.Kind() != SyntaxKind.LessThanExpression)
-            { refusal = "Loop condition must be induction < bound."; return null; }
+                condition.Kind() is not (SyntaxKind.LessThanExpression or SyntaxKind.LessThanOrEqualExpression))
+            { refusal = "Loop condition must be induction < bound or induction <= bound."; return null; }
             BasicBlock[] blocks = graph.Blocks.Where(b => b.Kind == BasicBlockKind.Block).OrderBy(b => b.Ordinal).ToArray();
             if (blocks.Length is < 1 or > 64 || graph.Blocks.Any(b => b.Kind is not (BasicBlockKind.Entry or BasicBlockKind.Exit or BasicBlockKind.Block)))
             { refusal = "CFG exceeds the transaction BIR block limit or contains unsupported regions."; return null; }
@@ -116,7 +120,8 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
             if (backEdges.Count != 1)
             { refusal = "CFG must contain exactly one regular loop backedge."; return null; }
             BasicBlock? conditionBlock = blocks.SingleOrDefault(b => b.BranchValue is IBinaryOperation
-                { OperatorKind: BinaryOperatorKind.LessThan, OperatorMethod: null,
+                { OperatorKind: BinaryOperatorKind.LessThan or BinaryOperatorKind.LessThanOrEqual,
+                    IsLifted: false, OperatorMethod: null,
                     LeftOperand: ILocalReferenceOperation inductionReference } &&
                 b.BranchValue.Syntax.Span == condition.Span &&
                 inductionReference.Local.DeclaringSyntaxReferences is [var declarationSite] &&

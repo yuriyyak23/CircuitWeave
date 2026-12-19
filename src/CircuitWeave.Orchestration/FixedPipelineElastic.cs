@@ -47,8 +47,35 @@ public sealed class ElasticHandshakePlan
     public string EnablePort { get; }
     public string ResetPort { get; }
     public ImmutableArray<HwPortContract> Ports { get; }
+
+    /// <summary>Canonical SDK sidecar for this exact emission. Structural counts
+    /// describe the output wrapper and do not assert measured latency or II.</summary>
+    public byte[] EncodeCheckpoint() => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
+    {
+        schema = "circuitweave.fixed-pipeline-elastic/v1",
+        architectureSha256 = ArchitectureSha256,
+        invocation = Invocation.ToString("D"), requestSha256 = RequestSha256, snapshotSha256 = SnapshotSha256,
+        coreHwirSha256 = HwirSha256, canonicalHwirDigest = CanonicalHwirDigest,
+        coreRtlSha256 = RtlSha256, wrapperSha256 = WrapperSha256,
+        coreModule = CoreModule, wrapperModule = WrapperModule, enablePort = EnablePort, resetPort = ResetPort,
+        validStages = ValidStages, ports = Ports, outputStages = OutputStages,
+        outputRegisterBits = OutputRegisterBits, unstalledEdges = LatencyEnabledEdges, maximumInflight = MaximumInflight
+    });
+
+    public required string WrapperSha256 { get; init; }
     /// <summary>Number of independently stalled result tuple registers after the core.</summary>
     public int OutputStages { get; internal init; }
+    // The architecture key excludes the run, request transport and emitted bytes.
+    // The persisted record below binds both emissions and the exact invocation.
+    public string ArchitectureSha256 => CompilerStageGraph.Hash("fixed-pipeline-elastic/v1", new
+    {
+        CanonicalHwirDigest, CoreModule, WrapperModule, EnablePort, ResetPort, ValidStages, Ports, OutputStages
+    });
+
+    public long OutputRegisterBits => checked(OutputStages * Ports
+        .Where(p => p.Direction == HwPortDirection.Output && p.Name != "in_ready")
+        .Sum(p => (long)p.Type.Width));
+
     public bool RegisteredOutput => OutputStages != 0;
     public int LatencyEnabledEdges => ValidStages.Length + OutputStages;
     public int MaximumInflight => LatencyEnabledEdges;
@@ -117,19 +144,16 @@ internal static class FixedPipelineElastic
         if (!coreRtl.SequenceEqual(Encoding.UTF8.GetBytes(emitted)))
             throw new InvalidDataException("Core RTL differs from the validated backend emission.");
 
-        var plan = new ElasticHandshakePlan(compilation.Invocation, request, snapshot,
-            candidate.HwirSha256, design.CanonicalDigest, digest, module.Name, wrapperModule,
-            enable, resetPort.Name, pipeline.ValidStages,
-            [.. module.Ports.Where(p => p.Name != enable),
+        ImmutableArray<HwPortContract> wrapperPorts = [.. module.Ports.Where(p => p.Name != enable),
                 new HwPortContract("out_ready", HwPortDirection.Input, new(1),
                     ClockDomain: port[HwClockedProfiles.ValidOutput].ClockDomain),
                 new HwPortContract("in_ready", HwPortDirection.Output, new(1),
-                    ClockDomain: port[HwClockedProfiles.ValidInput].ClockDomain)]) { OutputStages = outputStages };
+                    ClockDomain: port[HwClockedProfiles.ValidInput].ClockDomain)];
 
         static string Escape(string id) => "\\" + id + " ";
         string Declaration(HwPortContract p) =>
             $"{(p.Direction == HwPortDirection.Input ? "input" : "output")} logic {(p.Type.Signedness == HwSignedness.Signed ? "signed " : "")}{(p.Type.Width == 1 ? "" : $"[{p.Type.Width - 1}:0] ")}{Escape(p.Name)}";
-        var declarations = plan.Ports.Select(Declaration);
+        var declarations = wrapperPorts.Select(Declaration);
         string internalEnable = "cw_elastic_enable";
         while (port.ContainsKey(internalEnable)) internalEnable += "_";
         string internalValid = "cw_elastic_valid";
@@ -137,7 +161,7 @@ internal static class FixedPipelineElastic
         var text = new StringBuilder();
         text.AppendLine("// Candidate only. Global stall preserves all pipeline stages.");
         text.AppendLine("// core-rtl-sha256: " + digest);
-        text.AppendLine($"module {Escape(plan.WrapperModule)}({string.Join(", ", declarations)});");
+        text.AppendLine($"module {Escape(wrapperModule)}({string.Join(", ", declarations)});");
         text.AppendLine($"  logic {internalEnable};");
         text.AppendLine($"  logic {internalValid};");
         var wires = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -182,7 +206,7 @@ internal static class FixedPipelineElastic
                 string nextReady = stage + 1 == outputStages ? "out_ready" : Ready(stage + 1);
                 if (outputStages > 1) text.AppendLine($"  assign {Ready(stage)} = !{Full(stage)} || {nextReady};");
                 text.AppendLine($"  always_ff @(posedge {Escape(clock.Name)}) begin");
-                text.AppendLine($"    if ({Escape(plan.ResetPort)}) begin");
+                text.AppendLine($"    if ({Escape(resetPort.Name)}) begin");
                 text.AppendLine($"      {Full(stage)} <= 1'b0;");
                 for (int field = 0; field < payload.Length; field++)
                     text.AppendLine($"      {Data(stage + 1, field)} <= '0;");
@@ -196,17 +220,23 @@ internal static class FixedPipelineElastic
                 text.AppendLine("  end");
             }
         }
-        text.AppendLine($"  assign {Escape(HwClockedProfiles.ValidOutput)} = {outputValid} && !{Escape(plan.ResetPort)};");
+        text.AppendLine($"  assign {Escape(HwClockedProfiles.ValidOutput)} = {outputValid} && !{Escape(resetPort.Name)};");
         text.AppendLine($"  assign {internalEnable} = !{internalValid} || {downstream};");
-        text.AppendLine($"  assign in_ready = {internalEnable} && !{Escape(plan.ResetPort)};");
-        text.AppendLine($"  {Escape(plan.CoreModule)}core_instance (");
+        text.AppendLine($"  assign in_ready = {internalEnable} && !{Escape(resetPort.Name)};");
+        text.AppendLine($"  {Escape(module.Name)}core_instance (");
         text.AppendLine(string.Join(",\n", module.Ports.Select(p =>
-            $"    .{Escape(p.Name)}({(p.Name == plan.EnablePort ? internalEnable : p.Name == HwClockedProfiles.ValidOutput ? internalValid : wires.GetValueOrDefault(p.Name, Escape(p.Name)))})")));
+            $"    .{Escape(p.Name)}({(p.Name == enable ? internalEnable : p.Name == HwClockedProfiles.ValidOutput ? internalValid : wires.GetValueOrDefault(p.Name, Escape(p.Name)))})")));
         text.AppendLine("  );");
         text.AppendLine("endmodule");
         string wrapper = text.ToString().ReplaceLineEndings("\n");
-        return new(wrapper, digest, design.CanonicalDigest,
-            Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(wrapper))),
+        var plan = new ElasticHandshakePlan(compilation.Invocation, request, snapshot,
+            candidate.HwirSha256, design.CanonicalDigest, digest, module.Name, wrapperModule,
+            enable, resetPort.Name, pipeline.ValidStages, wrapperPorts)
+        {
+            OutputStages = outputStages,
+            WrapperSha256 = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(wrapper)))
+        };
+        return new(wrapper, digest, design.CanonicalDigest, plan.WrapperSha256,
             compilation.Invocation, request, snapshot, candidate.HwirSha256) { HandshakePlan = plan };
     }
 }

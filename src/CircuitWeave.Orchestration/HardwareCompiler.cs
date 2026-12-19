@@ -44,6 +44,26 @@ public sealed partial class HardwareCompiler
         string wrapperModule, CancellationToken token = default) =>
         clocked.LowerElasticAsync(compilation, request, snapshot, wrapperModule, token);
 
+    /// <summary>Re-emit the requested wrapper from the admitted fixed candidate
+    /// and compare the entire sidecar with an independently pinned checkpoint.</summary>
+    public async Task<ElasticPipelineCandidate> ReplayElasticAsync<T>(CompilationResult<T> compilation,
+        string wrapperModule, int outputStages, ReadOnlyMemory<byte> checkpoint, string expectedSha256,
+        CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        if (outputStages is < 0 or > 16 || checkpoint.Length is < 1 or > 4194304)
+            throw new InvalidDataException("Invalid elastic stage count or plan size.");
+        byte[] owned = checkpoint.ToArray();
+        if (Convert.ToHexStringLower(SHA256.HashData(owned)) != expectedSha256)
+            throw new InvalidDataException("Elastic plan pin mismatch.");
+        var lowered = await clocked.LowerElasticAsync(compilation, request, snapshot, wrapperModule, token, outputStages)
+            .ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        if (lowered.HandshakePlan is not { } plan || !owned.AsSpan().SequenceEqual(plan.EncodeCheckpoint()))
+            throw new InvalidDataException("Elastic plan differs from the exact fixed candidate or wrapper.");
+        return lowered;
+    }
+
     /// <summary>One extra tuple register with independent downstream backpressure.
     /// Only a validated, emitted fixed pipeline can supply the core.</summary>
     public Task<ElasticPipelineCandidate> LowerBufferedElasticAsync<T>(CompilationResult<T> compilation,

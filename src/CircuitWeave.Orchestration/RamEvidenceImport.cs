@@ -17,6 +17,46 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
     public string? BindingSha256 { get; private init; }
     public string? CandidateSha256 { get; private init; }
 
+    // Only OpenBound constructs the immutable review view. Record copies with
+    // replaced public properties cannot change the pins or observations it uses.
+    [JsonIgnore]
+    public TargetObservation? TimedTarget { get; private init; }
+
+    public sealed class TargetObservation
+    {
+        internal TargetObservation(RamEvidenceImport evidence, string request, string bir, string selection)
+        {
+            Evidence = evidence;
+            RequestSha256 = request;
+            BirSha256 = bir;
+            Selection = selection;
+        }
+
+        public RamEvidenceImport Evidence { get; }
+        public string RequestSha256 { get; }
+        public string BirSha256 { get; }
+        public string Selection { get; }
+
+        /// <summary>Observed values only, for the same workload and target context.
+        /// Missing measurements are omitted. No ranking or qualification is implied.</summary>
+        public ImmutableSortedDictionary<string, (decimal Left, decimal Right)> Compare(TargetObservation other)
+        {
+            ArgumentNullException.ThrowIfNull(other);
+            var left = Evidence;
+            var right = other.Evidence;
+            if (RequestSha256 != other.RequestSha256 || BirSha256 != other.BirSha256 ||
+                left.Submission.SourceDigest != right.Submission.SourceDigest ||
+                left.Submission.ProducerId != right.Submission.ProducerId ||
+                left.Target != right.Target || left.ToolSha256 != right.ToolSha256 ||
+                left.ConstraintsSha256 != right.ConstraintsSha256)
+                throw new InvalidDataException("RAM observations require the same inputs, producer, target, tool and constraints.");
+            var rows = ImmutableSortedDictionary.CreateBuilder<string, (decimal Left, decimal Right)>(StringComparer.Ordinal);
+            foreach (var (key, value) in left.Measurements)
+                if (right.Measurements.TryGetValue(key, out var observed)) rows.Add(key, (value, observed));
+            return rows.ToImmutable();
+        }
+    }
+
     private sealed record Binding(string Schema, string CompilerInvocation, string CandidateSha256,
         string RunId, string ManifestSha256, string Scope, string Producer, string Target, string ToolSha256);
 
@@ -86,8 +126,12 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
         if (result.Submission.VerificationScopeId != link.Scope || result.Submission.ProducerId != link.Producer ||
             result.Target != link.Target || result.ToolSha256 != link.ToolSha256)
             throw new InvalidDataException("Observation scope, producer, target or tool differs from the approved run.");
-        return result with { CompilerInvocation = compilation.Invocation, BindingSha256 = expectedBindingSha256,
+        var bound = result with { CompilerInvocation = compilation.Invocation, BindingSha256 = expectedBindingSha256,
             CandidateSha256 = link.CandidateSha256 };
+        if (link.Schema != timedBinding) return bound;
+        var allocation = compilation.Profile!.Allocation!;
+        return bound with { TimedTarget = new(bound, compilation.RequestSha256, allocation.BirSha256,
+            allocation.Opcode ?? "dedicated") };
     }
 
     private sealed record Manifest(string Schema, string RunId, string Scope, string Producer,

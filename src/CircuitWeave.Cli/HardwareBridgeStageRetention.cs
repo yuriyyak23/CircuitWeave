@@ -39,6 +39,7 @@ internal sealed class HardwareBridgeStageRetention : IDisposable
             request.GetString() != requestSha256 ||
             !root.TryGetProperty("retention", out var pins) || pins.ValueKind != JsonValueKind.Object)
             throw new InvalidDataException("Bridge reopen manifest does not identify the admitted request.");
+        ValidateRootInventory(roots, token);
         var expected = JsonSerializer.Deserialize<CoreHlsProjectRetentionV1>(pins,
             new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
                 RespectRequiredConstructorParameters = true, RespectNullableAnnotations = true,
@@ -105,14 +106,42 @@ internal sealed class HardwareBridgeStageRetention : IDisposable
 
     private static byte[] ReadBounded(string path, int limit)
     {
-        using var input = File.OpenRead(path);
-        if (input.Length is < 1 || input.Length > limit) throw new InvalidDataException("Invalid Bridge input size.");
+        var file = new FileInfo(path);
+        for (FileSystemInfo? item = file; item is not null;
+             item = item is FileInfo leaf ? leaf.Directory : ((DirectoryInfo)item).Parent)
+            if (!item.Exists || (item.Attributes & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException("Missing or linked Bridge input.");
+        using var input = File.OpenRead(file.FullName);
+        if (input.Length is < 1 || input.Length > limit || limit == 32 && input.Length != 32) throw new InvalidDataException("Invalid Bridge input size.");
         var bytes = new byte[(int)input.Length];
         input.ReadExactly(bytes);
         if (input.ReadByte() != -1) throw new InvalidDataException("Bridge input changed while reading.");
         return bytes;
     }
 #endif
+
+    // Historical rows are data, never proof of live ownership.
+    private static void ValidateRootInventory(JsonElement roots, CancellationToken token)
+    {
+        static bool Digest(string? value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigitLower);
+        if (roots.GetArrayLength() > 256)
+            throw new InvalidDataException("Bridge stage root budget exceeded.");
+        var seen = new HashSet<(string Stage, string Key)>();
+        foreach (var row in roots.EnumerateArray())
+        {
+            token.ThrowIfCancellationRequested();
+            if (row.ValueKind != JsonValueKind.Object || row.EnumerateObject().Count() != 4 ||
+                !row.TryGetProperty("stage", out var name) || name.ValueKind != JsonValueKind.String ||
+                name.GetString() is not { Length: > 0 and <= 64 } stage ||
+                !stage.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '.') ||
+                !row.TryGetProperty("stageKeySha256", out var key) || key.ValueKind != JsonValueKind.String ||
+                !Digest(key.GetString()) || !seen.Add((stage, key.GetString()!)) ||
+                !row.TryGetProperty("artifactSha256", out var artifact) || artifact.ValueKind != JsonValueKind.String ||
+                !Digest(artifact.GetString()) || !row.TryGetProperty("workspaceOwned", out var owned) ||
+                owned.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                throw new InvalidDataException("Invalid or duplicate Bridge stage root.");
+        }
+    }
 
     public IEnumerable<string> FindCheckpoints(CompilerStageGraph prefix, CancellationToken token)
     {
