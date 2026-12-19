@@ -101,7 +101,7 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
         foreach (var unit in Units)
         {
             if (unit is null || string.IsNullOrEmpty(unit.Id) || !ids.Add(unit.Id) ||
-                unit.Uses.IsDefault || unit.Uses.Length < 2 || unit.Uses.Length > n ||
+                unit.Uses.IsDefault || unit.Uses.Length < (expectedTiming is null ? 2 : 1) || unit.Uses.Length > n ||
                 unit.Width is < 1 or > 64 ||
                 unit.Timing != expectedTiming || registered is not null && !combined && unit.Opcode != registered ||
                 (combined ? unit.Opcode is not ("add" or "mul") :
@@ -297,6 +297,26 @@ public sealed record RamSharedUnit(string Id, int Width, bool Signed, ImmutableA
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     RamUnitTiming? Timing = null)
 {
+    /// <summary>A registered lane with one static use takes direct operands.
+    /// The materializer verifies their exact BIR origins before issuing HWIR.</summary>
+    public string? IssueOperand(IReadOnlyDictionary<string, HwNode> nodes, bool right)
+    {
+        if (Uses.IsDefaultOrEmpty || Timing is null) return null;
+        if (Uses.Length > 1) return right ? Uses[1].RightMux : Uses[1].LeftMux;
+        string id = StagePrefix() + (right ? "_rhs" : "_lhs");
+        if (nodes.GetValueOrDefault(id) is not HwRegisterNode reg ||
+            nodes.GetValueOrDefault(reg.NextValue) is not HwMuxNode hold || hold.WhenFalse != id)
+            return null;
+        string wire = hold.WhenTrue;
+        if (Timing.ResultLatency == 3)
+        {
+            if (wire != id + "_bits" || nodes.GetValueOrDefault(wire) is not
+                HwOperationNode { Opcode: "bitcast", Operands: [var input] }) return null;
+            wire = input;
+        }
+        return wire != id && wire != OutputWire() && nodes.ContainsKey(wire) ? wire : null;
+    }
+
     public string StagePrefix() => Id.Replace("shared_fu", Timing?.ResultLatency == 2 ? "reg_stage" : "mul_stage");
     public string OutputWire() => Timing is null ? Id :
         Id.Replace("shared_fu", Timing.ResultLatency == 2 ? "reg_result" : "mul_result");

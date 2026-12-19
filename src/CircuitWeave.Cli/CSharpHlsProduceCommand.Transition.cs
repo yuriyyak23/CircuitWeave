@@ -255,6 +255,10 @@ public sealed partial class CSharpHlsCompileService
                 throw new InvalidDataException("RAM shared functional unit does not match the declared architecture strategy.");
             if (!allocation.TryReservations(out var unitReservations))
                 throw new InvalidDataException("RAM unit reservations do not match the schedule.");
+            // Studio v1/v2 requires steering between at least two static uses.
+            // Keep the valid SDK checkpoint without emitting an unreadable publication.
+            if (allocation.Units.Any(unit => unit.Uses.Length == 1))
+                throw new InvalidDataException("RAM allocation v1/v2 cannot publish single-use registered units. The physical plan requires an updated Studio reader.");
             allocationBytes = JsonSerializer.SerializeToUtf8Bytes(new
             {
                 schema = staged ? "circuitweave.ram-allocation/v2" : "circuitweave.ram-allocation/v1",

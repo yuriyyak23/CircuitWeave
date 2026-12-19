@@ -100,7 +100,11 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
                 var formal = actual.Parameter ?? throw Invalid();
                 if (formal.Type.TypeKind == TypeKind.Class) objects.Add(formal, callerStorage(actual.Value));
                 else if (formal.Type is IArrayTypeSymbol && callerView?.Invoke(actual.Value) is { } captured)
-                    choices.Add(formal, captured);
+                {
+                    if (SymbolEqualityComparer.Default.Equals(captured.Yes, captured.No))
+                        memories.Add(formal, captured.Yes);
+                    else choices.Add(formal, captured);
+                }
                 else if (formal.Type is IArrayTypeSymbol)
                     memories.Add(formal, callerMemory is null ? receivers.Backing(actual.Value) : callerMemory(actual.Value));
                 else arguments.Add(formal, lowerArgument(actual.Value));
@@ -119,12 +123,20 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
             IParameterSymbol Memory(IOperation op) =>
                 TransactionStorageIdentity.ResolveByteArray(op, memoryLocals, memories) ?? throw Invalid();
             BoundView? Choice(IOperation op) => TransactionStorageIdentity.Lookup(op, choices);
+            // Bind an inline array selection at the caller, before entering the
+            // callee. Only a captured bool formal and pure backing references qualify.
+            BoundView? ResolveView(IOperation op) => Choice(op) ??
+                (TransactionStorageIdentity.ResolveChoice(op, Memory) is { } view &&
+                    arguments.TryGetValue(view.Selector, out var guard)
+                    ? new BoundView(guard, view.Yes, view.No) : null);
             string Read(IArrayElementReferenceOperation array)
             {
                 if (array.Indices is not [var index]) throw Invalid();
                 string address = Lower(index);
-                if (Choice(array.ArrayReference) is not { } view)
+                if (ResolveView(array.ArrayReference) is not { } view)
                     return readMemory(array, Memory(array.ArrayReference), address, predicate);
+                if (SymbolEqualityComparer.Default.Equals(view.Yes, view.No))
+                    return readMemory(array, view.Yes, address, predicate);
                 string yes = OnPath(view.Guard, true, array, () => readMemory(array, view.Yes, address, predicate));
                 string no = OnPath(view.Guard, false, array, () => readMemory(array, view.No, address, predicate));
                 return Select(view.Guard, yes, no, array.Type, array);
@@ -150,7 +162,7 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
             string? Effect(IOperation op)
             {
                 if (op is not IPropertyReferenceOperation property || !receivers.IsSpanIndex(property))
-                    return Expression(op, Lower, Storage, Memory, Choice);
+                    return Expression(op, Lower, Storage, Memory, ResolveView);
                 var (bank, address) = SpanAddress(property, false);
                 return readMemory(property, bank, address, predicate);
             }
@@ -183,7 +195,7 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
                 {
                     case IReturnOperation ret: return new(true, ret.ReturnedValue is { } returnedValue ? Lower(returnedValue) : null);
                     case IInvocationOperation nested:
-                        _ = Call(nested, Lower, Storage, Memory, Choice);
+                        _ = Call(nested, Lower, Storage, Memory, ResolveView);
                         return default;
                     case IVariableDeclaratorOperation { Symbol.RefKind: RefKind.None, Symbol.Type.TypeKind: TypeKind.Class,
                         Initializer.Value: { } receiver } alias:
@@ -220,10 +232,12 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
                         return default;
                     case ISimpleAssignmentOperation { IsRef: false, Target: IArrayElementReferenceOperation array } assign:
                         if (array.Indices is not [var index]) throw Invalid();
-                        var selected = Choice(array.ArrayReference);
+                        var selected = ResolveView(array.ArrayReference);
                         string address = Lower(index);
                         string data = Lower(assign.Value);
                         if (selected is null) writeMemory(array, Memory(array.ArrayReference), address, data, predicate);
+                        else if (SymbolEqualityComparer.Default.Equals(selected.Yes, selected.No))
+                            writeMemory(array, selected.Yes, address, data, predicate);
                         else
                         {
                             void WriteArm(IParameterSymbol backing, bool positive) =>
@@ -292,10 +306,13 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
                 var priorLocals = new Dictionary<ILocalSymbol, string>(locals, SymbolEqualityComparer.Default);
                 var priorObjects = objectLocals.ToArray();
                 var priorMemories = memoryLocals.ToArray();
+                var priorChoices = choices.ToArray();
                 void RestoreAliases()
                 {
                     objectLocals.Clear();
                     foreach (var pair in priorObjects) objectLocals.Add(pair.Key, pair.Value);
+                    choices.Clear();
+                    foreach (var pair in priorChoices) choices.Add(pair.Key, pair.Value);
                     memoryLocals.Clear();
                     foreach (var pair in priorMemories) memoryLocals.Add(pair.Key, pair.Value);
                 }

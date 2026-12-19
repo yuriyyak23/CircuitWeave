@@ -255,6 +255,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         ? receivers.Backing(local)
                         : Behavioral.TransactionStorageIdentity.ResolveByteArray(operation, memoryLocals, arrayBindings, method)
                             is { } root ? receivers?.Canonical(root) ?? root : null;
+                Behavioral.TransactionStorageIdentity.Choice? ResolveView(IOperation reference) =>
+                    Behavioral.TransactionStorageIdentity.Lookup(reference, choices) ??
+                    (activeHelpers.Count == 0 ? null : Behavioral.TransactionStorageIdentity.ResolveChoice(reference, RootArray));
                 bool Access(IOperation element, HwMemoryAccessKind kind)
                 {
                     Behavioral.TransactionLocalReceivers.SpanView? span = null;
@@ -272,7 +275,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     var root = RootArray(reference);
                     if (root is null)
                     {
-                        if (Behavioral.TransactionStorageIdentity.Lookup(reference, choices) is not { } choice)
+                        if (ResolveView(reference) is not { } choice)
                             return false;
                         var left = Behavioral.TransactionStorageIdentity.Compare(choice.Yes, memory, admittedMemoryParameters);
                         var right = Behavioral.TransactionStorageIdentity.Compare(choice.No, memory, admittedMemoryParameters);
@@ -480,9 +483,16 @@ public sealed partial class BoundedRoslynHardwareFrontend
                                 return false;
                             if (formal.Type is IArrayTypeSymbol { IsSZArray: true, ElementType.SpecialType: SpecialType.System_Byte })
                             {
-                                if (Behavioral.TransactionStorageIdentity.Lookup(actual.Value, choices) is { } selected)
+                                if (ResolveView(actual.Value) is { } selected)
                                 {
-                                    pendingChoices.Add(formal, selected);
+                                    switch (Behavioral.TransactionStorageIdentity.Compare(selected.Yes, selected.No, admittedMemoryParameters))
+                                    {
+                                        case Behavioral.TransactionStorageIdentity.Relation.MayAlias: return false;
+                                        case Behavioral.TransactionStorageIdentity.Relation.MustAlias:
+                                            pendingArrays.Add((formal, selected.Yes));
+                                            break;
+                                        default: pendingChoices.Add(formal, selected); break;
+                                    }
                                     continue;
                                 }
                                 if (RootArray(actual.Value) is not { } root ||

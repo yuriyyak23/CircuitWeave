@@ -265,6 +265,23 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
             }
             string prefix = units == 1 ? operand : $"{operand}{i}_";
             var phases = new HashSet<string>(StringComparer.Ordinal);
+            // Single-use registered lanes sample both operands directly. Their
+            // launch guard is one PC register, never a shared-lane OR reduction.
+            if ((registered is not null || opcode == "mul3") &&
+                !left.StartsWith(operand, StringComparison.Ordinal) &&
+                !right.StartsWith(operand, StringComparison.Ordinal))
+            {
+                string stage = id.Replace("shared_fu", registered is null ? "mul_stage" : "reg_stage");
+                string? Launch(string side) =>
+                    nodes.GetValueOrDefault(stage + side) is HwRegisterNode input &&
+                    nodes.GetValueOrDefault(input.NextValue) is HwMuxNode hold && hold.WhenFalse == input.Id
+                        ? hold.Condition : null;
+                if (!nodes.ContainsKey(left) || !nodes.ContainsKey(right) ||
+                    Launch("_lhs") is not { } pc || pc != Launch("_rhs") ||
+                    !pc.StartsWith("cw_pc_", StringComparison.Ordinal) || pc == "cw_pc_0" ||
+                    nodes.GetValueOrDefault(pc) is not HwRegisterNode { Type.Width: 1 }) return false;
+                continue;
+            }
             // The two operand trees must select the same phase at each depth.
             for (int depth = 1; ; depth++)
             {

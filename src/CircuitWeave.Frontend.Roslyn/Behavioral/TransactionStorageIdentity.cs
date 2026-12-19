@@ -34,9 +34,15 @@ internal static class TransactionStorageIdentity
     internal static Choice? ResolveChoice(IOperation operation, Func<IOperation, IParameterSymbol?> resolve)
     {
         if (StripIdentity(operation) is not IConditionalOperation { IsRef: false,
-            Condition: IParameterReferenceOperation { Parameter: { RefKind: RefKind.None,
-                Type.SpecialType: SpecialType.System_Boolean } selector },
-            WhenTrue: { } left, WhenFalse: { } right } ||
+            Condition: var guard, WhenTrue: { } left, WhenFalse: { } right }) return null;
+        if (guard is IUnaryOperation { OperatorKind: UnaryOperatorKind.Not, IsLifted: false,
+            OperatorMethod: null, Operand: var operand })
+        {
+            guard = operand;
+            (left, right) = (right, left);
+        }
+        if (guard is not IParameterReferenceOperation { Parameter: { RefKind: RefKind.None,
+                Type.SpecialType: SpecialType.System_Boolean } selector } ||
             resolve(left) is not { } yes || resolve(right) is not { } no) return null;
         return new(selector, yes, no);
     }

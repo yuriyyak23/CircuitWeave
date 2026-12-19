@@ -159,9 +159,11 @@ public sealed class RamHwirTrace
                     if (next[id].Bits != bits)
                         throw new InvalidDataException($"Staged FU mismatch at {id}, phase {Reference.Phase}.");
                 }
-                // The fallback use has no mux of its own. Resolve both complete steering trees.
-                CheckRegister(stem + "_lhs", issue ? Read(unit.Uses[1].LeftMux!, 0).Bits : lhs);
-                CheckRegister(stem + "_rhs", issue ? Read(unit.Uses[1].RightMux!, 0).Bits : rhs);
+                // A single-use registered unit has no phase steering tree.
+                string Operand(bool right) => unit.IssueOperand(nodes, right) ??
+                    throw new InvalidDataException("Missing staged operand source.");
+                CheckRegister(stem + "_lhs", issue ? Read(Operand(false), 0).Bits : lhs);
+                CheckRegister(stem + "_rhs", issue ? Read(Operand(true), 0).Bits : rhs);
                 if (unit.Timing!.ResultLatency == 2)
                 {
                     var value = unit.Opcode switch

@@ -226,8 +226,9 @@ internal static class RamAllocationPlanner
         var (candidates, uses) = program is not null && combined && !staged
             ? program.Sharing.Get(policy is not null, AnalyzeSharing)
             : AnalyzeSharing();
-        if (candidates.Count < 2)
-            throw Unavailable("Requested capacity cannot be met because fewer than two matching operations occur in the BIR.");
+        if (candidates.Count < (staged ? 1 : 2))
+            throw Unavailable(staged ? "No eligible operation for the requested registered unit." :
+                "Requested capacity cannot be met because fewer than two matching operations occur in the BIR.");
         if (sized && candidates.Values.GroupBy(c => c.Opcode).Any(g => g.Select(c => (c.Type.Width, c.Type.IsSigned)).Distinct().Count() != 1))
             throw Unavailable("Requested capacity cannot be met because matching operations have incompatible width or signedness.");
 
@@ -384,7 +385,7 @@ internal static class RamAllocationPlanner
             foreach (var unit in retained.Units)
             {
                 token.ThrowIfCancellationRequested();
-                if (unit is null || unit.Uses.IsDefault || unit.Uses.Length < 2 || unit.Uses.Length > phases.Length)
+                if (unit is null || unit.Uses.IsDefault || unit.Uses.Length < (staged ? 1 : 2) || unit.Uses.Length > phases.Length)
                     throw Invalid();
                 var group = new List<Candidate>();
                 foreach (var use in unit.Uses)
@@ -397,6 +398,20 @@ internal static class RamAllocationPlanner
                     group.Add(c);
                 }
                 groups.Add(group);
+            }
+        }
+        // Preserve existing shared bindings. A single static operation can issue
+        // repeatedly across loop iterations and needs no steering mux. Only fill
+        // missing registered opcodes, never a dependency of an already staged use.
+        if (staged && retained is null)
+        {
+            foreach (var pool in resources)
+            {
+                if (groups.Any(g => g[0].Opcode == pool.Key.Opcode)) continue;
+                var single = pool.Rows.SelectMany(row => row).FirstOrDefault(Independent);
+                if (single is null) continue;
+                SelectCandidate(single);
+                groups.Add([single]);
             }
         }
         if (!checkedAssignment && !Acyclic(groups))
