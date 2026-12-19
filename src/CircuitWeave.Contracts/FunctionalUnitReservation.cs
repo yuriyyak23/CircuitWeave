@@ -46,7 +46,7 @@ public sealed record FunctionalUnitReservation(string ResourceId, int Capacity, 
                 for (int lane = first; lane < pool.Capacity; lane++)
                 {
                     token.ThrowIfCancellationRequested();
-                    if (!TryReserve(pool with { Instance = lane }, (int)cycle, out _)) continue;
+                    if (!TryReserve(pool with { Instance = lane }, (int)cycle, out _, token)) continue;
                     if (pool.ReservedCycles == 1) firstFree[key] = lane + 1;
                     launch = (int)cycle;
                     instance = lane;
@@ -83,20 +83,39 @@ public sealed record FunctionalUnitReservation(string ResourceId, int Capacity, 
         private long Cycle(int launch, int offset) =>
             period is int p ? ((long)launch + offset) % p : (long)launch + offset;
 
-        public bool TryReserve(FunctionalUnitReservation binding, int launch, out long conflict)
+        public bool TryReserve(FunctionalUnitReservation binding, int launch, out long conflict) =>
+            TryReserve(binding, launch, out conflict, default);
+
+        private bool TryReserve(FunctionalUnitReservation binding, int launch, out long conflict, CancellationToken token)
         {
             conflict = -1;
             if (!binding.Feasible || launch < 0 || period is int ii && binding.ReservedCycles > ii)
                 return false;
-            for (int offset = 0; offset < binding.ReservedCycles; offset++)
+            int length = binding.ReservedCycles;
+            for (int offset = 0; offset < length; offset++)
             {
+                if ((offset & 63) == 0) token.ThrowIfCancellationRequested();
                 long cycle = Cycle(launch, offset);
                 if (!occupied.Contains((binding.ResourceId, binding.Instance, cycle))) continue;
                 conflict = cycle;
                 return false;
             }
-            for (int offset = 0; offset < binding.ReservedCycles; offset++)
-                occupied.Add((binding.ResourceId, binding.Instance, Cycle(launch, offset)));
+            int committed = 0;
+            try
+            {
+                for (; committed < length; committed++)
+                {
+                    if ((committed & 63) == 0) token.ThrowIfCancellationRequested();
+                    occupied.Add((binding.ResourceId, binding.Instance, Cycle(launch, committed)));
+                }
+                token.ThrowIfCancellationRequested();
+            }
+            catch (OperationCanceledException)
+            {
+                while (committed > 0)
+                    occupied.Remove((binding.ResourceId, binding.Instance, Cycle(launch, --committed)));
+                throw;
+            }
             return true;
         }
     }

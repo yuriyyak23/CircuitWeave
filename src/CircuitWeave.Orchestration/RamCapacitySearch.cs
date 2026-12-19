@@ -24,7 +24,7 @@ public sealed record RamCapacitySearch(int AddMin, int AddMax, int MulMin, int M
 
     public bool Matches(IReadOnlyList<string> capacities)
     {
-        if (!Valid) return false;
+        if (!Valid || capacities.Count > MaximumPairs) return false;
         var selected = capacities.ToHashSet(StringComparer.Ordinal);
         return Policies().Where(selected.Contains).SequenceEqual(capacities);
     }
@@ -163,6 +163,12 @@ public static class RamSearchOutcomeClassifier
 }
 
 public sealed record RamOperatorUsage(string Selection, RamPhysicalBudget Operators);
+
+internal sealed class RamTimingLimitException(RamDeclaredTiming timing)
+    : InvalidOperationException("Declared transaction timing exceeds the requested bound.")
+{
+    internal RamDeclaredTiming Timing { get; } = timing;
+}
 
 internal sealed class RamOperatorLimitException(RamPhysicalBudget minimum)
     : InvalidOperationException("Planned operators exceed physical budget.")

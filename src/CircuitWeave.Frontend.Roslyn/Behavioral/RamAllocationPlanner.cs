@@ -9,7 +9,56 @@ namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 internal static class RamAllocationPlanner
 {
     // One bit per candidate keeps transitive dependency sets bounded even on long SSA chains.
-    private sealed record Candidate(RamUnitUse Use, string Opcode, BehavioralScalarType Type, BigInteger Bit, BigInteger Ancestors);
+    internal sealed record Candidate(RamUnitUse Use, string Opcode, BehavioralScalarType Type, BigInteger Bit, BigInteger Ancestors);
+
+    internal sealed record SharingInputs(Dictionary<string, Candidate> Candidates,
+        Dictionary<string, SortedSet<string>> Consumers);
+
+    internal sealed class PreparedDemand
+    {
+        private sealed record Counts(int Add, int Mul);
+        private Counts? counts;
+
+        internal (int Add, int Mul) Get(BehavioralFunctionBoundary boundary, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            if (Volatile.Read(ref counts) is { } existing) return (existing.Add, existing.Mul);
+            var (add, mul) = CountDemand(boundary, token);
+            var computed = new Counts(add, mul);
+            var result = Interlocked.CompareExchange(ref counts, computed, null) ?? computed;
+            return (result.Add, result.Mul);
+        }
+    }
+
+    private static (int Add, int Mul) CountDemand(BehavioralFunctionBoundary boundary, CancellationToken token)
+    {
+        int add = 0, mul = 0;
+        foreach (var block in boundary.Body.Blocks)
+        {
+            token.ThrowIfCancellationRequested();
+            foreach (var instruction in block.Instructions)
+                if (instruction.Opcode == BehavioralOpcode.Add) add++;
+                else if (instruction.Opcode == BehavioralOpcode.Multiply) mul++;
+        }
+        token.ThrowIfCancellationRequested();
+        return (add, mul);
+    }
+
+    // Per prepared BIR, sized ADD/MUL searches differ only in lane counts
+    // and whether the registered bank reads exclude the address cone.
+    // Publish only completed analyses. Each binding gets its own calendar.
+    internal sealed class PreparedSharing
+    {
+        private readonly SharingInputs?[] slots = new SharingInputs?[2];
+
+        internal SharingInputs Get(bool portConstrained, Func<SharingInputs> analyze)
+        {
+            ref var slot = ref slots[portConstrained ? 1 : 0];
+            if (Volatile.Read(ref slot) is { } existing) return existing;
+            var computed = analyze();
+            return Interlocked.CompareExchange(ref slot, computed, null) ?? computed;
+        }
+    }
 
     internal static string? OriginalNode(BehavioralOpcode opcode, int phase, int position) =>
         opcode is BehavioralOpcode.Add or BehavioralOpcode.Subtract or BehavioralOpcode.Multiply or
@@ -26,14 +75,7 @@ internal static class RamAllocationPlanner
         var body = boundary.Body;
         RamAllocationPlan WithDemand(RamAllocationPlan allocation)
         {
-            int add = 0, mul = 0;
-            foreach (var block in body.Blocks)
-            {
-                token.ThrowIfCancellationRequested();
-                foreach (var instruction in block.Instructions)
-                    if (instruction.Opcode == BehavioralOpcode.Add) add++;
-                    else if (instruction.Opcode == BehavioralOpcode.Multiply) mul++;
-            }
+            var (add, mul) = program?.Demand.Get(boundary, token) ?? CountDemand(boundary, token);
             foreach (var unit in allocation.Units)
             {
                 // Each steering group replaces N original operators by one.
@@ -105,77 +147,85 @@ internal static class RamAllocationPlanner
             "or" => BehavioralOpcode.BitwiseOr, "xor" => BehavioralOpcode.BitwiseXor,
             _ => throw Invalid()
         };
-        BigInteger neededByReads = BigInteger.Zero;
-        var candidates = new Dictionary<string, Candidate>(StringComparer.Ordinal);
-        var uses = new Dictionary<string, SortedSet<string>>(StringComparer.Ordinal);
-        void Use(string id, string consumer)
+        SharingInputs AnalyzeSharing()
         {
-            if (!uses.TryGetValue(id, out var rows)) uses.Add(id, rows = new(StringComparer.Ordinal));
-            rows.Add(consumer);
-        }
-        foreach (var phi in body.BlockArguments)
-            foreach (var value in phi.IncomingByPredecessor.Values) Use(value, phi.Id);
-        var memory = program is not null ? null : boundary.MemoryOperations.ToLookup(e => e.BlockId, StringComparer.Ordinal);
-        foreach (var phase in phases)
-        {
-            var block = body.Blocks[phase.Phase - 1];
-            var (instructions, effects, order) = program?.Orders[block.Id] ?? TransactionBlockOrder.Create(block, memory![block.Id]);
-            // Block arguments and bank inputs cross a register. Within the block, reads
-            // depend on the address and all preceding writes to the same bank.
-            var paths = new Dictionary<string, BigInteger>(StringComparer.Ordinal);
-            var writes = new Dictionary<string, BigInteger>(StringComparer.Ordinal);
-            foreach (int position in order)
+            BigInteger neededByReads = BigInteger.Zero;
+            var found = new Dictionary<string, Candidate>(StringComparer.Ordinal);
+            var consumers = new Dictionary<string, SortedSet<string>>(StringComparer.Ordinal);
+            void Use(string id, string consumer)
             {
-                token.ThrowIfCancellationRequested();
-                var ancestors = BigInteger.Zero;
-                void Input(string id, string destination)
-                {
-                    Use(id, destination);
-                    if (paths.TryGetValue(id, out var prior)) ancestors |= prior;
-                }
-                if (instructions.TryGetValue(position, out var inst))
-                {
-                    foreach (string id in inst.Operands) Input(id, inst.Result);
-                    if (inst.Result != induction && (inst.Opcode == wanted || combined && inst.Opcode == BehavioralOpcode.Multiply))
-                    {
-                        if (inst.Operands is not [var left, var right] || candidates.Count >= 3500) throw Invalid();
-                        var use = new RamUnitUse(inst.Result, OriginalNode(inst.Opcode, phase.Phase, position)!, phase.Phase,
-                            left, right, null, null, []);
-                        var bit = BigInteger.One << candidates.Count;
-                        candidates.Add(inst.Result, new(use, combined ? (inst.Opcode == BehavioralOpcode.Add ? "add" : "mul") : opcode == "mul3" ? "mul" : registered ?? opcode, inst.Type, bit, ancestors));
-                        ancestors |= bit;
-                    }
-                    paths.Add(inst.Result, ancestors);
-                    continue;
-                }
-                var effect = effects[position];
-                if (writes.TryGetValue(effect.TargetId, out var previous)) ancestors |= previous;
-                if (effect is BehavioralMemoryWriteOperation write)
-                {
-                    string destination = $"{write.TargetId}@{write.OutputVersion}";
-                    Input(write.IndexValueId, destination);
-                    Input(write.ValueId, destination);
-                    if (write.GuardValueId is { } guard) Input(guard, destination);
-                    writes[write.TargetId] = ancestors;
-                }
-                else if (effect is BehavioralMemoryReadOperation read)
-                {
-                    Input(read.IndexValueId, read.ResultValueId);
-                    if (read.GuardValueId is { } predicate) Input(predicate, read.ResultValueId);
-                    if (read.HoldValueId is { } hold) Input(hold, read.ResultValueId);
-                    // The port stage precedes FU issue. Keep the entire same-block
-                    // address and forwarding cone available combinationally.
-                    if (policy is not null) neededByReads |= ancestors;
-                    paths.Add(read.ResultValueId, ancestors);
-                }
-                else throw Invalid();
+                if (!consumers.TryGetValue(id, out var rows)) consumers.Add(id, rows = new(StringComparer.Ordinal));
+                rows.Add(consumer);
             }
-            if (block.Condition is { } condition) Use(condition, $"branch:{block.Id}");
-            foreach (string value in block.ReturnValues) Use(value, "cw_result");
+            foreach (var phi in body.BlockArguments)
+                foreach (var value in phi.IncomingByPredecessor.Values) Use(value, phi.Id);
+            var memory = program is not null ? null : boundary.MemoryOperations.ToLookup(e => e.BlockId, StringComparer.Ordinal);
+            foreach (var phase in phases)
+            {
+                var block = body.Blocks[phase.Phase - 1];
+                var (instructions, effects, order) = program?.Orders[block.Id] ?? TransactionBlockOrder.Create(block, memory![block.Id]);
+                // Block arguments and bank inputs cross a register. Within the block, reads
+                // depend on the address and all preceding writes to the same bank.
+                var paths = new Dictionary<string, BigInteger>(StringComparer.Ordinal);
+                var writes = new Dictionary<string, BigInteger>(StringComparer.Ordinal);
+                foreach (int position in order)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var ancestors = BigInteger.Zero;
+                    void Input(string id, string destination)
+                    {
+                        Use(id, destination);
+                        if (paths.TryGetValue(id, out var prior)) ancestors |= prior;
+                    }
+                    if (instructions.TryGetValue(position, out var inst))
+                    {
+                        foreach (string id in inst.Operands) Input(id, inst.Result);
+                        if (inst.Result != induction && (inst.Opcode == wanted || combined && inst.Opcode == BehavioralOpcode.Multiply))
+                        {
+                            if (inst.Operands is not [var left, var right] || found.Count >= 3500) throw Invalid();
+                            var use = new RamUnitUse(inst.Result, OriginalNode(inst.Opcode, phase.Phase, position)!, phase.Phase,
+                                left, right, null, null, []);
+                            var bit = BigInteger.One << found.Count;
+                            found.Add(inst.Result, new(use, combined ? (inst.Opcode == BehavioralOpcode.Add ? "add" : "mul") : opcode == "mul3" ? "mul" : registered ?? opcode, inst.Type, bit, ancestors));
+                            ancestors |= bit;
+                        }
+                        paths.Add(inst.Result, ancestors);
+                        continue;
+                    }
+                    var effect = effects[position];
+                    if (writes.TryGetValue(effect.TargetId, out var previous)) ancestors |= previous;
+                    if (effect is BehavioralMemoryWriteOperation write)
+                    {
+                        string destination = $"{write.TargetId}@{write.OutputVersion}";
+                        Input(write.IndexValueId, destination);
+                        Input(write.ValueId, destination);
+                        if (write.GuardValueId is { } guard) Input(guard, destination);
+                        writes[write.TargetId] = ancestors;
+                    }
+                    else if (effect is BehavioralMemoryReadOperation read)
+                    {
+                        Input(read.IndexValueId, read.ResultValueId);
+                        if (read.GuardValueId is { } predicate) Input(predicate, read.ResultValueId);
+                        if (read.HoldValueId is { } hold) Input(hold, read.ResultValueId);
+                        // The port stage precedes FU issue. Keep the entire same-block
+                        // address and forwarding cone available combinationally.
+                        if (policy is not null) neededByReads |= ancestors;
+                        paths.Add(read.ResultValueId, ancestors);
+                    }
+                    else throw Invalid();
+                }
+                if (block.Condition is { } condition) Use(condition, $"branch:{block.Id}");
+                foreach (string value in block.ReturnValues) Use(value, "cw_result");
+            }
+            if (!neededByReads.IsZero)
+                foreach (var c in found.Values.Where(c => !(neededByReads & c.Bit).IsZero).ToArray())
+                    found.Remove(c.Use.Result);
+            token.ThrowIfCancellationRequested();
+            return new(found, consumers);
         }
-        if (!neededByReads.IsZero)
-            foreach (var c in candidates.Values.Where(c => !(neededByReads & c.Bit).IsZero).ToArray())
-                candidates.Remove(c.Use.Result);
+        var (candidates, uses) = program is not null && combined && !staged
+            ? program.Sharing.Get(policy is not null, AnalyzeSharing)
+            : AnalyzeSharing();
         if (candidates.Count < 2)
             throw Unavailable("Requested capacity cannot be met because fewer than two matching operations occur in the BIR.");
         if (sized && candidates.Values.GroupBy(c => c.Opcode).Any(g => g.Select(c => (c.Type.Width, c.Type.IsSigned)).Distinct().Count() != 1))
@@ -296,16 +346,17 @@ internal static class RamAllocationPlanner
                 if (sized && groups.Count - before.count < width)
                 {
                     groups.RemoveRange(before.count, groups.Count - before.count);
-                    if (!Distribute(false) && !Distribute(true))
-                        throw new RamCapacityUnavailableException("Bounded channel search exhausted both issue orders without a valid binding.", searchExhausted: true);
+                    if (!Distribute(false, false) && !Distribute(true, false) &&
+                        !Distribute(false, true) && !Distribute(true, true))
+                        throw new RamCapacityUnavailableException("Bounded channel search exhausted the bounded issue orders without a valid binding.", searchExhausted: true);
 
-                    bool Distribute(bool reverse)
+                    bool Distribute(bool reverse, bool reversePhases)
                     {
                         selected = before.selected;
                         dependencies = before.dependencies;
                         var lanes = Enumerable.Range(0, width).Select(_ => new List<Candidate>()).ToArray();
                         int cursor = 0;
-                        foreach (var row in rows)
+                        foreach (var row in reversePhases ? rows.Reverse() : rows.AsEnumerable())
                         {
                             token.ThrowIfCancellationRequested();
                             int issued = 0;
@@ -320,6 +371,8 @@ internal static class RamAllocationPlanner
                         }
                         if (lanes.Any(lane => lane.Count < 2))
                             return false;
+                        if (reversePhases)
+                            foreach (var lane in lanes) lane.Reverse();
                         groups.AddRange(lanes);
                         return true;
                     }
@@ -346,7 +399,12 @@ internal static class RamAllocationPlanner
                 groups.Add(group);
             }
         }
-        if (!checkedAssignment && !Acyclic(groups)) throw Invalid();
+        if (!checkedAssignment && !Acyclic(groups))
+        {
+            if (retained is null && (exploring || sized))
+                throw new RamCapacityUnavailableException("Bounded lane search produced a cyclic assignment.", searchExhausted: true);
+            throw Invalid();
+        }
         if (groups.Count == 0 || combined && groups.Select(g => g[0].Opcode).Distinct().Count() != 2)
         {
             if (retained is null && (sized || exploring) && (cyclicAttempt || staged &&

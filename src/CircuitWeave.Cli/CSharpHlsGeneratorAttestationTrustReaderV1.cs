@@ -15,8 +15,9 @@ internal static class CSharpHlsGeneratorAttestationTrustReaderV1
     ];
 
     public static bool TryRead(IReadOnlyDictionary<string, string> options,
-        out CSharpHlsGeneratorAttestationTrustV1? trust, out string? error)
+        out CSharpHlsGeneratorAttestationTrustV1? trust, out string? error, CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         trust = null;
         error = null;
         int present = Names.Count(options.ContainsKey);
@@ -53,12 +54,17 @@ internal static class CSharpHlsGeneratorAttestationTrustReaderV1
             using FileStream stream = new(path, FileMode.Open, FileAccess.Read, FileShare.Read);
             if (stream.Length != info.Length) throw new InvalidDataException("Inventory changed.");
             byte[] bytes = new byte[checked((int)stream.Length)];
-            stream.ReadExactly(bytes);
+            for (int offset = 0; offset < bytes.Length; offset += 65536)
+            {
+                token.ThrowIfCancellationRequested();
+                stream.ReadExactly(bytes.AsSpan(offset, Math.Min(65536, bytes.Length - offset)));
+            }
+            token.ThrowIfCancellationRequested();
             if (stream.ReadByte() != -1 || !CryptographicOperations.FixedTimeEquals(
                 SHA256.HashData(bytes), Convert.FromHexString(sha)))
                 throw new InvalidDataException("Generator request inventory pin mismatch.");
-            CSharpHlsSemanticRequestFactoryV1.RejectDuplicateProperties(bytes);
-            using JsonDocument doc = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 8 });
+            using JsonDocument doc = JsonDocument.Parse(bytes, new JsonDocumentOptions
+                { MaxDepth = 8, AllowDuplicateProperties = false });
             JsonElement root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object || root.EnumerateObject().Count() != 2 ||
                 root.GetProperty("schema").GetString() != "circuitweave.csharp-hls-generator-request-pins/v1" ||
@@ -68,6 +74,7 @@ internal static class CSharpHlsGeneratorAttestationTrustReaderV1
             Dictionary<string, ReadOnlyMemory<byte>> requests = new(StringComparer.OrdinalIgnoreCase);
             foreach (JsonElement row in root.GetProperty("requests").EnumerateArray())
             {
+                token.ThrowIfCancellationRequested();
                 if (row.ValueKind != JsonValueKind.Object || row.EnumerateObject().Count() != 2)
                     throw new InvalidDataException("Invalid generator request inventory row.");
                 string pin = row.GetProperty("sha256").GetString()!;
@@ -78,6 +85,7 @@ internal static class CSharpHlsGeneratorAttestationTrustReaderV1
                     !requests.TryAdd(pin.ToLowerInvariant(), request))
                     throw new InvalidDataException("Duplicate or mismatched generator request inventory pin.");
             }
+            token.ThrowIfCancellationRequested();
             trust = trust! with { PinnedSandboxRequests = requests };
             return true;
         }

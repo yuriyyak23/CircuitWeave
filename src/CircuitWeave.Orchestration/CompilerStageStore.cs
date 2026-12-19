@@ -68,7 +68,7 @@ public sealed class CompilerStageStore
         (string Address, CompilerStageGraph Graph, byte[] Payload)? opened = null)
     {
         if (WorkspaceCheckpoints is null && FindWorkspaceCheckpoints is null) yield break;
-        ValidateGraph(prefix);
+        prefix.Validate();
         token.ThrowIfCancellationRequested();
         if (HasPrefixIndex) Interlocked.Increment(ref indexedQueries);
         var pins = FindWorkspaceCheckpoints is { } find ? find(prefix, token) : WorkspaceCheckpoints!(token);
@@ -115,7 +115,7 @@ public sealed class CompilerStageStore
         token.ThrowIfCancellationRequested();
         if (RequireRetainedOwnership && (commitRetained is null || openRetained is null))
             throw new InvalidDataException("The retained workspace requires both publication and ownership callbacks.");
-        ValidateGraph(graph);
+        graph.Validate();
         if (payload.Length > MaximumEntryBytes * 3 / 4)
             throw new InvalidDataException("Compiler stage payload exceeds its byte budget.");
         string payloadDigest = Convert.ToHexStringLower(SHA256.HashData(payload));
@@ -143,10 +143,17 @@ public sealed class CompilerStageStore
             commitRetained?.Invoke(graph, bytes, token);
             return digest;
         }
-        var entries = new DirectoryInfo(directory).EnumerateFiles("*.cw-stage").Take(MaximumEntries).ToArray();
-        const long maximumStoreBytes = 1024L * 1024 * 1024;
-        if (entries.Length >= MaximumEntries || entries.Sum(file => file.Length) > maximumStoreBytes - bytes.Length)
-            throw new InvalidOperationException("Compiler stage store entry budget exhausted.");
+        long remaining = 1024L * 1024 * 1024 - bytes.Length;
+        int count = 0;
+        foreach (var file in new DirectoryInfo(directory).EnumerateFiles("*.cw-stage"))
+        {
+            token.ThrowIfCancellationRequested();
+            if (file.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                throw new InvalidDataException("Linked compiler stage entry.");
+            if (++count >= MaximumEntries || file.Length > remaining)
+                throw new InvalidOperationException("Compiler stage store entry budget exhausted.");
+            remaining -= file.Length;
+        }
         string pending = Path.Combine(directory, ".cw-stage.pending");
         bool owned = false;
         try
@@ -194,20 +201,40 @@ public sealed class CompilerStageStore
         ArgumentNullException.ThrowIfNull(withRetained);
 
         using var gate = LockStore(token);
+        var copies = new List<FileInfo>();
         foreach (var file in new DirectoryInfo(directory).EnumerateFiles("*.cw-stage"))
         {
             token.ThrowIfCancellationRequested();
+            if (copies.Count == MaximumEntries)
+                throw new InvalidDataException("Compiler stage collection exceeds the entry budget.");
+            copies.Add(file);
+        }
+        foreach (var file in copies)
+        {
+            token.ThrowIfCancellationRequested();
             string digest = Path.GetFileNameWithoutExtension(file.Name);
-            if (!Digest(digest)) continue;
-            withRetained(digest, retained =>
+            if (!CompilerStageGraph.Digest(digest)) continue;
+            int ownerThread = Environment.CurrentManagedThreadId;
+            bool active = true;
+            bool invoked = false;
+            try
             {
-                byte[] local = Read(file.FullName, token);
-                if (Convert.ToHexStringLower(SHA256.HashData(retained)) != digest ||
-                    !retained.AsSpan().SequenceEqual(local))
-                    throw new InvalidDataException("Local checkpoint does not match its retained copy.");
-                token.ThrowIfCancellationRequested();
-                File.Delete(file.FullName);
-            }, token);
+                withRetained(digest, retained =>
+                {
+                    if (Environment.CurrentManagedThreadId != ownerThread || !active || invoked)
+                        throw new InvalidOperationException("Retained callback must run once synchronously.");
+                    invoked = true;
+                    if (retained is not { Length: > 0 and <= MaximumEntryBytes })
+                        throw new InvalidDataException("Retained checkpoint exceeds the stage entry budget.");
+                    byte[] local = Read(file.FullName, token);
+                    if (Convert.ToHexStringLower(SHA256.HashData(retained)) != digest ||
+                        !retained.AsSpan().SequenceEqual(local))
+                        throw new InvalidDataException("Local checkpoint does not match its retained copy.");
+                    token.ThrowIfCancellationRequested();
+                    File.Delete(file.FullName);
+                }, token);
+            }
+            finally { active = false; }
         }
     }
 
@@ -291,7 +318,7 @@ public sealed class CompilerStageStore
                 Convert.ToHexStringLower(SHA256.HashData(entry.Payload))) ||
             !bytes.AsSpan().SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(entry, Options)))
             throw new InvalidDataException("Invalid compiler stage manifest or payload.");
-        ValidateGraph(entry.Graph);
+        entry.Graph.Validate();
         token.ThrowIfCancellationRequested();
         Interlocked.Increment(ref validatedEntries);
         Interlocked.Add(ref validationTicks, hashTicks + System.Diagnostics.Stopwatch.GetTimestamp() - validationStart);
@@ -317,39 +344,7 @@ public sealed class CompilerStageStore
         return bytes;
     }
 
-    private static void ValidateGraph(CompilerStageGraph graph)
-    {
-        if (graph.Keys.IsDefaultOrEmpty || graph.Keys.Length > Enum.GetValues<CompilerStep>().Length)
-            throw new InvalidDataException("Invalid compiler stage graph size.");
-        var seen = new Dictionary<CompilerStep, string>();
-        var digests = new HashSet<string>(StringComparer.Ordinal);
-        int prior = -1;
-        foreach (var key in graph.Keys)
-        {
-            if (key is null || !Enum.IsDefined(key.Step) || (int)key.Step <= prior ||
-                !Digest(key.Digest) || !digests.Add(key.Digest) || key.Dependencies.IsDefault)
-                throw new InvalidDataException("Invalid compiler stage key.");
-            CompilerStep[] parents = key.Step switch
-            {
-                CompilerStep.Semantic => [],
-                CompilerStep.Bir => [CompilerStep.Semantic],
-                CompilerStep.Architecture or CompilerStep.Schedule => [CompilerStep.Bir],
-                CompilerStep.Hwir when seen.ContainsKey(CompilerStep.Schedule) => [CompilerStep.Architecture, CompilerStep.Schedule],
-                CompilerStep.Hwir => [CompilerStep.Architecture],
-                CompilerStep.Rtl => [CompilerStep.Hwir],
-                CompilerStep.Publication when seen.ContainsKey(CompilerStep.Rtl) => [CompilerStep.Hwir, CompilerStep.Rtl],
-                CompilerStep.Publication => [CompilerStep.Hwir],
-                _ => throw new InvalidDataException("Unknown compiler stage.")
-            };
-            if (parents.Any(parent => !seen.ContainsKey(parent)) ||
-                !key.Dependencies.SequenceEqual(parents.Select(parent => seen[parent]), StringComparer.Ordinal))
-                throw new InvalidDataException("Invalid compiler stage dependencies.");
-            seen.Add(key.Step, key.Digest);
-            prior = (int)key.Step;
-        }
-    }
 
-    private static bool Digest(string value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigitLower);
 }
 
 public readonly record struct CompilerStageStoreMetrics(long ManifestOpens, long ManifestBytesRead,

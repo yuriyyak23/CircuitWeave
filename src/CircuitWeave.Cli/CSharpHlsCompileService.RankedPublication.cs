@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using CircuitWeave.Orchestration;
 
 namespace CircuitWeave.Cli;
@@ -22,7 +23,7 @@ internal sealed partial class CSharpHlsCompileService
 
     private sealed record RankedApproval(string ReportSha256, Guid Invocation, RamVariantCheckpoint Selected,
         string RtlSha256, ImmutableArray<string> Priorities, ImmutableArray<RamStructuralMetric> Objectives,
-        RankedConstraints Constraints, JsonElement ApprovedRow);
+        RankedConstraints Constraints, JsonElement ApprovedRow, JsonElement Banks, JsonElement Loop);
 
     private async Task<RankedApproval> ReadRankedApprovalAsync(Dictionary<string, string> options,
         string request, string snapshot, string image, string source, string checkpoint, string selection)
@@ -36,11 +37,20 @@ internal sealed partial class CSharpHlsCompileService
             { AllowDuplicateProperties = false, MaxDepth = 32 });
         var root = document.RootElement;
         if (root.ValueKind != JsonValueKind.Object) throw new InvalidDataException("Expected a ranked report object.");
+        // Match the closed v1 object admitted by StudioRankedRamReader.
+        const string fields = "schema status searchStatus reason requestSha256 snapshotSha256 " +
+            "producerImageSha256 producerSourceSnapshotSha256 birCheckpointSha256 priorities objectives maximumEnabledEdges " +
+            "maximumInitiationInterval operatorBudget executionModel timingUnit birSha256 banks loop requestedSelections " +
+            "structuralRows rejected pareto selected invocation diagnostics stages hwirSha256 rtlSha256 partialHwir " +
+            "evidenceScope verification targetMeasurements publication policy";
+        if (!fields.Split(' ').ToHashSet(StringComparer.Ordinal).SetEquals(root.EnumerateObject().Select(p => p.Name)))
+            throw new InvalidDataException("Ranked report fields differ from the v1 publication contract.");
         string? Text(string name) => root.GetProperty(name).GetString();
         var wire = new JsonSerializerOptions
         {
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase, RespectRequiredConstructorParameters = true,
-            RespectNullableAnnotations = true, MaxDepth = 32
+            RespectNullableAnnotations = true, MaxDepth = 32,
+            UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
         };
         T Read<T>(string name) => root.GetProperty(name).Deserialize<T>(wire)!;
         if (Text("schema") != "circuitweave.ram-ranked/v1" || Text("status") != "CandidateOnly" ||
@@ -80,7 +90,35 @@ internal sealed partial class CSharpHlsCompileService
             throw new InvalidDataException("Ranked policies differ from the canonical search order.");
         var rows = Read<ImmutableArray<RamStructuralRow>>("structuralRows");
         RamStructuralComparison.ValidateRankedSelection(rows, order, Read<RamStructuralPareto>("pareto"), selected);
-        var inventory = rows.Select(r => r.Selection).Concat(root.GetProperty("rejected").EnumerateArray()
+        var rejected = root.GetProperty("rejected").EnumerateArray().ToArray();
+        var rejectionFields = new HashSet<string>(StringComparer.Ordinal)
+            { "selection", "reason", "reasonCode", "required", "available", "isLowerBound" };
+        foreach (var rejection in rejected)
+        {
+            _token.ThrowIfCancellationRequested();
+            if (rejection.ValueKind != JsonValueKind.Object ||
+                !rejectionFields.SetEquals(rejection.EnumerateObject().Select(p => p.Name)) ||
+                string.IsNullOrWhiteSpace(rejection.GetProperty("reason").GetString()) ||
+                rejection.GetProperty("isLowerBound").ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                throw new InvalidDataException("Invalid ranked rejection contract.");
+            var required = rejection.GetProperty("required").Deserialize<RamPhysicalBudget?>(wire);
+            var available = rejection.GetProperty("available").Deserialize<RamPhysicalBudget?>(wire);
+            bool lower = rejection.GetProperty("isLowerBound").GetBoolean();
+            string? reason = rejection.GetProperty("reasonCode").GetString();
+            bool valid = reason switch
+            {
+                "plannedMinimumExceeded" or "hwirBudgetExceeded" =>
+                    lower == (reason == "plannedMinimumExceeded") && budget is not null && available == budget &&
+                    required is { Add: >= 0, Mul: >= 0 } && !budget.Allows(required),
+                "declaredTimingExceeded" => (edges.HasValue || ii.HasValue) &&
+                    !lower && required is null && available is null,
+                "channelUnavailable" or "atomicWriteLanesExceeded" or "searchExhausted" =>
+                    !lower && required is null && available is null,
+                _ => false
+            };
+            if (!valid) throw new InvalidDataException("Ranked rejection differs from the declared constraints.");
+        }
+        var inventory = rows.Select(r => r.Selection).Concat(rejected
             .Select(r => r.GetProperty("selection").GetString())).ToArray();
         if (inventory.Length != requested.Length || !inventory.ToHashSet(StringComparer.Ordinal).SetEquals(requested) ||
             rows.Any(r => r.Timing.MaximumEnabledEdges > edges || r.DeclaredInitiationIntervalCeilingEnabledEdges > ii ||
@@ -89,6 +127,7 @@ internal sealed partial class CSharpHlsCompileService
         _token.ThrowIfCancellationRequested();
         var approvedRow = root.GetProperty("structuralRows").EnumerateArray()
             .Single(row => row.GetProperty("selection").GetString() == selection).Clone();
-        return new(pin, invocation, selected, rtl, order, objectives, new(requested, budget, edges, ii), approvedRow);
+        return new(pin, invocation, selected, rtl, order, objectives, new(requested, budget, edges, ii), approvedRow,
+            root.GetProperty("banks").Clone(), root.GetProperty("loop").Clone());
     }
 }

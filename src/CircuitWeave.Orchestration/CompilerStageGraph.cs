@@ -114,9 +114,50 @@ public sealed record CompilerStageGraph(ImmutableArray<CompilerStageKey> Keys)
     }
 
     public CompilerStageGraph ForPublication(string requestSha256, string evidenceSha256,
-        string publicationPolicy, string inventorySha256) =>
-        Add(CompilerStep.Publication, new { requestSha256, evidenceSha256, publicationPolicy, inventorySha256 },
-            Keys.Any(k => k.Step == CompilerStep.Rtl) ? [CompilerStep.Hwir, CompilerStep.Rtl] : [CompilerStep.Hwir]);
+        string publicationPolicy, string inventorySha256)
+    {
+        Validate();
+        if (Keys[^1].Step is not (CompilerStep.Hwir or CompilerStep.Rtl) ||
+            !Digest(requestSha256) || !Digest(evidenceSha256) || !Digest(inventorySha256) ||
+            string.IsNullOrWhiteSpace(publicationPolicy))
+            throw new InvalidDataException("Publication requires a terminal HWIR or RTL graph, policy and canonical SHA-256 pins.");
+        return Add(CompilerStep.Publication, new { requestSha256, evidenceSha256, publicationPolicy, inventorySha256 },
+            Keys[^1].Step == CompilerStep.Rtl ? [CompilerStep.Hwir, CompilerStep.Rtl] : [CompilerStep.Hwir]);
+    }
+
+    internal void Validate()
+    {
+        if (Keys.IsDefaultOrEmpty || Keys.Length > Enum.GetValues<CompilerStep>().Length)
+            throw new InvalidDataException("Invalid compiler stage graph size.");
+        var seen = new Dictionary<CompilerStep, string>();
+        var digests = new HashSet<string>(StringComparer.Ordinal);
+        int prior = -1;
+        foreach (var key in Keys)
+        {
+            if (key is null || !Enum.IsDefined(key.Step) || (int)key.Step <= prior ||
+                !Digest(key.Digest) || !digests.Add(key.Digest) || key.Dependencies.IsDefault)
+                throw new InvalidDataException("Invalid compiler stage key.");
+            CompilerStep[] parents = key.Step switch
+            {
+                CompilerStep.Semantic => [],
+                CompilerStep.Bir => [CompilerStep.Semantic],
+                CompilerStep.Architecture or CompilerStep.Schedule => [CompilerStep.Bir],
+                CompilerStep.Hwir when seen.ContainsKey(CompilerStep.Schedule) => [CompilerStep.Architecture, CompilerStep.Schedule],
+                CompilerStep.Hwir => [CompilerStep.Architecture],
+                CompilerStep.Rtl => [CompilerStep.Hwir],
+                CompilerStep.Publication when seen.ContainsKey(CompilerStep.Rtl) => [CompilerStep.Hwir, CompilerStep.Rtl],
+                CompilerStep.Publication => [CompilerStep.Hwir],
+                _ => throw new InvalidDataException("Unknown compiler stage.")
+            };
+            if (parents.Any(parent => !seen.ContainsKey(parent)) ||
+                !key.Dependencies.SequenceEqual(parents.Select(parent => seen[parent]), StringComparer.Ordinal))
+                throw new InvalidDataException("Invalid compiler stage dependencies.");
+            seen.Add(key.Step, key.Digest);
+            prior = (int)key.Step;
+        }
+    }
+
+    internal static bool Digest(string value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigitLower);
 
     public ImmutableArray<CompilerStep> InvalidatedBy(CompilerStageGraph next)
     {

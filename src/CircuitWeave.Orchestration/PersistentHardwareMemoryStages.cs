@@ -190,7 +190,8 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
     // A batch owns the validated bytes just for this invocation. Never cache the handle
     // across requests or expose mutable payloads through a public result.
     internal sealed record BatchBir(string Address, CompilerStageGraph Graph, byte[] Payload,
-        RamPhysicalBudget? Budget, VariantIndex? Index, IRamTransactionState Reference, bool AllowMissingBase = false);
+        RamPhysicalBudget? Budget, VariantIndex? Index, IRamTransactionState Reference, bool AllowMissingBase = false,
+        RamArchitectureIntent? Intent = null);
 
     internal Task<MemoryBirCheckpointResult> DiscoverBatchAsync(HardwareMemoryBirRequest input,
         string snapshot, string requestPin, CompilerStageStore store, VariantIndex index, CancellationToken token, string? pinnedBir = null) =>
@@ -475,6 +476,18 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
             {
                 var minimum = new RamPhysicalBudget(demand.Add, demand.Mul);
                 if (!budget.Allows(minimum)) throw new RamOperatorLimitException(minimum);
+            }
+            // Single-flight FSM admission uses the same conservative bound as
+            // the materializer. Never bypass replay of a retained HWIR or the
+            // measured operator-budget rejection that takes precedence.
+            if (savedHwir is null && batch is { Budget: null, Intent: { } constraints } &&
+                allocation is not null && reference is not null &&
+                (constraints.MaximumEnabledEdges.HasValue || constraints.MaximumInitiationInterval.HasValue))
+            {
+                ct.ThrowIfCancellationRequested();
+                int edges = allocation.MaximumEnabledEdges(reference.MaximumEnabledEdges);
+                if (edges > constraints.MaximumEnabledEdges || edges > constraints.MaximumInitiationInterval)
+                    throw new RamTimingLimitException(new(edges, edges));
             }
             architectureAddress ??= store.Retain(graph, JsonSerializer.SerializeToUtf8Bytes(plan, Wire), ct);
             if (stopAfter == CompilerStep.Architecture)

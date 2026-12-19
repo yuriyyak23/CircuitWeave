@@ -82,18 +82,72 @@ internal sealed class TransactionHelperFlow
                     [{ Declarators: [var init] }] }] ||
                 init.Symbol is not { RefKind: RefKind.None, Type.SpecialType: SpecialType.System_Int32 } ||
                 init.Initializer?.Value.ConstantValue is not { HasValue: true, Value: int first } ||
-                loop.Condition is not IBinaryOperation { OperatorMethod: null, IsLifted: false,
-                    OperatorKind: BinaryOperatorKind.LessThan, LeftOperand: ILocalReferenceOperation test,
-                    RightOperand: var bound } ||
-                loop.AtLoopBottom is not [IExpressionStatementOperation { Operation:
-                    IIncrementOrDecrementOperation { Kind: OperationKind.Increment, IsChecked: false,
-                        OperatorMethod: null, Target: ILocalReferenceOperation step } }] ||
-                !SymbolEqualityComparer.Default.Equals(test.Local, init.Symbol) ||
-                !SymbolEqualityComparer.Default.Equals(step.Local, init.Symbol))
+                loop.Condition is not IBinaryOperation { OperatorMethod: null, IsLifted: false } condition ||
+                loop.AtLoopBottom is not [IExpressionStatementOperation { Operation: var advance }])
                 throw new InvalidDataException("Expected a bounded int helper induction.");
+            int stride = advance switch
+            {
+                IIncrementOrDecrementOperation { Kind: OperationKind.Increment, IsChecked: false,
+                    OperatorMethod: null, Target: ILocalReferenceOperation step }
+                    when SymbolEqualityComparer.Default.Equals(step.Local, init.Symbol) => 1,
+                IIncrementOrDecrementOperation { Kind: OperationKind.Decrement, IsChecked: false,
+                    OperatorMethod: null, Target: ILocalReferenceOperation step }
+                    when SymbolEqualityComparer.Default.Equals(step.Local, init.Symbol) => -1,
+                ISimpleAssignmentOperation { IsRef: false, Target: ILocalReferenceOperation counter,
+                    Value: IBinaryOperation { OperatorKind: BinaryOperatorKind.Subtract, OperatorMethod: null,
+                        IsChecked: false, IsLifted: false, Type.SpecialType: SpecialType.System_Int32,
+                        LeftOperand: ILocalReferenceOperation operand,
+                        RightOperand.ConstantValue: { HasValue: true, Value: int amount } } }
+                    when amount > 0 && SymbolEqualityComparer.Default.Equals(counter.Local, init.Symbol) &&
+                        SymbolEqualityComparer.Default.Equals(operand.Local, init.Symbol) => -amount,
+                ISimpleAssignmentOperation { IsRef: false, Target: ILocalReferenceOperation counter,
+                    Value: IBinaryOperation { OperatorKind: BinaryOperatorKind.Add, OperatorMethod: null,
+                        IsChecked: false, IsLifted: false, Type.SpecialType: SpecialType.System_Int32,
+                        LeftOperand: ILocalReferenceOperation operand,
+                        RightOperand.ConstantValue: { HasValue: true, Value: int amount } } }
+                    when amount > 0 && SymbolEqualityComparer.Default.Equals(counter.Local, init.Symbol) &&
+                        SymbolEqualityComparer.Default.Equals(operand.Local, init.Symbol) => amount,
+                ISimpleAssignmentOperation { IsRef: false, Target: ILocalReferenceOperation counter,
+                    Value: IBinaryOperation { OperatorKind: BinaryOperatorKind.Add, OperatorMethod: null,
+                        IsChecked: false, IsLifted: false, Type.SpecialType: SpecialType.System_Int32,
+                        RightOperand: ILocalReferenceOperation operand,
+                        LeftOperand.ConstantValue: { HasValue: true, Value: int amount } } }
+                    when amount > 0 && SymbolEqualityComparer.Default.Equals(counter.Local, init.Symbol) &&
+                        SymbolEqualityComparer.Default.Equals(operand.Local, init.Symbol) => amount,
+                ICompoundAssignmentOperation { Target: ILocalReferenceOperation counter,
+                    Value.ConstantValue: { HasValue: true, Value: int amount } } update
+                    when amount > 0 && SymbolEqualityComparer.Default.Equals(counter.Local, init.Symbol) &&
+                        TransactionBoundaryProjector.LocalUpdate(update) == BehavioralOpcode.Add => amount,
+                ICompoundAssignmentOperation { Target: ILocalReferenceOperation counter,
+                    Value.ConstantValue: { HasValue: true, Value: int amount } } update
+                    when amount > 0 && SymbolEqualityComparer.Default.Equals(counter.Local, init.Symbol) &&
+                        TransactionBoundaryProjector.LocalUpdate(update) == BehavioralOpcode.Subtract => -amount,
+                _ => throw new InvalidDataException("Expected a nonzero constant helper stride.")
+            };
+            bool inclusive;
+            IOperation bound;
+            bool descending = stride < 0;
+            if (condition.LeftOperand is ILocalReferenceOperation test &&
+                SymbolEqualityComparer.Default.Equals(test.Local, init.Symbol) &&
+                (descending ? condition.OperatorKind is BinaryOperatorKind.GreaterThan or BinaryOperatorKind.GreaterThanOrEqual :
+                    condition.OperatorKind is BinaryOperatorKind.LessThan or BinaryOperatorKind.LessThanOrEqual))
+            {
+                inclusive = condition.OperatorKind is BinaryOperatorKind.LessThanOrEqual or BinaryOperatorKind.GreaterThanOrEqual;
+                bound = condition.RightOperand;
+            }
+            else if (condition.RightOperand is ILocalReferenceOperation reversedTest &&
+                SymbolEqualityComparer.Default.Equals(reversedTest.Local, init.Symbol) &&
+                (descending ? condition.OperatorKind is BinaryOperatorKind.LessThan or BinaryOperatorKind.LessThanOrEqual :
+                    condition.OperatorKind is BinaryOperatorKind.GreaterThan or BinaryOperatorKind.GreaterThanOrEqual))
+            {
+                inclusive = condition.OperatorKind is BinaryOperatorKind.GreaterThanOrEqual or BinaryOperatorKind.LessThanOrEqual;
+                bound = condition.LeftOperand;
+            }
+            else throw new InvalidDataException("Expected a bounded int helper induction.");
             // A by-value formal cannot change during the loop. The mask
             // bounds every possible trip count, including zero.
             runtime = !bound.ConstantValue.HasValue;
+            if (descending && runtime) throw new InvalidDataException("Unproved descending helper bound.");
             int end = bound switch
             {
                 { ConstantValue: { HasValue: true, Value: int limit } } => limit,
@@ -103,12 +157,30 @@ internal sealed class TransactionHelperFlow
                         Type.SpecialType: SpecialType.System_Int32 } },
                     RightOperand.ConstantValue: { HasValue: true, Value: int mask } }
                     when first == 0 && mask is > 0 and <= 32 => mask,
+                IBinaryOperation { OperatorKind: BinaryOperatorKind.And, OperatorMethod: null,
+                    IsLifted: false, Type.SpecialType: SpecialType.System_Int32,
+                    RightOperand: IParameterReferenceOperation { Parameter: { RefKind: RefKind.None,
+                        Type.SpecialType: SpecialType.System_Int32 } },
+                    LeftOperand.ConstantValue: { HasValue: true, Value: int mask } }
+                    when first == 0 && mask is > 0 and <= 32 => mask,
                 _ => throw new InvalidDataException("Unproved helper loop upper bound.")
             };
-            if ((long)end - first is < 1 or > 32)
+            // Count in the direction of travel. The last latch executes even
+            // when the next comparison is false, and must not wrap back in.
+            long distance = (descending ? (long)first - end : (long)end - first) + (inclusive ? 1 : 0);
+            long magnitude = Math.Abs((long)stride);
+            long trips = (distance + magnitude - 1) / magnitude;
+            long exit = first + trips * stride;
+            if (distance <= 0 || trips is < 1 or > 32 || exit is < int.MinValue or > int.MaxValue)
                 throw new InvalidDataException("Helper induction exceeds expansion limit.");
+            // The receiver binder expects an ascending half-open interval.
+            long last = exit - stride;
+            long upper = Math.Max(first, last) + 1;
+            if (upper > int.MaxValue)
+                throw new InvalidDataException("Helper induction has no representable exclusive upper bound.");
             foreach (var op in loop.Body.DescendantsAndSelf())
             {
+                token.ThrowIfCancellationRequested();
                 if (op is IBranchOperation ||
                     op is ILocalReferenceOperation local &&
                     SymbolEqualityComparer.Default.Equals(local.Local, init.Symbol) &&
@@ -116,9 +188,9 @@ internal sealed class TransactionHelperFlow
                         IArrayElementReferenceOperation or IArgumentOperation { Parameter.RefKind: RefKind.None }))
                     throw new InvalidDataException("Helper induction must be read-only and single-entry.");
             }
-            bindRange?.Invoke(init.Symbol, first, end);
-            tripCounts.Add(loop, (end - first, runtime));
-            return end - first;
+            bindRange?.Invoke(init.Symbol, (int)Math.Min(first, last), (int)upper);
+            tripCounts.Add(loop, ((int)trips, runtime));
+            return (int)trips;
         }
 
         IEnumerable<IOperation> Flatten(IOperation op)

@@ -91,8 +91,10 @@ internal static class SemanticCheckpointCodec
             var candidate = stored.Candidate.Open();
             // Re-admit stored structure against the current fail-closed HWIR validator.
             var validation = new FailClosedHardwareIrValidator().Validate(candidate, token);
-            if (!validation.Accepted || validation.Validated is null)
+            if (!validation.Accepted || validation.Validated is null ||
+                !stored.Candidate.Bytes.AsSpan().SequenceEqual(new CanonicalHwirSerializer().Serialize(validation.Validated)))
                 throw new InvalidDataException("Semantic checkpoint candidate failed current HWIR admission.");
+            HardwareSchedulingStages.ValidateRoot(stored.Projection, candidate, token);
             var projection = Freeze(stored.Projection);
             results.Add(new BehavioralScheduleProjectionResult(projection, null) { Candidate = candidate });
         }

@@ -219,7 +219,8 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
         boundary = MemoryBoundaryCheckpointCodec.Decode(entry.Boundary);
         int holdOrdinal = entry.MaximumEnabledEdges is null ? HoldOrdinal(boundary) : -1;
         if (boundary.Parameters.Count != entry.OrderedInputPorts.Length ||
-            entry.OrderedInputPorts.Where((port, index) => string.IsNullOrWhiteSpace(port) != (index == holdOrdinal)).Any() ||
+            entry.OrderedInputPorts.Where((port, index) => index == holdOrdinal ? port != "" :
+                string.IsNullOrWhiteSpace(port) || port == request.ClockPort || port == request.ReadDataPort).Any() ||
             entry.MaximumEnabledEdges is null && (holdOrdinal < 0 || holdOrdinal >= entry.OrderedInputPorts.Length))
             throw new InvalidDataException("Memory materialization checkpoint has incompatible ports.");
         var expectedFields = new Dictionary<string, ulong>(StringComparer.Ordinal);
@@ -232,15 +233,25 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
                 throw new InvalidDataException("Conflicting state images for one receiver.");
         }
         if (expectedFields.Count != boundary.StateTargets.Count ||
-            boundary.StateTargets.Any(t => !expectedFields.TryGetValue(t.Id, out var bits) || bits != t.InitialBits))
+            boundary.StateTargets.Any(t => !expectedFields.Remove(t.Id, out var bits) || bits != t.InitialBits))
             throw new InvalidDataException("Receiver images differ from the pinned BIR.");
+        token.ThrowIfCancellationRequested();
         var images = new[] { request.InitialBytes }.Concat(request.AdditionalImages.OrderBy(item => item.Key)
             .Select(item => item.Value)).ToArray();
         if (!shared && request.MemoryBackings is null && request.MemoryAliasing != (images.Length == 1 ? HardwareMemoryAliasing.Unspecified : HardwareMemoryAliasing.Disjoint) ||
-            boundary.MemoryTargets.Count != images.Length ||
-            boundary.MemoryTargets.Where((target, ordinal) =>
-                !target.InitialElements.SequenceEqual(images[ordinal].ToArray().Select(value => (ulong)value))).Any())
+            boundary.MemoryTargets.Count != images.Length)
             throw new InvalidDataException("Memory materialization checkpoint differs from the admitted initial images.");
+        for (int ordinal = 0; ordinal < images.Length; ordinal++)
+        {
+            token.ThrowIfCancellationRequested();
+            var elements = boundary.MemoryTargets[ordinal].InitialElements;
+            var bytes = images[ordinal].Span;
+            if (elements.IsDefault || elements.Length != bytes.Length)
+                throw new InvalidDataException("Memory image length differs from the admitted bank.");
+            for (int i = 0; i < bytes.Length; i++)
+                if (elements[i] != bytes[i])
+                    throw new InvalidDataException("Memory image differs from the admitted bank.");
+        }
         return entry;
     }
 

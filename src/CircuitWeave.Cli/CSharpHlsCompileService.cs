@@ -111,7 +111,7 @@ internal sealed partial class CSharpHlsCompileService
         IReadOnlyDictionary<string, string> options, IReadOnlyDictionary<string, ReadOnlyMemory<byte>> root)
     {
         if (!CSharpHlsGeneratorAttestationTrustReaderV1.TryRead(options,
-                out CSharpHlsGeneratorAttestationTrustV1? trust, out string? trustError) || trust is null)
+                out CSharpHlsGeneratorAttestationTrustV1? trust, out string? trustError, _token) || trust is null)
             throw new GeneratorAdmissionException(trustError ?? "Pinned generator attestation trust is invalid.");
         if (CSharpHlsGeneratorAttestationVerifierV1.HasUnconfirmedWithPinnedRequests(snapshot, trust,
                 trust.PinnedSandboxRequests ?? root, configuration, _token))
@@ -228,10 +228,11 @@ internal sealed partial class CSharpHlsCompileService
         bool temporalSearch = format == "temporal-structural-v1";
         bool extendedSearch = ranked || format == "ram-structural-v3";
         bool compatible = optional.TryGetValue("--resume-compatible", out var prefix);
-        if (hasAnyPolicyOption && (compatible || rankedPublication || ranked || temporalSearch || optional.ContainsKey("--ram-priorities") ||
-            optional.ContainsKey("--temporal-max-edges")))
+        if (hasAnyPolicyOption && (compatible || rankedPublication || extendedSearch || temporalSearch ||
+            optional.GetValueOrDefault("--architecture") == "ram-variants" || optional.ContainsKey("--temporal-unit") ||
+            optional.ContainsKey("--ram-priorities") || optional.ContainsKey("--temporal-max-edges")))
             return PolicyRefusal(optional.GetValueOrDefault("--validation-mode"), "InvalidPolicyRequest",
-                "The policy session does not cover architecture search and ranking.");
+                "The policy session does not cover compatible resume, temporal-unit overrides, architecture search or ranking.");
         int? temporalEdges = Bound(optional.GetValueOrDefault("--temporal-max-edges"));
         if (ranked != optional.ContainsKey("--ram-priorities") ||
             ranked && (optional.GetValueOrDefault("--clocked-rtl") != "CandidateOnly" ||
@@ -260,8 +261,7 @@ internal sealed partial class CSharpHlsCompileService
             if (!unifiedResult || temporalUnit is not ("add" or "sub" or "mul" or "and" or "or" or "xor") ||
                 new[] { "--schedule", "--schedule-sha256", "--schedule-circt", "--schedule-store", "--resume-schedule",
                     "--stage-store", "--resume-stage", "--stop-after", "--compare-forwarding",
-                    "--prototype-rtl-profile", "--prototype-rtl-profile-sha256", "--prototype-rtl-run-id",
-                    "--validation-mode", "--run-policy-session", "--run-policy-result" }.Any(optional.ContainsKey))
+                    "--prototype-rtl-profile", "--prototype-rtl-profile-sha256", "--prototype-rtl-run-id" }.Any(optional.ContainsKey))
                 return new(CompilerOutcome.Refused, null, true);
             _temporalUnit = temporalUnit;
         }
@@ -655,6 +655,11 @@ internal sealed partial class CSharpHlsCompileService
                     if (approval is not null && exact.Outcome == CompilerOutcome.CandidateOnly &&
                         (exact.Profile.Candidate?.RtlSha256 != approval.RtlSha256 ||
                          exact.Invocation == approval.Invocation || exact.HwirSha256 != approval.Selected.HwirSha256 ||
+                         exact.Profile.Execution?.Logical is not { } logical ||
+                         !JsonElement.DeepEquals(approval.Banks, JsonSerializer.SerializeToElement(
+                             logical.BankLayouts, JsonSerializerOptions.Web)) ||
+                         !JsonElement.DeepEquals(approval.Loop, JsonSerializer.SerializeToElement(
+                             logical.LoopBound, JsonSerializerOptions.Web)) ||
                          !JsonElement.DeepEquals(approval.ApprovedRow, JsonSerializer.SerializeToElement(
                              RamStructuralComparison.MeasureCandidate(exact, requestSha256, parsed.SnapshotDigest!, _token),
                              JsonSerializerOptions.Web))))

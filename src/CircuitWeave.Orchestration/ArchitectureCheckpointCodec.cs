@@ -39,17 +39,21 @@ internal static class ArchitectureCheckpointCodec
         return bytes;
     }
 
-    internal static PreparedHardwareSchedule Decode(byte[] bytes, CancellationToken token)
+    internal static PreparedHardwareSchedule Reopen(byte[] bytes, PreparedHardwareSchedule admitted, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(bytes);
         token.ThrowIfCancellationRequested();
         if (bytes.Length is < 1 or > MaximumBytes) throw new InvalidDataException("Invalid checkpoint size.");
+        // Equality to the canonical encoding of the independently composed
+        // problem checks both lineage and encoding before deserializing.
+        if (!bytes.AsSpan().SequenceEqual(Encode(admitted)))
+            throw new InvalidDataException("Architecture checkpoint differs from the admitted BIR composition.");
+        token.ThrowIfCancellationRequested();
         var p = JsonSerializer.Deserialize<Payload>(bytes, Options)
             ?? throw new InvalidDataException("Missing architecture checkpoint.");
         if (p.Schema != Schema || p.Design is null ||
             p.Projection?.Operations is null || p.Problem is null || p.Names is null || p.Resets is null ||
-            p.Roots is null || p.ConditionalUnits is null ||
-            !bytes.AsSpan().SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(p, Options)))
+            p.Roots is null || p.ConditionalUnits is null)
             throw new InvalidDataException("Malformed or noncanonical architecture checkpoint.");
         var design = p.Design.Open();
         if (p.Problem.Operations.IsDefault || p.Problem.Dependences.IsDefault || p.Problem.Resources.IsDefault ||

@@ -7,6 +7,10 @@ namespace CircuitWeave.Cli;
 
 internal static partial class CSharpHlsExactCaptureBindingV1
 {
+    // ExactEvaluationV1 applies these limits to both sidecar versions.
+    private const int MaximumEvaluationInputs = 20_000;
+    private const int MaximumEvaluationInputBytes = 128 * 1024 * 1024;
+    private const int MaximumContractBytes = 2 * 1024 * 1024;
     private const string EvaluationSchema = "hybridcpu.hardwarebridge.csharp-hls-exact-evaluation/v1";
     private const string EvaluationSchemaWithGeneratorInputs = "hybridcpu.hardwarebridge.csharp-hls-exact-evaluation/v2";
     private const string GeneratorLineageSchema = "hardwarebridge.csharp-hls-generator-lineage/v1";
@@ -99,9 +103,9 @@ internal static partial class CSharpHlsExactCaptureBindingV1
 
             byte[] evaluationBytes = ReadPinned(options["--evaluation"], options["--evaluation-sha256"], 64 * 1024 * 1024, "evaluation sidecar");
             byte[] contractBytes = ReadPinned(options["--contract"], options["--contract-sha256"],
-                16 * 1024 * 1024, "capture contract");
+                MaximumContractBytes, "capture contract");
             byte[] contractManifestBytes = ReadPinned(options["--contract-manifest"],
-                options["--contract-manifest-sha256"], 16 * 1024 * 1024, "contract pin manifest");
+                options["--contract-manifest-sha256"], MaximumContractBytes, "contract pin manifest");
             byte[] captureBytes = ReadPinned(options["--capture"], options["--capture-sha256"],
                 CSharpHlsRequestReaderV2.MaxRequestBytes, "capture");
             byte[] contextBytes = ReadPinned(options["--context"], options["--context-sha256"],
@@ -152,6 +156,8 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                         "DiagnosticOnly sdkClosureComplete=false. Missing " +
                         string.Join(", ", closure.RemainingEvidence));
             }
+            if (reportedComplete && !closurePathSupplied)
+                throw new InvalidDataException("A sidecar cannot establish SDK completeness without an independently pinned import graph.");
             if (!reportedComplete)
                 throw new InvalidDataException("Exact capture binding requires a complete SDK/import closure; evaluator reports sdkClosureComplete=false.");
 
@@ -164,9 +170,8 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                     { status = "Refused", code = generated.Code, message = generated.Message }));
                 return 2;
             }
-            if (!CryptographicOperations.FixedTimeEquals(SHA256.HashData(generated.RequestBytes),
-                    Convert.FromHexString(options["--request-sha256"])) ||
-                !generated.RequestBytes.AsSpan().SequenceEqual(requestBytes))
+            // ReadPinned already authenticated the exact request buffer.
+            if (!generated.RequestBytes.AsSpan().SequenceEqual(requestBytes))
                 throw new InvalidDataException("Supplied request does not match the canonical request generated from the pinned capture and typed context.");
             CSharpHlsRequestResultV2 inspected = CSharpHlsRequestReaderV2.Read(requestBytes, options["--request-sha256"]);
             if (inspected.Status != "Ready" || inspected.Request is null)
@@ -228,7 +233,8 @@ internal static partial class CSharpHlsExactCaptureBindingV1
             evaluation.Contract.ManifestSha256 != contractManifestSha256 ||
             !DigestMatches(contractManifestBytes, contractManifestSha256))
             throw new InvalidDataException("Sidecar contract identity does not match the externally pinned contract bytes.");
-        if (evaluation.Inputs.Count == 0 || evaluation.Evaluator.SdkFiles is null || evaluation.Evaluator.SdkFiles.Count == 0 ||
+        if (evaluation.Inputs.Count is < 1 or > MaximumEvaluationInputs ||
+            evaluation.Evaluator.SdkFiles is not { Count: > 0 and <= MaximumEvaluationInputs } ||
             string.IsNullOrWhiteSpace(evaluation.Evaluator.SdkVersion) ||
             !Path.IsPathFullyQualified(evaluation.Evaluator.SdkDirectory) ||
             evaluation.Evaluator.GlobalProperties is null || evaluation.Evaluator.LoadedMicrosoftBuild is null ||
@@ -273,18 +279,22 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                     "project-assets" or "generator-input") ||
                 string.IsNullOrWhiteSpace(input.ArtifactPath))
                 throw new InvalidDataException("Evaluation sidecar contains an unpinned input row.");
-            byte[] bytes = ReadBounded(ResolveEvidencePath(evidenceRoot, input.ArtifactPath),
-                512 * 1024 * 1024, "evaluation input", allowEmpty: input.Kind == "generator-input");
-            if (bytes.LongLength != input.ByteLength || !DigestMatches(bytes, input.Sha256))
+            using var stream = new FileStream(ResolveEvidencePath(evidenceRoot, input.ArtifactPath),
+                FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan);
+            if (input.ByteLength > MaximumEvaluationInputBytes || input.ByteLength == 0 && input.Kind != "generator-input" ||
+                stream.Length != input.ByteLength ||
+                !CryptographicOperations.FixedTimeEquals(SHA256.HashData(stream), Convert.FromHexString(input.Sha256)) ||
+                stream.Position != input.ByteLength || stream.ReadByte() != -1)
                 throw new InvalidDataException("An evaluation dependency differs from its declared byte length or SHA-256: " + input.LogicalPath);
         }
         int[] inputOrders = evaluation.Inputs.Select(input => input.Order).Order().ToArray();
         if (inputOrders.Distinct().Count() != inputOrders.Length ||
             !inputOrders.SequenceEqual(Enumerable.Range(0, inputOrders.Length)))
             throw new InvalidDataException("Evaluation input order is duplicated or incomplete.");
+        var inputsByPath = evaluation.Inputs.ToDictionary(input => input.Path, StringComparer.Ordinal);
         foreach (SdkFile sdkFile in evaluation.Evaluator.SdkFiles)
-            if (!evaluation.Inputs.Any(input => input.Path == sdkFile.Path && input.Kind == "evaluator-sdk" &&
-                input.ByteLength == sdkFile.ByteLength && input.Sha256 == sdkFile.Sha256))
+            if (!inputsByPath.TryGetValue(sdkFile.Path, out var sdkInput) || sdkInput.Kind != "evaluator-sdk" ||
+                sdkInput.ByteLength != sdkFile.ByteLength || sdkInput.Sha256 != sdkFile.Sha256)
                 throw new InvalidDataException("Evaluator SDK file is absent from the pinned input inventory.");
         if (!evaluation.Inputs.Any(input => input.Path == evaluation.Evaluator.LoadedMicrosoftBuild.Path &&
             input.Kind == "evaluator-loaded-msbuild" && input.Sha256 == evaluation.Evaluator.LoadedMicrosoftBuild.Sha256))
@@ -296,8 +306,8 @@ internal static partial class CSharpHlsExactCaptureBindingV1
         foreach (CompileItem compileItem in evaluation.Graph.Nodes.SelectMany(node => node.CompileItems))
         {
             if (compileItem is null || !IsDigest(compileItem.Sha256) || compileItem.Order < 0 ||
-                !evaluation.Inputs.Any(input => input.Kind == "compile-source" && input.Path == compileItem.Path &&
-                    input.ByteLength == compileItem.ByteLength && input.Sha256 == compileItem.Sha256))
+                !inputsByPath.TryGetValue(compileItem.Path, out var source) || source.Kind != "compile-source" ||
+                source.ByteLength != compileItem.ByteLength || source.Sha256 != compileItem.Sha256)
                 throw new InvalidDataException("An evaluated compile item is missing from the exact input inventory.");
         }
         if (evaluation.Graph.Nodes.Any(node => node is null || string.IsNullOrWhiteSpace(node.Id) ||
@@ -387,7 +397,7 @@ internal static partial class CSharpHlsExactCaptureBindingV1
         if (manifest.Schema != "hybridcpu.hardwarebridge.csharp-hls-exact-evaluation-contract/v1" ||
             manifest.ContractVersion != CandidateContractVersion || manifest.Owner != CandidateContractOwner ||
             manifest.ApprovalStatus != CandidateApprovalStatus || manifest.ContractSha256 != contractSha256 ||
-            manifest.GlobalProperties is null || manifest.Pins is null || manifest.Pins.Count == 0 ||
+            manifest.GlobalProperties is null || manifest.Pins is null || manifest.Pins.Count is < 1 or > MaximumEvaluationInputs ||
             !Path.IsPathFullyQualified(manifest.ContractPath) || !Path.IsPathFullyQualified(manifest.RootProject) ||
             !Path.IsPathFullyQualified(manifest.SdkDirectory))
             throw new InvalidDataException("External contract pin manifest has an unsupported identity or is incomplete.");
@@ -412,11 +422,15 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                 throw new InvalidDataException("Evaluation sidecar contains a duplicate or non-absolute pinned input path.");
         Dictionary<string, (long ByteLength, string Sha256)> manifestPins = new(
             OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        // Enforce the import-closure aggregate budget before reading evidence files.
+        long remaining = CSharpHlsSdkImportClosureV1Reader.MaximumInventoryBytes;
         foreach (PinRow pin in manifest.Pins)
         {
-            if (pin is null || !Path.IsPathFullyQualified(pin.Path) || pin.ByteLength < 0 || !IsDigest(pin.Sha256) ||
+            if (pin is null || !Path.IsPathFullyQualified(pin.Path) || pin.ByteLength is < 0 or > MaximumEvaluationInputBytes ||
+                pin.ByteLength > remaining || !IsDigest(pin.Sha256) ||
                 !manifestPins.TryAdd(Path.GetFullPath(pin.Path), (pin.ByteLength, pin.Sha256)))
-                throw new InvalidDataException("External pin manifest contains a duplicate or malformed input pin.");
+                throw new InvalidDataException("External pin manifest contains an invalid pin or exceeds the inventory budget.");
+            remaining -= pin.ByteLength;
         }
         if (evaluatedPins.Count != manifestPins.Count || evaluatedPins.Any(pin =>
             !manifestPins.TryGetValue(pin.Key, out var value) || value != pin.Value))
@@ -1122,18 +1136,20 @@ internal static partial class CSharpHlsExactCaptureBindingV1
     private static void RejectDuplicateProperties(ReadOnlySpan<byte> bytes) =>
         CSharpHlsSemanticRequestFactoryV1.RejectDuplicateProperties(bytes);
 
-    private static void WriteNewFile(string path, byte[] bytes)
+    internal static void WriteNewFile(string path, byte[] bytes)
     {
         string output = Path.GetFullPath(path);
         if (!Path.IsPathFullyQualified(path) || !Directory.Exists(Path.GetDirectoryName(output)) || File.Exists(output))
             throw new InvalidDataException("Binding output must be a new file in an existing directory.");
         string temporary = output + ".tmp-" + Guid.NewGuid().ToString("N");
+        bool owned = false;
         try
         {
             using (FileStream stream = new(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            { stream.Write(bytes); stream.Flush(flushToDisk: true); }
+            { owned = true; stream.Write(bytes); stream.Flush(flushToDisk: true); }
             File.Move(temporary, output, overwrite: false);
+            owned = false;
         }
-        finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        finally { if (owned) File.Delete(temporary); }
     }
 }

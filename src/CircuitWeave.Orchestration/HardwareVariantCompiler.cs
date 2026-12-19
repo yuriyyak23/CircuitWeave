@@ -302,7 +302,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             [new("CW-CLOCKED-VARIANT-001", HwDiagnosticSeverity.Error, message)]);
         HwValidationResult validation;
         if (graph.InputsId != snapshotPin || request.SnapshotSha256 != snapshotPin ||
-            request.Constraints.RequestSha256 != requestPin || request.SemanticContract != graph.SemanticContract ||
+            request.Constraints is null || request.Constraints.RequestSha256 != requestPin || request.SemanticContract != graph.SemanticContract ||
             request.Policy != "CandidateOnly" || !HardwareBuildSession.IsSha256(request.ProducerImageSha256) ||
             !HardwareBuildSession.IsSha256(request.ProducerSourceSnapshotSha256) ||
             request.Target is null || string.IsNullOrWhiteSpace(request.Target.Name) ||
@@ -310,7 +310,8 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             request.Target.ToolchainDigest is { } backend && !HardwareBuildSession.IsSha256(backend) ||
             graph.Sources is not [{ Candidate: { } design }] ||
             request.Constraints.AdditionalResults.IsDefaultOrEmpty == false || request.Constraints.PeriodPicoseconds != 0 ||
-            !request.Constraints.Timing.IsEmpty || !request.Constraints.Resources.IsEmpty ||
+            request.Constraints.Timing is not { IsDefault: false, Length: 0 } ||
+            request.Constraints.Resources is not { IsDefault: false, Length: 0 } ||
             request.Certificate is not null || request.DedicatedForwarding || request.StopAfter is not null ||
             stageStore is not null || store is not null || resumeStageSha256 is not null || resumeScheduleSha256 is not null)
             validation = Refuse("Clocked variants require producer and target pins, one admitted scalar root and clock/reset/enable constraints without a fixed schedule.");
@@ -351,6 +352,15 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
 
     internal static Checkpoint ReadCheckpoint(CompilerStageGraph stages, byte[] payload)
     {
+        // RAM graphs can omit Schedule. A fixed scalar checkpoint must carry
+        // every preceding stage, even when an older payload omits projections.
+        ReadOnlySpan<CompilerStep> sequence = [CompilerStep.Semantic, CompilerStep.Bir,
+            CompilerStep.Architecture, CompilerStep.Schedule, CompilerStep.Hwir, CompilerStep.Rtl];
+        if (stages.Keys.IsDefaultOrEmpty || stages.Keys.Length < 2 || stages.Keys.Length > sequence.Length)
+            throw new InvalidDataException("Invalid fixed scalar stage count.");
+        for (int i = 0; i < stages.Keys.Length; i++)
+            if (stages.Keys[i].Step != sequence[i])
+                throw new InvalidDataException("Missing fixed scalar ancestor stage.");
         var state = JsonSerializer.Deserialize<Checkpoint>(payload, CheckpointOptions)
             ?? throw new InvalidDataException("Missing checkpoint payload.");
         var last = stages.Keys[^1].Step;
@@ -359,7 +369,11 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             : state.Certificate is not null ? CompilerStep.Schedule
             : state.Architecture is not null ? CompilerStep.Architecture
             : CompilerStep.Bir;
-        if (last != actual || state.Rtl is { Length: 0 } ||
+        if (last != actual || state.Rtl is { Length: 0 } || state.Hwir is { Length: 0 } ||
+            state.Semantic is { Length: 0 } || state.Architecture is { Length: 0 } ||
+            state.ArchitectureInputs is { } inputs && !HardwareBuildSession.IsSha256(inputs) ||
+            state.Certificate is { } certificate && (certificate.Assignments.IsDefaultOrEmpty ||
+                certificate.Assignments.Length > 128 || certificate.Assignments.Any(a => a is null)) ||
             state.Hwir is null && (state.Ports is not null || state.Nodes is not null || state.Rtl is not null) ||
             state.Hwir is not null && (state.Certificate is null || state.Ports is null || state.Nodes is null) ||
             (state.Architecture is null) != (state.ArchitectureInputs is null) ||
@@ -384,6 +398,23 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
     private sealed class BatchBir(HardwareSemanticGraph graph)
     {
         internal readonly Lazy<byte[]> Semantic = new(() => SemanticCheckpointCodec.Encode(graph));
+        private PreparedHardwareSchedule? lastPlan;
+        private byte[]? lastEncoding;
+
+        // A batch is enumerated serially. Only the exact prepared instance
+        // may reuse its private encoding, never a matching target name.
+        internal byte[] EncodeArchitecture(PreparedHardwareSchedule plan, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            if (ReferenceEquals(lastPlan, plan) && lastEncoding is not null) return lastEncoding;
+            lastPlan = null;
+            lastEncoding = null;
+            var encoded = ArchitectureCheckpointCodec.Encode(plan);
+            token.ThrowIfCancellationRequested();
+            if (encoded.Length <= 16 * 1024 * 1024)
+                (lastPlan, lastEncoding) = (plan, encoded);
+            return encoded;
+        }
         private byte[]? payload;
         internal byte[] Payload => payload ??= EncodeBir(Semantic.Value);
     }
@@ -456,8 +487,12 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
         HardwareSemanticGraph graph, ImmutableArray<HardwareVariantRequest> variants,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken token = default)
     {
-        if (variants.IsDefaultOrEmpty || variants.Length > 64 || variants.Any(v => v is null ||
-            v.SemanticContract != variants[0].SemanticContract || v.SnapshotSha256 != graph.InputsId))
+        ArgumentNullException.ThrowIfNull(graph);
+        token.ThrowIfCancellationRequested();
+        if (variants.IsDefaultOrEmpty || variants.Length > 64 || variants.Any(v => v?.Constraints is null ||
+            v.SemanticContract != graph.SemanticContract || v.SnapshotSha256 != graph.InputsId ||
+            expectedRequest is not null && v.Constraints.RequestSha256 != expectedRequest ||
+            expectedSnapshot is not null && v.SnapshotSha256 != expectedSnapshot))
             throw new InvalidDataException("A variant set requires one pinned semantic graph and at most 64 variants.");
         // One batch owns the immutable semantic payload. Each variant still admits
         // its own constraints, verifies certificates and retains its own stage pins.
@@ -485,6 +520,9 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
     {
         token.ThrowIfCancellationRequested();
         var invocation = Guid.NewGuid();
+        ArgumentNullException.ThrowIfNull(graph);
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(request.Constraints);
         var c = request.Constraints;
         var stages = new CompilerStageGraph([]);
         string? checkpointPin = null;
@@ -573,7 +611,6 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                     _ => CompilerStep.Hwir
                 };
                 var seen = new HashSet<CompilerStep>();
-                string? scheduleDigest = null;
                 foreach (var entry in stageStore!.Discover(stages, terminal, token))
                 {
                     token.ThrowIfCancellationRequested();
@@ -583,23 +620,28 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                         continue;
                     if (step >= CompilerStep.Schedule)
                     {
-                        if (ancestor.Certificate is not { } retained || retained.Assignments.IsDefaultOrEmpty ||
-                            retained.Assignments.Length > 128 || retained.Assignments.Any(a => a is null))
+                        if (ancestor.Certificate is not { } retained)
                             throw new InvalidDataException("Malformed discovered schedule.");
                         if (request.Certificate is { } supplied &&
                             (supplied.ProblemDigest != retained.ProblemDigest || supplied.Assignments.IsDefault ||
                              !supplied.Assignments.SequenceEqual(retained.Assignments))) continue;
-                        var key = entry.Graph.Keys.Single(k => k.Step == CompilerStep.Schedule);
-                        // A deeper descendant must not silently break a tie between schedules.
-                        if (scheduleDigest is not null && scheduleDigest != key.Digest)
-                            throw new InvalidDataException("Multiple schedules match. Supply a certificate or exact checkpoint.");
-                        scheduleDigest = key.Digest;
                     }
                     admitted ??= SemanticCheckpointCodec.Encode(graph);
                     if (ancestor.Semantic is null || !ancestor.Semantic.AsSpan().SequenceEqual(admitted))
                         throw new InvalidDataException("Discovered checkpoint differs from the admitted scalar roots.");
                     if (!seen.Add(step))
                         throw new InvalidDataException("Ambiguous workspace ancestor. Supply an exact checkpoint.");
+                    // A deeper checkpoint cannot resolve conflicting ancestors.
+                    // Compare both the common keys and their embedded payloads
+                    // before replacing the current best, in either discovery order.
+                    RequirePrefix(entry.Graph, prior);
+                    if (checkpoint?.Architecture is { } previous && ancestor.Architecture is { } next &&
+                        !previous.AsSpan().SequenceEqual(next))
+                        throw new InvalidDataException("Conflicting architecture payloads for the same scalar inputs.");
+                    if (checkpoint?.Certificate is { } priorSchedule && ancestor.Certificate is { } nextSchedule &&
+                        (priorSchedule.ProblemDigest != nextSchedule.ProblemDigest ||
+                         !priorSchedule.Assignments.SequenceEqual(nextSchedule.Assignments)))
+                        throw new InvalidDataException("Multiple schedules match. Supply a certificate or exact checkpoint.");
                     if (prior is null || step > prior.Keys[^1].Step)
                         (prior, checkpoint, checkpointPin) = (entry.Graph, ancestor, entry.Address);
                 }
@@ -621,13 +663,11 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             {
                 // A canonical, internally consistent schedule problem can still belong
                 // to another root set. Recompose from the admitted projections once.
-                if (!retainedArchitecture.AsSpan().SequenceEqual(ArchitectureCheckpointCodec.Encode(prepared)))
-                    throw new InvalidDataException("Architecture checkpoint differs from the admitted BIR composition.");
-                prepared = ArchitectureCheckpointCodec.Decode(retainedArchitecture, token);
+                prepared = ArchitectureCheckpointCodec.Reopen(retainedArchitecture, prepared, token);
             }
             byte[]? architecture = checkpoint?.Architecture;
             if (stageStore is not null)
-                architecture ??= ArchitectureCheckpointCodec.Encode(prepared);
+                architecture ??= batchSemantic?.EncodeArchitecture(prepared, token) ?? ArchitectureCheckpointCodec.Encode(prepared);
             stages = stages.Add(CompilerStep.Architecture, new { request.Target, graph.ImplementationId, Model = HwClockedProfiles.FixedPipeline,
                 Clock = clock, request.DedicatedForwarding, Sharing = "exact-same-cycle/v1", prepared.ConditionalUnits, c.PeriodPicoseconds,
                 Timing = c.Timing.OrderBy(t => t.Signature, StringComparer.Ordinal),
@@ -664,7 +704,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             if (resumeScheduleSha256 is not null && resumeScheduleSha256 != scheduleKey.Digest)
                 throw new InvalidDataException("Reopened schedule belongs to another dependency graph.");
             RequirePrefix(stages, prior);
-            if (store is not null && resumeScheduleSha256 is null && prior is null)
+            if (store is not null && resumeScheduleSha256 is null && checkpoint?.Certificate is null)
                 store.Retain(scheduleKey, certificate, token);
             if (stageStore is not null && !(discover && checkpoint?.Certificate is not null) &&
                 (checkpoint?.Hwir is null || request.StopAfter == CompilerStep.Schedule))
@@ -702,10 +742,13 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             RequirePrefix(stages, prior);
             graph.RememberMaterialization(materialization, candidate, token);
             Checkpoint? hwirCheckpoint = null;
-            if (discover && checkpoint?.Hwir is not null)
+            if (checkpoint?.Hwir is not null && (discover ||
+                prior?.Keys[^1].Step == CompilerStep.Hwir && stageStore!.RequireRetainedOwnership &&
+                checkpoint.Semantic is not null && checkpoint.Architecture is not null))
             {
                 // ReopenDesign and the complete stage prefix were checked above.
                 // Keep the original manifest pin and reuse its private wire payload.
+                checkpointPin ??= resumeStageSha256;
                 hwirCheckpoint = checkpoint;
             }
             else if (stageStore is not null)
@@ -784,12 +827,13 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                     => CompilationStageStatus.Completed,
                 CompilationStage.HardwareIrValidation when refused && stages.Keys.Any(k => k.Step == CompilerStep.Schedule)
                     => CompilationStageStatus.Refused,
-                CompilationStage.RtlEmission when backendFailed => CompilationStageStatus.NotRun,
+                CompilationStage.RtlEmission when backendFailed => CompilationStageStatus.Refused,
                 CompilationStage.RtlEmission when stages.Keys.Any(k => k.Step == CompilerStep.Rtl)
                     => CompilationStageStatus.Completed,
                 _ => CompilationStageStatus.NotRun
             };
-            return new CompilationStageRecord(stage, status, status == CompilationStageStatus.NotRun
+            return new CompilationStageRecord(stage, status, backendFailed && stage == CompilationStage.RtlEmission
+                ? "RTL emission failed. Validated HWIR is available for inspection only." : status == CompilationStageStatus.NotRun
                 ? "No claim for this stage." : "Scheduled candidate only.");
         })];
 }

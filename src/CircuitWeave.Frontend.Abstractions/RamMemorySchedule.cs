@@ -185,9 +185,45 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
         ImmutableArray<RamSharedUnit> units)
     {
         if (policy.WritePorts is < 1 or > 4 || banks.IsDefaultOrEmpty ||
-            banks.Where((b, i) => b.Ordinal != i).Any() ||
+            banks.Where((b, i) => b is null || b.Ordinal != i || string.IsNullOrWhiteSpace(b.BackingRegion)).Any() ||
             banks.Select(b => b.BackingRegion).Distinct(StringComparer.Ordinal).Count() != banks.Length ||
-            loop.Phases.Length is < 1 or > 32) throw new InvalidDataException("Invalid RAM port domain.");
+            loop.Phases.IsDefaultOrEmpty || loop.Phases.Length > 32 || loop.Banks.IsDefault || loop.Banks.Length != banks.Length)
+            throw new InvalidDataException("Invalid RAM port domain.");
+        // Validate the bounded source domain before LINQ materializes and sorts it.
+        // This keeps malformed producer references and oversized snapshots from
+        // consuming allocator work or changing the canonical emitted order.
+        int accessCount = 0;
+        var sourceOrders = new HashSet<(int Phase, int Order)>();
+        var readOrders = new HashSet<(int Phase, int Order)>();
+        foreach (var bank in banks)
+        {
+            if (bank.Accesses.IsDefault) throw new InvalidDataException("RAM bank accesses are missing.");
+            accessCount = checked(accessCount + bank.Accesses.Length);
+            if (accessCount > 512) throw new InvalidDataException("RAM port schedule exceeds the access limit.");
+            var witness = loop.Banks[bank.Ordinal];
+            if (witness is null || witness.Target != bank.Target ||
+                bank.Accesses.Count(a => a is not null && !a.IsWrite) != witness.ReadCount ||
+                bank.Accesses.Count(a => a is not null && a.IsWrite) != witness.WriteCount)
+                throw new InvalidDataException("RAM bank accesses differ from the loop witness.");
+            foreach (var access in bank.Accesses)
+            {
+                token.ThrowIfCancellationRequested();
+                if (access is null || access.Phase < 1 || access.Phase > loop.Phases.Length || access.Order < 0 ||
+                    !sourceOrders.Add((access.Phase, access.Order)) ||
+                    !access.RequiredReadOrders.IsDefault && (access.RequiredReadOrders.Length > 512 ||
+                        access.RequiredReadOrders.Any(order => order < 0 || order >= access.Order)))
+                    throw new InvalidDataException("Invalid RAM access order or producer reference.");
+                if (!access.IsWrite) readOrders.Add((access.Phase, access.Order));
+            }
+        }
+        foreach (var bank in banks)
+            foreach (var access in bank.Accesses)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!access.RequiredReadOrders.IsDefault &&
+                    access.RequiredReadOrders.Any(order => !readOrders.Contains((access.Phase, order))))
+                    throw new InvalidDataException("Memory dependency is not a preceding read in the same phase.");
+            }
         var rows = ImmutableArray.CreateBuilder<RamScheduledMemoryAccess>();
         // One next-free cycle per independent backing region. A producer in
         // another bank delays issue only when its registered data is required.
@@ -264,7 +300,8 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
     {
         var phases = new Dictionary<string, RamControlPhase>(StringComparer.Ordinal);
         foreach (var phase in loop.Phases)
-            if (phase is null || string.IsNullOrEmpty(phase.Block) || !phases.TryAdd(phase.Block, phase))
+            if (phase is null || phase.Phase != phases.Count + 1 || string.IsNullOrEmpty(phase.Block) ||
+                !phases.TryAdd(phase.Block, phase))
                 throw new InvalidDataException("Ambiguous RAM control phase.");
         var paths = new HashSet<(int From, int To, bool Carried)>();
         foreach (var start in loop.Phases)
@@ -283,15 +320,19 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
                 }
             }
         }
+        // Preserve the canonical (from, to) order. A read only conflicts with
+        // writes to its own bank, including on loop-carried paths.
+        var byBank = Enumerable.Range(0, rows.Length).ToLookup(i => rows[i].Bank);
+        var writesByBank = Enumerable.Range(0, rows.Length).Where(i => rows[i].OutputVersion.HasValue)
+            .ToLookup(i => rows[i].Bank);
         var dependencies = ImmutableArray.CreateBuilder<RamMemoryDependency>();
         for (int i = 0; i < rows.Length; i++)
         {
             token.ThrowIfCancellationRequested();
             var x = rows[i];
-            for (int j = 0; j < rows.Length; j++)
+            foreach (int j in (x.OutputVersion is null ? writesByBank : byBank)[x.Bank])
             {
                 var y = rows[j];
-                if (x.Bank != y.Bank || x.OutputVersion is null && y.OutputVersion is null) continue;
                 var hazard = Hazard(x, y);
                 if (x.Phase == y.Phase ? x.Order < y.Order : paths.Contains((x.Phase, y.Phase, false)))
                     dependencies.Add(new(i, j, hazard, false));

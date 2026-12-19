@@ -145,7 +145,7 @@ public static class CSharpHlsProjectCaptureV1
         FileInfo info = new(projectPath);
         if (!info.Exists || info.Length is < 1 or > MaxProjectBytes)
             throw new InvalidDataException("ProjectReference child project exceeds the bounded TFM-selection input limit.");
-        byte[] bytes = File.ReadAllBytes(projectPath);
+        byte[] bytes = ReadCaptureFile(projectPath, MaxProjectBytes);
         if (bytes.Length != info.Length)
             throw new InvalidDataException("ProjectReference child project changed during TFM selection.");
         using XmlReader reader = XmlReader.Create(new MemoryStream(bytes), new XmlReaderSettings
@@ -245,7 +245,7 @@ public static class CSharpHlsProjectCaptureV1
             FileInfo info = new(fullProjectPath);
             if (!info.Exists || info.Length is < 1 or > MaxProjectBytes)
                 throw new InvalidDataException("Project file exceeds the bounded profile scan limits.");
-            byte[] bytes = File.ReadAllBytes(fullProjectPath);
+            byte[] bytes = ReadCaptureFile(fullProjectPath, MaxProjectBytes);
             if (bytes.Length != info.Length)
                 throw new InvalidDataException("Project changed during bounded profile scan.");
             string xmlText = Encoding.UTF8.GetString(bytes);
@@ -289,7 +289,7 @@ public static class CSharpHlsProjectCaptureV1
             FileInfo info = new(fullProjectPath);
             if (!info.Exists || info.Length is < 1 or > MaxProjectBytes)
                 throw new InvalidDataException("Project file exceeds the bounded language-profile scan limits.");
-            byte[] bytes = File.ReadAllBytes(fullProjectPath);
+            byte[] bytes = ReadCaptureFile(fullProjectPath, MaxProjectBytes);
             if (bytes.Length != info.Length)
                 throw new InvalidDataException("Project changed during bounded language-profile scan.");
             using XmlReader reader = XmlReader.Create(new MemoryStream(bytes), new XmlReaderSettings
@@ -332,7 +332,7 @@ public static class CSharpHlsProjectCaptureV1
             FileInfo info = new(fullProjectPath);
             if (!info.Exists || info.Length is < 1 or > MaxProjectBytes)
                 throw new InvalidDataException("Project file exceeds the bounded output-type scan limits.");
-            byte[] bytes = File.ReadAllBytes(fullProjectPath);
+            byte[] bytes = ReadCaptureFile(fullProjectPath, MaxProjectBytes);
             if (bytes.Length != info.Length)
                 throw new InvalidDataException("Project changed during bounded output-type scan.");
             using XmlReader reader = XmlReader.Create(new MemoryStream(bytes), new XmlReaderSettings
@@ -375,7 +375,7 @@ public static class CSharpHlsProjectCaptureV1
             FileInfo info = new(fullProjectPath);
             if (!info.Exists || info.Length is < 1 or > MaxProjectBytes)
                 throw new InvalidDataException("Project file exceeds the bounded AdditionalProperties scan limit.");
-            byte[] bytes = File.ReadAllBytes(fullProjectPath);
+            byte[] bytes = ReadCaptureFile(fullProjectPath, MaxProjectBytes);
             if (bytes.Length != info.Length)
                 throw new InvalidDataException("Project changed during AdditionalProperties preflight.");
             using XmlReader reader = XmlReader.Create(new MemoryStream(bytes), new XmlReaderSettings
@@ -423,7 +423,7 @@ public static class CSharpHlsProjectCaptureV1
             FileInfo info = new(fullProjectPath);
             if (!info.Exists || info.Length is < 1 or > MaxProjectBytes)
                 throw new InvalidDataException("Project file exceeds the bounded netstandard scan limits.");
-            byte[] bytes = File.ReadAllBytes(fullProjectPath);
+            byte[] bytes = ReadCaptureFile(fullProjectPath, MaxProjectBytes);
             if (bytes.Length != info.Length)
                 throw new InvalidDataException("Project changed during bounded netstandard scan.");
             using XmlReader reader = XmlReader.Create(new MemoryStream(bytes), new XmlReaderSettings
@@ -470,7 +470,7 @@ public static class CSharpHlsProjectCaptureV1
                 FileInfo assetsFile = new(assetsPath);
                 if (!assetsFile.Exists || assetsFile.Length is < 1 or > 64L * 1024 * 1024)
                     throw new InvalidDataException("Restored netstandard2.0 project.assets.json is required for the bounded package reference profile.");
-                using JsonDocument assets = JsonDocument.Parse(File.ReadAllBytes(assetsPath),
+                using JsonDocument assets = JsonDocument.Parse(ReadCaptureFile(assetsPath, 64L * 1024 * 1024),
                     new JsonDocumentOptions { MaxDepth = 64 });
                 JsonElement project = assets.RootElement.GetProperty("project");
                 JsonElement restore = project.GetProperty("restore");
@@ -479,7 +479,7 @@ public static class CSharpHlsProjectCaptureV1
                     throw new InvalidDataException("Restored netstandard2.0 packagesPath must be an existing absolute directory.");
                 roots.Add(Path.GetFullPath(packageRoot));
             }
-            byte[] bytes = File.ReadAllBytes(fullProjectPath);
+            byte[] bytes = ReadCaptureFile(fullProjectPath, MaxProjectBytes);
             using XmlReader reader = XmlReader.Create(new MemoryStream(bytes), new XmlReaderSettings
             {
                 DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null,
@@ -652,7 +652,7 @@ public static class CSharpHlsProjectCaptureV1
 
         FileInfo projectInfo = new(project);
         if (projectInfo.Length is < 1 or > MaxProjectBytes) throw new InvalidDataException("Project file exceeds the 2 MiB cap.");
-        byte[] projectBytes = File.ReadAllBytes(project);
+        byte[] projectBytes = ReadCaptureFile(project, MaxProjectBytes);
         if (projectBytes.Length != projectInfo.Length)
             throw new InvalidDataException("Project changed while its bytes were captured.");
         string projectSha256 = Sha(projectBytes);
@@ -663,7 +663,7 @@ public static class CSharpHlsProjectCaptureV1
             FileInfo current = new(project);
             if (!current.Exists || current.Length != projectBytes.Length || current.Length > MaxProjectBytes)
                 throw new InvalidDataException("Project changed during bounded SDK capture.");
-            byte[] currentBytes = File.ReadAllBytes(project);
+            byte[] currentBytes = ReadCaptureFile(project, MaxProjectBytes);
             if (currentBytes.Length != projectBytes.Length || Sha(currentBytes) != projectSha256)
                 throw new InvalidDataException("Project SHA-256 changed during bounded SDK capture.");
         }
@@ -1049,7 +1049,7 @@ public static class CSharpHlsProjectCaptureV1
             FileInfo graphAssetsInfo = new(graphAssetsPath);
             if (!graphAssetsInfo.Exists || graphAssetsInfo.Length is < 1 or > 64L * 1024 * 1024)
                 throw new InvalidDataException("A restored project.assets.json is required for a graph containing netstandard2.0.");
-            graphAssetsPin = (graphAssetsPath, Sha(File.ReadAllBytes(graphAssetsPath)));
+            graphAssetsPin = (graphAssetsPath, Sha(ReadCaptureFile(graphAssetsPath, 64L * 1024 * 1024)));
         }
         if (netStandardProject)
         {
@@ -1108,7 +1108,7 @@ public static class CSharpHlsProjectCaptureV1
                 FileInfo generatedInfo = new(fullPath);
                 if (!generatedInfo.Exists || generatedInfo.Length is < 1 or > MaxSourceFileBytes)
                     throw new InvalidDataException("Restored SDK-generated Compile source is missing, empty or oversized: " + relative);
-                byte[] generatedBytes = File.ReadAllBytes(fullPath);
+                byte[] generatedBytes = ReadCaptureFile(fullPath, MaxSourceFileBytes);
                 if (generatedBytes.Length != generatedInfo.Length || Sha(generatedBytes) != generated.Sha256 ||
                     !generatedBytes.AsSpan().SequenceEqual(Convert.FromBase64String(generated.Base64)))
                     throw new InvalidDataException("Restored project SDK-generated Compile bytes differ from the pinned SDK evaluation: " + relative);
@@ -1120,7 +1120,7 @@ public static class CSharpHlsProjectCaptureV1
             FileInfo info = new(fullPath);
             if (!info.Exists || info.Length is < 1 or > MaxSourceFileBytes)
                 throw new InvalidDataException("Missing, empty or oversized Compile source: " + relative);
-            byte[] bytes = File.ReadAllBytes(fullPath);
+            byte[] bytes = ReadCaptureFile(fullPath, MaxSourceFileBytes);
             sourceTotal += bytes.Length;
             if (bytes.Length != info.Length || sourceTotal > MaxSourceBytes)
                 throw new InvalidDataException("Compile source changed during capture or total source bytes exceed 16 MiB.");
@@ -1152,7 +1152,7 @@ public static class CSharpHlsProjectCaptureV1
             FileInfo info = new(file);
             if (!info.Exists || info.Length is < 1 or > 32L * 1024 * 1024)
                 throw new InvalidDataException("Missing, empty or oversized reference assembly: " + info.Name);
-            byte[] bytes = File.ReadAllBytes(file);
+            byte[] bytes = ReadCaptureFile(file, 32L * 1024 * 1024);
             referenceTotal += bytes.Length;
             if (bytes.Length != info.Length || referenceTotal > MaxReferenceBytes)
                 throw new InvalidDataException("Reference assembly changed during capture or total exceeds 128 MiB.");
@@ -1175,7 +1175,7 @@ public static class CSharpHlsProjectCaptureV1
             FileInfo info = new(fullPath);
             if (!info.Exists || info.Length is < 1 or > 32L * 1024 * 1024)
                 throw new InvalidDataException("Missing, empty or oversized project reference: " + relative);
-            byte[] bytes = File.ReadAllBytes(fullPath);
+            byte[] bytes = ReadCaptureFile(fullPath, 32L * 1024 * 1024);
             referenceTotal += bytes.Length;
             if (bytes.Length != info.Length || referenceTotal > MaxReferenceBytes)
                 throw new InvalidDataException("Project reference changed during capture or total metadata bytes exceed 128 MiB.");
@@ -1603,7 +1603,7 @@ public static class CSharpHlsProjectCaptureV1
             throw new InvalidDataException("Captured project language/output types require capture v6/v7/v8.");
             return;
         }
-        if (!SupportedProjectLanguageVersion(capture.Snapshot?.LanguageVersion))
+        if (capture.Snapshot is not { } rootSnapshot || !SupportedProjectLanguageVersion(rootSnapshot.LanguageVersion))
             throw new InvalidDataException("Capture v6 requires a supported effective root LangVersion.");
         if (capture.SchemaVersion == SchemaWithProjectLanguageVersion &&
             (capture.Snapshot?.OutputType is not null || ContainsOutputTypes(capture.Snapshot?.ProjectReferences)))
@@ -1617,7 +1617,7 @@ public static class CSharpHlsProjectCaptureV1
                 ValidateNodes(node.ProjectReferences);
             }
         }
-        ValidateNodes(capture.Snapshot.ProjectReferences);
+        ValidateNodes(rootSnapshot.ProjectReferences);
     }
 
     private static bool SupportedProjectLanguageVersion(string? version) => version is "13.0" or "15.0";
@@ -1774,7 +1774,7 @@ public static class CSharpHlsProjectCaptureV1
             FileInfo info = new(path);
             if (!info.Exists || info.Length is < 1 or > MaxBuildImportBytes)
                 throw new InvalidDataException("Approved imported build input is missing or outside its byte cap: " + Path.GetFullPath(path));
-            byte[] bytes = File.ReadAllBytes(path);
+            byte[] bytes = ReadCaptureFile(path, MaxBuildImportBytes);
             if (bytes.Length != info.Length)
                 throw new InvalidDataException("Imported build file changed while its bytes were captured: " + Path.GetFullPath(path));
             ValidateApprovedBuildImportShape(name, bytes);
@@ -1791,7 +1791,7 @@ public static class CSharpHlsProjectCaptureV1
         FileInfo info = new(path);
         if (!info.Exists || info.Length is < 1 or > MaxBuildImportBytes)
             throw new InvalidDataException("Pinned SdkRoslynHost.targets is missing or outside its byte cap: " + Path.GetFullPath(path));
-        byte[] bytes = File.ReadAllBytes(path);
+        byte[] bytes = ReadCaptureFile(path, MaxBuildImportBytes);
         if (bytes.Length != info.Length)
             throw new InvalidDataException("SdkRoslynHost.targets changed while its bytes were captured.");
         ValidateApprovedBuildImportShape("SdkRoslynHost.targets", bytes);
@@ -1860,7 +1860,7 @@ public static class CSharpHlsProjectCaptureV1
             if (input.FilePath is null) continue; // Descendants verify their own physical imported files before returning.
             EnsureNoReparse(input.FilePath);
             FileInfo info = new(input.FilePath);
-            byte[] bytes = File.ReadAllBytes(input.FilePath);
+            byte[] bytes = ReadCaptureFile(input.FilePath, MaxBuildImportBytes);
             if (!info.Exists || bytes.Length > MaxBuildImportBytes || bytes.Length != info.Length ||
                 Sha(bytes) != input.Capture.Sha256 || Convert.ToBase64String(bytes) != input.Capture.Base64)
                 throw new InvalidDataException("Imported build file changed during SDK capture: " + input.Capture.Path);
@@ -1910,7 +1910,7 @@ public static class CSharpHlsProjectCaptureV1
                 string path = discovered[0];
                 EnsureNoReparse(path);
                 FileInfo info = new(path);
-                byte[] bytes = File.ReadAllBytes(path);
+                byte[] bytes = ReadCaptureFile(path, MaxBuildImportBytes);
                 CSharpHlsBuildImportCaptureV1 row = rows.Single(import =>
                     NormalizeSha256(import.ProjectSha256) == projectSha && import.Path == name);
                 if (!info.Exists || bytes.Length > MaxBuildImportBytes || bytes.Length != info.Length ||
@@ -1928,7 +1928,7 @@ public static class CSharpHlsProjectCaptureV1
                 string path = Path.GetFullPath(Path.Combine(sourceRoot, "SdkRoslynHost.targets"));
                 EnsureNoReparse(path);
                 FileInfo info = new(path);
-                byte[] bytes = File.ReadAllBytes(path);
+                byte[] bytes = ReadCaptureFile(path, MaxBuildImportBytes);
                 CSharpHlsBuildImportCaptureV1 row = rows.Single(import =>
                     NormalizeSha256(import.ProjectSha256) == projectSha && import.Path == "SdkRoslynHost.targets");
                 if (!info.Exists || bytes.Length is < 1 or > MaxBuildImportBytes || bytes.Length != info.Length ||
@@ -2007,7 +2007,7 @@ public static class CSharpHlsProjectCaptureV1
         FileInfo assetsInfo = new(assetsPath);
         if (assetsInfo.Length is < 1 or > 16L * 1024 * 1024)
             throw new InvalidDataException("NuGet project.assets.json is empty or exceeds the 16 MiB cap.");
-        byte[] assetsBytes = File.ReadAllBytes(assetsPath);
+        byte[] assetsBytes = ReadCaptureFile(assetsPath, 16L * 1024 * 1024);
         if (assetsBytes.Length != assetsInfo.Length)
             throw new InvalidDataException("NuGet project.assets.json changed while being captured.");
         string assetsSha256 = Sha(assetsBytes);
@@ -2179,33 +2179,33 @@ public static class CSharpHlsProjectCaptureV1
             packageArchiveBytes += packageInfo.Length;
             if (packageArchiveBytes > 256L * 1024 * 1024)
                 throw new InvalidDataException("NuGet package archive set exceeds the 256 MiB aggregate cap.");
-            byte[] packageBytes = File.ReadAllBytes(packageArchive);
+            byte[] packageBytes = ReadCaptureFile(packageArchive, packageInfo.Length);
             string archiveSha512Path = packageArchive + ".sha512";
             string packageMetadataPath = Path.Combine(packageDirectory, ".nupkg.metadata");
             if (!File.Exists(archiveSha512Path) || !File.Exists(packageMetadataPath))
                 throw new InvalidDataException("NuGet package cache is missing its archive or restore identity pins: " + identity);
             EnsureNoReparse(archiveSha512Path);
             EnsureNoReparse(packageMetadataPath);
-            byte[] archiveSha512Bytes = File.ReadAllBytes(archiveSha512Path);
-            byte[] packageMetadataBytes = File.ReadAllBytes(packageMetadataPath);
+            byte[] archiveSha512Bytes = ReadCaptureFile(archiveSha512Path, 4096);
+            byte[] packageMetadataBytes = ReadCaptureFile(packageMetadataPath, 2 * 1024 * 1024);
             string archiveSha512 = Encoding.UTF8.GetString(archiveSha512Bytes).Trim();
             using JsonDocument packageMetadata = JsonDocument.Parse(packageMetadataBytes,
-                new JsonDocumentOptions { MaxDepth = 8 });
+                new JsonDocumentOptions { MaxDepth = 8, AllowDuplicateProperties = false });
             if (packageBytes.Length != packageInfo.Length ||
                 Convert.ToBase64String(SHA512.HashData(packageBytes)) != archiveSha512 ||
                 !packageMetadata.RootElement.TryGetProperty("contentHash", out JsonElement cachedContentHash) ||
                 cachedContentHash.GetString() != expectedPackageSha512)
                 throw new InvalidDataException("NuGet package archive or restored content hash does not match project.assets.json: " + identity);
+            string packageDigest = Sha(packageBytes);
             CSharpHlsNuGetBuildAssetPinV1? buildEffectPin = null;
             if (selectedBuildTransitiveAssets.Count > 0)
             {
                 buildEffectPin = CSharpHlsNuGetBuildEffectProfileCodecV1.Pin(packageVersion);
-                string archiveSha256 = Sha(packageBytes);
-                if (packageId != buildEffectPin.PackageId || archiveSha256 != buildEffectPin.ArchiveSha256 ||
+                if (packageId != buildEffectPin.PackageId || packageDigest != buildEffectPin.ArchiveSha256 ||
                     archiveSha512 != buildEffectPin.ArchiveSha512)
                     throw new InvalidDataException("Microsoft.CodeAnalysis.Analyzers archive identity differs from the exact no-added-input profile: " + identity);
             }
-            pins.Add((packageArchive, Sha(packageBytes)));
+            pins.Add((packageArchive, packageDigest));
             pins.Add((archiveSha512Path, Sha(archiveSha512Bytes)));
             pins.Add((packageMetadataPath, Sha(packageMetadataBytes)));
             using MemoryStream packageStream = new(packageBytes, writable: false);
@@ -2220,10 +2220,7 @@ public static class CSharpHlsProjectCaptureV1
                     ZipArchiveEntry? entry = archive.GetEntry(assetPath);
                     if (entry is null || entry.Length is < 1 or > 256 * 1024)
                         throw new InvalidDataException("Pinned NuGet build asset is missing or exceeds its bound: " + identity + "/" + assetPath);
-                    using Stream entryStream = entry.Open();
-                    using MemoryStream entryBytes = new((int)entry.Length);
-                    entryStream.CopyTo(entryBytes);
-                    byte[] bytes = entryBytes.ToArray();
+                    byte[] bytes = ReadArchiveAsset(entry);
                     string expectedAssetSha256 = assetPath.EndsWith(".props", StringComparison.Ordinal)
                         ? buildEffectPin.PropsSha256 : buildEffectPin.TargetsSha256;
                     if (bytes.Length != entry.Length || Sha(bytes) != expectedAssetSha256)
@@ -2233,7 +2230,7 @@ public static class CSharpHlsProjectCaptureV1
                     if (!IsUnder(packageDirectory, extractedPath) || !File.Exists(extractedPath))
                         throw new InvalidDataException("Pinned NuGet build asset is absent from its package root: " + identity + "/" + assetPath);
                     EnsureNoReparse(extractedPath);
-                    byte[] extractedBytes = File.ReadAllBytes(extractedPath);
+                    byte[] extractedBytes = ReadCaptureFile(extractedPath, bytes.Length);
                     if (!extractedBytes.AsSpan().SequenceEqual(bytes))
                         throw new InvalidDataException("Extracted NuGet build asset differs from its pinned archive entry: " + identity + "/" + assetPath);
                     pins.Add((extractedPath, expectedAssetSha256));
@@ -2248,12 +2245,9 @@ public static class CSharpHlsProjectCaptureV1
                 ZipArchiveEntry? entry = archive.GetEntry(assetPath);
                 if (entry is null || entry.Length is < 1 or > 32L * 1024 * 1024)
                     throw new InvalidDataException("NuGet archive does not contain a bounded analyzer DLL: " + identity + "/" + assetPath);
-                using Stream entryStream = entry.Open();
-                using MemoryStream entryBytes = new((int)entry.Length);
-                entryStream.CopyTo(entryBytes);
-                byte[] bytes = entryBytes.ToArray();
+                byte[] bytes = ReadArchiveAsset(entry);
                 if (bytes.Length != entry.Length || analyzers.Count >= 256 ||
-                    analyzerBytes + bytes.Length > 64L * 1024 * 1024)
+                    analyzerDependencyBytes + analyzerBytes + bytes.Length > 64L * 1024 * 1024)
                     throw new InvalidDataException("NuGet analyzer bytes exceed the bounded analyzer capture limits.");
                 string capturedPath = "analyzers/packages/" + packageId + "/" + packageVersion + "/" + assetPath;
                 if (!SafeRelative(capturedPath) || !analyzerPaths.Add(capturedPath))
@@ -2281,10 +2275,7 @@ public static class CSharpHlsProjectCaptureV1
                         continue;
                     if (!SafeRelative(siblingPath) || entry.Length is < 1 or > 32L * 1024 * 1024)
                         throw new InvalidDataException("NuGet analyzer dependency is unsafe or exceeds its per-file bound: " + identity + "/" + siblingPath);
-                    using Stream entryStream = entry.Open();
-                    using MemoryStream entryBytes = new((int)entry.Length);
-                    entryStream.CopyTo(entryBytes);
-                    byte[] bytes = entryBytes.ToArray();
+                    byte[] bytes = ReadArchiveAsset(entry);
                     if (bytes.Length != entry.Length || analyzerDependencies.Count >= 2048 ||
                         analyzerDependencyBytes + analyzerBytes + bytes.Length > 64L * 1024 * 1024)
                         throw new InvalidDataException("NuGet analyzer and sibling dependency bytes exceed the bounded capture limits.");
@@ -2306,10 +2297,7 @@ public static class CSharpHlsProjectCaptureV1
                 ZipArchiveEntry? entry = archive.GetEntry(assetPath);
                 if (entry is null || entry.Length is < 1 or > 32L * 1024 * 1024)
                     throw new InvalidDataException("NuGet archive does not contain a bounded compile DLL: " + identity + "/" + assetPath);
-                using Stream entryStream = entry.Open();
-                using MemoryStream entryBytes = new((int)entry.Length);
-                entryStream.CopyTo(entryBytes);
-                byte[] bytes = entryBytes.ToArray();
+                byte[] bytes = ReadArchiveAsset(entry);
                 if (bytes.Length != entry.Length || totalBytes + bytes.Length > MaxReferenceBytes)
                     throw new InvalidDataException("NuGet compile DLL changed or aggregate metadata bytes exceed 128 MiB.");
                 string snapshotPath = "refs/packages/" + packageId + "/" + packageVersion + "/" + assetPath;
@@ -2361,7 +2349,7 @@ public static class CSharpHlsProjectCaptureV1
                     out CSharpHlsSnapshotFileV1? archived))
                     throw new InvalidDataException("Evaluated NuGet analyzer path is duplicated or absent from the pinned package archive: " + fullPath);
                 EnsureNoReparse(fullPath);
-                byte[] evaluatedBytes = File.ReadAllBytes(fullPath);
+                byte[] evaluatedBytes = ReadCaptureFile(fullPath, 32L * 1024 * 1024);
                 if (Sha(evaluatedBytes) != archived.Sha256 ||
                     !evaluatedBytes.AsSpan().SequenceEqual(Convert.FromBase64String(archived.Base64)))
                     throw new InvalidDataException("Evaluated NuGet analyzer bytes differ from the pinned package archive: " + fullPath);
@@ -2374,16 +2362,18 @@ public static class CSharpHlsProjectCaptureV1
                 FileInfo localInfo = new(fullPath);
                 if (!localInfo.Exists || localInfo.Length is < 1 or > 32L * 1024 * 1024 || analyzers.Count >= 256)
                     throw new InvalidDataException("Project Analyzer is absent or outside its file/count bound: " + fullPath);
-                byte[] localBytes = File.ReadAllBytes(fullPath);
+                byte[] localBytes = ReadCaptureFile(fullPath, 32L * 1024 * 1024);
                 string localRelative = Path.GetRelativePath(projectRoot, fullPath).Replace('\\', '/');
                 string localCapturePath = "analyzers/project/" + localRelative;
                 if (localBytes.Length != localInfo.Length || !SafeRelative(localRelative) ||
                     analyzers.Any(row => string.Equals(row.Path, localCapturePath, StringComparison.OrdinalIgnoreCase)))
                     throw new InvalidDataException("Project Analyzer changed or has an unsafe/duplicate capture path: " + fullPath);
                 string localSha = Sha(localBytes);
+                analyzerBytes += localBytes.Length;
+                if (analyzerBytes > 64L * 1024 * 1024)
+                    throw new InvalidDataException("Analyzer and dependency bytes exceed the aggregate capture limit.");
                 analyzers.Add(new(localCapturePath, localSha, Convert.ToBase64String(localBytes)));
                 pins.Add((fullPath, localSha));
-                analyzerBytes += localBytes.Length;
                 selectedProjectAnalyzers.Add(fullPath);
                 projectAnalyzerDirectories.Add(Path.GetDirectoryName(fullPath)!);
                 continue;
@@ -2395,16 +2385,18 @@ public static class CSharpHlsProjectCaptureV1
             FileInfo info = new(fullPath);
             if (!info.Exists || info.Length is < 1 or > 32L * 1024 * 1024 || analyzers.Count >= 256)
                 throw new InvalidDataException("Pinned SDK analyzer is absent or outside its file/count bound: " + fullPath);
-            byte[] bytes = File.ReadAllBytes(fullPath);
+            byte[] bytes = ReadCaptureFile(fullPath, 32L * 1024 * 1024);
             string relative = Path.GetRelativePath(sdkRoot, fullPath).Replace('\\', '/');
             string capturedPath = "analyzers/sdk/" + relative;
             if (bytes.Length != info.Length || !SafeRelative(relative) ||
                 analyzers.Any(row => string.Equals(row.Path, capturedPath, StringComparison.OrdinalIgnoreCase)))
                 throw new InvalidDataException("Pinned SDK analyzer changed or has an unsafe/duplicate capture path: " + fullPath);
             string sha = Sha(bytes);
+            analyzerBytes += bytes.Length;
+            if (analyzerBytes > 64L * 1024 * 1024)
+                throw new InvalidDataException("Analyzer and dependency bytes exceed the aggregate capture limit.");
             analyzers.Add(new(capturedPath, sha, Convert.ToBase64String(bytes)));
             pins.Add((fullPath, sha));
-            analyzerBytes += bytes.Length;
             sdkAnalyzerDirectories.Add(Path.GetDirectoryName(fullPath)!);
         }
 
@@ -2430,15 +2422,17 @@ public static class CSharpHlsProjectCaptureV1
                 FileInfo info = new(sibling);
                 if (!info.Exists || info.Length is < 1 or > 32L * 1024 * 1024 || dependencies.Count >= 2048)
                     throw new InvalidDataException("Pinned SDK analyzer dependency is absent or outside its file/count bound: " + sibling);
-                byte[] bytes = File.ReadAllBytes(sibling);
+                byte[] bytes = ReadCaptureFile(sibling, 32L * 1024 * 1024);
                 string relative = Path.GetRelativePath(sdkRoot, sibling).Replace('\\', '/');
                 string capturedPath = "analyzer-dependencies/sdk/" + relative;
                 if (bytes.Length != info.Length || !SafeRelative(relative) || !dependencyPaths.Add(capturedPath))
                     throw new InvalidDataException("Pinned SDK analyzer dependency changed or has an unsafe/duplicate capture path: " + sibling);
                 string sha = Sha(bytes);
+                analyzerBytes += bytes.Length;
+                if (analyzerBytes > 64L * 1024 * 1024)
+                    throw new InvalidDataException("Analyzer and dependency bytes exceed the aggregate capture limit.");
                 dependencies.Add(new(capturedPath, sha, Convert.ToBase64String(bytes)));
                 pins.Add((sibling, sha));
-                analyzerBytes += bytes.Length;
             }
         }
 
@@ -2462,16 +2456,18 @@ public static class CSharpHlsProjectCaptureV1
                 FileInfo info = new(sibling);
                 if (!info.Exists || info.Length is < 1 or > 32L * 1024 * 1024 || dependencies.Count >= 2048)
                     throw new InvalidDataException("Project Analyzer dependency is absent or outside its file/count bound: " + sibling);
-                byte[] bytes = File.ReadAllBytes(sibling);
+                byte[] bytes = ReadCaptureFile(sibling, 32L * 1024 * 1024);
                 string relative = Path.GetRelativePath(projectRoot, sibling).Replace('\\', '/');
                 string capturedPath = "analyzer-dependencies/project/" + relative;
                 if (bytes.Length != info.Length || !SafeRelative(relative))
                     throw new InvalidDataException("Project Analyzer dependency changed or has an unsafe capture path: " + sibling);
                 if (!dependencyPaths.Add(capturedPath)) continue;
                 string sha = Sha(bytes);
+                analyzerBytes += bytes.Length;
+                if (analyzerBytes > 64L * 1024 * 1024)
+                    throw new InvalidDataException("Analyzer and dependency bytes exceed the aggregate capture limit.");
                 dependencies.Add(new(capturedPath, sha, Convert.ToBase64String(bytes)));
                 pins.Add((sibling, sha));
-                analyzerBytes += bytes.Length;
             }
         }
 
@@ -2481,6 +2477,30 @@ public static class CSharpHlsProjectCaptureV1
             dependencies.OrderBy(row => row.Path, StringComparer.Ordinal).ToArray(), pins);
     }
 
+    private static byte[] ReadCaptureFile(string path, long maximum, bool allowEmpty = false)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        long length = stream.Length;
+        if (length < (allowEmpty ? 0 : 1) || length > maximum)
+            throw new InvalidDataException("Capture input is outside its byte budget: " + path);
+        return ReadExactAsset(stream, length);
+    }
+
+    private static byte[] ReadArchiveAsset(ZipArchiveEntry entry)
+    {
+        // Call sites enforce the narrower per-kind limit before opening the entry.
+        using var stream = entry.Open();
+        return ReadExactAsset(stream, entry.Length);
+    }
+
+    private static byte[] ReadExactAsset(Stream stream, long length)
+    {
+        byte[] bytes = new byte[checked((int)length)];
+        stream.ReadExactly(bytes);
+        if (stream.ReadByte() != -1)
+            throw new InvalidDataException("Package input exceeds its declared length.");
+        return bytes;
+    }
     private static bool PackageId(string value) => value.Length is > 0 and <= 128 &&
         value.All(character => char.IsAsciiLetterOrDigit(character) || character is '.' or '-' or '_');
 
@@ -2568,7 +2588,7 @@ public static class CSharpHlsProjectCaptureV1
             FileInfo info = new(fullPath);
             if (!info.Exists || info.Length > maxFileBytes)
                 throw new InvalidDataException("Captured " + sandboxCategory + " input is missing or oversized: " + relative);
-            byte[] bytes = File.ReadAllBytes(fullPath);
+            byte[] bytes = ReadCaptureFile(fullPath, maxFileBytes, allowEmpty: true);
             totalBytes += bytes.Length;
             if (bytes.Length != info.Length || totalBytes > maxTotalBytes)
                 throw new InvalidDataException("Captured " + sandboxCategory + " input changed or exceeds its aggregate byte limit: " + relative);
@@ -2652,11 +2672,14 @@ public static class CSharpHlsProjectCaptureV1
     private static void VerifyCapturedFilePin(string path, string expectedSha256)
     {
         EnsureNoReparse(path);
-        FileInfo current = new(path);
-        if (!current.Exists || current.Length is < 1 or > 32L * 1024 * 1024)
-            throw new InvalidDataException("Captured source or metadata reference changed during SDK evaluation: " + path);
-        byte[] bytes = File.ReadAllBytes(path);
-        if (bytes.Length != current.Length || Sha(bytes) != expectedSha256)
+        // Initial admission already enforced the per-kind size and empty-file
+        // rules. A zero-byte generator input must still match its original pin.
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+            65536, FileOptions.SequentialScan);
+        long length = stream.Length;
+        if (length > 64L * 1024 * 1024 ||
+            Convert.ToHexStringLower(SHA256.HashData(stream)) != expectedSha256 ||
+            stream.Position != length || stream.ReadByte() != -1)
             throw new InvalidDataException("Captured source or metadata reference SHA-256 changed during SDK evaluation: " + path);
     }
 

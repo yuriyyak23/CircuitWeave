@@ -182,16 +182,18 @@ public sealed record CompilationResult<TProfile>(
                 candidate.RtlLength, candidate.RtlSha256!)))
             throw new InvalidDataException("Clocked artifact inventory differs from the domain result.");
 
+        bool failedEmission = Outcome == CompilerOutcome.BackendFailed;
         var stages = Enum.GetValues<CompilationStage>();
         if (Stages.IsDefault || Stages.Length != stages.Length || Stages.Any(s => s is null) ||
             !Stages.Select(s => s.Stage).SequenceEqual(stages) ||
             Stages[(int)CompilationStage.SourceAdmission].Status != CompilationStageStatus.Completed ||
             Stages[(int)CompilationStage.HardwareIrValidation].Status != CompilationStageStatus.Completed ||
             Stages[(int)CompilationStage.RtlEmission].Status !=
-                (rtl ? CompilationStageStatus.Completed : CompilationStageStatus.NotRun) ||
+                (failedEmission ? CompilationStageStatus.Refused : rtl ? CompilationStageStatus.Completed : CompilationStageStatus.NotRun) ||
             Stages[(int)CompilationStage.IndependentVerification].Status != CompilationStageStatus.NotRun ||
             Stages[(int)CompilationStage.EvidencePromotion].Status != CompilationStageStatus.NotRun ||
-            Stages.Any(s => s.Status is not (CompilationStageStatus.Completed or CompilationStageStatus.NotRun)))
+            Stages.Any(s => s.Stage != CompilationStage.RtlEmission &&
+                s.Status is not (CompilationStageStatus.Completed or CompilationStageStatus.NotRun)))
             throw new InvalidDataException("Clocked stage claims differ from the retained artifacts.");
     }
 

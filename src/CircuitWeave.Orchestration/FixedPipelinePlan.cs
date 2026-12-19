@@ -117,21 +117,27 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
         // Lowering may expand one BIR op into several casts, comparisons or shifts.
         // Internal nodes inherit their owner's cycle, never a new independent schedule slot.
         var roots = cycles.Keys.ToHashSet(StringComparer.Ordinal);
-        void AssignAuxiliaries(string id, int cycle)
+        var pending = new Stack<string>();
+        foreach (var root in roots)
         {
-            foreach (string value in Operands(ops[id]))
+            int cycle = cycles[root];
+            pending.Push(root);
+            while (pending.TryPop(out var id))
             {
-                if (!ops.ContainsKey(value) || roots.Contains(value)) continue;
-                if (cycles.TryGetValue(value, out int assigned))
+                token.ThrowIfCancellationRequested();
+                foreach (string value in Operands(ops[id]))
                 {
-                    if (assigned != cycle) throw new InvalidDataException("Ambiguous auxiliary operation owner.");
-                    continue;
+                    if (!ops.ContainsKey(value) || roots.Contains(value)) continue;
+                    if (cycles.TryGetValue(value, out int assigned))
+                    {
+                        if (assigned != cycle) throw new InvalidDataException("Ambiguous auxiliary operation owner.");
+                        continue;
+                    }
+                    cycles.Add(value, cycle);
+                    pending.Push(value);
                 }
-                cycles.Add(value, cycle);
-                AssignAuxiliaries(value, cycle);
             }
         }
-        foreach (var root in roots) AssignAuxiliaries(root, cycles[root]);
         if (cycles.Count != ops.Count) throw new InvalidDataException("Unscheduled scalar logic remains.");
 
         var registers = ImmutableArray.CreateBuilder<PipelineRegister>();

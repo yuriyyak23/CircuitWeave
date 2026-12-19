@@ -124,6 +124,16 @@ public static class RamStructuralComparison
             throw new InvalidDataException("Missing ranked inventory.");
         var columns = ValidatePriorities(priorities);
         var actual = Pareto(rows);
+        // Every row participates in dominance, even when it loses the tie break.
+        foreach (var row in rows)
+            if (row.Timing.MinimumEnabledEdges < 1 ||
+                row.Timing.MinimumEnabledEdges > row.Timing.MaximumEnabledEdges ||
+                row.DeclaredInitiationIntervalCeilingEnabledEdges != row.Timing.MaximumEnabledEdges ||
+                row.PhysicalOperators is null or { Add: < 0 } or { Mul: < 0 } ||
+                row.Metrics.SharedUnits < 0 || row.Metrics.OperandMuxes < 0 ||
+                row.HwirNodes < (long)row.Metrics.Operations + row.Metrics.Registers + row.Muxes ||
+                row.Metrics.Operations < (long)row.PhysicalOperators.Add + row.PhysicalOperators.Mul)
+                throw new InvalidDataException("Ranked row has inconsistent physical counts or single-flight timing.");
         if (claimed.Direction != actual.Direction || !claimed.Selections.SequenceEqual(actual.Selections) ||
             !claimed.Objectives.SequenceEqual(actual.Objectives))
             throw new InvalidDataException("Ranked frontier differs from the structural rows.");

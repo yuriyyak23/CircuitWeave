@@ -24,17 +24,21 @@ internal sealed partial class CSharpHlsCompileService
         string input = options["--run-policy-session"];
         try
         {
+            _token.ThrowIfCancellationRequested();
+            var paths = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
             if (!Path.IsPathFullyQualified(input) || !Path.IsPathFullyQualified(path) ||
-                Path.GetFullPath(path) != path || Path.GetFullPath(input) != input ||
+                !paths.Equals(Path.GetFullPath(path), path) ||
+                !paths.Equals(Path.GetFullPath(input), input) ||
+                paths.Equals(path, input) ||
                 !path.EndsWith(".json", StringComparison.OrdinalIgnoreCase) ||
-                File.Exists(path) || Directory.Exists(path))
+                File.Exists(path) || Directory.Exists(path) || new FileInfo(path).LinkTarget is not null)
                 return PolicyRefusal(mode, "InvalidPolicyRequest", "Expected an absolute session and a new JSON result.");
             foreach (var file in new[] { input, path })
                 for (var parent = Directory.GetParent(file); parent is not null; parent = parent.Parent)
                     if (!parent.Exists || parent.Attributes.HasFlag(FileAttributes.ReparsePoint))
                         return PolicyRefusal(mode, "InvalidPolicyRequest", "Unsafe policy directory.");
-            if (File.GetAttributes(input).HasFlag(FileAttributes.ReparsePoint))
-                return PolicyRefusal(mode, "InvalidPolicyRequest", "Linked policy session.");
+            if (!File.Exists(input) || File.GetAttributes(input).HasFlag(FileAttributes.ReparsePoint))
+                return PolicyRefusal(mode, "InvalidPolicyRequest", "Missing or linked policy session.");
             byte[] bytes = await ReadRequestAsync(input, _token, 64 * 1024).ConfigureAwait(false);
             string? sessionPin = options.GetValueOrDefault("--run-policy-session-sha256");
             if (sessionPin is not null && !CryptographicOperations.FixedTimeEquals(
@@ -128,6 +132,7 @@ internal sealed partial class CSharpHlsCompileService
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or
             InvalidDataException or ArgumentException or NotSupportedException)
         {
+            _token.ThrowIfCancellationRequested();
             return PolicyRefusal(mode, "PolicyIoRefused", "Could not bind the session or publish the refusal.");
         }
     }

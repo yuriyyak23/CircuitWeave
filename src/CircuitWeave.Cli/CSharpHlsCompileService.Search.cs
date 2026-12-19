@@ -61,7 +61,10 @@ internal sealed partial class CSharpHlsCompileService
             intent.OperatorBudget, intent.ExecutionModel, intent.TimingUnit,
             birSha256 = report?.BirSha256, banks = report?.Banks, loop = report?.Loop,
             requestedSelections = report?.RequestedSelections, structuralRows = report?.StructuralRows,
-            rejected = report?.Infeasible, pareto = report?.Pareto, selected,
+            rejected = report?.Infeasible.Select(row => new
+            {
+                row.Selection, row.Reason, row.Required, row.Available, reasonCode = row.SearchReason, row.IsLowerBound
+            }), pareto = report?.Pareto, selected,
             invocation = result?.Invocation, diagnostics = result?.Diagnostics, stages = result?.Stages,
             hwirSha256 = result?.HwirSha256, rtlSha256 = result?.Profile.Candidate?.RtlSha256,
             partialHwir = result?.Profile.PartialHwir?.HwirSha256,

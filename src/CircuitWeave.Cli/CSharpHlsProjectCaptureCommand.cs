@@ -34,17 +34,7 @@ internal static class CSharpHlsProjectCaptureCommand
             byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(capture, json);
             if (bytes.Length > CSharpHlsRequestReaderV2.MaxRequestBytes)
                 throw new InvalidDataException("Captured project snapshot exceeds the bounded request size.");
-            string temporary = output + ".tmp-" + Guid.NewGuid().ToString("N");
-            try
-            {
-                using (FileStream stream = new(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                {
-                    stream.Write(bytes);
-                    stream.Flush(flushToDisk: true);
-                }
-                File.Move(temporary, output, overwrite: false);
-            }
-            finally { if (File.Exists(temporary)) File.Delete(temporary); }
+            CSharpHlsExactCaptureBindingV1.WriteNewFile(output, bytes);
 
             Console.WriteLine(JsonSerializer.Serialize(new
             {

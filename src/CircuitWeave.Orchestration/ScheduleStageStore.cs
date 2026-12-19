@@ -47,7 +47,11 @@ public sealed class ScheduleStageStore
         using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         if (input.Length is < 1 or > MaximumBytes) throw new InvalidDataException("Schedule entry exceeds budget.");
         byte[] bytes = new byte[(int)input.Length];
-        input.ReadExactly(bytes);
+        for (int offset = 0; offset < bytes.Length; offset += 65536)
+        {
+            token.ThrowIfCancellationRequested();
+            input.ReadExactly(bytes.AsSpan(offset, Math.Min(65536, bytes.Length - offset)));
+        }
         if (input.ReadByte() != -1) throw new InvalidDataException("Changing schedule entry.");
         token.ThrowIfCancellationRequested();
         return bytes;
@@ -80,8 +84,19 @@ public sealed class ScheduleStageStore
                 throw new InvalidDataException("Conflicting immutable schedule entry.");
             return;
         }
-        if (Directory.EnumerateFiles(directory, "*.cw-schedule").Take(1024).Count() == 1024)
-            throw new InvalidOperationException("Schedule store entry budget exhausted.");
+        const int maximumEntries = 1024;
+        long remaining = (long)maximumEntries * MaximumBytes - bytes.Length;
+        int count = 0;
+        foreach (var file in new DirectoryInfo(directory).EnumerateFiles("*.cw-schedule"))
+        {
+            token.ThrowIfCancellationRequested();
+            if (file.Attributes.HasFlag(FileAttributes.ReparsePoint) || file.Length is < 1 or > MaximumBytes)
+                throw new InvalidDataException("Invalid schedule store entry.");
+            if (++count >= maximumEntries || file.Length > remaining)
+                throw new InvalidOperationException("Schedule store entry budget exhausted.");
+            remaining -= file.Length;
+        }
+        token.ThrowIfCancellationRequested();
         string pending = Path.Combine(directory, ".cw-schedule.pending");
         if (new FileInfo(pending).LinkTarget is not null ||
             File.Exists(pending) && File.GetAttributes(pending).HasFlag(FileAttributes.ReparsePoint))
@@ -94,13 +109,25 @@ public sealed class ScheduleStageStore
             {
                 owned = true;
                 token.ThrowIfCancellationRequested();
-                output.Write(bytes);
+                for (int offset = 0; offset < bytes.Length; offset += 65536)
+                {
+                    token.ThrowIfCancellationRequested();
+                    output.Write(bytes, offset, Math.Min(65536, bytes.Length - offset));
+                }
                 output.Flush(true);
             }
             token.ThrowIfCancellationRequested();
             File.Move(pending, path);
             owned = false;
         }
-        finally { if (owned) File.Delete(pending); }
+        finally
+        {
+            if (owned && File.Exists(pending))
+            {
+                if (File.GetAttributes(pending).HasFlag(FileAttributes.ReparsePoint))
+                    throw new InvalidDataException("Linked pending schedule entry.");
+                File.Delete(pending);
+            }
+        }
     }
 }

@@ -10,6 +10,7 @@ namespace CircuitWeave.Cli;
 /// </summary>
 internal static class CSharpHlsSdkImportClosureV1Reader
 {
+    internal const long MaximumInventoryBytes = 4L * 1024 * 1024 * 1024;
     private const int MaxBytes = 64 * 1024 * 1024;
     private static StringComparer PathComparer => OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
@@ -29,8 +30,7 @@ internal static class CSharpHlsSdkImportClosureV1Reader
             throw new InvalidDataException("SDK closure or input manifest exceeds its byte limit.");
         CheckDigest(closureBytes, expectedSha256, "closure");
         CheckDigest(manifestBytes, expectedManifestSha256, "input pin manifest");
-        RejectDuplicates(closureBytes);
-        using JsonDocument closureDoc = JsonDocument.Parse(closureBytes.ToArray(), new JsonDocumentOptions { MaxDepth = 64 });
+        using JsonDocument closureDoc = JsonDocument.Parse(closureBytes.ToArray(), new JsonDocumentOptions { AllowDuplicateProperties = false, MaxDepth = 64 });
         JsonElement graph = closureDoc.RootElement;
         if (Text(graph, "schema") != "hardwarebridge.evaluated-project-graph/v2" ||
             Text(graph, "disposition") != "evaluation-only-unqualified" ||
@@ -51,8 +51,7 @@ internal static class CSharpHlsSdkImportClosureV1Reader
         if (!IsDigest(Text(root, "environmentSha256")))
             throw new InvalidDataException("Invalid evaluation environment identity.");
 
-        RejectDuplicates(manifestBytes);
-        using JsonDocument manifestDoc = JsonDocument.Parse(manifestBytes.ToArray(), new JsonDocumentOptions { MaxDepth = 32 });
+        using JsonDocument manifestDoc = JsonDocument.Parse(manifestBytes.ToArray(), new JsonDocumentOptions { AllowDuplicateProperties = false, MaxDepth = 32 });
         JsonElement manifest = manifestDoc.RootElement;
         if (Text(manifest, "schema") != "hybridcpu.hardwarebridge.csharp-hls-exact-evaluation-contract/v1" ||
             Text(manifest, "contractVersion") != "1.0.0-rc.1" ||
@@ -75,7 +74,7 @@ internal static class CSharpHlsSdkImportClosureV1Reader
             string path = CanonicalPath(Text(row, "path"));
             long length = row.GetProperty("byteLength").GetInt64();
             string sha = Text(row, "sha256");
-            if (length is < 0 or > 128L * 1024 * 1024 || (total += length) > 4L * 1024 * 1024 * 1024 ||
+            if (length is < 0 or > 128L * 1024 * 1024 || (total += length) > MaximumInventoryBytes ||
                 !IsDigest(sha) || !pins.TryAdd(path, (length, sha)))
                 throw new InvalidDataException("Duplicate or malformed closure file pin.");
         }
@@ -165,8 +164,7 @@ internal static class CSharpHlsSdkImportClosureV1Reader
     internal static void CorrelateCsc(byte[] report, byte[] graphBytes, byte[] requestBytes,
         CSharpHlsRequestV2 request, string buildRunId, string capturePin, string requestPin, string manifestPin)
     {
-        RejectDuplicates(report);
-        using var binding = JsonDocument.Parse(report, new JsonDocumentOptions { MaxDepth = 8 });
+        using var binding = JsonDocument.Parse(report, new JsonDocumentOptions { AllowDuplicateProperties = false, MaxDepth = 8 });
         using var graph = JsonDocument.Parse(graphBytes);
         using var wire = JsonDocument.Parse(requestBytes);
         var root = binding.RootElement;
@@ -522,18 +520,5 @@ internal static class CSharpHlsSdkImportClosureV1Reader
         if (!IsDigest(expected) || !CryptographicOperations.FixedTimeEquals(
             SHA256.HashData(bytes), Convert.FromHexString(expected)))
             throw new InvalidDataException(label + " SHA-256 mismatch.");
-    }
-    private static void RejectDuplicates(ReadOnlySpan<byte> bytes)
-    {
-        Utf8JsonReader reader = new(bytes, new JsonReaderOptions { MaxDepth = 64 });
-        Stack<HashSet<string>> scopes = new();
-        while (reader.Read())
-        {
-            if (reader.TokenType == JsonTokenType.StartObject) scopes.Push(new(StringComparer.Ordinal));
-            else if (reader.TokenType == JsonTokenType.EndObject) scopes.Pop();
-            else if (reader.TokenType == JsonTokenType.PropertyName &&
-                     (scopes.Count == 0 || !scopes.Peek().Add(reader.GetString()!)))
-                throw new InvalidDataException("Duplicate JSON property.");
-        }
     }
 }

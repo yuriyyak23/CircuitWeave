@@ -17,14 +17,13 @@ internal static class TransactionBoundaryProjector
                 Type.SpecialType: SpecialType.System_Int32 }, Value.Type.SpecialType: SpecialType.System_Int32,
             IsChecked: false, IsLifted: false, OperatorMethod: null,
             InConversion.IsIdentity: true, OutConversion.IsIdentity: true }
-            ? operation.OperatorKind switch
-            {
-                BinaryOperatorKind.Add => BehavioralOpcode.Add,
-                BinaryOperatorKind.Subtract => BehavioralOpcode.Subtract,
-                BinaryOperatorKind.Multiply => BehavioralOpcode.Multiply,
-                _ => null
-            } : null;
+            ? UpdateOpcode(operation.OperatorKind) : null;
 
+    internal static BehavioralOpcode? UpdateOpcode(BinaryOperatorKind kind) =>
+        BehavioralScalarOperationRules.TryGetBinaryOpcode(kind, out var opcode) &&
+        opcode is BehavioralOpcode.Add or BehavioralOpcode.Subtract or BehavioralOpcode.Multiply or
+            BehavioralOpcode.BitwiseAnd or BehavioralOpcode.BitwiseOr or BehavioralOpcode.BitwiseXor
+            ? opcode : null;
     internal static BehavioralFunctionBoundary Build(TransactionFsmBir bir, IMethodSymbol method,
         CancellationToken ct, IReadOnlyDictionary<IMethodSymbol, IOperation> helpers, TransactionLocalReceivers receivers,
         SortedDictionary<string, string> pinnedSources)

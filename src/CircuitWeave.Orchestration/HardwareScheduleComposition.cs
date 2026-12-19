@@ -62,10 +62,59 @@ public sealed partial class HardwareSchedulingStages
             var source = await ProjectAsync(root.Request, root.Binding, token).ConfigureAwait(false);
             if (source.Projection is null || source.Candidate is not { Modules: [_] })
                 throw new InvalidDataException(source.Refusal ?? "Missing admitted scheduling candidate.");
+            ValidateRoot(source.Projection, source.Candidate, token);
             sources.Add(source);
         }
         return new(inputs, roots[0].Request.Toolchain, roots,
             sources.MoveToImmutable());
+    }
+
+    // Validate original SSA names before joint composition replaces operation ids.
+    internal static void ValidateRoot(BehavioralScheduleProjectionV1 projection, HwDesign candidate, CancellationToken token)
+    {
+        static bool Digest(string? value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigit);
+        if (projection.InputValueIds is null || projection.Operations is null ||
+            projection.InputArgumentOrdinals is null || projection.ReturnValueIds is not [var result] ||
+            result != projection.ReturnValueId || string.IsNullOrWhiteSpace(projection.ExactSymbol) ||
+            !Digest(projection.SymbolDigest) || !Digest(projection.TypedBodyDigest) || !Digest(projection.BehavioralDigest))
+            throw new InvalidDataException("Missing scalar BIR root identity or result.");
+        token.ThrowIfCancellationRequested();
+        if (candidate.Modules is not [var module] || module.Contract?.Kind != HwModuleKind.Combinational ||
+            module.Instances.Count != 0 || module.Nodes.OfType<HwOutputDriveNode>().ToArray() is not [var drive] ||
+            module.Ports.Where(p => p.Direction == HwPortDirection.Output).ToArray() is not [var output] ||
+            drive.OutputPort != output.Name)
+            throw new InvalidDataException("A scalar projection requires a standalone combinational root with one output.");
+        var inputs = module.Ports.Where(p => p.Direction == HwPortDirection.Input).ToArray();
+        var nodes = module.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
+        var known = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var value in projection.InputValueIds)
+            if (string.IsNullOrWhiteSpace(value) || !known.Add(value))
+                throw new InvalidDataException("Duplicate or missing BIR input.");
+        var ordinals = new HashSet<int>();
+        foreach (var (value, ordinal) in projection.InputArgumentOrdinals)
+            if (!known.Contains(value) || (uint)ordinal >= inputs.Length || !ordinals.Add(ordinal))
+                throw new InvalidDataException("BIR formal differs from the scalar interface.");
+        foreach (var value in projection.InputValueIds)
+            if (!projection.InputArgumentOrdinals.ContainsKey(value) && nodes.GetValueOrDefault(value) is not HwConstantNode)
+                throw new InvalidDataException("Scalar BIR input has no argument or constant binding.");
+        string prefix = BehavioralScheduleProjectionV1.OperationPrefix(projection.SymbolDigest,
+            projection.TypedBodyDigest, projection.BehavioralDigest);
+        int index = 0;
+        foreach (var op in projection.Operations)
+        {
+            token.ThrowIfCancellationRequested();
+            if (op is null || op.OperationId != prefix + (index++).ToString("D4", System.Globalization.CultureInfo.InvariantCulture) ||
+                string.IsNullOrWhiteSpace(op.Signature) || string.IsNullOrWhiteSpace(op.ResultValueId) ||
+                op.OperandValueIds is null || op.OperandValueIds.Any(value => !known.Contains(value)) ||
+                !known.Add(op.ResultValueId) || nodes.GetValueOrDefault(op.ResultValueId) is not (HwOperationNode or HwMuxNode or HwRomReadNode))
+                throw new InvalidDataException("Invalid scalar BIR operation identity or def-use order.");
+        }
+        if (!known.Contains(result))
+            throw new InvalidDataException("Undefined scalar BIR return value.");
+        string physical = projection.InputArgumentOrdinals.TryGetValue(result, out int position)
+            ? inputs[position].Name : result;
+        if (drive.Value != physical)
+            throw new InvalidDataException("Scalar BIR return differs from its HWIR output drive.");
     }
 
     internal Task<PreparedHardwareSchedule> PrepareAsync(HardwareSemanticGraph graph,
@@ -181,6 +230,9 @@ public sealed partial class HardwareSchedulingStages
         if (sources.Count > 1)
         {
             var inputOrdinals = new Dictionary<string, int>(StringComparer.Ordinal);
+            var portOrdinals = ports.Where(p => p.Direction == HwPortDirection.Input)
+                .Select((port, index) => (port.Name, index))
+                .ToDictionary(item => item.Name, item => item.index, StringComparer.Ordinal);
             for (int i = 0; i < sources.Count; i++)
             {
                 string scope = FormattableString.Invariant($"res{i}_");
@@ -189,9 +241,7 @@ public sealed partial class HardwareSchedulingStages
                     if (ordinal < 0 || ordinal >= rootInputs[i].Length)
                         throw new InvalidDataException("Root argument ordinal is outside its formal input list.");
                     string portName = shared[rootInputs[i][ordinal].Name].Name;
-                    inputOrdinals.Add(scope + argumentId,
-                        ports.Where(port => port.Direction == HwPortDirection.Input)
-                            .ToList().FindIndex(port => port.Name == portName));
+                    inputOrdinals.Add(scope + argumentId, portOrdinals[portName]);
                 }
             }
             projection = projection with { Operations = operations.ToArray(), InputValueIds = inputs.ToArray(),

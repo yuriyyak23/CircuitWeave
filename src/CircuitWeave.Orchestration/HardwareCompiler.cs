@@ -215,7 +215,7 @@ public sealed partial class HardwareCompiler
     public const string DefaultRamVariantCapacity = "add2,mul2";
 
     public static bool ValidRamVariantCapacities(IReadOnlyList<string> capacities) =>
-        capacities.Count > 0 &&
+        capacities.Count is > 0 and <= RamCapacitySearch.MaximumPairs &&
         capacities.All(value => value?.StartsWith("add", StringComparison.Ordinal) == true && RamAllocationPlan.TryChannelCounts(value, out _, out _)) &&
         capacities.Distinct(StringComparer.Ordinal).Count() == capacities.Count;
 
@@ -366,7 +366,7 @@ public sealed partial class HardwareCompiler
         if (!index.Opened.TryGetValue(birCheckpoint, out var validatedBir))
             throw new InvalidDataException("Batch discovery omitted the admitted BIR envelope.");
         var batch = new PersistentHardwareMemoryStages.BatchBir(birCheckpoint, validatedBir.Graph, validatedBir.Payload,
-            budget, index, common.ReferenceState, allowMissingBase);
+            budget, index, common.ReferenceState, allowMissingBase, intent);
         var compiler = Variants(null);
         var structural = ImmutableArray.CreateBuilder<RamStructuralRow>();
         var achieved = ImmutableArray.CreateBuilder<RamOperatorUsage>();
@@ -380,6 +380,11 @@ public sealed partial class HardwareCompiler
             {
                 saved = await memoryStages.CompileBatchVariantAsync(input, snapshot, request, store, batch, opcode, token)
                     .ConfigureAwait(false);
+            }
+            catch (RamTimingLimitException exceeded) when (intent is not null)
+            {
+                rejected.Add(new(selection, exceeded.Message, null) { Timing = exceeded.Timing });
+                continue;
             }
             catch (RamOperatorLimitException exceeded) when (budget is not null)
             {
@@ -401,15 +406,15 @@ public sealed partial class HardwareCompiler
                 saved.ArchitectureCheckpointSha256 is not { } architecture || saved.CheckpointSha256 is not { } hwir ||
                 saved.Allocation is not { } allocation || allocation.Opcode != opcode || allocation.BirSha256 != bir)
                 throw new InvalidDataException("RAM variant checkpoint lost its BIR or architecture binding.");
+            RamPhysicalBudget required;
             if (saved.Validation.Validated is { } validated)
             {
-                var required = RamPhysicalBudget.Count(validated.Design.Modules.Single());
+                required = RamPhysicalBudget.Count(validated.Design.Modules.Single());
                 if (budget is not null && !budget.Allows(required))
                 {
                     rejected.Add(new(selection, "Physical ADD/MUL operator budget exceeded.", required) { Available = budget });
                     continue;
                 }
-                achieved.Add(new(selection, required));
             }
             else throw new InvalidDataException("RAM budget accounting requires validated HWIR.");
             var result = await CompilePhysicalAsync(compiler, saved, opcode, emitRtl, token).ConfigureAwait(false);
@@ -423,7 +428,7 @@ public sealed partial class HardwareCompiler
             var witness = result.Profile.LoopBound!;
             var measured = RamStructuralComparison.Measure(selection, validated.Design.Modules.Single(), allocation,
                 witness, candidate.TransactionTiming ?? throw new InvalidDataException("Missing RAM timing."));
-            if (measured.PhysicalOperators != achieved[^1].Operators)
+            if (measured.PhysicalOperators != required)
                 throw new InvalidDataException("Candidate and checkpoint physical counts differ.");
             if (intent is not null && (measured.Timing.MaximumEnabledEdges > intent.MaximumEnabledEdges ||
                 measured.DeclaredInitiationIntervalCeilingEnabledEdges > intent.MaximumInitiationInterval))
@@ -434,6 +439,7 @@ public sealed partial class HardwareCompiler
                 });
                 continue;
             }
+            achieved.Add(new(selection, required));
             structural.Add(measured);
             rows.Add(new(selection, birCheckpoint, bir, architecture, hwir, candidate.HwirSha256,
                 witness.Architecture, witness.Loop.MaximumEnabledEdges, allocation.MaximumEnabledEdges(witness.Loop.MaximumEnabledEdges))
@@ -594,11 +600,12 @@ public sealed partial class HardwareCompiler
                 CompilationStage.HardwareIrValidation when validation is not null =>
                     validation.Accepted && validation.Validated is not null
                         ? CompilationStageStatus.Completed : CompilationStageStatus.Refused,
-                CompilationStage.RtlEmission when backendFailed => CompilationStageStatus.NotRun,
+                CompilationStage.RtlEmission when backendFailed => CompilationStageStatus.Refused,
                 CompilationStage.RtlEmission when rtl => CompilationStageStatus.Completed,
                 _ => CompilationStageStatus.NotRun
             };
-            return new CompilationStageRecord(step, status, status == CompilationStageStatus.NotRun
+            return new CompilationStageRecord(step, status, backendFailed && step == CompilationStage.RtlEmission
+                ? "RTL emission failed. Validated HWIR is available for inspection only." : status == CompilationStageStatus.NotRun
                 ? "No claim for this stage." : "Candidate compilation.");
         })];
 }

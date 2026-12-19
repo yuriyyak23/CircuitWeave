@@ -78,31 +78,38 @@ internal static class TemporalAllocation
                 throw new InvalidDataException("Temporal allocation operands must match the exact common operation type.");
         }
 
-        // Resolve every operation's transitive combinational dependencies. Register outputs
-        // are roots, while register next-state cones remain separate from their Q outputs.
-        var dependencies = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        // Each bit denotes one of the at most 16 selected operations. Memoize
+        // shared cones across issues, cutting at register Q. Explicit exit
+        // frames keep deep combinational paths off the process call stack.
+        var bits = selected.Select((op, i) => (op.Id, Bit: 1 << i))
+            .ToDictionary(pair => pair.Id, pair => pair.Bit, StringComparer.Ordinal);
+        var masks = new Dictionary<string, int>(StringComparer.Ordinal);
+        var active = new HashSet<string>(StringComparer.Ordinal);
+        var pending = new Stack<(string Signal, bool Exit)>();
+        var dependencies = new Dictionary<string, string[]>(StringComparer.Ordinal);
         foreach (var operation in selected)
         {
-            token.ThrowIfCancellationRequested();
-            var ancestors = new HashSet<string>(StringComparer.Ordinal);
-            var active = new HashSet<string>(StringComparer.Ordinal);
-            var visited = new HashSet<string>(StringComparer.Ordinal);
-            void Visit(string signal)
+            pending.Push((operation.Id, false));
+            while (pending.TryPop(out var frame))
             {
                 token.ThrowIfCancellationRequested();
-                if (!nodes.TryGetValue(signal, out var node) || node is HwRegisterNode) return;
-                if (visited.Contains(signal)) return;
-                if (!active.Add(signal)) throw new InvalidDataException("Temporal allocation found a combinational dependency cycle.");
-                if (node is HwOperationNode ancestor && ancestor.Id != operation.Id &&
-                    Matches(ancestor.Opcode))
-                    ancestors.Add(ancestor.Id);
-                if (drivers.TryGetValue(signal, out var inputs))
-                    foreach (var input in inputs) Visit(input);
-                active.Remove(signal);
-                visited.Add(signal);
+                string signal = frame.Signal;
+                if (masks.ContainsKey(signal) || !drivers.TryGetValue(signal, out var inputs)) continue;
+                if (frame.Exit)
+                {
+                    int mask = bits.GetValueOrDefault(signal);
+                    foreach (var input in inputs) mask |= masks.GetValueOrDefault(input);
+                    masks.Add(signal, mask);
+                    active.Remove(signal);
+                    continue;
+                }
+                if (!active.Add(signal))
+                    throw new InvalidDataException("Temporal allocation found a combinational dependency cycle.");
+                pending.Push((signal, true));
+                foreach (var input in inputs) pending.Push((input, false));
             }
-            foreach (var operand in operation.Operands) Visit(operand);
-            dependencies[operation.Id] = ancestors;
+            int parents = masks[operation.Id] & ~bits[operation.Id];
+            dependencies.Add(operation.Id, [.. bits.Where(pair => (parents & pair.Value) != 0).Select(pair => pair.Key)]);
         }
 
         var remaining = selected.Select(node => node.Id).ToHashSet(StringComparer.Ordinal);

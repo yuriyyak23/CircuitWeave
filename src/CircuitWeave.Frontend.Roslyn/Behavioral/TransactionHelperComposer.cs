@@ -254,34 +254,30 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
                         if (field.Type?.SpecialType != SpecialType.System_Int32) throw Invalid();
                         int slot = Slot(field);
                         string previous = fields[slot];
-                        var opcode = compound.OperatorKind switch
-                        {
-                            BinaryOperatorKind.Add => BehavioralOpcode.Add,
-                            BinaryOperatorKind.Subtract => BehavioralOpcode.Subtract,
-                            BinaryOperatorKind.Multiply => BehavioralOpcode.Multiply,
-                            _ => throw Invalid()
-                        };
+                        var opcode = TransactionBoundaryProjector.UpdateOpcode(compound.OperatorKind) ?? throw Invalid();
                         string delta = Lower(compound.Value);
                         fields[slot] = emit(opcode, [previous, delta], Type(field.Type), compound, null, null, null);
                         return default;
                     }
                     case IIncrementOrDecrementOperation { Target: IFieldReferenceOperation field, IsChecked: false,
-                        IsLifted: false, OperatorMethod: null, Kind: OperationKind.Increment } increment:
+                        IsLifted: false, OperatorMethod: null, Kind: OperationKind.Increment or OperationKind.Decrement } increment:
                     {
                         if (field.Type?.SpecialType != SpecialType.System_Int32) throw Invalid();
                         int slot = Slot(field);
                         string one = emit(BehavioralOpcode.Constant, [], Type(field.Type), increment, BigInteger.One, null, null);
-                        fields[slot] = emit(BehavioralOpcode.Add, [fields[slot], one], Type(field.Type), increment, null, null, null);
+                        fields[slot] = emit(increment.Kind == OperationKind.Increment ? BehavioralOpcode.Add : BehavioralOpcode.Subtract,
+                            [fields[slot], one], Type(field.Type), increment, null, null, null);
                         return default;
                     }
                     case IIncrementOrDecrementOperation { Target: ILocalReferenceOperation counter, IsChecked: false,
-                        IsLifted: false, OperatorMethod: null, Kind: OperationKind.Increment } increment
+                        IsLifted: false, OperatorMethod: null, Kind: OperationKind.Increment or OperationKind.Decrement } increment
                         when increment.Parent?.Parent is IForLoopOperation &&
                             counter.Type?.SpecialType == SpecialType.System_Int32:
                     {
                         string previous = locals[counter.Local];
                         string one = emit(BehavioralOpcode.Constant, [], Type(counter.Type), increment, BigInteger.One, null, null);
-                        locals[counter.Local] = emit(BehavioralOpcode.Add, [previous, one], Type(counter.Type), increment, null, null, null);
+                        locals[counter.Local] = emit(increment.Kind == OperationKind.Increment ? BehavioralOpcode.Add : BehavioralOpcode.Subtract,
+                            [previous, one], Type(counter.Type), increment, null, null, null);
                         return default;
                     }
                     case IEmptyOperation: return default;
