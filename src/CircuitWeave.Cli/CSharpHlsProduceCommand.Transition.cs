@@ -166,7 +166,8 @@ internal sealed partial class CSharpHlsCompileService
         RetainedSchedule? schedule, IReadOnlyList<ScheduledRootBinding>? scheduledRoots,
         HardwareSemanticGraph? graph = null, bool scalarClockedVariant = false,
         string? memoryBirCheckpointSha256 = null, string? ramBirSha256 = null,
-        string? ramSharedOpcode = null, string? architecturePin = null, string? hwirPin = null, string? publicationSuffix = null)
+        string? ramSharedOpcode = null, string? architecturePin = null, string? hwirPin = null, string? publicationSuffix = null,
+        RankedApproval? approval = null)
     {
         _token.ThrowIfCancellationRequested();
         if (compilation.Outcome != CompilerOutcome.CandidateOnly)
@@ -339,6 +340,22 @@ internal sealed partial class CSharpHlsCompileService
             new("transition-design", StudioArtifactKind.HardwareIr, "transition.hwir.json", hwir, digest),
             new("transition-provenance", StudioArtifactKind.CandidateRunProvenance,
                 "transition-provenance.json", record, Sha(record))];
+        string? rankingPin = null;
+        if (approval is not null)
+        {
+            byte[] ranking = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                schema = "circuitweave.ram-ranking-lineage/v1", approval.ReportSha256,
+                searchInvocation = approval.Invocation, replayInvocation = compilation.Invocation,
+                requestSha256, snapshotSha256 = parsed.SnapshotDigest, producerImageSha256,
+                producerSourceSnapshotSha256, approval.Selected, approval.RtlSha256,
+                approval.Priorities, approval.Objectives, approval.Constraints,
+                verification = "NotRun", targetMeasurements = "NotRun", policy = "NotEstablished"
+            }, JsonSerializerOptions.Web);
+            rankingPin = Sha(ranking);
+            supplements.Add(new("ram-ranking-lineage", StudioArtifactKind.CandidateRunProvenance,
+                "ram-ranking-lineage.json", ranking, rankingPin));
+        }
         string? boundPin = null;
         if (compilation.Profile is ClockedCompilationOutcome { LoopBound: { } loopCertificate })
         {
@@ -548,6 +565,23 @@ internal sealed partial class CSharpHlsCompileService
                 constraintsSha256 is not null && compiled.ArtifactSha("schedule-constraints") != constraintsSha256 ||
                 rtlPin is not null && compiled.ArtifactSha("transition-rtl") != rtlPin)
                 throw new InvalidDataException("Transition schedule or RTL pin differs from the publication.");
+            if (approval is not null)
+            {
+                if (!staged || compiled.Domain.Invocation != compilation.Invocation ||
+                    compiled.ArtifactSha("ram-ranking-lineage") != rankingPin)
+                    throw new InvalidDataException("Missing exact ranking lineage in staged publication.");
+                var inner = compiled.SerializeRamV2(request, producerImageSha256, producerSourceSnapshotSha256,
+                    new(ramSharedOpcode!, ramBirSha256!, memoryBirCheckpointSha256!, architecturePin!, hwirPin!,
+                        digest, rtlPin!, ramAllocationPin!, ramArchitectureLineagePin!));
+                using var document = JsonDocument.Parse(inner);
+                return JsonSerializer.Serialize(new
+                {
+                    schema = "circuitweave.ram-ranked-publication/v1", status = "CandidateOnly",
+                    approval.ReportSha256, searchInvocation = approval.Invocation,
+                    replayInvocation = compilation.Invocation, rankingLineageSha256 = rankingPin,
+                    receipt.ManifestSha256, compilation = document.RootElement
+                }, JsonSerializerOptions.Web);
+            }
             if (staged)
                 return compiled.SerializeRamV2(request, producerImageSha256, producerSourceSnapshotSha256,
                     new(ramSharedOpcode!, ramBirSha256!, memoryBirCheckpointSha256!, architecturePin!, hwirPin!,

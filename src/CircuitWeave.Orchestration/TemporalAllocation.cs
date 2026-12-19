@@ -23,7 +23,10 @@ internal static class TemporalAllocation
 
     internal static bool SupportsSelection(string? selection) => selection is SharedLogic or SharedArithmetic || Supports(selection);
 
-    internal static ImmutableArray<HwOperationNode> Bind(HwModule module, string opcode, CancellationToken token)
+    internal sealed record IssuePlan(string PhysicalOpcode, ImmutableArray<HwOperationNode> Operations,
+        ImmutableArray<TemporalBinding> Bindings, int Period);
+
+    internal static IssuePlan Bind(HwModule module, string opcode, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(module);
         token.ThrowIfCancellationRequested();
@@ -121,7 +124,21 @@ internal static class TemporalAllocation
             ready.Add(next, SlotUnit.ReadyCycle(launch));
             remaining.Remove(next);
         }
-        return ordered.ToImmutable();
+        // Modular subtraction is ~(~a + b). OR is ~(~a & ~b).
+        // Both identities use exactly the admitted width, including signed wrap.
+        var bindings = ordered.Select((op, index) =>
+        {
+            bool invert = mixedLogic && op.Opcode == "or" || mixedArithmetic && op.Opcode == "sub";
+            string slot = $"cw_slot_{index + 1}";
+            return new TemporalBinding(op.Id, SlotUnit.ResourceId, SlotUnit.ResourceId, index + 1,
+                slot, [.. op.Operands], op.Origin)
+            {
+                LogicalOpcode = mixedLogic || mixedArithmetic ? op.Opcode : null,
+                DecodedValue = invert ? $"cw_decode_{index + 1}" : mixedLogic || mixedArithmetic ? slot : null,
+                InvertedOperands = invert ? mixedLogic ? 3 : 1 : 0
+            };
+        }).ToImmutableArray();
+        return new(mixedLogic ? "and" : mixedArithmetic ? "add" : opcode, ordered.ToImmutable(), bindings, period);
 
         HwBitVectorType? SignalType(string id)
         {

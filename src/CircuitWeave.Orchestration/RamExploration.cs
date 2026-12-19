@@ -112,6 +112,31 @@ public static class RamStructuralComparison
                 row.DeclaredInitiationIntervalCeilingEnabledEdges != row.Timing.MaximumEnabledEdges)
                 throw new InvalidDataException("Structural row differs from the selected physical variant.");
 
+        return OrderFront(rows, priorities, columns, front);
+    }
+
+    /// <summary>Check a host-pinned structural inventory without performing synthesis or selecting a fallback.</summary>
+    public static void ValidateRankedSelection(ImmutableArray<RamStructuralRow> rows,
+        ImmutableArray<string> priorities, RamStructuralPareto claimed, RamVariantCheckpoint selected)
+    {
+        if (rows.IsDefaultOrEmpty || rows.Length > RamCapacitySearch.MaximumPairs + 3 ||
+            claimed is null || claimed.Objectives.IsDefault || claimed.Selections.IsDefault || selected is null)
+            throw new InvalidDataException("Missing ranked inventory.");
+        var columns = ValidatePriorities(priorities);
+        var actual = Pareto(rows);
+        if (claimed.Direction != actual.Direction || !claimed.Selections.SequenceEqual(actual.Selections) ||
+            !claimed.Objectives.SequenceEqual(actual.Objectives))
+            throw new InvalidDataException("Ranked frontier differs from the structural rows.");
+        var first = OrderFront(rows, priorities, columns, actual.Selections.ToHashSet(StringComparer.Ordinal)).First();
+        if (first.Selection != selected.Selection || first.Metrics != selected.Metrics ||
+            first.Timing.MaximumEnabledEdges != selected.PhysicalMaximumEnabledEdges ||
+            first.DeclaredInitiationIntervalCeilingEnabledEdges != selected.PhysicalMaximumEnabledEdges)
+            throw new InvalidDataException("The selected checkpoint differs from the approved ordering.");
+    }
+
+    private static ImmutableArray<RamStructuralRow> OrderFront(ImmutableArray<RamStructuralRow> rows,
+        ImmutableArray<string> priorities, Dictionary<string, int> columns, HashSet<string> front)
+    {
         var candidates = rows.Where(row => front.Contains(row.Selection))
             .Select(row => (Row: row, row.Costs));
         var ordered = candidates.OrderBy(item => item.Costs[columns[priorities[0]]]);

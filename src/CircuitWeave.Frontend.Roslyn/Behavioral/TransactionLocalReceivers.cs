@@ -254,7 +254,7 @@ internal sealed partial class TransactionLocalReceivers
                 // explicit guarded control lowering and remain outside this bounded profile.
                 if (operation is IBinaryOperation { OperatorKind: BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder } ||
                     operation is ILoopOperation and not IForLoopOperation or ITryOperation or IThrowOperation or IAwaitOperation or
-                    IObjectCreationOperation || operation is IPropertyReferenceOperation property && !result.IsSpanIndex(property))
+                    operation is IObjectCreationOperation creation && !result.IsSpanCreation(creation) ||\n                    operation is IPropertyReferenceOperation property && !result.IsSpanIndex(property))
                     throw Invalid();
                 if (operation is IFieldReferenceOperation field && (!ObjectReference(field.Instance) ||
                     !SymbolEqualityComparer.Default.Equals(field.Field.ContainingType, field.Instance!.Type))) throw Invalid();

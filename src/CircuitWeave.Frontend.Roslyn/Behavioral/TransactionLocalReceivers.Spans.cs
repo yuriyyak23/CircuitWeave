@@ -12,6 +12,10 @@ internal sealed partial class TransactionLocalReceivers
     // Other invocations still need an admitted receiver and helper body.
     private readonly HashSet<IInvocationOperation> spanSlices = new(ReferenceEqualityComparer.Instance);
 
+    private readonly HashSet<IObjectCreationOperation> spanCreations = new(ReferenceEqualityComparer.Instance);
+
+    internal bool IsSpanCreation(IObjectCreationOperation creation) => spanCreations.Contains(creation);
+
     internal SpanView? SpanOf(ILocalSymbol local) => spans.GetValueOrDefault(local);
 
     internal bool IsSpanIndex(IPropertyReferenceOperation property) =>
@@ -78,6 +82,34 @@ internal sealed partial class TransactionLocalReceivers
                 (conversion.OperatorMethod is null ||
                  SymbolEqualityComparer.Default.Equals(conversion.OperatorMethod.ContainingType, type)))
                 view = new(array, 0, null, readOnly);
+            else if (source is IObjectCreationOperation creation &&
+                SymbolEqualityComparer.Default.Equals(creation.Type, type) &&
+                SymbolEqualityComparer.Default.Equals(type.OriginalDefinition, mutable) &&
+                creation.Constructor is { IsStatic: false, IsGenericMethod: false,
+                    Parameters.Length: 3 } constructor &&
+                SymbolEqualityComparer.Default.Equals(constructor.ContainingType, type) &&
+                constructor.Parameters[0].Type is IArrayTypeSymbol
+                    { IsSZArray: true, ElementType.SpecialType: SpecialType.System_Byte } &&
+                constructor.Parameters[1].Type.SpecialType == SpecialType.System_Int32 &&
+                constructor.Parameters[2].Type.SpecialType == SpecialType.System_Int32 &&
+                creation.Initializer is null)
+            {
+                IOperation Argument(int ordinal)
+                {
+                    var argument = creation.Arguments.SingleOrDefault(a => a.Parameter?.Ordinal == ordinal);
+                    if (argument is not { ArgumentKind: ArgumentKind.Explicit,
+                        Parameter.RefKind: RefKind.None } ||
+                        !SymbolEqualityComparer.Default.Equals(argument.Parameter!.Type,
+                            constructor.Parameters[ordinal].Type)) throw Invalid();
+                    return argument.Value;
+                }
+                var backingArray = Argument(0);
+                if (!SymbolEqualityComparer.Default.Equals(backingArray.Type, constructor.Parameters[0].Type)) throw Invalid();
+                int start = Endpoint(Argument(1));
+                int length = Endpoint(Argument(2));
+                if (start > RamAllocationPlan.MaximumBankElements - length) throw Invalid();
+                view = new(backingArray, start, length, false);\n                spanCreations.Add(creation);
+            }
             else if (source is ILocalReferenceOperation copy && SpanOf(copy.Local) is { } copied &&
                 SymbolEqualityComparer.Default.Equals(copy.Type, type))
                 view = copied;

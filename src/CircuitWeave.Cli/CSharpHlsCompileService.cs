@@ -125,7 +125,7 @@ internal sealed partial class CSharpHlsCompileService
         if (optional.Keys.Any(key => key is not ("--root-sandbox-request" or "--root-sandbox-request-sha256" or "--generator-attestation-public-key" or "--generator-attestation-public-key-sha256" or
                     "--generator-attestation-key-id" or "--generator-request-pins" or "--generator-request-pins-sha256" or "--producer-image-sha256" or "--producer-source-snapshot-sha256" or
                     "--capture-receipt" or "--capture-receipt-sha256" or "--packed-state" or "--packed-state-sha256" or "--schedule" or "--schedule-sha256" or "--clocked-rtl" or "--prototype-rtl-profile" or "--prototype-rtl-profile-sha256" or "--prototype-rtl-run-id" or
-                    "--bridge-workspace" or "--bridge-key-file" or "--bridge-retention-manifest" or "--bridge-retention-sha256" or "--bridge-collect" or "--stage-store" or "--resume-stage" or "--schedule-store" or "--resume-schedule" or "--compare-forwarding" or "--snapshot-input" or "--stop-after" or "--result-format" or "--source-display-root" or "--schedule-circt" or "--validation-mode" or "--run-policy-session" or "--run-policy-result" or "--run-policy-session-sha256" or "--temporal-unit" or "--architecture" or "--architecture-unit" or "--ram-operator-budget" or "--ram-max-edges" or "--ram-max-ii" or "--ram-priorities" or "--temporal-max-edges")))
+                    "--bridge-workspace" or "--bridge-key-file" or "--bridge-retention-manifest" or "--bridge-retention-sha256" or "--bridge-collect" or "--stage-store" or "--resume-stage" or "--schedule-store" or "--resume-schedule" or "--compare-forwarding" or "--snapshot-input" or "--stop-after" or "--result-format" or "--source-display-root" or "--schedule-circt" or "--validation-mode" or "--run-policy-session" or "--run-policy-result" or "--run-policy-session-sha256" or "--temporal-unit" or "--architecture" or "--architecture-unit" or "--ram-operator-budget" or "--ram-max-edges" or "--ram-max-ii" or "--ram-priorities" or "--temporal-max-edges" or "--ranked-report" or "--ranked-report-sha256")))
             return new(CompilerOutcome.Refused, null, true);
         try
         {
@@ -219,10 +219,15 @@ internal sealed partial class CSharpHlsCompileService
                 "Expected a supported mode, session, result path and producer identity pins.");
         }
         string? format = optional.GetValueOrDefault("--result-format");
+        bool rankedPublication = format == "ram-ranked-publication-v1";
+        if (rankedPublication != optional.ContainsKey("--ranked-report") ||
+            rankedPublication != optional.ContainsKey("--ranked-report-sha256") ||
+            rankedPublication && !Digest(optional["--ranked-report-sha256"]))
+            return new(CompilerOutcome.Refused, "Expected independently approved ranked stdout and SHA-256.", true);
         bool ranked = format == "ram-ranked-v1";
         bool temporalSearch = format == "temporal-structural-v1";
         bool extendedSearch = ranked || format == "ram-structural-v3";
-        if (hasAnyPolicyOption && (ranked || temporalSearch || optional.ContainsKey("--ram-priorities") ||
+        if (hasAnyPolicyOption && (rankedPublication || ranked || temporalSearch || optional.ContainsKey("--ram-priorities") ||
             optional.ContainsKey("--temporal-max-edges")))
             return PolicyRefusal(optional.GetValueOrDefault("--validation-mode"), "InvalidPolicyRequest",
                 "The policy session does not cover architecture search and ranking.");
@@ -234,7 +239,7 @@ internal sealed partial class CSharpHlsCompileService
             (temporalEdges is not (>= 4 and <= 18) || optional.GetValueOrDefault("--architecture") != "temporal" ||
              optional.GetValueOrDefault("--stop-after") != "hwir" || optional.ContainsKey("--architecture-unit")))
             return new(CompilerOutcome.Refused, "Invalid architecture search scope, priorities or bounds.", true);
-        bool exactPublication = format == "ram-compilation-v2";
+        bool exactPublication = rankedPublication || format == "ram-compilation-v2";
         bool unifiedResult = format == "compilation-v1" || exactPublication;
         if (exactPublication && (optional.GetValueOrDefault("--architecture") != "temporal" ||
             RamStagedPolicy.Parse(optional.GetValueOrDefault("--architecture-unit")) is null ||
@@ -627,15 +632,24 @@ internal sealed partial class CSharpHlsCompileService
                 }
                 if (exactPublication)
                 {
-                    var (selected, exact) = await domain.CompileExactRamAsync(memory, checkpointStore!,
-                        stageResume!.ToLowerInvariant(), RamStagedPolicy.Parse(architectureUnit)!.Value, _token)
-                        .ConfigureAwait(false);
+                    var approval = rankedPublication ? await ReadRankedApprovalAsync(optional, requestSha256,
+                        parsed.SnapshotDigest!, producerImageSha256, producerSourceSnapshotSha256,
+                        stageResume!.ToLowerInvariant(), architectureUnit!).ConfigureAwait(false) : null;
+                    var (selected, exact) = approval is null
+                        ? await domain.CompileExactRamAsync(memory, checkpointStore!, stageResume!.ToLowerInvariant(),
+                            RamStagedPolicy.Parse(architectureUnit)!.Value, _token).ConfigureAwait(false)
+                        : await domain.CompileSelectedRamAsync(memory, checkpointStore!, approval.Selected, _token)
+                            .ConfigureAwait(false);
+                    if (approval is not null && exact.Outcome == CompilerOutcome.CandidateOnly &&
+                        (exact.Profile.Candidate?.RtlSha256 != approval.RtlSha256 ||
+                         exact.Invocation == approval.Invocation || exact.HwirSha256 != approval.Selected.HwirSha256))
+                        throw new InvalidDataException("Replay differs from the approved ranked implementation.");
                     return await PublishTransitionAsync(exact, null, [], request, parsed, requestSha256,
                         producerImageSha256, producerSourceSnapshotSha256, inputSpec.Workspace, captureSupplements,
                         unifiedResult, schedule: null, scheduledRoots: null,
                         memoryBirCheckpointSha256: selected.BirCheckpointSha256, ramBirSha256: selected.BirSha256,
                         ramSharedOpcode: architectureUnit, architecturePin: selected.ArchitectureCheckpointSha256,
-                        hwirPin: selected.CheckpointSha256, publicationSuffix: "ram-v2-" + selected.CheckpointSha256![..24])
+                        hwirPin: selected.CheckpointSha256, publicationSuffix: "ram-v2-" + selected.CheckpointSha256![..24], approval: approval)
                         .ConfigureAwait(false);
                 }
                 if (stopAfter is { } terminal)

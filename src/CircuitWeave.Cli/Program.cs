@@ -13,6 +13,11 @@ public static class Program
 {
     public static async Task<int> Main(string[] args)
     {
+        if (args is ["csharp-hls", "architecture-capabilities", "--result-format", "ram-ranked-publication-v1"])
+        {
+            Console.WriteLine(CSharpHlsCompileService.RankedPublicationCapabilities());
+            return 0;
+        }
         if (args is ["csharp-hls", "architecture-capabilities"])
         {
             Console.WriteLine(CSharpHlsCompileService.ArchitectureCapabilities());
