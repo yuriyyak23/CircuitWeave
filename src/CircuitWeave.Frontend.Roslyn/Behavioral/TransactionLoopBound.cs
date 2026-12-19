@@ -165,8 +165,17 @@ internal static class TransactionLoopBound
             var masked = Definition(owner, first);
             var literal = Definition(owner, second);
             if (masked.Opcode == BehavioralOpcode.Constant) (masked, literal) = (literal, masked);
+            if (masked.Type != induction.Type) throw Invalid();
+            if (masked is { Opcode: BehavioralOpcode.Convert, Operands: [var operand] })
+            {
+                var narrow = Definition(owner, operand);
+                if (narrow.Type.Width != 8 || masked.ConversionKind != (narrow.Type.IsSigned
+                        ? BehavioralConversionKind.SignExtend : BehavioralConversionKind.ZeroExtend))
+                    throw Invalid();
+                masked = narrow;
+            }
             if (masked is not { Opcode: BehavioralOpcode.Argument, ArgumentOrdinal: int parameter } ||
-                masked.Type != induction.Type || (uint)parameter >= (uint)boundary.Parameters.Count ||
+                (uint)parameter >= (uint)boundary.Parameters.Count ||
                 boundary.Parameters[parameter].Ordinal != parameter || boundary.Parameters[parameter].Type != masked.Type ||
                 literal is not { Opcode: BehavioralOpcode.Constant, ConstantBits: { } mask } ||
                 literal.Type != induction.Type || mask <= 0 || mask > RamLoopBound.IterationLimit) throw Invalid();

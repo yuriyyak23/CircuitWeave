@@ -135,9 +135,14 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
             }
         }
         if (regions.Values.Distinct(StringComparer.Ordinal).Count() != regions.Count) return false;
+        // The planner emits (from, to, same-iteration before carried).
+        // Reject duplicate or reordered edges even before the full CFG replay.
+        (int From, int To, bool Carried) previous = (-1, -1, false);
         foreach (var edge in Dependencies)
         {
-            if (edge is null || (uint)edge.From >= Accesses.Length || (uint)edge.To >= Accesses.Length) return false;
+            if (edge is null || (uint)edge.From >= Accesses.Length || (uint)edge.To >= Accesses.Length ||
+                previous.CompareTo((edge.From, edge.To, edge.AcrossIteration)) >= 0) return false;
+            previous = (edge.From, edge.To, edge.AcrossIteration);
             var from = Accesses[edge.From];
             var to = Accesses[edge.To];
             if (from.Bank != to.Bank || from.OutputVersion is null && to.OutputVersion is null ||
@@ -245,6 +250,7 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
         {
             var calendar = new FunctionalUnitReservation.Calendar();
             var free = new int[banks.Length];
+            int allReadsReady = 0;
             var ready = new Dictionary<int, int>();
             int first = rows.Count;
             foreach (var (bank, a) in group)
@@ -252,7 +258,7 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
                 token.ThrowIfCancellationRequested();
                 int lane = 0;
                 int issue = 0;
-                if (a.RequiredReadOrders.IsDefault) issue = free.Max();
+                if (a.RequiredReadOrders.IsDefault) issue = allReadsReady;
                 else foreach (int producer in a.RequiredReadOrders)
                 {
                     if (!ready.TryGetValue(producer, out int available))
@@ -269,13 +275,16 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
                     if (!calendar.TryPlace(port, earliest, earliest,
                         token, out issue, out lane))
                         throw new InvalidDataException("Registered read conflicts with its bank readiness.");
-                    ready.Add(a.Order, free[bank.Ordinal] = port.ReadyCycle(issue));
+                    int availableAt = port.ReadyCycle(issue);
+                    ready.Add(a.Order, availableAt);
+                    free[bank.Ordinal] = availableAt;
+                    allReadsReady = Math.Max(allReadsReady, availableAt);
                 }
                 rows.Add(new(bank.Ordinal, bank.BackingRegion, a.Phase, a.Order, a.IndexValue, a.DataValue,
                     a.GuardValueId, a.InputVersion, a.OutputVersion, issue, lane));
                 if (rows.Count > 512) throw new InvalidDataException("RAM port schedule exceeds the access limit.");
             }
-            int commit = RamAllocationPlan.CommitWhenReady(group.Key, free.Max(), units);
+            int commit = RamAllocationPlan.CommitWhenReady(group.Key, allReadsReady, units);
             for (int i = first; i < rows.Count; i++)
             {
                 var write = rows[i];

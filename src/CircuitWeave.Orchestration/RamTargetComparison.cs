@@ -91,13 +91,8 @@ public static class RamTargetComparison
         foreach (var priority in priorities.Skip(1))
             ordered = ordered.ThenBy(o => Cost(o, priority));
         var ranked = ordered.ThenBy(o => o.Selection, StringComparer.Ordinal).ToImmutableArray();
-        var pareto = ImmutableArray.CreateBuilder<string>();
-        foreach (var row in ranked)
-        {
-            token.ThrowIfCancellationRequested();
-            if (!ranked.Any(other => Dominates(other, row))) pareto.Add(row.Selection);
-        }
+        var pareto = RamArchitectureMetrics.Frontier(ranked, Dominates, token);
         return new("Ranked", "ComparableBoundTargetObservations",
-            [.. ranked.Select(o => o.Selection)], priorities, pareto.ToImmutable(), ranked);
+            [.. ranked.Select(o => o.Selection)], priorities, [.. pareto.Select(o => o.Selection)], ranked);
     }
 }

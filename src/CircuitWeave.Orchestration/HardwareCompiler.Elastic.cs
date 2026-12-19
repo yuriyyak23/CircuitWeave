@@ -1,3 +1,5 @@
+using System.Collections.Immutable;
+using CircuitWeave.Verification.Scheduling;
 using System.Text;
 using System.Text.Json;
 
@@ -71,6 +73,41 @@ public sealed partial class HardwareCompiler
             if (a.Step != b.Step || a.Digest != b.Digest || !a.Dependencies.SequenceEqual(b.Dependencies))
                 throw new InvalidDataException("Elastic checkpoint parent differs from the issued compilation.");
         }
+        var saved = DecodeElastic(bytes);
+        if (saved.CoreCheckpointSha256 != compilation.Profile.CheckpointSha256)
+            throw new InvalidDataException("Elastic RTL parent address mismatch.");
+        return await ReplayAsync(compilation, graph, saved, checkpointSha256, token).ConfigureAwait(false);
+    }
+
+    /// <summary>Recover the fixed core from an exact elastic address without source extraction.
+    /// The caller must compile against the returned RTL checkpoint and call OpenElasticAsync
+    /// to verify the wrapper against the newly issued result.</summary>
+    public async Task<(HardwareSemanticGraph Graph, string CheckpointSha256)> ResumeElasticParentAsync(
+        ImmutableArray<ScheduleRootSource> roots, CompilerStageStore store, string address,
+        string wrapperModule, int outputStages, ScheduleCertificate? approved, CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        var (graph, bytes) = store.Open(address, token);
+        graph.Validate();
+        if (graph.Keys[^1].Step != CompilerStep.Elastic)
+            throw new InvalidDataException("Expected an elastic checkpoint.");
+        var saved = DecodeElastic(bytes);
+        if (saved.WrapperModule != wrapperModule || saved.OutputStages != outputStages)
+            throw new InvalidDataException("Elastic checkpoint topology differs from the requested topology.");
+        var parent = await AnalyzeAsync(roots, store, saved.CoreCheckpointSha256, token).ConfigureAwait(false);
+        if (parent.Resume is not { } entry || entry.Stages.Keys[^1].Step != CompilerStep.Rtl ||
+            !HardwareVariantCompiler.SameGraph(new(graph.Keys.RemoveAt(graph.Keys.Length - 1)), entry.Stages) ||
+            entry.Payload.Architecture is null || entry.Payload.Rtl is not { Length: > 0 } ||
+            entry.Payload.Certificate is not { } certificate ||
+            approved is not null && (approved.ProblemDigest != certificate.ProblemDigest ||
+                approved.Assignments.IsDefaultOrEmpty || !approved.Assignments.SequenceEqual(certificate.Assignments)))
+            throw new InvalidDataException("Elastic replay requires the exact retained RTL parent and schedule.");
+        token.ThrowIfCancellationRequested();
+        return (parent, saved.CoreCheckpointSha256);
+    }
+
+    private static ElasticCheckpoint DecodeElastic(byte[] bytes)
+    {
         var saved = JsonSerializer.Deserialize<ElasticCheckpoint>(bytes, new JsonSerializerOptions
         {
             AllowDuplicateProperties = false, RespectNullableAnnotations = true,
@@ -78,10 +115,16 @@ public sealed partial class HardwareCompiler
             UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow
         }) ?? throw new InvalidDataException("Missing elastic checkpoint.");
         if (saved.Schema != "circuitweave.elastic-checkpoint/v1" || saved.OutputStages is < 0 or > 16 ||
-            saved.CoreCheckpointSha256 != compilation.Profile.CheckpointSha256 ||
+            !HardwareBuildSession.IsSha256(saved.CoreCheckpointSha256) ||
             saved.Sidecar.Length is < 1 or > 4194304 || saved.Wrapper.Length == 0 ||
             !bytes.AsSpan().SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(saved)))
             throw new InvalidDataException("Invalid elastic checkpoint.");
+        return saved;
+    }
+
+    private async Task<ElasticStageResult> ReplayAsync(CompilationResult<HardwareVariantResult> compilation,
+        CompilerStageGraph graph, ElasticCheckpoint saved, string checkpointSha256, CancellationToken token)
+    {
         var candidate = await clocked.LowerElasticAsync(compilation, request, snapshot, saved.WrapperModule, token, saved.OutputStages)
             .ConfigureAwait(false);
         var plan = candidate.HandshakePlan ?? throw new InvalidDataException("Missing elastic plan.");

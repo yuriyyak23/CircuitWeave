@@ -67,7 +67,8 @@ internal sealed class TransactionHelperFlow
         Action<ILocalSymbol, int, int>? bindRange = null)
     {
         // No individual invocation can exceed the existing caller expansion budget.
-        int remaining = 256;
+        const int expansionBudget = 256;
+        int remaining = expansionBudget;
         var tripCounts = new Dictionary<IForLoopOperation, (int Trips, bool Runtime)>(ReferenceEqualityComparer.Instance);
         // Expand only a proved induction variable. Both projections see the
         // same declaration, body and increment sites in source evaluation order.
@@ -147,22 +148,14 @@ internal sealed class TransactionHelperFlow
             // A masked formal bounds the trip count only while its value is
             // invariant across iterations. By-value parameters can be assigned.
             runtime = !bound.ConstantValue.HasValue;
-            if (descending && runtime) throw new InvalidDataException("Unproved descending helper bound.");
+            // A nonnegative mask proves [0, mask] for every signed input.
+            // Use the extremum that maximizes trips, including nonzero starts.
+            // The synthetic latch also runs on inactive paths, so prove its
+            // final value representable even for the longest possible run.
             int end = bound switch
             {
                 { ConstantValue: { HasValue: true, Value: int limit } } => limit,
-                IBinaryOperation { OperatorKind: BinaryOperatorKind.And, OperatorMethod: null,
-                    IsLifted: false, Type.SpecialType: SpecialType.System_Int32,
-                    LeftOperand: IParameterReferenceOperation { Parameter: { RefKind: RefKind.None,
-                        Type.SpecialType: SpecialType.System_Int32 } },
-                    RightOperand.ConstantValue: { HasValue: true, Value: int mask } }
-                    when first == 0 && mask is > 0 and <= 32 => mask,
-                IBinaryOperation { OperatorKind: BinaryOperatorKind.And, OperatorMethod: null,
-                    IsLifted: false, Type.SpecialType: SpecialType.System_Int32,
-                    RightOperand: IParameterReferenceOperation { Parameter: { RefKind: RefKind.None,
-                        Type.SpecialType: SpecialType.System_Int32 } },
-                    LeftOperand.ConstantValue: { HasValue: true, Value: int mask } }
-                    when first == 0 && mask is > 0 and <= 32 => mask,
+                _ when TransactionFsmBir.TryMaskedBound(bound, out int mask) => descending ? 0 : mask,
                 _ => throw new InvalidDataException("Unproved helper loop upper bound.")
             };
             // Count in the direction of travel. The last latch executes even
@@ -171,7 +164,9 @@ internal sealed class TransactionHelperFlow
             long magnitude = Math.Abs((long)stride);
             long trips = distance <= 0 ? 0 : (distance + magnitude - 1) / magnitude;
             long exit = first + trips * stride;
-            if (trips > 32 || exit is < int.MinValue or > int.MaxValue)
+            // Each trip costs at least its latch. Plan charges all body,
+            // predicate and nested expansion sites against the same budget.
+            if (trips >= expansionBudget || exit is < int.MinValue or > int.MaxValue)
                 throw new InvalidDataException("Helper induction exceeds expansion limit.");
             // The receiver binder expects an ascending half-open interval.
             long last = exit - stride;
@@ -214,8 +209,8 @@ internal sealed class TransactionHelperFlow
             {
                 int nesting = 1;
                 for (var parent = loop.Parent; parent is not null; parent = parent.Parent)
-                    if (parent is ILoopOperation && ++nesting > 2)
-                        throw new InvalidDataException("Helper loop nesting exceeds two levels.");
+                    if (parent is ILoopOperation && ++nesting > 64)
+                        throw new InvalidDataException("Helper loop nesting exceeds the control depth budget.");
                 int trips = TripCount(loop, out bool runtime);
                 foreach (var init in Flatten(loop.Before[0])) yield return init;
                 for (int i = 0; i < trips; i++)

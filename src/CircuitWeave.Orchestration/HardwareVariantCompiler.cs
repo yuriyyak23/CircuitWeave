@@ -355,7 +355,8 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
     internal static Checkpoint ReadCheckpoint(CompilerStageGraph stages, byte[] payload)
     {
         // RAM graphs can omit Schedule. A fixed scalar checkpoint must carry
-        // every preceding stage, even when an older payload omits projections.
+        // every preceding stage. Legacy projection-free payloads cannot
+        // establish the admitted roots and must never trigger fresh analysis.
         ReadOnlySpan<CompilerStep> sequence = [CompilerStep.Semantic, CompilerStep.Bir,
             CompilerStep.Architecture, CompilerStep.Schedule, CompilerStep.Hwir, CompilerStep.Rtl];
         if (stages.Keys.IsDefaultOrEmpty || stages.Keys.Length < 2 || stages.Keys.Length > sequence.Length)
@@ -372,16 +373,16 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             : state.Architecture is not null ? CompilerStep.Architecture
             : CompilerStep.Bir;
         if (last != actual || state.Rtl is { Length: 0 } || state.Hwir is { Length: 0 } ||
-            state.Semantic is { Length: 0 } || state.Architecture is { Length: 0 } ||
+            state.Semantic is not { Length: > 0 } || state.Architecture is { Length: 0 } ||
             state.ArchitectureInputs is { } inputs && !HardwareBuildSession.IsSha256(inputs) ||
             state.Certificate is { } certificate && (certificate.Assignments.IsDefaultOrEmpty ||
                 certificate.Assignments.Length > 128 || certificate.Assignments.Any(a => a is null)) ||
             state.Hwir is null && (state.Ports is not null || state.Nodes is not null || state.Rtl is not null) ||
             state.Hwir is not null && (state.Certificate is null || state.Ports is null || state.Nodes is null) ||
             (state.Architecture is null) != (state.ArchitectureInputs is null) ||
-            state.Semantic is null && (last < CompilerStep.Schedule || state.Architecture is not null) ||
-            state.Semantic is not null && last >= CompilerStep.Architecture && state.Architecture is null)
-            throw new InvalidDataException("Checkpoint payload does not match its terminal stage.");
+            last >= CompilerStep.Architecture && state.Architecture is null ||
+            !payload.AsSpan().SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(state, CheckpointOptions)))
+            throw new InvalidDataException("Noncanonical checkpoint or payload inconsistent with its terminal stage.");
         return state;
     }
 
@@ -400,9 +401,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
     private sealed class BatchBir(HardwareSemanticGraph graph)
     {
         internal readonly Lazy<byte[]> Semantic = new(() => SemanticCheckpointCodec.Encode(graph));
-        // At most one key per request (64). Never keep a batch of potentially
-        // large designs alive solely for replay after preflight.
-        internal readonly Dictionary<string, WeakReference<PreparedHardwareSchedule>> Prepared = new(StringComparer.Ordinal);
+        internal readonly HardwareSemanticGraph.BatchCompositions Prepared = new();
         internal readonly CompilerStageGraph Prefix = SemanticStages(graph);
         internal readonly ArchitectureCheckpointCodec.BatchEncoding Encoding = new();
         private byte[]? payload;
@@ -626,8 +625,12 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             if (resumeStageSha256 is not null)
             {
                 if (graph.Resume is { } restored && restored.Digest == resumeStageSha256 &&
-                    !stageStore!.RequireRetainedOwnership && ReferenceEquals(restored.StoreIdentity, stageStore.InstanceIdentity))
+                    ReferenceEquals(restored.StoreIdentity, stageStore!.InstanceIdentity))
+                {
+                    if (stageStore.RequireRetainedOwnership)
+                        stageStore.RecheckAddress(resumeStageSha256, token);
                     (prior, checkpoint) = (restored.Stages, restored.Payload);
+                }
                 else
                 {
                     var opened = stageStore!.Open(resumeStageSha256, token);

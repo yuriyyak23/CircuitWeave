@@ -27,6 +27,9 @@ public sealed class RamVariantBackendException : InvalidOperationException
     public string BirCheckpoint { get; }
     public string ArchitectureCheckpoint { get; }
     public string HwirCheckpoint { get; }
+    /// <summary>Ordered, unpublished prefix only. The failing selection is excluded.</summary>
+    public ImmutableArray<RamVariantCheckpoint> CompletedVariants { get; internal init; } = [];
+    public ImmutableArray<RamInfeasibleSelection> PriorRejections { get; internal init; } = [];
 }
 
 /// <summary>One admitted input set. The owner supplies the scheduler lifetime and publication policy.</summary>
@@ -449,7 +452,11 @@ public sealed partial class HardwareCompiler
             var result = await CompilePhysicalAsync(compiler, saved, opcode, emitRtl, token).ConfigureAwait(false);
             if (result.Outcome == CompilerOutcome.BackendFailed)
             {
-                throw new RamVariantBackendException(selection, result, birCheckpoint, architecture, hwir);
+                throw new RamVariantBackendException(selection, result, birCheckpoint, architecture, hwir)
+                {
+                    CompletedVariants = rows.ToImmutable(),
+                    PriorRejections = rejected.ToImmutable()
+                };
             }
             if (result.Outcome != CompilerOutcome.CandidateOnly)
                 throw new InvalidDataException("RAM variant refused: " + string.Join(", ", result.Diagnostics.Select(d => d.Message)));
@@ -497,18 +504,19 @@ public sealed partial class HardwareCompiler
         return scheduling.AnalyzeAsync(roots, token);
     }
 
-    public async Task<HardwareSemanticGraph> AnalyzeAsync(ImmutableArray<ScheduleRootSource> roots,
+    public Task<HardwareSemanticGraph> AnalyzeAsync(ImmutableArray<ScheduleRootSource> roots,
         CompilerStageStore store, string resumeSha256, CancellationToken token = default)
     {
         RequireRoots(roots);
         var entry = store.Open(resumeSha256, token);
         var payload = HardwareVariantCompiler.ReadCheckpoint(entry.Graph, entry.Payload);
-        var graph = payload.Semantic is { } retained
-            ? SemanticCheckpointCodec.Decode(retained, roots, token)
-            : await AnalyzeAsync(roots, token).ConfigureAwait(false);
+        if (payload.Semantic is not { Length: > 0 } retained)
+            throw new InvalidDataException("Exact resume requires a retained semantic payload. Request fresh analysis explicitly.");
+        var graph = SemanticCheckpointCodec.Decode(retained, roots, token);
         HardwareVariantCompiler.RequirePrefix(HardwareVariantCompiler.SemanticStages(graph), entry.Graph);
         graph.Resume = (store.InstanceIdentity, resumeSha256, entry.Graph, payload);
-        return graph;
+        token.ThrowIfCancellationRequested();
+        return Task.FromResult(graph);
     }
 
     /// <summary>Resolve an independently retained BIR key from a previous stage graph.

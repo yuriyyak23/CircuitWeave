@@ -278,14 +278,13 @@ internal static partial class CSharpHlsExactCaptureBindingV1
         Dictionary<string, (long Length, string Sha256)> sdkInventory = new(sdkComparer);
         foreach (SdkFile sdk in evaluation.Evaluator.SdkFiles)
         {
-            if (sdk is null || !Path.IsPathFullyQualified(sdk.Path) || !IsDigest(sdk.Sha256) ||
-                sdk.ByteLength < 1 || !sdkInventory.TryAdd(Path.GetFullPath(sdk.Path), (sdk.ByteLength, sdk.Sha256)))
+            if (sdk is null || !IsDigest(sdk.Sha256) ||
+                sdk.ByteLength < 1 || !sdkInventory.TryAdd(sdk.Path, (sdk.ByteLength, sdk.Sha256)))
                 throw new InvalidDataException("SDK inventory contains an invalid or duplicate identity.");
         }
         var sdkInputs = evaluation.Inputs.Where(input => input.Kind == "evaluator-sdk").ToArray();
         if (sdkInputs.Length != sdkInventory.Count || sdkInputs.Any(input =>
-            !Path.IsPathFullyQualified(input.Path) ||
-            !sdkInventory.TryGetValue(Path.GetFullPath(input.Path), out var pin) ||
+            !sdkInventory.TryGetValue(input.Path, out var pin) ||
             pin != (input.ByteLength, input.Sha256)))
             throw new InvalidDataException("SDK inventory does not exactly match the externally pinned input manifest.");
         // ValidatePinManifest checks invocation globals. The node has the additional
@@ -426,6 +425,10 @@ internal static partial class CSharpHlsExactCaptureBindingV1
         return sdkClosureComplete.ValueKind == JsonValueKind.True;
     }
 
+    private static bool CanonicalInputPath(string? path) =>
+        !string.IsNullOrWhiteSpace(path) && !path.Any(char.IsControl) &&
+        Path.IsPathFullyQualified(path) && Path.GetFullPath(path) == path;
+
     private static void ValidatePinManifest(EvaluationDocument evaluation, PinManifest manifest,
         string contractSha256, string externalContractPath, string externalManifestPath)
     {
@@ -433,8 +436,8 @@ internal static partial class CSharpHlsExactCaptureBindingV1
             manifest.ContractVersion != CandidateContractVersion || manifest.Owner != CandidateContractOwner ||
             manifest.ApprovalStatus != CandidateApprovalStatus || manifest.ContractSha256 != contractSha256 ||
             manifest.GlobalProperties is null || manifest.Pins is null || manifest.Pins.Count is < 1 or > MaximumEvaluationInputs ||
-            !Path.IsPathFullyQualified(manifest.ContractPath) || !Path.IsPathFullyQualified(manifest.RootProject) ||
-            !Path.IsPathFullyQualified(manifest.SdkDirectory))
+            !CanonicalInputPath(manifest.ContractPath) || !CanonicalInputPath(manifest.RootProject) ||
+            !CanonicalInputPath(manifest.SdkDirectory))
             throw new InvalidDataException("External contract pin manifest has an unsupported identity or is incomplete.");
         if (!PathsEqual(manifest.ContractPath, externalContractPath) ||
             !PathsEqual(manifest.ContractPath, evaluation.Contract.Path) ||
@@ -447,13 +450,13 @@ internal static partial class CSharpHlsExactCaptureBindingV1
             !DictionaryEqual(manifest.GlobalProperties, evaluation.Evaluator.GlobalProperties))
             throw new InvalidDataException("External pin manifest globals differ from the evaluation invocation.");
         foreach (SdkFile sdkFile in evaluation.Evaluator.SdkFiles)
-            if (!IsUnder(Path.GetFullPath(manifest.SdkDirectory), Path.GetFullPath(sdkFile.Path)))
+            if (!CanonicalInputPath(sdkFile.Path) || !IsUnder(manifest.SdkDirectory, sdkFile.Path))
                 throw new InvalidDataException("A pinned SDK file falls outside the declared SDK directory.");
         Dictionary<string, (long ByteLength, string Sha256)> evaluatedPins = new(
             OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         foreach (EvaluationInput input in evaluation.Inputs)
-            if (!Path.IsPathFullyQualified(input.Path) ||
-                !evaluatedPins.TryAdd(Path.GetFullPath(input.Path), (input.ByteLength, input.Sha256)))
+            if (!CanonicalInputPath(input.Path) ||
+                !evaluatedPins.TryAdd(input.Path, (input.ByteLength, input.Sha256)))
                 throw new InvalidDataException("Evaluation sidecar contains a duplicate or non-absolute pinned input path.");
         Dictionary<string, (long ByteLength, string Sha256)> manifestPins = new(
             OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
@@ -461,9 +464,9 @@ internal static partial class CSharpHlsExactCaptureBindingV1
         long remaining = CSharpHlsSdkImportClosureV1Reader.MaximumInventoryBytes;
         foreach (PinRow pin in manifest.Pins)
         {
-            if (pin is null || !Path.IsPathFullyQualified(pin.Path) || pin.ByteLength is < 0 or > MaximumEvaluationInputBytes ||
+            if (pin is null || !CanonicalInputPath(pin.Path) || pin.ByteLength is < 0 or > MaximumEvaluationInputBytes ||
                 pin.ByteLength > remaining || !IsDigest(pin.Sha256) ||
-                !manifestPins.TryAdd(Path.GetFullPath(pin.Path), (pin.ByteLength, pin.Sha256)))
+                !manifestPins.TryAdd(pin.Path, (pin.ByteLength, pin.Sha256)))
                 throw new InvalidDataException("External pin manifest contains an invalid pin or exceeds the inventory budget.");
             remaining -= pin.ByteLength;
         }
@@ -485,15 +488,21 @@ internal static partial class CSharpHlsExactCaptureBindingV1
         return normalizedPath.StartsWith(normalizedRoot + Path.DirectorySeparatorChar, comparison);
     }
 
+    private static bool IsPortableArtifactPath(string? path) =>
+        !string.IsNullOrWhiteSpace(path) && !path.Contains('\\') && !path.Contains(':') &&
+        !path.Any(char.IsControl) && path.Split('/').All(part =>
+            part.Length != 0 && !part.EndsWith('.') && !part.EndsWith(' '));
+
     private static string ResolveEvidencePath(string evidenceRoot, string relativePath)
     {
         if (!Path.IsPathFullyQualified(evidenceRoot) || Path.IsPathFullyQualified(relativePath))
             throw new InvalidDataException("Evidence pack root must be absolute and artifact paths must be relative.");
         string root = Path.GetFullPath(evidenceRoot);
-        if (!Directory.Exists(root) || (File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0)
-            throw new InvalidDataException("Evidence pack root is missing or linked.");
+        for (var directory = new DirectoryInfo(root); directory is not null; directory = directory.Parent)
+            if (!directory.Exists || directory.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                throw new InvalidDataException("Evidence pack root or ancestor is missing or linked.");
         string normalizedRelative = relativePath.Replace('\\', '/');
-        if (normalizedRelative.Split('/').Any(part => part is "" or "." or ".."))
+        if (!IsPortableArtifactPath(normalizedRelative))
             throw new InvalidDataException("Evidence artifact path is not a normalized relative path.");
         string resolved = Path.GetFullPath(Path.Combine(root, normalizedRelative.Replace('/', Path.DirectorySeparatorChar)));
         string prefix = root.EndsWith(Path.DirectorySeparatorChar) ? root : root + Path.DirectorySeparatorChar;

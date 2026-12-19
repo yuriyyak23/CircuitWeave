@@ -29,6 +29,9 @@ public sealed record CSharpHlsCompileResponse(CompilerOutcome Outcome, string? P
     public CompilerStageResult? StageResult { get; internal init; }
     [System.Text.Json.Serialization.JsonIgnore]
     public ElasticStageResult? ElasticResult { get; internal init; }
+    /// <summary>Unpublished RAM batch prefix and the exact failed HWIR for SDK callers.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public RamVariantBackendException? RamBatchFailure { get; internal init; }
 #if BRIDGE_PROJECT_PIN_V1
     [System.Text.Json.Serialization.JsonIgnore]
     public ReopenedProjectIdentity? ReopenedProject { get; internal init; }
@@ -662,7 +665,8 @@ public sealed partial class CSharpHlsCompileService
                     catch (RamVariantBackendException failure)
                     {
                         return ClockedFailure(failure.Failure, requestSha256, parsed.SnapshotDigest!, failure.BirCheckpoint,
-                            failure.ArchitectureCheckpoint, failure.HwirCheckpoint, failure.Selection);
+                            failure.ArchitectureCheckpoint, failure.HwirCheckpoint, failure.Selection)
+                            with { RamBatchFailure = failure };
                     }
                     var variants = exploration.Variants;
                     if (requestedBudget is not null)
@@ -886,7 +890,17 @@ public sealed partial class CSharpHlsCompileService
                 }
 
                 string? checkpointAddress = stageResume?.ToLowerInvariant();
-                var graph = compatibleBir is not null
+                HardwareSemanticGraph graph;
+                if (elasticPin is not null)
+                {
+                    (graph, checkpointAddress) = await domain.ResumeElasticParentAsync([.. sources], checkpointStore!,
+                        elasticPin.ToLowerInvariant(), optional["--elastic-module"], outputStages, schedule.Certificate,
+                        _token).ConfigureAwait(false);
+                    // The pinned certificate, if supplied, matched the recovered
+                    // parent. Only that parent supplies the schedule on replay.
+                    schedule = schedule with { Certificate = null };
+                }
+                else graph = compatibleBir is not null
                     ? (domain.FindScalarBir([.. sources], checkpointStore!, compatibleBir, _token)
                         ?? throw new InvalidDataException("No retained scalar BIR matches the supplied stage keys. Fresh admission required.")).Graph
                     : checkpointAddress is null

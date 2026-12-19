@@ -62,14 +62,40 @@ public sealed class HardwareSemanticGraph
         }
     }
 
+    // A single batch is bounded to 64 variants. Only the keys are held
+    // strongly, so preflight cannot retain an entire batch of large designs.
+    internal sealed class BatchCompositions
+    {
+        private readonly Dictionary<(string Bir, HardwareScheduleRequest Constraints), string> keys = new();
+        internal readonly Dictionary<string, WeakReference<PreparedHardwareSchedule>> Plans = new(StringComparer.Ordinal);
+
+        internal string Key(CompilerStageKey bir, HardwareScheduleRequest constraints)
+        {
+            lock (keys)
+            {
+                if (!keys.TryGetValue((bir.Digest, constraints), out var key))
+                {
+                    key = CompositionKey(bir, constraints);
+                    keys.Add((bir.Digest, constraints), key);
+                }
+                return key;
+            }
+        }
+    }
+
+    private static string CompositionKey(CompilerStageKey bir, HardwareScheduleRequest constraints) =>
+        CompilerStageGraph.Hash("composition", new { bir.Digest, Constraints = constraints });
+
     internal async Task<PreparedHardwareSchedule> PrepareAsync(HardwareSchedulingStages stages,
         HardwareScheduleRequest constraints, CompilerStageKey bir, CancellationToken token,
-        Dictionary<string, WeakReference<PreparedHardwareSchedule>>? batch = null)
+        BatchCompositions? compositions = null)
     {
         // The legacy joint-result certificate also binds the specific request envelope.
         // Forwarding policy changes physical storage only. Both variants can share
         // this exact composition but each certificate must still be checked.
-        string key = CompilerStageGraph.Hash("composition", new { bir.Digest, Constraints = constraints });
+        token.ThrowIfCancellationRequested();
+        string key = compositions?.Key(bir, constraints) ?? CompositionKey(bir, constraints);
+        var batch = compositions?.Plans;
         token.ThrowIfCancellationRequested();
         lock (_gate)
         {

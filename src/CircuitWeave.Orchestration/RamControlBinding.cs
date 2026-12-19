@@ -216,25 +216,30 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
         if (loop.BoundInput is int ordinal)
         {
             string argument = $"cw_arg_{ordinal}";
-            bool Masked(string first, string second)
+            bool PromotedArgument(string id, bool masked) => nodes.GetValueOrDefault(id) switch
             {
-                string a = Select(first, $"cw_pc_{boundPhase}"), b = Select(second, $"cw_pc_{boundPhase}");
-                return a == argument && Constant(b, upper) ||
-                    b == argument && Constant(a, upper);
-            }
-            bool matches = nodes[bound] switch
-            {
+                HwRegisterNode { Type.Width: 32, Type.Signedness: HwSignedness.Signed } =>
+                    masked && id == argument,
                 HwOperationNode { Opcode: "bitcast", Operands: [var extended] } =>
                     nodes[extended] is HwOperationNode { Opcode: "zext", Operands: [var value] } &&
                     value == argument && nodes[value] is HwRegisterNode { Type.Width: 8, Type.Signedness: HwSignedness.Unsigned } &&
-                    upper == byte.MaxValue,
+                    (masked || upper == byte.MaxValue),
                 HwOperationNode { Opcode: "sext", Operands: [var value] } =>
                     value == argument && nodes[value] is HwRegisterNode { Type.Width: 8, Type.Signedness: HwSignedness.Signed } &&
-                    upper == sbyte.MaxValue,
-                HwOperationNode { Opcode: "and", Operands: [var value, var mask] } =>
-                    nodes.GetValueOrDefault(argument) is HwRegisterNode { Type.Width: 32, Type.Signedness: HwSignedness.Signed } &&
-                    upper > 0 && Masked(value, mask),
+                    (masked || upper == sbyte.MaxValue),
                 _ => false
+            };
+            bool Masked(string first, string second)
+            {
+                string a = Select(first, $"cw_pc_{boundPhase}"), b = Select(second, $"cw_pc_{boundPhase}");
+                return PromotedArgument(a, true) && Constant(b, upper) ||
+                    PromotedArgument(b, true) && Constant(a, upper);
+            }
+            bool matches = nodes[bound] switch
+            {
+                HwOperationNode { Opcode: "and", Operands: [var value, var mask] } =>
+                    upper > 0 && Masked(value, mask),
+                _ => PromotedArgument(bound, false)
             };
             if (!matches) throw Invalid();
         }

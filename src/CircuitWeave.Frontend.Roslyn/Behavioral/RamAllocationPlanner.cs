@@ -326,6 +326,11 @@ internal static class RamAllocationPlanner
                 int width = sized ? (resource.Key.Opcode == "add" ? addCount : mulCount) : available;
                 if (width > available)
                     throw Unavailable("Requested channel capacity exceeds simultaneous operations in the BIR.");
+                // Every shared lane needs two distinct phases, and can accept
+                // at most one issue per phase. Ignoring dependencies gives an
+                // upper bound, so a deficit here is proven, not search exhaustion.
+                if (sized && rows.Sum(row => Math.Min(width, row.Length)) < 2 * width)
+                    throw Unavailable("Too few distinct phase issues to populate every requested shared lane.");
                 var before = (selected, dependencies, count: groups.Count);
                 for (int i = 0; i < width; i++)
                 {
@@ -348,10 +353,11 @@ internal static class RamAllocationPlanner
                 {
                     groups.RemoveRange(before.count, groups.Count - before.count);
                     if (!Distribute(false, false) && !Distribute(true, false) &&
-                        !Distribute(false, true) && !Distribute(true, true))
+                        !Distribute(false, true) && !Distribute(true, true) &&
+                        !Distribute(false, false, preferShallow: true))
                         throw new RamCapacityUnavailableException("Bounded channel search exhausted the bounded issue orders without a valid binding.", searchExhausted: true);
 
-                    bool Distribute(bool reverse, bool reversePhases)
+                    bool Distribute(bool reverse, bool reversePhases, bool preferShallow = false)
                     {
                         selected = before.selected;
                         dependencies = before.dependencies;
@@ -361,7 +367,13 @@ internal static class RamAllocationPlanner
                         {
                             token.ThrowIfCancellationRequested();
                             int issued = 0;
-                            foreach (var candidate in reverse ? row.Reverse() : row.AsEnumerable())
+                            // Keep successful historical assignments stable.
+                            // One final bounded pass prefers smaller dependency
+                            // cones, breaking ties in BIR order. The ordinary
+                            // independence and cycle checks still decide legality.
+                            var ordered = preferShallow ? row.OrderBy(c => BigInteger.PopCount(c.Ancestors))
+                                : reverse ? row.Reverse() : row.AsEnumerable();
+                            foreach (var candidate in ordered)
                             {
                                 if (!Independent(candidate)) continue;
                                 lanes[cursor].Add(candidate);

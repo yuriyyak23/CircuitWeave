@@ -97,12 +97,8 @@ public sealed partial class CSharpHlsCompileService
                     sessionSha256 = sessionPin.ToLowerInvariant(), policySha256 = decision.PolicySha256,
                     requestSha256 = request, snapshotSha256 = snapshot, selection
                 })));
-            string reason = mode switch
-            {
-                "Prototype" => "ExecutionIsolationReceiptUnavailable",
-                "Engineering" => "SessionLockUnavailable",
-                _ => "IndependentQualificationEvidenceUnavailable"
-            };
+            string reason = decision.RefusalReason ??
+                throw new InvalidDataException("A refused policy must identify missing evidence.");
             byte[] result = JsonSerializer.SerializeToUtf8Bytes(new
             {
                 schema = "circuitweave.csharp-hls-policy-refusal/v1",

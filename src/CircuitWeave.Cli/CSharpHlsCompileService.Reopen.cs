@@ -49,7 +49,8 @@ public sealed partial class CSharpHlsCompileService
                     k.StartsWith("--capture-receipt", StringComparison.Ordinal) ||
                     k is "--snapshot-input" or "--validation-mode" or "--schedule-circt") ||
                 frozen.GetValueOrDefault("--result-format") is not ("scalar-stage-v2" or "elastic-v2") ||
-                frozen.GetValueOrDefault("--stop-after") is not ("schedule" or "hwir" or "rtl") ||
+                frozen.GetValueOrDefault("--stop-after") is not ("bir" or "architecture" or "schedule" or "hwir" or "rtl") ||
+                frozen["--result-format"] == "elastic-v2" && frozen["--stop-after"] != "rtl" ||
                 !frozen.ContainsKey("--stage-store"))
                 return Refuse("Incompatible");
 

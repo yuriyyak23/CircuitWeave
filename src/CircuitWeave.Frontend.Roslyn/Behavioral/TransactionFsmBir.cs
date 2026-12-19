@@ -70,6 +70,28 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
             SymbolEqualityComparer.Default.Equals(y.Local, induction),
         _ => false
     };
+    // C# promotes byte and sbyte to int before applying the mask.
+    // Preserve the conversion in BIR. Only the range proof uses the mask.
+    internal static bool TryMaskedBound(IOperation value, out int mask)
+    {
+        mask = 0;
+        if (value is not IBinaryOperation { OperatorKind: BinaryOperatorKind.And,
+            OperatorMethod: null, IsLifted: false, Type.SpecialType: SpecialType.System_Int32 } andOp) return false;
+        var source = andOp.LeftOperand;
+        var literal = andOp.RightOperand;
+        if (source.ConstantValue.HasValue) (source, literal) = (literal, source);
+        if (literal.ConstantValue is not { HasValue: true, Value: int n } || n < 0 ||
+            source is not (IParameterReferenceOperation { Parameter: { RefKind: RefKind.None,
+                Type.SpecialType: SpecialType.System_Int32 } } or
+                IConversionOperation { IsImplicit: true, IsChecked: false, OperatorMethod: null,
+                    Type.SpecialType: SpecialType.System_Int32,
+                    Operand: IParameterReferenceOperation { Parameter: { RefKind: RefKind.None,
+                        Type.SpecialType: SpecialType.System_Byte or SpecialType.System_SByte } } }))
+            return false;
+        mask = n;
+        return true;
+    }
+
     internal static int SourceMaximum(BasicBlock[] blocks, BasicBlock conditionBlock,
         CancellationToken cancellationToken)
     {
@@ -123,12 +145,7 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                 Operand: IParameterReferenceOperation { Parameter.Type.SpecialType: SpecialType.System_Byte } } => byte.MaxValue,
             IConversionOperation { IsImplicit: true, IsChecked: false, OperatorMethod: null,
                 Operand: IParameterReferenceOperation { Parameter.Type.SpecialType: SpecialType.System_SByte } } => sbyte.MaxValue,
-            IBinaryOperation { OperatorKind: BinaryOperatorKind.And, OperatorMethod: null, IsLifted: false,
-                LeftOperand: IParameterReferenceOperation { Parameter.Type.SpecialType: SpecialType.System_Int32 },
-                RightOperand.ConstantValue: { HasValue: true, Value: int mask } } when mask is > 0 and <= RamLoopBound.IterationLimit => mask,
-            IBinaryOperation { OperatorKind: BinaryOperatorKind.And, OperatorMethod: null, IsLifted: false,
-                RightOperand: IParameterReferenceOperation { Parameter.Type.SpecialType: SpecialType.System_Int32 },
-                LeftOperand.ConstantValue: { HasValue: true, Value: int mask } } when mask is > 0 and <= RamLoopBound.IterationLimit => mask,
+            _ when TryMaskedBound(limit, out int mask) && mask is > 0 and <= RamLoopBound.IterationLimit => mask,
             _ => -1
         };
         // Keep unknown limits distinct from the valid singleton range 0..0.
@@ -187,7 +204,7 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                 { Counter: ILocalReferenceOperation counter } ? counter.Local : null;
             int bound = SourceMaximum(blocks, conditionBlock, cancellationToken);
             if (bound == 0)
-            { refusal = $"Loop requires a constant, byte/sbyte formal, or masked int formal (1..{RamLoopBound.TripCapacity(blocks.Length)} maximum trips across {blocks.Length} CFG blocks), directly or via a single-definition invariant int local."; return null; }
+            { refusal = $"Loop requires a constant, byte/sbyte formal, or masked int/byte/sbyte formal (1..{RamLoopBound.TripCapacity(blocks.Length)} maximum trips across {blocks.Length} CFG blocks), directly or via a single-definition invariant int local."; return null; }
             ControlFlowBranch[] preheaders = conditionBlock.Predecessors.Where(p =>
                 p.Source.Kind == BasicBlockKind.Block && !backEdges.Any(back =>
                     back.Source.Ordinal == p.Source.Ordinal && back.Target.Ordinal == conditionBlock.Ordinal)).ToArray();

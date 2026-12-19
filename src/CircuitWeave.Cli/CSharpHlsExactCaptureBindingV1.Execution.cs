@@ -379,7 +379,7 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                     var path = item.GetProperty("path").GetString();
                     var digest = item.GetProperty("sha256").GetString();
                     long length = item.GetProperty("bytes").GetInt64();
-                    if (string.IsNullOrWhiteSpace(path) || !paths.Add(path) ||
+                    if (string.IsNullOrWhiteSpace(path) || !IsPortableArtifactPath(path) || !paths.Add(path) ||
                         file.GetProperty("path").GetString()?.Replace('\\', '/') != path ||
                         length < 0 || file.GetProperty("bytes").GetInt64() != length ||
                         digest is null || !Pin(digest) || file.GetProperty("sha256").GetString() != digest)
@@ -395,12 +395,13 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                     var role = output.GetProperty("role").GetString();
                     var path = output.GetProperty("path").GetString();
                     if (output.EnumerateObject().Count() != 4 || role is not ("out" or "refout") ||
-                        !roles.Add(role) || string.IsNullOrWhiteSpace(path) || !paths.Add(path) ||
+                        !roles.Add(role) || string.IsNullOrWhiteSpace(path) || !IsPortableArtifactPath(path) || !paths.Add(path) ||
                         string.CompareOrdinal(previousOutput, path) >= 0)
                         throw Invalid("compiler output identity");
                     previousOutput = path;
                     string digest = output.GetProperty("sha256").GetString() ?? throw Invalid("output digest");
-                    if (Require(ordinal++ == 0 ? "compilerOutput0" : "compilerOutput1", digest, id, 128) !=
+                    if (output.GetProperty("bytes").GetInt64() <= 0 ||
+                        Require(ordinal++ == 0 ? "compilerOutput0" : "compilerOutput1", digest, id, 128) !=
                         output.GetProperty("bytes").GetInt64()) throw Invalid("compiler output length");
                 }
                 if (!roles.Contains("out")) throw Invalid("missing compiler assembly");

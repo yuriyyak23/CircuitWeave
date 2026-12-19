@@ -621,7 +621,8 @@ internal static class CSharpHlsSdkImportClosureV1Reader
             }
             JsonElement assets = evaluated.GetProperty("assetsInputId");
             JsonElement closedAssets = closed.GetProperty("projectAssets");
-            if (assets.ValueKind == JsonValueKind.Null != (closedAssets.ValueKind == JsonValueKind.Null))
+            if (assets.ValueKind is not (JsonValueKind.String or JsonValueKind.Null) ||
+                (assets.ValueKind == JsonValueKind.Null) != (closedAssets.ValueKind == JsonValueKind.Null))
                 throw new InvalidDataException("Assets presence differs across evaluation evidence.");
             if (assets.ValueKind == JsonValueKind.String &&
                 !PathEquals(CanonicalPath(assets.GetString()!), CanonicalPath(Text(closedAssets, "path"))))
@@ -630,15 +631,13 @@ internal static class CSharpHlsSdkImportClosureV1Reader
             JsonElement closedPackages = closed.GetProperty("packages");
             if (evaluatedPackages.GetArrayLength() != closedPackages.GetArrayLength())
                 throw new InvalidDataException("Package identity count differs.");
-            foreach (JsonElement package in evaluatedPackages.EnumerateArray())
-            {
-                string id = Text(package, "id");
-                string version = Text(package, "version");
-                string target = Text(package, "target");
-                if (!closedPackages.EnumerateArray().Any(x => Text(x, "id") == id &&
-                    Text(x, "version") == version && Text(x, "target") == target))
-                    throw new InvalidDataException("Package identity is not correlated to evaluated graph.");
-            }
+            // A repeated evaluation row must not cover an omitted package.
+            static (string Id, string Version, string Target) Identity(JsonElement package) =>
+                (Text(package, "id"), Text(package, "version"), Text(package, "target"));
+            var pending = closedPackages.EnumerateArray().Select(Identity).ToHashSet();
+            if (pending.Count != closedPackages.GetArrayLength() ||
+                evaluatedPackages.EnumerateArray().Any(package => !pending.Remove(Identity(package))))
+                throw new InvalidDataException("Package identities must match the evaluated graph one-to-one.");
         }
         string evalRoot = CanonicalPath(Text(evalNodes.EnumerateArray().Single(x =>
             Text(x, "id") == Text(graph, "rootNodeId")), "projectInputId"));

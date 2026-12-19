@@ -18,7 +18,9 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
             if (inventory.Count >= RamCapacitySearch.MaximumPairs + RamExplorationCapabilities.Current.BaseSelections.Length || row.Costs is null ||
                 row.Costs.Count is < 1 or > 32)
                 throw new ArgumentException("Pareto inventory exceeds its bounds or has no costs.", nameof(candidates));
-            var costs = row.Costs.ToArray();
+            var costs = row.Costs.Take(33).ToArray();
+            if (costs.Length != row.Costs.Count || costs.Length is < 1 or > 32)
+                throw new ArgumentException("Inconsistent Pareto cost dimensions.", nameof(candidates));
             if (costs.Any(cost => cost < 0))
                 throw new ArgumentException("Structural costs must be nonnegative.", nameof(candidates));
             inventory.Add((row.Selection, costs));
@@ -40,16 +42,24 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
             return strictlyBetter;
         }
 
-        // Maintain only the current frontier. Equal-cost implementations remain
-        // distinct, and the final order follows the original inventory.
-        var frontier = new List<int>();
-        for (int i = 0; i < rows.Length; i++)
+        return Frontier(rows, (a, b) => Dominates(a.Costs, b.Costs), CancellationToken.None)
+            .Select(row => row.Selection).ToArray();
+    }
+
+    // Both cost domains use strict Pareto dominance. Keep ties in input order,
+    // with no conversion between structural counts and measured quantities.
+    internal static IReadOnlyList<T> Frontier<T>(IEnumerable<T> rows, Func<T, T, bool> dominates,
+        CancellationToken token)
+    {
+        var frontier = new List<T>();
+        foreach (var row in rows)
         {
-            if (frontier.Any(index => Dominates(rows[index].Costs, rows[i].Costs))) continue;
-            frontier.RemoveAll(index => Dominates(rows[i].Costs, rows[index].Costs));
-            frontier.Add(i);
+            token.ThrowIfCancellationRequested();
+            if (frontier.Any(other => dominates(other, row))) continue;
+            frontier.RemoveAll(other => dominates(row, other));
+            frontier.Add(row);
         }
-        return frontier.Select(index => rows[index].Selection).ToArray();
+        return frontier;
     }
 
     public bool MatchesDesign(HwModule module) =>

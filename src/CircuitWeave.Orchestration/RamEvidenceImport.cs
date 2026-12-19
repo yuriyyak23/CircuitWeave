@@ -22,6 +22,40 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
     [JsonIgnore]
     public TargetObservation? TimedTarget { get; private init; }
 
+    /// <summary>Review inputs for the independent ladder. Neither scope nor
+    /// matching digests imply that a functional or cycle comparison passed.</summary>
+    [JsonIgnore]
+    public EquivalenceObservation? Equivalence { get; private init; }
+
+    public sealed class EquivalenceObservation
+    {
+        internal EquivalenceObservation(RamEvidenceImport evidence) => Evidence = evidence;
+        public RamEvidenceImport Evidence { get; }
+
+        /// <summary>Join the independent C# and RTL observations for one
+        /// externally pinned stimulus, reset and timing contract. The caller
+        /// supplies the digest of that contract independently of both reports.</summary>
+        public (ExternalEvidenceSubmission Reference, ExternalEvidenceSubmission Implementation)
+            PairForReview(EquivalenceObservation implementation, string expectedConstraintsSha256)
+        {
+            ArgumentNullException.ThrowIfNull(implementation);
+            var reference = Evidence;
+            var rtl = implementation.Evidence;
+            if (reference.Submission.VerificationScopeId != "IndependentCSharp" ||
+                rtl.Submission.VerificationScopeId is not ("RtlSimulation" or "Formal") ||
+                !HardwareBuildSession.IsSha256(expectedConstraintsSha256) ||
+                reference.ConstraintsSha256 != expectedConstraintsSha256 || rtl.ConstraintsSha256 != expectedConstraintsSha256 ||
+                reference.CompilerInvocation != rtl.CompilerInvocation || reference.CandidateSha256 != rtl.CandidateSha256 ||
+                reference.Target != rtl.Target || reference.Submission.SourceDigest != rtl.Submission.SourceDigest ||
+                reference.Submission.HwirDigest != rtl.Submission.HwirDigest ||
+                reference.Submission.RtlDigest != rtl.Submission.RtlDigest ||
+                reference.Submission.ProducerId == rtl.Submission.ProducerId ||
+                reference.BindingSha256 == rtl.BindingSha256 || reference.ManifestSha256 == rtl.ManifestSha256)
+                throw new InvalidDataException("Independent reference and RTL evidence do not bind the same candidate and constraints.");
+            return (reference.Submission, rtl.Submission);
+        }
+    }
+
     public sealed class TargetObservation
     {
         internal TargetObservation(RamEvidenceImport evidence, string request, string bir, string selection)
@@ -189,7 +223,8 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
             throw new InvalidDataException("Observation scope, producer, target or tool differs from the approved run.");
         var bound = result with { CompilerInvocation = compilation.Invocation, BindingSha256 = expectedBindingSha256,
             CandidateSha256 = link.CandidateSha256 };
-        if (link.Schema != timedBinding) return bound;
+        if (link.Schema != timedBinding)
+            return link.Scope == "Target" ? bound : bound with { Equivalence = new(bound) };
         var allocation = compilation.Profile!.Allocation!;
         return bound with { TimedTarget = new(bound, compilation.RequestSha256, allocation.BirSha256,
             allocation.Opcode ?? "dedicated") };

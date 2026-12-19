@@ -283,7 +283,8 @@ public sealed class CompilerStageStore
         }
     }
 
-    internal (CompilerStageGraph Graph, byte[] Payload) Open(string manifestSha256, CancellationToken token)
+    private byte[] ReadVerifiedManifest(string manifestSha256, CancellationToken token,
+        out long validationStart, out long hashTicks)
     {
         string path = Location(manifestSha256);
         long readStart = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -295,8 +296,8 @@ public sealed class CompilerStageStore
         long readEnd = System.Diagnostics.Stopwatch.GetTimestamp();
         bool validAddress = bytes is not null &&
             CryptographicOperations.FixedTimeEquals(HashBytes(bytes, token), address);
-        long validationStart = System.Diagnostics.Stopwatch.GetTimestamp();
-        long hashTicks = validationStart - readEnd;
+        validationStart = System.Diagnostics.Stopwatch.GetTimestamp();
+        hashTicks = validationStart - readEnd;
         if (!validAddress || RequireRetainedOwnership)
         {
             // Recover only from the same authoritative address. Leave a conflicting
@@ -331,7 +332,21 @@ public sealed class CompilerStageStore
         Interlocked.Add(ref readBytes, localBytes);
         Interlocked.Add(ref readTicks, validationStart - readStart - hashTicks);
         token.ThrowIfCancellationRequested();
-        var entry = JsonSerializer.Deserialize<Entry>(bytes!, Options);
+        return bytes!;
+    }
+
+    // Only for a privately decoded checkpoint from this store and this exact
+    // address. Recheck current ownership and bytes on every borrowed lease.
+    internal void RecheckAddress(string manifestSha256, CancellationToken token)
+    {
+        _ = ReadVerifiedManifest(manifestSha256, token, out long start, out long hashTicks);
+        Interlocked.Add(ref validationTicks, hashTicks + System.Diagnostics.Stopwatch.GetTimestamp() - start);
+    }
+
+    internal (CompilerStageGraph Graph, byte[] Payload) Open(string manifestSha256, CancellationToken token)
+    {
+        var bytes = ReadVerifiedManifest(manifestSha256, token, out long validationStart, out long hashTicks);
+        var entry = JsonSerializer.Deserialize<Entry>(bytes, Options);
         token.ThrowIfCancellationRequested();
         if (entry is not { Schema: Schema, Graph.Keys.IsDefaultOrEmpty: false } || entry.Payload is null ||
             !StringComparer.Ordinal.Equals(entry.PayloadSha256,

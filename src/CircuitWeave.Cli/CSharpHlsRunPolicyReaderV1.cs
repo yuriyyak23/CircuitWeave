@@ -75,7 +75,19 @@ internal static class CSharpHlsRunPolicyReaderV1
     internal sealed record PolicyEvidence(string Id, DiagnosticReason Reason, CheckOutcome Outcome);
     internal sealed record PolicyDecision(ValidationMode RequestedMode, ValidationMode? EffectiveMode,
         string RunId, string SnapshotSha256, string PolicySha256, bool CandidatePermitted,
-        IReadOnlyList<PolicyEvidence> Checks, byte[] CanonicalDecision);
+        IReadOnlyList<PolicyEvidence> Checks, byte[] CanonicalDecision)
+    {
+        // Only stage evidence participates here. A syntactically valid
+        // diagnostic envelope is never an execution or publication grant.
+        internal string? RefusalReason => CandidatePermitted ? null :
+            Missing("independent-qualification") ? "IndependentQualificationEvidenceUnavailable" :
+            Missing("engineering-session-lock") ? "SessionLockUnavailable" :
+            Missing("isolation") ? "ExecutionIsolationReceiptUnavailable" :
+            "RequiredEvidenceUnavailable";
+
+        private bool Missing(string id) =>
+            Checks.Any(check => check.Id == id && check.Outcome != CheckOutcome.Passed);
+    }
 
     private static DiagnosticReason? ExpectedReason(string id) => id switch
     {
@@ -131,7 +143,7 @@ internal static class CSharpHlsRunPolicyReaderV1
             checks = ordered.Select(x => new { x.Id, reason = x.Reason.ToString(), outcome = x.Outcome.ToString() }).ToArray()
         });
         return new(mode, permitted ? mode : null, session.RunId, session.SnapshotSha256,
-            Convert.ToHexString(SHA256.HashData(canonical)).ToLowerInvariant(), permitted, ordered, canonical);
+            Convert.ToHexString(SHA256.HashData(canonical)).ToLowerInvariant(), permitted, Array.AsReadOnly(ordered), canonical);
     }
 
     /// <summary>
