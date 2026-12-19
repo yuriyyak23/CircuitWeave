@@ -26,7 +26,15 @@ public static class RamTargetComparison
             throw new ArgumentException("Expected distinct measured target objectives.", nameof(priorities));
 
         token.ThrowIfCancellationRequested();
-        var rows = candidates.Take(RamCapacitySearch.MaximumPairs + 2).ToArray();
+        var inventory = new List<RamRankingCandidate>();
+        foreach (var candidate in candidates)
+        {
+            token.ThrowIfCancellationRequested();
+            if (inventory.Count >= RamCapacitySearch.MaximumPairs + 1)
+                throw new ArgumentException("Candidate inventory exceeds the ranking budget.", nameof(candidates));
+            inventory.Add(candidate);
+        }
+        var rows = inventory.ToArray();
         if (rows.Length == 0 || rows.Length > RamCapacitySearch.MaximumPairs + 1)
             throw new ArgumentException("Expected a bounded nonempty candidate inventory.", nameof(candidates));
         var selections = new HashSet<string>(StringComparer.Ordinal);
@@ -71,6 +79,7 @@ public static class RamTargetComparison
             bool better = false;
             foreach (var metric in priorities)
             {
+                token.ThrowIfCancellationRequested();
                 int comparison = Cost(left, metric).CompareTo(Cost(right, metric));
                 if (comparison > 0) return false;
                 better |= comparison < 0;

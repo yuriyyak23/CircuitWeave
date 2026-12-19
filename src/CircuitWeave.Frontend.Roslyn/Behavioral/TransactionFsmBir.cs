@@ -44,7 +44,7 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
     }
 
     // Checked unit steps are safe after SourceMaximum proves a zero-based
-    // induction bounded by 256. Other checked arithmetic remains unsupported.
+    // induction bounded by the logical edge budget. Other checked arithmetic remains unsupported.
     internal static bool IsUnitStep(IOperation op, ILocalSymbol induction) => op switch
     {
         IIncrementOrDecrementOperation { Kind: OperationKind.Increment,
@@ -59,6 +59,13 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
             Value: IBinaryOperation { OperatorKind: BinaryOperatorKind.Add,
                 IsLifted: false, OperatorMethod: null, LeftOperand: ILocalReferenceOperation y,
                 RightOperand.ConstantValue: { HasValue: true, Value: 1 } } } =>
+            SymbolEqualityComparer.Default.Equals(x.Local, induction) &&
+            SymbolEqualityComparer.Default.Equals(y.Local, induction),
+        ISimpleAssignmentOperation { IsRef: false, Target: ILocalReferenceOperation x,
+            Value: IBinaryOperation { OperatorKind: BinaryOperatorKind.Add,
+                IsLifted: false, OperatorMethod: null,
+                LeftOperand: { Type.SpecialType: SpecialType.System_Int32, ConstantValue: { HasValue: true, Value: 1 } },
+                RightOperand: ILocalReferenceOperation y } } =>
             SymbolEqualityComparer.Default.Equals(x.Local, induction) &&
             SymbolEqualityComparer.Default.Equals(y.Local, induction),
         _ => false
@@ -125,7 +132,7 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
             _ => -1
         };
         // Keep unknown limits distinct from the valid singleton range 0..0.
-        return RamLoopBound.MaximumTrips(upper, comparison.Inclusive);
+        return RamLoopBound.MaximumTrips(upper, comparison.Inclusive, blocks.Length);
     }
 
     internal static TransactionFsmBir? Build(ControlFlowGraph graph, IMethodSymbol method,
@@ -180,7 +187,7 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                 { Counter: ILocalReferenceOperation counter } ? counter.Local : null;
             int bound = SourceMaximum(blocks, conditionBlock, cancellationToken);
             if (bound == 0)
-            { refusal = "Loop requires a constant, byte/sbyte formal, or masked int formal (1..256 maximum trips), directly or via a single-definition invariant int local."; return null; }
+            { refusal = $"Loop requires a constant, byte/sbyte formal, or masked int formal (1..{RamLoopBound.TripCapacity(blocks.Length)} maximum trips across {blocks.Length} CFG blocks), directly or via a single-definition invariant int local."; return null; }
             ControlFlowBranch[] preheaders = conditionBlock.Predecessors.Where(p =>
                 p.Source.Kind == BasicBlockKind.Block && !backEdges.Any(back =>
                     back.Source.Ordinal == p.Source.Ordinal && back.Target.Ordinal == conditionBlock.Ordinal)).ToArray();

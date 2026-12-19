@@ -10,7 +10,20 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
     /// <summary>Returns the non-dominated selections for component and declared timing costs.</summary>
     public static IReadOnlyList<string> ParetoSelections(IEnumerable<(string Selection, IReadOnlyList<int> Costs)> candidates)
     {
-        var rows = candidates.ToArray();
+        ArgumentNullException.ThrowIfNull(candidates);
+        // Freeze costs before comparing: callers may supply mutable lists.
+        var inventory = new List<(string Selection, IReadOnlyList<int> Costs)>();
+        foreach (var row in candidates)
+        {
+            if (inventory.Count >= RamCapacitySearch.MaximumPairs + RamExplorationCapabilities.Current.BaseSelections.Length || row.Costs is null ||
+                row.Costs.Count is < 1 or > 32)
+                throw new ArgumentException("Pareto inventory exceeds its bounds or has no costs.", nameof(candidates));
+            var costs = row.Costs.ToArray();
+            if (costs.Any(cost => cost < 0))
+                throw new ArgumentException("Structural costs must be nonnegative.", nameof(candidates));
+            inventory.Add((row.Selection, costs));
+        }
+        var rows = inventory.ToArray();
         if (rows.Any(row => string.IsNullOrWhiteSpace(row.Selection) || row.Costs is null) ||
             rows.Select(row => row.Selection).Distinct(StringComparer.Ordinal).Count() != rows.Length ||
             rows.Select(row => row.Costs.Count).Distinct().Count() > 1)
@@ -107,7 +120,7 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
         }
         foreach (var unit in plan.Units)
         {
-            if (unit.Uses.IsDefault || unit.Uses.Length < 2 ||
+            if (unit.Uses.IsDefault || unit.Uses.Length < (unit.Timing is null ? 2 : 1) ||
                 nodes.GetValueOrDefault(unit.Id) is not HwOperationNode op ||
                 op.Opcode != (unit.Opcode ?? plan.Opcode) || op.ResultType.Width != unit.Width || unit.Timing is null && unit.Signed != (op.ResultType.Signedness == HwSignedness.Signed))
                 return false;
@@ -178,16 +191,18 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
             nodes.GetValueOrDefault(reg.NextValue) is HwMuxNode mux && mux.WhenTrue == data &&
             mux.WhenFalse == id && mux.ResultType == type && ClockPhase(mux.Condition, offset);
 
+        string? left = unit.IssueOperand(nodes, false), right = unit.IssueOperand(nodes, true);
+        if (left is null || right is null) return false;
         string lhs = prefix + "lhs", rhs = prefix + "rhs", shift = prefix + "shift", mask = prefix + "mask";
         if (unit.Timing?.ResultLatency == 2)
             return multiply.Operands.SequenceEqual(new[] { lhs, rhs }) &&
-                Capture(lhs, unit.Uses[1].LeftMux!, bits, 0) && Capture(rhs, unit.Uses[1].RightMux!, bits, 0) &&
+                Capture(lhs, left, bits, 0) && Capture(rhs, right, bits, 0) &&
                 Capture(result.Id, multiply.Id, bits, 1);
         if (bits.Width is not (32 or 64) || bits.Signedness != HwSignedness.Unsigned) return false;
         string low = prefix + "low_bits", high = prefix + "high_bits", partial = prefix + "partial";
         string shifted = prefix + "shifted", sum = prefix + "sum", converted = prefix + "result_bits";
-        return Operation(prefix + "lhs_bits", "bitcast", bits, unit.Uses[1].LeftMux!) &&
-            Operation(prefix + "rhs_bits", "bitcast", bits, unit.Uses[1].RightMux!) &&
+        return Operation(prefix + "lhs_bits", "bitcast", bits, left) &&
+            Operation(prefix + "rhs_bits", "bitcast", bits, right) &&
             Capture(lhs, prefix + "lhs_bits", bits, 0) && Capture(rhs, prefix + "rhs_bits", bits, 0) &&
             nodes.GetValueOrDefault(mask) is HwConstantNode m && m.Type == bits &&
             m.BitPattern == new string('0', half) + new string('1', half) &&

@@ -64,6 +64,18 @@ public sealed partial class CSharpHlsCompileService
             !root.GetProperty("invocation").TryGetGuid(out var invocation) || invocation == Guid.Empty ||
             Text("rtlSha256") is not { } rtl || !Digest(rtl))
             throw new InvalidDataException("Expected a complete ranked candidate from this producer and admission.");
+        var stageResults = root.GetProperty("stages").Deserialize<ImmutableArray<CompilationStageRecord>>(JsonSerializerOptions.Web);
+        if (stageResults.IsDefault || stageResults.Length != Enum.GetValues<CompilationStage>().Length ||
+            stageResults.Any(stage => stage is null) ||
+            !stageResults.Select(stage => stage.Stage).SequenceEqual(Enum.GetValues<CompilationStage>()) ||
+            !stageResults.Any(stage => stage.Stage == CompilationStage.SourceAdmission && stage.Status == CompilationStageStatus.Completed) ||
+            !stageResults.Any(stage => stage.Stage == CompilationStage.HardwareIrValidation && stage.Status == CompilationStageStatus.Completed) ||
+            !stageResults.Any(stage => stage.Stage == CompilationStage.RtlEmission && stage.Status == CompilationStageStatus.Completed) ||
+            stageResults.Any(stage => !Enum.IsDefined(stage.Stage) || !Enum.IsDefined(stage.Status) ||
+                stage.Status == CompilationStageStatus.Refused ||
+                stage.Stage is CompilationStage.IndependentVerification or CompilationStage.EvidencePromotion &&
+                stage.Status != CompilationStageStatus.NotRun))
+            throw new InvalidDataException("Ranked stage results do not describe an unverified RTL candidate.");
         var selected = Read<RamVariantCheckpoint>("selected");
         if (selected is null || selected.Selection != selection || selected.HwirCheckpointSha256 != checkpoint ||
             selected.BirCheckpointSha256 != Text("birCheckpointSha256") || selected.BirSha256 != Text("birSha256") ||

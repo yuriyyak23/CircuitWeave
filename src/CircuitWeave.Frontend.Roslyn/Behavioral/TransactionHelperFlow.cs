@@ -87,29 +87,29 @@ internal sealed class TransactionHelperFlow
                 throw new InvalidDataException("Expected a bounded int helper induction.");
             int stride = advance switch
             {
-                IIncrementOrDecrementOperation { Kind: OperationKind.Increment, IsChecked: false,
+                IIncrementOrDecrementOperation { Kind: OperationKind.Increment,
                     OperatorMethod: null, Target: ILocalReferenceOperation step }
                     when SymbolEqualityComparer.Default.Equals(step.Local, init.Symbol) => 1,
-                IIncrementOrDecrementOperation { Kind: OperationKind.Decrement, IsChecked: false,
+                IIncrementOrDecrementOperation { Kind: OperationKind.Decrement,
                     OperatorMethod: null, Target: ILocalReferenceOperation step }
                     when SymbolEqualityComparer.Default.Equals(step.Local, init.Symbol) => -1,
                 ISimpleAssignmentOperation { IsRef: false, Target: ILocalReferenceOperation counter,
                     Value: IBinaryOperation { OperatorKind: BinaryOperatorKind.Subtract, OperatorMethod: null,
-                        IsChecked: false, IsLifted: false, Type.SpecialType: SpecialType.System_Int32,
+                        IsLifted: false, Type.SpecialType: SpecialType.System_Int32,
                         LeftOperand: ILocalReferenceOperation operand,
                         RightOperand.ConstantValue: { HasValue: true, Value: int amount } } }
                     when amount > 0 && SymbolEqualityComparer.Default.Equals(counter.Local, init.Symbol) &&
                         SymbolEqualityComparer.Default.Equals(operand.Local, init.Symbol) => -amount,
                 ISimpleAssignmentOperation { IsRef: false, Target: ILocalReferenceOperation counter,
                     Value: IBinaryOperation { OperatorKind: BinaryOperatorKind.Add, OperatorMethod: null,
-                        IsChecked: false, IsLifted: false, Type.SpecialType: SpecialType.System_Int32,
+                        IsLifted: false, Type.SpecialType: SpecialType.System_Int32,
                         LeftOperand: ILocalReferenceOperation operand,
                         RightOperand.ConstantValue: { HasValue: true, Value: int amount } } }
                     when amount > 0 && SymbolEqualityComparer.Default.Equals(counter.Local, init.Symbol) &&
                         SymbolEqualityComparer.Default.Equals(operand.Local, init.Symbol) => amount,
                 ISimpleAssignmentOperation { IsRef: false, Target: ILocalReferenceOperation counter,
                     Value: IBinaryOperation { OperatorKind: BinaryOperatorKind.Add, OperatorMethod: null,
-                        IsChecked: false, IsLifted: false, Type.SpecialType: SpecialType.System_Int32,
+                        IsLifted: false, Type.SpecialType: SpecialType.System_Int32,
                         RightOperand: ILocalReferenceOperation operand,
                         LeftOperand.ConstantValue: { HasValue: true, Value: int amount } } }
                     when amount > 0 && SymbolEqualityComparer.Default.Equals(counter.Local, init.Symbol) &&

@@ -219,7 +219,7 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
     {
         if (loop is null || BirSha256 != loop.BirSha256 || Phases.IsDefaultOrEmpty || Phases.Length > 32 ||
             loop.Phases.IsDefault || !Phases.SequenceEqual(loop.Phases) ||
-            loop.MaximumIterations is < 1 or > RamLoopBound.IterationLimit ||
+            loop.MaximumIterations < 1 || loop.MaximumIterations > RamLoopBound.TripCapacity(Phases.Length) ||
             loop.MaximumEnabledEdges != RamLoopBound.EdgeCeiling(loop.MaximumIterations, Phases.Length) ||
             Banks.IsDefaultOrEmpty || loop.Banks.IsDefault || Banks.Length != loop.Banks.Length)
             return false;
@@ -270,7 +270,21 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
     public int PhysicalPhaseCount() => Phases.Length + Enumerable.Range(1, Phases.Length).Sum(CommitOffset);
 
     public int MaximumEnabledEdges(int logicalMaximum) =>
-        checked(1 + (logicalMaximum - 1) / Phases.Length * PhysicalPhaseCount());
+        TryMaximumEnabledEdges(logicalMaximum, out int edges) ? edges :
+            throw new InvalidDataException($"RAM schedule requires {edges} enabled edges, outside the transaction timing contract.");
+
+    public bool TryMaximumEnabledEdges(int logicalMaximum, out int edges)
+    {
+        if (Phases.IsDefaultOrEmpty || logicalMaximum is < 2 or > RamLoopBound.LogicalEdgeLimit ||
+            (logicalMaximum - 1) % Phases.Length != 0)
+            throw new InvalidDataException("Logical edge ceiling does not cover whole CFG traversals.");
+        int traversals = (logicalMaximum - 1) / Phases.Length;
+        int physical = PhysicalPhaseCount();
+        if (traversals < 2 || physical < Phases.Length || physical > MaximumPhysicalPhases)
+            throw new InvalidDataException("Invalid transaction phase count.");
+        edges = checked(1 + traversals * physical);
+        return traversals - 1 <= RamLoopBound.TripCapacity(physical);
+    }
 }
 
 public sealed record RamOperatorDemand(int Add, int Mul);

@@ -17,7 +17,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
         string pin, int maximum, CancellationToken token)
     {
         if (boundary is null || pin is not { Length: 64 } || !pin.All(char.IsAsciiHexDigitLower) ||
-            maximum is < 2 or > 65536)
+            maximum is < 2 or > RamLoopBound.LogicalEdgeLimit)
             throw new InvalidDataException("Expected a pinned bounded transaction boundary.");
         var orders = TransactionMemoryVersions.Check(boundary, token);
         var blocks = boundary.Body.Blocks.ToDictionary(b => b.Id, StringComparer.Ordinal);

@@ -1,4 +1,5 @@
 using CircuitWeave.Bindings;
+using CircuitWeave.Frontend;
 using CircuitWeave.Visualization;
 using CircuitWeave.Visualization.Export;
 using CircuitWeave.Visualization.Publishing;
@@ -13,6 +14,24 @@ public static class Program
 {
     public static async Task<int> Main(string[] args)
     {
+        if (args is ["csharp-hls", "architecture-capabilities", "--result-format", "project-reuse-v2"])
+        {
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+            {
+                schema = "circuitweave.project-reuse-capabilities/v2",
+                projectPin = "hardwarebridge/project-pin/v1", reuse = "hardwarebridge/project-request-reuse/v1",
+                refusalSchema = "circuitweave.project-reuse-refusal/v1",
+                hostMethod = "CompileReopenedAsync", hostFormats = new[] { "scalar-stage-v2", "elastic-v2" },
+#if BRIDGE_PROJECT_PIN_V1
+                hostAvailable = OperatingSystem.IsWindows(), atomicLeaseRevisionCheck = true,
+#else
+                hostAvailable = false, atomicLeaseRevisionCheck = false,
+#endif
+                conflictReason = "Stale", automaticRetry = false, requiresCurrentInputLease = true,
+                hasFreshCscEvidence = false, publication = "NotRun", verification = "NotRun"
+            }));
+            return 0;
+        }
         if (args is ["csharp-hls", "architecture-capabilities", "--result-format", "project-reuse-v1"])
         {
             Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
@@ -79,6 +98,24 @@ public static class Program
         if (args is ["csharp-hls", "architecture-capabilities"])
         {
             Console.WriteLine(CSharpHlsCompileService.ArchitectureCapabilities());
+            return 0;
+        }
+        if (args is ["csharp-hls", "ram-capabilities", "--result-format", "ram-loop-v1"])
+        {
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+            {
+                schema = "circuitweave.ram-loop-capabilities/v1",
+                explorationFormat = "ram-structural-v3", backedges = 1,
+                induction = "int32", initialValue = 0, stride = 1, inclusiveSupported = true,
+                maximumEnabledEdges = RamLoopBound.LogicalEdgeLimit,
+                maximumPhysicalPhases = RamAllocationPlan.MaximumPhysicalPhases,
+                sdkMaximumBankElements = RamAllocationPlan.MaximumBankElements,
+                publishedMaximumBankElements = RamAllocationPlan.MaximumPublishedBankElements,
+                timing = "SingleFlight", independentVerification = "NotRun",
+                // Upper bounds only. Actual admissibility depends on CFG, storage and reservations.
+                phaseLimits = Enumerable.Range(1, RamAllocationPlan.MaximumPhysicalPhases)
+                    .Select(n => new { phases = n, maximumTrips = RamLoopBound.TripCapacity(n) })
+            }));
             return 0;
         }
         if (args is ["csharp-hls", "ram-capabilities", "--result-format", "ram-structural-v3"])

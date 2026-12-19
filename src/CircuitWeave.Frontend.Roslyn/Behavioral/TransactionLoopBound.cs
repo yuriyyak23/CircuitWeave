@@ -175,7 +175,7 @@ internal static class TransactionLoopBound
         }
         else throw Invalid();
         iterations = RamLoopBound.MaximumTrips(iterations,
-            comparison.Opcode is BehavioralOpcode.LessThanOrEqual or BehavioralOpcode.GreaterThanOrEqual);
+            comparison.Opcode is BehavioralOpcode.LessThanOrEqual or BehavioralOpcode.GreaterThanOrEqual, blocks.Count);
         if (iterations == 0) throw Invalid();
         int derivedMaximum = RamLoopBound.EdgeCeiling(iterations, blocks.Count);
         if (maximum is not null && maximum != derivedMaximum) throw Invalid();

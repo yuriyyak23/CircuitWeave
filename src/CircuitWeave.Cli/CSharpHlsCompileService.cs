@@ -32,6 +32,9 @@ public sealed record CSharpHlsCompileResponse(CompilerOutcome Outcome, string? P
 #if BRIDGE_PROJECT_PIN_V1
     [System.Text.Json.Serialization.JsonIgnore]
     public ReopenedProjectIdentity? ReopenedProject { get; internal init; }
+    /// <summary>Revision observed on an atomic reopen conflict. Requires independent approval before retry.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public global::HybridCPU.Compiler.HardwareBridge.CSharpCapture.CoreHlsProjectPinV1? ConflictingProjectPin { get; internal init; }
 #endif
 }
 
@@ -965,7 +968,9 @@ public sealed partial class CSharpHlsCompileService
                     variant = await compiler.CompileCompatibleAsync(graph, variantRequest, _token).ConfigureAwait(false);
                 else variant = (await compiler.CompileArchitectureAsync(graph, variantRequest,
                     new(HardwareClockedVariantKind.FixedPipeline), _token).ConfigureAwait(false)).Scheduled!;
-                if (stageV2)
+                // A failed fixed core has no wrapper. Return its issued stage evidence
+                // and HWIR checkpoint through the same bounded envelope as scalar v2.
+                if (stageV2 || persistentElastic && variant.Outcome is CompilerOutcome.BackendFailed or CompilerOutcome.Refused)
                 {
                     _token.ThrowIfCancellationRequested();
                     var stageResult = variant.OpenStageResult(stopAfter!.Value, requestSha256, parsed.SnapshotDigest!,

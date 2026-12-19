@@ -31,6 +31,7 @@ public sealed partial class CSharpHlsCompileService
         minimumOutputStages = 0, maximumOutputStages = 16, stageStoreRequired = true,
         replayOption = "--resume-elastic", checkpointSchema = "circuitweave.elastic-checkpoint/v1",
         sidecarSchema = "circuitweave.fixed-pipeline-elastic/v1",
+        coreFailureSchema = ScalarStageSchema, coreFailureOutcomes = new[] { "BackendFailed", "Refused" },
         publication = "NotRun", verification = "NotRun"
     });
 

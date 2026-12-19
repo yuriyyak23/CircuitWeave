@@ -150,6 +150,13 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
             throw Invalid();
         if (allocation is not null)
         {
+            // Revalidate the cyclic issue/occupancy and atomic commit schedule even
+            // when the design came from a checkpoint rather than fresh lowering.
+            if (!allocation.TryReservations(out _, out var bindings) ||
+                allocation.Units.SelectMany(unit => unit.Uses).Any(use =>
+                    !bindings.TryGetValue(use.Result, out var binding) || !binding.Feasible ||
+                    binding.ReadyCycle(allocation.ReadCycles(use.Phase)) > allocation.CommitOffset(use.Phase)))
+                throw Invalid();
             var plannedUnits = allocation.Units.Select(unit => unit.Id).Order(StringComparer.Ordinal);
             var actualUnits = nodes.Keys.Where(id => id.StartsWith("cw_ram_shared_fu", StringComparison.Ordinal)).Order(StringComparer.Ordinal);
             if (!plannedUnits.SequenceEqual(actualUnits)) throw Invalid();
@@ -172,7 +179,8 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
             throw Invalid();
         if (inclusive) (induction, bound) = (bound, induction);
         int upper = loop.MaximumIterations - (inclusive ? 1 : 0);
-        if (loop.MaximumIterations <= 0 || RamLoopBound.MaximumTrips(upper, inclusive) != loop.MaximumIterations ||
+        if (loop.MaximumIterations <= 0 || RamLoopBound.MaximumTrips(upper, inclusive, loop.Phases.Length) != loop.MaximumIterations ||
+            loop.MaximumEnabledEdges != RamLoopBound.EdgeCeiling(loop.MaximumIterations, loop.Phases.Length) ||
             nodes[induction] is not HwRegisterNode { Type.Width: 32, Type.Signedness: HwSignedness.Signed })
             throw Invalid();
         bool Constant(string id, int n) => nodes[id] is HwConstantNode { Type.Width: 32 } c &&

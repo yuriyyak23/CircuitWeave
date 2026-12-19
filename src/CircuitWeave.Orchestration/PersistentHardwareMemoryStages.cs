@@ -378,7 +378,7 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
                 !ReferenceEquals(transaction.ReferenceState, reference)))
                 throw new InvalidDataException("Batch transaction differs from its admitted reference.");
             if (reference is not null && (reference.BirSha256 != birSha256 || reference.NextBlock is not null ||
-                reference.EnabledEdges != 0 || reference.OutValid || reference.MaximumEnabledEdges is < 2 or > 65536))
+                reference.EnabledEdges != 0 || reference.OutValid || reference.MaximumEnabledEdges is < 2 or > RamLoopBound.LogicalEdgeLimit))
                 throw new InvalidDataException("Memory reference state differs from the admitted BIR or reset phase.");
             birAddress ??= store.Retain(graph, bir, ct);
             void ValidateTransaction(HwValidatedDesign candidate, RamAllocationPlan physical)
@@ -476,6 +476,15 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
             {
                 var minimum = new RamPhysicalBudget(demand.Add, demand.Mul);
                 if (!budget.Allows(minimum)) throw new RamOperatorLimitException(minimum);
+            }
+            // Never retain an architecture whose expanded read/execute/commit
+            // schedule cannot be encoded by the transaction HWIR timing contract.
+            if (allocation is not null && reference is not null &&
+                !allocation.TryMaximumEnabledEdges(reference.MaximumEnabledEdges, out int physicalEdges))
+            {
+                string reason = $"Scheduled RAM requires {physicalEdges} enabled edges, exceeding the transaction limit.";
+                if (exploring) throw new RamCapacityUnavailableException(reason, searchExhausted: true);
+                throw new InvalidDataException(reason);
             }
             // Single-flight FSM admission uses the same conservative bound as
             // the materializer. Never bypass replay of a retained HWIR or the

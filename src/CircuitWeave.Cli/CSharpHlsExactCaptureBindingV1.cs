@@ -333,7 +333,7 @@ internal static partial class CSharpHlsExactCaptureBindingV1
         foreach (var node in evaluation.Graph.Nodes)
         {
             int order = 0;
-            var seen = new HashSet<string>(sdkComparer);
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var item in node.CompileItems)
             {
                 if (item is null || item.Order != order++ || !seen.Add(item.Path) ||

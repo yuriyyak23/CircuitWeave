@@ -20,7 +20,7 @@ internal static partial class TransactionFsmMaterializer
         var body = boundary.Body;
         if (body.EffectStatus != BehavioralFunctionEffectStatus.ExplicitStateTransition ||
             boundary.StateCommits.Count != boundary.StateTargets.Count ||
-            body.Blocks.Count is < 2 or > 32 || maximumEnabledEdges is < 2 or > 65536 ||
+            body.Blocks.Count is < 2 or > 32 || maximumEnabledEdges is < 2 or > RamLoopBound.LogicalEdgeLimit ||
             boundary.MemoryTargets.Count is < 1 or > 4 ||
             boundary.Results is not [{ Ordinal: 0, Type: var resultType }] || Type(resultType) != octet && Type(resultType) != int32 ||
             boundary.Parameters.Count != orderedInputPorts.Count ||

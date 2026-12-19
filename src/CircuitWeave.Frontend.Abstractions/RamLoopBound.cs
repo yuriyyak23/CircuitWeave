@@ -11,7 +11,19 @@ public sealed record RamLoopBound(string BirSha256, string Entry, string Header,
 {
     // v1 is a zero-based ascending induction. A runtime signed bound can
     // produce zero trips even though the certified upper envelope is positive.
-    public const int IterationLimit = 256;
+    // The logical machine reserves one acceptance edge and a final traversal
+    // including the failed condition. Physical stalls are budgeted separately.
+    public const int LogicalEdgeLimit = 65_536;
+    public const int IterationLimit = LogicalEdgeLimit - 2;
+
+    public static int TripCapacity(int phases) =>
+        phases <= 0 ? 0 : Math.Max(0, (LogicalEdgeLimit - 1) / phases - 1);
+
+    public static int MaximumTrips(int upper, bool inclusive, int phases)
+    {
+        int trips = MaximumTrips(upper, inclusive);
+        return trips <= TripCapacity(phases) ? trips : 0;
+    }
 
     public static int MaximumTrips(int upper, bool inclusive)
     {
@@ -22,7 +34,7 @@ public sealed record RamLoopBound(string BirSha256, string Entry, string Header,
 
     public static int EdgeCeiling(int trips, int phases)
     {
-        if (trips is < 1 or > IterationLimit || phases <= 0)
+        if (trips < 1 || trips > TripCapacity(phases))
             throw new InvalidDataException("Invalid bounded transaction extent.");
         return checked(1 + (trips + 1) * phases);
     }

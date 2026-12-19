@@ -547,14 +547,17 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     {
                         if (level >= 64 || --budget < 0 || !Visit(Behavioral.TransactionHelperFlow.Predicate(branch), level + 1)) return false;
                         var outer = memoryLocals;
+                        var outerChoices = choices;
                         try
                         {
                             memoryLocals = new(outer, SymbolEqualityComparer.Default);
+                            choices = new(outerChoices, SymbolEqualityComparer.Default);
                             if (--budget < 0 || !yes()) return false;
                             memoryLocals = new(outer, SymbolEqualityComparer.Default);
+                            choices = new(outerChoices, SymbolEqualityComparer.Default);
                             return --budget >= 0 && no();
                         }
-                        finally { memoryLocals = outer; }
+                        finally { memoryLocals = outer; choices = outerChoices; }
                     }
                     return plan.Project(true, depth, Leaf, Split, ok => !ok, cancellationToken);
                 }
@@ -707,7 +710,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 IConversionOperation { OperatorMethod: null, Conversion.IsIdentity: true } copy =>
                     Visit(copy.Operand, depth + 1),
                 IBinaryOperation { OperatorMethod: null, IsChecked: false, IsLifted: false,
-                    OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or
+                    OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply or
                         BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr } binary =>
                     Visit(binary.LeftOperand, depth + 1) && Visit(binary.RightOperand, depth + 1),
                 _ => false

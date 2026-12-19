@@ -212,7 +212,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
             origin.Assembly != (request.Source.Assembly ?? inputs.AssemblyName) ||
             legacyV1 && (entry.CanonicalHwirDigest is not { Length: 64 } || !entry.CanonicalHwirDigest.All(char.IsAsciiHexDigitLower)) ||
             !legacyV1 && entry.CanonicalHwirDigest is not null ||
-            entry.MaximumEnabledEdges is < 1 or > 65536 ||
+            entry.MaximumEnabledEdges is < 1 or > RamLoopBound.LogicalEdgeLimit ||
             entry.OrderedInputPorts is not { Length: <= 128 } ||
             entry.OrderedInputPorts.Distinct(StringComparer.Ordinal).Count() != entry.OrderedInputPorts.Length)
             throw new InvalidDataException("Memory materialization checkpoint differs from the pinned source.");

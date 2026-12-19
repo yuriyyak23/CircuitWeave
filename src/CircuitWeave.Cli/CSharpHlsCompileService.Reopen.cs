@@ -55,11 +55,9 @@ public sealed partial class CSharpHlsCompileService
 
             HardwareBridgeStageRetention.VerifyCaptureAssembly(token);
             using var deploymentLease = CoreHlsCaptureEngineV1.AcquireDeploymentLease(deployment, token);
-            // Compare the entire authenticated revision before the new lease changes the ledger.
-            // HB checks the project and source pins again under its own workspace lock.
-            if (engine.ReadProjectPin(approved.Project.ProjectId, token) != approvedRevision)
-                return Refuse("Stale");
-            var issued = engine.ReopenProjectRequest(approved, currentSelectionSha256, inputs, context,
+            // HB compares ledger, generation and retention inside the lease commit lock.
+            // The approved revision becomes historical as soon as the lease is issued.
+            var issued = engine.ReopenProjectRequest(approvedRevision, approved, currentSelectionSha256, inputs, context,
                 requireFreshCscEvidence: false, token);
             try
             {
@@ -89,6 +87,11 @@ public sealed partial class CSharpHlsCompileService
         {
             return new(CompilerOutcome.Cancelled, JsonSerializer.Serialize(new
                 { status = "Cancelled", publication = "NotRun", verification = "NotRun" }), true);
+        }
+        catch (CoreHlsPinConflictException conflict)
+        {
+            // Only the owner may approve a new revision. Preserve the strict Studio v1 envelope.
+            return Refuse("Stale") with { ConflictingProjectPin = conflict.Current };
         }
         catch (CoreHlsReuseException ex) { return Refuse(ex.Reason.ToString()); }
         catch (InvalidDataException) { return Refuse("Untrusted"); }
