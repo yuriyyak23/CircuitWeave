@@ -14,6 +14,22 @@ internal static partial class CSharpHlsExactCaptureBindingV1
         "--isolation-receipt", "--observer-interval", "--source-observation"
     ];
 
+    private static readonly string[] ScopeOptions =
+        ["--observer-attempt-id", "--observer-session-sha256", "--observer-selection-sha256", "--observer-appcontainer-sid"];
+
+    private sealed record ExecutionScope(Guid AttemptId, string SessionSha256, string SelectionSha256,
+        string RequestSha256, string SnapshotSha256, string AppContainerSid);
+
+    private sealed record ScopedStatement(string Schema, ExecutionScope Scope, string IsolationReceiptSchema,
+        Challenge Challenge, Interval Interval, string BindingSha256, JsonElement Binding,
+        Raw[] Raw, bool SdkClosureComplete, string Admission);
+
+    private static bool ProfileSid(string value) =>
+        value is { Length: <= 128 } && value.StartsWith("S-1-15-2-", StringComparison.Ordinal) &&
+        value.Split('-') is { Length: 11 } parts && parts.Skip(4).All(part =>
+            uint.TryParse(part, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture,
+                out var number) && number.ToString(System.Globalization.CultureInfo.InvariantCulture) == part);
+
     private sealed record Deployment(string AssemblyFullName, Guid AssemblyMvid, string AssemblySha256,
         string RuntimeVersion, string ProcessArchitecture, string CoreLibSha256, string ProcessImageSha256);
     private sealed record Challenge(string BuildRunId, string NonceSha256, DateTimeOffset StartUtc,
@@ -51,9 +67,9 @@ internal static partial class CSharpHlsExactCaptureBindingV1
         RespectRequiredConstructorParameters = true, RespectNullableAnnotations = true
     };
 
-    // The pinned key authenticates bytes for review. Neither a CLI key nor a v1
+    // The pinned key authenticates bytes for review. Neither a CLI key nor a scoped
     // statement confers signer authority, proves isolation or spends a host nonce.
-    private static void ReviewExecution(Dictionary<string, string> options, byte[] report, byte[] graph)
+    private static void ReviewExecution(Dictionary<string, string> options, byte[] report, byte[] graph, string? snapshot)
     {
         static InvalidDataException Invalid(string scope) => new("HB execution evidence mismatch: " + scope);
         static bool Pin(string? value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigitLower);
@@ -71,11 +87,31 @@ internal static partial class CSharpHlsExactCaptureBindingV1
             !verifier.VerifyData(bytes, signature, HashAlgorithmName.SHA256,
                 DSASignatureFormat.IeeeP1363FixedFieldConcatenation))
             throw Invalid("observer signature");
-        var statement = Parse<Statement>(bytes);
+        // Select the strict reader from independent host options. No fallback
+        // between versions and no nonce consumption or policy promotion here.
+        Statement statement;
+        bool scoped = options.ContainsKey("--observer-attempt-id");
+        if (scoped)
+        {
+            var signed = Parse<ScopedStatement>(bytes);
+            if (signed.IsolationReceiptSchema != "hardwarebridge/isolation-receipt/v1" ||
+                signed.Scope is not { } scope || !Guid.TryParseExact(options["--observer-attempt-id"], "D", out var attempt) ||
+                attempt == Guid.Empty || scope.AttemptId != attempt ||
+                !Pin(scope.SessionSha256) || scope.SessionSha256 != options["--observer-session-sha256"] ||
+                !Pin(scope.SelectionSha256) || scope.SelectionSha256 != options["--observer-selection-sha256"] ||
+                !Pin(scope.RequestSha256) || scope.RequestSha256 != options["--request-sha256"].ToLowerInvariant() ||
+                !Pin(scope.SnapshotSha256) || scope.SnapshotSha256 != snapshot ||
+                !ProfileSid(scope.AppContainerSid) || scope.AppContainerSid != options["--observer-appcontainer-sid"])
+                throw Invalid("independent invocation scope");
+            statement = new(signed.Schema, signed.Challenge, signed.Interval, signed.BindingSha256,
+                signed.Binding, signed.Raw, signed.SdkClosureComplete, signed.Admission);
+        }
+        else statement = Parse<Statement>(bytes);
         var c = statement.Challenge;
         var i = statement.Interval;
         var binding = statement.Binding;
-        if (statement is not { Schema: "hardwarebridge/execution-evidence/v1", SdkClosureComplete: false,
+        if (statement.Schema != (scoped ? "hardwarebridge/execution-evidence/v2" : "hardwarebridge/execution-evidence/v1") ||
+            statement is not { SdkClosureComplete: false,
                 Admission: "NotAdmitted", Raw.Length: > 0 and <= 4096 } ||
             !Encoding.UTF8.GetBytes(binding.GetRawText()).AsSpan().SequenceEqual(report) ||
             statement.BindingSha256 != Convert.ToHexStringLower(SHA256.HashData(report)) ||

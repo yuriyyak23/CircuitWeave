@@ -31,6 +31,9 @@ public sealed record HardwareVariantResult(CompilerStageGraph Stages,
 /// <summary>Structural preflight only. A null refusal still requires physical lowering.</summary>
 public sealed record TemporalChoice(string Opcode, int Issues, string? Refusal);
 
+public sealed record TemporalExploration(ImmutableArray<TemporalChoice> Choices,
+    ImmutableArray<(string Opcode, CompilationResult<ClockedCompilationOutcome> Result)> Variants);
+
 public enum HardwareClockedVariantKind { FixedPipeline, Temporal, TransactionFsm }
 public sealed record HardwareClockedVariantSelection(HardwareClockedVariantKind Kind, string? TemporalUnit = null);
 
@@ -150,10 +153,17 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
         return new(null, await CompileScalarClockedVariantAsync(graph, request, selection, token).ConfigureAwait(false));
     }
 
+    /// <summary>SDK-only temporal selections. The Studio v1 inventory stays single-opcode.</summary>
+    public static ImmutableArray<string> TemporalSelections => [.. TemporalOpcodes, TemporalAllocation.SharedLogic];
+
     public static ImmutableArray<string> TemporalOpcodes => TemporalAllocation.SupportedOpcodes;
 
     public static ImmutableArray<TemporalChoice> DescribeTemporal(HardwareSemanticGraph graph,
-        int maximumEnabledEdges, CancellationToken token = default)
+        int maximumEnabledEdges, CancellationToken token = default) =>
+        DescribeTemporal(graph, maximumEnabledEdges, false, token);
+
+    private static ImmutableArray<TemporalChoice> DescribeTemporal(HardwareSemanticGraph graph,
+        int maximumEnabledEdges, bool mixed, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(graph);
         token.ThrowIfCancellationRequested();
@@ -166,6 +176,8 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             if (node is HwOperationNode op && TemporalAllocation.Supports(op.Opcode))
                 counts[op.Opcode] = counts.GetValueOrDefault(op.Opcode) + 1;
         }
+        if (mixed && counts.TryGetValue("and", out int andCount) && counts.TryGetValue("or", out int orCount))
+            counts.Add(TemporalAllocation.SharedLogic, checked(andCount + orCount));
         return [.. counts.OrderBy(pair => pair.Value).ThenBy(pair => pair.Key, StringComparer.Ordinal)
             .Select(pair => new TemporalChoice(pair.Key, pair.Value, pair.Value switch
             {
@@ -174,6 +186,28 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                 _ when pair.Value + 2 > maximumEnabledEdges => "enabledEdgeBoundExceeded",
                 _ => null
             }))];
+    }
+
+    /// <summary>Collect structural decisions and their actual lowering results from
+    /// one scan of the admitted graph. Empty eligibility is a completed refusal.</summary>
+    public Task<TemporalExploration> ExploreTemporalReportAsync(HardwareSemanticGraph graph,
+        HardwareVariantRequest request, int maximumEnabledEdges, CancellationToken token = default) =>
+        ExploreTemporalCoreAsync(graph, request, maximumEnabledEdges, false, token);
+
+    public Task<TemporalExploration> ExploreMixedTemporalAsync(HardwareSemanticGraph graph,
+        HardwareVariantRequest request, int maximumEnabledEdges, CancellationToken token = default) =>
+        ExploreTemporalCoreAsync(graph, request, maximumEnabledEdges, true, token);
+
+    private async Task<TemporalExploration> ExploreTemporalCoreAsync(HardwareSemanticGraph graph,
+        HardwareVariantRequest request, int maximumEnabledEdges, bool mixed, CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var choices = DescribeTemporal(graph, maximumEnabledEdges, mixed, token);
+        var rows = ImmutableArray.CreateBuilder<(string, CompilationResult<ClockedCompilationOutcome>)>();
+        await foreach (var row in LowerTemporalAsync(graph, request, choices, token).ConfigureAwait(false))
+            rows.Add(row);
+        token.ThrowIfCancellationRequested();
+        return new(choices, rows.ToImmutable());
     }
 
     /// <summary>Enumerate single-unit implementations in ascending enabled-edge cost.
@@ -185,16 +219,26 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
         ArgumentNullException.ThrowIfNull(graph);
         ArgumentNullException.ThrowIfNull(request);
         token.ThrowIfCancellationRequested();
-        var choices = DescribeTemporal(graph, maximumEnabledEdges, token).Where(c => c.Refusal is null).ToArray();
+        var choices = DescribeTemporal(graph, maximumEnabledEdges, token);
+        if (!choices.Any(choice => choice.Refusal is null))
+            throw new InvalidDataException("No repeated supported opcode fits the requested temporal edge bound.");
+        await foreach (var row in LowerTemporalAsync(graph, request, choices, token).ConfigureAwait(false))
+            yield return row;
+    }
+
+    private async IAsyncEnumerable<(string Opcode, CompilationResult<ClockedCompilationOutcome> Result)>
+        LowerTemporalAsync(HardwareSemanticGraph graph, HardwareVariantRequest request,
+            ImmutableArray<TemporalChoice> choices,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken token)
+    {
         // One private, pre-allocation transaction per enumeration. Each opcode
         // still gets its own freeze, validation, physical implementation and run.
         Task<HwValidationResult>? prepared = null;
         Task<HwValidationResult> Prepare(HwDesign design) => prepared ??=
             scheduling.BuildScalarTransactionAsync(design, request.Constraints, request.ModuleName, false, token);
-        if (choices.Length == 0)
-            throw new InvalidDataException("No repeated supported opcode fits the requested temporal edge bound.");
         foreach (var choice in choices)
         {
+            if (choice.Refusal is not null) continue;
             token.ThrowIfCancellationRequested();
             var result = await CompileScalarClockedVariantAsync(graph, request,
                 new(HardwareClockedVariantKind.Temporal, choice.Opcode), token, Prepare).ConfigureAwait(false);
@@ -238,7 +282,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
         else if (selection.Kind switch
         {
             HardwareClockedVariantKind.TransactionFsm => selection.TemporalUnit is not null,
-            HardwareClockedVariantKind.Temporal => !TemporalAllocation.Supports(selection.TemporalUnit),
+            HardwareClockedVariantKind.Temporal => !TemporalAllocation.SupportsSelection(selection.TemporalUnit),
             _ => true
         })
             validation = Refuse("Expected a transaction FSM or an explicitly qualified shared temporal unit.");
@@ -463,7 +507,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             if (resumeStageSha256 is not null)
             {
                 if (graph.Resume is { } restored && restored.Digest == resumeStageSha256 &&
-                    ReferenceEquals(restored.StoreIdentity, stageStore!.InstanceIdentity))
+                    !stageStore!.RequireRetainedOwnership && ReferenceEquals(restored.StoreIdentity, stageStore.InstanceIdentity))
                     (prior, checkpoint) = (restored.Stages, restored.Payload);
                 else
                 {

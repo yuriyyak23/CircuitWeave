@@ -6,7 +6,13 @@ namespace CircuitWeave.Orchestration;
 
 public sealed record TemporalBinding(string LogicalOperationId, string PhysicalOperationId,
     string FunctionalUnitId, int IssuePhase, string SlotRegister, ImmutableArray<string> Operands,
-    HwSourceOrigin? Origin);
+    HwSourceOrigin? Origin)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? LogicalOpcode { get; internal init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? DecodedValue { get; internal init; }
+}
 
 public sealed record TemporalArchitecture(string SourceDesignDigest, string Opcode,
     HwTimingContract Timing, ImmutableArray<TemporalBinding> Bindings)
@@ -70,30 +76,49 @@ internal static class TemporalHardwareMaterializer
             nodes.Add(Register(id, port.Type, Hold(id, 0, port.Name, port.Type)));
         }
 
+        // De Morgan encoding keeps the shared AND and its slot timing unchanged.
+        // OR slots contain the complement and are decoded before any consumer.
+        bool mixed = opcode == TemporalAllocation.SharedLogic;
+        if (mixed)
+            nodes.Add(new HwConstantNode("cw_ones", operations[0].ResultType,
+                new string('1', operations[0].ResultType.Width)));
+        string Invert(string id, string signal)
+        {
+            nodes.Add(new HwOperationNode(id, "xor", [signal, "cw_ones"], operations[0].ResultType));
+            return id;
+        }
         for (int i = 0; i < operations.Length; i++)
         {
             var op = operations[i];
             string slot = $"cw_slot_{i + 1}";
-            substitutions.Add(op.Id, slot);
+            string decoded = mixed && op.Opcode == "or" ? Invert($"cw_decode_{i + 1}", slot) : slot;
+            substitutions.Add(op.Id, decoded);
             string writeback = Hold(slot, i + 1, unit, op.ResultType);
             nodes.Add(Register(slot, op.ResultType, writeback, op.Origin));
-            bindings.Add(new(op.Id, unit, unit, i + 1, slot, [.. op.Operands], op.Origin));
+            bindings.Add(new(op.Id, unit, unit, i + 1, slot, [.. op.Operands], op.Origin)
+                { LogicalOpcode = mixed ? op.Opcode : null, DecodedValue = mixed ? decoded : null });
         }
 
         // At the issue edge all earlier slots are stable, including across stalls.
         string Steer(int operand)
         {
-            string value = Map(operations[^1].Operands[operand]);
+            string Input(int phase)
+            {
+                var operation = operations[phase];
+                string input = Map(operation.Operands[operand]);
+                return mixed && operation.Opcode == "or" ? Invert($"cw_encode_{phase + 1}_{operand}", input) : input;
+            }
+            string value = Input(operations.Length - 1);
             for (int i = operations.Length - 2; i >= 0; i--)
             {
                 string id = $"cw_select_{operand}_{i + 1}";
-                nodes.Add(new HwMuxNode(id, Phase(i + 1), Map(operations[i].Operands[operand]),
+                nodes.Add(new HwMuxNode(id, Phase(i + 1), Input(i),
                     value, operations[i].ResultType));
                 value = id;
             }
             return value;
         }
-        nodes.Add(new HwOperationNode(unit, opcode, [Steer(0), Steer(1)], operations[0].ResultType));
+        nodes.Add(new HwOperationNode(unit, mixed ? "and" : opcode, [Steer(0), Steer(1)], operations[0].ResultType));
         var reserved = module.Ports.Select(p => p.Name).Concat(module.Nodes.Select(n => n.Id))
             .ToHashSet(StringComparer.Ordinal);
         if (reserved.Contains(HwClockedProfiles.ValidOutput) ||

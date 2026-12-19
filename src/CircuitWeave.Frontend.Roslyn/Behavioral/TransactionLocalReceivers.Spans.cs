@@ -26,12 +26,34 @@ internal sealed partial class TransactionLocalReceivers
         var core = compilation.GetSpecialType(SpecialType.System_Byte).ContainingAssembly;
         var mutable = core.GetTypeByMetadataName("System.Span`1");
         var immutable = core.GetTypeByMetadataName("System.ReadOnlySpan`1");
-        static InvalidDataException Invalid() => new("Expected an immutable local byte span or constant forward range.");
+        static InvalidDataException Invalid() => new("Expected an immutable local byte span or constant bounded range.");
+        // Depending on the language version Roslyn reports the framework
+        // conversion as an intrinsic or as Span<T>.op_Implicit.
+        static bool FrameworkView(IConversionOperation conversion) =>
+            conversion.OperatorMethod is null ||
+            conversion.OperatorMethod is { Name: "op_Implicit", IsStatic: true, Parameters.Length: 1 } method &&
+            SymbolEqualityComparer.Default.Equals(method.ContainingType, conversion.Operand.Type) &&
+            SymbolEqualityComparer.Default.Equals(method.Parameters[0].Type, conversion.Operand.Type) &&
+            SymbolEqualityComparer.Default.Equals(method.ReturnType, conversion.Type);
+
         static int Endpoint(IOperation? value)
         {
             if (value is IConversionOperation { IsImplicit: true, Operand: var operand }) value = operand;
             return value?.ConstantValue is { HasValue: true, Value: int n } && n is >= 0 and <= RamAllocationPlan.MaximumBankElements
                 ? n : throw Invalid();
+        }
+        static int RangeEndpoint(IOperation value, int? length)
+        {
+            // A from-end index needs a known extent. Roslyn represents the
+            // caret as a unary operation without a scalar constant value.
+            if (value is IUnaryOperation { OperatorKind: UnaryOperatorKind.Hat,
+                OperatorMethod: null, IsLifted: false } unary)
+            {
+                int distance = Endpoint(unary.Operand);
+                int extent = length ?? throw Invalid();
+                return distance <= extent ? extent - distance : throw Invalid();
+            }
+            return Endpoint(value);
         }
         static SpanView Window(SpanView parent, int start, int end)
         {
@@ -59,17 +81,25 @@ internal sealed partial class TransactionLocalReceivers
             else if (source is ILocalReferenceOperation copy && SpanOf(copy.Local) is { } copied &&
                 SymbolEqualityComparer.Default.Equals(copy.Type, type))
                 view = copied;
+            else if (readOnly && source is IConversionOperation
+                { IsImplicit: true, Operand: ILocalReferenceOperation mutableSource } readOnlyConversion &&
+                FrameworkView(readOnlyConversion) &&
+                SpanOf(mutableSource.Local) is { ReadOnly: false } mutableView &&
+                mutableSource.Type is INamedTypeSymbol mutableSourceType &&
+                SymbolEqualityComparer.Default.Equals(mutableSourceType.OriginalDefinition, mutable) &&
+                SymbolEqualityComparer.Default.Equals(source.Type, type))
+                view = mutableView with { ReadOnly = true };
             else if (source is IImplicitIndexerReferenceOperation { Instance: ILocalReferenceOperation parent,
                 Argument: IRangeOperation range, IndexerSymbol: IMethodSymbol { Name: "Slice" } slice } &&
                 SymbolEqualityComparer.Default.Equals(slice.ContainingType, type) &&
                 SpanOf(parent.Local) is { } prior && prior.ReadOnly == readOnly)
             {
-                int start = range.LeftOperand is null ? 0 : Endpoint(range.LeftOperand);
+                int start = range.LeftOperand is null ? 0 : RangeEndpoint(range.LeftOperand, prior.Length);
                 // An omitted end is provable only for a view whose length was
                 // already fixed by a preceding slice.
                 int end = range.RightOperand is null
                     ? prior.Length ?? throw Invalid()
-                    : Endpoint(range.RightOperand);
+                    : RangeEndpoint(range.RightOperand, prior.Length);
                 view = Window(prior, start, end);
             }
             else if (source is IInvocationOperation
@@ -108,6 +138,9 @@ internal sealed partial class TransactionLocalReceivers
             if (local.Parent is IInvocationOperation sliceCall && spanSlices.Contains(sliceCall) &&
                     ReferenceEquals(sliceCall.Instance, local) ||
                 local.Parent is IPropertyReferenceOperation access && IsSpanIndex(access) ||
+                local.Parent is IConversionOperation { IsImplicit: true,
+                    Parent: IVariableInitializerOperation { Parent: IVariableDeclaratorOperation convertedCopy } } converted
+                    && FrameworkView(converted) && spans.ContainsKey(convertedCopy.Symbol) ||
                 local.Parent is IVariableInitializerOperation { Parent: IVariableDeclaratorOperation copy }
                     && spans.ContainsKey(copy.Symbol) ||
                 local.Parent is IImplicitIndexerReferenceOperation { Parent: IVariableInitializerOperation

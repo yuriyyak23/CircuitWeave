@@ -19,6 +19,10 @@ public sealed class CompilerStageStore
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
     };
 
+    /// <summary>Require current project ownership even on local cache hits.
+    /// A digest alone establishes content identity, not a retained lease.</summary>
+    public bool RequireRetainedOwnership { get; init; }
+
     internal object InstanceIdentity { get; } = new();
     private readonly string directory;
 
@@ -109,6 +113,8 @@ public sealed class CompilerStageStore
         ArgumentNullException.ThrowIfNull(graph);
         ArgumentNullException.ThrowIfNull(payload);
         token.ThrowIfCancellationRequested();
+        if (RequireRetainedOwnership && (commitRetained is null || openRetained is null))
+            throw new InvalidDataException("The retained workspace requires both publication and ownership callbacks.");
         ValidateGraph(graph);
         if (payload.Length > MaximumEntryBytes * 3 / 4)
             throw new InvalidDataException("Compiler stage payload exceeds its byte budget.");
@@ -244,7 +250,7 @@ public sealed class CompilerStageStore
             CryptographicOperations.FixedTimeEquals(SHA256.HashData(bytes), address);
         long validationStart = System.Diagnostics.Stopwatch.GetTimestamp();
         long hashTicks = validationStart - readEnd;
-        if (!validAddress)
+        if (!validAddress || RequireRetainedOwnership)
         {
             // Recover only from the same authoritative address. Leave a conflicting
             // local file untouched and never fall back on link or size violations.
@@ -252,17 +258,26 @@ public sealed class CompilerStageStore
             var retained = openRetained?.Invoke(manifestSha256, token);
             if (retained is null)
             {
+                token.ThrowIfCancellationRequested();
+                if (RequireRetainedOwnership)
+                    throw new InvalidDataException("Checkpoint is not retained by the current workspace project.");
                 if (bytes is null)
                     throw new FileNotFoundException("Checkpoint is unavailable in the local store and retained project.", path);
                 throw new InvalidDataException("Compiler stage manifest address mismatch.");
             }
             if (retained.Length is < 1 or > MaximumEntryBytes)
                 throw new InvalidDataException("Retained checkpoint exceeds the stage entry budget.");
-            bytes = (byte[])retained.Clone();
+            token.ThrowIfCancellationRequested();
+            if (validAddress)
+            {
+                if (!retained.AsSpan().SequenceEqual(bytes))
+                    throw new InvalidDataException("Workspace checkpoint differs from the local manifest.");
+            }
+            else bytes = (byte[])retained.Clone();
             Interlocked.Increment(ref retainedReads);
-            Interlocked.Add(ref readBytes, bytes.Length);
+            Interlocked.Add(ref readBytes, retained.Length);
             validationStart = System.Diagnostics.Stopwatch.GetTimestamp();
-            if (!CryptographicOperations.FixedTimeEquals(SHA256.HashData(bytes), address))
+            if (!validAddress && !CryptographicOperations.FixedTimeEquals(SHA256.HashData(bytes!), address))
                 throw new InvalidDataException("Retained compiler stage manifest address mismatch.");
         }
         Interlocked.Increment(ref opens);

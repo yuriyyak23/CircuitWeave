@@ -18,19 +18,26 @@ internal static class TemporalAllocation
 
     internal static bool Supports(string? opcode) => opcode is not null && SupportedOpcodes.Contains(opcode);
 
+    internal const string SharedLogic = "and,or";
+
+    internal static bool SupportsSelection(string? selection) => selection == SharedLogic || Supports(selection);
+
     internal static ImmutableArray<HwOperationNode> Bind(HwModule module, string opcode, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(module);
         token.ThrowIfCancellationRequested();
         if (module.Instances.Count != 0 || module.Contract?.Kind != HwModuleKind.Clocked ||
-            !Supports(opcode))
+            !SupportsSelection(opcode))
             throw new InvalidDataException("Temporal allocation requires a standalone clocked module and a supported binary opcode.");
 
+        bool Matches(string operation) => opcode == SharedLogic ? operation is "and" or "or" : operation == opcode;
         var selected = module.Nodes.OfType<HwOperationNode>()
-            .Where(node => string.Equals(node.Opcode, opcode, StringComparison.Ordinal))
+            .Where(node => Matches(node.Opcode))
             .OrderBy(node => node.Id, StringComparer.Ordinal).ToArray();
+        if (opcode == SharedLogic && selected.Select(op => op.Opcode).Distinct().Count() != 2)
+            throw new InvalidDataException("Mixed logic requires both AND and OR in the same transaction.");
         if (selected.Length is < 2 or > 16)
-            throw new InvalidDataException("Temporal allocation requires between 2 and 16 operations for one opcode.");
+            throw new InvalidDataException("Temporal allocation requires between 2 and 16 operations in one unit.");
         if (selected.Any(node => node.Operands.Count != 2 || node.Overflow != HwOverflowMode.Wrap ||
                 node.Faults != HwFaultSemantics.None || node.ResultType is null))
             throw new InvalidDataException("Temporal allocation supports only binary, wrapping, no-fault operations.");
@@ -80,7 +87,7 @@ internal static class TemporalAllocation
                 if (visited.Contains(signal)) return;
                 if (!active.Add(signal)) throw new InvalidDataException("Temporal allocation found a combinational dependency cycle.");
                 if (node is HwOperationNode ancestor && ancestor.Id != operation.Id &&
-                    string.Equals(ancestor.Opcode, opcode, StringComparison.Ordinal))
+                    Matches(ancestor.Opcode))
                     ancestors.Add(ancestor.Id);
                 if (drivers.TryGetValue(signal, out var inputs))
                     foreach (var input in inputs) Visit(input);

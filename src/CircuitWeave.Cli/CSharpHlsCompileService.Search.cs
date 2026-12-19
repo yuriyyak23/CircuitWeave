@@ -75,11 +75,13 @@ internal sealed partial class CSharpHlsCompileService
     {
         List<object> variants = [];
         bool feasible = false;
-        var choices = HardwareVariantCompiler.DescribeTemporal(graph, maximumEnabledEdges, _token);
-        bool hasChoices = choices.Any(choice => choice.Refusal is null);
+        var report = await compiler.ExploreTemporalReportAsync(graph, request, maximumEnabledEdges, _token)
+            .ConfigureAwait(false);
+        var choices = report.Choices;
+        bool hasChoices = !report.Variants.IsEmpty;
         if (hasChoices)
         {
-            await foreach (var (opcode, result) in compiler.ExploreTemporalAsync(graph, request, maximumEnabledEdges, _token))
+            foreach (var (opcode, result) in report.Variants)
             {
                 _token.ThrowIfCancellationRequested();
                 if (result.RequestSha256 != request.Constraints.RequestSha256 || result.SnapshotSha256 != request.SnapshotSha256)
@@ -87,7 +89,10 @@ internal sealed partial class CSharpHlsCompileService
                 feasible |= result.Outcome == CompilerOutcome.CandidateOnly;
                 variants.Add(new
                 {
-                    opcode, result.Invocation, status = result.Outcome.ToString(), result.Diagnostics,
+                    opcode, result.Invocation, status = result.Outcome.ToString(),
+                    diagnostics = result.Diagnostics.Length <= 256 ? result.Diagnostics :
+                        result.Diagnostics.Take(255).Append(new("CWHLS2018", CircuitWeave.Contracts.HwDiagnosticSeverity.Warning,
+                            $"{result.Diagnostics.Length - 255} additional diagnostics omitted by the report limit.")).ToImmutableArray(),
                     result.HwirSha256, architecture = result.Profile.Candidate?.Temporal,
                     slotReservation = result.Profile.Candidate?.Temporal?.SlotReservation,
                     partialHwir = result.Profile.PartialHwir?.HwirSha256

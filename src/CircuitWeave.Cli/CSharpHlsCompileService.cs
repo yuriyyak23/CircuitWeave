@@ -467,7 +467,7 @@ internal sealed partial class CSharpHlsCompileService
             var checkpointStore = stagePath is null ? null : retainedStages is null
                 ? new CompilerStageStore(stagePath)
                 : new CompilerStageStore(stagePath, retainedStages.CommitRetained, retainedStages.OpenRetained)
-                { FindWorkspaceCheckpoints = retainedStages.FindCheckpoints };
+                { FindWorkspaceCheckpoints = retainedStages.FindCheckpoints, RequireRetainedOwnership = true };
             if (retainedStages is not null && optional.ContainsKey("--bridge-collect"))
                 checkpointStore!.CollectRetainedCopies(retainedStages.WithRetained, _token);
 

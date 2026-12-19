@@ -44,6 +44,12 @@ public sealed class HardwareCompiler
         string wrapperModule, CancellationToken token = default) =>
         clocked.LowerElasticAsync(compilation, request, snapshot, wrapperModule, token);
 
+    /// <summary>One extra tuple register with independent downstream backpressure.
+    /// Only a validated, emitted fixed pipeline can supply the core.</summary>
+    public Task<ElasticPipelineCandidate> LowerBufferedElasticAsync<T>(CompilationResult<T> compilation,
+        string wrapperModule, CancellationToken token = default) =>
+        clocked.LowerElasticAsync(compilation, request, snapshot, wrapperModule, token, registeredOutput: true);
+
     public HardwareCompiler(string requestSha256, string snapshotSha256, IHardwareFrontend frontend,
         IManagedWorkScheduler work, Func<HwValidatedDesign, string> emitSystemVerilog)
     {
@@ -468,6 +474,39 @@ public sealed class HardwareCompiler
         HardwareVariantCompiler.RequirePrefix(HardwareVariantCompiler.SemanticStages(graph), entry.Graph);
         graph.Resume = (store.InstanceIdentity, resumeSha256, entry.Graph, payload);
         return graph;
+    }
+
+    /// <summary>Resolve an independently retained BIR key from a previous stage graph.
+    /// No source projection or implicit rebuild on a miss. An invalid or ambiguous
+    /// response is an error. Reuse the returned address as the variant resume pin.</summary>
+    public (HardwareSemanticGraph Graph, string CheckpointSha256)? FindScalarBir(
+        ImmutableArray<ScheduleRootSource> roots, CompilerStageStore store, CompilerStageKey bir,
+        CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        RequireRoots(roots);
+        token.ThrowIfCancellationRequested();
+        if (bir is not { Step: CompilerStep.Bir, Dependencies.IsDefault: false } ||
+            bir.Dependencies is not [var parent] ||
+            !HardwareBuildSession.IsSha256(parent) || !HardwareBuildSession.IsSha256(bir.Digest))
+            throw new InvalidDataException("Expected a single-parent scalar BIR key.");
+        CompilerStageGraph semantic = new([new(CompilerStep.Semantic, parent, []), bir]);
+        var matches = store.Discover(semantic, CompilerStep.Bir, token)
+            .Where(item => item.Graph.Keys[^1].Step == CompilerStep.Bir).Take(2).ToArray();
+        token.ThrowIfCancellationRequested();
+        if (matches.Length > 1)
+            throw new InvalidDataException("Compatible scalar BIR discovery is ambiguous.");
+        if (matches.Length == 0) return null;
+        var match = matches[0];
+        var checkpoint = HardwareVariantCompiler.ReadCheckpoint(match.Graph, match.Payload);
+        HardwareVariantCompiler.RequirePrefix(semantic, match.Graph);
+        if (checkpoint.Semantic is not { Length: > 0 } retained)
+            throw new InvalidDataException("Discovered scalar BIR has no semantic checkpoint.");
+        var recovered = SemanticCheckpointCodec.Decode(retained, roots, token);
+        HardwareVariantCompiler.RequirePrefix(HardwareVariantCompiler.SemanticStages(recovered), match.Graph);
+        recovered.Resume = (store.InstanceIdentity, match.Address, match.Graph, checkpoint);
+        token.ThrowIfCancellationRequested();
+        return (recovered, match.Address);
     }
 
     private void RequireRoots(ImmutableArray<ScheduleRootSource> roots)

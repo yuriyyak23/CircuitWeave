@@ -159,8 +159,9 @@ internal sealed class HardwareBridgeStageRetention : IDisposable
     public byte[]? OpenRetained(string manifest, CancellationToken token)
     {
         byte[]? result = null;
-        WithRetained(manifest, payload => result = payload, token);
-        return result;
+        bool owned = WithRetained(manifest, payload => result = payload, token);
+        token.ThrowIfCancellationRequested();
+        return owned ? result : null;
     }
 
     public void Dispose()

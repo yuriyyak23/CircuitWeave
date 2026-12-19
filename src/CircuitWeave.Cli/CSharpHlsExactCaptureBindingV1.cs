@@ -72,7 +72,8 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                     "--generator-request-pins-sha256" or "--sdk-import-closure" or
                     "--sdk-import-closure-sha256" or "--sdk-input-manifest" or "--sdk-input-manifest-sha256" or
                     "--sdk-build-run-id" or "--evaluation-csc-binding" or "--evaluation-csc-binding-sha256") &&
-                    !ExecutionOptions.Contains(args[i], StringComparer.Ordinal) || !options.TryAdd(args[i], args[i + 1]))
+                    !ExecutionOptions.Contains(args[i], StringComparer.Ordinal) &&
+                    !ScopeOptions.Contains(args[i], StringComparer.Ordinal) || !options.TryAdd(args[i], args[i + 1]))
                     throw new ArgumentException("Unknown, duplicated or valueless exact-capture-bind option.");
             }
             foreach (string required in new[] { "--evaluation", "--evaluation-sha256", "--contract", "--contract-sha256", "--evidence-root",
@@ -85,6 +86,8 @@ internal static partial class CSharpHlsExactCaptureBindingV1
             bool closurePathSupplied = closureOptions.Any(options.ContainsKey);
             bool cscBinding = options.ContainsKey("--evaluation-csc-binding");
             bool execution = ExecutionOptions.Any(options.ContainsKey);
+            if (ScopeOptions.Any(options.ContainsKey) && (!execution || !ScopeOptions.All(options.ContainsKey)))
+                throw new ArgumentException("Scoped review requires all host scope pins and the complete observer bundle.");
             if (execution && (!cscBinding || !ExecutionOptions.All(options.ContainsKey)))
                 throw new ArgumentException("Execution review requires a pinned Csc binding and all observer inputs.");
             if (cscBinding != options.ContainsKey("--evaluation-csc-binding-sha256") || cscBinding && !closurePathSupplied)
@@ -134,12 +137,18 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                     CSharpHlsSdkImportClosureV1Reader.CorrelateCsc(report, closureBytes, requestBytes, parsed.Request,
                         options["--sdk-build-run-id"], options["--capture-sha256"].ToLowerInvariant(),
                         options["--request-sha256"].ToLowerInvariant(), closure.ManifestSha256);
-                    if (execution) ReviewExecution(options, report, closureBytes);
+                    if (execution) ReviewExecution(options, report, closureBytes, parsed.SnapshotDigest);
                 }
+                // Both signed statement versions explicitly assert NotAdmitted
+                // and an incomplete closure. Review can never authorize output.
+                if (execution && closure.SdkClosureComplete)
+                    throw new InvalidDataException("Observer statement contradicts a complete SDK closure.");
                 if (reportedComplete != closure.SdkClosureComplete)
                     throw new InvalidDataException("Evaluation and pinned graph disagree on SDK closure completeness.");
                 if (!closure.SdkClosureComplete)
-                    throw new InvalidDataException((execution ? "Observer signature and interval correlated. Authority not established. " : "") +
+                    throw new InvalidDataException((options.ContainsKey("--observer-attempt-id")
+                        ? "Observer signature, invocation scope and interval correlated. Authority not established. "
+                        : execution ? "Observer signature and interval correlated. Authority not established. " : "") +
                         "DiagnosticOnly sdkClosureComplete=false. Missing " +
                         string.Join(", ", closure.RemainingEvidence));
             }
