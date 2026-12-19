@@ -162,6 +162,8 @@ public sealed record CompilerStageGraph(ImmutableArray<CompilerStageKey> Keys)
     public ImmutableArray<CompilerStep> InvalidatedBy(CompilerStageGraph next)
     {
         ArgumentNullException.ThrowIfNull(next);
+        Validate();
+        next.Validate();
         // A stage is reusable only when its full key and dependency chain match.
         // Report invalidation in pipeline order so callers can drop downstream state.
         var old = Keys.ToDictionary(key => key.Step);

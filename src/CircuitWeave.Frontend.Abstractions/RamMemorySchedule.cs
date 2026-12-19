@@ -100,7 +100,7 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
 
     // Check the physical reservation table before using its cycle indices in
     // readiness arithmetic. Full BIR replay additionally verifies completeness.
-    internal bool MatchesReservations(RamAllocationPlan plan)
+    internal bool MatchesReservations(Span<int> readCycles)
     {
         var regions = new Dictionary<int, string>();
         var ports = new FunctionalUnitReservation.Calendar();
@@ -125,6 +125,7 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
                 var key = (phase, access.Bank);
                 if (access.Lane != 0 || access.Cycle < nextRead.GetValueOrDefault(key)) return false;
                 nextRead[key] = binding.ReadyCycle(access.Cycle);
+                readCycles[phase] = Math.Max(readCycles[phase], nextRead[key]);
             }
             else
             {
@@ -134,8 +135,6 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
             }
         }
         if (regions.Values.Distinct(StringComparer.Ordinal).Count() != regions.Count) return false;
-        foreach (var write in Accesses)
-            if (write.OutputVersion.HasValue && write.Cycle != plan.CommitOffset(write.Phase)) return false;
         foreach (var edge in Dependencies)
         {
             if (edge is null || (uint)edge.From >= Accesses.Length || (uint)edge.To >= Accesses.Length) return false;
@@ -193,6 +192,7 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
         // This keeps malformed producer references and oversized snapshots from
         // consuming allocator work or changing the canonical emitted order.
         int accessCount = 0;
+        var demand = new Dictionary<(int Phase, int Bank), int>();
         var sourceOrders = new HashSet<(int Phase, int Order)>();
         var readOrders = new HashSet<(int Phase, int Order)>();
         foreach (var bank in banks)
@@ -214,6 +214,11 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
                         access.RequiredReadOrders.Any(order => order < 0 || order >= access.Order)))
                     throw new InvalidDataException("Invalid RAM access order or producer reference.");
                 if (!access.IsWrite) readOrders.Add((access.Phase, access.Order));
+                else
+                {
+                    var key = (access.Phase, bank.Ordinal);
+                    demand[key] = demand.GetValueOrDefault(key) + 1;
+                }
             }
         }
         foreach (var bank in banks)
@@ -224,7 +229,15 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
                     access.RequiredReadOrders.Any(order => !readOrders.Contains((access.Phase, order))))
                     throw new InvalidDataException("Memory dependency is not a preceding read in the same phase.");
             }
-        var rows = ImmutableArray.CreateBuilder<RamScheduledMemoryAccess>();
+        // All writes to one bank in a phase commit together. Their lane demand
+        // is known before placing a single read or reserving any functional unit.
+        foreach (var ((phase, bank), count) in demand.OrderBy(x => x.Key.Phase).ThenBy(x => x.Key.Bank))
+            if (count > policy.WritePorts)
+                throw new RamCapacityUnavailableException($"Bank {bank}, phase {phase} needs more atomic write lanes.")
+                {
+                    AtomicWriteDemand = new(bank, phase, count, policy.WritePorts)
+                };
+        var rows = ImmutableArray.CreateBuilder<RamScheduledMemoryAccess>(accessCount);
         // One next-free cycle per independent backing region. A producer in
         // another bank delays issue only when its registered data is required.
         foreach (var group in banks.SelectMany(b => b.Accesses.Select(a => (Bank: b, Access: a)))
@@ -269,11 +282,7 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
                 if (!write.OutputVersion.HasValue) continue;
                 var port = new FunctionalUnitReservation("write/" + write.Region, policy.WritePorts, 0, 0, 1, 1, null);
                 if (!calendar.TryPlace(port, commit, commit, token, out _, out int lane))
-                    throw new RamCapacityUnavailableException($"Bank {write.Bank}, phase {write.Phase} needs more atomic write lanes.")
-                    {
-                        AtomicWriteDemand = new(write.Bank, write.Phase,
-                            group.Count(row => row.Bank.Ordinal == write.Bank && row.Access.IsWrite), policy.WritePorts)
-                    };
+                    throw new InvalidDataException("Atomic write calendar differs from the admitted bank demand.");
                 rows[i] = write with { Cycle = commit, Lane = lane };
             }
         }

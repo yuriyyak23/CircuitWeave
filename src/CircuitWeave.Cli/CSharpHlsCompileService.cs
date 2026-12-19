@@ -368,7 +368,8 @@ internal sealed partial class CSharpHlsCompileService
             if (hasAnyPolicyOption)
                 return await RefuseUnestablishedPolicyAsync(optional, requestSha256, parsed.SnapshotDigest!,
                     producerImageSha256, producerSourceSnapshotSha256, request.ProfileId).ConfigureAwait(false);
-            var captureSupplements = ReadCaptureReceipt(optional, bytes, requestSha256, request, transition is not null, segmented);
+            var bridgeIdentity = ReadBridgeIdentity(optional, bytes, request, transition is not null, segmented);
+            var captureSupplements = ReadCaptureReceipt(optional, requestSha256, request, bridgeIdentity);
             bool hasGeneratorAttestations = request.Snapshot.GeneratorAttestation is not null ||
                 ContainsProjectAttestations(request.Snapshot.ProjectReferences);
             if (sandboxPath is not null && request.Snapshot.GeneratorAttestation is null)
@@ -480,7 +481,8 @@ internal sealed partial class CSharpHlsCompileService
             if (schedule is not null && (parsed.PackedTransition is not null || parsed.RamTransition is not null ||
                 transition is not null || isolatedRtl))
                 throw new InvalidDataException("A retained schedule requires a scalar pinned root.");
-            using var retainedStages = HardwareBridgeStageRetention.Open(optional, stagePath, requestSha256, _token);
+            using var retainedStages = HardwareBridgeStageRetention.Open(optional, stagePath, requestSha256,
+                request.CaptureSha256, bridgeIdentity?.Snapshot, bridgeIdentity?.Graph, _token);
             var checkpointStore = stagePath is null ? null : retainedStages is null
                 ? new CompilerStageStore(stagePath)
                 : new CompilerStageStore(stagePath, retainedStages.CommitRetained, retainedStages.OpenRetained)

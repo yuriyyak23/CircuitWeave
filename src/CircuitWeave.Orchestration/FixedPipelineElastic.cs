@@ -47,8 +47,10 @@ public sealed class ElasticHandshakePlan
     public string EnablePort { get; }
     public string ResetPort { get; }
     public ImmutableArray<HwPortContract> Ports { get; }
-    public bool RegisteredOutput { get; internal init; }
-    public int LatencyEnabledEdges => ValidStages.Length + (RegisteredOutput ? 1 : 0);
+    /// <summary>Number of independently stalled result tuple registers after the core.</summary>
+    public int OutputStages { get; internal init; }
+    public bool RegisteredOutput => OutputStages != 0;
+    public int LatencyEnabledEdges => ValidStages.Length + OutputStages;
     public int MaximumInflight => LatencyEnabledEdges;
     /// <summary>Register identifiers in input-to-output order.</summary>
     public ImmutableArray<string> ValidStages { get; }
@@ -60,10 +62,11 @@ internal static class FixedPipelineElastic
     /// All stages advance together. The caller owns storage and publication of both RTL files.</summary>
     internal static ElasticPipelineCandidate Wrap<T>(CompilationResult<T> compilation,
         string request, string snapshot, string wrapperModule, Func<HwValidatedDesign, string> emitCore,
-        CancellationToken token = default, bool registeredOutput = false)
+        CancellationToken token = default, int outputStages = 0)
     {
         ArgumentNullException.ThrowIfNull(compilation);
         token.ThrowIfCancellationRequested();
+        if (outputStages is < 0 or > 16) throw new ArgumentOutOfRangeException(nameof(outputStages));
         var (candidate, design) = compilation.OpenClockedPublication(request, snapshot);
         if (candidate.CopyRtl() is not { Length: > 0 } bytes || candidate.RtlSha256 is not { } coreRtlSha256)
             throw new InvalidDataException("Elastic lowering requires a complete emitted pipeline candidate.");
@@ -121,7 +124,7 @@ internal static class FixedPipelineElastic
                 new HwPortContract("out_ready", HwPortDirection.Input, new(1),
                     ClockDomain: port[HwClockedProfiles.ValidOutput].ClockDomain),
                 new HwPortContract("in_ready", HwPortDirection.Output, new(1),
-                    ClockDomain: port[HwClockedProfiles.ValidInput].ClockDomain)]) { RegisteredOutput = registeredOutput };
+                    ClockDomain: port[HwClockedProfiles.ValidInput].ClockDomain)]) { OutputStages = outputStages };
 
         static string Escape(string id) => "\\" + id + " ";
         string Declaration(HwPortContract p) =>
@@ -139,7 +142,7 @@ internal static class FixedPipelineElastic
         text.AppendLine($"  logic {internalValid};");
         var wires = new Dictionary<string, string>(StringComparer.Ordinal);
         string outputValid = internalValid, downstream = "out_ready";
-        if (registeredOutput)
+        if (outputStages != 0)
         {
             if (module.Ports.Where(p => p.Kind == HwSignalKind.Clock && p.Direction == HwPortDirection.Input)
                     .ToArray() is not [var clock] || clock.Type.Width != 1 ||
@@ -147,32 +150,51 @@ internal static class FixedPipelineElastic
                 throw new InvalidDataException("A registered elastic output requires one common clock.");
             string prefix = "cw_buffer_";
             while (port.Keys.Any(name => name.StartsWith(prefix, StringComparison.Ordinal))) prefix += "_";
-            outputValid = prefix + "full";
-            downstream = prefix + "ready";
-            text.AppendLine($"  logic {outputValid}, {downstream};");
-            text.AppendLine($"  assign {downstream} = !{outputValid} || out_ready;");
-            foreach (var p in module.Ports.Where(p => p.Direction == HwPortDirection.Output &&
-                         p.Name != HwClockedProfiles.ValidOutput))
+            var payload = module.Ports.Where(p => p.Direction == HwPortDirection.Output &&
+                p.Name != HwClockedProfiles.ValidOutput).ToArray();
+            if (payload.Length == 0) throw new InvalidDataException("Missing pipeline payload.");
+            string Stage(int index) => index == 0 ? prefix : prefix + "s" + index + "_";
+            string Full(int index) => Stage(index) + "full";
+            string Ready(int index) => Stage(index) + "ready";
+            string Data(int index, int field) => index == outputStages ? Escape(payload[field].Name) : Stage(index) + field;
+            downstream = Ready(0);
+            outputValid = Full(outputStages - 1);
+            for (int stage = 0; stage < outputStages; stage++)
             {
                 token.ThrowIfCancellationRequested();
-                string wire = prefix + wires.Count;
-                wires.Add(p.Name, wire);
-                text.AppendLine($"  logic [{p.Type.Width - 1}:0] {wire};");
+                text.AppendLine($"  logic {Full(stage)}, {Ready(stage)};");
+                if (outputStages == 1)
+                    text.AppendLine($"  assign {downstream} = !{outputValid} || out_ready;");
+                for (int field = 0; field < payload.Length; field++)
+                {
+                    var p = payload[field];
+                    string wire = Data(stage, field);
+                    if (stage == 0) wires.Add(p.Name, wire);
+                    text.AppendLine($"  logic [{p.Type.Width - 1}:0] {wire};");
+                }
             }
-            if (wires.Count == 0) throw new InvalidDataException("Missing pipeline payload.");
-            // One handshake covers the entire result tuple. A blocked buffer
-            // holds every bit while the core may fill an empty final stage.
-            text.AppendLine($"  always_ff @(posedge {Escape(clock.Name)}) begin");
-            text.AppendLine($"    if ({Escape(plan.ResetPort)}) begin");
-            text.AppendLine($"      {outputValid} <= 1'b0;");
-            foreach (var name in wires.Keys) text.AppendLine($"      {Escape(name)} <= '0;");
-            text.AppendLine($"    end else if ({downstream}) begin");
-            text.AppendLine($"      {outputValid} <= {internalValid};");
-            text.AppendLine($"      if ({internalValid}) begin");
-            foreach (var (name, wire) in wires) text.AppendLine($"        {Escape(name)} <= {wire};");
-            text.AppendLine("      end");
-            text.AppendLine("    end");
-            text.AppendLine("  end");
+            // Each slot can replace a departing tuple on the very same edge.
+            // Nonblocking assignments sample the previous slot before it advances.
+            for (int stage = 0; stage < outputStages; stage++)
+            {
+                token.ThrowIfCancellationRequested();
+                string valid = stage == 0 ? internalValid : Full(stage - 1);
+                string nextReady = stage + 1 == outputStages ? "out_ready" : Ready(stage + 1);
+                if (outputStages > 1) text.AppendLine($"  assign {Ready(stage)} = !{Full(stage)} || {nextReady};");
+                text.AppendLine($"  always_ff @(posedge {Escape(clock.Name)}) begin");
+                text.AppendLine($"    if ({Escape(plan.ResetPort)}) begin");
+                text.AppendLine($"      {Full(stage)} <= 1'b0;");
+                for (int field = 0; field < payload.Length; field++)
+                    text.AppendLine($"      {Data(stage + 1, field)} <= '0;");
+                text.AppendLine($"    end else if ({Ready(stage)}) begin");
+                text.AppendLine($"      {Full(stage)} <= {valid};");
+                text.AppendLine($"      if ({valid}) begin");
+                for (int field = 0; field < payload.Length; field++)
+                    text.AppendLine($"        {Data(stage + 1, field)} <= {Data(stage, field)};");
+                text.AppendLine("      end");
+                text.AppendLine("    end");
+                text.AppendLine("  end");
+            }
         }
         text.AppendLine($"  assign {Escape(HwClockedProfiles.ValidOutput)} = {outputValid} && !{Escape(plan.ResetPort)};");
         text.AppendLine($"  assign {internalEnable} = !{internalValid} || {downstream};");

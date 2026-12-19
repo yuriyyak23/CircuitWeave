@@ -59,6 +59,16 @@ internal static partial class CSharpHlsExactCaptureBindingV1
     private sealed record EvaluationEdge(string Kind, string FromNodeId, string ToNodeId,
         string Include, int Order, JsonElement EvaluatedMetadata);
 
+    private static int RefuseGenerator(string? message)
+    {
+        Console.Error.WriteLine(JsonSerializer.Serialize(new
+        {
+            status = "Refused", code = "CWHLS1017",
+            message = message ?? "Invalid generator trust inputs."
+        }));
+        return 2;
+    }
+
     public static int Run(string[] args)
     {
         try
@@ -99,7 +109,7 @@ internal static partial class CSharpHlsExactCaptureBindingV1
             if (closurePathSupplied && !closureOptions.All(options.ContainsKey))
                 throw new ArgumentException("Expected the pinned HB graph, SDK input manifest and independent build run ID.");
             if (!CSharpHlsGeneratorAttestationTrustReaderV1.TryRead(options, out var generatorTrust, out string? trustError))
-                throw new InvalidDataException(trustError);
+                return RefuseGenerator(trustError);
 
             byte[] evaluationBytes = ReadPinned(options["--evaluation"], options["--evaluation-sha256"], 64 * 1024 * 1024, "evaluation sidecar");
             byte[] contractBytes = ReadPinned(options["--contract"], options["--contract-sha256"],
@@ -136,11 +146,19 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                     var report = ReadPinned(options["--evaluation-csc-binding"], options["--evaluation-csc-binding-sha256"],
                         1024 * 1024, "evaluation/Csc binding");
                     var parsed = CSharpHlsRequestReaderV2.Read(requestBytes, options["--request-sha256"]);
+                    if (parsed.Code == "CWHLS1017") return RefuseGenerator(parsed.Message);
                     if (parsed.Status != "Ready" || parsed.Request is null)
                         throw new InvalidDataException(parsed.Code + ": " + parsed.Message);
                     CSharpHlsSdkImportClosureV1Reader.CorrelateCsc(report, closureBytes, requestBytes, parsed.Request,
                         options["--sdk-build-run-id"], options["--capture-sha256"].ToLowerInvariant(),
                         options["--request-sha256"].ToLowerInvariant(), closure.ManifestSha256);
+                    // The diagnostic closure refusal below must not hide missing
+                    // generator observations or unbound independently pinned inputs.
+                    if (CSharpHlsGeneratorAttestationVerifierV1.HasUnconfirmedWithPinnedRequests(
+                        parsed.Request.Snapshot, generatorTrust, generatorTrust?.PinnedSandboxRequests ??
+                            new Dictionary<string, ReadOnlyMemory<byte>>(StringComparer.OrdinalIgnoreCase),
+                        parsed.Request.Configuration))
+                        return RefuseGenerator("Generator observations, signatures or request inventory differ from the captured graph.");
                     if (execution) ReviewExecution(options, report, closureBytes, parsed.SnapshotDigest);
                 }
                 // Both signed statement versions explicitly assert NotAdmitted
@@ -174,6 +192,7 @@ internal static partial class CSharpHlsExactCaptureBindingV1
             if (!generated.RequestBytes.AsSpan().SequenceEqual(requestBytes))
                 throw new InvalidDataException("Supplied request does not match the canonical request generated from the pinned capture and typed context.");
             CSharpHlsRequestResultV2 inspected = CSharpHlsRequestReaderV2.Read(requestBytes, options["--request-sha256"]);
+            if (inspected.Code == "CWHLS1017") return RefuseGenerator(inspected.Message);
             if (inspected.Status != "Ready" || inspected.Request is null)
                 throw new InvalidDataException(inspected.Code + ": " + inspected.Message);
             ValidateCaptureCrosswalk(evaluation, captureBytes, options["--capture-sha256"], options["--evidence-root"]);

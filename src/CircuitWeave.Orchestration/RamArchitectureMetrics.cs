@@ -27,8 +27,16 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
             return strictlyBetter;
         }
 
-        return rows.Where(row => !rows.Any(other => Dominates(other.Costs, row.Costs)))
-            .Select(row => row.Selection).ToArray();
+        // Maintain only the current frontier. Equal-cost implementations remain
+        // distinct, and the final order follows the original inventory.
+        var frontier = new List<int>();
+        for (int i = 0; i < rows.Length; i++)
+        {
+            if (frontier.Any(index => Dominates(rows[index].Costs, rows[i].Costs))) continue;
+            frontier.RemoveAll(index => Dominates(rows[i].Costs, rows[index].Costs));
+            frontier.Add(i);
+        }
+        return frontier.Select(index => rows[index].Selection).ToArray();
     }
 
     public bool MatchesDesign(HwModule module) =>

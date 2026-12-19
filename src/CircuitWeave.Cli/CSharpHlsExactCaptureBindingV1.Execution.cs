@@ -137,27 +137,43 @@ internal static partial class CSharpHlsExactCaptureBindingV1
         var closure = evaluated.RootElement.GetProperty("sdkImportClosure");
         if (closure.GetProperty("environmentSha256").GetString() != c.EnvironmentSha256)
             throw Invalid("evaluation environment");
-        var raw = new Dictionary<(string?, string), Raw>();
-        var sizes = new Dictionary<string, long>(StringComparer.Ordinal);
         var nodes = binding.GetProperty("nodes").EnumerateArray().ToArray();
         var keys = nodes.Select(n => n.GetProperty("nodeKey").GetString()!).ToArray();
-        var targets = new HashSet<string>(StringComparer.Ordinal);
+        // HB emits targetArtifact only on first use, including across launches.
+        // Consume in writer order so a later row cannot satisfy an earlier receipt.
+        var sizes = new Dictionary<string, long>(StringComparer.Ordinal);
+        var rawBuffer = new byte[65536];
+        int cursor = 0;
         long total = 0;
-        foreach (var row in statement.Raw)
+        const int MiB = 1024 * 1024;
+        string Artifact(string digest) => ResolveEvidencePath(options["--evidence-root"], digest);
+        long Require(string role, string? pin, string? node = null, int limit = 256)
         {
-            if (row is null || !Pin(row.Sha256) || row.ByteLength is < 1 or > 268435456 ||
-                (row.Role == "targetArtifact"
-                    ? row.NodeKey is null || !keys.Contains(row.NodeKey) || row.ByteLength > 134217728 || !targets.Add(row.Sha256)
-                    : !raw.TryAdd((row.NodeKey, row.Role), row)) ||
-                sizes.TryGetValue(row.Sha256, out long length) && length != row.ByteLength)
-                throw Invalid("raw inventory");
-            if (sizes.TryAdd(row.Sha256, row.ByteLength) && (total += row.ByteLength) > 1073741824)
-                throw Invalid("raw byte budget");
-        }
-        long Require(string role, string? pin, string? node = null)
-        {
-            if (!raw.Remove((node, role), out var row) || pin is not null && row.Sha256 != pin)
+            if (cursor >= statement.Raw.Length || statement.Raw[cursor++] is not { } row ||
+                row.NodeKey != node || row.Role != role || !Pin(row.Sha256) ||
+                pin is not null && row.Sha256 != pin || row.ByteLength < 1 || row.ByteLength > limit * MiB)
                 throw Invalid(role);
+            if (sizes.TryAdd(row.Sha256, row.ByteLength))
+            {
+                if ((total += row.ByteLength) > 1024L * MiB) throw Invalid("raw byte budget");
+                if (scoped)
+                {
+                    using var stream = new FileStream(Artifact(row.Sha256), FileMode.Open, FileAccess.Read, FileShare.Read);
+                    if (stream.Length != row.ByteLength) throw Invalid("raw length for " + role);
+                    using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                    for (long remaining = row.ByteLength; remaining > 0;)
+                    {
+                        var block = rawBuffer.AsSpan(0, (int)Math.Min(remaining, rawBuffer.Length));
+                        stream.ReadExactly(block);
+                        hash.AppendData(block);
+                        remaining -= block.Length;
+                    }
+                    if (stream.ReadByte() != -1 || stream.Length != row.ByteLength ||
+                        Convert.ToHexStringLower(hash.GetHashAndReset()) != row.Sha256)
+                        throw Invalid("raw bytes for " + role);
+                }
+            }
+            else if (sizes[row.Sha256] != row.ByteLength) throw Invalid("inconsistent raw length");
             return row.ByteLength;
         }
         T Document<T>(string option, string role, string pin, int limit) where T : class
@@ -169,18 +185,18 @@ internal static partial class CSharpHlsExactCaptureBindingV1
         }
         string Field(string name) => binding.GetProperty(name).GetString() ?? throw Invalid(name);
         string manifest = Field("runManifestSha256");
+        var observer = Document<Observer>("--observer-interval", "observerInterval", i.ObserverIntervalSha256, 16 * MiB);
         Require("executor", c.ExecutorSha256);
-        Require("runManifest", manifest);
-        Require("sdkInputManifest", Field("manifestSha256"));
+        Require("runManifest", manifest, limit: 16);
+        Require("sdkInputManifest", Field("manifestSha256"), limit: 2);
         Require("capture", Field("captureSha256"));
         Require("fileSystemTrace", i.FileSystemTraceSha256);
-        Require("runtimeTrace", i.RuntimeTraceSha256);
+        Require("runtimeTrace", i.RuntimeTraceSha256, limit: 64);
+        var receipt = Document<Isolation>("--isolation-receipt", "isolationReceipt", i.IsolationReceiptSha256, 4 * MiB);
+        var source = Document<Observation>("--source-observation", "sourceObservation", i.SourceObservationSha256, 4 * MiB);
         if (i.GeneratorRequestPinsSha256 != options.GetValueOrDefault("--generator-request-pins-sha256")?.ToLowerInvariant())
             throw Invalid("generator request inventory");
-        if (i.GeneratorRequestPinsSha256 is { } generator) Require("generatorRequestPins", generator);
-        var receipt = Document<Isolation>("--isolation-receipt", "isolationReceipt", i.IsolationReceiptSha256, 4194304);
-        var source = Document<Observation>("--source-observation", "sourceObservation", i.SourceObservationSha256, 4194304);
-        var observer = Document<Observer>("--observer-interval", "observerInterval", i.ObserverIntervalSha256, 16777216);
+        if (i.GeneratorRequestPinsSha256 is { } generator) Require("generatorRequestPins", generator, limit: 32);
         if (receipt is not { Schema: "hardwarebridge/isolation-receipt/v1", NetworkPolicy: "Deny",
                 FileSystemPolicy: "PinnedReadOnlyInputsPrivateWrites", SourcePolicy: "DenyWrite" } ||
             receipt.BuildRunId != c.BuildRunId || receipt.NonceSha256 != c.NonceSha256 ||
@@ -223,17 +239,112 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                 launch.ParentProcessKey == 0 || launch.ParentProcessKey == observer.EvaluatorProcessKey ||
                 children.Contains(launch.ParentProcessKey) || c.CompilerSha256 != Value("compilerSha256"))
                 throw Invalid("compiler launch");
+            Require("probe", c.ProbeSha256, id, 128);
             Require("compiler", c.CompilerSha256, id);
-            Require("probe", c.ProbeSha256, id);
-            Require("project", Value("projectSha256"), id);
-            Require("assets", Value("assetsSha256"), id);
-            Require("response", launch.ResponseSha256, id);
-            Require("targetReceipt", launch.TargetInputReceiptSha256, id);
-            Require("observation", Value("observationSha256"), id);
-            Require("launchLog", Value("cscLogSha256"), id);
-            Require("generatedReceipt", null, id);
+            Require("project", Value("projectSha256"), id, 32);
+            Require("assets", Value("assetsSha256"), id, 128);
+            Require("response", launch.ResponseSha256, id, 2);
+            string targetPin = launch.TargetInputReceiptSha256;
+            long targetLength = Require("targetReceipt", targetPin, id, 2);
+            if (scoped || cursor < statement.Raw.Length && statement.Raw[cursor]?.Role == "targetArtifact")
+            {
+                var target = ReadPinned(Artifact(targetPin), targetPin, 2 * MiB, "target receipt");
+                if (target.LongLength != targetLength) throw Invalid("target receipt length");
+                using var document = JsonDocument.Parse(target, new JsonDocumentOptions { AllowDuplicateProperties = false });
+                void CheckArtifact(JsonElement item, string? expected = null)
+                {
+                    var digest = item.GetProperty("sha256").GetString();
+                    if (digest is null || !Pin(digest) || expected is not null && expected != digest)
+                        throw Invalid("target artifact pin");
+                    if (!sizes.TryGetValue(digest, out long length))
+                        length = Require("targetArtifact", digest, id, 128);
+                    if (length != item.GetProperty("byteLength").GetInt64()) throw Invalid("target artifact length");
+                }
+                var boundary = document.RootElement;
+                CheckArtifact(boundary.GetProperty("producerIdentity"));
+                CheckArtifact(boundary.GetProperty("project"), Value("projectSha256"));
+                CheckArtifact(boundary.GetProperty("projectAssets"), Value("assetsSha256"));
+                foreach (var phase in boundary.GetProperty("targets").EnumerateArray())
+                    foreach (var item in phase.GetProperty("items").EnumerateArray()) CheckArtifact(item);
+                foreach (var analyzer in boundary.GetProperty("cscInvocation").GetProperty("analyzerRoots").EnumerateArray())
+                    CheckArtifact(analyzer);
+            }
+            string observationPin = Value("observationSha256");
+            long observationLength = Require("observation", observationPin, id, 2);
+            string? imagePath = null;
+            if (scoped)
+            {
+                var observation = ReadPinned(Artifact(observationPin), observationPin, 2 * MiB, "Csc file observation");
+                if (observation.LongLength != observationLength) throw Invalid("observation length");
+                using var document = JsonDocument.Parse(observation, new JsonDocumentOptions { AllowDuplicateProperties = false });
+                var observed = document.RootElement;
+                var run = observed.GetProperty("run");
+                var child = observed.GetProperty("child");
+                imagePath = child.GetProperty("imagePath").GetString();
+                if (observed.GetProperty("schema").GetString() != "circuitweave.csharp-hls-csc-fileio-etw-observation/v2" ||
+                    observed.GetProperty("qualification").GetString() != "DiagnosticOnly" ||
+                    observed.GetProperty("admission").GetString() != "NotAdmitted" ||
+                    observed.GetProperty("status").GetString() != "CandidateOnly" ||
+                    observed.GetProperty("cscConsumption").GetString() != "NotEstablished" ||
+                    observed.GetProperty("bytesReturnedIdentity").GetString() != "NotEstablishedByETW" ||
+                    observed.GetProperty("collectorAuthentication").GetString() != "NotEstablished" ||
+                    run.GetProperty("runId").GetString() != c.BuildRunId ||
+                    run.GetProperty("manifestSha256").GetString() != manifest ||
+                    run.GetProperty("projectNodeId").GetString() != id ||
+                    run.GetProperty("projectCaptureSha256").GetString() != Field("captureSha256") ||
+                    run.GetProperty("cscInputsSha256").GetString() != Value("cscInputsSha256") ||
+                    run.GetProperty("responseSha256").GetString() != launch.ResponseSha256 ||
+                    observed.GetProperty("parent").GetProperty("processKey").GetUInt64() != launch.ParentProcessKey ||
+                    child.GetProperty("parentProcessKey").GetUInt64() != launch.ParentProcessKey ||
+                    child.GetProperty("processKey").GetUInt64() != launch.ChildProcessKey ||
+                    child.GetProperty("imageSha256").GetString() != c.CompilerSha256 ||
+                    child.GetProperty("exitCode").GetInt32() != 0 ||
+                    string.IsNullOrWhiteSpace(imagePath) || !Path.IsPathFullyQualified(imagePath))
+                    throw Invalid("Csc file observation binding");
+            }
+            if (cursor >= statement.Raw.Length || statement.Raw[cursor] is not { } generated)
+                throw Invalid("generated receipt");
+            Require("generatedReceipt", generated.Sha256, id, 32);
+            string logPin = Value("cscLogSha256");
+            long logLength = Require("launchLog", logPin, id, 4);
+            if (!scoped) continue;
+            var log = ReadPinned(Artifact(logPin), logPin, 4 * MiB, "launch log");
+            if (log.LongLength != logLength) throw Invalid("launch log length");
+            using var lines = new StringReader(new UTF8Encoding(false, true).GetString(log));
+            var previous = i.EvaluationFinishedUtc;
+            for (int line = 0; line < 3; line++)
+            {
+                using var entry = JsonDocument.Parse(lines.ReadLine() ?? throw Invalid("short launch log"),
+                    new JsonDocumentOptions { AllowDuplicateProperties = false });
+                var record = entry.RootElement;
+                var timestamp = record.GetProperty("timestampUtc").GetDateTimeOffset();
+                if (timestamp.Offset != TimeSpan.Zero || timestamp < previous || timestamp > i.ObservationFinishedUtc)
+                    throw Invalid("launch timestamp");
+                previous = timestamp;
+                if (line == 0 && (record.GetProperty("targetExecutablePath").GetString() != imagePath ||
+                    record.GetProperty("stdio").GetString() != "no-inherited-handles" ||
+                    record.GetProperty("environment").GetString() != "allowlist-private-temp"))
+                    throw Invalid("launch isolation");
+                if (line != 2) continue;
+                if (record.GetProperty("generatedOutputCaptureStatus").GetString() != "Captured" ||
+                    record.GetProperty("generatedOutputReceiptSha256").GetString() != generated.Sha256 ||
+                    record.GetProperty("childExitCode").GetInt32() != 0 ||
+                    record.GetProperty("verifiedAppContainerSid").GetString() != options["--observer-appcontainer-sid"] ||
+                    !record.GetProperty("childProcessTreeExitConfirmed").GetBoolean())
+                    throw Invalid("scoped compiler completion");
+                var outputs = record.GetProperty("compilerOutputPins");
+                if (outputs.GetArrayLength() is < 1 or > 2) throw Invalid("compiler output count");
+                int ordinal = 0;
+                foreach (var output in outputs.EnumerateArray())
+                {
+                    string digest = output.GetProperty("sha256").GetString() ?? throw Invalid("output digest");
+                    if (Require(ordinal++ == 0 ? "compilerOutput0" : "compilerOutput1", digest, id, 128) !=
+                        output.GetProperty("bytes").GetInt64()) throw Invalid("compiler output length");
+                }
+            }
+            if (lines.ReadLine() is not null) throw Invalid("extra launch records");
         }
-        if (launches.Count != 0 || raw.Count != 0) throw Invalid("unexpected execution records");
+        if (launches.Count != 0 || cursor != statement.Raw.Length) throw Invalid("unexpected execution records");
         CheckObserverInventory(closure, observer, i);
         var finishedUtc = DateTimeOffset.UtcNow;
         if (finishedUtc < openedUtc || finishedUtc >= c.EndUtc ||

@@ -51,7 +51,8 @@ internal static class CSharpHlsProjectCaptureCommand
             }));
             return 0;
         }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or XmlException or JsonException)
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or XmlException or JsonException or
+            FormatException or OverflowException or InvalidOperationException or CryptographicException or NotSupportedException)
         {
             Console.Error.WriteLine(JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS3001", message = ex.Message }));
             return 2;

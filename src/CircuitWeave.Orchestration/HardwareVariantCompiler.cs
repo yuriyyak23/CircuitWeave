@@ -483,20 +483,77 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
         }
     }
 
+    private void ValidateVariant(HardwareSemanticGraph graph, HardwareVariantRequest request, bool discover)
+    {
+        var c = request.Constraints;
+        static bool Name(string s) => s is { Length: > 0 and <= 128 } &&
+            (char.IsAsciiLetter(s[0]) || s[0] == '_') && s.All(ch => char.IsAsciiLetterOrDigit(ch) || ch == '_');
+        static bool Bits(string s) => s is { Length: > 0 and <= 64 } && s.All(ch => ch is '0' or '1');
+        static bool Pin(string s) => s is { Length: 64 } && s.All(char.IsAsciiHexDigit);
+        if (expectedRequest is not null && c.RequestSha256 != expectedRequest ||
+            expectedSnapshot is not null && graph.InputsId != expectedSnapshot ||
+            !HardwareBuildSession.IsSha256(request.SnapshotSha256) || request.SnapshotSha256 != graph.InputsId ||
+            !HardwareBuildSession.IsSha256(c.RequestSha256) ||
+            string.IsNullOrWhiteSpace(request.SemanticContract) || request.SemanticContract != graph.SemanticContract ||
+            string.IsNullOrWhiteSpace(request.ModuleName) ||
+            request.Target is null || string.IsNullOrWhiteSpace(request.Target.Name) ||
+            string.IsNullOrWhiteSpace(request.Target.Family) || string.IsNullOrWhiteSpace(request.Target.Backend) ||
+            request.Target.ToolchainDigest is { } backend && !Pin(backend) ||
+            !Pin(request.ProducerImageSha256) || !Pin(request.ProducerSourceSnapshotSha256) ||
+            request.Policy != "CandidateOnly" || c.Timing.IsDefaultOrEmpty || c.Resources.IsDefaultOrEmpty ||
+            c.Timing.Length > 128 || c.Resources.Length > 32 || c.AdditionalResults.IsDefault ||
+            c.AdditionalResults.Length > 15 || c.Timing.Any(t => t is null) || c.Resources.Any(r => r is null) ||
+            c.AdditionalResults.Any(r => r is null || !Name(r.OutputPort) || !Bits(r.ResetBits)) ||
+            !graph.Roots.Skip(1).SequenceEqual(c.AdditionalResults.Select(r => r.RootId), StringComparer.Ordinal) ||
+            request.Certificate is { } supplied && (!Pin(supplied.ProblemDigest) ||
+                supplied.Assignments.IsDefaultOrEmpty || supplied.Assignments.Length > 128 ||
+                supplied.Assignments.Any(a => a is null)) ||
+            !Name(request.ModuleName) || !Name(c.ClockPort) || !Name(c.ResetPort) || !Name(c.EnablePort) ||
+            !Bits(c.OutputResetBits) || c.PeriodPicoseconds <= 0 ||
+            request.StopAfter is not (null or CompilerStep.Bir or CompilerStep.Architecture or
+                CompilerStep.Schedule or CompilerStep.Hwir or CompilerStep.Rtl) ||
+            request.StopAfter == CompilerStep.Rtl && !request.EmitRtl ||
+            request.StopAfter is not (CompilerStep.Bir or CompilerStep.Architecture) &&
+                !discover && request.Certificate is null && solve is null && resumeScheduleSha256 is null && resumeStageSha256 is null ||
+            request.Certificate is not null && solve is not null ||
+            resumeStageSha256 is not null && (stageStore is null || !Pin(resumeStageSha256) ||
+                resumeScheduleSha256 is not null) ||
+            resumeScheduleSha256 is not null && (store is null || solve is not null || request.Certificate is not null ||
+                !Pin(resumeScheduleSha256) || request.StopAfter is CompilerStep.Bir or CompilerStep.Architecture))
+            throw new InvalidDataException("Expected pinned inputs, complete variant context and one schedule source.");
+        if (discover && (stageStore is null || resumeStageSha256 is not null || resumeScheduleSha256 is not null))
+            throw new InvalidDataException("Compatible discovery requires a stage store and no explicit resume pin.");
+    }
+
     public async IAsyncEnumerable<CompilationResult<HardwareVariantResult>> CompileVariantsAsync(
         HardwareSemanticGraph graph, ImmutableArray<HardwareVariantRequest> variants,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(graph);
         token.ThrowIfCancellationRequested();
-        if (variants.IsDefaultOrEmpty || variants.Length > 64 || variants.Any(v => v?.Constraints is null ||
-            v.SemanticContract != graph.SemanticContract || v.SnapshotSha256 != graph.InputsId ||
-            expectedRequest is not null && v.Constraints.RequestSha256 != expectedRequest ||
-            expectedSnapshot is not null && v.SnapshotSha256 != expectedSnapshot))
-            throw new InvalidDataException("A variant set requires one pinned semantic graph and at most 64 variants.");
+        if (variants.IsDefaultOrEmpty || variants.Length > 64)
+            throw new InvalidDataException("A variant set requires between one and 64 variants.");
+        foreach (var request in variants)
+        {
+            token.ThrowIfCancellationRequested();
+            if (request?.Constraints is null)
+                throw new InvalidDataException("Missing variant or schedule constraints.");
+            ValidateVariant(graph, request, discover: false);
+        }
+        // Check all supplied problems and certificates before the first store
+        // write or yield. Solver results are checked when the solver returns.
+        var bir = SemanticStages(graph).Keys[^1];
+        foreach (var request in variants)
+        {
+            token.ThrowIfCancellationRequested();
+            if (request.StopAfter == CompilerStep.Bir) continue;
+            var prepared = await graph.PrepareAsync(scheduling, request.Constraints, bir, token).ConfigureAwait(false);
+            if (request.Certificate is { } supplied)
+                FixedPipelinePlan.ValidateSchedule(prepared.Problem, supplied);
+        }
         // One batch owns the immutable semantic payload. Each variant still admits
         // its own constraints, verifies certificates and retains its own stage pins.
-        BatchBir? semantic = stageStore is null ? null : new(graph);
+        var semantic = new BatchBir(graph);
         foreach (var variant in variants)
         {
             token.ThrowIfCancellationRequested();
@@ -535,39 +592,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                 Status(stages, refused: false), [], null, new(stages, null, certificate, roots.IsDefault ? [] : roots, []) { StopAfter = request.StopAfter, ConditionalUnits = units.IsDefault ? [] : units, CheckpointSha256 = checkpointPin }).BindResult();
         try
         {
-            static bool Name(string s) => s is { Length: > 0 and <= 128 } &&
-                (char.IsAsciiLetter(s[0]) || s[0] == '_') && s.All(ch => char.IsAsciiLetterOrDigit(ch) || ch == '_');
-            static bool Bits(string s) => s is { Length: > 0 and <= 64 } && s.All(ch => ch is '0' or '1');
-            static bool Pin(string s) => s is { Length: 64 } && s.All(char.IsAsciiHexDigit);
-            if (expectedRequest is not null && c.RequestSha256 != expectedRequest ||
-                expectedSnapshot is not null && graph.InputsId != expectedSnapshot ||
-                !HardwareBuildSession.IsSha256(request.SnapshotSha256) || request.SnapshotSha256 != graph.InputsId ||
-                !HardwareBuildSession.IsSha256(c.RequestSha256) ||
-                string.IsNullOrWhiteSpace(request.SemanticContract) || request.SemanticContract != graph.SemanticContract ||
-                string.IsNullOrWhiteSpace(request.ModuleName) ||
-                request.Target is null || string.IsNullOrWhiteSpace(request.Target.Name) ||
-                string.IsNullOrWhiteSpace(request.Target.Family) || string.IsNullOrWhiteSpace(request.Target.Backend) ||
-                request.Target.ToolchainDigest is { } backend && !Pin(backend) ||
-                !Pin(request.ProducerImageSha256) || !Pin(request.ProducerSourceSnapshotSha256) ||
-                request.Policy != "CandidateOnly" || c.Timing.IsDefaultOrEmpty || c.Resources.IsDefaultOrEmpty ||
-                c.Timing.Length > 128 || c.Resources.Length > 32 || c.AdditionalResults.IsDefault ||
-                c.AdditionalResults.Length > 15 || c.Timing.Any(t => t is null) || c.Resources.Any(r => r is null) ||
-                c.AdditionalResults.Any(r => r is null || !Name(r.OutputPort) || !Bits(r.ResetBits)) ||
-                !Name(request.ModuleName) || !Name(c.ClockPort) || !Name(c.ResetPort) || !Name(c.EnablePort) ||
-                !Bits(c.OutputResetBits) || c.PeriodPicoseconds <= 0 ||
-                request.StopAfter is not (null or CompilerStep.Bir or CompilerStep.Architecture or
-                    CompilerStep.Schedule or CompilerStep.Hwir or CompilerStep.Rtl) ||
-                request.StopAfter == CompilerStep.Rtl && !request.EmitRtl ||
-                request.StopAfter is not (CompilerStep.Bir or CompilerStep.Architecture) &&
-                    !discover && request.Certificate is null && solve is null && resumeScheduleSha256 is null && resumeStageSha256 is null ||
-                request.Certificate is not null && solve is not null ||
-                resumeStageSha256 is not null && (stageStore is null || !Pin(resumeStageSha256) ||
-                    resumeScheduleSha256 is not null) ||
-                resumeScheduleSha256 is not null && (store is null || solve is not null || request.Certificate is not null ||
-                    !Pin(resumeScheduleSha256) || request.StopAfter is CompilerStep.Bir or CompilerStep.Architecture))
-                throw new InvalidDataException("Expected pinned inputs, complete variant context and one schedule source.");
-            if (discover && (stageStore is null || resumeStageSha256 is not null || resumeScheduleSha256 is not null))
-                throw new InvalidDataException("Compatible discovery requires a stage store and no explicit resume pin.");
+            if (batchSemantic is null) ValidateVariant(graph, request, discover);
             stages = SemanticStages(graph);
 
             var clock = new HwSequentialClockIntent(request.ModuleName, c.ClockPort, HwClockEdge.Rising,
@@ -646,11 +671,23 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                         (prior, checkpoint, checkpointPin) = (entry.Graph, ancestor, entry.Address);
                 }
             }
+            // Only reuse an authoritative manifest at its exact terminal stage.
+            // A deeper resume still needs a distinct manifest for an earlier stop.
+            bool ReuseTerminal(CompilerStep step)
+            {
+                if (stageStore?.RequireRetainedOwnership != true || prior is null ||
+                    prior.Keys[^1].Step != step || checkpoint?.Semantic is null ||
+                    step != CompilerStep.Bir && checkpoint.Architecture is null ||
+                    !SameGraph(stages, prior)) return false;
+                token.ThrowIfCancellationRequested();
+                checkpointPin = resumeStageSha256 ?? checkpointPin;
+                return checkpointPin is not null;
+            }
             byte[]? semantic = checkpoint?.Semantic ?? admitted;
             if (stageStore is not null)
             {
                 semantic ??= batchSemantic?.Semantic.Value ?? SemanticCheckpointCodec.Encode(graph);
-                if (prior is null || request.StopAfter == CompilerStep.Bir)
+                if (prior is null || request.StopAfter == CompilerStep.Bir && !ReuseTerminal(CompilerStep.Bir))
                     checkpointPin = stageStore.Retain(stages, batchSemantic is not null && checkpoint is null ? batchSemantic.Payload : EncodeBir(semantic), token);
             }
             if (request.StopAfter == CompilerStep.Bir) return Partial();
@@ -675,7 +712,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                 c.AdditionalResults, prepared.Roots },
                 CompilerStep.Bir);
             RequirePrefix(stages, prior);
-            if (stageStore is not null && (checkpoint?.Architecture is null || request.StopAfter == CompilerStep.Architecture))
+            if (stageStore is not null && (checkpoint?.Architecture is null || request.StopAfter == CompilerStep.Architecture && !ReuseTerminal(CompilerStep.Architecture)))
                 checkpointPin = stageStore.Retain(stages, JsonSerializer.SerializeToUtf8Bytes(
                     new Checkpoint(null, null, null, null, Semantic: semantic, Architecture: architecture,
                         ArchitectureInputs: architectureInputs), CheckpointOptions), token);
@@ -706,7 +743,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             RequirePrefix(stages, prior);
             if (store is not null && resumeScheduleSha256 is null && checkpoint?.Certificate is null)
                 store.Retain(scheduleKey, certificate, token);
-            if (stageStore is not null && !(discover && checkpoint?.Certificate is not null) &&
+            if (stageStore is not null && !ReuseTerminal(CompilerStep.Schedule) && !(discover && checkpoint?.Certificate is not null) &&
                 (checkpoint?.Hwir is null || request.StopAfter == CompilerStep.Schedule))
                 checkpointPin = stageStore.Retain(stages, JsonSerializer.SerializeToUtf8Bytes(
                     new Checkpoint(certificate, null, null, null, Semantic: semantic, Architecture: architecture,
@@ -741,9 +778,16 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             stages = stages.Add(CompilerStep.Hwir, new { candidate.HwirSha256, plan.LatencyCycles }, CompilerStep.Architecture, CompilerStep.Schedule);
             RequirePrefix(stages, prior);
             graph.RememberMaterialization(materialization, candidate, token);
+            CompilerStageGraph RtlGraph(ClockedCandidate result) => stages.Add(CompilerStep.Rtl,
+                new { result.RtlSha256, request.Target, graph.Toolchain, request.ProducerImageSha256, request.ProducerSourceSnapshotSha256 },
+                CompilerStep.Hwir);
+            bool emit = request.EmitRtl && request.StopAfter != CompilerStep.Hwir;
+            var retainedRtl = emit && checkpoint?.Rtl is { Length: > 0 } bytes ? candidate.WithRtl(bytes) : null;
+            var retainedGraph = retainedRtl is null ? null : RtlGraph(retainedRtl);
+            if (retainedGraph is not null && !SameGraph(retainedGraph, prior!)) retainedGraph = null;
             Checkpoint? hwirCheckpoint = null;
             if (checkpoint?.Hwir is not null && (discover ||
-                prior?.Keys[^1].Step == CompilerStep.Hwir && stageStore!.RequireRetainedOwnership &&
+                (prior?.Keys[^1].Step == CompilerStep.Hwir || retainedGraph is not null) && stageStore!.RequireRetainedOwnership &&
                 checkpoint.Semantic is not null && checkpoint.Architecture is not null))
             {
                 // ReopenDesign and the complete stage prefix were checked above.
@@ -761,13 +805,9 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                     hwirCheckpoint, CheckpointOptions), token);
             }
 
-            CompilerStageGraph RtlGraph(ClockedCandidate result) => stages.Add(CompilerStep.Rtl,
-                new { result.RtlSha256, request.Target, graph.Toolchain, request.ProducerImageSha256, request.ProducerSourceSnapshotSha256 },
-                CompilerStep.Hwir);
-            if (request.EmitRtl && request.StopAfter != CompilerStep.Hwir)
+            if (emit)
             {
-                var retainedRtl = checkpoint?.Rtl is { Length: > 0 } bytes ? candidate.WithRtl(bytes) : null;
-                if (retainedRtl is not null && SameGraph(RtlGraph(retainedRtl), prior!))
+                if (retainedGraph is not null && retainedRtl is not null)
                     candidate = retainedRtl;
                 else
                 {
@@ -781,8 +821,8 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                 }
                 if (candidate.RtlSha256 is not null)
                 {
-                    stages = RtlGraph(candidate);
-                    if (stageStore is not null)
+                    stages = retainedGraph ?? RtlGraph(candidate);
+                    if (stageStore is not null && !ReuseTerminal(CompilerStep.Rtl))
                         checkpointPin = stageStore.Retain(stages, JsonSerializer.SerializeToUtf8Bytes(
                             hwirCheckpoint! with { Rtl = candidate.CopyRtl() }, CheckpointOptions), token);
                 }

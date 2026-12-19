@@ -48,7 +48,16 @@ public sealed partial class HardwareCompiler
     /// Only a validated, emitted fixed pipeline can supply the core.</summary>
     public Task<ElasticPipelineCandidate> LowerBufferedElasticAsync<T>(CompilationResult<T> compilation,
         string wrapperModule, CancellationToken token = default) =>
-        clocked.LowerElasticAsync(compilation, request, snapshot, wrapperModule, token, registeredOutput: true);
+        LowerBufferedElasticAsync(compilation, wrapperModule, 1, token);
+
+    /// <summary>Append one to sixteen independently stalled tuple stages to a
+    /// validated fixed pipeline. Latency is expressed in unstalled edges.</summary>
+    public Task<ElasticPipelineCandidate> LowerBufferedElasticAsync<T>(CompilationResult<T> compilation,
+        string wrapperModule, int outputStages, CancellationToken token)
+    {
+        if (outputStages is < 1 or > 16) throw new ArgumentOutOfRangeException(nameof(outputStages));
+        return clocked.LowerElasticAsync(compilation, request, snapshot, wrapperModule, token, outputStages);
+    }
 
     public HardwareCompiler(string requestSha256, string snapshotSha256, IHardwareFrontend frontend,
         IManagedWorkScheduler work, Func<HwValidatedDesign, string> emitSystemVerilog)

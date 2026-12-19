@@ -14,7 +14,7 @@ internal sealed class HardwareBridgeStageRetention : IDisposable
         ["--bridge-workspace", "--bridge-key-file", "--bridge-retention-manifest", "--bridge-retention-sha256"];
 
     public static HardwareBridgeStageRetention? Open(IReadOnlyDictionary<string, string> options,
-        string? stagePath, string requestSha256, CancellationToken token)
+        string? stagePath, string requestSha256, string? capture, string? snapshot, string? graph, CancellationToken token)
     {
         bool collect = options.TryGetValue("--bridge-collect", out var collectValue);
         if (!collect && Required.All(key => !options.ContainsKey(key))) return null;
@@ -28,7 +28,11 @@ internal sealed class HardwareBridgeStageRetention : IDisposable
             throw new InvalidDataException("Bridge reopen manifest address mismatch.");
         using var json = JsonDocument.Parse(manifest, new JsonDocumentOptions { AllowDuplicateProperties = false });
         var root = json.RootElement;
-        if (root.ValueKind != JsonValueKind.Object ||
+        if (root.ValueKind != JsonValueKind.Object || root.EnumerateObject().Count() != 6 ||
+            !root.TryGetProperty("runId", out var run) || run.ValueKind != JsonValueKind.String ||
+            run.GetString() is not { Length: > 0 and <= 128 } runId || string.IsNullOrWhiteSpace(runId) || runId.Any(char.IsControl) ||
+            !root.TryGetProperty("hasFreshCscEvidence", out var fresh) || fresh.ValueKind != JsonValueKind.False ||
+            !root.TryGetProperty("compilerStageRoots", out var roots) || roots.ValueKind != JsonValueKind.Array ||
             !root.TryGetProperty("status", out var status) || status.ValueKind != JsonValueKind.String ||
             status.GetString() != "Reopened" ||
             !root.TryGetProperty("requestSha256", out var request) || request.ValueKind != JsonValueKind.String ||
@@ -37,8 +41,15 @@ internal sealed class HardwareBridgeStageRetention : IDisposable
             throw new InvalidDataException("Bridge reopen manifest does not identify the admitted request.");
         var expected = JsonSerializer.Deserialize<CoreHlsProjectRetentionV1>(pins,
             new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-                RespectRequiredConstructorParameters = true })
+                RespectRequiredConstructorParameters = true, RespectNullableAnnotations = true,
+                UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow })
             ?? throw new InvalidDataException("Bridge reopen manifest has no retention pins.");
+        if (capture is null || snapshot is null || graph is null ||
+            expected.CaptureSha256 != capture.ToLowerInvariant() || expected.SnapshotSha256 != snapshot ||
+            expected.CompilerGraphSha256 != graph)
+            throw new InvalidDataException("Bridge retention differs from the admitted capture, snapshot or compiler graph.");
+        // Stage ownership is queried live below. Never authorize a local file
+        // using the historical compilerStageRoots inventory in the manifest.
         byte[] key = ReadBounded(options[Required[1]], 32);
         try
         {

@@ -14,9 +14,46 @@ internal sealed partial class CSharpHlsCompileService
         string Configuration, string TargetFramework, string SdkVersion, string BuildRunId, string NodeKey,
         string ReceiptSha256);
 
+    // HB authenticates the raw snapshot JSON and typed envelope. Its address
+    // must never be substituted for the Core semantic snapshot digest.
+    internal static (string Snapshot, string? Graph) BridgeIdentity(CSharpHlsRequestV2 request,
+        JsonElement snapshot, bool includeGraph)
+    {
+        if (request.CaptureSha256 is not { } capture || request.Snapshot.ProjectSha256 is not { } project ||
+            !Digest(capture) || !Digest(project))
+            throw new InvalidDataException("A retained HB request needs capture and project pins.");
+        static string Hash(object value)
+        {
+            using var sha = SHA256.Create();
+            using var sink = new CryptoStream(Stream.Null, sha, CryptoStreamMode.Write);
+            JsonSerializer.Serialize(sink, value);
+            sink.FlushFinalBlock();
+            return Convert.ToHexStringLower(sha.Hash!);
+        }
+        return (Hash(new
+        {
+            domain = "hardwarebridge/core-hls-compilation-snapshot/v1",
+            schema = request.SchemaVersion, profile = request.ProfileId, configuration = request.Configuration,
+            captureSha256 = capture.ToLowerInvariant(), projectSha256 = project.ToLowerInvariant(),
+            snapshot, toolchain = request.Toolchain, sourceIdentity = request.SourceIdentity
+        }), includeGraph ? Hash(new { domain = "hardwarebridge/compiler-graph/v1", snapshot }) : null);
+    }
+
+    private static (string Snapshot, string? Graph, string? Scalar)? ReadBridgeIdentity(
+        Dictionary<string, string> options, byte[] bytes, CSharpHlsRequestV2 request, bool transition, bool segmented)
+    {
+        bool graph = options.ContainsKey("--bridge-workspace");
+        if (!graph && !options.ContainsKey("--capture-receipt")) return null;
+        using var document = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 17, AllowDuplicateProperties = false });
+        var root = document.RootElement;
+        var scalar = transition ? root.GetProperty("request") : root;
+        var identity = BridgeIdentity(request, segmented ? root : scalar.GetProperty("snapshot"), graph);
+        return (identity.Snapshot, identity.Graph, transition ? root.GetProperty("requestSha256").GetString() : null);
+    }
+
     // Independent wire reader. The external pin binds content, it does not authorize the compiler.
     private static StudioSupplementArtifact[] ReadCaptureReceipt(Dictionary<string, string> options,
-        byte[] bytes, string requestSha256, CSharpHlsRequestV2 request, bool transition, bool segmented)
+        string requestSha256, CSharpHlsRequestV2 request, (string Snapshot, string? Graph, string? Scalar)? identity)
     {
         bool supplied = options.TryGetValue("--capture-receipt", out var path);
         if (!options.TryGetValue("--capture-receipt-sha256", out var pin) && !supplied) return [];
@@ -61,25 +98,8 @@ internal sealed partial class CSharpHlsCompileService
                 r.Configuration, r.TargetFramework, r.SdkVersion, r.BuildRunId, r.NodeKey
             })))
             throw new InvalidDataException("Csc receipt does not match the pinned request or project.");
-        using var document = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 17 });
-        var root = document.RootElement;
-        if (r.ScalarRequestSha256 != (transition ? root.GetProperty("requestSha256").GetString() : null))
-            throw new InvalidDataException("Csc receipt scalar request mismatch.");
-        var scalar = transition ? root.GetProperty("request") : root;
-        // Recreate the Bridge snapshot identity without allocating a second serialized snapshot.
-        using var sha = SHA256.Create();
-        using var sink = new CryptoStream(Stream.Null, sha, CryptoStreamMode.Write);
-        JsonSerializer.Serialize(sink, new
-        {
-            domain = "hardwarebridge/core-hls-compilation-snapshot/v1",
-            schema = request.SchemaVersion, profile = request.ProfileId, configuration = request.Configuration,
-            captureSha256 = r.CaptureSha256, projectSha256 = r.ProjectSha256,
-            snapshot = segmented ? root : scalar.GetProperty("snapshot"), toolchain = request.Toolchain,
-            sourceIdentity = request.SourceIdentity
-        });
-        sink.FlushFinalBlock();
-        if (Convert.ToHexStringLower(sha.Hash!) != r.SnapshotSha256)
-            throw new InvalidDataException("Csc receipt snapshot mismatch.");
+        if (identity is not { } bound || r.ScalarRequestSha256 != bound.Scalar || r.SnapshotSha256 != bound.Snapshot)
+            throw new InvalidDataException("Csc receipt scalar request or snapshot mismatch.");
         return [new("csc-capture-binding", StudioArtifactKind.CandidateRunProvenance,
             "csc-capture-binding.json", payload, hash)];
     }

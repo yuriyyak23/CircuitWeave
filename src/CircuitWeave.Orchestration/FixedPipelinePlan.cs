@@ -25,9 +25,7 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
     public ImmutableArray<HwMuxNode> Multiplexers { get; init; } = [];
     public ImmutableArray<HwOutputDriveNode> Outputs { get; init; } = [Output];
 
-    public static FixedPipelinePlan Build(HwModule module, BehavioralScheduleProjectionV1 projection,
-        ScheduleProblemInput problem, ScheduleCertificate certificate, HwSequentialClockIntent clock,
-        HashSet<string> names, CancellationToken token, IReadOnlyDictionary<string,string>? outputResets = null, bool dedicatedForwarding = false)
+    internal static void ValidateSchedule(ScheduleProblemInput problem, ScheduleCertificate certificate)
     {
         var check = ScheduleCertificateVerifier.Verify(problem, certificate);
         if (!check.Feasible) throw new InvalidDataException(check.Refusal);
@@ -39,7 +37,13 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
             certificate.Assignments.Select(a => (a.ResourceId, a.ResourceInstance)).Distinct().Count()
                 != certificate.Assignments.Length)
             throw new InvalidDataException("A fixed II=1 pipeline needs dedicated combinational instances and at most 64 stages.");
+    }
 
+    public static FixedPipelinePlan Build(HwModule module, BehavioralScheduleProjectionV1 projection,
+        ScheduleProblemInput problem, ScheduleCertificate certificate, HwSequentialClockIntent clock,
+        HashSet<string> names, CancellationToken token, IReadOnlyDictionary<string,string>? outputResets = null, bool dedicatedForwarding = false)
+    {
+        ValidateSchedule(problem, certificate);
         var starts = certificate.Assignments.ToDictionary(a => a.OperationId, a => a.StartCycle, StringComparer.Ordinal);
         // Model registered result latency by explicit forwarding after a single-cycle
         // combinational implementation. This never relaxes the clock period check.

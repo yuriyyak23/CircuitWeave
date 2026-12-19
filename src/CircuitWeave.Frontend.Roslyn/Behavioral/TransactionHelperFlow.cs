@@ -144,8 +144,8 @@ internal sealed class TransactionHelperFlow
                 bound = condition.LeftOperand;
             }
             else throw new InvalidDataException("Expected a bounded int helper induction.");
-            // A by-value formal cannot change during the loop. The mask
-            // bounds every possible trip count, including zero.
+            // A masked formal bounds the trip count only while its value is
+            // invariant across iterations. By-value parameters can be assigned.
             runtime = !bound.ConstantValue.HasValue;
             if (descending && runtime) throw new InvalidDataException("Unproved descending helper bound.");
             int end = bound switch
@@ -178,14 +178,28 @@ internal sealed class TransactionHelperFlow
             long upper = Math.Max(first, last) + 1;
             if (upper > int.MaxValue)
                 throw new InvalidDataException("Helper induction has no representable exclusive upper bound.");
+            static bool ReadOnlyUse(IOperation value) => value.Parent switch
+            {
+                IBinaryOperation or IUnaryOperation or IConversionOperation or IArrayElementReferenceOperation => true,
+                IArgumentOperation { Parameter.RefKind: RefKind.None } => true,
+                ISimpleAssignmentOperation { IsRef: false } assignment => ReferenceEquals(assignment.Value, value),
+                IVariableInitializerOperation { Parent: IVariableDeclaratorOperation { Symbol.RefKind: RefKind.None } } => true,
+                _ => false
+            };
+            var boundParameter = runtime
+                ? bound.DescendantsAndSelf().OfType<IParameterReferenceOperation>().Single().Parameter
+                : null;
             foreach (var op in loop.Body.DescendantsAndSelf())
             {
                 token.ThrowIfCancellationRequested();
+                if (runtime && op is IParameterReferenceOperation parameter &&
+                    SymbolEqualityComparer.Default.Equals(boundParameter, parameter.Parameter) &&
+                    !ReadOnlyUse(parameter))
+                    throw new InvalidDataException("Helper loop bound must remain invariant.");
                 if (op is IBranchOperation ||
                     op is ILocalReferenceOperation local &&
                     SymbolEqualityComparer.Default.Equals(local.Local, init.Symbol) &&
-                    local.Parent is not (IBinaryOperation or IConversionOperation or
-                        IArrayElementReferenceOperation or IArgumentOperation { Parameter.RefKind: RefKind.None }))
+                    !ReadOnlyUse(local))
                     throw new InvalidDataException("Helper induction must be read-only and single-entry.");
             }
             bindRange?.Invoke(init.Symbol, (int)Math.Min(first, last), (int)upper);

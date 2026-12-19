@@ -100,13 +100,17 @@ internal static class CSharpHlsRunPolicyReaderV1
         static DiagnosticReason ExpectedReason(string id) => id switch
         {
             "compile-inputs" => DiagnosticReason.RequiredInput,
-            "byte-identity" => DiagnosticReason.Integrity,
+            "byte-identity" or "request-sha256" => DiagnosticReason.Integrity,
             "isolation" => DiagnosticReason.Isolation,
             "root-ownership" or "hwir-legality" => DiagnosticReason.Semantic,
             "engineering-session-lock" => DiagnosticReason.Provenance,
             "independent-qualification" => DiagnosticReason.Qualification,
             _ => throw new InvalidDataException("Unknown required policy check.")
         };
+        // Check the identity and reason of every supplied observation before it
+        // contributes to a decision, including optional observations.
+        if (ordered.Any(x => x.Reason != ExpectedReason(x.Id)))
+            throw new InvalidDataException("Policy evidence reason differs from the registered check.");
         bool permitted = required.All(id => ordered.Any(x => x.Id == id &&
                 x.Reason == ExpectedReason(id) && x.Outcome == CheckOutcome.Passed)) &&
             ordered.All(x => x.Outcome == CheckOutcome.Passed ||
@@ -184,7 +188,23 @@ internal static class CSharpHlsRunPolicyReaderV1
             refusal = PolicyRefusal.ResultSessionMismatch;
             return false;
         }
-        return true;
+        // A syntactically valid diagnostic pair may contain missing or refused
+        // checks. Only the same mode-specific decision can resolve a bound pair.
+        try
+        {
+            var decision = Evaluate(requestedMode, resolution.Session, resolution.Result.Checks
+                .Select(check => new PolicyEvidence(check.Id, check.Reason, check.Outcome)).ToArray());
+            if (decision.CandidatePermitted && decision.EffectiveMode == resolution.EffectiveMode &&
+                resolution.Result.Stages.All(stage => stage.Outcome is StageOutcome.Passed or StageOutcome.NotRun))
+                return true;
+        }
+        catch (InvalidDataException)
+        {
+            // Unknown check identities and mismatched reasons fail the bound read.
+        }
+        resolution = null;
+        refusal = PolicyRefusal.InvalidResultEnvelope;
+        return false;
     }
 
     private static PolicyRefusal ResultRefusal(ReadOnlySpan<byte> bytes, Session expected, string? error)

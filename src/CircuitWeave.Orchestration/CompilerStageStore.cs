@@ -118,11 +118,11 @@ public sealed class CompilerStageStore
         graph.Validate();
         if (payload.Length > MaximumEntryBytes * 3 / 4)
             throw new InvalidDataException("Compiler stage payload exceeds its byte budget.");
-        string payloadDigest = Convert.ToHexStringLower(SHA256.HashData(payload));
+        string payloadDigest = Convert.ToHexStringLower(HashBytes(payload, token));
         byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(new Entry(Schema, graph, payloadDigest, payload), Options);
         if (bytes.Length > MaximumEntryBytes)
             throw new InvalidDataException("Compiler stage entry exceeds its byte budget.");
-        string digest = Convert.ToHexStringLower(SHA256.HashData(bytes));
+        string digest = Convert.ToHexStringLower(HashBytes(bytes, token));
         string path = Location(digest);
         using var gate = LockStore(token);
         token.ThrowIfCancellationRequested();
@@ -227,7 +227,7 @@ public sealed class CompilerStageStore
                     if (retained is not { Length: > 0 and <= MaximumEntryBytes })
                         throw new InvalidDataException("Retained checkpoint exceeds the stage entry budget.");
                     byte[] local = Read(file.FullName, token);
-                    if (Convert.ToHexStringLower(SHA256.HashData(retained)) != digest ||
+                    if (Convert.ToHexStringLower(HashBytes(retained, token)) != digest ||
                         !retained.AsSpan().SequenceEqual(local))
                         throw new InvalidDataException("Local checkpoint does not match its retained copy.");
                     token.ThrowIfCancellationRequested();
@@ -274,7 +274,7 @@ public sealed class CompilerStageStore
         var address = Convert.FromHexString(manifestSha256);
         long readEnd = System.Diagnostics.Stopwatch.GetTimestamp();
         bool validAddress = bytes is not null &&
-            CryptographicOperations.FixedTimeEquals(SHA256.HashData(bytes), address);
+            CryptographicOperations.FixedTimeEquals(HashBytes(bytes, token), address);
         long validationStart = System.Diagnostics.Stopwatch.GetTimestamp();
         long hashTicks = validationStart - readEnd;
         if (!validAddress || RequireRetainedOwnership)
@@ -304,7 +304,7 @@ public sealed class CompilerStageStore
             Interlocked.Increment(ref retainedReads);
             Interlocked.Add(ref readBytes, retained.Length);
             validationStart = System.Diagnostics.Stopwatch.GetTimestamp();
-            if (!validAddress && !CryptographicOperations.FixedTimeEquals(SHA256.HashData(bytes!), address))
+            if (!validAddress && !CryptographicOperations.FixedTimeEquals(HashBytes(bytes!, token), address))
                 throw new InvalidDataException("Retained compiler stage manifest address mismatch.");
         }
         Interlocked.Increment(ref opens);
@@ -315,7 +315,7 @@ public sealed class CompilerStageStore
         token.ThrowIfCancellationRequested();
         if (entry is not { Schema: Schema, Graph.Keys.IsDefaultOrEmpty: false } || entry.Payload is null ||
             !StringComparer.Ordinal.Equals(entry.PayloadSha256,
-                Convert.ToHexStringLower(SHA256.HashData(entry.Payload))) ||
+                Convert.ToHexStringLower(HashBytes(entry.Payload, token))) ||
             !bytes.AsSpan().SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(entry, Options)))
             throw new InvalidDataException("Invalid compiler stage manifest or payload.");
         entry.Graph.Validate();
@@ -323,6 +323,22 @@ public sealed class CompilerStageStore
         Interlocked.Increment(ref validatedEntries);
         Interlocked.Add(ref validationTicks, hashTicks + System.Diagnostics.Stopwatch.GetTimestamp() - validationStart);
         return (entry.Graph, entry.Payload);
+    }
+
+    private static byte[] HashBytes(ReadOnlySpan<byte> bytes, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        const int block = 1024 * 1024;
+        if (!token.CanBeCanceled || bytes.Length <= block) return SHA256.HashData(bytes);
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        while (!bytes.IsEmpty)
+        {
+            int length = Math.Min(block, bytes.Length);
+            hash.AppendData(bytes[..length]);
+            token.ThrowIfCancellationRequested();
+            bytes = bytes[length..];
+        }
+        return hash.GetHashAndReset();
     }
 
     private static byte[] Read(string path, CancellationToken token)

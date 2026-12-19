@@ -224,6 +224,15 @@ internal sealed partial class CSharpHlsCompileService
         string digest = candidate.HwirSha256;
         byte[]? rtl = candidate.CopyRtl();
         string? rtlPin = candidate.RtlSha256;
+        if (approval is not null &&
+            (compilation.Invocation == Guid.Empty || compilation.Invocation == approval.Invocation ||
+             rtlPin is null || rtlPin != approval.RtlSha256 ||
+             digest != approval.Selected.HwirSha256 ||
+             architecturePin != approval.Selected.ArchitectureCheckpointSha256 ||
+             hwirPin != approval.Selected.HwirCheckpointSha256 ||
+             memoryBirCheckpointSha256 != approval.Selected.BirCheckpointSha256 ||
+             ramBirSha256 != approval.Selected.BirSha256 || ramSharedOpcode != approval.Selected.Selection))
+            throw new InvalidDataException("Ranked publication differs from the approved replay identities.");
         string? ramArchitectureLineagePin = null;
         byte[]? ramArchitectureLineage = null;
         byte[]? allocationBytes = null;

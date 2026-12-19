@@ -120,8 +120,22 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
             }
         }
 
-        if (MemorySchedule is { } memory && !memory.MatchesReservations(this)) return false;
-        if (PhysicalPhaseCount() > MaximumPhysicalPhases) return false;
+        // The reservation check already visits every read. Use the same
+        // readiness table for commit, CFG distances and all pairwise FU gaps.
+        Span<int> reads = stackalloc int[n + 1];
+        reads.Clear();
+        if (MemorySchedule is { } memory && !memory.MatchesReservations(reads)) return false;
+        Span<int> commits = stackalloc int[n + 1];
+        int physical = n;
+        for (int phase = 1; phase <= n; phase++)
+        {
+            commits[phase] = CommitWhenReady(phase, reads[phase], Units);
+            physical += commits[phase];
+            if (physical > MaximumPhysicalPhases) return false;
+        }
+        if (MemorySchedule is { } timed)
+            foreach (var access in timed.Accesses)
+                if (access.OutputVersion.HasValue && access.Cycle != commits[access.Phase]) return false;
         const int unreachable = int.MaxValue / 2;
         var distance = new int[n, n];
         for (int i = 0; i < n; i++)
@@ -132,7 +146,7 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
                 if (target is null) continue;
                 if (!index.TryGetValue(target, out int next)) return false;
                 // Split product traverses launch, partial and result before commit.
-                distance[i, next] = CommitOffset(i + 1) + 1;
+                distance[i, next] = commits[i + 1] + 1;
             }
         }
         for (int k = 0; k < n; k++)
@@ -161,7 +175,7 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
                 {
                     int path = distance[from.Phase - 1, to.Phase - 1];
                     if (path != unreachable)
-                        gap = Math.Min(gap, path - ReadCycles(from.Phase) + ReadCycles(to.Phase));
+                        gap = Math.Min(gap, path - reads[from.Phase] + reads[to.Phase]);
                 }
             var reservation = new RamUnitReservation(unit.Id, 1, timing, gap == unreachable ? null : gap);
             var (pool, instance) = lanes[unit.Id];
@@ -175,8 +189,8 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
             foreach (var use in unit.Uses)
             {
                 // Registered operands sample after the final scheduled load.
-                int commit = CommitOffset(use.Phase);
-                if (binding.ReadyCycle(ReadCycles(use.Phase)) > commit) return false;
+                int commit = commits[use.Phase];
+                if (binding.ReadyCycle(reads[use.Phase]) > commit) return false;
                 assigned.Add(use.Result, binding);
             }
             rows.Add(reservation);

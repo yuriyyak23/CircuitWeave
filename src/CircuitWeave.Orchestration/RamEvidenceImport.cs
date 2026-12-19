@@ -48,7 +48,9 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
     }
 
     /// <summary>Review-only. The caller obtains expectedBindingSha256 from an authority
-    /// independent of the external tool. No simulation or proof status is inferred.</summary>
+    /// independent of the external tool. No simulation or proof status is inferred.
+    /// A v2 binding requires a v2 Target manifest with an observed latencyCycles
+    /// and initiationIntervalCycles pair for the bound invocation and constraints.</summary>
     public static RamEvidenceImport OpenBound(CompilationResult<ClockedCompilationOutcome> compilation,
         string expectedRunId, string expectedBindingSha256, ReadOnlySpan<byte> binding,
         ReadOnlySpan<byte> manifest, ReadOnlySpan<byte> invocation, ReadOnlySpan<byte> constraints,
@@ -62,7 +64,9 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
         if (Convert.ToHexStringLower(SHA256.HashData(owned)) != expectedBindingSha256)
             throw new InvalidDataException("External review binding pin mismatch.");
         var link = JsonSerializer.Deserialize<Binding>(owned, Strict);
-        if (link is not { Schema: "circuitweave.ram-evidence-binding/v1" } ||
+        const string timedBinding = "circuitweave.ram-evidence-binding/v2";
+        if (link is not { Schema: "circuitweave.ram-evidence-binding/v1" or timedBinding } ||
+            link.Schema == timedBinding && link.Scope != "Target" ||
             link.CompilerInvocation != compilation.Invocation.ToString("D") || link.RunId != expectedRunId)
             throw new InvalidDataException("Review binding differs from the candidate or compiler invocation.");
         var (candidate, _) = compilation.OpenClockedPublication(compilation.RequestSha256, compilation.SnapshotSha256);
@@ -78,7 +82,7 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
         }
         if (link.ToolSha256 != Convert.ToHexStringLower(hash.GetHashAndReset()))
             throw new InvalidDataException("Tool image pin mismatch.");
-        var result = OpenManifest(compilation, candidate, expectedRunId, link.ManifestSha256, manifest, invocation, constraints, artifacts, token);
+        var result = OpenManifest(compilation, candidate, expectedRunId, link.ManifestSha256, manifest, invocation, constraints, artifacts, token, link.Schema == timedBinding);
         if (result.Submission.VerificationScopeId != link.Scope || result.Submission.ProducerId != link.Producer ||
             result.Target != link.Target || result.ToolSha256 != link.ToolSha256)
             throw new InvalidDataException("Observation scope, producer, target or tool differs from the approved run.");
@@ -108,7 +112,7 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
     private static RamEvidenceImport OpenManifest(CompilationResult<ClockedCompilationOutcome> compilation,
         ClockedCandidate candidate, string expectedRunId, string expectedManifestSha256, ReadOnlySpan<byte> manifest,
         ReadOnlySpan<byte> invocation, ReadOnlySpan<byte> constraints,
-        IReadOnlyList<ReadOnlyMemory<byte>> artifacts, CancellationToken token)
+        IReadOnlyList<ReadOnlyMemory<byte>> artifacts, CancellationToken token, bool timedTarget = false)
     {
         token.ThrowIfCancellationRequested();
         static string Hash(ReadOnlySpan<byte> bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
@@ -121,7 +125,10 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
         byte[] owned = manifest.ToArray();
         if (Hash(owned) != expectedManifestSha256) throw new InvalidDataException("Evidence manifest pin mismatch.");
         var report = JsonSerializer.Deserialize<Manifest>(owned, Strict) ?? throw new InvalidDataException("Missing evidence manifest.");
-        if (report.Schema != "circuitweave.ram-external-evidence/v1" || report.RunId != expectedRunId ||
+        string schema = timedTarget ? "circuitweave.ram-external-evidence/v2" : "circuitweave.ram-external-evidence/v1";
+        if (report.Schema != schema || report.RunId != expectedRunId ||
+            timedTarget && (report.Scope != "Target" || !report.Measurements.ContainsKey("latencyCycles") ||
+                !report.Measurements.ContainsKey("initiationIntervalCycles")) ||
             report.Scope is not ("IndependentCSharp" or "RtlSimulation" or "Formal" or "Target") ||
             !Label(report.Producer) || !Label(report.Target) || !HardwareBuildSession.IsSha256(report.ToolSha256) ||
             report.InvocationSha256 != Hash(invocation) || report.ConstraintsSha256 != Hash(constraints) ||
@@ -137,6 +144,8 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
         if ((report.Scope == "Target") != (report.Measurements.Count > 0) ||
             report.Measurements.Any(pair => pair.Value < 0 || pair.Key switch
             {
+                "latencyCycles" or "initiationIntervalCycles" => !timedTarget ||
+                    pair.Value is < 1 or > int.MaxValue || decimal.Truncate(pair.Value) != pair.Value,
                 "lut" or "dsp" or "bram" => decimal.Truncate(pair.Value) != pair.Value,
                 "fmaxHz" or "areaUm2" => pair.Value == 0,
                 "powerW" => false,

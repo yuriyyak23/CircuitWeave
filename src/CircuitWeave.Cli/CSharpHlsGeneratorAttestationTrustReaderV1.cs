@@ -104,7 +104,8 @@ internal static class CSharpHlsGeneratorAttestationTrustReaderV1
         trust = null;
         error = null;
         if (!Path.IsPathFullyQualified(path) || Path.GetFullPath(path) != path ||
-            keyId.Length is < 1 or > 128 || expectedSha.Length != 64 || !expectedSha.All(Uri.IsHexDigit))
+            string.IsNullOrWhiteSpace(keyId) || keyId.Length > 128 || keyId.Any(char.IsControl) ||
+            expectedSha.Length != 64 || !expectedSha.All(Uri.IsHexDigit))
         {
             error = "Pinned generator attestation trust key path, SHA-256 or key id is invalid.";
             return false;

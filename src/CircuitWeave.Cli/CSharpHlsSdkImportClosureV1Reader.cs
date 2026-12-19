@@ -32,6 +32,8 @@ internal static class CSharpHlsSdkImportClosureV1Reader
         CheckDigest(manifestBytes, expectedManifestSha256, "input pin manifest");
         using JsonDocument closureDoc = JsonDocument.Parse(closureBytes.ToArray(), new JsonDocumentOptions { AllowDuplicateProperties = false, MaxDepth = 64 });
         JsonElement graph = closureDoc.RootElement;
+        RequireObject(graph, "schema", "disposition", "root", "rootProjectSha256", "sdkDirectory",
+            "globalProperties", "nodes", "inventoryAudit", "scope", "buildRunId", "sdkImportClosure");
         if (Text(graph, "schema") != "hardwarebridge.evaluated-project-graph/v2" ||
             Text(graph, "disposition") != "evaluation-only-unqualified" ||
             string.IsNullOrWhiteSpace(expectedRunId) || expectedRunId.Length > 128 || expectedRunId.Any(char.IsControl) ||
@@ -53,6 +55,8 @@ internal static class CSharpHlsSdkImportClosureV1Reader
 
         using JsonDocument manifestDoc = JsonDocument.Parse(manifestBytes.ToArray(), new JsonDocumentOptions { AllowDuplicateProperties = false, MaxDepth = 32 });
         JsonElement manifest = manifestDoc.RootElement;
+        RequireObject(manifest, "schema", "contractVersion", "owner", "approvalStatus", "contractPath",
+            "contractSha256", "rootProject", "sdkDirectory", "globalProperties", "pins");
         if (Text(manifest, "schema") != "hybridcpu.hardwarebridge.csharp-hls-exact-evaluation-contract/v1" ||
             Text(manifest, "contractVersion") != "1.0.0-rc.1" ||
             Text(manifest, "owner") != "HardwareBridge" ||
@@ -83,6 +87,7 @@ internal static class CSharpHlsSdkImportClosureV1Reader
         Dictionary<string, (long Length, string Sha)> manifestPins = new(PathComparer);
         foreach (JsonElement row in manifest.GetProperty("pins").EnumerateArray())
         {
+            RequireObject(row, "path", "byteLength", "sha256");
             string path = CanonicalPath(Text(row, "path"));
             long length = row.GetProperty("byteLength").GetInt64();
             string sha = Text(row, "sha256");
@@ -93,6 +98,12 @@ internal static class CSharpHlsSdkImportClosureV1Reader
             !manifestPins.TryGetValue(p.Key, out var expected) || expected != p.Value))
             throw new InvalidDataException("Closure file inventory differs from the independently pinned manifest.");
 
+        var contract = evaluation.GetProperty("contract");
+        string contractPath = CanonicalPath(Text(manifest, "contractPath"));
+        if (!PathEquals(contractPath, Text(contract, "path")) ||
+            !pins.TryGetValue(contractPath, out var normative) ||
+            normative.Sha != Text(manifest, "contractSha256") || normative.Sha != Text(contract, "sha256"))
+            throw new InvalidDataException("SDK inventory does not pin the evaluated normative contract.");
         ValidateRuntime(root.GetProperty("runtime"), pins);
         ValidateProbes(root.GetProperty("ancestorProbes"), pins);
         ValidateRequiredNegativeProbes(root.GetProperty("ancestorProbes"), root.GetProperty("nodes"));
@@ -110,6 +121,29 @@ internal static class CSharpHlsSdkImportClosureV1Reader
             packageCount = checked(packageCount + packages);
         }
         if (!nodeByPath.ContainsKey(rootProject)) throw new InvalidDataException("Closure root project is absent from graph.");
+        // A pinned file can be present without being reachable from this invocation.
+        // Match each edge to the actual evaluated instance, including its global properties.
+        var visiting = new HashSet<string>(PathComparer);
+        var visited = new HashSet<string>(PathComparer);
+        void Visit(string path)
+        {
+            if (visited.Contains(path)) return;
+            if (!visiting.Add(path)) throw new InvalidDataException("Cyclic SDK project references.");
+            var children = new HashSet<string>(PathComparer);
+            foreach (var edge in nodeByPath[path].GetProperty("references").EnumerateArray())
+            {
+                string child = CanonicalPath(Text(edge, "path"));
+                if (!children.Add(child) || !nodeByPath.TryGetValue(child, out var target) ||
+                    !DictionaryEqual(edge.GetProperty("globalProperties"), target.GetProperty("globalProperties")))
+                    throw new InvalidDataException("Missing, duplicated or mismatched SDK project instance.");
+                Visit(child);
+            }
+            visiting.Remove(path);
+            visited.Add(path);
+        }
+        Visit(rootProject);
+        if (visited.Count != nodeByPath.Count)
+            throw new InvalidDataException("Unreachable SDK project instance.");
         if (!PathEquals(Text(graph, "root"), rootProject) || !PathEquals(Text(graph, "sdkDirectory"), sdk) ||
             Text(graph, "rootProjectSha256") != pins[rootProject].Sha ||
             !DictionaryEqual(graph.GetProperty("globalProperties"), root.GetProperty("globalProperties")) ||
@@ -126,6 +160,49 @@ internal static class CSharpHlsSdkImportClosureV1Reader
             if (!graphNodes.TryGetValue(path, out var observed) ||
                 !DictionaryEqual(node.GetProperty("globalProperties"), observed.GetProperty("globalProperties")))
                 throw new InvalidDataException("Graph and closure node disagree.");
+            RequireObject(observed, "id", "project", "globalProperties", "properties", "compileFiles",
+                "projectAssets", "evaluatedItems", "references");
+            var properties = observed.GetProperty("properties");
+            RequireObject(properties, "configuration", "targetFramework", "targetFrameworks", "defineConstants",
+                "enableInternalTestHooks", "assemblyName");
+            if (Text(properties, "configuration") != Text(node, "configuration") ||
+                Text(properties, "targetFramework") != Text(node, "targetFramework"))
+                throw new InvalidDataException("Graph node configuration differs from the SDK closure.");
+            var assets = observed.GetProperty("projectAssets");
+            var pinnedAssets = node.GetProperty("projectAssets");
+            if (assets.ValueKind != pinnedAssets.ValueKind)
+                throw new InvalidDataException("Graph and SDK asset coverage differ.");
+            if (assets.ValueKind != JsonValueKind.Null)
+            {
+                RequireObject(assets, "path", "length", "sha256");
+                if (!PathEquals(Text(assets, "path"), Text(pinnedAssets, "path")) ||
+                    Text(assets, "sha256") != Text(pinnedAssets, "sha256") ||
+                    assets.GetProperty("length").GetInt64() != pinnedAssets.GetProperty("byteLength").GetInt64())
+                    throw new InvalidDataException("Graph asset identity differs from the SDK closure.");
+            }
+            var evaluatedItems = observed.GetProperty("evaluatedItems");
+            RequireObject(evaluatedItems, "Reference", "PackageReference", "FrameworkReference", "Analyzer");
+            foreach (var group in evaluatedItems.EnumerateObject())
+            {
+                var entries = group.Value.EnumerateArray().ToArray();
+                foreach (var entry in entries)
+                {
+                    RequireObject(entry, "identity", "fullPath", "version", "hintPath", "aliases",
+                        "privateAssets", "includeAssets", "excludeAssets", "fileSha256");
+                    if (group.Name == "Analyzer"
+                        ? !pins.TryGetValue(CanonicalPath(Text(entry, "fullPath")), out var analyzer) ||
+                            analyzer.Sha != Text(entry, "fileSha256")
+                        : entry.GetProperty("fileSha256").ValueKind != JsonValueKind.Null)
+                        throw new InvalidDataException("Unexpected or unpinned analyzer identity.");
+                }
+                if (group.Name is not ("Analyzer" or "PackageReference")) continue;
+                var projected = node.GetProperty("items").EnumerateArray().Where(item => Text(item, "kind") == group.Name)
+                    .OrderBy(item => Text(item, "include"), StringComparer.OrdinalIgnoreCase).ToArray();
+                if (projected.Length != entries.Length || projected.Where((item, index) =>
+                    Text(item, "include") != Text(entries[index], "identity") ||
+                    group.Name == "Analyzer" && !PathEquals(Text(item, "path"), Text(entries[index], "fullPath"))).Any())
+                    throw new InvalidDataException("Evaluated package or analyzer inventory differs from the SDK closure.");
+            }
             string id = path + "|" + string.Join(";", observed.GetProperty("globalProperties").EnumerateObject()
                 .OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase).Select(p => p.Name + "=" + p.Value.GetString()));
             var evaluatedNode = evaluation.GetProperty("graph").GetProperty("nodes").EnumerateArray()
@@ -179,22 +256,8 @@ internal static class CSharpHlsSdkImportClosureV1Reader
             throw new InvalidDataException("Evaluation/Csc binding has incompatible execution or admission identity.");
         CheckDigest(graphBytes, Text(root, "evaluationSha256"), "evaluated graph");
         var snapshot = wire.RootElement.GetProperty("snapshot");
-        static string Hash(object value)
-        {
-            using var hash = SHA256.Create();
-            using var sink = new CryptoStream(Stream.Null, hash, CryptoStreamMode.Write);
-            JsonSerializer.Serialize(sink, value);
-            sink.FlushFinalBlock();
-            return Convert.ToHexStringLower(hash.Hash!);
-        }
-        if (Text(root, "compilerGraphSha256") != Hash(new { domain = "hardwarebridge/compiler-graph/v1", snapshot }) ||
-            Text(root, "snapshotSha256") != Hash(new
-            {
-                domain = "hardwarebridge/core-hls-compilation-snapshot/v1", schema = request.SchemaVersion,
-                profile = request.ProfileId, configuration = request.Configuration, captureSha256 = capturePin,
-                projectSha256 = request.Snapshot.ProjectSha256, snapshot, toolchain = request.Toolchain,
-                sourceIdentity = request.SourceIdentity
-            }))
+        var identity = CSharpHlsCompileService.BridgeIdentity(request, snapshot, includeGraph: true);
+        if (Text(root, "compilerGraphSha256") != identity.Graph || Text(root, "snapshotSha256") != identity.Snapshot)
             throw new InvalidDataException("HB compiler graph or snapshot identity mismatch.");
         var projects = new Dictionary<string, (string? Sha, string Framework, string Configuration)>(StringComparer.Ordinal)
         {
@@ -258,6 +321,7 @@ internal static class CSharpHlsSdkImportClosureV1Reader
         if (references.ValueKind != JsonValueKind.Array) throw new InvalidDataException("Invalid graph references.");
         foreach (JsonElement reference in references.EnumerateArray())
         {
+            RequireObject(reference, "path", "globalProperties");
             string target = CanonicalPath(Text(reference, "path"));
             if (!pins.ContainsKey(target)) throw new InvalidDataException("Graph reference is not pinned.");
         }
@@ -271,11 +335,28 @@ internal static class CSharpHlsSdkImportClosureV1Reader
                 string.IsNullOrWhiteSpace(Text(package, "target")) ||
                 Convert.FromBase64String(Text(package, "contentHash")).Length != 64)
                 throw new InvalidDataException("Invalid package identity or content hash.");
+            var roleNames = new HashSet<string>(StringComparer.Ordinal);
+            foreach (JsonElement role in package.GetProperty("roles").EnumerateArray())
+            {
+                RequireObject(role, "role", "assets");
+                if (!roleNames.Add(Text(role, "role")))
+                    throw new InvalidDataException("Duplicate package role.");
+                var assets = new HashSet<string>(StringComparer.Ordinal);
+                foreach (JsonElement asset in role.GetProperty("assets").EnumerateArray())
+                {
+                    string? relative = asset.GetString();
+                    if (string.IsNullOrWhiteSpace(relative) || relative.Contains('\\') ||
+                        relative.Contains(':') || relative.Split('/').Any(part => part is "" or "." or "..") ||
+                        !assets.Add(relative))
+                        throw new InvalidDataException("Invalid or duplicate package asset path.");
+                }
+            }
         }
         ValidateAssetPin(node.GetProperty("projectAssets"), pins);
         ValidateAssetPin(node.GetProperty("packageLock"), pins);
         foreach (JsonElement project in node.GetProperty("projectTargets").EnumerateArray())
         {
+            RequireObject(project, "identity", "target", "path", "sha256");
             string target = CanonicalPath(Text(project, "path"));
             if (!pins.TryGetValue(target, out var pin) || pin.Sha != Text(project, "sha256"))
                 throw new InvalidDataException("Project library target is outside pinned graph.");
@@ -285,7 +366,12 @@ internal static class CSharpHlsSdkImportClosureV1Reader
         var itemOrders = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (JsonElement item in items.EnumerateArray())
         {
+            RequireObject(item, "kind", "order", "include", "path", "metadata", "definingProject",
+                "includeExpression", "updateExpression", "removeExpression", "condition", "metadataHistory");
             string kind = Text(item, "kind");
+            if (kind is not ("ProjectReference" or "PackageReference" or "Analyzer" or "AdditionalFiles" or "AnalyzerConfigFiles") ||
+                item.GetProperty("path").ValueKind != (kind == "PackageReference" ? JsonValueKind.Null : JsonValueKind.String))
+                throw new InvalidDataException("Unexpected evaluated item kind or path.");
             int itemOrder = item.GetProperty("order").GetInt32();
             if (itemOrder < 0 || itemOrders.GetValueOrDefault(kind) != itemOrder)
                 throw new InvalidDataException("Evaluated item order is duplicated or incomplete.");
@@ -297,6 +383,8 @@ internal static class CSharpHlsSdkImportClosureV1Reader
                 throw new InvalidDataException("Evaluated item lacks metadata history.");
             if (!pins.ContainsKey(CanonicalPath(Text(item, "definingProject"))))
                 throw new InvalidDataException("Unpinned item definition.");
+            foreach (JsonElement row in item.GetProperty("metadata").EnumerateArray())
+                RequireObject(row, "name", "value");
             var metadata = item.GetProperty("metadata").EnumerateArray()
                 .ToDictionary(row => Text(row, "name"), row => Text(row, "value"), StringComparer.OrdinalIgnoreCase);
             foreach (JsonElement chain in history.EnumerateArray())
@@ -492,6 +580,8 @@ internal static class CSharpHlsSdkImportClosureV1Reader
     private static bool DictionaryEqual(JsonElement left, JsonElement right)
     {
         if (left.ValueKind != JsonValueKind.Object || right.ValueKind != JsonValueKind.Object) return false;
+        if (left.EnumerateObject().Concat(right.EnumerateObject()).Any(p =>
+            string.IsNullOrWhiteSpace(p.Name) || p.Value.ValueKind != JsonValueKind.String)) return false;
         var a = left.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.GetString(), StringComparer.OrdinalIgnoreCase);
         var b = right.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.GetString(), StringComparer.OrdinalIgnoreCase);
         return a.Count == b.Count && a.All(p => b.TryGetValue(p.Key, out string? v) && p.Value == v);

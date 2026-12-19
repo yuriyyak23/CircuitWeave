@@ -1,4 +1,3 @@
-using System.Collections.Immutable;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CircuitWeave.Contracts;
@@ -33,6 +32,13 @@ internal static class ArchitectureCheckpointCodec
             [.. prepared.Names.Order(StringComparer.Ordinal)],
             prepared.Resets.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToDictionary(StringComparer.Ordinal), [.. prepared.Roots],
             [.. prepared.ConditionalUnits]);
+        if (projection.Operations is null || payload.Problem.Operations.IsDefault ||
+            payload.Problem.Dependences.IsDefault || payload.Problem.Resources.IsDefault ||
+            payload.Problem.Operations.Any(x => x is null) || payload.Problem.Dependences.Any(x => x is null) ||
+            payload.Problem.Resources.Any(x => x is null) || payload.Roots.Length is < 1 or > 16 ||
+            payload.Roots.Any(x => x is null) || payload.ConditionalUnits.Any(x => x is null) ||
+            payload.Names.Distinct(StringComparer.Ordinal).Count() != payload.Names.Length)
+            throw new InvalidDataException("Invalid architecture checkpoint schedule data.");
         byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(payload, Options);
         if (bytes.Length is < 1 or > MaximumBytes)
             throw new InvalidDataException("Architecture checkpoint exceeds its byte budget.");
@@ -45,26 +51,12 @@ internal static class ArchitectureCheckpointCodec
         token.ThrowIfCancellationRequested();
         if (bytes.Length is < 1 or > MaximumBytes) throw new InvalidDataException("Invalid checkpoint size.");
         // Equality to the canonical encoding of the independently composed
-        // problem checks both lineage and encoding before deserializing.
+        // problem checks both lineage and encoding.
         if (!bytes.AsSpan().SequenceEqual(Encode(admitted)))
             throw new InvalidDataException("Architecture checkpoint differs from the admitted BIR composition.");
         token.ThrowIfCancellationRequested();
-        var p = JsonSerializer.Deserialize<Payload>(bytes, Options)
-            ?? throw new InvalidDataException("Missing architecture checkpoint.");
-        if (p.Schema != Schema || p.Design is null ||
-            p.Projection?.Operations is null || p.Problem is null || p.Names is null || p.Resets is null ||
-            p.Roots is null || p.ConditionalUnits is null)
-            throw new InvalidDataException("Malformed or noncanonical architecture checkpoint.");
-        var design = p.Design.Open();
-        if (p.Problem.Operations.IsDefault || p.Problem.Dependences.IsDefault || p.Problem.Resources.IsDefault ||
-            p.Problem.Operations.Any(x => x is null) || p.Problem.Dependences.Any(x => x is null) ||
-            p.Problem.Resources.Any(x => x is null) || p.Names.Distinct(StringComparer.Ordinal).Count() != p.Names.Length ||
-            p.Roots.Length is < 1 or > 16 || p.Roots.Any(x => x is null) ||
-            p.ConditionalUnits.Any(x => x is null))
-            throw new InvalidDataException("Invalid architecture checkpoint schedule data.");
-        token.ThrowIfCancellationRequested();
-        return new(design, p.Projection, p.Problem, p.Names.ToImmutableHashSet(StringComparer.Ordinal),
-            p.Resets.ToImmutableDictionary(StringComparer.Ordinal), [.. p.Roots])
-        { ConditionalUnits = [.. p.ConditionalUnits] };
+        // The exact canonical bytes were produced from this independently admitted
+        // composition. Reuse its immutable projections without rebuilding the design.
+        return admitted;
     }
 }

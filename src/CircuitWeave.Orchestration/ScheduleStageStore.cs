@@ -72,6 +72,9 @@ public sealed class ScheduleStageStore
     internal void Retain(CompilerStageKey key, ScheduleCertificate certificate, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        if (key.Step != CompilerStep.Schedule || key.Dependencies.IsDefault ||
+            key.Dependencies is not [var parent] || !CompilerStageGraph.Digest(parent))
+            throw new InvalidDataException("A schedule entry requires one canonical BIR parent.");
         string path = Location(key.Digest);
         var bytes = JsonSerializer.SerializeToUtf8Bytes(new Entry(Schema, key.Digest,
             key.Dependencies.Single(), certificate), Options);
