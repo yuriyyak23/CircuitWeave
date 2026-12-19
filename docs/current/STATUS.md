@@ -1,16 +1,16 @@
 # CircuitWeave · текущее состояние
 
-Срез 18.12.2026 по Core `dfb6ea5` и связанным локальным рабочим деревьям Studio и HardwareBridge.
+Статическая сверка исходников Core `aea65eaf`, Studio `dee90ccb` и HardwareBridge `0eb2dc2d`.
 
-| Область | Поддерживаемый срез |
+| Область | Действующий контракт |
 |---|---|
-| Semantic Core | Typed Behavioral IR для допущенных форм Roslyn, включая bounded циклический RAM/FSM. CFG, state и Memory SSA связывают interpreter, reference state и materializer. Поддержаны ограниченные receiver/helper и disjoint RAM regions. |
-| Orchestration | `HardwareCompiler` формирует typed outcomes. BIR, Architecture и HWIR имеют отдельные content-addressed checkpoints. Для совместимых scheduled-маршрутов доступны retained schedule и forwarding comparison. |
-| RAM architecture | Один закреплённый BIR служит основой для dedicated, temporal, явных ADD/MUL capacities и staged вариантов с register banks, зарегистрированным чтением, атомарными линиями записи и ограниченным набором зарегистрированных FU. |
-| CLI | Opt-in `ram-structural-v3` выдаёт структурные строки, Pareto, typed refusals и bounds в enabled edges. Opt-in `ram-compilation-v2` публикует CandidateOnly из точного Architecture или HWIR checkpoint. Стандартные `compilation-v1` и structural v1/v2 остаются поддерживаемыми форматами. |
-| Evidence | Структурный witness и план описывают ограниченный single-flight TransactionFsm. Эквивалентность RTL и target PPA требуют отдельных доказательств. Native production CIRCT emit закрыт с HWC0709. |
-| Интеграция | В локальном Studio реализован consumer v3/v2. В HB есть SDK для закрепления capture и retention closure. Сквозной запуск на согласованных producer, SDK и authority для этого среза имеет статус NotRun. |
+| Semantic Core | Typed BIR связывает Roslyn, interpreter и materializers. Допускаются ограниченные state/helper effects, disjoint banks, bounded RAM/FSM и views `Span<byte>` / `ReadOnlySpan<byte>` с доказуемыми backing и bounds. |
+| RAM/FSM | Dedicated, temporal и staged варианты используют общий BIR и сохранённый план ресурсов. SDK допускает глубину до 64 в поддерживаемых формах, cyclic CLI/publication — до 16. Writeback overlap перекрывает запись с заголовком следующей итерации при одном токене и прежнем II. |
+| CLI и SDK | Structural v3, ranked v1 и temporal structural v1 возвращают структурные показатели. Для staged RAM доступны exact checkpoint replay и opt-in `ram-ranked-publication-v1` с digest утверждённого отчёта. |
+| Workspace | Stage DAG хранит BIR, Architecture, Schedule и HWIR. Fixed scalar поддерживает совместимый resume по ключам Semantic/Bir и текущим constraints с отказом при неоднозначности. CLI требует сборку Capture Host и authoritative retention. |
+| Studio и HB | Studio читает structural/ranked/temporal и открывает принятые публикации. Подключение новых форматов ranked publication и scalar resume требует изменений consumer. HB предоставляет API получения новой аренды для закреплённого контекста после перезапуска. |
+| Policy и evidence | Явные Prototype, Engineering и Qualification блокируются CWHLS2010. Scoped evidence v2 требует утверждённую authority, свежий challenge, погашение nonce и независимое isolation evidence. Actual8080 ADC остаётся заблокирован до замыкания входов и свежего исполнения. |
 
-ADR-0023. Explicit Prototype, Engineering и Qualification возвращают CWHLS2010. Приёмка Actual8080 ADC зависит от доверенного SDK/package/generator closure и execution-bound evidence.
+RTL-кандидаты имеют статус CandidateOnly. Эквивалентность RTL, target PPA, квалификация и сквозной запуск на указанных ревизиях имеют статус NotRun. Выборочная компиляция отдельных компонентов относится к локальным снимкам, указанным в журналах проверки.
 
-[Контракты Core → Studio](CORE_STUDIO_HANDOFF_20261217.md) · [Compiler domain](COMPILER_DOMAIN.md) · [Очередь разработки](../TODO.md) · [Проверки и доказательства](../TEST_TODO.md)
+[Контракты Core, Studio и HB](CORE_ARCHITECTURE_SEARCH_HANDOFF.md) · [Compiler Domain](COMPILER_DOMAIN.md) · [Открытая работа](../TODO.md) · [Очередь проверок](../TEST_TODO.md)

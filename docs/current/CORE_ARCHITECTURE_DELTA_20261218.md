@@ -1,5 +1,7 @@
 # Architecture 4.0 · Core · продолжение 18 декабря
 
+> Исторический срез 18.12.2026. Действующие контракты описаны в [STATUS](STATUS.md) и [handoff](CORE_ARCHITECTURE_SEARCH_HANDOFF.md).
+
 База Core 95f8309b, Studio 036e1a72, HB 026335bd. Пути ниже от корня Core. Соседние материалы читались локально. Ориентиры — docs/current/CORE_BOUNDED_HANDOFF_20261218.md:17–27 и ../CircuitWeave-Studio-main/src/CircuitWeave.Studio.UIv2/docs/unified-refactoring-v2/STUDIO_CORE_HB_HANDOFF_20261218.md:48–58. Для 411 файлов сравнены нормализованные байты с индексом Core. Полный git status недоступен.
 
 ## ImplementedInCode · изменённые production-файлы
