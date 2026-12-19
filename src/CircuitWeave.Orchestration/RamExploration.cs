@@ -128,7 +128,13 @@ public static class RamStructuralComparison
             !claimed.Objectives.SequenceEqual(actual.Objectives))
             throw new InvalidDataException("Ranked frontier differs from the structural rows.");
         var first = OrderFront(rows, priorities, columns, actual.Selections.ToHashSet(StringComparer.Ordinal)).First();
-        if (first.Selection != selected.Selection || first.Metrics != selected.Metrics ||
+        if (!HardwareBuildSession.IsSha256(selected.BirCheckpointSha256) ||
+            !HardwareBuildSession.IsSha256(selected.ArchitectureCheckpointSha256) ||
+            !HardwareBuildSession.IsSha256(selected.HwirCheckpointSha256) ||
+            selected.BirSha256 != first.Metrics.BirSha256 || selected.HwirSha256 != first.Metrics.HwirSha256 ||
+            selected.RtlSha256 is not null || selected.LogicalMaximumEnabledEdges < 1 ||
+            selected.LogicalMaximumEnabledEdges > selected.PhysicalMaximumEnabledEdges ||
+            first.Selection != selected.Selection || first.Metrics != selected.Metrics ||
             first.Timing.MaximumEnabledEdges != selected.PhysicalMaximumEnabledEdges ||
             first.DeclaredInitiationIntervalCeilingEnabledEdges != selected.PhysicalMaximumEnabledEdges)
             throw new InvalidDataException("The selected checkpoint differs from the approved ordering.");
@@ -171,6 +177,21 @@ public static class RamStructuralComparison
             derived != (certificate with { SharedUnits = derived.SharedUnits }))
             throw new InvalidDataException("RAM control certificate differs from physical bindings.");
         return Measure(selection, design.Design.Modules.Single(), plan, derived, timing);
+    }
+
+    /// <summary>Reconstruct a structural row from an issued, unpublished physical
+    /// result. The selected row is never used as a source of physical counts.</summary>
+    public static RamStructuralRow MeasureCandidate(CompilationResult<ClockedCompilationOutcome> result,
+        string request, string snapshot, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        var (candidate, design) = result.OpenClockedPublication(request, snapshot);
+        if (result.Profile.Allocation is not { } plan || result.Profile.LoopBound is not { } witness ||
+            candidate.TransactionTiming is not { } timing || design.Design.Modules is not [var module])
+            throw new InvalidDataException("Expected a complete physical RAM candidate.");
+        var row = Measure(plan.Opcode ?? "dedicated", module, plan, witness, timing);
+        token.ThrowIfCancellationRequested();
+        return row;
     }
 
     internal static RamStructuralRow Measure(string selection, HwModule module, RamAllocationPlan plan,

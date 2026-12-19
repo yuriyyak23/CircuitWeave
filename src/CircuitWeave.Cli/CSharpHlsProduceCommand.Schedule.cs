@@ -49,7 +49,7 @@ internal sealed partial class CSharpHlsCompileService
         // Projection and architecture inspection may use constraints before a solver
         // exists. A retained certificate still takes the strict legacy admission path.
         bool constraintsOnly = schedule?.Schema == "circuitweave.schedule-constraints/v1" &&
-            (options.ContainsKey("--resume-stage") || options.GetValueOrDefault("--stop-after") is "bir" or "architecture");
+            (options.ContainsKey("--resume-stage") || options.ContainsKey("--resume-compatible") || options.GetValueOrDefault("--stop-after") is "bir" or "architecture");
         bool interfaceOnly = clockedInterfaceOnly && schedule?.Schema == "circuitweave.schedule-constraints/v1";
         if (schedule is null || schedule.Schema != (automatic || constraintsOnly || interfaceOnly ? "circuitweave.schedule-constraints/v1" :
                 "circuitweave.retained-schedule/v1") ||

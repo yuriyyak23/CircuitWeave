@@ -22,7 +22,7 @@ internal sealed partial class CSharpHlsCompileService
 
     private sealed record RankedApproval(string ReportSha256, Guid Invocation, RamVariantCheckpoint Selected,
         string RtlSha256, ImmutableArray<string> Priorities, ImmutableArray<RamStructuralMetric> Objectives,
-        RankedConstraints Constraints);
+        RankedConstraints Constraints, JsonElement ApprovedRow);
 
     private async Task<RankedApproval> ReadRankedApprovalAsync(Dictionary<string, string> options,
         string request, string snapshot, string image, string source, string checkpoint, string selection)
@@ -35,6 +35,7 @@ internal sealed partial class CSharpHlsCompileService
         using var document = JsonDocument.Parse(bytes, new JsonDocumentOptions
             { AllowDuplicateProperties = false, MaxDepth = 32 });
         var root = document.RootElement;
+        if (root.ValueKind != JsonValueKind.Object) throw new InvalidDataException("Expected a ranked report object.");
         string? Text(string name) => root.GetProperty(name).GetString();
         var wire = new JsonSerializerOptions
         {
@@ -70,7 +71,13 @@ internal sealed partial class CSharpHlsCompileService
             root.GetProperty("structuralRows").GetArrayLength() > requested.Length ||
             root.GetProperty("rejected").GetArrayLength() > requested.Length)
             throw new InvalidDataException("Invalid bounded ranking scope.");
-        _ = RamArchitectureIntent.Parse(requested[3..], budget);
+        if (edges is <= 0 || ii is <= 0 || budget is { Add: < 0 } or { Mul: < 0 } ||
+            requested.Any(name => name is not { Length: > 0 and <= 128 }))
+            throw new InvalidDataException("Invalid ranked constraints.");
+        var intent = RamArchitectureIntent.Parse(requested[3..], budget);
+        if (!requested.Skip(3).SequenceEqual(intent.ChannelPairs.Select(pair => pair.Selection())
+                .Concat(intent.Policies.Select(policy => policy.Selection()))))
+            throw new InvalidDataException("Ranked policies differ from the canonical search order.");
         var rows = Read<ImmutableArray<RamStructuralRow>>("structuralRows");
         RamStructuralComparison.ValidateRankedSelection(rows, order, Read<RamStructuralPareto>("pareto"), selected);
         var inventory = rows.Select(r => r.Selection).Concat(root.GetProperty("rejected").EnumerateArray()
@@ -80,6 +87,8 @@ internal sealed partial class CSharpHlsCompileService
                 r.PhysicalOperators is null || budget is not null && !budget.Allows(r.PhysicalOperators)))
             throw new InvalidDataException("Ranked inventory differs from policy or budget.");
         _token.ThrowIfCancellationRequested();
-        return new(pin, invocation, selected, rtl, order, objectives, new(requested, budget, edges, ii));
+        var approvedRow = root.GetProperty("structuralRows").EnumerateArray()
+            .Single(row => row.GetProperty("selection").GetString() == selection).Clone();
+        return new(pin, invocation, selected, rtl, order, objectives, new(requested, budget, edges, ii), approvedRow);
     }
 }

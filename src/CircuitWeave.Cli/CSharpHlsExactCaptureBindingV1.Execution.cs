@@ -75,6 +75,8 @@ internal static partial class CSharpHlsExactCaptureBindingV1
         static bool Pin(string? value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigitLower);
         static T Parse<T>(byte[] bytes) where T : class =>
             JsonSerializer.Deserialize<T>(bytes, ObserverJson) ?? throw Invalid("missing document");
+        long reviewStart = System.Diagnostics.Stopwatch.GetTimestamp();
+        var openedUtc = DateTimeOffset.UtcNow;
         var bytes = ReadPinned(options["--execution-evidence"], options["--execution-evidence-sha256"],
             1024 * 1024, "execution statement");
         var key = ReadPinned(options["--observer-public-key"], options["--observer-public-key-sha256"],
@@ -129,7 +131,7 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                 i.EvaluationStartedUtc, i.EvaluationFinishedUtc }.Any(t => t.Offset != TimeSpan.Zero) ||
             c.StartUtc > i.ObservationStartedUtc || i.ObservationStartedUtc > i.EvaluationStartedUtc ||
             i.EvaluationStartedUtc >= i.EvaluationFinishedUtc || i.EvaluationFinishedUtc >= i.ObservationFinishedUtc ||
-            i.ObservationFinishedUtc > DateTimeOffset.UtcNow || DateTimeOffset.UtcNow > c.EndUtc)
+            i.ObservationFinishedUtc > openedUtc || openedUtc >= c.EndUtc)
             throw Invalid("observation window");
         using var evaluated = JsonDocument.Parse(graph);
         var closure = evaluated.RootElement.GetProperty("sdkImportClosure");
@@ -233,7 +235,10 @@ internal static partial class CSharpHlsExactCaptureBindingV1
         }
         if (launches.Count != 0 || raw.Count != 0) throw Invalid("unexpected execution records");
         CheckObserverInventory(closure, observer, i);
-        if (DateTimeOffset.UtcNow > c.EndUtc) throw Invalid("expired challenge");
+        var finishedUtc = DateTimeOffset.UtcNow;
+        if (finishedUtc < openedUtc || finishedUtc >= c.EndUtc ||
+            System.Diagnostics.Stopwatch.GetElapsedTime(reviewStart) >= c.EndUtc - openedUtc)
+            throw Invalid("expired challenge or clock rollback");
     }
 
     private static void CheckObserverInventory(JsonElement closure, Observer observer, Interval interval)

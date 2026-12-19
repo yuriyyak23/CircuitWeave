@@ -13,6 +13,24 @@ public static class Program
 {
     public static async Task<int> Main(string[] args)
     {
+        if (args is ["csharp-hls", "architecture-capabilities", "--result-format", "scalar-resume-v1"])
+        {
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+            {
+                schema = "circuitweave.scalar-resume-capabilities/v1",
+                resultSchema = "circuitweave.compiler-stage-result/v1", architecture = "fixed",
+                option = "--resume-compatible", keys = "semanticStageSha256,birStageSha256",
+                stops = new[] { "schedule", "hwir", "rtl" }, authority = "HardwareBridge",
+#if HARDWAREBRIDGE_CAPTURE_HOST
+                available = true,
+#else
+                available = false,
+#endif
+                ambiguity = "Refused", missingSchedule = "Refused", publication = "NotRun",
+                verification = "NotRun", rtl = "CandidateOnly"
+            }));
+            return 0;
+        }
         if (args is ["csharp-hls", "architecture-capabilities", "--result-format", "ram-ranked-publication-v1"])
         {
             Console.WriteLine(CSharpHlsCompileService.RankedPublicationCapabilities());

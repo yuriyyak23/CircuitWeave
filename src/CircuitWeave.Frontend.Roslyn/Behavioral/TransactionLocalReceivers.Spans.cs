@@ -84,7 +84,6 @@ internal sealed partial class TransactionLocalReceivers
                 view = new(array, 0, null, readOnly);
             else if (source is IObjectCreationOperation creation &&
                 SymbolEqualityComparer.Default.Equals(creation.Type, type) &&
-                SymbolEqualityComparer.Default.Equals(type.OriginalDefinition, mutable) &&
                 creation.Constructor is { IsStatic: false, IsGenericMethod: false,
                     Parameters.Length: 3 } constructor &&
                 SymbolEqualityComparer.Default.Equals(constructor.ContainingType, type) &&
@@ -105,10 +104,12 @@ internal sealed partial class TransactionLocalReceivers
                 }
                 var backingArray = Argument(0);
                 if (!SymbolEqualityComparer.Default.Equals(backingArray.Type, constructor.Parameters[0].Type)) throw Invalid();
-                int start = Endpoint(Argument(1));
-                int length = Endpoint(Argument(2));
+                if (Argument(1).ConstantValue is not { HasValue: true, Value: int start } ||
+                    Argument(2).ConstantValue is not { HasValue: true, Value: int length } ||
+                    start < 0 || length < 0) throw Invalid();
                 if (start > RamAllocationPlan.MaximumBankElements - length) throw Invalid();
-                view = new(backingArray, start, length, false);\n                spanCreations.Add(creation);
+                view = new(backingArray, start, length, readOnly);
+                spanCreations.Add(creation);
             }
             else if (source is ILocalReferenceOperation copy && SpanOf(copy.Local) is { } copied &&
                 SymbolEqualityComparer.Default.Equals(copy.Type, type))

@@ -25,19 +25,32 @@ public sealed partial class HardwareCompiler
 {
     /// <summary>Overlap latch writeback with the next header, retaining one
     /// transaction token. No change to iteration distance or completion bound.</summary>
+    public Task<RamWritebackCandidate> PipelineRamWritebackAsync(HardwareMemoryBirRequest input,
+        CompilerStageStore store, string hwirCheckpoint, bool emitRtl, CancellationToken token = default) =>
+        PipelineRamWritebackAsync(input, store, hwirCheckpoint, "dedicated", emitRtl, token);
+
+    /// <summary>Replay an exact combinational allocation. Multi-cycle units and
+    /// registered memory ports require distinct launch and commit proofs.</summary>
     public async Task<RamWritebackCandidate> PipelineRamWritebackAsync(HardwareMemoryBirRequest input,
-        CompilerStageStore store, string hwirCheckpoint, bool emitRtl, CancellationToken token = default)
+        CompilerStageStore store, string hwirCheckpoint, string selection, bool emitRtl,
+        CancellationToken token = default)
     {
+        string? opcode = selection == "dedicated" ? null : selection;
+        if (string.IsNullOrEmpty(selection) || opcode is not null &&
+            (!RamAllocationPlan.SupportsTemporalUnit(opcode) || RamAllocationPlan.UnitTiming(opcode) is not null))
+            throw new InvalidDataException("Expected a dedicated or combinational shared RAM selection.");
         token.ThrowIfCancellationRequested();
         var stages = persistentMemory ?? throw new InvalidDataException("A persistent RAM frontend is required.");
-        var saved = await stages.ResumePhysicalAsync(input, snapshot, request, store, hwirCheckpoint, null, token)
+        var saved = await stages.ResumePhysicalAsync(input, snapshot, request, store, hwirCheckpoint, opcode, token)
             .ConfigureAwait(false);
         if (saved.CheckpointSha256 != hwirCheckpoint || saved.ReplayedHwirSha256 is not { } parent ||
             saved.ArchitectureCheckpointSha256 is not { } architecture ||
-            saved.Allocation is not { Opcode: null, MemorySchedule: null, Units.IsEmpty: true } allocation ||
+            saved.Allocation is not { MemorySchedule: null, Units.IsDefault: false } allocation ||
+            allocation.Opcode != opcode || allocation.Units.Any(unit => unit.Timing is not null) ||
+            !allocation.TryReservations(out _) ||
             saved.ReferenceState is not { } reference || saved.Validation.Validated is not { } original ||
-            original.Design.Modules is not [var module])
-            throw new InvalidDataException("Expected an exact dedicated register-bank HWIR checkpoint.");
+            original.Design.Modules is not [var module] || !RamArchitectureMetrics.MatchesPlan(module, allocation))
+            throw new InvalidDataException("Expected the exact register-bank HWIR checkpoint for this allocation.");
         var loop = reference.LoopBound;
         int latch = loop.Phases.Single(p => p.Block == loop.Latch).Phase;
         int header = loop.Phases.Single(p => p.Block == loop.Header).Phase;
@@ -65,6 +78,7 @@ public sealed partial class HardwareCompiler
         if (targets.Count == 0) throw new InvalidDataException("No latch writes to pipeline.");
         var plan = new RamWritebackPlan(allocation.BirSha256, architecture, hwirCheckpoint, parent,
             latch, header, targets.ToImmutable());
+        // The parent architecture and HWIR pins already bind the selected units.
         var planPin = CompilerStageGraph.Hash(plan.Schema, plan);
         var validation = LowerWriteback(original.Design, module, lookup, plan, token);
         var invocation = Guid.NewGuid();

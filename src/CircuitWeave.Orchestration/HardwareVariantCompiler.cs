@@ -7,6 +7,39 @@ using CircuitWeave.Verification.Scheduling;
 
 namespace CircuitWeave.Orchestration;
 
+/// <summary>Scalar workspace lookup keys only. Store admission and current root checks remain mandatory.</summary>
+public sealed class ScalarResumePrefix
+{
+    private ScalarResumePrefix(CompilerStageKey bir) => Bir = bir;
+    public CompilerStageKey Bir { get; }
+    public string SemanticStageSha256 => Bir.Dependencies[0];
+    public string BirStageSha256 => Bir.Digest;
+    public override string ToString() => $"{SemanticStageSha256},{BirStageSha256}";
+
+    private static bool Canonical(string? value) => value is { Length: 64 } &&
+        value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+
+    public static ScalarResumePrefix FromStages(CompilerStageGraph stages)
+    {
+        ArgumentNullException.ThrowIfNull(stages);
+        if (stages.Keys.IsDefaultOrEmpty || stages.Keys.Length < 2 ||
+            stages.Keys[0] is not { Step: CompilerStep.Semantic, Dependencies.IsDefaultOrEmpty: true, Dependencies.IsDefault: false } root ||
+            stages.Keys[1] is not { Step: CompilerStep.Bir, Dependencies.IsDefault: false } bir ||
+            bir.Dependencies is not [var parent] || parent != root.Digest ||
+            !Canonical(parent) || !Canonical(bir.Digest))
+            throw new InvalidDataException("Expected a canonical semantic and BIR stage prefix.");
+        return new(bir);
+    }
+
+    public static ScalarResumePrefix Parse(string? value)
+    {
+        if (value is not { Length: 129 } || value[64] != ',' ||
+            !Canonical(value[..64]) || !Canonical(value[65..]))
+            throw new InvalidDataException("Expected lowercase semantic,BIR stage keys.");
+        return new(new(CompilerStep.Bir, value[65..], [value[..64]]));
+    }
+}
+
 public sealed record HardwareVariantRequest(HardwareScheduleRequest Constraints,
     string ModuleName, string SemanticContract, string SnapshotSha256, HwTargetDescription Target,
     string ProducerImageSha256, string ProducerSourceSnapshotSha256,

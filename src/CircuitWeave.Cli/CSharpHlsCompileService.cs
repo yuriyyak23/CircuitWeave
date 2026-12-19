@@ -125,7 +125,7 @@ internal sealed partial class CSharpHlsCompileService
         if (optional.Keys.Any(key => key is not ("--root-sandbox-request" or "--root-sandbox-request-sha256" or "--generator-attestation-public-key" or "--generator-attestation-public-key-sha256" or
                     "--generator-attestation-key-id" or "--generator-request-pins" or "--generator-request-pins-sha256" or "--producer-image-sha256" or "--producer-source-snapshot-sha256" or
                     "--capture-receipt" or "--capture-receipt-sha256" or "--packed-state" or "--packed-state-sha256" or "--schedule" or "--schedule-sha256" or "--clocked-rtl" or "--prototype-rtl-profile" or "--prototype-rtl-profile-sha256" or "--prototype-rtl-run-id" or
-                    "--bridge-workspace" or "--bridge-key-file" or "--bridge-retention-manifest" or "--bridge-retention-sha256" or "--bridge-collect" or "--stage-store" or "--resume-stage" or "--schedule-store" or "--resume-schedule" or "--compare-forwarding" or "--snapshot-input" or "--stop-after" or "--result-format" or "--source-display-root" or "--schedule-circt" or "--validation-mode" or "--run-policy-session" or "--run-policy-result" or "--run-policy-session-sha256" or "--temporal-unit" or "--architecture" or "--architecture-unit" or "--ram-operator-budget" or "--ram-max-edges" or "--ram-max-ii" or "--ram-priorities" or "--temporal-max-edges" or "--ranked-report" or "--ranked-report-sha256")))
+                    "--bridge-workspace" or "--bridge-key-file" or "--bridge-retention-manifest" or "--bridge-retention-sha256" or "--bridge-collect" or "--stage-store" or "--resume-stage" or "--schedule-store" or "--resume-schedule" or "--compare-forwarding" or "--snapshot-input" or "--stop-after" or "--result-format" or "--source-display-root" or "--schedule-circt" or "--validation-mode" or "--run-policy-session" or "--run-policy-result" or "--run-policy-session-sha256" or "--temporal-unit" or "--architecture" or "--architecture-unit" or "--ram-operator-budget" or "--ram-max-edges" or "--ram-max-ii" or "--ram-priorities" or "--temporal-max-edges" or "--ranked-report" or "--ranked-report-sha256" or "--resume-compatible")))
             return new(CompilerOutcome.Refused, null, true);
         try
         {
@@ -227,7 +227,8 @@ internal sealed partial class CSharpHlsCompileService
         bool ranked = format == "ram-ranked-v1";
         bool temporalSearch = format == "temporal-structural-v1";
         bool extendedSearch = ranked || format == "ram-structural-v3";
-        if (hasAnyPolicyOption && (rankedPublication || ranked || temporalSearch || optional.ContainsKey("--ram-priorities") ||
+        bool compatible = optional.TryGetValue("--resume-compatible", out var prefix);
+        if (hasAnyPolicyOption && (compatible || rankedPublication || ranked || temporalSearch || optional.ContainsKey("--ram-priorities") ||
             optional.ContainsKey("--temporal-max-edges")))
             return PolicyRefusal(optional.GetValueOrDefault("--validation-mode"), "InvalidPolicyRequest",
                 "The policy session does not cover architecture search and ranking.");
@@ -437,6 +438,17 @@ internal sealed partial class CSharpHlsCompileService
                 !optional.ContainsKey("--stage-store")))
                 throw new InvalidDataException("RAM variants require a cyclic RAM request, a stage store and either an HWIR stage response or compilation-v1 publication.");
             bool alternateArchitecture = architecture != "fixed";
+            CompilerStageKey? compatibleBir = null;
+            if (compatible)
+            {
+                if (alternateArchitecture || pinnedRam || compare || isolatedRtl ||
+                    stopAfter is not (CompilerStep.Schedule or CompilerStep.Hwir or CompilerStep.Rtl) ||
+                    !optional.ContainsKey("--bridge-workspace") || !optional.ContainsKey("--stage-store") ||
+                    !optional.ContainsKey("--schedule") ||
+                    new[] { "--resume-stage", "--schedule-store", "--resume-schedule", "--schedule-circt" }.Any(optional.ContainsKey))
+                    throw new InvalidDataException("Compatible resume requires exact semantic,BIR stage keys, fixed constraints, HB retention and a schedule, hwir or rtl stop.");
+                compatibleBir = ScalarResumePrefix.Parse(prefix).Bir;
+            }
             var schedule = ReadSchedule(optional, requestSha256, out var scheduleArtifact,
                 clockedInterfaceOnly: alternateArchitecture);
             if (!alternateArchitecture && optional.ContainsKey("--architecture") && schedule is null)
@@ -642,7 +654,10 @@ internal sealed partial class CSharpHlsCompileService
                             .ConfigureAwait(false);
                     if (approval is not null && exact.Outcome == CompilerOutcome.CandidateOnly &&
                         (exact.Profile.Candidate?.RtlSha256 != approval.RtlSha256 ||
-                         exact.Invocation == approval.Invocation || exact.HwirSha256 != approval.Selected.HwirSha256))
+                         exact.Invocation == approval.Invocation || exact.HwirSha256 != approval.Selected.HwirSha256 ||
+                         !JsonElement.DeepEquals(approval.ApprovedRow, JsonSerializer.SerializeToElement(
+                             RamStructuralComparison.MeasureCandidate(exact, requestSha256, parsed.SnapshotDigest!, _token),
+                             JsonSerializerOptions.Web))))
                         throw new InvalidDataException("Replay differs from the approved ranked implementation.");
                     return await PublishTransitionAsync(exact, null, [], request, parsed, requestSha256,
                         producerImageSha256, producerSourceSnapshotSha256, inputSpec.Workspace, captureSupplements,
@@ -776,7 +791,10 @@ internal sealed partial class CSharpHlsCompileService
                 }
 
                 string? checkpointAddress = stageResume?.ToLowerInvariant();
-                var graph = checkpointAddress is null
+                var graph = compatibleBir is not null
+                    ? (domain.FindScalarBir([.. sources], checkpointStore!, compatibleBir, _token)
+                        ?? throw new InvalidDataException("No retained scalar BIR matches the supplied stage keys. Fresh admission required.")).Graph
+                    : checkpointAddress is null
                     ? await domain.AnalyzeAsync([.. sources], _token).ConfigureAwait(false)
                     : await domain.AnalyzeAsync([.. sources], checkpointStore!, checkpointAddress, _token).ConfigureAwait(false);
                 if (alternateArchitecture)
@@ -851,6 +869,8 @@ internal sealed partial class CSharpHlsCompileService
                         variant.Invocation == alternate.Invocation)
                         throw new InvalidDataException("Forwarding variants must differ under one verified schedule.");
                 }
+                else if (compatible)
+                    variant = await compiler.CompileCompatibleAsync(graph, variantRequest, _token).ConfigureAwait(false);
                 else variant = (await compiler.CompileArchitectureAsync(graph, variantRequest,
                     new(HardwareClockedVariantKind.FixedPipeline), _token).ConfigureAwait(false)).Scheduled!;
                 if (stopAfter is { } stage && variant.Outcome == CompilerOutcome.CandidateOnly)
@@ -1335,7 +1355,8 @@ internal sealed partial class CSharpHlsCompileService
                 reasonCode = PersistentHardwareMemoryStages.IncompatibleCheckpoint
             }), true);
         }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or JsonException or HwCanonicalException)
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or JsonException or HwCanonicalException or
+            KeyNotFoundException or FormatException or OverflowException)
         {
             _token.ThrowIfCancellationRequested();
             return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS2003", message = ex.Message }), true);
