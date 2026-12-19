@@ -1,0 +1,120 @@
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using CircuitWeave.Orchestration;
+using CircuitWeave.Contracts;
+
+namespace CircuitWeave.Cli;
+
+public sealed partial class CSharpHlsCompileService
+{
+    private const string ElasticSchema = "circuitweave.elastic-stage-result/v1";
+
+    internal static string ElasticCapabilities() => JsonSerializer.Serialize(new
+    {
+        schema = "circuitweave.elastic-capabilities/v1", resultSchema = ElasticSchema,
+        architecture = "fixed", schedule = "circuitweave.retained-schedule/v1",
+        stopAfter = "rtl", clockedRtl = "CandidateOnly", flowControl = "GlobalStall",
+        wrapperOption = "--elastic-module", outputStagesOption = "--elastic-stages",
+        minimumOutputStages = 0, maximumOutputStages = 16,
+        checkpointSchema = "circuitweave.fixed-pipeline-elastic/v1",
+        maximumResponseBytes = CSharpHlsProducerReceiptContractV1.MaximumBytes - 2,
+        publication = "NotRun", verification = "NotRun"
+    });
+
+    internal static string PersistentElasticCapabilities() => JsonSerializer.Serialize(new
+    {
+        schema = "circuitweave.elastic-capabilities/v2", resultSchema = "circuitweave.elastic-stage-result/v2",
+        architecture = "fixed", schedule = "circuitweave.retained-schedule/v1",
+        stopAfter = "rtl", clockedRtl = "CandidateOnly", flowControl = "GlobalStall",
+        wrapperOption = "--elastic-module", outputStagesOption = "--elastic-stages",
+        minimumOutputStages = 0, maximumOutputStages = 16, stageStoreRequired = true,
+        replayOption = "--resume-elastic", checkpointSchema = "circuitweave.elastic-checkpoint/v1",
+        sidecarSchema = "circuitweave.fixed-pipeline-elastic/v1",
+        publication = "NotRun", verification = "NotRun"
+    });
+
+    private static bool ValidElasticOptions(Dictionary<string, string> options, out int stages)
+    {
+        string count = options["--elastic-stages"];
+        string module = options["--elastic-module"];
+        return int.TryParse(count, NumberStyles.None, CultureInfo.InvariantCulture, out stages) &&
+            stages is >= 0 and <= 16 && count == stages.ToString(CultureInfo.InvariantCulture) &&
+            module is { Length: > 0 and <= 128 } && (char.IsAsciiLetter(module[0]) || module[0] == '_') &&
+            module.All(c => char.IsAsciiLetterOrDigit(c) || c == '_') &&
+            options.GetValueOrDefault("--architecture", "fixed") == "fixed" &&
+            options.GetValueOrDefault("--stop-after") == "rtl" &&
+            options.GetValueOrDefault("--clocked-rtl") == "CandidateOnly" &&
+            options.ContainsKey("--schedule") && options.ContainsKey("--schedule-sha256") &&
+            !options.ContainsKey("--compare-forwarding") && !options.ContainsKey("--schedule-circt") &&
+            !options.ContainsKey("--resume-schedule");
+    }
+
+    private static async Task<CSharpHlsCompileResponse> ElasticResultAsync(HardwareCompiler domain,
+        CompilationResult<HardwareVariantResult> core, string module, int stages,
+        string semanticId, string birId, string scheduleInputSha256, string producerImageSha256,
+        string producerSourceSnapshotSha256, CompilerStageStore? store, string? replay, CancellationToken token)
+    {
+        ElasticStageResult? retained = null;
+        if (store is not null)
+        {
+            retained = replay is null
+                ? await domain.RetainElasticAsync(core, module, stages, store, token).ConfigureAwait(false)
+                : await domain.OpenElasticAsync(core, store, replay, token).ConfigureAwait(false);
+            if (retained.Candidate.HandshakePlan is not { } expected ||
+                expected.OutputStages != stages || expected.WrapperModule != module)
+                throw new InvalidDataException("Elastic replay differs from the requested topology.");
+        }
+        var wrapper = retained?.Candidate ?? await (stages == 0
+            ? domain.LowerElasticAsync(core, module, token)
+            : domain.LowerBufferedElasticAsync(core, module, stages, token)).ConfigureAwait(false);
+        var plan = wrapper.HandshakePlan ?? throw new InvalidDataException("Missing elastic architecture.");
+        byte[] checkpoint = plan.EncodeCheckpoint();
+        if (retained is not null)
+        {
+            // The retained address names the original envelope. The fresh invocation
+            // has a new handshake sidecar even on byte-identical physical replay.
+            var result = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                schema = "circuitweave.elastic-stage-result/v2", status = "CandidateOnly", stage = "Elastic",
+                core.Invocation, core.RequestSha256, core.SnapshotSha256, semanticId, birId,
+                producerImageSha256, producerSourceSnapshotSha256, scheduleInputSha256,
+                coreArchitectureId = core.Profile.ArchitectureId, coreCheckpointSha256 = core.Profile.CheckpointSha256,
+                coreHwirSha256 = core.HwirSha256, coreRtlSha256 = plan.RtlSha256,
+                retained.Stages, retained.CheckpointSha256, replayed = replay is not null,
+                plan.ArchitectureSha256, plan.WrapperSha256, plan.BufferTopology, plan.OutputStages,
+                plan.MaximumInflight, unstalledEdges = plan.LatencyEnabledEdges, flowControl = "GlobalStall",
+                handshakeSha256 = Sha(checkpoint), handshakeBase64 = checkpoint,
+                publication = "NotRun", verification = "NotRun", independentlyVerified = false
+            }, JsonSerializerOptions.Web);
+            if (result.Length > CSharpHlsProducerReceiptContractV1.MaximumBytes - 2)
+                throw new InvalidDataException("Elastic stage report exceeds the response budget.");
+            token.ThrowIfCancellationRequested();
+            return new(CompilerOutcome.CandidateOnly, Encoding.UTF8.GetString(result)) { ElasticResult = retained };
+        }
+        byte[] wrapperBytes = Encoding.UTF8.GetBytes(wrapper.WrapperSystemVerilog);
+        byte[] coreBytes = core.Profile.Candidate!.CopyRtl()!;
+        const int limit = CSharpHlsProducerReceiptContractV1.MaximumBytes - 2;
+        if ((long)checkpoint.Length + wrapperBytes.Length + coreBytes.Length > limit * 3 / 4)
+            throw new InvalidDataException("Elastic artifacts exceed the inline response budget.");
+        token.ThrowIfCancellationRequested();
+        byte[] payload = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            schema = ElasticSchema, status = core.Outcome.ToString(), stage = "Rtl",
+            core.Invocation, core.RequestSha256, core.SnapshotSha256, semanticId, birId,
+            producerImageSha256, producerSourceSnapshotSha256, scheduleInputSha256,
+            coreArchitectureId = core.Profile.ArchitectureId, coreStages = core.Profile.Stages,
+            coreCheckpointSha256 = core.Profile.CheckpointSha256, coreHwirSha256 = core.HwirSha256,
+            plan.ArchitectureSha256, plan.BufferTopology, plan.OutputStages, plan.MaximumInflight,
+            unstalledEdges = plan.LatencyEnabledEdges, flowControl = "GlobalStall",
+            handshakeSha256 = Sha(checkpoint), handshakeBase64 = checkpoint,
+            coreRtlSha256 = plan.RtlSha256, coreRtlBase64 = coreBytes,
+            plan.WrapperSha256, wrapperBase64 = wrapperBytes,
+            publication = "NotRun", verification = "NotRun", independentlyVerified = false
+        }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+        if (payload.Length > limit)
+            throw new InvalidDataException("Elastic stage report exceeds the response budget.");
+        token.ThrowIfCancellationRequested();
+        return new(CompilerOutcome.CandidateOnly, Encoding.UTF8.GetString(payload));
+    }
+}

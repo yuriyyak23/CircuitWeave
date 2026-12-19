@@ -7,7 +7,7 @@ using CircuitWeave.Visualization.Publishing;
 
 namespace CircuitWeave.Cli;
 
-internal sealed partial class CSharpHlsCompileService
+public sealed partial class CSharpHlsCompileService
 {
 
     private sealed record RetainedSchedule(string Schema, string RequestSha256,

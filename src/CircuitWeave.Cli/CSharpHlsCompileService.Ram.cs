@@ -4,7 +4,7 @@ using CircuitWeave.Orchestration;
 
 namespace CircuitWeave.Cli;
 
-internal sealed partial class CSharpHlsCompileService
+public sealed partial class CSharpHlsCompileService
 {
     private CSharpHlsCompileResponse StructuralV3(RamExplorationReport report, RamArchitectureIntent intent,
         MemoryStageMetrics? compiler, CompilerStageStoreMetrics store)

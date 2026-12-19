@@ -5,7 +5,7 @@ using Policy = CircuitWeave.Cli.CSharpHlsRunPolicyReaderV1;
 
 namespace CircuitWeave.Cli;
 
-internal sealed partial class CSharpHlsCompileService
+public sealed partial class CSharpHlsCompileService
 {
     private static CSharpHlsCompileResponse PolicyRefusal(string? mode, string reasonCode, string message) =>
         new(CompilerOutcome.Refused, JsonSerializer.Serialize(new
@@ -25,6 +25,9 @@ internal sealed partial class CSharpHlsCompileService
         try
         {
             _token.ThrowIfCancellationRequested();
+            bool v3 = options.GetValueOrDefault("--run-policy-format") == "refusal-v3";
+            if (v3 && !options.ContainsKey("--run-policy-session-sha256"))
+                return PolicyRefusal(mode, "SessionPinRequired", "Refusal v3 requires an independent session pin.");
             var paths = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
             if (!Path.IsPathFullyQualified(input) || !Path.IsPathFullyQualified(path) ||
                 !paths.Equals(Path.GetFullPath(path), path) ||
@@ -47,8 +50,17 @@ internal sealed partial class CSharpHlsCompileService
             if (!Policy.TryReadSession(bytes, mode, out var session, out _) || session is null ||
                 !Policy.MatchesRequest(session, request, snapshot, Policy.ProducerIdForPins(image, source), profile))
                 return PolicyRefusal(mode, "SessionMismatch", "Session differs from the admitted request or producer.");
-            var decision = Policy.Evaluate(Enum.Parse<Policy.ValidationMode>(mode), session,
-                [new("request-sha256", Policy.DiagnosticReason.Integrity, Policy.CheckOutcome.Passed)]);
+            var evidence = new List<Policy.PolicyEvidence>
+            {
+                new("request-sha256", Policy.DiagnosticReason.Integrity, Policy.CheckOutcome.Passed)
+            };
+            if (v3)
+            {
+                evidence.Add(new("typed-semantics", Policy.DiagnosticReason.Semantic, Policy.CheckOutcome.NotRun));
+                evidence.Add(new("process-isolation", Policy.DiagnosticReason.Isolation, Policy.CheckOutcome.NotRun));
+                evidence.Add(new("independent-provenance", Policy.DiagnosticReason.Provenance, Policy.CheckOutcome.NotRun));
+            }
+            var decision = Policy.Evaluate(Enum.Parse<Policy.ValidationMode>(mode), session, evidence);
             // A v1 runId names the request, not a unique launch. A pinned session opts
             // into an attempt-specific refusal only. No executor receipt is implied.
             Guid attempt = Guid.NewGuid();
@@ -100,7 +112,42 @@ internal sealed partial class CSharpHlsCompileService
                 checks = decision.Checks.Select(c => new { id = c.Id, reason = c.Reason.ToString(), outcome = c.Outcome.ToString() }),
                 publication = "NotRun", verification = "NotRun"
             });
-            if (sessionPin is not null)
+            if (v3)
+            {
+                // A refusal is a result, but never a publication or an execution receipt.
+                byte[] refusalResult = JsonSerializer.SerializeToUtf8Bytes(new
+                {
+                    schema = "circuitweave.csharp-hls-policy-result/v1",
+                    attemptSha256 = attemptDigest, policySha256 = decision.PolicySha256,
+                    status = "Refused", code = "CWHLS2010", reasonCode = reason,
+                    requestedMode = mode, effectiveMode = (string?)null,
+                    publication = "NotRun", verification = "NotRun", manifestSha256 = (string?)null
+                });
+                result = JsonSerializer.SerializeToUtf8Bytes(new
+                {
+                    schema = "circuitweave.csharp-hls-policy-refusal/v3",
+                    status = "Refused", code = "CWHLS2010", requestedMode = mode, effectiveMode = (string?)null,
+                    runId = session.RunId, sessionSha256 = sessionPin!.ToLowerInvariant(), attempt,
+                    attemptSha256 = attemptDigest, requestSha256 = request, snapshotSha256 = snapshot,
+                    producerId = session.ProducerId, semanticProfile = profile, policySha256 = decision.PolicySha256,
+                    resultSha256 = Sha(refusalResult), canonicalResultBase64 = refusalResult,
+                    independentReceipts = Array.Empty<string>(),
+                    canonicalDecisionBase64 = Convert.ToBase64String(decision.CanonicalDecision),
+                    decision = "Refused", reasonCode = reason,
+                    checks = decision.Checks.Select(c => new { id = c.Id, reason = c.Reason.ToString(), outcome = c.Outcome.ToString() }),
+                    stageResults = new[] { "Semantic", "Bir", "Architecture", "Schedule", "Hwir", "Rtl" }
+                        .Select(id => new { id, outcome = "NotRun" }),
+                    missingAuthorities = mode switch
+                    {
+                        "Prototype" => new[] { "ExecutionIsolationReceiptUnavailable" },
+                        "Engineering" => new[] { "ExecutionIsolationReceiptUnavailable", "SessionLockUnavailable" },
+                        _ => new[] { "ExecutionIsolationReceiptUnavailable", "SessionLockUnavailable", "IndependentQualificationEvidenceUnavailable" }
+                    },
+                    selection, publication = "NotRun", verification = "NotRun",
+                    publicationSha256 = (string?)null, manifestSha256 = (string?)null, receiptSha256 = (string?)null
+                });
+            }
+            else if (sessionPin is not null)
             {
                 using var refusal = JsonDocument.Parse(result);
                 result = JsonSerializer.SerializeToUtf8Bytes(new

@@ -58,6 +58,8 @@ public sealed record HardwareVariantResult(CompilerStageGraph Stages,
     public ImmutableArray<ConditionalUnitBinding> ConditionalUnits { get; internal init; } = [];
     public string? CheckpointSha256 { get; internal init; }
     public int? ForwardingRegisters { get; internal init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public FixedBindingReport? PhysicalBindings { get; internal init; }
     public string? ArchitectureId => Stages.Keys.SingleOrDefault(k => k.Step == CompilerStep.Architecture)?.Digest;
 }
 
@@ -404,13 +406,13 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
         internal readonly CompilerStageGraph Prefix = SemanticStages(graph);
         internal readonly ArchitectureCheckpointCodec.BatchEncoding Encoding = new();
         private byte[]? payload;
-        internal byte[] Payload => payload ??= EncodeBir(Semantic.Value);
+        internal byte[] Payload => LazyInitializer.EnsureInitialized(ref payload, () => EncodeBir(Semantic.Value));
     }
 
     private static byte[] EncodeBir(byte[] semantic) => JsonSerializer.SerializeToUtf8Bytes(
         new Checkpoint(null, null, null, null, Semantic: semantic), CheckpointOptions);
 
-    private static bool SameGraph(CompilerStageGraph left, CompilerStageGraph right) =>
+    internal static bool SameGraph(CompilerStageGraph left, CompilerStageGraph right) =>
         left.Keys.Length == right.Keys.Length && SamePrefix(left, right, left.Keys.Length);
 
     private static bool SamePrefix(CompilerStageGraph left, CompilerStageGraph right, int length)
@@ -513,11 +515,23 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             throw new InvalidDataException("Compatible discovery requires a stage store and no explicit resume pin.");
     }
 
-    public async IAsyncEnumerable<CompilationResult<HardwareVariantResult>> CompileVariantsAsync(
+    public IAsyncEnumerable<CompilationResult<HardwareVariantResult>> CompileVariantsAsync(
         HardwareSemanticGraph graph, ImmutableArray<HardwareVariantRequest> variants,
+        CancellationToken token = default) => CompileVariantBatchAsync(graph, variants, 1, token);
+
+    /// <summary>Preflight every variant, then run bounded groups in input order.
+    /// Concurrent execution requires a concurrency-safe scheduler, emitter and
+    /// checkpoint callbacks. External solving and the separate schedule store
+    /// retain their serial ownership contract. Each result owns its invocation.</summary>
+    public async IAsyncEnumerable<CompilationResult<HardwareVariantResult>> CompileVariantBatchAsync(
+        HardwareSemanticGraph graph, ImmutableArray<HardwareVariantRequest> variants, int maximumConcurrency,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(graph);
+        if (maximumConcurrency is < 1 or > 4)
+            throw new ArgumentOutOfRangeException(nameof(maximumConcurrency));
+        if (maximumConcurrency > 1 && (solve is not null || store is not null))
+            throw new InvalidDataException("Parallel variants require supplied certificates or stage checkpoints and no separate schedule store.");
         token.ThrowIfCancellationRequested();
         if (variants.IsDefaultOrEmpty || variants.Length > 64)
             throw new InvalidDataException("A variant set requires between one and 64 variants.");
@@ -542,10 +556,26 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
         }
         // One batch owns the immutable semantic payload. Each variant still admits
         // its own constraints, verifies certificates and retains its own stage pins.
-        foreach (var variant in variants)
+        for (int first = 0; first < variants.Length; first += maximumConcurrency)
         {
             token.ThrowIfCancellationRequested();
-            yield return await CompileCoreAsync(graph, variant, semantic, token).ConfigureAwait(false);
+            int count = Math.Min(maximumConcurrency, variants.Length - first);
+            if (count == 1)
+            {
+                yield return await CompileCoreAsync(graph, variants[first], semantic, token).ConfigureAwait(false);
+                continue;
+            }
+
+            // Drain the group before yielding so disposal never abandons work
+            // against a caller-owned scheduler or workspace lease.
+            var group = new Task<CompilationResult<HardwareVariantResult>>[count];
+            for (int offset = 0; offset < count; offset++)
+                group[offset] = CompileCoreAsync(graph, variants[first + offset], semantic, token);
+            foreach (var result in await Task.WhenAll(group).ConfigureAwait(false))
+            {
+                token.ThrowIfCancellationRequested();
+                yield return result;
+            }
         }
     }
 
@@ -572,12 +602,14 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
         var stages = new CompilerStageGraph([]);
         string? checkpointPin = null;
         CompilationResult<HardwareVariantResult> Refused(IEnumerable<HwDiagnostic> errors) =>
-            new(invocation, c.RequestSha256, graph.InputsId, null, CompilerOutcome.Refused, [.. errors],
-                Status(stages, refused: true), [], null, new(stages, null, null, [], []) { CheckpointSha256 = checkpointPin });
+            new CompilationResult<HardwareVariantResult>(invocation, c.RequestSha256, graph.InputsId, null, CompilerOutcome.Refused, [.. errors],
+                Status(stages, refused: true), [], null, new(stages, null, null, [], [])
+                { StopAfter = request.StopAfter, CheckpointSha256 = checkpointPin }).BindResult();
         CompilationResult<HardwareVariantResult> Partial(ScheduleCertificate? certificate = null,
-            ImmutableArray<ScheduledRootBinding> roots = default, ImmutableArray<ConditionalUnitBinding> units = default) =>
+            ImmutableArray<ScheduledRootBinding> roots = default, ImmutableArray<ConditionalUnitBinding> units = default,
+            FixedBindingReport? bindings = null) =>
             new CompilationResult<HardwareVariantResult>(invocation, c.RequestSha256, graph.InputsId, null, CompilerOutcome.CandidateOnly, [],
-                Status(stages, refused: false), [], null, new(stages, null, certificate, roots.IsDefault ? [] : roots, []) { StopAfter = request.StopAfter, ConditionalUnits = units.IsDefault ? [] : units, CheckpointSha256 = checkpointPin }).BindResult();
+                Status(stages, refused: false), [], null, new(stages, null, certificate, roots.IsDefault ? [] : roots, []) { StopAfter = request.StopAfter, ConditionalUnits = units.IsDefault ? [] : units, CheckpointSha256 = checkpointPin, PhysicalBindings = bindings }).BindResult();
         try
         {
             if (batchSemantic is null) ValidateVariant(graph, request, discover);
@@ -659,11 +691,14 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                         (prior, checkpoint, checkpointPin) = (entry.Graph, ancestor, entry.Address);
                 }
             }
+            var renew = stageStore?.RequireRetainedOwnership == true && prior is not null
+                ? stageStore.RenewRunLease : null;
+            renew?.Invoke(token);
             // Only reuse an authoritative manifest at its exact terminal stage.
             // A deeper resume still needs a distinct manifest for an earlier stop.
             bool ReuseTerminal(CompilerStep step)
             {
-                if (stageStore?.RequireRetainedOwnership != true || prior is null ||
+                if (renew is null || prior is null ||
                     prior.Keys[^1].Step != step || checkpoint?.Semantic is null ||
                     step != CompilerStep.Bir && checkpoint.Architecture is null ||
                     !SameGraph(stages, prior)) return false;
@@ -731,12 +766,15 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             RequirePrefix(stages, prior);
             if (store is not null && resumeScheduleSha256 is null && checkpoint?.Certificate is null)
                 store.Retain(scheduleKey, certificate, token);
-            if (stageStore is not null && !ReuseTerminal(CompilerStep.Schedule) && !(discover && checkpoint?.Certificate is not null) &&
+            if (stageStore is not null && !ReuseTerminal(CompilerStep.Schedule) &&
                 (checkpoint?.Hwir is null || request.StopAfter == CompilerStep.Schedule))
                 checkpointPin = stageStore.Retain(stages, JsonSerializer.SerializeToUtf8Bytes(
                     new Checkpoint(certificate, null, null, null, Semantic: semantic, Architecture: architecture,
                         ArchitectureInputs: architectureInputs), CheckpointOptions), token);
-            if (request.StopAfter == CompilerStep.Schedule) return Partial(certificate, prepared.Roots, prepared.ConditionalUnits);
+            var physicalBindings = plan.DescribeBindings(stages, prepared.Projection, prepared.Problem,
+                certificate, clock, request.DedicatedForwarding, token);
+            if (request.StopAfter == CompilerStep.Schedule)
+                return Partial(certificate, prepared.Roots, prepared.ConditionalUnits, physicalBindings);
             var materialization = CompilerStageGraph.Hash("fixed-materialization/v1", new
             {
                 Architecture = stages.Keys.Single(k => k.Step == CompilerStep.Architecture).Digest,
@@ -770,13 +808,17 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                 new { result.RtlSha256, request.Target, graph.Toolchain, request.ProducerImageSha256, request.ProducerSourceSnapshotSha256 },
                 CompilerStep.Hwir);
             bool emit = request.EmitRtl && request.StopAfter != CompilerStep.Hwir;
-            var retainedRtl = emit && checkpoint?.Rtl is { Length: > 0 } bytes ? candidate.WithRtl(bytes) : null;
+            // Content addressing alone cannot attest an emission. Unowned
+            // checkpoints may supply validated HWIR, never executable RTL bytes.
+            var retainedRtl = emit && renew is not null &&
+                checkpoint is { Semantic: not null, Architecture: not null, Rtl: { Length: > 0 } bytes }
+                ? candidate.WithRtl(bytes) : null;
             var retainedGraph = retainedRtl is null ? null : RtlGraph(retainedRtl);
             if (retainedGraph is not null && !SameGraph(retainedGraph, prior!)) retainedGraph = null;
             Checkpoint? hwirCheckpoint = null;
-            if (checkpoint?.Hwir is not null && (discover ||
-                (prior?.Keys[^1].Step == CompilerStep.Hwir || retainedGraph is not null) && stageStore!.RequireRetainedOwnership &&
-                checkpoint.Semantic is not null && checkpoint.Architecture is not null))
+            if (checkpoint?.Hwir is not null && renew is not null &&
+                (prior?.Keys[^1].Step == CompilerStep.Hwir || retainedGraph is not null) &&
+                checkpoint.Semantic is not null && checkpoint.Architecture is not null)
             {
                 // ReopenDesign and the complete stage prefix were checked above.
                 // Keep the original manifest pin and reuse its private wire payload.
@@ -833,7 +875,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                 artifacts.ToImmutable(), null, new(stages, compiled.Outcome == CompilerOutcome.CandidateOnly ? candidate : null,
                     certificate, prepared.Roots, values)
                 {
-                    StopAfter = request.StopAfter, PartialHwir = compiled.PartialHwir, ForwardingRegisters = plan.Registers.Length,
+                    StopAfter = request.StopAfter, PartialHwir = compiled.PartialHwir, ForwardingRegisters = plan.Registers.Length, PhysicalBindings = physicalBindings,
                     ConditionalUnits = prepared.ConditionalUnits, CheckpointSha256 = checkpointPin
                 }).BindResult();
         }

@@ -18,13 +18,24 @@ using Microsoft.CodeAnalysis.Text;
 
 namespace CircuitWeave.Cli;
 
-internal sealed record CSharpHlsCompileInput(string RequestPath, string RequestSha256, string Workspace,
+public sealed record CSharpHlsCompileInput(string RequestPath, string RequestSha256, string Workspace,
     IReadOnlyDictionary<string, string> Options);
 
-internal sealed record CSharpHlsCompileResponse(CompilerOutcome Outcome, string? Payload, bool StandardError = false,
-    PublicationOutcome Publication = PublicationOutcome.NotRun);
+public sealed record CSharpHlsCompileResponse(CompilerOutcome Outcome, string? Payload, bool StandardError = false,
+    PublicationOutcome Publication = PublicationOutcome.NotRun)
+{
+    /// <summary>Present only for an admitted scalar-stage-v2 request reaching variant execution.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public CompilerStageResult? StageResult { get; internal init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public ElasticStageResult? ElasticResult { get; internal init; }
+#if BRIDGE_PROJECT_PIN_V1
+    [System.Text.Json.Serialization.JsonIgnore]
+    public ReopenedProjectIdentity? ReopenedProject { get; internal init; }
+#endif
+}
 
-internal sealed partial class CSharpHlsCompileService
+public sealed partial class CSharpHlsCompileService
 {
     private readonly CancellationToken _token;
 
@@ -118,18 +129,30 @@ internal sealed partial class CSharpHlsCompileService
             throw new GeneratorAdmissionException("CWHLS1017: generator signature, key pin, node inputs, receipt, output manifest or freshness check failed.");
     }
 
-    internal static async Task<CSharpHlsCompileResponse> CompileAsync(CSharpHlsCompileInput input, CancellationToken token)
+    /// <summary>Production entry shared with the CLI. The host supplies the same pinned
+    /// request and option names, isolation, workspace and trust context as the process route.</summary>
+    public static Task<CSharpHlsCompileResponse> CompileAsync(CSharpHlsCompileInput input, CancellationToken token = default) =>
+        CompileCoreAsync(input, null, null, token);
+
+    private static async Task<CSharpHlsCompileResponse> CompileCoreAsync(CSharpHlsCompileInput input,
+        byte[]? reopenedBytes, HardwareBridgeStageRetention? borrowed, CancellationToken token)
     {
         if (token.IsCancellationRequested) return Cancelled();
+        ArgumentNullException.ThrowIfNull(input);
+        if (input.Options is null || reopenedBytes is null && string.IsNullOrWhiteSpace(input.RequestPath) ||
+            string.IsNullOrWhiteSpace(input.Workspace) || !Digest(input.RequestSha256))
+            return new(CompilerOutcome.Refused, "Expected the request, SHA-256 pin and workspace.", true);
         var optional = new Dictionary<string, string>(input.Options, StringComparer.Ordinal);
+        if (optional.Values.Any(value => value is null))
+            return new(CompilerOutcome.Refused, "Missing option value.", true);
         if (optional.Keys.Any(key => key is not ("--root-sandbox-request" or "--root-sandbox-request-sha256" or "--generator-attestation-public-key" or "--generator-attestation-public-key-sha256" or
                     "--generator-attestation-key-id" or "--generator-request-pins" or "--generator-request-pins-sha256" or "--producer-image-sha256" or "--producer-source-snapshot-sha256" or
                     "--capture-receipt" or "--capture-receipt-sha256" or "--packed-state" or "--packed-state-sha256" or "--schedule" or "--schedule-sha256" or "--clocked-rtl" or "--prototype-rtl-profile" or "--prototype-rtl-profile-sha256" or "--prototype-rtl-run-id" or
-                    "--bridge-workspace" or "--bridge-key-file" or "--bridge-retention-manifest" or "--bridge-retention-sha256" or "--bridge-collect" or "--stage-store" or "--resume-stage" or "--schedule-store" or "--resume-schedule" or "--compare-forwarding" or "--snapshot-input" or "--stop-after" or "--result-format" or "--source-display-root" or "--schedule-circt" or "--validation-mode" or "--run-policy-session" or "--run-policy-result" or "--run-policy-session-sha256" or "--temporal-unit" or "--architecture" or "--architecture-unit" or "--ram-operator-budget" or "--ram-max-edges" or "--ram-max-ii" or "--ram-priorities" or "--temporal-max-edges" or "--ranked-report" or "--ranked-report-sha256" or "--resume-compatible")))
+                    "--bridge-workspace" or "--bridge-key-file" or "--bridge-retention-manifest" or "--bridge-retention-sha256" or "--bridge-collect" or "--stage-store" or "--resume-stage" or "--schedule-store" or "--resume-schedule" or "--compare-forwarding" or "--snapshot-input" or "--stop-after" or "--result-format" or "--source-display-root" or "--schedule-circt" or "--validation-mode" or "--run-policy-session" or "--run-policy-result" or "--run-policy-session-sha256" or "--temporal-unit" or "--architecture" or "--architecture-unit" or "--ram-operator-budget" or "--ram-max-edges" or "--ram-max-ii" or "--ram-priorities" or "--temporal-max-edges" or "--ranked-report" or "--ranked-report-sha256" or "--resume-compatible" or "--run-policy-format" or "--elastic-stages" or "--elastic-module" or "--resume-elastic" or "--bridge-ledger-sha256")))
             return new(CompilerOutcome.Refused, null, true);
         try
         {
-            var response = await new CSharpHlsCompileService(token).ExecuteAsync(input, optional).ConfigureAwait(false);
+            var response = await new CSharpHlsCompileService(token).ExecuteAsync(input, optional, reopenedBytes, borrowed).ConfigureAwait(false);
             if (response.Outcome == CompilerOutcome.CandidateOnly &&
                 response.Publication != (optional.ContainsKey("--stop-after") ? PublicationOutcome.NotRun : PublicationOutcome.Committed))
                 return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new
@@ -146,6 +169,48 @@ internal sealed partial class CSharpHlsCompileService
 
         static CSharpHlsCompileResponse Cancelled() => new(CompilerOutcome.Cancelled, JsonSerializer.Serialize(new
             { status = "Cancelled", publication = "NotRun", verification = "NotRun" }), true);
+    }
+
+    internal const string ScalarStageSchema = "circuitweave.compiler-stage-result/v2";
+
+    private static CSharpHlsCompileResponse ScalarStageResponse(CompilerStageResult result, HardwareSemanticGraph graph,
+        string scheduleInputSha256, string producerImageSha256, string producerSourceSnapshotSha256)
+    {
+        var wire = new JsonSerializerOptions(JsonSerializerOptions.Web);
+        wire.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter());
+        var diagnostics = result.Diagnostics.Take(32).Select(d => d with
+        {
+            Message = d.Message.Length > 1024 ? d.Message[..1024] : d.Message,
+            SourcePath = d.SourcePath is { Length: > 512 } ? null : d.SourcePath
+        }).ToArray();
+        var bindings = result.PhysicalBindings?.Encode();
+        byte[] body = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            status = result.Outcome.ToString(), stage = result.RequestedStage.ToString(), result.Invocation,
+            bindingsSha256 = bindings is null ? null : Sha(bindings),
+            bindingsBase64 = bindings is { Length: <= 96 * 1024 } ? bindings : null,
+            bindingsBytes = bindings?.Length,
+            result.RequestSha256, result.SnapshotSha256, graph.SemanticId, graph.BirId,
+            scheduleInputSha256, producerImageSha256, producerSourceSnapshotSha256,
+            stages = result.Graph, result.CheckpointSha256, result.HwirSha256, result.RtlSha256,
+            result.PartialHwir, result.Artifacts, result.StageResults, diagnostics,
+            omittedDiagnostics = result.Diagnostics.Length - diagnostics.Length,
+            publication = "NotRun", verification = "NotRun", manifestSha256 = (string?)null
+        }, wire);
+        // Hash exactly the embedded UTF-8 object, without the enclosing envelope or newline.
+        using var buffer = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("schema", ScalarStageSchema);
+            writer.WriteString("resultSha256", Sha(body));
+            writer.WritePropertyName("result");
+            writer.WriteRawValue(body);
+            writer.WriteEndObject();
+        }
+        if (buffer.Length > CSharpHlsProducerReceiptContractV1.MaximumBytes - 2)
+            throw new InvalidDataException("Stage report exceeds the output budget.");
+        return new(result.Outcome, Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length)) { StageResult = result };
     }
 
     private static async Task<byte[]> ReadRequestAsync(string path, CancellationToken token, int maximum = CSharpHlsRequestReaderV2.MaxRequestBytes)
@@ -196,15 +261,18 @@ internal sealed partial class CSharpHlsCompileService
         return (CSharpHlsRequestReaderV2.ReadSnapshot(envelope.Prefix, owned, envelope.Suffix, expected, token), owned);
     }
 
-    private async Task<CSharpHlsCompileResponse> ExecuteAsync(CSharpHlsCompileInput inputSpec, Dictionary<string, string> optional)
+    private async Task<CSharpHlsCompileResponse> ExecuteAsync(CSharpHlsCompileInput inputSpec, Dictionary<string, string> optional,
+        byte[]? reopenedBytes, HardwareBridgeStageRetention? borrowed)
     {
         string[] imageNames = ["--producer-image-sha256", "--producer-source-snapshot-sha256"];
         bool hasAnyImageIdentity = imageNames.Any(optional.ContainsKey);
         bool hasAllImageIdentity = imageNames.All(optional.ContainsKey);
         string[] policyOptions = ["--validation-mode", "--run-policy-session", "--run-policy-result"];
         string? policyPin = optional.GetValueOrDefault("--run-policy-session-sha256");
-        bool hasAnyPolicyOption = policyOptions.Any(optional.ContainsKey) || optional.ContainsKey("--run-policy-session-sha256");
-        if (hasAnyPolicyOption && (!policyOptions.All(name => !string.IsNullOrWhiteSpace(optional.GetValueOrDefault(name))) ||
+        bool policyFormat = optional.TryGetValue("--run-policy-format", out var refusalFormat);
+        bool hasAnyPolicyOption = policyFormat || policyOptions.Any(optional.ContainsKey) || optional.ContainsKey("--run-policy-session-sha256");
+        if (hasAnyPolicyOption && (policyFormat && (refusalFormat != "refusal-v3" || policyPin is null) ||
+            !policyOptions.All(name => !string.IsNullOrWhiteSpace(optional.GetValueOrDefault(name))) ||
             optional.GetValueOrDefault("--validation-mode") is not ("Prototype" or "Engineering" or "Qualification") ||
             !hasAllImageIdentity || imageNames.Any(name => !Digest(optional[name])) ||
             optional.ContainsKey("--run-policy-session-sha256") && !Digest(policyPin)))
@@ -219,6 +287,9 @@ internal sealed partial class CSharpHlsCompileService
                 "Expected a supported mode, session, result path and producer identity pins.");
         }
         string? format = optional.GetValueOrDefault("--result-format");
+        bool persistentElastic = format == "elastic-v2";
+        bool elastic = persistentElastic || format == "elastic-v1";
+        bool stageV2 = format == "scalar-stage-v2";
         bool rankedPublication = format == "ram-ranked-publication-v1";
         if (rankedPublication != optional.ContainsKey("--ranked-report") ||
             rankedPublication != optional.ContainsKey("--ranked-report-sha256") ||
@@ -228,11 +299,20 @@ internal sealed partial class CSharpHlsCompileService
         bool temporalSearch = format == "temporal-structural-v1";
         bool extendedSearch = ranked || format == "ram-structural-v3";
         bool compatible = optional.TryGetValue("--resume-compatible", out var prefix);
-        if (hasAnyPolicyOption && (compatible || rankedPublication || extendedSearch || temporalSearch ||
+        if (hasAnyPolicyOption && (stageV2 || elastic || optional.ContainsKey("--elastic-stages") || optional.ContainsKey("--elastic-module") || compatible || rankedPublication || extendedSearch || temporalSearch ||
             optional.GetValueOrDefault("--architecture") == "ram-variants" || optional.ContainsKey("--temporal-unit") ||
             optional.ContainsKey("--ram-priorities") || optional.ContainsKey("--temporal-max-edges")))
             return PolicyRefusal(optional.GetValueOrDefault("--validation-mode"), "InvalidPolicyRequest",
                 "The policy session does not cover compatible resume, temporal-unit overrides, architecture search or ranking.");
+        int outputStages = 0;
+        if (optional.TryGetValue("--resume-elastic", out var elasticPin) &&
+            (!persistentElastic || !Digest(elasticPin) || optional.ContainsKey("--resume-stage") ||
+             optional.ContainsKey("--resume-schedule") || compatible) ||
+            persistentElastic && !optional.ContainsKey("--stage-store"))
+            return new(CompilerOutcome.Refused, "Elastic v2 requires a stage store and at most one explicit replay pin.", true);
+        if (elastic != optional.ContainsKey("--elastic-stages") || elastic != optional.ContainsKey("--elastic-module") ||
+            elastic && (!ValidElasticOptions(optional, out outputStages) || compatible))
+            return new(CompilerOutcome.Refused, "Expected one fixed CandidateOnly RTL stop with a pinned schedule, wrapper module and 0..16 output stages.", true);
         int? temporalEdges = Bound(optional.GetValueOrDefault("--temporal-max-edges"));
         if (ranked != optional.ContainsKey("--ram-priorities") ||
             ranked && (optional.GetValueOrDefault("--clocked-rtl") != "CandidateOnly" ||
@@ -250,7 +330,7 @@ internal sealed partial class CSharpHlsCompileService
             return new(CompilerOutcome.Refused, "Expected an exact RAM architecture or HWIR and CandidateOnly RTL.", true);
         bool structuralReport = extendedSearch || format is "ram-structural-v1" or "ram-structural-v2";
         if (structuralReport ? optional.GetValueOrDefault("--architecture") != "ram-variants" ||
-            optional.GetValueOrDefault("--stop-after") != (ranked ? "rtl" : "hwir") : format is not null && !unifiedResult && !temporalSearch)
+            optional.GetValueOrDefault("--stop-after") != (ranked ? "rtl" : "hwir") : format is not null && !unifiedResult && !temporalSearch && !elastic && !stageV2)
         {
             return new(CompilerOutcome.Refused, null, true);
         }
@@ -347,7 +427,7 @@ internal sealed partial class CSharpHlsCompileService
                 (parsed, bytes) = await ReadSnapshotAsync(inputSpec.RequestPath, graphPath!, inputSpec.RequestSha256, _token).ConfigureAwait(false);
             else
             {
-                bytes = await ReadRequestAsync(inputSpec.RequestPath, _token).ConfigureAwait(false);
+                bytes = reopenedBytes ?? await ReadRequestAsync(inputSpec.RequestPath, _token).ConfigureAwait(false);
                 parsed = CSharpHlsRequestReaderV2.ReadForProduction(bytes, inputSpec.RequestSha256, out transition, _token);
             }
             _token.ThrowIfCancellationRequested();
@@ -368,7 +448,7 @@ internal sealed partial class CSharpHlsCompileService
             if (hasAnyPolicyOption)
                 return await RefuseUnestablishedPolicyAsync(optional, requestSha256, parsed.SnapshotDigest!,
                     producerImageSha256, producerSourceSnapshotSha256, request.ProfileId).ConfigureAwait(false);
-            var bridgeIdentity = ReadBridgeIdentity(optional, bytes, request, transition is not null, segmented);
+            var bridgeIdentity = ReadBridgeIdentity(optional, bytes, request, transition is not null, segmented, borrowed is not null);
             var captureSupplements = ReadCaptureReceipt(optional, requestSha256, request, bridgeIdentity);
             bool hasGeneratorAttestations = request.Snapshot.GeneratorAttestation is not null ||
                 ContainsProjectAttestations(request.Snapshot.ProjectReferences);
@@ -424,6 +504,9 @@ internal sealed partial class CSharpHlsCompileService
             };
             bool compare = optional.TryGetValue("--compare-forwarding", out string? compareMode);
             bool pinnedRam = parsed.RamTransition is not null;
+            if (stageV2 && (pinnedRam || compare || architecture != "fixed" || stopAfter is null ||
+                !optional.ContainsKey("--schedule") || isolatedRtl))
+                throw new InvalidDataException("Scalar stage v2 requires one fixed scheduled stage stop.");
             if (temporalSearch && pinnedRam)
                 throw new InvalidDataException("Temporal exploration requires a scalar root.");
             if (architectureUnit?.StartsWith("v1-", StringComparison.Ordinal) == true &&
@@ -444,7 +527,7 @@ internal sealed partial class CSharpHlsCompileService
             {
                 if (alternateArchitecture || pinnedRam || compare || isolatedRtl ||
                     stopAfter is not (CompilerStep.Schedule or CompilerStep.Hwir or CompilerStep.Rtl) ||
-                    !optional.ContainsKey("--bridge-workspace") || !optional.ContainsKey("--stage-store") ||
+                    borrowed is null && !optional.ContainsKey("--bridge-workspace") || !optional.ContainsKey("--stage-store") ||
                     !optional.ContainsKey("--schedule") ||
                     new[] { "--resume-stage", "--schedule-store", "--resume-schedule", "--schedule-circt" }.Any(optional.ContainsKey))
                     throw new InvalidDataException("Compatible resume requires exact semantic,BIR stage keys, fixed constraints, HB retention and a schedule, hwir or rtl stop.");
@@ -481,12 +564,14 @@ internal sealed partial class CSharpHlsCompileService
             if (schedule is not null && (parsed.PackedTransition is not null || parsed.RamTransition is not null ||
                 transition is not null || isolatedRtl))
                 throw new InvalidDataException("A retained schedule requires a scalar pinned root.");
-            using var retainedStages = HardwareBridgeStageRetention.Open(optional, stagePath, requestSha256,
+            borrowed?.RequireIdentity(request.CaptureSha256, bridgeIdentity?.Snapshot, bridgeIdentity?.Graph);
+            using var retainedStages = borrowed ?? HardwareBridgeStageRetention.Open(optional, stagePath, requestSha256,
                 request.CaptureSha256, bridgeIdentity?.Snapshot, bridgeIdentity?.Graph, _token);
             var checkpointStore = stagePath is null ? null : retainedStages is null
                 ? new CompilerStageStore(stagePath)
                 : new CompilerStageStore(stagePath, retainedStages.CommitRetained, retainedStages.OpenRetained)
-                { FindWorkspaceCheckpoints = retainedStages.FindCheckpoints, RequireRetainedOwnership = true };
+                { FindWorkspaceCheckpoints = retainedStages.FindCheckpoints, RequireRetainedOwnership = true,
+                    RenewRunLease = retainedStages.RenewRunLease };
             if (retainedStages is not null && optional.ContainsKey("--bridge-collect"))
                 checkpointStore!.CollectRetainedCopies(retainedStages.WithRetained, _token);
 
@@ -880,11 +965,24 @@ internal sealed partial class CSharpHlsCompileService
                     variant = await compiler.CompileCompatibleAsync(graph, variantRequest, _token).ConfigureAwait(false);
                 else variant = (await compiler.CompileArchitectureAsync(graph, variantRequest,
                     new(HardwareClockedVariantKind.FixedPipeline), _token).ConfigureAwait(false)).Scheduled!;
+                if (stageV2)
+                {
+                    _token.ThrowIfCancellationRequested();
+                    var stageResult = variant.OpenStageResult(stopAfter!.Value, requestSha256, parsed.SnapshotDigest!,
+                        checkpointStore is not null);
+                    return ScalarStageResponse(stageResult, graph, scheduleArtifact!.Sha256,
+                        producerImageSha256, producerSourceSnapshotSha256);
+                }
                 if (stopAfter is { } stage && variant.Outcome == CompilerOutcome.CandidateOnly)
                 {
                     _token.ThrowIfCancellationRequested();
                     variant.RequireStageStop(stage, requestSha256, parsed.SnapshotDigest!, checkpointStore is not null);
                     alternate?.RequireStageStop(stage, requestSha256, parsed.SnapshotDigest!, checkpointStore is not null);
+                    if (elastic)
+                        return await ElasticResultAsync(domain, variant, optional["--elastic-module"], outputStages,
+                            graph.SemanticId, graph.BirId, scheduleArtifact!.Sha256, producerImageSha256,
+                            producerSourceSnapshotSha256, persistentElastic ? checkpointStore : null,
+                            elasticPin?.ToLowerInvariant(), _token).ConfigureAwait(false);
                     var report = new
                     {
                         schema = "circuitweave.compiler-stage-result/v1",

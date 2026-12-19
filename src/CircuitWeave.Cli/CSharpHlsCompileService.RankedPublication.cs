@@ -5,7 +5,7 @@ using CircuitWeave.Orchestration;
 
 namespace CircuitWeave.Cli;
 
-internal sealed partial class CSharpHlsCompileService
+public sealed partial class CSharpHlsCompileService
 {
     internal static string RankedPublicationCapabilities() => JsonSerializer.Serialize(new
     {

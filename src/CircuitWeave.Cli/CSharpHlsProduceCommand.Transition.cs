@@ -10,7 +10,7 @@ using CircuitWeave.Visualization.Publishing;
 
 namespace CircuitWeave.Cli;
 
-internal sealed partial class CSharpHlsCompileService
+public sealed partial class CSharpHlsCompileService
 {
     private async Task<CSharpHlsCompileResponse> CompleteTransitionAsync(HardwareCompiler compiler, HwValidationResult validation, CSharpHlsTransitionV1? transition,
         IReadOnlyList<ClockedStateWriteV1> writes, CSharpHlsRequestV2 request,

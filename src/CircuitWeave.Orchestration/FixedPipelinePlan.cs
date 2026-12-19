@@ -8,6 +8,25 @@ namespace CircuitWeave.Orchestration;
 
 /// <summary>A structural plan, without timing admission. A boundary is the edge after its zero-based cycle.</summary>
 public sealed record PipelineRegister(string SourceValue, int Boundary, HwRegisterNode Register);
+/// <summary>Certificate issue and actual physical lane after common subexpression elimination.</summary>
+public sealed record FixedOperationBinding(string OperationId, string Signature, string LogicalValue,
+    string PhysicalNode, ScheduleAssignment Issue, FunctionalUnitReservation Unit, int ReadyCycle);
+
+public sealed record FixedRegisterBinding(string Id, string SourceValue, int Boundary, string NextValue,
+    int Width, string ResetBits);
+
+/// <summary>Derived from the exact plan consumed by Emit. Reconstructed from the admitted
+/// architecture and schedule, independent of any invocation or backend evidence.</summary>
+public sealed record FixedBindingReport(string ArchitectureStageSha256, string ScheduleStageSha256,
+    string ProblemDigest, int LatencyEnabledEdges, int InitiationIntervalEnabledEdges,
+    string Clock, string Reset, string Enable, bool DedicatedForwarding,
+    ImmutableArray<FixedOperationBinding> Operations, ImmutableArray<ScheduleDependence> Dependencies,
+    ImmutableArray<FixedRegisterBinding> Forwarding, ImmutableArray<string> OutputValues)
+{
+    public byte[] Encode() => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
+        new { schema = "circuitweave.fixed-bindings/v1", bindings = this }, System.Text.Json.JsonSerializerOptions.Web);
+}
+
 public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
     ImmutableArray<HwOperationNode> Operations, ImmutableArray<HwConstantNode> Constants,
     ImmutableArray<PipelineRegister> Registers, HwOutputDriveNode Output,
@@ -24,6 +43,29 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
     public ImmutableArray<HwRomReadNode> RomReads { get; init; } = [];
     public ImmutableArray<HwMuxNode> Multiplexers { get; init; } = [];
     public ImmutableArray<HwOutputDriveNode> Outputs { get; init; } = [Output];
+
+    internal FixedBindingReport DescribeBindings(CompilerStageGraph graph, BehavioralScheduleProjectionV1 projection,
+        ScheduleProblemInput problem, ScheduleCertificate certificate, HwSequentialClockIntent clock,
+        bool dedicatedForwarding, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var assignments = certificate.Assignments.ToDictionary(a => a.OperationId, StringComparer.Ordinal);
+        var operations = ImmutableArray.CreateBuilder<FixedOperationBinding>();
+        foreach (var op in projection.Operations)
+        {
+            token.ThrowIfCancellationRequested();
+            var issue = assignments[op.OperationId];
+            var unit = Reservations[op.OperationId];
+            operations.Add(new(op.OperationId, op.Signature, op.ResultValueId, PhysicalNode(op.ResultValueId),
+                issue, unit, unit.ReadyCycle(issue.StartCycle)));
+        }
+        return new(graph.Keys.Single(k => k.Step == CompilerStep.Architecture).Digest,
+            graph.Keys.Single(k => k.Step == CompilerStep.Schedule).Digest, ProblemDigest, LatencyCycles, 1,
+            clock.ClockPort, clock.Reset!.Signal, clock.EnablePort!, dedicatedForwarding, operations.ToImmutable(),
+            problem.Dependences, [.. Registers.Select(r => new FixedRegisterBinding(r.Register.Id, r.SourceValue,
+                r.Boundary, r.Register.NextValue, r.Register.Type.Width, r.Register.Reset!.Value))],
+            [.. Outputs.Select(o => o.Value)]);
+    }
 
     internal static void ValidateSchedule(ScheduleProblemInput problem, ScheduleCertificate certificate)
     {
@@ -61,7 +103,7 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
             pair => pair.Value.ReadyCycle(starts[pair.Key]), StringComparer.Ordinal);
         // All outputs commit together. A registered terminal operation can finish
         // after the last issue cycle, even when it has no scheduled consumer.
-        int latency = Math.Max(starts.Values.Max() + 1, ready.Values.Max());
+        int latency = Math.Max(1, Math.Max(starts.Values.DefaultIfEmpty(-1).Max() + 1, ready.Values.DefaultIfEmpty(0).Max()));
         if (latency > 64 ||
             problem.Dependences.Any(edge => starts[edge.ConsumerId] < ready[edge.ProducerId]))
             throw new InvalidDataException("Registered result is unavailable at the scheduled use or commit edge.");

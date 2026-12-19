@@ -158,9 +158,22 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
 
         int header = Phase(loop.Header), latch = Phase(loop.Latch);
         string trueEdge = Edge(header, Launch(Phase(phases[loop.Header].TrueTarget!)));
-        if (nodes[trueEdge] is not HwMuxNode guard ||
-            nodes[guard.WhenTrue] is not HwOperationNode { Opcode: "lt_signed", Operands: [var induction, var bound] } compare ||
-            nodes[induction] is not HwRegisterNode { Type.Width: 32 })
+        if (nodes[trueEdge] is not HwMuxNode guard) throw Invalid();
+        // EmitInstruction lowers i <= limit as !(limit < i). Keep the
+        // actual guard as the witness and validate both operand positions.
+        string comparison = guard.WhenTrue;
+        bool inclusive = false;
+        if (nodes[comparison] is HwOperationNode { Opcode: "not", Operands: [var reversed] })
+        {
+            inclusive = true;
+            comparison = reversed;
+        }
+        if (nodes[comparison] is not HwOperationNode { Opcode: "lt_signed", Operands: [var induction, var bound] })
+            throw Invalid();
+        if (inclusive) (induction, bound) = (bound, induction);
+        int upper = loop.MaximumIterations - (inclusive ? 1 : 0);
+        if (loop.MaximumIterations <= 0 || RamLoopBound.MaximumTrips(upper, inclusive) != loop.MaximumIterations ||
+            nodes[induction] is not HwRegisterNode { Type.Width: 32, Type.Signedness: HwSignedness.Signed })
             throw Invalid();
         bool Constant(string id, int n) => nodes[id] is HwConstantNode { Type.Width: 32 } c &&
             c.BitPattern == Convert.ToString(n, 2).PadLeft(32, '0');
@@ -198,23 +211,26 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
             bool Masked(string first, string second)
             {
                 string a = Select(first, $"cw_pc_{boundPhase}"), b = Select(second, $"cw_pc_{boundPhase}");
-                return a == argument && Constant(b, loop.MaximumIterations) ||
-                    b == argument && Constant(a, loop.MaximumIterations);
+                return a == argument && Constant(b, upper) ||
+                    b == argument && Constant(a, upper);
             }
             bool matches = nodes[bound] switch
             {
                 HwOperationNode { Opcode: "bitcast", Operands: [var extended] } =>
                     nodes[extended] is HwOperationNode { Opcode: "zext", Operands: [var value] } &&
-                    value == argument && nodes[value] is HwRegisterNode { Type.Width: 8 } &&
-                    loop.MaximumIterations == byte.MaxValue,
+                    value == argument && nodes[value] is HwRegisterNode { Type.Width: 8, Type.Signedness: HwSignedness.Unsigned } &&
+                    upper == byte.MaxValue,
+                HwOperationNode { Opcode: "sext", Operands: [var value] } =>
+                    value == argument && nodes[value] is HwRegisterNode { Type.Width: 8, Type.Signedness: HwSignedness.Signed } &&
+                    upper == sbyte.MaxValue,
                 HwOperationNode { Opcode: "and", Operands: [var value, var mask] } =>
                     nodes.GetValueOrDefault(argument) is HwRegisterNode { Type.Width: 32, Type.Signedness: HwSignedness.Signed } &&
-                    loop.MaximumIterations is > 0 and <= 256 && Masked(value, mask),
+                    upper > 0 && Masked(value, mask),
                 _ => false
             };
             if (!matches) throw Invalid();
         }
-        else if (!Constant(bound, loop.MaximumIterations)) throw Invalid();
+        else if (!Constant(bound, upper)) throw Invalid();
 
         // Resolve mux chains only for one known active edge or phase. An unknown
         // predicate must never be treated as false when establishing the bound.
@@ -262,7 +278,7 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
             foreach (int from in incoming[phase]) CheckCarry(from, PhiInput(id, from, phase), expectedValue);
         }
         CheckCarry(latch, Select(prior, $"cw_pc_{latch}"), induction);
-        return (compare.Id, induction, increment, completion,
+        return (guard.WhenTrue, induction, increment, completion,
             [.. nodes.Keys.Where(id => id.StartsWith("cw_ram_shared_fu", StringComparison.Ordinal)).Order(StringComparer.Ordinal)]);
     }
 }

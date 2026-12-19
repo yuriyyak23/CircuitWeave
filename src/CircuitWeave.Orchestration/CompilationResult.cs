@@ -34,6 +34,14 @@ public sealed record CompilerPublication<T>(PublicationOutcome Outcome, T? Resul
 
 public sealed record CompilerArtifact(string Id, string Kind, string RelativePath, long ByteLength, string Sha256);
 
+/// <summary>An unpublished scheduled stop. Stage keys are distinct from the
+/// checkpoint address. Partial HWIR never carries a successful RTL artifact.</summary>
+public sealed record CompilerStageResult(Guid Invocation, string RequestSha256, string SnapshotSha256,
+    CompilerStep RequestedStage, CompilerOutcome Outcome, CompilerStageGraph Graph,
+    string? CheckpointSha256, string? HwirSha256, string? RtlSha256, bool PartialHwir,
+    ImmutableArray<CompilerArtifact> Artifacts, ImmutableArray<CompilationStageRecord> StageResults,
+    ImmutableArray<HwDiagnostic> Diagnostics, FixedBindingReport? PhysicalBindings);
+
 /// <summary>Publication is optional. A content digest identifies bytes, never verification or a run.</summary>
 public sealed record CompilationResult<TProfile>(
     Guid Invocation, string RequestSha256, string SnapshotSha256, string? HwirSha256,
@@ -81,6 +89,36 @@ public sealed record CompilationResult<TProfile>(
             throw new InvalidDataException("Stage result differs from the requested stop or admitted inputs.");
         if (variant.Candidate is { } candidate) RequireClockedEvidence(candidate);
         else if (!Artifacts.IsEmpty) throw new InvalidDataException("Unexpected artifacts before HWIR.");
+    }
+
+    public CompilerStageResult OpenStageResult(CompilerStep expected, string request, string snapshot,
+        bool requireCheckpoint = false)
+    {
+        RequireIssuedResult();
+        if (Profile is not HardwareVariantResult variant || variant.StopAfter != expected ||
+            expected is not (CompilerStep.Bir or CompilerStep.Architecture or CompilerStep.Schedule or CompilerStep.Hwir or CompilerStep.Rtl) ||
+            Invocation == Guid.Empty || ManifestSha256 is not null || RequestSha256 != request || SnapshotSha256 != snapshot ||
+            !HardwareBuildSession.IsSha256(request) || !HardwareBuildSession.IsSha256(snapshot))
+            throw new InvalidDataException("Stage response differs from the admitted execution.");
+        switch (Outcome)
+        {
+            case CompilerOutcome.CandidateOnly:
+                RequireStageStop(expected, request, snapshot, requireCheckpoint);
+                break;
+            case CompilerOutcome.BackendFailed when expected == CompilerStep.Rtl &&
+                variant.Stages.Keys is [.., { Step: CompilerStep.Hwir }] &&
+                (!requireCheckpoint || HardwareBuildSession.IsSha256(variant.CheckpointSha256)):
+                _ = OpenPartialHwir(request, snapshot);
+                break;
+            case CompilerOutcome.Refused when Artifacts.IsEmpty && HwirSha256 is null &&
+                variant.Candidate is null && variant.PartialHwir is null:
+                break;
+            default:
+                throw new InvalidDataException("Inconsistent terminal stage evidence.");
+        }
+        return new(Invocation, request, snapshot, expected, Outcome, variant.Stages,
+            variant.CheckpointSha256, HwirSha256, variant.Candidate?.RtlSha256,
+            Outcome == CompilerOutcome.BackendFailed, Artifacts, Stages, Diagnostics, variant.PhysicalBindings);
     }
 
     private void RequireIssuedResult()

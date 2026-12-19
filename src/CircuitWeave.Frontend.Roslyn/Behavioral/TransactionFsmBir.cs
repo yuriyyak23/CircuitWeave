@@ -17,9 +17,57 @@ internal sealed record TransactionMemoryRegion(IParameterSymbol Parameter,
 internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks, int Entry,
     int MaximumEdges, int IterationBound, ImmutableArray<TransactionMemoryRegion> Regions)
 {
-    internal static int SourceMaximum(BasicBlock[] blocks, BasicBlock conditionBlock,
-        IOperation limit, CancellationToken cancellationToken)
+    internal (SyntaxTree Tree, Microsoft.CodeAnalysis.Text.TextSpan Span) StepSite { get; init; }
+    internal bool IsProvedInductionStep(IOperation op) => IterationBound is > 0 and <= RamLoopBound.IterationLimit &&
+        op.Syntax.SyntaxTree == StepSite.Tree && op.Syntax.Span == StepSite.Span &&
+        StepTarget(op) is { } target && IsUnitStep(op, target.Local);
+
+    internal static ILocalReferenceOperation? StepTarget(IOperation op) => op switch
     {
+        IIncrementOrDecrementOperation inc => inc.Target as ILocalReferenceOperation,
+        IAssignmentOperation assignment => assignment.Target as ILocalReferenceOperation,
+        _ => null
+    };
+    // Normalize only the roles for range analysis. Preserve the actual C#
+    // operand order in the projected operations and the executable BIR.
+    internal static (IOperation Counter, IOperation Limit, bool Inclusive)? Comparison(IOperation? value)
+    {
+        if (value is not IBinaryOperation { IsLifted: false, OperatorMethod: null } op) return null;
+        return op.OperatorKind switch
+        {
+            BinaryOperatorKind.LessThan => (op.LeftOperand, op.RightOperand, false),
+            BinaryOperatorKind.LessThanOrEqual => (op.LeftOperand, op.RightOperand, true),
+            BinaryOperatorKind.GreaterThan => (op.RightOperand, op.LeftOperand, false),
+            BinaryOperatorKind.GreaterThanOrEqual => (op.RightOperand, op.LeftOperand, true),
+            _ => null
+        };
+    }
+
+    // Checked unit steps are safe after SourceMaximum proves a zero-based
+    // induction bounded by 256. Other checked arithmetic remains unsupported.
+    internal static bool IsUnitStep(IOperation op, ILocalSymbol induction) => op switch
+    {
+        IIncrementOrDecrementOperation { Kind: OperationKind.Increment,
+            OperatorMethod: null, Target: ILocalReferenceOperation x } =>
+            SymbolEqualityComparer.Default.Equals(x.Local, induction),
+        ICompoundAssignmentOperation { Target: ILocalReferenceOperation x,
+            OperatorKind: BinaryOperatorKind.Add, IsLifted: false, OperatorMethod: null,
+            InConversion.IsIdentity: true, OutConversion.IsIdentity: true,
+            Value: { Type.SpecialType: SpecialType.System_Int32, ConstantValue: { HasValue: true, Value: 1 } } } =>
+            SymbolEqualityComparer.Default.Equals(x.Local, induction),
+        ISimpleAssignmentOperation { IsRef: false, Target: ILocalReferenceOperation x,
+            Value: IBinaryOperation { OperatorKind: BinaryOperatorKind.Add,
+                IsLifted: false, OperatorMethod: null, LeftOperand: ILocalReferenceOperation y,
+                RightOperand.ConstantValue: { HasValue: true, Value: 1 } } } =>
+            SymbolEqualityComparer.Default.Equals(x.Local, induction) &&
+            SymbolEqualityComparer.Default.Equals(y.Local, induction),
+        _ => false
+    };
+    internal static int SourceMaximum(BasicBlock[] blocks, BasicBlock conditionBlock,
+        CancellationToken cancellationToken)
+    {
+        if (Comparison(conditionBlock.BranchValue) is not { } comparison) return 0;
+        var limit = comparison.Limit;
         // Follow unique reaching definitions on the single-entry prefix only.
         // This is a source-side candidate. Derive independently proves every
         // incoming SSA edge (including the backedge) before materialization.
@@ -61,23 +109,23 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
             }
             limit = definition.Value;
         }
-        bool inclusive = conditionBlock.BranchValue is IBinaryOperation { OperatorKind: BinaryOperatorKind.LessThanOrEqual };
         int upper = limit switch
         {
-            { ConstantValue: { HasValue: true, Value: int n } } when n is >= 0 and <= 256 => n,
+            { ConstantValue: { HasValue: true, Value: int n } } when n is >= 0 and <= RamLoopBound.IterationLimit => n,
             IConversionOperation { IsImplicit: true, IsChecked: false, OperatorMethod: null,
                 Operand: IParameterReferenceOperation { Parameter.Type.SpecialType: SpecialType.System_Byte } } => byte.MaxValue,
+            IConversionOperation { IsImplicit: true, IsChecked: false, OperatorMethod: null,
+                Operand: IParameterReferenceOperation { Parameter.Type.SpecialType: SpecialType.System_SByte } } => sbyte.MaxValue,
             IBinaryOperation { OperatorKind: BinaryOperatorKind.And, OperatorMethod: null, IsLifted: false,
                 LeftOperand: IParameterReferenceOperation { Parameter.Type.SpecialType: SpecialType.System_Int32 },
-                RightOperand.ConstantValue: { HasValue: true, Value: int mask } } when mask is > 0 and <= 256 => mask,
+                RightOperand.ConstantValue: { HasValue: true, Value: int mask } } when mask is > 0 and <= RamLoopBound.IterationLimit => mask,
             IBinaryOperation { OperatorKind: BinaryOperatorKind.And, OperatorMethod: null, IsLifted: false,
                 RightOperand: IParameterReferenceOperation { Parameter.Type.SpecialType: SpecialType.System_Int32 },
-                LeftOperand.ConstantValue: { HasValue: true, Value: int mask } } when mask is > 0 and <= 256 => mask,
+                LeftOperand.ConstantValue: { HasValue: true, Value: int mask } } when mask is > 0 and <= RamLoopBound.IterationLimit => mask,
             _ => -1
         };
         // Keep unknown limits distinct from the valid singleton range 0..0.
-        int trips = upper + (inclusive ? 1 : 0);
-        return trips is >= 1 and <= 256 ? trips : 0;
+        return RamLoopBound.MaximumTrips(upper, comparison.Inclusive);
     }
 
     internal static TransactionFsmBir? Build(ControlFlowGraph graph, IMethodSymbol method,
@@ -101,8 +149,7 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
             if (loop.Declaration?.Variables is not [var induction] || induction.Initializer is null ||
                 loop.Incrementors.Count != 1 || loop.Condition is null)
             { refusal = "Loop must declare one induction local, initialize it, and increment it once."; return null; }
-            if (loop.Condition is not BinaryExpressionSyntax condition ||
-                condition.Kind() is not (SyntaxKind.LessThanExpression or SyntaxKind.LessThanOrEqualExpression))
+            if (loop.Condition is not BinaryExpressionSyntax condition)
             { refusal = "Loop condition must be induction < bound or induction <= bound."; return null; }
             BasicBlock[] blocks = graph.Blocks.Where(b => b.Kind == BasicBlockKind.Block).OrderBy(b => b.Ordinal).ToArray();
             if (blocks.Length is < 1 or > 64 || graph.Blocks.Any(b => b.Kind is not (BasicBlockKind.Entry or BasicBlockKind.Exit or BasicBlockKind.Block)))
@@ -119,11 +166,9 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                 }
             if (backEdges.Count != 1)
             { refusal = "CFG must contain exactly one regular loop backedge."; return null; }
-            BasicBlock? conditionBlock = blocks.SingleOrDefault(b => b.BranchValue is IBinaryOperation
-                { OperatorKind: BinaryOperatorKind.LessThan or BinaryOperatorKind.LessThanOrEqual,
-                    IsLifted: false, OperatorMethod: null,
-                    LeftOperand: ILocalReferenceOperation inductionReference } &&
-                b.BranchValue.Syntax.Span == condition.Span &&
+            BasicBlock? conditionBlock = blocks.SingleOrDefault(b => Comparison(b.BranchValue) is
+                { Counter: ILocalReferenceOperation inductionReference } &&
+                b.BranchValue!.Syntax.Span == condition.Span &&
                 inductionReference.Local.DeclaringSyntaxReferences is [var declarationSite] &&
                 declarationSite.SyntaxTree == induction.SyntaxTree && declarationSite.Span == induction.Span);
             if (conditionBlock is null || !backEdges.Any(edge => edge.Source.Ordinal >= conditionBlock.Ordinal &&
@@ -131,12 +176,11 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                 !conditionBlock.Predecessors.Any(edge => backEdges.Any(back =>
                     back.Source.Ordinal == edge.Source.Ordinal && back.Target.Ordinal == conditionBlock.Ordinal)))
             { refusal = "The unique CFG backedge is not controlled by the proven induction condition."; return null; }
-            ILocalSymbol? inductionSymbol = conditionBlock.BranchValue is IBinaryOperation conditionOperation &&
-                conditionOperation.LeftOperand is ILocalReferenceOperation left ? left.Local : null;
-            var limit = ((IBinaryOperation)conditionBlock.BranchValue!).RightOperand;
-            int bound = SourceMaximum(blocks, conditionBlock, limit, cancellationToken);
+            ILocalSymbol? inductionSymbol = Comparison(conditionBlock.BranchValue) is
+                { Counter: ILocalReferenceOperation counter } ? counter.Local : null;
+            int bound = SourceMaximum(blocks, conditionBlock, cancellationToken);
             if (bound == 0)
-            { refusal = "Loop requires a constant, byte formal, or masked int formal (1..256), directly or via a single-definition invariant int local."; return null; }
+            { refusal = "Loop requires a constant, byte/sbyte formal, or masked int formal (1..256 maximum trips), directly or via a single-definition invariant int local."; return null; }
             ControlFlowBranch[] preheaders = conditionBlock.Predecessors.Where(p =>
                 p.Source.Kind == BasicBlockKind.Block && !backEdges.Any(back =>
                     back.Source.Ordinal == p.Source.Ordinal && back.Target.Ordinal == conditionBlock.Ordinal)).ToArray();
@@ -154,20 +198,21 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
             { refusal = "Induction local must be an int initialized to constant zero on its preheader."; return null; }
             static IEnumerable<IOperation> Flatten(IOperation operation)
             { yield return operation; foreach (IOperation child in operation.ChildOperations) foreach (IOperation nested in Flatten(child)) yield return nested; }
+            bool AtStep(IOperation op) => IsUnitStep(op, inductionSymbol) &&
+                op.Syntax.SyntaxTree == loop.Incrementors[0].SyntaxTree &&
+                op.Syntax.Span == loop.Incrementors[0].Span;
             if (blocks.Any(b => b.Operations.SelectMany(Flatten).Any(op =>
-                op is ICompoundAssignmentOperation { Target: ILocalReferenceOperation update } &&
+                (op is ICompoundAssignmentOperation { Target: ILocalReferenceOperation update } &&
                     SymbolEqualityComparer.Default.Equals(update.Local, inductionSymbol) ||
-                op is ISimpleAssignmentOperation assignment && assignment.Target is ILocalReferenceOperation assigned &&
+                 op is ISimpleAssignmentOperation assignment && assignment.Target is ILocalReferenceOperation assigned &&
                     SymbolEqualityComparer.Default.Equals(assigned.Local, inductionSymbol) &&
                     (b.Ordinal != preheaders[0].Source.Ordinal || !IsInitializer(assignment)) ||
-                op is IIncrementOrDecrementOperation inc && inc.Target is ILocalReferenceOperation incremented &&
-                    SymbolEqualityComparer.Default.Equals(incremented.Local, inductionSymbol) &&
-                    (inc.Kind != OperationKind.Increment || inc.OperatorMethod is not null || b.Ordinal != backEdges[0].Source.Ordinal))))
+                 op is IIncrementOrDecrementOperation { Target: ILocalReferenceOperation incremented } &&
+                    SymbolEqualityComparer.Default.Equals(incremented.Local, inductionSymbol)) &&
+                !(b.Ordinal == backEdges[0].Source.Ordinal && AtStep(op)))))
             { refusal = "Induction local has an unsupported or additional mutation."; return null; }
-            if (backEdges[0].Source.Operations.SelectMany(Flatten).OfType<IIncrementOrDecrementOperation>().Count(inc =>
-                inc.Target is ILocalReferenceOperation local && SymbolEqualityComparer.Default.Equals(local.Local, inductionSymbol) &&
-                inc.Kind == OperationKind.Increment && !inc.IsChecked && inc.OperatorMethod is null) != 1)
-            { refusal = "The loop latch must perform the built-in induction increment."; return null; }
+            if (backEdges[0].Source.Operations.SelectMany(Flatten).Count(AtStep) != 1)
+            { refusal = "The loop latch must perform one built-in unit increment."; return null; }
             int entry = graph.Blocks.SingleOrDefault(b => b.Kind == BasicBlockKind.Entry)?
                 .FallThroughSuccessor?.Destination?.Ordinal ?? -1;
             if (entry < 0 || !blockSet.Any(b => b.Ordinal == entry))
@@ -192,8 +237,8 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                     b.ConditionKind == ControlFlowConditionKind.WhenTrue ? targetId(b.ConditionalSuccessor) : targetId(b.FallThroughSuccessor),
                     b.ConditionKind == ControlFlowConditionKind.WhenTrue ? targetId(b.FallThroughSuccessor) : targetId(b.ConditionalSuccessor), isReturn));
             }
-            return new(result.MoveToImmutable(), entry, checked(1 + (bound + 1) * blocks.Length), bound,
-                regions.ToImmutableArray());
+            return new(result.MoveToImmutable(), entry, RamLoopBound.EdgeCeiling(bound, blocks.Length), bound,
+                regions.ToImmutableArray()) { StepSite = (loop.Incrementors[0].SyntaxTree, loop.Incrementors[0].Span) };
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or OverflowException)

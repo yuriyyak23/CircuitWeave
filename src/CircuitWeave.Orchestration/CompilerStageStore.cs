@@ -23,6 +23,10 @@ public sealed class CompilerStageStore
     /// A digest alone establishes content identity, not a retained lease.</summary>
     public bool RequireRetainedOwnership { get; init; }
 
+    /// <summary>Host authority must renew the current run or throw. Without a live
+    /// lease the compiler can validate ancestors but must regenerate terminal output.</summary>
+    public Action<CancellationToken>? RenewRunLease { get; init; }
+
     internal object InstanceIdentity { get; } = new();
     private readonly string directory;
 
@@ -140,7 +144,7 @@ public sealed class CompilerStageStore
                 Interlocked.Increment(ref retainedReads);
                 token.ThrowIfCancellationRequested();
             }
-            commitRetained?.Invoke(graph, bytes, token);
+            PublishRetained(graph, bytes, digest, token);
             return digest;
         }
         long remaining = 1024L * 1024 * 1024 - bytes.Length;
@@ -176,7 +180,7 @@ public sealed class CompilerStageStore
             }
             token.ThrowIfCancellationRequested();
             // A retained checkpoint becomes authoritative before the local cache entry is visible.
-            commitRetained?.Invoke(graph, bytes, token);
+            PublishRetained(graph, bytes, digest, token);
             File.Move(pending, path, overwrite: false);
             owned = false;
             Interlocked.Increment(ref writes);
@@ -192,6 +196,22 @@ public sealed class CompilerStageStore
             }
         }
         return digest;
+    }
+
+    private void PublishRetained(CompilerStageGraph graph, byte[] bytes, string digest, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        commitRetained?.Invoke(graph, bytes, token);
+        if (!RequireRetainedOwnership) return;
+        // A successful submission alone does not establish that the current
+        // workspace can open the exact root. Never expose a local cache entry
+        // as a retained checkpoint without an authoritative read-back.
+        token.ThrowIfCancellationRequested();
+        var retained = openRetained?.Invoke(digest, token);
+        if (retained is null || !bytes.AsSpan().SequenceEqual(retained))
+            throw new InvalidDataException("Workspace did not retain the exact compiler stage manifest.");
+        Interlocked.Increment(ref retainedReads);
+        token.ThrowIfCancellationRequested();
     }
 
     /// <summary>Evict only local cache entries whose retained copy is readable and byte-identical.</summary>

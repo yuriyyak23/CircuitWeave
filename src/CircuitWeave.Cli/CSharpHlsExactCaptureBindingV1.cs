@@ -22,6 +22,7 @@ internal static partial class CSharpHlsExactCaptureBindingV1
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         PropertyNameCaseInsensitive = false,
+        AllowDuplicateProperties = false,
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
         MaxDepth = 64
     };
@@ -267,7 +268,7 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                 node.OrderedImports.Any(import => import is null)) ||
             evaluation.Inputs.Any(input => input is null) || evaluation.Evaluator.SdkFiles.Any(input => input is null) ||
             evaluation.Graph.Nodes.Any(node => node is null) ||
-            evaluation.Graph.Nodes.Select(node => node.Id).Distinct(StringComparer.Ordinal).Count() != evaluation.Graph.Nodes.Count ||
+            evaluation.Graph.Nodes.Select(node => node.Id).Distinct(StringComparer.OrdinalIgnoreCase).Count() != evaluation.Graph.Nodes.Count ||
             evaluation.Inputs.Select(input => input.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != evaluation.Inputs.Count)
             throw new InvalidDataException("Evaluation sidecar has empty or ambiguous SDK, input, or graph identity.");
         ValidatePinManifest(evaluation, pinManifest, contractSha256, contractPath, contractManifestPath);
@@ -289,15 +290,25 @@ internal static partial class CSharpHlsExactCaptureBindingV1
             throw new InvalidDataException("SDK inventory does not exactly match the externally pinned input manifest.");
         // ValidatePinManifest checks invocation globals. The node has the additional
         // MSBuild-owned IsGraphBuild property, checked in ValidateCaptureCrosswalk.
+        int ordinal = 0;
+        var artifacts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (evaluation.Inputs.Where(input => input.Kind == "normative-contract").ToArray() is not [var normative] ||
+            normative.Path != evaluation.Contract.Path || normative.Sha256 != contractSha256 ||
+            normative.ByteLength != contractBytes.LongLength)
+            throw new InvalidDataException("Expected one exact normative contract input.");
         foreach (EvaluationInput input in evaluation.Inputs)
         {
-            if (input is null || !IsDigest(input.Sha256) || input.ByteLength < 0 || input.Order < 0 ||
+            if (input is null || !IsDigest(input.Sha256) || input.ByteLength < 0 || input.Order != ordinal++ ||
                 string.IsNullOrWhiteSpace(input.Path) || string.IsNullOrWhiteSpace(input.LogicalPath) ||
                 input.Kind is not ("normative-contract" or "evaluator-sdk" or "evaluator-loaded-msbuild" or
                     "project" or "msbuild-import" or "compile-source" or "metadata-reference" or "analyzer" or
                     "project-assets" or "generator-input") ||
                 string.IsNullOrWhiteSpace(input.ArtifactPath))
                 throw new InvalidDataException("Evaluation sidecar contains an unpinned input row.");
+            string name = Path.GetFileName(input.ArtifactPath);
+            if (name.Length == 0 || name.Contains(':') || name.Contains('\\') || name.EndsWith('.') ||
+                name.EndsWith(' ') || input.ArtifactPath != "inputs/" + name || !artifacts.Add(name))
+                throw new InvalidDataException("Ambiguous exact input artifact path.");
             using var stream = new FileStream(ResolveEvidencePath(evidenceRoot, input.ArtifactPath),
                 FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan);
             if (input.ByteLength > MaximumEvaluationInputBytes || input.ByteLength == 0 && input.Kind != "generator-input" ||
@@ -306,10 +317,6 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                 stream.Position != input.ByteLength || stream.ReadByte() != -1)
                 throw new InvalidDataException("An evaluation dependency differs from its declared byte length or SHA-256: " + input.LogicalPath);
         }
-        int[] inputOrders = evaluation.Inputs.Select(input => input.Order).Order().ToArray();
-        if (inputOrders.Distinct().Count() != inputOrders.Length ||
-            !inputOrders.SequenceEqual(Enumerable.Range(0, inputOrders.Length)))
-            throw new InvalidDataException("Evaluation input order is duplicated or incomplete.");
         var inputsByPath = evaluation.Inputs.ToDictionary(input => input.Path, StringComparer.Ordinal);
         foreach (SdkFile sdkFile in evaluation.Evaluator.SdkFiles)
             if (!inputsByPath.TryGetValue(sdkFile.Path, out var sdkInput) || sdkInput.Kind != "evaluator-sdk" ||
@@ -322,13 +329,22 @@ internal static partial class CSharpHlsExactCaptureBindingV1
             file.Sha256 == evaluation.Evaluator.LoadedMicrosoftBuild.Sha256))
             throw new InvalidDataException("Loaded Microsoft.Build assembly does not match the pinned SDK file bytes.");
         ValidateUnsupportedPackageInputs(evaluation, evidenceRoot);
-        foreach (CompileItem compileItem in evaluation.Graph.Nodes.SelectMany(node => node.CompileItems))
+        var usedSources = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var node in evaluation.Graph.Nodes)
         {
-            if (compileItem is null || !IsDigest(compileItem.Sha256) || compileItem.Order < 0 ||
-                !inputsByPath.TryGetValue(compileItem.Path, out var source) || source.Kind != "compile-source" ||
-                source.ByteLength != compileItem.ByteLength || source.Sha256 != compileItem.Sha256)
-                throw new InvalidDataException("An evaluated compile item is missing from the exact input inventory.");
+            int order = 0;
+            var seen = new HashSet<string>(sdkComparer);
+            foreach (var item in node.CompileItems)
+            {
+                if (item is null || item.Order != order++ || !seen.Add(item.Path) ||
+                    !inputsByPath.TryGetValue(item.Path, out var source) || source.Kind != "compile-source" ||
+                    source.ByteLength != item.ByteLength || source.Sha256 != item.Sha256)
+                    throw new InvalidDataException("Compile order, role or bytes differ from the exact input inventory.");
+                usedSources.Add(item.Path);
+            }
         }
+        if (evaluation.Inputs.Any(input => input.Kind == "compile-source" && !usedSources.Contains(input.Path)))
+            throw new InvalidDataException("Unused compile-source input in the exact evaluation.");
         if (evaluation.Graph.Nodes.Any(node => node is null || string.IsNullOrWhiteSpace(node.Id) ||
             string.IsNullOrWhiteSpace(node.ProjectInputId) || string.IsNullOrWhiteSpace(node.TargetFramework) ||
             string.IsNullOrWhiteSpace(node.Configuration) || node.DefineConstants is null ||

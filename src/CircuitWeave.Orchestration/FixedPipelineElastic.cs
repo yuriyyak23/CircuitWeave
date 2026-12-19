@@ -15,6 +15,12 @@ public sealed record ElasticPipelineCandidate(string WrapperSystemVerilog, strin
     public ElasticHandshakePlan? HandshakePlan { get; internal init; }
 }
 
+/// <summary>One field of an output tuple and its registered destination.</summary>
+public sealed record ElasticBufferField(string Port, HwBitVectorType Type, string Input, string Output);
+
+/// <summary>A tuple slot. Ready is combinational, Full is registered, and reset dominates ready.</summary>
+public sealed record ElasticBufferSlot(int Index, string Full, string Ready, string InputValid,
+    string DownstreamReady, string Clock, string Reset, ImmutableArray<ElasticBufferField> Fields);
 /// <summary>Physical contract for the supported globally enabled pipeline.</summary>
 public sealed class ElasticHandshakePlan
 {
@@ -48,13 +54,19 @@ public sealed class ElasticHandshakePlan
     public string ResetPort { get; }
     public ImmutableArray<HwPortContract> Ports { get; }
 
+    /// <summary>Input-to-output registered tuple slots following the globally stalled core.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public ImmutableArray<ElasticBufferSlot> BufferTopology { get; internal init; } = [];
+
     /// <summary>Canonical SDK sidecar for this exact emission. Structural counts
     /// describe the output wrapper and do not assert measured latency or II.</summary>
-    public byte[] EncodeCheckpoint() => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
+    public byte[] EncodeCheckpoint() => EncodeCheckpointForInvocation(Invocation);
+
+    internal byte[] EncodeCheckpointForInvocation(Guid invocation) => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
     {
         schema = "circuitweave.fixed-pipeline-elastic/v1",
         architectureSha256 = ArchitectureSha256,
-        invocation = Invocation.ToString("D"), requestSha256 = RequestSha256, snapshotSha256 = SnapshotSha256,
+        invocation = invocation.ToString("D"), requestSha256 = RequestSha256, snapshotSha256 = SnapshotSha256,
         coreHwirSha256 = HwirSha256, canonicalHwirDigest = CanonicalHwirDigest,
         coreRtlSha256 = RtlSha256, wrapperSha256 = WrapperSha256,
         coreModule = CoreModule, wrapperModule = WrapperModule, enablePort = EnablePort, resetPort = ResetPort,
@@ -94,7 +106,17 @@ internal static class FixedPipelineElastic
         ArgumentNullException.ThrowIfNull(compilation);
         token.ThrowIfCancellationRequested();
         if (outputStages is < 0 or > 16) throw new ArgumentOutOfRangeException(nameof(outputStages));
-        var (candidate, design) = compilation.OpenClockedPublication(request, snapshot);
+        ClockedCandidate candidate;
+        HwValidatedDesign design;
+        if (compilation.Profile is HardwareVariantResult { StopAfter: CompilerStep.Rtl } stopped)
+        {
+            compilation.RequireStageStop(CompilerStep.Rtl, request, snapshot, false);
+            design = compilation.RequireCandidateDesign(_ => stopped.Candidate);
+            candidate = stopped.Candidate
+                ?? throw new InvalidDataException("Missing RTL stage candidate.");
+        }
+        else
+            (candidate, design) = compilation.OpenClockedPublication(request, snapshot);
         if (candidate.CopyRtl() is not { Length: > 0 } bytes || candidate.RtlSha256 is not { } coreRtlSha256)
             throw new InvalidDataException("Elastic lowering requires a complete emitted pipeline candidate.");
         ReadOnlySpan<byte> coreRtl = bytes;
@@ -166,6 +188,7 @@ internal static class FixedPipelineElastic
         text.AppendLine($"  logic {internalValid};");
         var wires = new Dictionary<string, string>(StringComparer.Ordinal);
         string outputValid = internalValid, downstream = "out_ready";
+        ImmutableArray<ElasticBufferSlot> topology = [];
         if (outputStages != 0)
         {
             if (module.Ports.Where(p => p.Kind == HwSignalKind.Clock && p.Direction == HwPortDirection.Input)
@@ -181,40 +204,44 @@ internal static class FixedPipelineElastic
             string Full(int index) => Stage(index) + "full";
             string Ready(int index) => Stage(index) + "ready";
             string Data(int index, int field) => index == outputStages ? Escape(payload[field].Name) : Stage(index) + field;
-            downstream = Ready(0);
-            outputValid = Full(outputStages - 1);
+            var slots = ImmutableArray.CreateBuilder<ElasticBufferSlot>(outputStages);
             for (int stage = 0; stage < outputStages; stage++)
             {
                 token.ThrowIfCancellationRequested();
-                text.AppendLine($"  logic {Full(stage)}, {Ready(stage)};");
+                slots.Add(new(stage, Full(stage), Ready(stage), stage == 0 ? internalValid : Full(stage - 1),
+                    stage + 1 == outputStages ? "out_ready" : Ready(stage + 1), Escape(clock.Name),
+                    Escape(resetPort.Name), [.. payload.Select((p, field) =>
+                        new ElasticBufferField(p.Name, p.Type, Data(stage, field), Data(stage + 1, field)))]));
+            }
+            topology = slots.MoveToImmutable();
+            downstream = topology[0].Ready;
+            outputValid = topology[^1].Full;
+            foreach (var slot in topology)
+            {
+                token.ThrowIfCancellationRequested();
+                text.AppendLine($"  logic {slot.Full}, {slot.Ready};");
                 if (outputStages == 1)
-                    text.AppendLine($"  assign {downstream} = !{outputValid} || out_ready;");
-                for (int field = 0; field < payload.Length; field++)
+                    text.AppendLine($"  assign {slot.Ready} = !{slot.Full} || {slot.DownstreamReady};");
+                foreach (var field in slot.Fields)
                 {
-                    var p = payload[field];
-                    string wire = Data(stage, field);
-                    if (stage == 0) wires.Add(p.Name, wire);
-                    text.AppendLine($"  logic [{p.Type.Width - 1}:0] {wire};");
+                    if (slot.Index == 0) wires.Add(field.Port, field.Input);
+                    text.AppendLine($"  logic [{field.Type.Width - 1}:0] {field.Input};");
                 }
             }
-            // Each slot can replace a departing tuple on the very same edge.
-            // Nonblocking assignments sample the previous slot before it advances.
-            for (int stage = 0; stage < outputStages; stage++)
+            foreach (var slot in topology)
             {
                 token.ThrowIfCancellationRequested();
-                string valid = stage == 0 ? internalValid : Full(stage - 1);
-                string nextReady = stage + 1 == outputStages ? "out_ready" : Ready(stage + 1);
-                if (outputStages > 1) text.AppendLine($"  assign {Ready(stage)} = !{Full(stage)} || {nextReady};");
-                text.AppendLine($"  always_ff @(posedge {Escape(clock.Name)}) begin");
-                text.AppendLine($"    if ({Escape(resetPort.Name)}) begin");
-                text.AppendLine($"      {Full(stage)} <= 1'b0;");
-                for (int field = 0; field < payload.Length; field++)
-                    text.AppendLine($"      {Data(stage + 1, field)} <= '0;");
-                text.AppendLine($"    end else if ({Ready(stage)}) begin");
-                text.AppendLine($"      {Full(stage)} <= {valid};");
-                text.AppendLine($"      if ({valid}) begin");
-                for (int field = 0; field < payload.Length; field++)
-                    text.AppendLine($"        {Data(stage + 1, field)} <= {Data(stage, field)};");
+                if (outputStages > 1) text.AppendLine($"  assign {slot.Ready} = !{slot.Full} || {slot.DownstreamReady};");
+                text.AppendLine($"  always_ff @(posedge {slot.Clock}) begin");
+                text.AppendLine($"    if ({slot.Reset}) begin");
+                text.AppendLine($"      {slot.Full} <= 1'b0;");
+                foreach (var field in slot.Fields)
+                    text.AppendLine($"      {field.Output} <= '0;");
+                text.AppendLine($"    end else if ({slot.Ready}) begin");
+                text.AppendLine($"      {slot.Full} <= {slot.InputValid};");
+                text.AppendLine($"      if ({slot.InputValid}) begin");
+                foreach (var field in slot.Fields)
+                    text.AppendLine($"        {field.Output} <= {field.Input};");
                 text.AppendLine("      end");
                 text.AppendLine("    end");
                 text.AppendLine("  end");
@@ -234,6 +261,7 @@ internal static class FixedPipelineElastic
             enable, resetPort.Name, pipeline.ValidStages, wrapperPorts)
         {
             OutputStages = outputStages,
+            BufferTopology = topology,
             WrapperSha256 = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(wrapper)))
         };
         return new(wrapper, digest, design.CanonicalDigest, plan.WrapperSha256,

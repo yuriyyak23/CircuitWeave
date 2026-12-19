@@ -169,14 +169,14 @@ internal sealed class TransactionHelperFlow
             // when the next comparison is false, and must not wrap back in.
             long distance = (descending ? (long)first - end : (long)end - first) + (inclusive ? 1 : 0);
             long magnitude = Math.Abs((long)stride);
-            long trips = (distance + magnitude - 1) / magnitude;
+            long trips = distance <= 0 ? 0 : (distance + magnitude - 1) / magnitude;
             long exit = first + trips * stride;
-            if (distance <= 0 || trips is < 1 or > 32 || exit is < int.MinValue or > int.MaxValue)
+            if (trips > 32 || exit is < int.MinValue or > int.MaxValue)
                 throw new InvalidDataException("Helper induction exceeds expansion limit.");
             // The receiver binder expects an ascending half-open interval.
             long last = exit - stride;
             long upper = Math.Max(first, last) + 1;
-            if (upper > int.MaxValue)
+            if (trips > 0 && upper > int.MaxValue)
                 throw new InvalidDataException("Helper induction has no representable exclusive upper bound.");
             static bool ReadOnlyUse(IOperation value) => value.Parent switch
             {
@@ -202,7 +202,7 @@ internal sealed class TransactionHelperFlow
                     !ReadOnlyUse(local))
                     throw new InvalidDataException("Helper induction must be read-only and single-entry.");
             }
-            bindRange?.Invoke(init.Symbol, (int)Math.Min(first, last), (int)upper);
+            if (trips > 0) bindRange?.Invoke(init.Symbol, (int)Math.Min(first, last), (int)upper);
             tripCounts.Add(loop, ((int)trips, runtime));
             return (int)trips;
         }

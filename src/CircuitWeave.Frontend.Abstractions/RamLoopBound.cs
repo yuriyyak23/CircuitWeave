@@ -7,7 +7,26 @@ namespace CircuitWeave.Frontend;
 public sealed record RamLoopBound(string BirSha256, string Entry, string Header, string Latch,
     string Preheader, string InductionPhi, string InitialValue, string Increment, string Compare,
     int? BoundInput, int MaximumIterations, int MaximumEnabledEdges,
-    ImmutableArray<RamControlPhase> Phases, ImmutableArray<RamLoopBank> Banks);
+    ImmutableArray<RamControlPhase> Phases, ImmutableArray<RamLoopBank> Banks)
+{
+    // v1 is a zero-based ascending induction. A runtime signed bound can
+    // produce zero trips even though the certified upper envelope is positive.
+    public const int IterationLimit = 256;
+
+    public static int MaximumTrips(int upper, bool inclusive)
+    {
+        if (upper < 0 || upper > IterationLimit) return 0;
+        int trips = upper + (inclusive ? 1 : 0);
+        return trips <= IterationLimit ? trips : 0;
+    }
+
+    public static int EdgeCeiling(int trips, int phases)
+    {
+        if (trips is < 1 or > IterationLimit || phases <= 0)
+            throw new InvalidDataException("Invalid bounded transaction extent.");
+        return checked(1 + (trips + 1) * phases);
+    }
+}
 
 public sealed record RamControlPhase(string Block, int Phase, string? TrueTarget, string? FalseTarget);
 public sealed record RamLoopBank(string Target, int HeaderVersion, int PreheaderVersion, int LatchVersion,

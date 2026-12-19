@@ -66,6 +66,20 @@ internal static class CSharpHlsSdkImportClosureV1Reader
             throw new InvalidDataException("Closure identity differs from the independently pinned manifest.");
         if (!DictionaryEqual(root.GetProperty("globalProperties"), manifest.GetProperty("globalProperties")))
             throw new InvalidDataException("Closure global properties differ from the independently pinned invocation.");
+        // HB accepts Platform and RuntimeIdentifier as literal global selections.
+        // Preserve these pins through evaluation even when the SDK supplies defaults
+        // for properties that were not explicitly selected.
+        foreach (var property in root.GetProperty("globalProperties").EnumerateObject())
+        {
+            if (property.Value.ValueKind != JsonValueKind.String)
+                throw new InvalidDataException("Invalid global selection.");
+            if (property.Name is "Configuration" or "Platform" or "TargetFramework" or "RuntimeIdentifier")
+            {
+                string? value = property.Value.GetString();
+                if (string.IsNullOrWhiteSpace(value) || value.IndexOfAny([';', '|', '\r', '\n', '\0']) >= 0)
+                    throw new InvalidDataException("Ambiguous global selection.");
+            }
+        }
 
         Dictionary<string, (long Length, string Sha)> pins = new(PathComparer);
         JsonElement files = root.GetProperty("files");
@@ -168,6 +182,12 @@ internal static class CSharpHlsSdkImportClosureV1Reader
             if (Text(properties, "configuration") != Text(node, "configuration") ||
                 Text(properties, "targetFramework") != Text(node, "targetFramework"))
                 throw new InvalidDataException("Graph node configuration differs from the SDK closure.");
+            var globals = observed.GetProperty("globalProperties");
+            if (globals.TryGetProperty("Configuration", out var configuration) &&
+                configuration.GetString() != Text(properties, "configuration") ||
+                globals.TryGetProperty("TargetFramework", out var framework) &&
+                framework.GetString() != Text(properties, "targetFramework"))
+                throw new InvalidDataException("Evaluated node differs from its global selection.");
             var assets = observed.GetProperty("projectAssets");
             var pinnedAssets = node.GetProperty("projectAssets");
             if (assets.ValueKind != pinnedAssets.ValueKind)
@@ -242,8 +262,9 @@ internal static class CSharpHlsSdkImportClosureV1Reader
         CSharpHlsRequestV2 request, string buildRunId, string capturePin, string requestPin, string manifestPin)
     {
         using var binding = JsonDocument.Parse(report, new JsonDocumentOptions { AllowDuplicateProperties = false, MaxDepth = 8 });
-        using var graph = JsonDocument.Parse(graphBytes);
-        using var wire = JsonDocument.Parse(requestBytes);
+        var strict = new JsonDocumentOptions { AllowDuplicateProperties = false, MaxDepth = 64 };
+        using var graph = JsonDocument.Parse(graphBytes, strict);
+        using var wire = JsonDocument.Parse(requestBytes, strict);
         var root = binding.RootElement;
         RequireObject(root, "schema", "buildRunId", "evaluationSha256", "manifestSha256", "captureSha256",
             "snapshotSha256", "requestSha256", "compilerGraphSha256", "runManifestSha256", "nodes",
@@ -271,7 +292,24 @@ internal static class CSharpHlsSdkImportClosureV1Reader
                 throw new InvalidDataException("Ambiguous compiler project identity.");
             foreach (var nested in child.ProjectReferences) pending.Enqueue(nested);
         }
-        var nodes = graph.RootElement.GetProperty("sdkImportClosure").GetProperty("nodes").EnumerateArray().ToList();
+        // Read has already matched this inventory against the independent SDK manifest.
+        var closure = graph.RootElement.GetProperty("sdkImportClosure");
+        var inventory = closure.GetProperty("files").EnumerateArray().ToDictionary(
+            file => CanonicalPath(Text(file, "path")), file => Text(file, "sha256"), PathComparer);
+        var nodes = closure.GetProperty("nodes").EnumerateArray().ToList();
+        var instances = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        var evaluatedNodes = graph.RootElement.GetProperty("nodes").EnumerateArray()
+            .ToDictionary(n => CanonicalPath(Text(n, "project")), PathComparer);
+        var snapshots = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        void CollectSnapshots(JsonElement current, string id)
+        {
+            if (!snapshots.TryAdd(id, current))
+                throw new InvalidDataException("Duplicate captured project instance.");
+            if (current.TryGetProperty("projectReferences", out var children))
+                foreach (var child in children.EnumerateArray())
+                    CollectSnapshots(child, Text(child, "projectId"));
+        }
+        CollectSnapshots(snapshot, "");
         var keys = new HashSet<string>(StringComparer.Ordinal);
         var launches = new HashSet<string>(StringComparer.Ordinal);
         foreach (var row in root.GetProperty("nodes").EnumerateArray())
@@ -286,11 +324,64 @@ internal static class CSharpHlsSdkImportClosureV1Reader
                 !launches.Add(launch) || row.EnumerateObject().Any(p =>
                     p.Name.EndsWith("Sha256", StringComparison.Ordinal) && !IsDigest(p.Value.GetString()!)))
                 throw new InvalidDataException("Missing, duplicated or malformed compiler launch.");
-            var matched = nodes.Single(n => Text(n, "projectSha256") == project.Sha &&
+            var captured = snapshots[id ?? ""];
+            string sourceRoot = Path.TrimEndingDirectorySeparator(CanonicalPath(Text(captured, "sourceRoot")));
+            var matched = nodes.Single(n =>
+                PathEquals(Path.GetDirectoryName(Text(n, "path"))!, sourceRoot) &&
+                (id is not null || PathEquals(Text(n, "path"), Text(graph.RootElement, "root"))) &&
+                Text(n, "projectSha256") == project.Sha &&
                 Text(n, "targetFramework") == project.Framework && Text(n, "configuration") == project.Configuration &&
                 Text(n.GetProperty("projectAssets"), "sha256") == Text(row, "assetsSha256") &&
                 Text(n, "sdkVersion") == request.Toolchain.SdkVersion);
+            string projectPath = CanonicalPath(Text(matched, "path"));
+            if (!instances.TryAdd(id ?? "", matched) || !evaluatedNodes.TryGetValue(projectPath, out var evaluated))
+                throw new InvalidDataException("Missing or repeated evaluated project instance.");
+            var sources = new Dictionary<string, string>(PathComparer);
+            foreach (var source in captured.GetProperty("sources").EnumerateArray())
+            {
+                string path = Path.GetFullPath(Text(source, "path"), sourceRoot);
+                string digest = Text(source, "sha256");
+                if (!IsDigest(digest) || !sources.TryAdd(path, digest))
+                    throw new InvalidDataException("Duplicate or invalid captured source.");
+            }
+            if (captured.TryGetProperty("generatedSources", out var generated) && generated.ValueKind == JsonValueKind.Array)
+                foreach (var source in generated.EnumerateArray())
+                    sources.Remove(Path.GetFullPath(Text(source, "path"), sourceRoot));
+            // CompileFiles is a sorted inventory. Csc argument order is checked
+            // separately by the execution reader.
+            foreach (var file in evaluated.GetProperty("compileFiles").EnumerateArray())
+                if (file.ValueKind != JsonValueKind.String || !sources.Remove(file.GetString()!, out string? digest) ||
+                    !inventory.TryGetValue(file.GetString()!, out string? pinned) || pinned != digest)
+                    throw new InvalidDataException("Evaluated Compile input is missing, duplicated or stale.");
             nodes.Remove(matched);
+        }
+        // Match every incoming project edge to the captured child instance.
+        // Equal file hashes do not establish which parent selected the project.
+        foreach (var (id, captured) in snapshots)
+        {
+            if (!instances.TryGetValue(id, out var parent))
+                throw new InvalidDataException("Missing evaluated project binding.");
+            var edges = parent.GetProperty("references").EnumerateArray()
+                .ToDictionary(e => CanonicalPath(Text(e, "path")), PathComparer);
+            if (captured.TryGetProperty("projectReferences", out var children))
+            foreach (var child in children.EnumerateArray())
+            {
+                if (!instances.TryGetValue(Text(child, "projectId"), out var instance) ||
+                    !edges.Remove(Text(instance, "path"), out var edge) ||
+                    !DictionaryEqual(edge.GetProperty("globalProperties"), instance.GetProperty("globalProperties")))
+                    throw new InvalidDataException("Captured project reference differs from evaluated selection.");
+                var globals = instance.GetProperty("globalProperties").EnumerateObject()
+                    .ToDictionary(p => p.Name, p => p.Value.GetString(), StringComparer.OrdinalIgnoreCase);
+                if (child.TryGetProperty("globalPropertiesToAdd", out var additions))
+                    foreach (var addition in additions.EnumerateArray())
+                        if (!globals.TryGetValue(Text(addition, "name"), out var value) || value != Text(addition, "value"))
+                            throw new InvalidDataException("Incoming project property differs from evaluation.");
+                if (child.TryGetProperty("globalPropertiesToRemove", out var removals))
+                    foreach (var removal in removals.EnumerateArray())
+                        if (globals.ContainsKey(removal.GetString()!))
+                            throw new InvalidDataException("Removed project property remains in evaluation.");
+            }
+            if (edges.Count != 0) throw new InvalidDataException("Unbound evaluated project reference.");
         }
         if (nodes.Count != 0 || projects.Count != 0)
             throw new InvalidDataException("Csc launch coverage does not match the evaluated project graph.");

@@ -17,7 +17,11 @@ internal sealed class HardwareBridgeStageRetention : IDisposable
         string? stagePath, string requestSha256, string? capture, string? snapshot, string? graph, CancellationToken token)
     {
         bool collect = options.TryGetValue("--bridge-collect", out var collectValue);
-        if (!collect && Required.All(key => !options.ContainsKey(key))) return null;
+        bool ledger = options.TryGetValue("--bridge-ledger-sha256", out var ledgerPin);
+#if !BRIDGE_PROJECT_PIN_V1
+        if (ledger) throw new InvalidDataException("This Host lacks hardwarebridge/project-pin/v1.");
+#endif
+        if (!collect && !ledger && Required.All(key => !options.ContainsKey(key))) return null;
         if (stagePath is null || Required.Any(key => !options.ContainsKey(key)) || collect && collectValue != "true")
             throw new InvalidDataException("Bridge retention requires the stage store, workspace, key file and pinned reopen manifest.");
 #if HARDWAREBRIDGE_CAPTURE_HOST
@@ -57,6 +61,15 @@ internal sealed class HardwareBridgeStageRetention : IDisposable
             var engine = new CoreHlsCaptureEngineV1(options[Required[0]], key, create: false);
             try
             {
+#if BRIDGE_PROJECT_PIN_V1
+                if (ledger)
+                {
+                    var current = engine.ReadProjectPin(expected.ProjectId, token);
+                    if (current.Schema != "hardwarebridge/project-pin/v1" || current.Retention != expected ||
+                        current.ProjectId != expected.ProjectId || current.LedgerSha256 != ledgerPin)
+                        throw new InvalidDataException("Stale or incompatible HardwareBridge project pin.");
+                }
+#endif
                 _ = engine.GetCompilerStageRoots(expected, token);
                 if (collect) engine.CollectUnleasedCaptures(token);
                 return new(engine, expected);
@@ -76,7 +89,7 @@ internal sealed class HardwareBridgeStageRetention : IDisposable
 #if HARDWAREBRIDGE_CAPTURE_HOST
     // Build pin consistency only. The deployment owner still controls the
     // bootstrap, runtime and lifetime of the loaded images.
-    private static void VerifyCaptureAssembly(CancellationToken token)
+    internal static void VerifyCaptureAssembly(CancellationToken token)
     {
         var pins = System.Reflection.CustomAttributeExtensions
             .GetCustomAttributes<System.Reflection.AssemblyMetadataAttribute>(typeof(HardwareBridgeStageRetention).Assembly)
@@ -97,6 +110,12 @@ internal sealed class HardwareBridgeStageRetention : IDisposable
 
     private readonly CoreHlsCaptureEngineV1 engine;
     private readonly CoreHlsProjectRetentionV1 expected;
+#if BRIDGE_PROJECT_PIN_V1
+    private readonly CoreHlsCaptureRunV1? borrowedRun;
+
+    internal HardwareBridgeStageRetention(CoreHlsCaptureEngineV1 engine, CoreHlsProjectRetentionV1 expected,
+        CoreHlsCaptureRunV1 run) : this(engine, expected) => borrowedRun = run;
+#endif
 
     private HardwareBridgeStageRetention(CoreHlsCaptureEngineV1 engine, CoreHlsProjectRetentionV1 expected)
     {
@@ -119,6 +138,15 @@ internal sealed class HardwareBridgeStageRetention : IDisposable
         return bytes;
     }
 #endif
+
+    internal void RequireIdentity(string? capture, string? snapshot, string? graph)
+    {
+#if HARDWAREBRIDGE_CAPTURE_HOST
+        if (capture?.ToLowerInvariant() == expected.CaptureSha256 && snapshot == expected.SnapshotSha256 &&
+            graph == expected.CompilerGraphSha256) return;
+#endif
+        throw new InvalidDataException("Reopened request differs from the leased project and compiler graph.");
+    }
 
     // Historical rows are data, never proof of live ownership.
     private static void ValidateRootInventory(JsonElement roots, CancellationToken token)
@@ -173,6 +201,17 @@ internal sealed class HardwareBridgeStageRetention : IDisposable
     }
 #endif
 
+    internal Action<CancellationToken>? RenewRunLease
+    {
+        get
+        {
+#if BRIDGE_PROJECT_PIN_V1
+            if (borrowedRun is { } run) return token => engine.RenewLease(run, token);
+#endif
+            return null;
+        }
+    }
+
     public void CommitRetained(CompilerStageGraph graph, byte[] manifest, CancellationToken token)
     {
 #if HARDWAREBRIDGE_CAPTURE_HOST
@@ -207,6 +246,9 @@ internal sealed class HardwareBridgeStageRetention : IDisposable
     public void Dispose()
     {
 #if HARDWAREBRIDGE_CAPTURE_HOST
+#if BRIDGE_PROJECT_PIN_V1
+        if (borrowedRun is not null) return;
+#endif
         engine.Dispose();
 #endif
     }

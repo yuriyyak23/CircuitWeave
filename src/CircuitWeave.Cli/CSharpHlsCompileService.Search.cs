@@ -6,7 +6,7 @@ using CircuitWeave.Orchestration;
 
 namespace CircuitWeave.Cli;
 
-internal sealed partial class CSharpHlsCompileService
+public sealed partial class CSharpHlsCompileService
 {
     internal static string ArchitectureCapabilities() => JsonSerializer.Serialize(new
     {

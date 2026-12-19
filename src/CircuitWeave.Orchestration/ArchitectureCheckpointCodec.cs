@@ -47,21 +47,20 @@ internal static class ArchitectureCheckpointCodec
 
     internal sealed class BatchEncoding
     {
-        private PreparedHardwareSchedule? lastPlan;
-        private byte[]? lastEncoding;
+        private sealed record Entry(PreparedHardwareSchedule Plan, byte[] Bytes);
+        private Entry? last;
 
-        // A batch is enumerated serially. Only the exact prepared instance
-        // may reuse its private encoding, never a matching target name.
+        // Publish the plan and its encoding as one immutable pair. Concurrent
+        // misses may encode independently, but never observe a mismatched hit.
         internal byte[] EncodeArchitecture(PreparedHardwareSchedule plan, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
-            if (ReferenceEquals(lastPlan, plan) && lastEncoding is not null) return lastEncoding;
-            lastPlan = null;
-            lastEncoding = null;
+            var hit = Volatile.Read(ref last);
+            if (hit is not null && ReferenceEquals(hit.Plan, plan)) return hit.Bytes;
             var encoded = Encode(plan);
             token.ThrowIfCancellationRequested();
             if (encoded.Length <= 16 * 1024 * 1024)
-                (lastPlan, lastEncoding) = (plan, encoded);
+                Volatile.Write(ref last, new Entry(plan, encoded));
             return encoded;
         }
     }

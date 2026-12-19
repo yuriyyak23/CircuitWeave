@@ -178,6 +178,17 @@ internal static class TransactionBoundaryProjector
             void Statement(IOperation operation)
             {
                 ct.ThrowIfCancellationRequested();
+                // The proved latch is an int induction with one pure unit update.
+                // Its post-increment value fits int even at the inclusive upper bound.
+                if (bir.IsProvedInductionStep(operation))
+                {
+                    var local = TransactionFsmBir.StepTarget(operation)!.Local;
+                    var inductionType = Scalar(local.Type);
+                    string stride = Emit(BehavioralOpcode.Constant, [], inductionType, operation, BigInteger.One, null, null);
+                    values[local] = Emit(BehavioralOpcode.Add, [values[local], stride], inductionType,
+                        operation, null, null, null);
+                    return;
+                }
                 switch (operation)
                 {
                     case IExpressionStatementOperation statement:

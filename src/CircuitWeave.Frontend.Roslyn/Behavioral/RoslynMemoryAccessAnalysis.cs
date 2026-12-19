@@ -96,7 +96,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
     }
 
     private static bool TryInductionExtent(Compilation compilation, BasicBlock[] blocks, ILocalReferenceOperation address,
-        CancellationToken token, out int extent)
+        CancellationToken token, out int extent, IOperation? update = null)
     {
         extent = 0;
         var local = address.Local;
@@ -104,29 +104,29 @@ public sealed partial class BoundedRoslynHardwareFrontend
             local.DeclaringSyntaxReferences is not [var site] || site.SyntaxTree != address.Syntax.SyntaxTree ||
             site.GetSyntax(token) is not Microsoft.CodeAnalysis.CSharp.Syntax.VariableDeclaratorSyntax
                 { Parent.Parent: Microsoft.CodeAnalysis.CSharp.Syntax.ForStatementSyntax loop } ||
-            !loop.Statement.Span.Contains(address.Syntax.Span)) return false;
+            (update is null ? !loop.Statement.Span.Contains(address.Syntax.Span) :
+                loop.Incrementors is not [var latch] || update.Syntax.SyntaxTree != latch.SyntaxTree ||
+                update.Syntax.Span != latch.Span || !Behavioral.TransactionFsmBir.IsUnitStep(update, local))) return false;
 
         var model = compilation.GetSemanticModel(site.SyntaxTree);
         if (model.GetOperation(loop, token) is not IForLoopOperation
             {
                 Before: [IVariableDeclarationGroupOperation { Declarations: [ { Declarators: [var init] } ] }],
-                Condition: IBinaryOperation { OperatorKind: BinaryOperatorKind.LessThan or BinaryOperatorKind.LessThanOrEqual,
-                    IsLifted: false, OperatorMethod: null,
-                    LeftOperand: ILocalReferenceOperation left } comparison,
-                AtLoopBottom: [IExpressionStatementOperation { Operation: IIncrementOrDecrementOperation
-                    { Kind: OperationKind.Increment, OperatorMethod: null, Target: ILocalReferenceOperation step } }]
+                Condition: IBinaryOperation comparison,
+                AtLoopBottom: [IExpressionStatementOperation { Operation: var step } ]
             } || init.Initializer?.Value.ConstantValue is not { HasValue: true, Value: 0 } ||
             !SymbolEqualityComparer.Default.Equals(init.Symbol, local) ||
+            Behavioral.TransactionFsmBir.Comparison(comparison) is not { Counter: ILocalReferenceOperation left } ||
             !SymbolEqualityComparer.Default.Equals(left.Local, local) ||
-            !SymbolEqualityComparer.Default.Equals(step.Local, local)) return false;
+            !Behavioral.TransactionFsmBir.IsUnitStep(step, local)) return false;
 
         var flow = model.AnalyzeDataFlow(loop.Statement);
         if (flow is not { Succeeded: true } || flow.WrittenInside.Contains(local, SymbolEqualityComparer.Default))
             return false;
         var header = blocks.SingleOrDefault(b => b.BranchValue is IBinaryOperation condition &&
             condition.Syntax.SyntaxTree == comparison.Syntax.SyntaxTree && condition.Syntax.Span == comparison.Syntax.Span);
-        if (header?.BranchValue is not IBinaryOperation check) return false;
-        extent = Behavioral.TransactionFsmBir.SourceMaximum(blocks, header, check.RightOperand, token);
+        if (header is null) return false;
+        extent = Behavioral.TransactionFsmBir.SourceMaximum(blocks, header, token);
         return extent > 0;
     }
 
@@ -383,6 +383,11 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         case ISimpleAssignmentOperation { IsRef: false, Target: IFieldReferenceOperation field } assign
                             when activeHelpers.Count != 0:
                             return Visit(assign.Value, depth + 1);
+                        case IOperation step when activeHelpers.Count == 0 &&
+                            Behavioral.TransactionFsmBir.StepTarget(step) is { } counter &&
+                            TryInductionExtent(compilation, sourceBlocks, counter, cancellationToken, out _, step):
+                            // A proved unit update has no memory effects or observable faults.
+                            return true;
                         case ICompoundAssignmentOperation localUpdate when receivers is not null &&
                             Behavioral.TransactionBoundaryProjector.LocalUpdate(localUpdate) is not null:
                             return Visit(localUpdate.Value, depth + 1);

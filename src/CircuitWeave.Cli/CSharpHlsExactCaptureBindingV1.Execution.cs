@@ -389,13 +389,16 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                 var outputs = record.GetProperty("compilerOutputPins");
                 if (outputs.GetArrayLength() is < 1 or > 2) throw Invalid("compiler output count");
                 int ordinal = 0;
+                string? previousOutput = null;
                 foreach (var output in outputs.EnumerateArray())
                 {
                     var role = output.GetProperty("role").GetString();
                     var path = output.GetProperty("path").GetString();
                     if (output.EnumerateObject().Count() != 4 || role is not ("out" or "refout") ||
-                        !roles.Add(role) || string.IsNullOrWhiteSpace(path) || !paths.Add(path))
+                        !roles.Add(role) || string.IsNullOrWhiteSpace(path) || !paths.Add(path) ||
+                        string.CompareOrdinal(previousOutput, path) >= 0)
                         throw Invalid("compiler output identity");
+                    previousOutput = path;
                     string digest = output.GetProperty("sha256").GetString() ?? throw Invalid("output digest");
                     if (Require(ordinal++ == 0 ? "compilerOutput0" : "compilerOutput1", digest, id, 128) !=
                         output.GetProperty("bytes").GetInt64()) throw Invalid("compiler output length");

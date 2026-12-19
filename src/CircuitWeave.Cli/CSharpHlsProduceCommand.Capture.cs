@@ -6,7 +6,7 @@ using CircuitWeave.Visualization.Publishing;
 
 namespace CircuitWeave.Cli;
 
-internal sealed partial class CSharpHlsCompileService
+public sealed partial class CSharpHlsCompileService
 {
     private sealed record CaptureReceipt(string Schema, string RunId, string CaptureSha256,
         string SnapshotSha256, string RequestSha256, string? ScalarRequestSha256, string CscLogSha256,
@@ -40,9 +40,9 @@ internal sealed partial class CSharpHlsCompileService
     }
 
     private static (string Snapshot, string? Graph, string? Scalar)? ReadBridgeIdentity(
-        Dictionary<string, string> options, byte[] bytes, CSharpHlsRequestV2 request, bool transition, bool segmented)
+        Dictionary<string, string> options, byte[] bytes, CSharpHlsRequestV2 request, bool transition, bool segmented, bool borrowed = false)
     {
-        bool graph = options.ContainsKey("--bridge-workspace");
+        bool graph = borrowed || options.ContainsKey("--bridge-workspace");
         if (!graph && !options.ContainsKey("--capture-receipt")) return null;
         using var document = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 17, AllowDuplicateProperties = false });
         var root = document.RootElement;

@@ -62,9 +62,12 @@ internal static class TransactionLoopBound
         BehavioralInstruction Definition(BehavioralFunctionBodyBlock block, string id) =>
             block.Instructions.SingleOrDefault(i => i.Result == id) ?? throw Invalid();
         var comparison = Definition(header, header.Condition ?? throw Invalid());
-        if (comparison.Opcode is not (BehavioralOpcode.LessThan or BehavioralOpcode.LessThanOrEqual) || comparison.Operands is not [var left, var right] ||
+        if (comparison.Opcode is not (BehavioralOpcode.LessThan or BehavioralOpcode.LessThanOrEqual or
+                BehavioralOpcode.GreaterThan or BehavioralOpcode.GreaterThanOrEqual) || comparison.Operands is not [var left, var right] ||
             !comparison.Type.IsBoolean || comparison.Type.Width != 1 ||
             comparison.Type.ClrType is not ("bool" or "global::System.Boolean")) throw Invalid();
+        if (comparison.Opcode is BehavioralOpcode.GreaterThan or BehavioralOpcode.GreaterThanOrEqual)
+            (left, right) = (right, left);
         var arguments = body.BlockArguments.ToDictionary(p => (p.BlockId, p.Id));
         if (!arguments.TryGetValue((header.Id, left), out var induction) ||
             induction.Type is not { Width: 32, IsSigned: true } ||
@@ -135,7 +138,7 @@ internal static class TransactionLoopBound
             owner == header && bound.EffectOrder >= comparison.EffectOrder) throw Invalid();
         int? input = null;
         int iterations;
-        if (bound.Opcode == BehavioralOpcode.Constant && bound.ConstantBits is { } bits && bits <= 256)
+        if (bound.Opcode == BehavioralOpcode.Constant && bound.ConstantBits is { } bits && bits <= RamLoopBound.IterationLimit)
             iterations = (int)bits;
         else if (bound is { Opcode: BehavioralOpcode.Convert, ConversionKind: BehavioralConversionKind.ZeroExtend,
                      Operands: [var source] } && Definition(owner, source) is { Opcode: BehavioralOpcode.Argument,
@@ -146,6 +149,17 @@ internal static class TransactionLoopBound
             input = ordinal;
             iterations = byte.MaxValue;
         }
+        else if (bound is { Opcode: BehavioralOpcode.Convert, ConversionKind: BehavioralConversionKind.SignExtend,
+                     Operands: [var signedSource] } && Definition(owner, signedSource) is
+                     { Opcode: BehavioralOpcode.Argument, ArgumentOrdinal: int signedOrdinal,
+                       Type: { Width: 8, IsSigned: true } } signedArgument &&
+                 (uint)signedOrdinal < (uint)boundary.Parameters.Count &&
+                 boundary.Parameters[signedOrdinal].Ordinal == signedOrdinal &&
+                 boundary.Parameters[signedOrdinal].Type == signedArgument.Type)
+        {
+            input = signedOrdinal;
+            iterations = sbyte.MaxValue;
+        }
         else if (bound is { Opcode: BehavioralOpcode.BitwiseAnd, Operands: [var first, var second] })
         {
             var masked = Definition(owner, first);
@@ -155,14 +169,15 @@ internal static class TransactionLoopBound
                 masked.Type != induction.Type || (uint)parameter >= (uint)boundary.Parameters.Count ||
                 boundary.Parameters[parameter].Ordinal != parameter || boundary.Parameters[parameter].Type != masked.Type ||
                 literal is not { Opcode: BehavioralOpcode.Constant, ConstantBits: { } mask } ||
-                literal.Type != induction.Type || mask <= 0 || mask > 256) throw Invalid();
+                literal.Type != induction.Type || mask <= 0 || mask > RamLoopBound.IterationLimit) throw Invalid();
             input = parameter;
             iterations = (int)mask;
         }
         else throw Invalid();
-        if (comparison.Opcode == BehavioralOpcode.LessThanOrEqual) iterations++;
-        if (iterations is < 1 or > 256) throw Invalid();
-        int derivedMaximum = 1 + (iterations + 1) * blocks.Count;
+        iterations = RamLoopBound.MaximumTrips(iterations,
+            comparison.Opcode is BehavioralOpcode.LessThanOrEqual or BehavioralOpcode.GreaterThanOrEqual);
+        if (iterations == 0) throw Invalid();
+        int derivedMaximum = RamLoopBound.EdgeCeiling(iterations, blocks.Count);
         if (maximum is not null && maximum != derivedMaximum) throw Invalid();
 
         var banks = boundary.MemoryTargets.Select(t =>

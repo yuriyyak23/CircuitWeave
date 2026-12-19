@@ -28,6 +28,14 @@
   <PropertyGroup Condition="'$(BridgeCaptureAssembly)' != ''">
     <DefineConstants>$(DefineConstants);PINNED_BRIDGE_CAPTURE_SDK</DefineConstants>
   </PropertyGroup>
+  <!-- Explicit opt-in for SDKs implementing hardwarebridge/project-pin/v1. -->
+  <PropertyGroup Condition="'$(BridgeProjectPinV1)' == 'true' and '$(BridgeCaptureAssembly)' != ''">
+    <DefineConstants>$(DefineConstants);BRIDGE_PROJECT_PIN_V1</DefineConstants>
+  </PropertyGroup>
+  <Target Name="RequirePinnedProjectSdk" BeforeTargets="PrepareForBuild"
+          Condition="'$(BridgeProjectPinV1)' == 'true' and '$(BridgeCaptureAssembly)' == ''">
+    <Error Text="BridgeProjectPinV1 requires a pinned BridgeCaptureAssembly." />
+  </Target>
   <!-- A provisioned SDK is an explicit alternative to the local project edge. -->
   <ItemGroup Condition="'$(BridgeCaptureAssembly)' != ''">
     <AssemblyMetadata Include="BridgeCaptureAssemblySha256" Value="$(BridgeCaptureAssemblySha256)" />

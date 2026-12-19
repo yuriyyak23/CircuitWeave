@@ -13,6 +13,46 @@ public static class Program
 {
     public static async Task<int> Main(string[] args)
     {
+        if (args is ["csharp-hls", "architecture-capabilities", "--result-format", "project-reuse-v1"])
+        {
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+            {
+                schema = "circuitweave.project-reuse-capabilities/v1",
+                projectPin = "hardwarebridge/project-pin/v1", reuse = "hardwarebridge/project-request-reuse/v1",
+                ledgerOption = "--bridge-ledger-sha256", hostMethod = "CompileReopenedAsync",
+#if BRIDGE_PROJECT_PIN_V1
+                ledgerCheck = true, hostAvailable = OperatingSystem.IsWindows(),
+#else
+                ledgerCheck = false, hostAvailable = false,
+#endif
+                hostFormats = new[] { "scalar-stage-v2", "elastic-v2" },
+                hasFreshCscEvidence = false, publication = "NotRun", verification = "NotRun"
+            }));
+            return 0;
+        }
+        if (args is ["csharp-hls", "architecture-capabilities", "--result-format", "scalar-stage-v2"])
+        {
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+            {
+                schema = "circuitweave.scalar-stage-capabilities/v2",
+                resultSchema = CSharpHlsCompileService.ScalarStageSchema,
+                architecture = "fixed", schedulePinRequired = true,
+                stops = new[] { "bir", "architecture", "schedule", "hwir", "rtl" },
+                outcomes = new[] { "CandidateOnly", "Refused", "BackendFailed" },
+                publication = "NotRun", verification = "NotRun", rtl = "CandidateOnly"
+            }));
+            return 0;
+        }
+        if (args is ["csharp-hls", "architecture-capabilities", "--result-format", "elastic-v2"])
+        {
+            Console.WriteLine(CSharpHlsCompileService.PersistentElasticCapabilities());
+            return 0;
+        }
+        if (args is ["csharp-hls", "architecture-capabilities", "--result-format", "elastic-v1"])
+        {
+            Console.WriteLine(CSharpHlsCompileService.ElasticCapabilities());
+            return 0;
+        }
         if (args is ["csharp-hls", "architecture-capabilities", "--result-format", "scalar-resume-v1"])
         {
             Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
