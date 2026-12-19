@@ -149,7 +149,7 @@ public sealed class RamHwirTrace
                 bool issue = false, partial = false, commit = false;
                 foreach (var use in unit.Uses)
                 {
-                    int launch = plan.IssuePhase(use.Phase);
+                    int launch = plan.IssuePhase(use);
                     issue |= Reference.Phase == launch;
                     partial |= Reference.Phase == launch + 1;
                     commit |= Reference.Phase == launch + 2;

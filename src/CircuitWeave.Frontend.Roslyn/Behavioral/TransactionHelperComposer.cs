@@ -133,23 +133,44 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
             {
                 if (array.Indices is not [var index]) throw Invalid();
                 string address = Lower(index);
-                if (ResolveView(array.ArrayReference) is not { } view)
-                    return readMemory(array, Memory(array.ArrayReference), address, predicate);
+                return ReadView(array, array.ArrayReference, address);
+            }
+            string ReadView(IOperation origin, IOperation backing, string address)
+            {
+                if (ResolveView(backing) is not { } view)
+                    return readMemory(origin, Memory(backing), address, predicate);
                 if (SymbolEqualityComparer.Default.Equals(view.Yes, view.No))
-                    return readMemory(array, view.Yes, address, predicate);
-                string yes = OnPath(view.Guard, true, array, () => readMemory(array, view.Yes, address, predicate));
-                string no = OnPath(view.Guard, false, array, () => readMemory(array, view.No, address, predicate));
-                return Select(view.Guard, yes, no, array.Type, array);
+                    return readMemory(origin, view.Yes, address, predicate);
+                string yes = OnPath(view.Guard, true, origin, () => readMemory(origin, view.Yes, address, predicate));
+                string no = OnPath(view.Guard, false, origin, () => readMemory(origin, view.No, address, predicate));
+                return Select(view.Guard, yes, no, origin.Type, origin);
+            }
+            void WriteView(IOperation origin, IOperation backingArray, string address, string data)
+            {
+                var selected = ResolveView(backingArray);
+                if (selected is null) writeMemory(origin, Memory(backingArray), address, data, predicate);
+                else if (SymbolEqualityComparer.Default.Equals(selected.Yes, selected.No))
+                    writeMemory(origin, selected.Yes, address, data, predicate);
+                else
+                {
+                    void WriteArm(IParameterSymbol backing, bool positive) =>
+                        OnPath(selected.Guard, positive, origin, () =>
+                        {
+                            writeMemory(origin, backing, address, data, predicate);
+                            return true;
+                        });
+                    WriteArm(selected.Yes, true);
+                    WriteArm(selected.No, false);
+                }
             }
             int Slot(IFieldReferenceOperation f) => receivers.ResolveField(Storage(f.Instance), f.Field);
             var locals = new Dictionary<ILocalSymbol, string>(SymbolEqualityComparer.Default);
             BehavioralScalarExpressionLowerer? rhs = null;
             string Lower(IOperation op) => rhs!.Lower(op);
-            (IParameterSymbol Bank, string Address) SpanAddress(IPropertyReferenceOperation property, bool write)
+            (IOperation Bank, string Address) SpanAddress(IPropertyReferenceOperation property, bool write)
             {
                 if (property.Instance is not ILocalReferenceOperation local ||
                     receivers.SpanOf(local.Local) is not { } span || write && span.ReadOnly) throw Invalid();
-                var bank = Memory(span.Array);
                 var index = property.Arguments[0].Value;
                 string address = Lower(index);
                 if (span.Offset != 0)
@@ -157,14 +178,14 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
                     string delta = emit(BehavioralOpcode.Constant, [], Type(index.Type), property, span.Offset, null, null);
                     address = emit(BehavioralOpcode.Add, [address, delta], Type(index.Type), property, null, null, null);
                 }
-                return (bank, address);
+                return (span.Array, address);
             }
             string? Effect(IOperation op)
             {
                 if (op is not IPropertyReferenceOperation property || !receivers.IsSpanIndex(property))
                     return Expression(op, Lower, Storage, Memory, ResolveView);
                 var (bank, address) = SpanAddress(property, false);
-                return readMemory(property, bank, address, predicate);
+                return ReadView(property, bank, address);
             }
             rhs = new(emit, locals, arguments, token, expansionDepth: active.Count,
                 stateValues: op => op is IFieldReferenceOperation f ? fields[Slot(f)] : null,
@@ -214,13 +235,13 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
                         else memoryLocals[alias.Symbol] = Memory(source);
                         return default;
                     case IVariableDeclaratorOperation declaration when receivers.SpanOf(declaration.Symbol) is { } span:
-                        _ = Memory(span.Array);
+                        if (ResolveView(span.Array) is null) _ = Memory(span.Array);
                         return default;
                     case ISimpleAssignmentOperation { IsRef: false, Target: IPropertyReferenceOperation property } store
                         when receivers.IsSpanIndex(property):
                     {
                         var location = SpanAddress(property, true);
-                        writeMemory(property, location.Bank, location.Address, Lower(store.Value), predicate);
+                        WriteView(property, location.Bank, location.Address, Lower(store.Value));
                         return default;
                     }
                     case IVariableDeclaratorOperation { Initializer.Value: { } value } local:
@@ -232,23 +253,9 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
                         return default;
                     case ISimpleAssignmentOperation { IsRef: false, Target: IArrayElementReferenceOperation array } assign:
                         if (array.Indices is not [var index]) throw Invalid();
-                        var selected = ResolveView(array.ArrayReference);
                         string address = Lower(index);
                         string data = Lower(assign.Value);
-                        if (selected is null) writeMemory(array, Memory(array.ArrayReference), address, data, predicate);
-                        else if (SymbolEqualityComparer.Default.Equals(selected.Yes, selected.No))
-                            writeMemory(array, selected.Yes, address, data, predicate);
-                        else
-                        {
-                            void WriteArm(IParameterSymbol backing, bool positive) =>
-                                OnPath(selected.Guard, positive, array, () =>
-                                {
-                                    writeMemory(array, backing, address, data, predicate);
-                                    return true;
-                                });
-                            WriteArm(selected.Yes, true);
-                            WriteArm(selected.No, false);
-                        }
+                        WriteView(array, array.ArrayReference, address, data);
                         return default;
                     case ISimpleAssignmentOperation { IsRef: false, Target: IFieldReferenceOperation field } assign:
                         fields[Slot(field)] = Lower(assign.Value);

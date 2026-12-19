@@ -56,7 +56,7 @@ internal static class RamFsmTemporalAllocation
                 if (left != use.LeftMux || right != use.RightMux ||
                     physical.GetValueOrDefault(left) is not HwMuxNode l ||
                     physical.GetValueOrDefault(right) is not HwMuxNode r ||
-                    l.Condition != $"cw_pc_{plan.IssuePhase(use.Phase)}" || r.Condition != l.Condition ||
+                    l.Condition != $"cw_pc_{plan.IssuePhase(use)}" || r.Condition != l.Condition ||
                     l.WhenTrue != a || r.WhenTrue != b) throw Invalid();
                 left = l.WhenFalse;
                 right = r.WhenFalse;
@@ -124,7 +124,7 @@ internal static class RamFsmTemporalAllocation
                     var use = unit.Uses[i];
                     string id = (index == 0 ? use.LeftMux : use.RightMux)
                         ?? throw new InvalidDataException("Missing phase operand selector.");
-                    additions.Add(new HwMuxNode(id, $"cw_pc_{(unit.Timing is null ? use.Phase : plan.IssuePhase(use.Phase))}", operations[i].Operands[index], value, type));
+                    additions.Add(new HwMuxNode(id, $"cw_pc_{(unit.Timing is null ? use.Phase : plan.IssuePhase(use))}", operations[i].Operands[index], value, type));
                     value = id;
                 }
                 return value;
@@ -147,7 +147,7 @@ internal static class RamFsmTemporalAllocation
                 additions.Add(new HwOperationNode(id, opcode, args, output));
                 return id;
             }
-            string Active(int offset) => unit.Uses.Select(u => $"cw_pc_{plan.IssuePhase(u.Phase) + offset}")
+            string Active(int offset) => unit.Uses.Select(u => $"cw_pc_{plan.IssuePhase(u) + offset}")
                 .Aggregate((a, b) => Op($"active_{offset}_{b}", "or", bit, a, b));
             string Register(string id, string data, string phase, HwBitVectorType output)
             {
@@ -211,7 +211,7 @@ internal static class RamFsmTemporalAllocation
         foreach (var node in additions)
             rewritten.Add(node is HwMuxNode mux
                 ? mux with { WhenTrue = Map(mux.WhenTrue), WhenFalse = Map(mux.WhenFalse) }
-                : node);
+                : node is HwOperationNode op ? op with { Operands = op.Operands.Select(Map).ToArray() } : node);
         nodes.Clear();
         nodes.AddRange(rewritten);
     }

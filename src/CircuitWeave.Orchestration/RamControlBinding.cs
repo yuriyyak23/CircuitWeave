@@ -155,7 +155,7 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
             if (!allocation.TryReservations(out _, out var bindings) ||
                 allocation.Units.SelectMany(unit => unit.Uses).Any(use =>
                     !bindings.TryGetValue(use.Result, out var binding) || !binding.Feasible ||
-                    binding.ReadyCycle(allocation.ReadCycles(use.Phase)) > allocation.CommitOffset(use.Phase)))
+                    binding.ReadyCycle(allocation.IssueCycle(use)) > allocation.CommitOffset(use.Phase)))
                 throw Invalid();
             var plannedUnits = allocation.Units.Select(unit => unit.Id).Order(StringComparer.Ordinal);
             var actualUnits = nodes.Keys.Where(id => id.StartsWith("cw_ram_shared_fu", StringComparison.Ordinal)).Order(StringComparer.Ordinal);

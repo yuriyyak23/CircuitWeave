@@ -93,10 +93,18 @@ public sealed class RamExecutionState
             int launch = plan.LaunchPhase(block.Phase);
 
             int count = plan.CommitOffset(block.Phase);
+            int reads = plan.ReadCycles(block.Phase);
+            var events = plan.Units.Where(u => u.Timing is not null)
+                .SelectMany(u => u.Uses.Where(use => use.Phase == block.Phase)
+                    .Select(use => (Issue: reads + use.IssueOffset, Latency: u.Timing!.ResultLatency)))
+                .ToArray();
             for (int i = 0; i < count; i++)
             {
-                string action = i < plan.ReadCycles(block.Phase) ? "CaptureMemoryRead" :
-                    i == plan.ReadCycles(block.Phase) ? "CaptureOperands" : i + 1 == count ? "CaptureResult" : "CaptureLowProduct";
+                string action = i < reads ? "CaptureMemoryRead" :
+                    events.Any(e => e.Issue == i) ? "CaptureOperands" :
+                    events.Any(e => e.Issue + e.Latency - 1 == i) ? "CaptureResult" :
+                    events.Any(e => e.Latency == 3 && e.Issue + 1 == i) ? "CaptureLowProduct" :
+                    throw new InvalidDataException("Unaccounted registered issue cycle.");
                 phases.Add(new(launch + i, block.Block, action, i + 1 == count ? block.Phase : launch + i + 1));
             }
             phases.Add(new(block.Phase, block.Block, "CommitBlock", null));

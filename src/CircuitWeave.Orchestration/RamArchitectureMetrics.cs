@@ -152,7 +152,7 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
                 if (use.LeftMux is null || use.RightMux is null ||
                     nodes.GetValueOrDefault(use.LeftMux) is not HwMuxNode left ||
                     nodes.GetValueOrDefault(use.RightMux) is not HwMuxNode right ||
-                    left.Condition != $"cw_pc_{(unit.Timing is null ? use.Phase : plan.IssuePhase(use.Phase))}" || right.Condition != left.Condition) return false;
+                    left.Condition != $"cw_pc_{(unit.Timing is null ? use.Phase : plan.IssuePhase(use))}" || right.Condition != left.Condition) return false;
                 muxes -= 2;
             }
         }
@@ -175,13 +175,13 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
             // Resolve the emitted OR tree to exactly the planned launch, low or high states.
             for (int i = unit.Uses.Length - 1; i > 0; i--)
             {
-                string pc = $"cw_pc_{plan.IssuePhase(unit.Uses[i].Phase) + offset}";
+                string pc = $"cw_pc_{plan.IssuePhase(unit.Uses[i]) + offset}";
                 if (nodes.GetValueOrDefault(condition) is not HwOperationNode
                     { Opcode: "or", ResultType.Width: 1, Operands: [var previous, var current] } || current != pc)
                     return false;
                 condition = previous;
             }
-            return condition == $"cw_pc_{plan.IssuePhase(unit.Uses[0].Phase) + offset}";
+            return condition == $"cw_pc_{plan.IssuePhase(unit.Uses[0]) + offset}";
         }
         bool Capture(string id, string data, HwBitVectorType type, int offset) =>
             nodes.GetValueOrDefault(id) is HwRegisterNode reg && reg.Type == type &&

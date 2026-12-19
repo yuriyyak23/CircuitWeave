@@ -346,14 +346,19 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     switch (operation)
                     {
                         case IVariableDeclaratorOperation declaration when receivers?.SpanOf(declaration.Symbol) is { } window:
-                            if (RootArray(window.Array) is not { } backingArray) return false;
-                            return Behavioral.TransactionStorageIdentity.Compare(backingArray, memory, admittedMemoryParameters) switch
+                            // Validate construction against every possible backing, even
+                            // when this call never dereferences the resulting span.
+                            bool Fits(IParameterSymbol backingArray) =>
+                                Behavioral.TransactionStorageIdentity.Compare(backingArray, memory, admittedMemoryParameters) switch
                             {
                                 Behavioral.TransactionStorageIdentity.Relation.Disjoint => true,
                                 Behavioral.TransactionStorageIdentity.Relation.MustAlias =>
-                                    (ulong)(window.Offset + (window.Length ?? 0)) <= view.Extent,
+                                    (ulong)window.Offset + (ulong)(window.Length ?? 0) <= view.Extent,
                                 _ => false
                             };
+                            return ResolveView(window.Array) is { } alternatives
+                                ? Fits(alternatives.Yes) && Fits(alternatives.No)
+                                : RootArray(window.Array) is { } direct && Fits(direct);
                         case ISimpleAssignmentOperation { IsRef: false, Target: IPropertyReferenceOperation indexed } store
                             when receivers?.IsSpanIndex(indexed) == true:
                             return Visit(indexed.Arguments[0].Value, depth + 1) && Visit(store.Value, depth + 1) &&

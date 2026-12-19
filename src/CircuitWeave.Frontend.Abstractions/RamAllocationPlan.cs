@@ -110,7 +110,8 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
             int previous = 0;
             foreach (var use in unit.Uses)
             {
-                if (use is null || use.Phase <= previous || use.Phase > n ||
+                if (use is null || use.IssueOffset is < 0 or >= MaximumPhysicalPhases ||
+                    use.IssueOffset != 0 && expectedTiming is null || use.Phase <= previous || use.Phase > n ||
                     string.IsNullOrEmpty(use.Result) || !results.Add(use.Result) ||
                     string.IsNullOrEmpty(use.Left) || string.IsNullOrEmpty(use.Right) ||
                     use.Consumers.IsDefault || use.Consumers.Any(string.IsNullOrEmpty) ||
@@ -119,6 +120,28 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
                 previous = use.Phase;
             }
         }
+
+        // Validate the critical predecessor and all direct scheduled operands.
+        // The planner additionally reconstructs transitive dependencies from BIR on replay.
+        if (expectedTiming is { } registeredTiming)
+        {
+            var scheduled = Units.SelectMany(u => u.Uses).ToDictionary(u => u.Result, StringComparer.Ordinal);
+            int Ready(RamUnitUse producer) =>
+                FunctionalUnitReservation.ResultReadyAt(producer.IssueOffset, registeredTiming.ResultLatency);
+            foreach (var use in scheduled.Values)
+            {
+                if (use.ReadyAfter is { } predecessor)
+                {
+                    if (!scheduled.TryGetValue(predecessor, out var producer) ||
+                        producer.Phase != use.Phase || Ready(producer) != use.IssueOffset) return false;
+                }
+                else if (use.IssueOffset != 0) return false;
+                if (scheduled.TryGetValue(use.Left, out var lhs) && lhs.Phase == use.Phase && Ready(lhs) > use.IssueOffset ||
+                    scheduled.TryGetValue(use.Right, out var rhs) && rhs.Phase == use.Phase && Ready(rhs) > use.IssueOffset)
+                    return false;
+            }
+        }
+        else if (Units.Any(unit => unit.Uses.Any(use => use.ReadyAfter is not null))) return false;
 
         // The reservation check already visits every read. Use the same
         // readiness table for commit, CFG distances and all pairwise FU gaps.
@@ -175,7 +198,7 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
                 {
                     int path = distance[from.Phase - 1, to.Phase - 1];
                     if (path != unreachable)
-                        gap = Math.Min(gap, path - reads[from.Phase] + reads[to.Phase]);
+                        gap = Math.Min(gap, path - reads[from.Phase] - from.IssueOffset + reads[to.Phase] + to.IssueOffset);
                 }
             var reservation = new RamUnitReservation(unit.Id, 1, timing, gap == unreachable ? null : gap);
             var (pool, instance) = lanes[unit.Id];
@@ -190,7 +213,7 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
             {
                 // Registered operands sample after the final scheduled load.
                 int commit = commits[use.Phase];
-                if (binding.ReadyCycle(reads[use.Phase]) > commit) return false;
+                if (binding.ReadyCycle(reads[use.Phase] + use.IssueOffset) > commit) return false;
                 assigned.Add(use.Result, binding);
             }
             rows.Add(reservation);
@@ -248,6 +271,9 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
 
     public int ReadCycles(int phase) => MemorySchedule?.ReadCycles(phase) ?? 0;
 
+    public int IssueCycle(RamUnitUse use) => checked(ReadCycles(use.Phase) + use.IssueOffset);
+    public int IssuePhase(RamUnitUse use) => checked(LaunchPhase(use.Phase) + IssueCycle(use));
+
     public int IssuePhase(int phase) => LaunchPhase(phase) + ReadCycles(phase);
 
     public int CommitOffset(int phase) => CommitWhenReady(phase, ReadCycles(phase), Units);
@@ -259,8 +285,11 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
         int commit = reads;
         if (!units.IsDefaultOrEmpty)
             foreach (var unit in units)
-                if (unit.Timing is { } timing && unit.Uses.Any(use => use.Phase == phase))
-                    commit = Math.Max(commit, FunctionalUnitReservation.ResultReadyAt(reads, timing.ResultLatency));
+                if (unit.Timing is { } timing)
+                    foreach (var use in unit.Uses)
+                        if (use.Phase == phase)
+                            commit = Math.Max(commit, FunctionalUnitReservation.ResultReadyAt(
+                                checked(reads + use.IssueOffset), timing.ResultLatency));
         return commit;
     }
 
@@ -322,7 +351,15 @@ public sealed record RamSharedUnit(string Id, int Width, bool Signed, ImmutableA
         Id.Replace("shared_fu", Timing.ResultLatency == 2 ? "reg_result" : "mul_result");
 }
 public sealed record RamUnitUse(string Result, string OriginalNode, int Phase, string Left, string Right,
-    string? LeftMux, string? RightMux, ImmutableArray<string> Consumers);
+    string? LeftMux, string? RightMux, ImmutableArray<string> Consumers)
+{
+    // Relative to the last registered load. Omit zero for legacy canonical plans.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public int IssueOffset { get; init; }
+    /// <summary>SSA result setting the earliest issue, including transitive memory paths.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReadyAfter { get; init; }
+}
 public sealed record RamMaterialization(HwValidationResult Validation, RamAllocationPlan? Allocation);
 
 public sealed record RamUnitReservation(string UnitId, int Capacity, RamUnitTiming Timing,

@@ -272,9 +272,9 @@ internal static class RamAllocationPlanner
         // must also have all operands ready before its launch phase.
         var multiplyBits = candidates.Values.Where(c => c.Opcode == "mul")
             .Aggregate(BigInteger.Zero, (bits, c) => bits | c.Bit);
-        bool Independent(Candidate c) => (selected & c.Bit).IsZero &&
+        bool Independent(Candidate c) => (selected & c.Bit).IsZero && (staged ||
             (dependencies & c.Bit).IsZero &&
-            (selected & c.Ancestors & (!staged && combined && c.Opcode == "add" ? ~multiplyBits : BigInteger.MinusOne)).IsZero;
+            (selected & c.Ancestors & (!staged && combined && c.Opcode == "add" ? ~multiplyBits : BigInteger.MinusOne)).IsZero);
         void SelectCandidate(Candidate c)
         {
             selected |= c.Bit;
@@ -402,7 +402,7 @@ internal static class RamAllocationPlanner
         }
         // Preserve existing shared bindings. A single static operation can issue
         // repeatedly across loop iterations and needs no steering mux. Only fill
-        // missing registered opcodes, never a dependency of an already staged use.
+        // missing registered opcodes. Schedule their dependencies below.
         if (staged && retained is null)
         {
             foreach (var pool in resources)
@@ -414,7 +414,7 @@ internal static class RamAllocationPlanner
                 groups.Add([single]);
             }
         }
-        if (!checkedAssignment && !Acyclic(groups))
+        if (!staged && !checkedAssignment && !Acyclic(groups))
         {
             if (retained is null && (exploring || sized))
                 throw new RamCapacityUnavailableException("Bounded lane search produced a cyclic assignment.", searchExhausted: true);
@@ -427,6 +427,29 @@ internal static class RamAllocationPlanner
                 throw new RamCapacityUnavailableException("Bounded lane search exhausted without a legal independent assignment.", searchExhausted: true);
             throw Unavailable("No compatible sharing group in distinct phases was selected.");
         }
+        // Registered outputs break combinational paths. Within a block the bit
+        // ordinal is the ordered BIR position, including memory forwarding edges.
+        // Recompute the same earliest issue schedule when opening a retained plan.
+        var offsets = new Dictionary<string, (int Cycle, string? Predecessor)>(StringComparer.Ordinal);
+        if (staged)
+        {
+            int latency = RamAllocationPlan.UnitTiming(opcode)!.ResultLatency;
+            foreach (var phase in groups.SelectMany(group => group).GroupBy(c => c.Use.Phase))
+            {
+                var ready = new List<(BigInteger Bit, int Cycle, string Result)>();
+                foreach (var candidate in phase.OrderBy(c => c.Bit))
+                {
+                    token.ThrowIfCancellationRequested();
+                    int issue = 0;
+                    string? predecessor = null;
+                    foreach (var producer in ready)
+                        if (producer.Cycle > issue && !(candidate.Ancestors & producer.Bit).IsZero)
+                            (issue, predecessor) = (producer.Cycle, producer.Result);
+                    offsets.Add(candidate.Use.Result, (issue, predecessor));
+                    ready.Add((candidate.Bit, FunctionalUnitReservation.ResultReadyAt(issue, latency), candidate.Use.Result));
+                }
+            }
+        }
         var units = groups.Select((group, i) =>
         {
             string prefix = groups.Count == 1 ? "cw_ram_share_operand_" : $"cw_ram_share_operand_{i}_";
@@ -434,6 +457,8 @@ internal static class RamAllocationPlanner
             return new RamSharedUnit(i == 0 ? "cw_ram_shared_fu" : $"cw_ram_shared_fu_{i}", type.Width, type.IsSigned,
                 [.. group.Select((c, j) => c.Use with
                 {
+                    IssueOffset = offsets.GetValueOrDefault(c.Use.Result).Cycle,
+                    ReadyAfter = offsets.GetValueOrDefault(c.Use.Result).Predecessor,
                     LeftMux = j == 0 ? null : $"{prefix}0_{j}",
                     RightMux = j == 0 ? null : $"{prefix}1_{j}",
                     Consumers = uses.TryGetValue(c.Use.Result, out var consumers) ? [.. consumers] : []
