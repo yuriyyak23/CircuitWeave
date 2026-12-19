@@ -84,6 +84,7 @@ public sealed record CSharpHlsRequestResultV2(string Status, string Code, string
     PinnedRoslynCandidateInputs? Inputs = null, string? RootSelector = null, string? SnapshotDigest = null,
     CSharpHlsRequestV2? Request = null)
 {
+    internal string? ScalarRequestSha256 { get; init; }
     internal CSharpHlsPackedTransitionV1? PackedTransition { get; init; }
     internal CSharpHlsRamTransitionV1? RamTransition { get; init; }
     internal CSharpHlsCompanionSetV1? Companions { get; init; }
@@ -186,7 +187,7 @@ public static class CSharpHlsRequestReaderV2
                 return Refuse("CWHLS1018", "Missing selected equation.");
             contract.Validate(parsed.Companions, parsed.SelectedRoot.RootId);
             transition = contract with { Results = Array.AsReadOnly(contract.Results.ToArray()) };
-            return parsed;
+            return parsed with { ScalarRequestSha256 = pin.ToLowerInvariant() };
         }
         catch (Exception ex) when (ex is JsonException or InvalidDataException or ArgumentException or
             InvalidOperationException or FormatException or OverflowException)

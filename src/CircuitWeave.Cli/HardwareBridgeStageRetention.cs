@@ -139,6 +139,8 @@ internal sealed class HardwareBridgeStageRetention : IDisposable
     }
 #endif
 
+    internal string? ApprovedScalarRequestSha256 { get; init; }
+
     internal void RequireIdentity(string? capture, string? snapshot, string? graph)
     {
 #if HARDWAREBRIDGE_CAPTURE_HOST

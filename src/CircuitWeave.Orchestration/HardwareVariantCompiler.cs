@@ -647,6 +647,10 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                 if (checkpoint.Certificate is not null && (solve is not null || request.Certificate is not null))
                     throw new InvalidDataException("A scheduled checkpoint already supplies its schedule.");
             }
+            CompilerStageGraph WithRtlStage(CompilerStageGraph parent, string? digest) =>
+                parent.Add(CompilerStep.Rtl, new { RtlSha256 = digest, request.Target, graph.Toolchain,
+                    request.ProducerImageSha256, request.ProducerSourceSnapshotSha256 }, CompilerStep.Hwir);
+
             byte[]? admitted = null;
             if (discover)
             {
@@ -656,6 +660,8 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                     CompilerStep.Architecture => CompilerStep.Architecture,
                     _ when solve is not null => CompilerStep.Architecture,
                     CompilerStep.Schedule => CompilerStep.Schedule,
+                    CompilerStep.Rtl when request.EmitRtl && stageStore is
+                        { RequireRetainedOwnership: true, RenewRunLease: not null } => CompilerStep.Rtl,
                     _ => CompilerStep.Hwir
                 };
                 var seen = new HashSet<CompilerStep>();
@@ -674,6 +680,15 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                             (supplied.ProblemDigest != retained.ProblemDigest || supplied.Assignments.IsDefault ||
                              !supplied.Assignments.SequenceEqual(retained.Assignments))) continue;
                     }
+                    if (step == CompilerStep.Rtl)
+                    {
+                        // Ignore unrelated emitter revisions before counting matching
+                        // terminals. A second exact match remains an ambiguity.
+                        var parent = new CompilerStageGraph(entry.Graph.Keys.RemoveAt(entry.Graph.Keys.Length - 1));
+                        var digest = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(ancestor.Rtl!));
+                        token.ThrowIfCancellationRequested();
+                        if (!SameGraph(entry.Graph, WithRtlStage(parent, digest))) continue;
+                    }
                     admitted ??= SemanticCheckpointCodec.Encode(graph);
                     if (ancestor.Semantic is null || !ancestor.Semantic.AsSpan().SequenceEqual(admitted))
                         throw new InvalidDataException("Discovered checkpoint differs from the admitted scalar roots.");
@@ -686,6 +701,11 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                     if (checkpoint?.Architecture is { } previous && ancestor.Architecture is { } next &&
                         !previous.AsSpan().SequenceEqual(next))
                         throw new InvalidDataException("Conflicting architecture payloads for the same scalar inputs.");
+                    if (checkpoint?.Hwir is { } previousHwir && ancestor.Hwir is { } nextHwir &&
+                        (!previousHwir.AsSpan().SequenceEqual(nextHwir) ||
+                         !checkpoint.Ports!.SequenceEqual(ancestor.Ports!, StringComparer.Ordinal) ||
+                         !checkpoint.Nodes!.SequenceEqual(ancestor.Nodes!, StringComparer.Ordinal)))
+                        throw new InvalidDataException("Conflicting HWIR payloads for the same scalar schedule.");
                     if (checkpoint?.Certificate is { } priorSchedule && ancestor.Certificate is { } nextSchedule &&
                         (priorSchedule.ProblemDigest != nextSchedule.ProblemDigest ||
                          !priorSchedule.Assignments.SequenceEqual(nextSchedule.Assignments)))
@@ -807,9 +827,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             stages = stages.Add(CompilerStep.Hwir, new { candidate.HwirSha256, plan.LatencyCycles }, CompilerStep.Architecture, CompilerStep.Schedule);
             RequirePrefix(stages, prior);
             graph.RememberMaterialization(materialization, candidate, token);
-            CompilerStageGraph RtlGraph(ClockedCandidate result) => stages.Add(CompilerStep.Rtl,
-                new { result.RtlSha256, request.Target, graph.Toolchain, request.ProducerImageSha256, request.ProducerSourceSnapshotSha256 },
-                CompilerStep.Hwir);
+            CompilerStageGraph RtlGraph(ClockedCandidate result) => WithRtlStage(stages, result.RtlSha256);
             bool emit = request.EmitRtl && request.StopAfter != CompilerStep.Hwir;
             // Content addressing alone cannot attest an emission. Unowned
             // checkpoints may supply validated HWIR, never executable RTL bytes.

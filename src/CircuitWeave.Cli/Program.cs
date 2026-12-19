@@ -14,6 +14,24 @@ public static class Program
 {
     public static async Task<int> Main(string[] args)
     {
+        if (args is ["csharp-hls", "architecture-capabilities", "--result-format", "transition-stage-v1"])
+        {
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+            {
+                schema = "circuitweave.transition-stage-capabilities/v1",
+                resultSchema = "circuitweave.transition-stage-result/v1",
+                stops = new[] { "hwir", "rtl" }, clockedRtl = "CandidateOnly",
+                hostMethod = "CompileReopenedTransitionAsync",
+#if BRIDGE_TRANSITION_REUSE_V1
+                hostAvailable = OperatingSystem.IsWindows(),
+#else
+                hostAvailable = false,
+#endif
+                requiresCurrentInputLease = true, requiresTransitionPin = true,
+                publication = "NotRun", verification = "NotRun"
+            }));
+            return 0;
+        }
         if (args is ["csharp-hls", "architecture-capabilities", "--result-format", "project-reuse-v2"])
         {
             Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
@@ -70,6 +88,26 @@ public static class Program
         if (args is ["csharp-hls", "architecture-capabilities", "--result-format", "elastic-v1"])
         {
             Console.WriteLine(CSharpHlsCompileService.ElasticCapabilities());
+            return 0;
+        }
+        if (args is ["csharp-hls", "architecture-capabilities", "--result-format", "scalar-resume-v2"])
+        {
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+            {
+                schema = "circuitweave.scalar-resume-capabilities/v2",
+                resultSchema = CSharpHlsCompileService.ScalarStageSchema,
+                refusalSchema = "circuitweave.project-reuse-refusal/v1",
+                hostMethod = "ResumeScalarAsync", architecture = "fixed",
+                scheduleMaximumBytes = 1024 * 1024, requiresCurrentInputLease = true,
+                stops = new[] { "schedule", "hwir", "rtl" },
+#if BRIDGE_PROJECT_PIN_V1
+                hostAvailable = OperatingSystem.IsWindows(),
+#else
+                hostAvailable = false,
+#endif
+                automaticRetry = false, hasFreshCscEvidence = false,
+                publication = "NotRun", verification = "NotRun"
+            }));
             return 0;
         }
         if (args is ["csharp-hls", "architecture-capabilities", "--result-format", "scalar-resume-v1"])

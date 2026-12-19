@@ -19,23 +19,36 @@ public sealed partial class CSharpHlsCompileService
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         bool DedicatedForwarding = false);
     private static RetainedSchedule? ReadSchedule(Dictionary<string, string> options, string requestSha256,
-        out StudioSupplementArtifact? artifact, bool clockedInterfaceOnly = false)
+        out StudioSupplementArtifact? artifact, bool clockedInterfaceOnly = false, byte[]? ownedSchedule = null)
     {
         artifact = null;
         bool supplied = options.TryGetValue("--schedule", out var path);
         bool automatic = options.ContainsKey("--schedule-circt") || options.ContainsKey("--resume-schedule");
         if (automatic && !supplied)
             throw new InvalidDataException("Automatic scheduling requires pinned constraints.");
-        if (!options.TryGetValue("--schedule-sha256", out var pin) && !supplied) return null;
-        if (path is null || !Path.IsPathFullyQualified(path) || !Digest(pin))
-            throw new InvalidDataException("A retained schedule requires an absolute path and SHA-256 pin.");
-        using var stream = File.OpenRead(path);
-        if (stream.Length is < 1 or > 1024 * 1024)
-            throw new InvalidDataException("Retained schedule exceeds the wire budget.");
-        byte[] bytes = new byte[(int)stream.Length];
-        stream.ReadExactly(bytes);
+        if (!options.TryGetValue("--schedule-sha256", out var pin) && !supplied && ownedSchedule is null) return null;
+        if (!Digest(pin) || supplied == (ownedSchedule is not null))
+            throw new InvalidDataException("Expected exactly one pinned schedule source.");
+        byte[] bytes;
+        if (ownedSchedule is not null)
+        {
+            if (ownedSchedule.Length is < 1 or > 1024 * 1024)
+                throw new InvalidDataException("Retained schedule exceeds the wire budget.");
+            bytes = ownedSchedule;
+        }
+        else
+        {
+            if (path is null || !Path.IsPathFullyQualified(path))
+                throw new InvalidDataException("Expected an absolute schedule path.");
+            using var stream = File.OpenRead(path);
+            if (stream.Length is < 1 or > 1024 * 1024)
+                throw new InvalidDataException("Retained schedule exceeds the wire budget.");
+            bytes = new byte[(int)stream.Length];
+            stream.ReadExactly(bytes);
+            if (stream.ReadByte() != -1) throw new InvalidDataException("Schedule changed while reading.");
+        }
         string hash = Sha(bytes);
-        if (stream.ReadByte() != -1 || !StringComparer.OrdinalIgnoreCase.Equals(hash, pin))
+        if (!StringComparer.OrdinalIgnoreCase.Equals(hash, pin))
             throw new InvalidDataException("Retained schedule pin mismatch.");
         var schedule = JsonSerializer.Deserialize<RetainedSchedule>(bytes, new JsonSerializerOptions
         {

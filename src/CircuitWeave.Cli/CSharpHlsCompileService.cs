@@ -19,7 +19,10 @@ using Microsoft.CodeAnalysis.Text;
 namespace CircuitWeave.Cli;
 
 public sealed record CSharpHlsCompileInput(string RequestPath, string RequestSha256, string Workspace,
-    IReadOnlyDictionary<string, string> Options);
+    IReadOnlyDictionary<string, string> Options)
+{
+    internal byte[]? OwnedSchedule { get; init; }
+}
 
 public sealed record CSharpHlsCompileResponse(CompilerOutcome Outcome, string? Payload, bool StandardError = false,
     PublicationOutcome Publication = PublicationOutcome.NotRun)
@@ -32,6 +35,8 @@ public sealed record CSharpHlsCompileResponse(CompilerOutcome Outcome, string? P
     /// <summary>Unpublished RAM batch prefix and the exact failed HWIR for SDK callers.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public RamVariantBackendException? RamBatchFailure { get; internal init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public CompilationResult<ClockedCompilationOutcome>? TransitionStage { get; internal init; }
 #if BRIDGE_PROJECT_PIN_V1
     [System.Text.Json.Serialization.JsonIgnore]
     public ReopenedProjectIdentity? ReopenedProject { get; internal init; }
@@ -296,6 +301,14 @@ public sealed partial class CSharpHlsCompileService
         bool persistentElastic = format == "elastic-v2";
         bool elastic = persistentElastic || format == "elastic-v1";
         bool stageV2 = format == "scalar-stage-v2";
+        bool transitionStage = format == "transition-stage-v1";
+        if (transitionStage && (optional.GetValueOrDefault("--stop-after") is not ("hwir" or "rtl") ||
+            optional.ContainsKey("--clocked-rtl") != (optional["--stop-after"] == "rtl") ||
+            optional.Keys.Any(k => k is not ("--result-format" or "--stop-after" or "--clocked-rtl" or
+                "--producer-image-sha256" or "--producer-source-snapshot-sha256" or "--source-display-root" or
+                "--generator-attestation-public-key" or "--generator-attestation-public-key-sha256" or
+                "--generator-attestation-key-id" or "--generator-request-pins" or "--generator-request-pins-sha256" or "--root-sandbox-request" or "--root-sandbox-request-sha256"))))
+            return new(CompilerOutcome.Refused, "Transition stage requires a standalone HWIR or CandidateOnly RTL stop.", true);
         bool rankedPublication = format == "ram-ranked-publication-v1";
         if (rankedPublication != optional.ContainsKey("--ranked-report") ||
             rankedPublication != optional.ContainsKey("--ranked-report-sha256") ||
@@ -336,7 +349,7 @@ public sealed partial class CSharpHlsCompileService
             return new(CompilerOutcome.Refused, "Expected an exact RAM architecture or HWIR and CandidateOnly RTL.", true);
         bool structuralReport = extendedSearch || format is "ram-structural-v1" or "ram-structural-v2";
         if (structuralReport ? optional.GetValueOrDefault("--architecture") != "ram-variants" ||
-            optional.GetValueOrDefault("--stop-after") != (ranked ? "rtl" : "hwir") : format is not null && !unifiedResult && !temporalSearch && !elastic && !stageV2)
+            optional.GetValueOrDefault("--stop-after") != (ranked ? "rtl" : "hwir") : format is not null && !unifiedResult && !temporalSearch && !elastic && !stageV2 && !transitionStage)
         {
             return new(CompilerOutcome.Refused, null, true);
         }
@@ -455,6 +468,9 @@ public sealed partial class CSharpHlsCompileService
                 return await RefuseUnestablishedPolicyAsync(optional, requestSha256, parsed.SnapshotDigest!,
                     producerImageSha256, producerSourceSnapshotSha256, request.ProfileId).ConfigureAwait(false);
             var bridgeIdentity = ReadBridgeIdentity(optional, bytes, request, transition is not null, segmented, borrowed is not null);
+            if (borrowed is not null && (borrowed.ApprovedScalarRequestSha256 is not { } scalarPin ||
+                (transition is null ? requestSha256 : parsed.ScalarRequestSha256) != scalarPin))
+                throw new InvalidDataException("CWHLS3001: scalar request differs from the leased project selection.");
             var captureSupplements = ReadCaptureReceipt(optional, requestSha256, request, bridgeIdentity);
             bool hasGeneratorAttestations = request.Snapshot.GeneratorAttestation is not null ||
                 ContainsProjectAttestations(request.Snapshot.ProjectReferences);
@@ -511,7 +527,7 @@ public sealed partial class CSharpHlsCompileService
             bool compare = optional.TryGetValue("--compare-forwarding", out string? compareMode);
             bool pinnedRam = parsed.RamTransition is not null;
             if (stageV2 && (pinnedRam || compare || architecture != "fixed" || stopAfter is null ||
-                !optional.ContainsKey("--schedule") || isolatedRtl))
+                (!optional.ContainsKey("--schedule") && inputSpec.OwnedSchedule is null) || isolatedRtl))
                 throw new InvalidDataException("Scalar stage v2 requires one fixed scheduled stage stop.");
             if (temporalSearch && pinnedRam)
                 throw new InvalidDataException("Temporal exploration requires a scalar root.");
@@ -534,13 +550,13 @@ public sealed partial class CSharpHlsCompileService
                 if (alternateArchitecture || pinnedRam || compare || isolatedRtl ||
                     stopAfter is not (CompilerStep.Schedule or CompilerStep.Hwir or CompilerStep.Rtl) ||
                     borrowed is null && !optional.ContainsKey("--bridge-workspace") || !optional.ContainsKey("--stage-store") ||
-                    !optional.ContainsKey("--schedule") ||
+                    (!optional.ContainsKey("--schedule") && inputSpec.OwnedSchedule is null) ||
                     new[] { "--resume-stage", "--schedule-store", "--resume-schedule", "--schedule-circt" }.Any(optional.ContainsKey))
                     throw new InvalidDataException("Compatible resume requires exact semantic,BIR stage keys, fixed constraints, HB retention and a schedule, hwir or rtl stop.");
                 compatibleBir = ScalarResumePrefix.Parse(prefix).Bir;
             }
             var schedule = ReadSchedule(optional, requestSha256, out var scheduleArtifact,
-                clockedInterfaceOnly: alternateArchitecture);
+                clockedInterfaceOnly: alternateArchitecture, ownedSchedule: inputSpec.OwnedSchedule);
             if (!alternateArchitecture && optional.ContainsKey("--architecture") && schedule is null)
                 throw new InvalidDataException("Explicit fixed-pipeline selection requires a pinned schedule.");
             if (alternateArchitecture && (pinnedRam
@@ -562,7 +578,9 @@ public sealed partial class CSharpHlsCompileService
             if (storePath is not null && (schedule is null || stopAfter is CompilerStep.Bir or CompilerStep.Architecture) ||
                 resume is not null && (storePath is null || compare || optional.ContainsKey("--schedule-circt") || !Digest(resume)))
                 throw new InvalidDataException("Schedule resume requires an explicit store, pinned constraints and one schedule source.");
-            if (!ranked && stopAfter is not null && (schedule is null && !(parsed.RamTransition is not null && stagePath is not null &&
+            if (transitionStage && (transition is null || !Digest(parsed.ScalarRequestSha256) || parsed.RamTransition is not null || parsed.PackedTransition is not null))
+                throw new InvalidDataException("Expected a pinned clocked transition envelope.");
+            if (!ranked && !transitionStage && stopAfter is not null && (schedule is null && !(parsed.RamTransition is not null && stagePath is not null &&
                     stopAfter is CompilerStep.Bir or CompilerStep.Architecture or CompilerStep.Hwir) || unifiedResult ||
                 optional.ContainsKey("--clocked-rtl") != (stopAfter == CompilerStep.Rtl) ||
                 alternateArchitecture && !temporalSearch && (!pinnedRam || stopAfter is not (CompilerStep.Bir or CompilerStep.Architecture or CompilerStep.Hwir))))
@@ -865,6 +883,27 @@ public sealed partial class CSharpHlsCompileService
                 if (isolatedRtl) throw new InvalidDataException("Prototype CIRCT isolation supports scalar requests only.");
                 var clocked = frontend.ExtractClockedTransition(
                     transition, companionSet, resolution, selectedRoot.RootId, toolchain, out var writes, _token, packedState: packed);
+                if (transitionStage)
+                {
+                    var transitionResult = await domain.CompileAsync(new ClockedCompilationRequest(clocked, emitClocked), _token)
+                        .ConfigureAwait(false);
+                    _token.ThrowIfCancellationRequested();
+                    if (transitionResult.Outcome != CompilerOutcome.CandidateOnly)
+                        return ClockedFailure(transitionResult, requestSha256, parsed.SnapshotDigest!) with { TransitionStage = transitionResult };
+                    var candidate = transitionResult.Profile.Candidate;
+                    if (candidate is null || candidate.HwirSha256 != transitionResult.HwirSha256 ||
+                        emitClocked != (candidate.RtlSha256 is not null) || transitionResult.ManifestSha256 is not null)
+                        throw new InvalidDataException("Incomplete transition stage.");
+                    var payload = JsonSerializer.Serialize(new
+                    {
+                        schema = "circuitweave.transition-stage-result/v1", status = "CandidateOnly",
+                        stage = stopAfter.ToString(), transitionResult.Invocation, transitionResult.RequestSha256, transitionResult.SnapshotSha256,
+                        parsed.ScalarRequestSha256, producerImageSha256, producerSourceSnapshotSha256,
+                        transitionResult.HwirSha256, candidate.RtlSha256, transitionResult.Stages,
+                        publication = "NotRun", verification = "NotRun"
+                    }, JsonSerializerOptions.Web);
+                    return new(CompilerOutcome.CandidateOnly, payload) { TransitionStage = transitionResult };
+                }
                 return await CompleteTransitionAsync(domain, clocked, transition, writes, request, parsed, requestSha256,
                     producerImageSha256, producerSourceSnapshotSha256, inputSpec.Workspace, emitClocked, captureSupplements, unifiedResult).ConfigureAwait(false);
             }

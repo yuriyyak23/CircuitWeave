@@ -32,6 +32,13 @@
   <PropertyGroup Condition="'$(BridgeProjectPinV1)' == 'true' and '$(BridgeCaptureAssembly)' != ''">
     <DefineConstants>$(DefineConstants);BRIDGE_PROJECT_PIN_V1</DefineConstants>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(BridgeTransitionReuseV1)' == 'true'">
+    <DefineConstants>$(DefineConstants);BRIDGE_TRANSITION_REUSE_V1</DefineConstants>
+  </PropertyGroup>
+  <Target Name="RequireTransitionSdk" BeforeTargets="PrepareForBuild"
+          Condition="'$(BridgeTransitionReuseV1)' == 'true' and '$(BridgeProjectPinV1)' != 'true'">
+    <Error Text="BridgeTransitionReuseV1 requires BridgeProjectPinV1 and an SDK with ReopenProjectTransition." />
+  </Target>
   <Target Name="RequirePinnedProjectSdk" BeforeTargets="PrepareForBuild"
           Condition="'$(BridgeProjectPinV1)' == 'true' and '$(BridgeCaptureAssembly)' == ''">
     <Error Text="BridgeProjectPinV1 requires a pinned BridgeCaptureAssembly." />

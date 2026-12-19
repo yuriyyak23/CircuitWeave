@@ -120,11 +120,11 @@ internal static class CSharpHlsSdkImportClosureV1Reader
             throw new InvalidDataException("SDK inventory does not pin the evaluated normative contract.");
         ValidateRuntime(root.GetProperty("runtime"), pins);
         ValidateProbes(root.GetProperty("ancestorProbes"), pins);
-        ValidateRequiredNegativeProbes(root.GetProperty("ancestorProbes"), root.GetProperty("nodes"));
         ValidateMembership(root.GetProperty("directoryMembership"), sdk, pins.Keys);
         JsonElement nodes = root.GetProperty("nodes");
         if (nodes.ValueKind != JsonValueKind.Array || nodes.GetArrayLength() is < 1 or > 100)
             throw new InvalidDataException("Invalid evaluated graph node count.");
+        ValidateRequiredNegativeProbes(root.GetProperty("ancestorProbes"), nodes, root.GetProperty("globalProperties"));
         Dictionary<string, JsonElement> nodeByPath = new(PathComparer);
         int packageCount = 0;
         foreach (JsonElement node in nodes.EnumerateArray())
@@ -169,6 +169,13 @@ internal static class CSharpHlsSdkImportClosureV1Reader
         if (graphNodes.Count != nodeByPath.Count || graphNodes.Values.Select(n => Text(n, "id"))
             .Distinct(StringComparer.OrdinalIgnoreCase).Count() != graphNodes.Count)
             throw new InvalidDataException("Ambiguous evaluated graph identity.");
+        // HB MatchExactNodes compares the wire spelling, including on Windows.
+        // PathComparer still rejects aliases in the physical inventory.
+        var exactNodes = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        foreach (var exact in evaluation.GetProperty("graph").GetProperty("nodes").EnumerateArray())
+            if (exactNodes.Count >= nodeByPath.Count ||
+                !exactNodes.TryAdd(CanonicalPath(Text(exact, "projectInputId")), exact))
+                throw new InvalidDataException("Duplicate or excess exact project instance.");
         foreach (var (path, node) in nodeByPath)
         {
             if (!graphNodes.TryGetValue(path, out var observed) ||
@@ -225,8 +232,8 @@ internal static class CSharpHlsSdkImportClosureV1Reader
             }
             string id = path + "|" + string.Join(";", observed.GetProperty("globalProperties").EnumerateObject()
                 .OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase).Select(p => p.Name + "=" + p.Value.GetString()));
-            var evaluatedNode = evaluation.GetProperty("graph").GetProperty("nodes").EnumerateArray()
-                .Single(n => PathEquals(Text(n, "projectInputId"), path));
+            if (!exactNodes.Remove(path, out var evaluatedNode) || Text(observed, "project") != path)
+                throw new InvalidDataException("Exact project path differs from the evaluated graph.");
             var sources = evaluatedNode.GetProperty("compileItems").EnumerateArray()
                 .Select(f => Text(f, "path")).Order(StringComparer.OrdinalIgnoreCase);
             if (!sources.SequenceEqual(observed.GetProperty("compileFiles").EnumerateArray().Select(x => x.GetString())))
@@ -296,7 +303,18 @@ internal static class CSharpHlsSdkImportClosureV1Reader
         var closure = graph.RootElement.GetProperty("sdkImportClosure");
         var inventory = closure.GetProperty("files").EnumerateArray().ToDictionary(
             file => CanonicalPath(Text(file, "path")), file => Text(file, "sha256"), PathComparer);
-        var nodes = closure.GetProperty("nodes").EnumerateArray().ToList();
+        // Match HB's leased project selection before considering framework,
+        // assets or configuration. These cannot disambiguate identical files.
+        string rootPath = CanonicalPath(Text(graph.RootElement, "root"));
+        var projectFiles = new Dictionary<string, string?>(PathComparer);
+        foreach (var (path, digest) in inventory)
+        {
+            if (PathEquals(path, rootPath) || !path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)) continue;
+            string key = Path.Combine(Path.GetDirectoryName(path)!, digest);
+            if (!projectFiles.TryAdd(key, path)) projectFiles[key] = null;
+        }
+        var nodes = closure.GetProperty("nodes").EnumerateArray().ToDictionary(
+            n => CanonicalPath(Text(n, "path")), PathComparer);
         var instances = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         var evaluatedNodes = graph.RootElement.GetProperty("nodes").EnumerateArray()
             .ToDictionary(n => CanonicalPath(Text(n, "project")), PathComparer);
@@ -326,14 +344,14 @@ internal static class CSharpHlsSdkImportClosureV1Reader
                 throw new InvalidDataException("Missing, duplicated or malformed compiler launch.");
             var captured = snapshots[id ?? ""];
             string sourceRoot = Path.TrimEndingDirectorySeparator(CanonicalPath(Text(captured, "sourceRoot")));
-            var matched = nodes.Single(n =>
-                PathEquals(Path.GetDirectoryName(Text(n, "path"))!, sourceRoot) &&
-                (id is not null || PathEquals(Text(n, "path"), Text(graph.RootElement, "root"))) &&
-                Text(n, "projectSha256") == project.Sha &&
-                Text(n, "targetFramework") == project.Framework && Text(n, "configuration") == project.Configuration &&
-                Text(n.GetProperty("projectAssets"), "sha256") == Text(row, "assetsSha256") &&
-                Text(n, "sdkVersion") == request.Toolchain.SdkVersion);
-            string projectPath = CanonicalPath(Text(matched, "path"));
+            string? projectPath = rootPath;
+            if (id is not null && !projectFiles.Remove(Path.Combine(sourceRoot, project.Sha!), out projectPath) ||
+                projectPath is null || !PathEquals(Path.GetDirectoryName(projectPath)!, sourceRoot) ||
+                !nodes.Remove(projectPath, out var matched) || Text(matched, "projectSha256") != project.Sha ||
+                Text(matched, "targetFramework") != project.Framework || Text(matched, "configuration") != project.Configuration ||
+                Text(matched.GetProperty("projectAssets"), "sha256") != Text(row, "assetsSha256") ||
+                Text(matched, "sdkVersion") != request.Toolchain.SdkVersion)
+                throw new InvalidDataException("Missing, ambiguous or stale compiler project instance.");
             if (!instances.TryAdd(id ?? "", matched) || !evaluatedNodes.TryGetValue(projectPath, out var evaluated))
                 throw new InvalidDataException("Missing or repeated evaluated project instance.");
             var sources = new Dictionary<string, string>(PathComparer);
@@ -353,7 +371,6 @@ internal static class CSharpHlsSdkImportClosureV1Reader
                 if (file.ValueKind != JsonValueKind.String || !sources.Remove(file.GetString()!, out string? digest) ||
                     !inventory.TryGetValue(file.GetString()!, out string? pinned) || pinned != digest)
                     throw new InvalidDataException("Evaluated Compile input is missing, duplicated or stale.");
-            nodes.Remove(matched);
         }
         // Match every incoming project edge to the captured child instance.
         // Equal file hashes do not establish which parent selected the project.
@@ -513,15 +530,20 @@ internal static class CSharpHlsSdkImportClosureV1Reader
         string process = CanonicalPath(Text(runtime, "processPath"));
         if (!pins.ContainsKey(process)) throw new InvalidDataException("Evaluation process image is not pinned.");
         JsonElement assemblies = runtime.GetProperty("assemblies");
-        if (assemblies.ValueKind != JsonValueKind.Array || assemblies.GetArrayLength() == 0)
-            throw new InvalidDataException("Runtime assembly closure is empty.");
+        if (assemblies.ValueKind != JsonValueKind.Array || assemblies.GetArrayLength() == 0 ||
+            assemblies.GetArrayLength() > pins.Count || string.IsNullOrWhiteSpace(Text(runtime, "framework")) ||
+            string.IsNullOrWhiteSpace(Text(runtime, "architecture")))
+            throw new InvalidDataException("Missing or oversized runtime inventory.");
+        var paths = new HashSet<string>(PathComparer);
         HashSet<string> identities = new(StringComparer.Ordinal);
         foreach (JsonElement assembly in assemblies.EnumerateArray())
         {
             RequireObject(assembly, "identity", "mvid", "path", "sha256");
             string path = CanonicalPath(Text(assembly, "path"));
             if (!pins.TryGetValue(path, out var pin) || pin.Sha != Text(assembly, "sha256") ||
-                !identities.Add(Text(assembly, "identity")) || !Guid.TryParse(Text(assembly, "mvid"), out _))
+                !paths.Add(path) || string.IsNullOrWhiteSpace(Text(assembly, "identity")) ||
+                !identities.Add(Text(assembly, "identity")) ||
+                !Guid.TryParseExact(Text(assembly, "mvid"), "D", out var mvid) || mvid == Guid.Empty)
                 throw new InvalidDataException("Runtime assembly identity is unpinned or ambiguous.");
         }
     }
@@ -565,9 +587,17 @@ internal static class CSharpHlsSdkImportClosureV1Reader
             throw new InvalidDataException("SDK inventory has an unobserved parent.");
         foreach (var (directory, digest) in directories)
         {
-            string[] entries = children[directory].Order(PathComparer).ToArray();
-            if (entries.Distinct(PathComparer).Count() != entries.Length ||
-                Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(entries))) != digest)
+            // Same sorted JSON array as HB DirectoryDigest. Avoid a second
+            // full UTF-8 inventory allocation for a large SDK directory.
+            var entries = children[directory].Order(PathComparer).ToArray();
+            for (int i = 1; i < entries.Length; i++)
+                if (PathEquals(entries[i - 1], entries[i]))
+                    throw new InvalidDataException("Duplicate SDK directory entry.");
+            using var sha = SHA256.Create();
+            using var sink = new CryptoStream(Stream.Null, sha, CryptoStreamMode.Write);
+            JsonSerializer.Serialize(sink, entries);
+            sink.FlushFinalBlock();
+            if (Convert.ToHexStringLower(sha.Hash!) != digest)
                 throw new InvalidDataException("SDK membership differs from the pinned file and directory inventory.");
         }
     }
@@ -584,7 +614,7 @@ internal static class CSharpHlsSdkImportClosureV1Reader
             string path = CanonicalPath(Text(evaluated, "projectInputId"));
             if (!nodes.TryGetValue(path, out JsonElement closed) ||
                 !pins.TryGetValue(path, out var pin) || pin.Sha != nodes[path].GetProperty("projectSha256").GetString() ||
-                !DictionaryEqual(evaluated.GetProperty("globalProperties"), closed.GetProperty("globalProperties")) ||
+                !JsonElement.DeepEquals(evaluated.GetProperty("globalProperties"), closed.GetProperty("globalProperties")) ||
                 Text(evaluated, "targetFramework") != Text(closed, "targetFramework") ||
                 Text(evaluated, "configuration") != Text(closed, "configuration"))
                 throw new InvalidDataException("Evaluated node differs from independently pinned closure.");
@@ -597,7 +627,7 @@ internal static class CSharpHlsSdkImportClosureV1Reader
             if (edges.GetArrayLength() != closedEdges.GetArrayLength())
                 throw new InvalidDataException("Project graph edge count differs.");
             // The graph writer sorts by full path. The exact evaluator retains source order.
-            var references = closedEdges.EnumerateArray().ToDictionary(row => CanonicalPath(Text(row, "path")), PathComparer);
+            var references = closedEdges.EnumerateArray().ToDictionary(row => CanonicalPath(Text(row, "path")), StringComparer.Ordinal);
             for (int i = 0; i < edges.GetArrayLength(); i++)
             {
                 string edgePath = CanonicalPath(Text(edges[i], "path"));
@@ -614,8 +644,8 @@ internal static class CSharpHlsSdkImportClosureV1Reader
             {
                 JsonElement a = evalImports[i], b = closedImports[i];
                 if (a.GetProperty("order").GetInt32() != b.GetProperty("order").GetInt32() ||
-                    !PathEquals(CanonicalPath(Text(a, "path")), CanonicalPath(Text(b, "path"))) ||
-                    !PathEquals(CanonicalPath(Text(a, "owner")), CanonicalPath(Text(b, "owner"))) ||
+                    CanonicalPath(Text(a, "path")) != CanonicalPath(Text(b, "path")) ||
+                    CanonicalPath(Text(a, "owner")) != CanonicalPath(Text(b, "owner")) ||
                     Text(a, "condition") != Text(b, "condition"))
                     throw new InvalidDataException("Ordered import evidence differs.");
             }
@@ -625,7 +655,7 @@ internal static class CSharpHlsSdkImportClosureV1Reader
                 (assets.ValueKind == JsonValueKind.Null) != (closedAssets.ValueKind == JsonValueKind.Null))
                 throw new InvalidDataException("Assets presence differs across evaluation evidence.");
             if (assets.ValueKind == JsonValueKind.String &&
-                !PathEquals(CanonicalPath(assets.GetString()!), CanonicalPath(Text(closedAssets, "path"))))
+                CanonicalPath(assets.GetString()!) != CanonicalPath(Text(closedAssets, "path")))
                 throw new InvalidDataException("Project assets path differs.");
             JsonElement evaluatedPackages = evaluated.GetProperty("packageIdentities");
             JsonElement closedPackages = closed.GetProperty("packages");
@@ -644,8 +674,14 @@ internal static class CSharpHlsSdkImportClosureV1Reader
         if (!PathEquals(evalRoot, rootProject)) throw new InvalidDataException("Evaluation root project differs.");
     }
 
-    private static void ValidateRequiredNegativeProbes(JsonElement probes, JsonElement nodes)
+    private static void ValidateRequiredNegativeProbes(JsonElement probes, JsonElement nodes, JsonElement properties)
     {
+        var globals = properties.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.GetString(),
+            StringComparer.OrdinalIgnoreCase);
+        string extensions = globals.GetValueOrDefault("MSBuildProjectExtensionsPath") ??
+            globals.GetValueOrDefault("BaseIntermediateOutputPath") ?? "obj";
+        if (string.IsNullOrWhiteSpace(extensions) || extensions.IndexOfAny(['$', '@', '%', '*', '?', ';']) >= 0)
+            throw new InvalidDataException("Generated imports require a literal extensions path.");
         HashSet<string> observed = probes.EnumerateArray().Select(p => CanonicalPath(Text(p, "path")))
             .ToHashSet(PathComparer);
         string[] names = ["global.json", "Directory.Build.props", "Directory.Build.targets",
@@ -657,13 +693,17 @@ internal static class CSharpHlsSdkImportClosureV1Reader
             foreach (string name in names)
                 if (!observed.Contains(Path.Combine(directory.FullName, name)))
                     throw new InvalidDataException("Required ancestor probe is absent.");
-            string lockPath = CanonicalPath(Text(node, "path"));
+            string project = CanonicalPath(Text(node, "path"));
+            string directoryPath = Path.GetDirectoryName(project)!;
+            string generated = Path.Combine(Path.GetFullPath(extensions, directoryPath), Path.GetFileName(project));
+            if (!observed.Contains(generated + ".nuget.g.props") ||
+                !observed.Contains(generated + ".nuget.g.targets") ||
+                !observed.Contains(Path.Combine(directoryPath, "packages.lock.json")))
+                throw new InvalidDataException("Missing generated NuGet import or default lock probe.");
             JsonElement lockIdentity = node.GetProperty("packageLock");
-            if (lockIdentity.ValueKind == JsonValueKind.Object)
-                lockPath = CanonicalPath(Text(lockIdentity, "path"));
-            else
-                lockPath = Path.Combine(Path.GetDirectoryName(lockPath)!, "packages.lock.json");
-            if (!observed.Contains(lockPath)) throw new InvalidDataException("Package-lock probe is absent.");
+            if (lockIdentity.ValueKind == JsonValueKind.Object &&
+                !observed.Contains(CanonicalPath(Text(lockIdentity, "path"))))
+                throw new InvalidDataException("Package-lock probe is absent.");
         }
     }
 
