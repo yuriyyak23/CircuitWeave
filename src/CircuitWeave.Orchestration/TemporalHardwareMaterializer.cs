@@ -76,9 +76,11 @@ internal static class TemporalHardwareMaterializer
             nodes.Add(Register(id, port.Type, Hold(id, 0, port.Name, port.Type)));
         }
 
-        // De Morgan encoding keeps the shared AND and its slot timing unchanged.
-        // OR slots contain the complement and are decoded before any consumer.
-        bool mixed = opcode == TemporalAllocation.SharedLogic;
+        // De Morgan encoding shares AND/OR. Two's complement shares add/sub
+        // using a widened sum so the carry-in is represented explicitly.
+        bool logicSharing = opcode == TemporalAllocation.SharedLogic;
+        bool arithmeticSharing = opcode == TemporalAllocation.SharedArithmetic;
+        bool mixed = logicSharing || arithmeticSharing;
         if (mixed)
             nodes.Add(new HwConstantNode("cw_ones", operations[0].ResultType,
                 new string('1', operations[0].ResultType.Width)));
@@ -91,7 +93,8 @@ internal static class TemporalHardwareMaterializer
         {
             var op = operations[i];
             string slot = $"cw_slot_{i + 1}";
-            string decoded = mixed && op.Opcode == "or" ? Invert($"cw_decode_{i + 1}", slot) : slot;
+            string decoded = mixed && (logicSharing ? op.Opcode == "or" : op.Opcode == "sub")
+                ? Invert($"cw_decode_{i + 1}", slot) : slot;
             substitutions.Add(op.Id, decoded);
             string writeback = Hold(slot, i + 1, unit, op.ResultType);
             nodes.Add(Register(slot, op.ResultType, writeback, op.Origin));
@@ -106,7 +109,10 @@ internal static class TemporalHardwareMaterializer
             {
                 var operation = operations[phase];
                 string input = Map(operation.Operands[operand]);
-                return mixed && operation.Opcode == "or" ? Invert($"cw_encode_{phase + 1}_{operand}", input) : input;
+                return logicSharing && operation.Opcode == "or"
+                    ? Invert($"cw_encode_{phase + 1}_{operand}", input)
+                    : arithmeticSharing && operation.Opcode == "sub" && operand == 1
+                        ? Invert($"cw_encode_{phase + 1}_{operand}", input) : input;
             }
             string value = Input(operations.Length - 1);
             for (int i = operations.Length - 2; i >= 0; i--)
@@ -118,7 +124,17 @@ internal static class TemporalHardwareMaterializer
             }
             return value;
         }
-        nodes.Add(new HwOperationNode(unit, mixed ? "and" : opcode, [Steer(0), Steer(1)], operations[0].ResultType));
+        if (arithmeticSharing)
+        {
+            var wide = new HwBitVectorType(checked(operations[0].ResultType.Width + 1), operations[0].ResultType.Signedness);
+            nodes.Add(new HwConstantNode("cw_carry", wide, new string('0', wide.Width - 1) + "1"));
+            nodes.Add(new HwOperationNode("cw_widen_left", "concat", ["0", Steer(0)], wide));
+            nodes.Add(new HwOperationNode("cw_widen_right", "concat", ["0", Steer(1)], wide));
+            nodes.Add(new HwOperationNode("cw_widen_carry", "concat", ["0", "cw_carry"], wide));
+            nodes.Add(new HwOperationNode("cw_shared_sum", "add", ["cw_widen_left", "cw_widen_right"], wide));
+            nodes.Add(new HwOperationNode(unit, "slice", ["cw_shared_sum"], operations[0].ResultType));
+        }
+        else nodes.Add(new HwOperationNode(unit, mixed ? "and" : opcode, [Steer(0), Steer(1)], operations[0].ResultType));
         var reserved = module.Ports.Select(p => p.Name).Concat(module.Nodes.Select(n => n.Id))
             .ToHashSet(StringComparer.Ordinal);
         if (reserved.Contains(HwClockedProfiles.ValidOutput) ||

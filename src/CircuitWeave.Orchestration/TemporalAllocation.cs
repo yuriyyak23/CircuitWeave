@@ -19,8 +19,9 @@ internal static class TemporalAllocation
     internal static bool Supports(string? opcode) => opcode is not null && SupportedOpcodes.Contains(opcode);
 
     internal const string SharedLogic = "and,or";
+    internal const string SharedArithmetic = "add,sub";
 
-    internal static bool SupportsSelection(string? selection) => selection == SharedLogic || Supports(selection);
+    internal static bool SupportsSelection(string? selection) => selection is SharedLogic or SharedArithmetic || Supports(selection);
 
     internal static ImmutableArray<HwOperationNode> Bind(HwModule module, string opcode, CancellationToken token)
     {
@@ -28,14 +29,17 @@ internal static class TemporalAllocation
         token.ThrowIfCancellationRequested();
         if (module.Instances.Count != 0 || module.Contract?.Kind != HwModuleKind.Clocked ||
             !SupportsSelection(opcode))
-            throw new InvalidDataException("Temporal allocation requires a standalone clocked module and a supported binary opcode.");
+            throw new InvalidDataException("Temporal allocation requires a standalone clocked module and a supported binary opcode selection.");
 
-        bool Matches(string operation) => opcode == SharedLogic ? operation is "and" or "or" : operation == opcode;
+        bool mixedLogic = opcode == SharedLogic;
+        bool mixedArithmetic = opcode == SharedArithmetic;
+        bool Matches(string operation) => mixedLogic ? operation is "and" or "or"
+            : mixedArithmetic ? operation is "add" or "sub" : operation == opcode;
         var selected = module.Nodes.OfType<HwOperationNode>()
             .Where(node => Matches(node.Opcode))
             .OrderBy(node => node.Id, StringComparer.Ordinal).ToArray();
-        if (opcode == SharedLogic && selected.Select(op => op.Opcode).Distinct().Count() != 2)
-            throw new InvalidDataException("Mixed logic requires both AND and OR in the same transaction.");
+        if ((mixedLogic || mixedArithmetic) && selected.Select(op => op.Opcode).Distinct().Count() != 2)
+            throw new InvalidDataException("Mixed operation sharing requires both selected opcodes in the same transaction.");
         if (selected.Length is < 2 or > 16)
             throw new InvalidDataException("Temporal allocation requires between 2 and 16 operations in one unit.");
         if (selected.Any(node => node.Operands.Count != 2 || node.Overflow != HwOverflowMode.Wrap ||

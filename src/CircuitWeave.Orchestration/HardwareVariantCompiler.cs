@@ -154,7 +154,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
     }
 
     /// <summary>SDK-only temporal selections. The Studio v1 inventory stays single-opcode.</summary>
-    public static ImmutableArray<string> TemporalSelections => [.. TemporalOpcodes, TemporalAllocation.SharedLogic];
+    public static ImmutableArray<string> TemporalSelections => [.. TemporalOpcodes, TemporalAllocation.SharedLogic, TemporalAllocation.SharedArithmetic];
 
     public static ImmutableArray<string> TemporalOpcodes => TemporalAllocation.SupportedOpcodes;
 
@@ -178,6 +178,8 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
         }
         if (mixed && counts.TryGetValue("and", out int andCount) && counts.TryGetValue("or", out int orCount))
             counts.Add(TemporalAllocation.SharedLogic, checked(andCount + orCount));
+        if (mixed && counts.TryGetValue("add", out int adds) && counts.TryGetValue("sub", out int subs))
+            counts.Add(TemporalAllocation.SharedArithmetic, checked(adds + subs));
         return [.. counts.OrderBy(pair => pair.Value).ThenBy(pair => pair.Key, StringComparer.Ordinal)
             .Select(pair => new TemporalChoice(pair.Key, pair.Value, pair.Value switch
             {
@@ -438,8 +440,9 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
         HardwareVariantRequest request, CancellationToken token = default) =>
         CompileCoreAsync(graph, request, null, token);
 
-    /// <summary>Opt in to authoritative BIR/Architecture discovery. Never supplies
-    /// a schedule or replaces an explicit checkpoint. No match compiles fresh.</summary>
+    /// <summary>Discover the deepest compatible ancestor through HWIR. Explicit
+    /// solvers always run. A supplied certificate restricts matches to that exact
+    /// schedule. Without either source a unique retained schedule is required.</summary>
     public Task<CompilationResult<HardwareVariantResult>> CompileCompatibleAsync(HardwareSemanticGraph graph,
         HardwareVariantRequest request, CancellationToken token = default) =>
         CompileCoreAsync(graph, request, null, token, discover: true);
@@ -485,7 +488,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                     CompilerStep.Schedule or CompilerStep.Hwir or CompilerStep.Rtl) ||
                 request.StopAfter == CompilerStep.Rtl && !request.EmitRtl ||
                 request.StopAfter is not (CompilerStep.Bir or CompilerStep.Architecture) &&
-                    request.Certificate is null && solve is null && resumeScheduleSha256 is null && resumeStageSha256 is null ||
+                    !discover && request.Certificate is null && solve is null && resumeScheduleSha256 is null && resumeStageSha256 is null ||
                 request.Certificate is not null && solve is not null ||
                 resumeStageSha256 is not null && (stageStore is null || !Pin(resumeStageSha256) ||
                     resumeScheduleSha256 is not null) ||
@@ -528,23 +531,43 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             byte[]? admitted = null;
             if (discover)
             {
-                var terminal = request.StopAfter == CompilerStep.Bir ? CompilerStep.Bir : CompilerStep.Architecture;
-                string? birPin = null, architecturePin = null;
+                var terminal = request.StopAfter switch
+                {
+                    CompilerStep.Bir => CompilerStep.Bir,
+                    CompilerStep.Architecture => CompilerStep.Architecture,
+                    _ when solve is not null => CompilerStep.Architecture,
+                    CompilerStep.Schedule => CompilerStep.Schedule,
+                    _ => CompilerStep.Hwir
+                };
+                var seen = new HashSet<CompilerStep>();
+                string? scheduleDigest = null;
                 foreach (var entry in stageStore!.Discover(stages, terminal, token))
                 {
                     token.ThrowIfCancellationRequested();
                     var ancestor = ReadCheckpoint(entry.Graph, entry.Payload);
-                    bool physical = entry.Graph.Keys[^1].Step == CompilerStep.Architecture;
-                    if (physical && ancestor.ArchitectureInputs != (architectureInputs ??= ArchitectureInputs()))
+                    var step = entry.Graph.Keys[^1].Step;
+                    if (step != CompilerStep.Bir && ancestor.ArchitectureInputs != (architectureInputs ??= ArchitectureInputs()))
                         continue;
+                    if (step >= CompilerStep.Schedule)
+                    {
+                        if (ancestor.Certificate is not { } retained || retained.Assignments.IsDefaultOrEmpty ||
+                            retained.Assignments.Length > 128 || retained.Assignments.Any(a => a is null))
+                            throw new InvalidDataException("Malformed discovered schedule.");
+                        if (request.Certificate is { } supplied &&
+                            (supplied.ProblemDigest != retained.ProblemDigest || supplied.Assignments.IsDefault ||
+                             !supplied.Assignments.SequenceEqual(retained.Assignments))) continue;
+                        var key = entry.Graph.Keys.Single(k => k.Step == CompilerStep.Schedule);
+                        // A deeper descendant must not silently break a tie between schedules.
+                        if (scheduleDigest is not null && scheduleDigest != key.Digest)
+                            throw new InvalidDataException("Multiple schedules match. Supply a certificate or exact checkpoint.");
+                        scheduleDigest = key.Digest;
+                    }
                     admitted ??= SemanticCheckpointCodec.Encode(graph);
                     if (ancestor.Semantic is null || !ancestor.Semantic.AsSpan().SequenceEqual(admitted))
                         throw new InvalidDataException("Discovered checkpoint differs from the admitted scalar roots.");
-                    if (physical ? architecturePin is not null : birPin is not null)
+                    if (!seen.Add(step))
                         throw new InvalidDataException("Ambiguous workspace ancestor. Supply an exact checkpoint.");
-                    if (physical) architecturePin = entry.Address;
-                    else birPin = entry.Address;
-                    if (physical || architecturePin is null)
+                    if (prior is null || step > prior.Keys[^1].Step)
                         (prior, checkpoint, checkpointPin) = (entry.Graph, ancestor, entry.Address);
                 }
             }
@@ -593,6 +616,8 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             if (certificate is null && solve is not null)
                 certificate = await solve(prepared.Problem, token).ConfigureAwait(false);
 
+            if (discover && certificate is null)
+                throw new InvalidDataException("No compatible schedule retained. Supply a certificate or solver.");
             if (certificate is null || certificate.Assignments.IsDefaultOrEmpty ||
                 certificate.Assignments.Length > 128 || certificate.Assignments.Any(a => a is null))
                 throw new InvalidDataException("Missing or oversized schedule certificate.");
@@ -608,7 +633,8 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             RequirePrefix(stages, prior);
             if (store is not null && resumeScheduleSha256 is null && prior is null)
                 store.Retain(scheduleKey, certificate, token);
-            if (stageStore is not null && (checkpoint?.Hwir is null || request.StopAfter == CompilerStep.Schedule))
+            if (stageStore is not null && !(discover && checkpoint?.Certificate is not null) &&
+                (checkpoint?.Hwir is null || request.StopAfter == CompilerStep.Schedule))
                 checkpointPin = stageStore.Retain(stages, JsonSerializer.SerializeToUtf8Bytes(
                     new Checkpoint(certificate, null, null, null, Semantic: semantic, Architecture: architecture,
                         ArchitectureInputs: architectureInputs), CheckpointOptions), token);
@@ -643,7 +669,13 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             RequirePrefix(stages, prior);
             graph.RememberMaterialization(materialization, candidate, token);
             Checkpoint? hwirCheckpoint = null;
-            if (stageStore is not null)
+            if (discover && checkpoint?.Hwir is not null)
+            {
+                // ReopenDesign and the complete stage prefix were checked above.
+                // Keep the original manifest pin and reuse its private wire payload.
+                hwirCheckpoint = checkpoint;
+            }
+            else if (stageStore is not null)
             {
                 var module = candidate.OpenDesign().Design.Modules.Single();
                 hwirCheckpoint = new(certificate, candidate.CopyHwir(), module.Ports.Select(p => p.Name).ToArray(),

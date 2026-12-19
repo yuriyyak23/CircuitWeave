@@ -30,7 +30,7 @@ public sealed class RamVariantBackendException : InvalidOperationException
 }
 
 /// <summary>One admitted input set. The owner supplies the scheduler lifetime and publication policy.</summary>
-public sealed class HardwareCompiler
+public sealed partial class HardwareCompiler
 {
     private readonly HardwareFrontendStages scalar;
     private readonly HardwareClockedCompilation clocked;
