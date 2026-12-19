@@ -23,6 +23,17 @@ internal static class TransactionMemoryVersions
         var states = boundary.MemoryBlockVersions.ToDictionary(row => (row.BlockId, row.TargetId));
         var phis = boundary.MemoryPhis.ToDictionary(phi => (phi.BlockId, phi.TargetId));
         var effects = boundary.MemoryOperations.ToLookup(effect => (effect.BlockId, effect.TargetId));
+        // Effects across banks share one source order. Two independently valid
+        // bank chains must not claim the same execution slot.
+        var blockEffects = boundary.MemoryOperations.ToLookup(effect => effect.BlockId, StringComparer.Ordinal);
+        foreach (var block in body.Blocks)
+        {
+            token.ThrowIfCancellationRequested();
+            var ordered = blockEffects[block.Id]
+                .Select(effect => effect.Order).ToArray();
+            if (ordered.Any(order => order < 0) || ordered.Distinct().Count() != ordered.Length)
+                throw new InvalidDataException("Memory effects across banks require distinct ordered slots.");
+        }
         var identities = boundary.MemoryVersionIdentities.ToDictionary(id => (id.TargetId, id.Version), id => id.SourceVersionId);
         if (targets.Count != boundary.MemoryTargets.Count ||
             states.Count != targets.Count * body.Blocks.Count ||

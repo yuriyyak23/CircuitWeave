@@ -9,7 +9,11 @@ public sealed record RamLoopBound(string BirSha256, string Entry, string Header,
     int? BoundInput, int MaximumIterations, int MaximumEnabledEdges,
     ImmutableArray<RamControlPhase> Phases, ImmutableArray<RamLoopBank> Banks)
 {
-    // v1 is a zero-based ascending induction. A runtime signed bound can
+    // Omit the traditional zero-based unit induction from existing checkpoints.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public RamInductionRange? Induction { get; init; }
+
+    // A runtime signed bound can
     // produce zero trips even though the certified upper envelope is positive.
     // The logical machine reserves one acceptance edge and a final traversal
     // including the failed condition. Physical stalls are budgeted separately.
@@ -41,5 +45,35 @@ public sealed record RamLoopBound(string BirSha256, string Entry, string Header,
 }
 
 public sealed record RamControlPhase(string Block, int Phase, string? TrueTarget, string? FalseTarget);
+
+/// <summary>Exclusive extent bounds the comparison domain. A stride may skip its final addresses.</summary>
+public sealed record RamInductionRange(int Start, int Stride, int ExclusiveExtent, int LowerInclusive = 0)
+{
+    public int Trips(int phases)
+    {
+        if (LowerInclusive < 0 || Start < LowerInclusive || Start >= ExclusiveExtent ||
+            ExclusiveExtent > RamLoopBound.IterationLimit || Stride == 0 ||
+            Math.Abs((long)Stride) > RamLoopBound.IterationLimit ||
+            (Stride < 0 ? Start != ExclusiveExtent - 1 : LowerInclusive != 0)) return 0;
+        // Even the last checked increment fits Int32, including overshoot.
+        int count = 1 + (Stride > 0 ? (ExclusiveExtent - 1 - Start) / Stride : (Start - LowerInclusive) / -Stride);
+        return count <= RamLoopBound.TripCapacity(phases) ? count : 0;
+    }
+
+    public static RamInductionRange FromComparison(int start, int stride, int limit, bool inclusive)
+    {
+        if (limit is < 0 or > RamLoopBound.IterationLimit || start is < 0 or > RamLoopBound.IterationLimit)
+            return new(0, 0, 0);
+        return stride < 0 ? new(start, stride, start + 1, limit + (inclusive ? 0 : 1))
+            : new(start, stride, RamLoopBound.MaximumTrips(limit, inclusive));
+    }
+
+    public int RequiredElements(int phases)
+    {
+        int trips = Trips(phases);
+        if (trips == 0) throw new InvalidDataException("Unproved induction address range.");
+        return checked(1 + Start + (Stride > 0 ? (trips - 1) * Stride : 0));
+    }
+}
 public sealed record RamLoopBank(string Target, int HeaderVersion, int PreheaderVersion, int LatchVersion,
     int ReadCount, int WriteCount);

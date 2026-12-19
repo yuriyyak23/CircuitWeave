@@ -9,6 +9,11 @@ public sealed class CompilerStageStore
 {
     private const int MaximumEntryBytes = 64 * 1024 * 1024;
     private const int MaximumEntries = 1024;
+    // At most one private, canonical manifest per store. Never cache ownership,
+    // file metadata, caller-provided arrays or decoded mutable payloads.
+    private const int MaximumCachedBytes = 4 * 1024 * 1024;
+    private sealed record VerifiedManifest(string Address, byte[] Bytes);
+    private VerifiedManifest? lastVerified;
     private const string Schema = "circuitweave.compiler-stage-manifest/v1";
     private sealed record Entry(string Schema, CompilerStageGraph Graph, string PayloadSha256, byte[] Payload);
     private static readonly JsonSerializerOptions Options = new()
@@ -294,8 +299,11 @@ public sealed class CompilerStageStore
         long localBytes = bytes?.Length ?? 0;
         var address = Convert.FromHexString(manifestSha256);
         long readEnd = System.Diagnostics.Stopwatch.GetTimestamp();
-        bool validAddress = bytes is not null &&
-            CryptographicOperations.FixedTimeEquals(HashBytes(bytes, token), address);
+        var known = Volatile.Read(ref lastVerified);
+        bool Exact(byte[] current) => known is not null && known.Address == manifestSha256 &&
+            known.Bytes.AsSpan().SequenceEqual(current);
+        bool validAddress = bytes is not null && (Exact(bytes) ||
+            CryptographicOperations.FixedTimeEquals(HashBytes(bytes, token), address));
         validationStart = System.Diagnostics.Stopwatch.GetTimestamp();
         hashTicks = validationStart - readEnd;
         if (!validAddress || RequireRetainedOwnership)
@@ -321,11 +329,12 @@ public sealed class CompilerStageStore
                 if (!retained.AsSpan().SequenceEqual(bytes))
                     throw new InvalidDataException("Workspace checkpoint differs from the local manifest.");
             }
-            else bytes = (byte[])retained.Clone();
+            else bytes = Exact(retained) ? known!.Bytes : (byte[])retained.Clone();
             Interlocked.Increment(ref retainedReads);
             Interlocked.Add(ref readBytes, retained.Length);
             validationStart = System.Diagnostics.Stopwatch.GetTimestamp();
-            if (!validAddress && !CryptographicOperations.FixedTimeEquals(HashBytes(bytes!, token), address))
+            if (!validAddress && !ReferenceEquals(bytes, known?.Bytes) &&
+                !CryptographicOperations.FixedTimeEquals(HashBytes(bytes!, token), address))
                 throw new InvalidDataException("Retained compiler stage manifest address mismatch.");
         }
         Interlocked.Increment(ref opens);
@@ -355,6 +364,8 @@ public sealed class CompilerStageStore
             throw new InvalidDataException("Invalid compiler stage manifest or payload.");
         entry.Graph.Validate();
         token.ThrowIfCancellationRequested();
+        if (RequireRetainedOwnership && bytes.Length <= MaximumCachedBytes)
+            Volatile.Write(ref lastVerified, new VerifiedManifest(manifestSha256, bytes));
         Interlocked.Increment(ref validatedEntries);
         Interlocked.Add(ref validationTicks, hashTicks + System.Diagnostics.Stopwatch.GetTimestamp() - validationStart);
         return (entry.Graph, entry.Payload);

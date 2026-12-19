@@ -83,6 +83,7 @@ internal static class CSharpHlsRunPolicyReaderV1
             Missing("independent-qualification") ? "IndependentQualificationEvidenceUnavailable" :
             Missing("engineering-session-lock") ? "SessionLockUnavailable" :
             Missing("isolation") ? "ExecutionIsolationReceiptUnavailable" :
+            Missing("independent-provenance") ? "IndependentProvenanceEvidenceUnavailable" :
             "RequiredEvidenceUnavailable";
 
         private bool Missing(string id) =>

@@ -1,6 +1,8 @@
 #if BRIDGE_PROJECT_PIN_V1
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
+using CircuitWeave.Contracts;
 using CircuitWeave.Orchestration;
 using HybridCPU.Compiler.HardwareBridge.CSharpCapture;
 using HybridCPU.Compiler.HardwareBridge.SourceSnapshot;
@@ -14,13 +16,136 @@ public sealed record ReopenedProjectIdentity(string RunId, CoreHlsProjectPinV1 A
     public bool HasFreshCscEvidence => false;
 }
 
+#if BRIDGE_PROTECTED_DEPLOYMENT_V1
+/// <summary>Recovery information only. Neither an acknowledgement nor permission to replay a write.</summary>
+public sealed record UnconfirmedWorkspaceAdvance(long ProposedGeneration, string ProposedLedgerSha256,
+    CoreHlsProjectPinV1? ObservedRevision, bool MatchesProposal);
+#endif
+
 /// <summary>Exact scalar resume selection. The deployment supplies the HB authority,
 /// producer pins and private stage directory separately.</summary>
 public sealed record ScalarResumeInputV1(string RequestSha256, string SemanticStageSha256,
-    string BirStageSha256, CompilerStep Stop, ReadOnlyMemory<byte> Schedule, string ScheduleSha256);
+    string BirStageSha256, CompilerStep Stop, ReadOnlyMemory<byte> Schedule, string ScheduleSha256)
+{
+    private sealed record Wire(string Schema, string RequestSha256, string SemanticStageSha256,
+        string BirStageSha256, string Stop, byte[] ScheduleBase64, string ScheduleSha256);
+
+    private static readonly JsonSerializerOptions Strict = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase, MaxDepth = 2,
+        AllowDuplicateProperties = false, RespectRequiredConstructorParameters = true,
+        RespectNullableAnnotations = true,
+        UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow
+    };
+
+    internal static bool Pin(string? value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigitLower);
+    internal bool Compatible => Pin(RequestSha256) && Pin(SemanticStageSha256) && Pin(BirStageSha256) &&
+        SemanticStageSha256 != BirStageSha256 && Pin(ScheduleSha256) && Schedule.Length is >= 1 and <= 1024 * 1024 &&
+        Stop is CompilerStep.Schedule or CompilerStep.Hwir or CompilerStep.Rtl;
+
+    /// <summary>Decode only an independently pinned selection. Credentials, store paths and
+    /// execution authority remain separate Host inputs. Resume rechecks the schedule after copying it.</summary>
+    public static ScalarResumeInputV1 ReadPinned(ReadOnlySpan<byte> payload, string approvedSha256)
+    {
+        if (payload.Length is < 1 or > 2 * 1024 * 1024 || !Pin(approvedSha256))
+            throw new InvalidDataException("Invalid scalar resume selection size or pin.");
+        var owned = payload.ToArray();
+        if (Convert.ToHexStringLower(SHA256.HashData(owned)) != approvedSha256)
+            throw new InvalidDataException("Scalar resume selection differs from the approved bytes.");
+        var wire = JsonSerializer.Deserialize<Wire>(owned, Strict);
+        if (wire is not { Schema: "circuitweave.scalar-resume-input/v1" })
+            throw new InvalidDataException("Incompatible scalar resume input.");
+        var stop = wire.Stop switch
+        {
+            "schedule" => CompilerStep.Schedule, "hwir" => CompilerStep.Hwir, "rtl" => CompilerStep.Rtl,
+            _ => throw new InvalidDataException("Unsupported scalar resume stop.")
+        };
+        var result = new ScalarResumeInputV1(wire.RequestSha256, wire.SemanticStageSha256, wire.BirStageSha256,
+            stop, wire.ScheduleBase64, wire.ScheduleSha256);
+        if (!result.Compatible || Convert.ToHexStringLower(SHA256.HashData(result.Schedule.Span)) != result.ScheduleSha256)
+            throw new InvalidDataException("Invalid scalar stage prefix or schedule pin.");
+        return result;
+    }
+}
+
+/// <summary>Historical admission and stage bytes only. No live handles or ownership tokens travel on the wire.</summary>
+public sealed record ReopenedStageReceiptV1(string RunId, CoreHlsProjectPinV1 ApprovedRevision,
+    CoreHlsProjectReusePinsV1 Inputs, string RequestSha256, string? TransitionSha256,
+    string Format, string Stop, Guid Invocation, string SnapshotSha256, string Status,
+    string? HwirSha256, string? RtlSha256, bool PartialHwir, string PayloadSha256, string PayloadBase64)
+{
+    public string Schema => "circuitweave.reopened-stage/v1";
+    public bool HasFreshCscEvidence => false;
+    public string Publication => "NotRun";
+    public string Verification => "NotRun";
+    public string? CompositionSha256 { get; internal init; }
+    public string? CompositionBase64 { get; internal init; }
+    public int? CompositionBytes { get; internal init; }
+
+    public byte[] Encode()
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(this, JsonSerializerOptions.Web);
+        if (bytes.Length > 1024 * 1024) throw new InvalidDataException("Reopened stage exceeds the Host transport limit.");
+        return bytes;
+    }
+}
 
 public sealed partial class CSharpHlsCompileService
 {
+#if BRIDGE_PROTECTED_DEPLOYMENT_V1
+    /// <summary>Called inside the protected Host. Only HB verifies governance and opens the input handles.
+    /// The caller retains responsibility for process isolation and write exclusion.</summary>
+    public static async Task<CSharpHlsCompileResponse> ResumeApprovedAsync(
+        CoreHlsCaptureEngineV1 engine, CoreHlsExecutionChallengeV1 challenge,
+        ReadOnlyMemory<byte> statement, string statementSha256, string governanceKeySha256,
+        ReadOnlyMemory<byte> governanceSpki, ReadOnlyMemory<byte> signature,
+        string bridgeCommit, string coreCommit, ReadOnlyMemory<byte> manifest,
+        string executorPath, string probePath, string compilerPath,
+        CoreHlsProjectPinV1 revision, CoreHlsProjectReusePinsV1 approved, string currentSelectionSha256,
+        CoreHlsRequestInputV2 context, string workspace, IReadOnlyDictionary<string,string> hostOptions,
+        ReadOnlyMemory<byte> scalarInput, string? scalarInputSha256,
+        CoreHlsTransitionV1? transition, string? transitionSha256, CancellationToken token = default)
+    {
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            if (transition is null ? transitionSha256 is not null || scalarInputSha256 is null :
+                !scalarInput.IsEmpty || scalarInputSha256 is not null || !ScalarResumeInputV1.Pin(transitionSha256))
+                return RefuseReuse("Incompatible");
+#if !BRIDGE_TRANSITION_REUSE_V1
+            if (transition is not null) return RefuseReuse("Incompatible");
+#endif
+            var selection = transition is null ? ScalarResumeInputV1.ReadPinned(scalarInput.Span, scalarInputSha256!) : null;
+            HardwareBridgeStageRetention.VerifyCaptureAssembly(token);
+            using var inputs = CoreHlsCaptureEngineV1.AcquireApprovedInputLease(challenge, statement,
+                statementSha256, governanceKeySha256, governanceSpki.Span, signature.Span, bridgeCommit,
+                coreCommit, manifest, approved.ManifestSha256, executorPath, probePath, compilerPath, token);
+            var result = await ReopenCoreAsync(engine, challenge.Deployment, revision, approved,
+                currentSelectionSha256, inputs, context, workspace, hostOptions, transition, transitionSha256,
+                token, selection).ConfigureAwait(false);
+            if (result.ReopenedStage is not null) inputs.CheckLive();
+            return result;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return new(CompilerOutcome.Cancelled, JsonSerializer.Serialize(new
+                { status = "Cancelled", publication = "NotRun", verification = "NotRun" }), true);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or ArgumentException or JsonException or CryptographicException)
+        { return RefuseReuse("Untrusted"); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or NotSupportedException)
+        { return RefuseReuse("AuthorityUnavailable"); }
+    }
+#endif
+
+    private static CSharpHlsCompileResponse RefuseReuse(string reason) => new(CompilerOutcome.Refused,
+        JsonSerializer.Serialize(new
+        {
+            schema = "circuitweave.project-reuse-refusal/v1", status = "Refused",
+            code = "CWHLS3001", reasonCode = reason, hasFreshCscEvidence = false,
+            publication = "NotRun", verification = "NotRun"
+        }), true);
+
     /// <summary>Borrow the host's verified engine and current input lease. The caller
     /// keeps both alive and protects the runtime and input directories through completion.
     /// Only HB issues, renews and releases the temporary run. No fresh Csc observation
@@ -66,13 +191,7 @@ public sealed partial class CSharpHlsCompileService
         CoreHlsRequestInputV2 context, string workspace, IReadOnlyDictionary<string, string> options,
         CoreHlsTransitionV1? transition, string? transitionPin, CancellationToken token, ScalarResumeInputV1? resume = null)
     {
-        static CSharpHlsCompileResponse Refuse(string reason) => new(CompilerOutcome.Refused,
-            JsonSerializer.Serialize(new
-            {
-                schema = "circuitweave.project-reuse-refusal/v1", status = "Refused",
-                code = "CWHLS3001", reasonCode = reason, hasFreshCscEvidence = false,
-                publication = "NotRun", verification = "NotRun"
-            }), true);
+        static CSharpHlsCompileResponse Refuse(string reason) => RefuseReuse(reason);
         try
         {
             token.ThrowIfCancellationRequested();
@@ -83,12 +202,7 @@ public sealed partial class CSharpHlsCompileService
             byte[]? schedule = null;
             if (resume is not null)
             {
-                static bool Pin(string? value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigitLower);
-                if (!Pin(resume.RequestSha256) || approved.RequestSha256 != resume.RequestSha256 ||
-                    !Pin(resume.SemanticStageSha256) || !Pin(resume.BirStageSha256) ||
-                    resume.SemanticStageSha256 == resume.BirStageSha256 || !Pin(resume.ScheduleSha256) ||
-                    resume.Schedule.Length is < 1 or > 1024 * 1024 ||
-                    resume.Stop is not (CompilerStep.Schedule or CompilerStep.Hwir or CompilerStep.Rtl) ||
+                if (!resume.Compatible || approved.RequestSha256 != resume.RequestSha256 ||
                     frozen.Keys.Any(k => k is not ("--stage-store" or "--producer-image-sha256" or
                         "--producer-source-snapshot-sha256" or "--source-display-root" or
                         "--generator-attestation-public-key" or "--generator-attestation-public-key-sha256" or
@@ -112,7 +226,8 @@ public sealed partial class CSharpHlsCompileService
                     k.StartsWith("--capture-receipt", StringComparison.Ordinal) ||
                     k is "--snapshot-input" or "--validation-mode" or "--schedule-circt") ||
                 (transition is not null
-                ? !Digest(transitionPin) || frozen.GetValueOrDefault("--result-format") != "transition-stage-v1" ||
+                ? !ScalarResumeInputV1.Pin(transitionPin) || transitionPin == approved.RequestSha256 ||
+                  frozen.GetValueOrDefault("--result-format") != "transition-stage-v1" ||
                   frozen.GetValueOrDefault("--stop-after") is not ("hwir" or "rtl")
                 : frozen.GetValueOrDefault("--result-format") is not ("scalar-stage-v2" or "elastic-v2") ||
                 frozen.GetValueOrDefault("--stop-after") is not ("bir" or "architecture" or "schedule" or "hwir" or "rtl") ||
@@ -151,17 +266,61 @@ public sealed partial class CSharpHlsCompileService
 
                 var retained = new HardwareBridgeStageRetention(engine, approved.Project, issued.Run)
                 {
-                    ApprovedScalarRequestSha256 = approved.RequestSha256
+                    ApprovedScalarRequestSha256 = approved.RequestSha256,
+#if BRIDGE_PROTECTED_DEPLOYMENT_V1
+                    CheckInputs = inputs.CheckLive,
+#endif
+                    ApprovedTargetFramework = approved.TargetFramework,
+                    ApprovedConfiguration = approved.Configuration
                 };
-                var result = await CompileCoreAsync(new(string.Empty, issued.RequestSha256, workspace, frozen)
-                    { OwnedSchedule = schedule },
-                    issued.RequestBytes, retained, token).ConfigureAwait(false);
+                // Long managed work can outlive a workspace lease between stage-store operations.
+                // Join renewal before releasing the run, including on cancellation and backend failure.
+                using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token);
+                async Task MaintainLeaseAsync()
+                {
+                    try
+                    {
+                        using var timer = new PeriodicTimer(TimeSpan.FromMinutes(15));
+                        while (await timer.WaitForNextTickAsync(lifetime.Token).ConfigureAwait(false))
+                        {
+                            retained.CheckInputs?.Invoke();
+                            engine.RenewLease(issued.Run, lifetime.Token);
+                        }
+                    }
+                    catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+                    catch
+                    {
+                        lifetime.Cancel();
+                        throw;
+                    }
+                }
+                var renewal = MaintainLeaseAsync();
+                CSharpHlsCompileResponse result;
+                try
+                {
+                    result = await CompileCoreAsync(new(string.Empty, issued.RequestSha256, workspace, frozen)
+                        { OwnedSchedule = schedule }, issued.RequestBytes, retained, lifetime.Token).ConfigureAwait(false);
+                }
+                finally
+                {
+                    lifetime.Cancel();
+                    await renewal.ConfigureAwait(false);
+                }
+#if BRIDGE_PROTECTED_DEPLOYMENT_V1
+                if (retained.Unconfirmed is { } uncertain) throw uncertain;
+#endif
+                token.ThrowIfCancellationRequested();
                 if (result.Outcome is CompilerOutcome.CandidateOnly or CompilerOutcome.BackendFailed)
                 {
+                    var identity = new ReopenedProjectIdentity(issued.Run.RunId, approvedRevision, approved);
+                    var receipt = FreezeReopenedStage(result, identity, issued.RequestSha256, transitionPin,
+                        frozen["--result-format"], frozen["--stop-after"]);
                     engine.RenewLease(issued.Run, token);
                     if (engine.ReadProjectPin(approved.Project.ProjectId, token).Retention != approved.Project)
                         return Refuse("Stale");
-                    return result with { ReopenedProject = new(issued.Run.RunId, approvedRevision, approved) };
+                    token.ThrowIfCancellationRequested();
+                    retained.CheckInputs?.Invoke();
+                    return result with { ReopenedProject = identity, ReopenedStage = receipt };
                 }
                 return result;
             }
@@ -172,6 +331,22 @@ public sealed partial class CSharpHlsCompileService
             return new(CompilerOutcome.Cancelled, JsonSerializer.Serialize(new
                 { status = "Cancelled", publication = "NotRun", verification = "NotRun" }), true);
         }
+#if BRIDGE_PROTECTED_DEPLOYMENT_V1
+        catch (CoreHlsAdvanceUncertainException uncertain)
+        {
+            CoreHlsProjectPinV1? current = null;
+            try { current = engine.ReadProjectPin(approvedRevision.ProjectId, token); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException
+                or InvalidOperationException or OperationCanceledException or CryptographicException) { }
+            return Refuse("AuthorityUnavailable") with
+            {
+                UnconfirmedAdvance = new(uncertain.ProposedGeneration, uncertain.ProposedLedgerSha256, current,
+                    current is not null && current.ProjectId == approvedRevision.ProjectId &&
+                    current.Generation == uncertain.ProposedGeneration &&
+                    current.LedgerSha256 == uncertain.ProposedLedgerSha256 && current.Retention == approved.Project)
+            };
+        }
+#endif
         catch (CoreHlsPinConflictException conflict)
         {
             // Only the owner may approve a new revision. Preserve the strict Studio v1 envelope.
@@ -184,6 +359,44 @@ public sealed partial class CSharpHlsCompileService
         { return Refuse("AuthorityUnavailable"); }
         catch (Exception ex) when (ex is ArgumentException or JsonException or CryptographicException)
         { return Refuse("Untrusted"); }
+    }
+
+    private static ReopenedStageReceiptV1 FreezeReopenedStage(CSharpHlsCompileResponse response,
+        ReopenedProjectIdentity identity, string request, string? transition, string format, string stop)
+    {
+        if (response.Publication != PublicationOutcome.NotRun || response.Payload is not { Length: > 0 } payload ||
+            Encoding.UTF8.GetByteCount(payload) > CSharpHlsProducerReceiptContractV1.MaximumBytes)
+            throw new InvalidDataException("Expected a bounded unpublished stage.");
+        bool failed = response.Outcome == CompilerOutcome.BackendFailed;
+        var (invocation, snapshot, hwir, rtl) = (response.StageResult, response.TransitionStage, response.ElasticResult) switch
+        {
+            ({ } s, null, null) when (format == "scalar-stage-v2" || format == "elastic-v2" && failed) &&
+                transition is null && s.RequestSha256 == request && s.Outcome == response.Outcome &&
+                s.RequestedStage.ToString().ToLowerInvariant() == stop && s.PartialHwir == failed =>
+                (s.Invocation, s.SnapshotSha256, s.HwirSha256, s.RtlSha256),
+            (null, { } t, null) when format == "transition-stage-v1" && transition == request &&
+                t.RequestSha256 == request && t.Outcome == response.Outcome && t.ManifestSha256 is null &&
+                (t.Profile.PartialHwir is not null) == failed =>
+                (t.Invocation, t.SnapshotSha256, t.HwirSha256, t.Profile.Candidate?.RtlSha256),
+            (null, null, { Candidate: var e }) when format == "elastic-v2" && !failed &&
+                transition is null && e.RequestSha256 == request && stop == "rtl" =>
+                (e.Invocation, e.SnapshotSha256, e.CoreHwirSha256, e.CoreRtlSha256),
+            _ => throw new InvalidDataException("Reopened stage differs from its approved route.")
+        };
+        if (invocation == Guid.Empty || !Digest(snapshot) || failed && stop != "rtl" ||
+            (stop is "hwir" or "rtl") != (hwir is not null) || hwir is not null && !Digest(hwir) ||
+            (stop == "rtl" && !failed) != (rtl is not null) || rtl is not null && !Digest(rtl))
+            throw new InvalidDataException("Inconsistent reopened artifact lineage.");
+        var bytes = Encoding.UTF8.GetBytes(payload);
+        var composition = response.StageResult?.PhysicalBindings?.EncodeComposition();
+        return new ReopenedStageReceiptV1(identity.RunId, identity.ApprovedRevision, identity.Inputs, request, transition,
+            format, stop, invocation, snapshot, response.Outcome.ToString(), hwir, rtl, failed,
+            Sha(bytes), Convert.ToBase64String(bytes))
+        {
+            CompositionSha256 = composition is null ? null : Sha(composition),
+            CompositionBytes = composition?.Length,
+            CompositionBase64 = composition is { Length: <= 96 * 1024 } ? Convert.ToBase64String(composition) : null
+        };
     }
 }
 #endif

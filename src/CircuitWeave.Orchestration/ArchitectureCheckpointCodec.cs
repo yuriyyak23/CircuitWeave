@@ -50,18 +50,25 @@ internal static class ArchitectureCheckpointCodec
         private sealed record Entry(PreparedHardwareSchedule Plan, byte[] Bytes);
         private Entry? last;
 
-        // Publish the plan and its encoding as one immutable pair. Concurrent
-        // misses may encode independently, but never observe a mismatched hit.
+        // A batch may have several concurrent variants of the same prepared
+        // plan. Only those sharing the exact plan wait for its encoding.
+        private readonly System.Runtime.CompilerServices.ConditionalWeakTable<PreparedHardwareSchedule, object> gates = new();
         internal byte[] EncodeArchitecture(PreparedHardwareSchedule plan, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             var hit = Volatile.Read(ref last);
             if (hit is not null && ReferenceEquals(hit.Plan, plan)) return hit.Bytes;
-            var encoded = Encode(plan);
-            token.ThrowIfCancellationRequested();
-            if (encoded.Length <= 16 * 1024 * 1024)
-                Volatile.Write(ref last, new Entry(plan, encoded));
-            return encoded;
+            lock (gates.GetValue(plan, static _ => new object()))
+            {
+                token.ThrowIfCancellationRequested();
+                hit = Volatile.Read(ref last);
+                if (hit is not null && ReferenceEquals(hit.Plan, plan)) return hit.Bytes;
+                var encoded = Encode(plan);
+                token.ThrowIfCancellationRequested();
+                if (encoded.Length <= 16 * 1024 * 1024)
+                    Volatile.Write(ref last, new Entry(plan, encoded));
+                return encoded;
+            }
         }
     }
 

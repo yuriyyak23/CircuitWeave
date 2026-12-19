@@ -405,7 +405,10 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
         internal readonly CompilerStageGraph Prefix = SemanticStages(graph);
         internal readonly ArchitectureCheckpointCodec.BatchEncoding Encoding = new();
         private byte[]? payload;
-        internal byte[] Payload => LazyInitializer.EnsureInitialized(ref payload, () => EncodeBir(Semantic.Value));
+        private object? payloadGate;
+        private bool payloadReady;
+        internal byte[] Payload => LazyInitializer.EnsureInitialized(ref payload, ref payloadReady, ref payloadGate,
+            () => EncodeBir(Semantic.Value))!;
     }
 
     private static byte[] EncodeBir(byte[] semantic) => JsonSerializer.SerializeToUtf8Bytes(
@@ -795,7 +798,11 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                     new Checkpoint(certificate, null, null, null, Semantic: semantic, Architecture: architecture,
                         ArchitectureInputs: architectureInputs), CheckpointOptions), token);
             var physicalBindings = plan.DescribeBindings(stages, prepared.Projection, prepared.Problem,
-                certificate, clock, request.DedicatedForwarding, token);
+                certificate, clock, request.DedicatedForwarding, token) with
+            {
+                Roots = HardwareSchedulingStages.DescribeRoots(graph, prepared, plan, token),
+                ConditionalUnits = prepared.ConditionalUnits
+            };
             if (request.StopAfter == CompilerStep.Schedule)
                 return Partial(certificate, prepared.Roots, prepared.ConditionalUnits, physicalBindings);
             var materialization = CompilerStageGraph.Hash("fixed-materialization/v1", new

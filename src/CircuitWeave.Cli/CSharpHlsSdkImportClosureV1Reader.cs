@@ -81,7 +81,9 @@ internal static class CSharpHlsSdkImportClosureV1Reader
             }
         }
 
-        Dictionary<string, (long Length, string Sha)> pins = new(PathComparer);
+        // HB rejects physical aliases but joins every referenced path with exact wire spelling.
+        var physicalPaths = new HashSet<string>(PathComparer);
+        Dictionary<string, (long Length, string Sha)> pins = new(StringComparer.Ordinal);
         JsonElement files = root.GetProperty("files");
         if (files.ValueKind != JsonValueKind.Array || files.GetArrayLength() > 20000)
             throw new InvalidDataException("Invalid SDK closure file inventory.");
@@ -93,12 +95,12 @@ internal static class CSharpHlsSdkImportClosureV1Reader
             long length = row.GetProperty("byteLength").GetInt64();
             string sha = Text(row, "sha256");
             if (length is < 0 or > 128L * 1024 * 1024 || (total += length) > MaximumInventoryBytes ||
-                !IsDigest(sha) || !pins.TryAdd(path, (length, sha)))
+                !IsDigest(sha) || !physicalPaths.Add(path) || !pins.TryAdd(path, (length, sha)))
                 throw new InvalidDataException("Duplicate or malformed closure file pin.");
         }
         if (root.GetProperty("verifiedFileCount").GetInt32() != pins.Count)
             throw new InvalidDataException("Closure file count differs from its inventory.");
-        Dictionary<string, (long Length, string Sha)> manifestPins = new(PathComparer);
+        Dictionary<string, (long Length, string Sha)> manifestPins = new(StringComparer.Ordinal);
         foreach (JsonElement row in manifest.GetProperty("pins").EnumerateArray())
         {
             RequireObject(row, "path", "byteLength", "sha256");
@@ -178,7 +180,7 @@ internal static class CSharpHlsSdkImportClosureV1Reader
                 throw new InvalidDataException("Duplicate or excess exact project instance.");
         foreach (var (path, node) in nodeByPath)
         {
-            if (!graphNodes.TryGetValue(path, out var observed) ||
+            if (!graphNodes.TryGetValue(path, out var observed) || Text(observed, "project") != path ||
                 !DictionaryEqual(node.GetProperty("globalProperties"), observed.GetProperty("globalProperties")))
                 throw new InvalidDataException("Graph and closure node disagree.");
             RequireObject(observed, "id", "project", "globalProperties", "properties", "compileFiles",
@@ -371,6 +373,8 @@ internal static class CSharpHlsSdkImportClosureV1Reader
                 if (file.ValueKind != JsonValueKind.String || !sources.Remove(file.GetString()!, out string? digest) ||
                     !inventory.TryGetValue(file.GetString()!, out string? pinned) || pinned != digest)
                     throw new InvalidDataException("Evaluated Compile input is missing, duplicated or stale.");
+            if (sources.Count != 0)
+                throw new InvalidDataException("Captured Compile inputs remain outside the evaluated project inventory.");
         }
         // Match every incoming project edge to the captured child instance.
         // Equal file hashes do not establish which parent selected the project.
@@ -536,6 +540,7 @@ internal static class CSharpHlsSdkImportClosureV1Reader
             throw new InvalidDataException("Missing or oversized runtime inventory.");
         var paths = new HashSet<string>(PathComparer);
         HashSet<string> identities = new(StringComparer.Ordinal);
+        var moduleIds = new HashSet<Guid>();
         foreach (JsonElement assembly in assemblies.EnumerateArray())
         {
             RequireObject(assembly, "identity", "mvid", "path", "sha256");
@@ -543,7 +548,8 @@ internal static class CSharpHlsSdkImportClosureV1Reader
             if (!pins.TryGetValue(path, out var pin) || pin.Sha != Text(assembly, "sha256") ||
                 !paths.Add(path) || string.IsNullOrWhiteSpace(Text(assembly, "identity")) ||
                 !identities.Add(Text(assembly, "identity")) ||
-                !Guid.TryParseExact(Text(assembly, "mvid"), "D", out var mvid) || mvid == Guid.Empty)
+                !Guid.TryParseExact(Text(assembly, "mvid"), "D", out var mvid) || mvid == Guid.Empty ||
+                !moduleIds.Add(mvid))
                 throw new InvalidDataException("Runtime assembly identity is unpinned or ambiguous.");
         }
     }
@@ -726,15 +732,15 @@ internal static class CSharpHlsSdkImportClosureV1Reader
     private static string Text(JsonElement value, string name) =>
         value.TryGetProperty(name, out JsonElement item) && item.ValueKind == JsonValueKind.String
             ? item.GetString()! : throw new InvalidDataException("Missing string field " + name + ".");
-    private static string CanonicalPath(string path) => Path.IsPathFullyQualified(path) &&
+    private static string CanonicalPath(string path) => !path.Any(char.IsControl) && Path.IsPathFullyQualified(path) &&
         Path.GetFullPath(path) == path ? path : throw new InvalidDataException("Path is not canonical and absolute.");
-    private static bool PathEquals(string a, string b) => PathComparer.Equals(a, b);
+    private static bool PathEquals(string a, string b) => string.Equals(a, b, StringComparison.Ordinal);
     private static bool IsUnder(string root, string path) =>
         path.StartsWith(Path.TrimEndingDirectorySeparator(root) + Path.DirectorySeparatorChar,
             OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
     private static bool IsDigest(string value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigitLower);
     private static void Match(string actual, string expected, string label)
-    { if (!string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException(label + " mismatch."); }
+    { if (!string.Equals(actual, expected, StringComparison.Ordinal)) throw new InvalidDataException(label + " mismatch."); }
     private static void CheckDigest(ReadOnlySpan<byte> bytes, string expected, string label)
     {
         if (!IsDigest(expected) || !CryptographicOperations.FixedTimeEquals(

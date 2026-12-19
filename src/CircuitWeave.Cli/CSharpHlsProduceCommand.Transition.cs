@@ -134,8 +134,10 @@ public sealed partial class CSharpHlsCompileService
         return root.Clone();
     }
 
-    private static void CommitVariantSet(string path, byte[] manifest, CancellationToken token)
+    private static void CommitVariantSet(string path, byte[] manifest, string? previousSet, CancellationToken token)
     {
+        using var commitLock = StudioSnapshotPublisher.AcquireCommitLock(Path.GetDirectoryName(path)!);
+        CSharpHlsOpenRamVariantsCommand.ValidatePending(path, manifest, token);
         string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         bool owned = false;
         try
@@ -147,7 +149,10 @@ public sealed partial class CSharpHlsCompileService
                 stream.Flush(flushToDisk: true);
             }
             token.ThrowIfCancellationRequested();
-            File.Move(temporary, path, overwrite: true);
+            if (previousSet is not null)
+                _ = CSharpHlsOpenRamVariantsCommand.ReadPinned(path, previousSet, 8 * 1024 * 1024);
+            token.ThrowIfCancellationRequested();
+            File.Move(temporary, path, overwrite: previousSet is not null);
             owned = false;
         }
         finally

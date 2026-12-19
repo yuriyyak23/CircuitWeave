@@ -145,7 +145,7 @@ internal sealed class TransactionHelperFlow
                 bound = condition.LeftOperand;
             }
             else throw new InvalidDataException("Expected a bounded int helper induction.");
-            // A masked formal bounds the trip count only while its value is
+            // A promoted or masked formal bounds the trip count only while its value is
             // invariant across iterations. By-value parameters can be assigned.
             runtime = !bound.ConstantValue.HasValue;
             // A nonnegative mask proves [0, mask] for every signed input.
@@ -155,7 +155,7 @@ internal sealed class TransactionHelperFlow
             int end = bound switch
             {
                 { ConstantValue: { HasValue: true, Value: int limit } } => limit,
-                _ when TransactionFsmBir.TryMaskedBound(bound, out int mask) => descending ? 0 : mask,
+                _ when TransactionFsmBir.FormalRange(bound) is { } range => descending ? range.Minimum : range.Maximum,
                 _ => throw new InvalidDataException("Unproved helper loop upper bound.")
             };
             // Count in the direction of travel. The last latch executes even
@@ -166,7 +166,9 @@ internal sealed class TransactionHelperFlow
             long exit = first + trips * stride;
             // Each trip costs at least its latch. Plan charges all body,
             // predicate and nested expansion sites against the same budget.
-            if (trips >= expansionBudget || exit is < int.MinValue or > int.MaxValue)
+            if (exit is < int.MinValue or > int.MaxValue)
+                throw new InvalidDataException("Helper latch can overflow Int32.");
+            if (trips >= expansionBudget)
                 throw new InvalidDataException("Helper induction exceeds expansion limit.");
             // The receiver binder expects an ascending half-open interval.
             long last = exit - stride;
@@ -232,14 +234,12 @@ internal sealed class TransactionHelperFlow
         TransactionHelperFlow Plan(IEnumerable<IOperation> statements, int depth)
         {
             if (depth > 64) throw new InvalidDataException("Transaction helper control exceeds the nesting limit.");
-            var ordered = statements.SelectMany(Flatten).Take(remaining + 1).ToArray();
             var steps = ImmutableArray.CreateBuilder<(IOperation, Split?)>();
             bool canFallThrough = true;
-            for (int i = 0; i < ordered.Length; i++)
+            foreach (var op in statements.SelectMany(Flatten))
             {
                 token.ThrowIfCancellationRequested();
                 if (--remaining < 0) throw new InvalidDataException("Cyclic helper expansion budget exceeded.");
-                var op = ordered[i];
                 if (op is IForLoopOperation iteration)
                 {
                     // Reuse the ordinary split/phi and retired-path machinery.

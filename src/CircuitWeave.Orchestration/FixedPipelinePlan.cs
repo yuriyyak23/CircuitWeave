@@ -23,6 +23,20 @@ public sealed record FixedBindingReport(string ArchitectureStageSha256, string S
     ImmutableArray<FixedOperationBinding> Operations, ImmutableArray<ScheduleDependence> Dependencies,
     ImmutableArray<FixedRegisterBinding> Forwarding, ImmutableArray<string> OutputValues)
 {
+    // Preserve fixed-bindings/v1 byte identity. The extended projection has its own explicit encoder.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public ImmutableArray<ScheduledRootImplementation> Roots { get; internal init; } = [];
+    [System.Text.Json.Serialization.JsonIgnore]
+    public ImmutableArray<ConditionalUnitBinding> ConditionalUnits { get; internal init; } = [];
+
+    public byte[] EncodeComposition()
+    {
+        if (Roots.IsDefaultOrEmpty) throw new InvalidDataException("Missing admitted root mapping.");
+        return System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
+            new { schema = "circuitweave.fixed-bindings/v2", bindings = this, roots = Roots, conditionalUnits = ConditionalUnits },
+            System.Text.Json.JsonSerializerOptions.Web);
+    }
+
     public byte[] Encode() => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(
         new { schema = "circuitweave.fixed-bindings/v1", bindings = this }, System.Text.Json.JsonSerializerOptions.Web);
 }

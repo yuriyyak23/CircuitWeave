@@ -110,6 +110,8 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
 
         internal ImmutableDictionary<string, int> FieldOrdinals { get; } = Boundary.StateTargets
             .Select((t, i) => (t.Id, i)).ToImmutableDictionary(pair => pair.Id, pair => pair.i, StringComparer.Ordinal);
+        internal ImmutableDictionary<string, BehavioralMemoryRegionTarget> Targets { get; } =
+            Boundary.MemoryTargets.ToImmutableDictionary(t => t.Id, StringComparer.Ordinal);
         internal IRamTransactionState Reset() => new TransactionState(this, null, 0, false, 0, Initial, [], null, null,
             Boundary.StateTargets.ToImmutableDictionary(t => t.Id, t => t.InitialBits!.Value, StringComparer.Ordinal));
     }
@@ -222,24 +224,38 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 }
 
                 var effect = order.Effects[position];
-                var target = boundary.MemoryTargets.Single(t => t.Id == effect.TargetId);
+                var target = Program.Targets[effect.TargetId];
                 var bank = banks[target.Id];
+                // A guarded access advances the memory version even when no
+                // address is accessed. An inactive address may be out of range.
+                bool active = effect switch
+                {
+                    BehavioralMemoryReadOperation r => r.GuardValueId is null || Read(r.GuardValueId) != 0,
+                    BehavioralMemoryWriteOperation w => w.GuardValueId is null || Read(w.GuardValueId) != 0,
+                    _ => throw new InvalidDataException("Transaction guards require explicit CFG edges.")
+                };
+                if (effect.InputVersion != bank.SsaVersion)
+                    throw new InvalidDataException("Invalid transaction memory version.");
+                if (!active)
+                {
+                    if (effect is BehavioralMemoryReadOperation held)
+                        Define(held.ResultValueId, target.ElementType, Read(held.HoldValueId!));
+                    else if (effect is BehavioralMemoryWriteOperation skipped)
+                        banks[target.Id] = bank with { SsaVersion = skipped.OutputVersion };
+                    continue;
+                }
                 ulong index = Read(effect.IndexValueId);
-                if (effect.InputVersion != bank.SsaVersion || index >= (ulong)bank.Elements.Length)
+                if (index >= (ulong)bank.Elements.Length)
                     throw new InvalidDataException("Invalid transaction memory version or address.");
                 // Each source read observes its exact SSA input, including earlier writes in this block.
                 switch (effect)
                 {
                     case BehavioralMemoryReadOperation read:
-                        Define(read.ResultValueId, target.ElementType,
-                            read.GuardValueId is { } predicate && Read(predicate) == 0
-                                ? Read(read.HoldValueId!) : bank.Elements[(int)index]);
+                        Define(read.ResultValueId, target.ElementType, bank.Elements[(int)index]);
                         break;
                     case BehavioralMemoryWriteOperation write:
-                        bool enabled = write.GuardValueId is null || Read(write.GuardValueId) != 0;
-                        banks[target.Id] = enabled ? new(write.OutputVersion, checked(bank.Writes + 1),
-                            bank.Elements.SetItem((int)index, checked((byte)Read(write.ValueId)))) :
-                            bank with { SsaVersion = write.OutputVersion };
+                        banks[target.Id] = new(write.OutputVersion, checked(bank.Writes + 1),
+                            bank.Elements.SetItem((int)index, checked((byte)Read(write.ValueId))));
                         break;
                     default:
                         throw new InvalidDataException("Transaction guards require explicit CFG edges.");

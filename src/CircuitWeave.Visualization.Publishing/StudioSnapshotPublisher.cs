@@ -34,6 +34,23 @@ public sealed class StudioSnapshotPublisher(
     private const int MaxTotal = 128 * 1024 * 1024;
     private const int MaxSupplements = 128;
 
+    /// <summary>Serialize stable pointer commits in one workspace, including RAM variant sets.</summary>
+    public static IDisposable AcquireCommitLock(string workspaceRoot)
+    {
+        if (!Path.IsPathFullyQualified(workspaceRoot) || !Directory.Exists(workspaceRoot))
+            throw Refuse("Missing publication workspace.");
+        var root = new DirectoryInfo(workspaceRoot);
+        for (var parent = root; parent is not null; parent = parent.Parent)
+            if ((parent.Attributes & FileAttributes.ReparsePoint) != 0)
+                throw Refuse("Linked publication workspace.");
+        string path = Path.Combine(root.FullName, ".studio-publish.lock");
+        if (new FileInfo(path).LinkTarget is not null || File.Exists(path) &&
+            (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+            throw Refuse("A linked publisher lock file is forbidden.");
+        // Keep the inode in place so crash recovery does not race another opener.
+        return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+    }
+
     public Task<StudioPublicationReceipt> PublishAsync(
         StudioCompilerPublicationRequest request, string workspaceRoot,
         CancellationToken cancellationToken = default) =>
@@ -261,6 +278,9 @@ public sealed class StudioSnapshotPublisher(
                 a with { RelativePath = relativeFolder + "/" + a.RelativePath }).ToArray()
         };
         byte[] currentManifestBytes = StudioVisualizationJson.Serialize(currentManifest);
+        if (currentManifestBytes.Length > StudioCurrentSnapshotIntegrity.MaxManifestBytes ||
+            snapshotManifestBytes.Length > StudioCurrentSnapshotIntegrity.MaxManifestBytes)
+            throw Refuse("Published manifests must fit the restart reader budget.");
 
         if (string.IsNullOrWhiteSpace(workspaceRoot) ||
             !Path.IsPathFullyQualified(workspaceRoot) ||
@@ -276,8 +296,7 @@ public sealed class StudioSnapshotPublisher(
             throw Refuse("A linked snapshots directory is forbidden.");
         Directory.CreateDirectory(snapshotsRoot);
 
-        string lockPath = Path.Combine(root.FullName, ".studio-publish.lock");
-        FileStream? publishLock = null;
+        IDisposable? publishLock = null;
         string? stagingDirectory = null;
         string? temporaryManifest = null;
         try
@@ -286,20 +305,16 @@ public sealed class StudioSnapshotPublisher(
             // crash: stale lock-file bytes do not permanently deny publication.
             // Keep this inode in place (never unlink a lock that another
             // process may already have opened).
-            if (File.Exists(lockPath) &&
-                (File.GetAttributes(lockPath) & FileAttributes.ReparsePoint) != 0)
-                throw Refuse("A linked publisher lock file is forbidden.");
-            publishLock = new FileStream(lockPath, FileMode.OpenOrCreate,
-                FileAccess.ReadWrite, FileShare.None);
+            publishLock = AcquireCommitLock(root.FullName);
             CleanupAbandonedStaging(root.FullName);
             string current = Path.Combine(root.FullName, "studio.project.json");
+            byte[]? previousPointer = null;
             if (File.Exists(current))
             {
                 if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
                     throw Refuse("Existing manifest must not be a symlink.");
-                byte[] bytes = await File.ReadAllBytesAsync(current, cancellationToken);
-                if (bytes.Length > 4 * 1024 * 1024)
-                    throw Refuse("Existing project manifest exceeds 4 MiB.");
+                byte[] bytes = await StudioCurrentSnapshotIntegrity.ReadManifestAsync(current, cancellationToken);
+                previousPointer = bytes;
                 if (request.ExpectedManifestSha256 is not null &&
                     Sha(bytes) != request.ExpectedManifestSha256)
                     throw Refuse("CWSP1307: Stale project pointer (CAS digest mismatch).");
@@ -385,8 +400,16 @@ public sealed class StudioSnapshotPublisher(
                 output.Flush(flushToDisk: true);
             }
             cancellationToken.ThrowIfCancellationRequested();
-            // The Studio file watcher sees only fully materialized snapshots.
-            File.Move(temporaryManifest, current, overwrite: true);
+            // A callback or external writer may have changed the pointer while
+            // the new snapshot was staged. Never overwrite an unexpected creation.
+            if (previousPointer is not null)
+            {
+                var latest = await StudioCurrentSnapshotIntegrity.ReadManifestAsync(current, cancellationToken);
+                if (!latest.AsSpan().SequenceEqual(previousPointer))
+                    throw Refuse("CWSP1307: Project pointer changed during publication.");
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            File.Move(temporaryManifest, current, overwrite: previousPointer is not null);
             temporaryManifest = null;
             return result;
         }

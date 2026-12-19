@@ -72,10 +72,8 @@ public sealed class StudioCompilationPublicationService(
             {
                 if ((File.GetAttributes(manifest) & FileAttributes.ReparsePoint) != 0)
                     return new(null, null, "CWSP0902: Existing Studio pointer is a symlink.");
-                byte[] current = await File.ReadAllBytesAsync(manifest, cancellationToken)
+                byte[] current = await StudioCurrentSnapshotIntegrity.ReadManifestAsync(manifest, cancellationToken)
                     .ConfigureAwait(false);
-                if (current.Length > 4 * 1024 * 1024)
-                    return new(null, null, "CWSP0902: Oversized existing Studio pointer.");
                 pointerDigest = Sha(current);
             }
             else

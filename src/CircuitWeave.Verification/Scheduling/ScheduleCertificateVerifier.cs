@@ -138,7 +138,8 @@ public static class ScheduleCertificateVerifier
         Dictionary<string, ScheduleAssignment> assignments = new(StringComparer.Ordinal);
         foreach (ScheduleAssignment? assignment in certificate.Assignments)
         {
-            if (assignment is null || !operations.TryGetValue(assignment.OperationId, out ScheduleOperationProfile? operation))
+            if (assignment is null || !Identity(assignment.OperationId) ||
+                !operations.TryGetValue(assignment.OperationId, out ScheduleOperationProfile? operation))
                 return Refuse("Assignment identity, start cycle, resource binding, or uniqueness is invalid.");
             if (assignment.StartCycle is < 0 or > MaxStartCycle ||
                 assignment.ResourceId != operation.RequiredResourceId ||
@@ -153,7 +154,8 @@ public static class ScheduleCertificateVerifier
 
         foreach (ScheduleDependence? dependence in problem.Dependences)
         {
-            if (dependence is null || !operations.TryGetValue(dependence.ProducerId, out ScheduleOperationProfile? producer) ||
+            if (dependence is null || !Identity(dependence.ProducerId) || !Identity(dependence.ConsumerId) ||
+                !operations.TryGetValue(dependence.ProducerId, out ScheduleOperationProfile? producer) ||
                 !operations.ContainsKey(dependence.ConsumerId) || dependence.MinimumSeparationCycles < 0 ||
                 dependence.IterationDistance < 0 || !Enum.IsDefined(dependence.Kind) ||
                 dependence.Kind == ScheduleDependenceKind.EffectOrder && dependence.MinimumSeparationCycles < 1 ||

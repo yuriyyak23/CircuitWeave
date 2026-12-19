@@ -100,34 +100,96 @@ public sealed partial class BoundedRoslynHardwareFrontend
     {
         extent = 0;
         var local = address.Local;
-        if (local.Type.SpecialType != SpecialType.System_Int32 || local.RefKind != RefKind.None ||
-            local.DeclaringSyntaxReferences is not [var site] || site.SyntaxTree != address.Syntax.SyntaxTree ||
-            site.GetSyntax(token) is not Microsoft.CodeAnalysis.CSharp.Syntax.VariableDeclaratorSyntax
-                { Parent.Parent: Microsoft.CodeAnalysis.CSharp.Syntax.ForStatementSyntax loop } ||
-            (update is null ? !loop.Statement.Span.Contains(address.Syntax.Span) :
-                loop.Incrementors is not [var latch] || update.Syntax.SyntaxTree != latch.SyntaxTree ||
-                update.Syntax.Span != latch.Span || !Behavioral.TransactionFsmBir.IsUnitStep(update, local))) return false;
-
-        var model = compilation.GetSemanticModel(site.SyntaxTree);
-        if (model.GetOperation(loop, token) is not IForLoopOperation
-            {
-                Before: [IVariableDeclarationGroupOperation { Declarations: [ { Declarators: [var init] } ] }],
-                Condition: IBinaryOperation comparison,
-                AtLoopBottom: [IExpressionStatementOperation { Operation: var step } ]
-            } || init.Initializer?.Value.ConstantValue is not { HasValue: true, Value: 0 } ||
-            !SymbolEqualityComparer.Default.Equals(init.Symbol, local) ||
-            Behavioral.TransactionFsmBir.Comparison(comparison) is not { Counter: ILocalReferenceOperation left } ||
-            !SymbolEqualityComparer.Default.Equals(left.Local, local) ||
-            !Behavioral.TransactionFsmBir.IsUnitStep(step, local)) return false;
-
-        var flow = model.AnalyzeDataFlow(loop.Statement);
-        if (flow is not { Succeeded: true } || flow.WrittenInside.Contains(local, SymbolEqualityComparer.Default))
+        if (local.Type.SpecialType != SpecialType.System_Int32 || local.RefKind != RefKind.None)
             return false;
-        var header = blocks.SingleOrDefault(b => b.BranchValue is IBinaryOperation condition &&
-            condition.Syntax.SyntaxTree == comparison.Syntax.SyntaxTree && condition.Syntax.Span == comparison.Syntax.Span);
-        if (header is null) return false;
-        extent = Behavioral.TransactionFsmBir.SourceMaximum(blocks, header, token);
-        return extent > 0;
+        static IEnumerable<IOperation> Walk(IOperation op)
+        {
+            yield return op;
+            foreach (var child in op.ChildOperations)
+                foreach (var nested in Walk(child)) yield return nested;
+        }
+        var edges = blocks.SelectMany(b => new[] { b.FallThroughSuccessor, b.ConditionalSuccessor }
+            .Where(e => e?.Destination is { } d && d.Ordinal <= b.Ordinal)
+            .Select(e => (From: b, Edge: e!))).ToArray();
+        if (edges is not [var edge] || edge.Edge.Semantics != ControlFlowBranchSemantics.Regular ||
+            edge.Edge.Destination is not { } header ||
+            Behavioral.TransactionFsmBir.Comparison(header.BranchValue) is not { Counter: ILocalReferenceOperation counter } roles ||
+            !SymbolEqualityComparer.Default.Equals(counter.Local, local)) return false;
+        var pre = header.Predecessors.Where(p => p.Source != edge.From).ToArray();
+        if (pre is not [var predecessor]) return false;
+        bool Same(IOperation op) => op is ILocalReferenceOperation r &&
+            SymbolEqualityComparer.Default.Equals(r.Local, local);
+        foreach (var reference in blocks.SelectMany(b => b.Operations.SelectMany(Walk)
+            .Concat(b.BranchValue is { } branch ? Walk(branch) : [])).Where(Same))
+        {
+            // Ref arguments, captures and ref assignments can mutate the counter
+            // outside the two explicit definitions checked below.
+            if (reference.Syntax.Ancestors().Any(node => node is Microsoft.CodeAnalysis.CSharp.Syntax.AnonymousFunctionExpressionSyntax or Microsoft.CodeAnalysis.CSharp.Syntax.LocalFunctionStatementSyntax) ||
+                reference.Parent is IArgumentOperation { Parameter.RefKind: not RefKind.None } ||
+                reference.Parent is ISimpleAssignmentOperation { IsRef: true }) return false;
+        }
+        var writes = blocks.SelectMany(b => b.Operations.SelectMany(Walk).Where(op =>
+            op is IAssignmentOperation a && Same(a.Target) ||
+            op is IIncrementOrDecrementOperation inc && Same(inc.Target) ||
+            op is IVariableDeclaratorOperation decl && SymbolEqualityComparer.Default.Equals(decl.Symbol, local))
+            .Select(op => (Block: b, Op: op))).ToArray();
+        int Initial(IOperation op) => op switch
+        {
+            IVariableDeclaratorOperation d when d.Initializer?.Value.ConstantValue is { HasValue: true, Value: int n } => n,
+            ISimpleAssignmentOperation a when a.Value.ConstantValue is { HasValue: true, Value: int n } => n,
+            _ => -1
+        };
+        var init = writes.Where(w => w.Block == predecessor.Source && Initial(w.Op) >= 0).ToArray();
+        var steps = writes.Where(w => w.Block == edge.From &&
+            Behavioral.TransactionFsmBir.SignedStride(w.Op, local) != 0 &&
+            w.Op.Parent is IExpressionStatementOperation).ToArray();
+        if (init is not [var initial] || steps is not [var step] || writes.Length != 2 ||
+            update is not null && (update.Syntax.SyntaxTree != step.Op.Syntax.SyntaxTree ||
+                update.Syntax.Span != step.Op.Syntax.Span)) return false;
+        var addressBlock = blocks.FirstOrDefault(b => b.Operations.SelectMany(Walk)
+            .Concat(b.BranchValue is { } branch ? Walk(branch) : []).Any(op =>
+                op.Syntax.SyntaxTree == address.Syntax.SyntaxTree && op.Syntax.Span == address.Syntax.Span));
+        if (addressBlock is null) return false;
+        // Roslyn may coalesce the body and the latch. A standalone update
+        // is itself being checked here, or the address must precede it.
+        if (addressBlock == edge.From && update is null &&
+            !addressBlock.Operations.TakeWhile(op => !ReferenceEquals(op, step.Op.Parent))
+                .SelectMany(Walk).Any(op => ReferenceEquals(op, address))) return false;
+        // The compared counter can equal the exclusive bound on the final
+        // header visit. Prove the access is reachable only after the continuing
+        // edge and before the latch, even through branches or early exits.
+        if (header.BranchValue is not { } predicate ||
+            Behavioral.TransactionFsmBir.Comparison(predicate) is null) return false;
+        // Determine the comparison's true destination using Roslyn's condition polarity.
+        var trueEdge = header.ConditionKind == ControlFlowConditionKind.WhenTrue
+            ? header.ConditionalSuccessor : header.FallThroughSuccessor;
+        if (trueEdge?.Destination is not { } trueBlock ||
+            trueBlock.Ordinal <= header.Ordinal || addressBlock.Ordinal <= header.Ordinal ||
+            addressBlock.Ordinal > edge.From.Ordinal) return false;
+        var reachable = new HashSet<BasicBlock>();
+        var pending = new Stack<BasicBlock>();
+        pending.Push(blocks[0]);
+        while (pending.TryPop(out var current))
+        {
+            token.ThrowIfCancellationRequested();
+            if (!reachable.Add(current)) continue;
+            if (current == addressBlock) return false;
+            foreach (var successor in new[] { current.FallThroughSuccessor, current.ConditionalSuccessor })
+            {
+                if (successor is null || current == header && successor == trueEdge) continue;
+                if (successor.Destination is { Kind: BasicBlockKind.Block } destination)
+                    pending.Push(destination);
+            }
+        }
+        // Every path to the latch must first pass the header's true edge;
+        // addresses in the header or after the latch cannot use the range.
+        int stride = Behavioral.TransactionFsmBir.SignedStride(step.Op, local);
+        if ((stride < 0) != roles.Descending) return false;
+        int limit = Behavioral.TransactionFsmBir.SourceLimit(blocks, header, token);
+        var range = RamInductionRange.FromComparison(Initial(initial.Op), stride, limit, roles.Inclusive);
+        if (range.Trips(blocks.Length) == 0) return false;
+        extent = range.RequiredElements(blocks.Length);
+        return true;
     }
 
     private static SourceMemorySsaReportV1 RefuseMemory(string message) =>
@@ -359,12 +421,21 @@ public sealed partial class BoundedRoslynHardwareFrontend
                             return ResolveView(window.Array) is { } alternatives
                                 ? Fits(alternatives.Yes) && Fits(alternatives.No)
                                 : RootArray(window.Array) is { } direct && Fits(direct);
+                        case ICompoundAssignmentOperation { Target: IPropertyReferenceOperation indexed } compound
+                            when activeHelpers.Count != 0 && receivers?.IsSpanIndex(indexed) == true &&
+                                Behavioral.TransactionBoundaryProjector.BankUpdate(compound) is not null:
+                            return Visit(indexed.Arguments[0].Value, depth + 1) && Access(indexed, HwMemoryAccessKind.Read) &&
+                                Visit(compound.Value, depth + 1) && Access(indexed, HwMemoryAccessKind.Write);
                         case ISimpleAssignmentOperation { IsRef: false, Target: IPropertyReferenceOperation indexed } store
                             when receivers?.IsSpanIndex(indexed) == true:
                             return Visit(indexed.Arguments[0].Value, depth + 1) && Visit(store.Value, depth + 1) &&
                                 Access(indexed, HwMemoryAccessKind.Write);
                         case IPropertyReferenceOperation load when receivers?.IsSpanIndex(load) == true:
                             return Visit(load.Arguments[0].Value, depth + 1) && Access(load, HwMemoryAccessKind.Read);
+                        case ICompoundAssignmentOperation { Target: IArrayElementReferenceOperation element } update
+                            when receivers is not null && Behavioral.TransactionBoundaryProjector.BankUpdate(update) is not null:
+                            return Visit(element.Indices[0], depth + 1) && Access(element, HwMemoryAccessKind.Read) &&
+                                Visit(update.Value, depth + 1) && Access(element, HwMemoryAccessKind.Write);
                         case ISimpleAssignmentOperation { IsRef: false, Target: IArrayElementReferenceOperation target } write:
                             // Match C# evaluation order: the address precedes the value,
                             // and the write follows both. Bounds are checked by Access.
@@ -394,7 +465,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         case IOperation step when activeHelpers.Count == 0 &&
                             Behavioral.TransactionFsmBir.StepTarget(step) is { } counter &&
                             TryInductionExtent(compilation, sourceBlocks, counter, cancellationToken, out _, step):
-                            // A proved unit update has no memory effects or observable faults.
+                            // A proved induction update has no memory effects or observable faults.
                             return true;
                         case ICompoundAssignmentOperation localUpdate when receivers is not null &&
                             Behavioral.TransactionBoundaryProjector.LocalUpdate(localUpdate) is not null:

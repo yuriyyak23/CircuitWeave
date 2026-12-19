@@ -237,6 +237,15 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
                     case IVariableDeclaratorOperation declaration when receivers.SpanOf(declaration.Symbol) is { } span:
                         if (ResolveView(span.Array) is null) _ = Memory(span.Array);
                         return default;
+                    case ICompoundAssignmentOperation { Target: IPropertyReferenceOperation property } update
+                        when receivers.IsSpanIndex(property) && TransactionBoundaryProjector.BankUpdate(update) is { } spanOpcode:
+                    {
+                        var location = SpanAddress(property, true);
+                        string previous = ReadView(property, location.Bank, location.Address);
+                        string updated = TransactionBoundaryProjector.UpdateByte(update, spanOpcode, previous, Lower, emit);
+                        WriteView(property, location.Bank, location.Address, updated);
+                        return default;
+                    }
                     case ISimpleAssignmentOperation { IsRef: false, Target: IPropertyReferenceOperation property } store
                         when receivers.IsSpanIndex(property):
                     {
@@ -251,6 +260,15 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
                         if (!locals.ContainsKey(local.Local)) throw Invalid();
                         locals[local.Local] = Lower(assign.Value);
                         return default;
+                    case ICompoundAssignmentOperation { Target: IArrayElementReferenceOperation element } update
+                        when TransactionBoundaryProjector.BankUpdate(update) is { } bankOpcode:
+                    {
+                        string indexValue = Lower(element.Indices[0]);
+                        string previous = ReadView(element, element.ArrayReference, indexValue);
+                        string updated = TransactionBoundaryProjector.UpdateByte(update, bankOpcode, previous, Lower, emit);
+                        WriteView(element, element.ArrayReference, indexValue, updated);
+                        return default;
+                    }
                     case ISimpleAssignmentOperation { IsRef: false, Target: IArrayElementReferenceOperation array } assign:
                         if (array.Indices is not [var index]) throw Invalid();
                         string address = Lower(index);

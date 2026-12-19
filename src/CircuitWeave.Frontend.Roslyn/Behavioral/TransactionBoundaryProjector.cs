@@ -19,6 +19,27 @@ internal static class TransactionBoundaryProjector
             InConversion.IsIdentity: true, OutConversion.IsIdentity: true }
             ? UpdateOpcode(operation.OperatorKind) : null;
 
+    internal static BehavioralOpcode? BankUpdate(ICompoundAssignmentOperation update) =>
+        update.Target is (IArrayElementReferenceOperation { Indices.Length: 1 } or
+            IPropertyReferenceOperation { Arguments.Length: 1 }) &&
+        update is { Target.Type.SpecialType: SpecialType.System_Byte, Value.Type.SpecialType: SpecialType.System_Int32,
+            IsChecked: false, IsLifted: false, OperatorMethod: null,
+            InConversion: { IsNumeric: true, IsUserDefined: false },
+            OutConversion: { IsNumeric: true, IsUserDefined: false } }
+            ? UpdateOpcode(update.OperatorKind) : null;
+
+    // C# reads the location before evaluating the RHS, even when a nested
+    // invocation writes that same bank. Narrow only the final unchecked result.
+    internal static string UpdateByte(ICompoundAssignmentOperation update, BehavioralOpcode opcode,
+        string previous, Func<IOperation, string> lower,
+        Func<BehavioralOpcode, IReadOnlyList<string>, BehavioralScalarType, IOperation, BigInteger?, int?, BehavioralConversionKind?, string> emit)
+    {
+        var promoted = Scalar(update.Value.Type);
+        string left = emit(BehavioralOpcode.Convert, [previous], promoted, update, null, null, BehavioralConversionKind.ZeroExtend);
+        string value = emit(opcode, [left, lower(update.Value)], promoted, update, null, null, null);
+        return emit(BehavioralOpcode.Convert, [value], Scalar(update.Target.Type), update, null, null, BehavioralConversionKind.Truncate);
+    }
+
     internal static BehavioralOpcode? UpdateOpcode(BinaryOperatorKind kind) =>
         BehavioralScalarOperationRules.TryGetBinaryOpcode(kind, out var opcode) &&
         opcode is BehavioralOpcode.Add or BehavioralOpcode.Subtract or BehavioralOpcode.Multiply or
@@ -178,14 +199,16 @@ internal static class TransactionBoundaryProjector
             void Statement(IOperation operation)
             {
                 ct.ThrowIfCancellationRequested();
-                // The proved latch is an int induction with one pure unit update.
+                // The proved latch is an int induction with one pure constant update.
                 // Its post-increment value fits int even at the inclusive upper bound.
                 if (bir.IsProvedInductionStep(operation))
                 {
                     var local = TransactionFsmBir.StepTarget(operation)!.Local;
                     var inductionType = Scalar(local.Type);
-                    string stride = Emit(BehavioralOpcode.Constant, [], inductionType, operation, BigInteger.One, null, null);
-                    values[local] = Emit(BehavioralOpcode.Add, [values[local], stride], inductionType,
+                    int delta = TransactionFsmBir.SignedStride(operation, local);
+                    string stride = Emit(BehavioralOpcode.Constant, [], inductionType, operation,
+                        new BigInteger(Math.Abs(delta)), null, null);
+                    values[local] = Emit(delta < 0 ? BehavioralOpcode.Subtract : BehavioralOpcode.Add, [values[local], stride], inductionType,
                         operation, null, null, null);
                     return;
                 }
@@ -222,6 +245,16 @@ internal static class TransactionBoundaryProjector
                     case ISimpleAssignmentOperation { IsRef: false, Target: ILocalReferenceOperation target } assign:
                         values[target.Local] = Lower(assign.Value);
                         break;
+                    case ICompoundAssignmentOperation { Target: IArrayElementReferenceOperation element } compound
+                        when BankUpdate(compound) is { } opcode:
+                    {
+                        var bank = receivers.Backing(element.ArrayReference);
+                        var index = Address(element);
+                        var previous = ReadBank(element, bank, index, null);
+                        var updated = UpdateByte(compound, opcode, previous, Lower, Emit);
+                        memory.Write(element, index, updated, order++, bank);
+                        break;
+                    }
                     case ISimpleAssignmentOperation { IsRef: false, Target: IArrayElementReferenceOperation array } store:
                         string address = Address(array), value = Lower(store.Value);
                         memory.Write(array, address, value, order++, receivers.Backing(array.ArrayReference));

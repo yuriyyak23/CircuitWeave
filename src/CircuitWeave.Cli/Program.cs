@@ -14,6 +14,45 @@ public static class Program
 {
     public static async Task<int> Main(string[] args)
     {
+        if (args is ["csharp-hls", "architecture-capabilities", "--result-format", "execution-models-v1"])
+        {
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+            {
+                schema = "circuitweave.execution-models/v1", models = HardwareCompiler.ExecutionModels,
+                modulo = "AnalyticalCertificatesOnly", targetMeasurements = "NotRun",
+                publication = "NotRun", verification = "NotRun"
+            }, System.Text.Json.JsonSerializerOptions.Web));
+            return 0;
+        }
+        if (args is ["csharp-hls", "architecture-capabilities", "--result-format", "reopened-stage-v1"])
+        {
+            // Independent negotiation preserves the closed legacy Studio probes.
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+            {
+                schema = "circuitweave.reopened-stage-capabilities/v1",
+                resultSchema = "circuitweave.reopened-stage/v1", maximumBytes = 1024 * 1024,
+                projectPin = "hardwarebridge/project-pin/v1", scalar = "scalar-resume-v2",
+                scalarInput = "circuitweave.scalar-resume-input/v1", maximumInputBytes = 2 * 1024 * 1024,
+                scheduleMaximumBytes = 1024 * 1024, requiresSelectionPin = true, requiresTransitionPin = true,
+                transition = "transition-stage-v1", elastic = "elastic-v2",
+                composition = "circuitweave.fixed-bindings/v2", maximumInlineCompositionBytes = 96 * 1024,
+#if BRIDGE_PROJECT_PIN_V1
+                projectSdk = OperatingSystem.IsWindows(),
+#else
+                projectSdk = false,
+#endif
+#if BRIDGE_TRANSITION_REUSE_V1
+                transitionSdk = OperatingSystem.IsWindows(),
+#else
+                transitionSdk = false,
+#endif
+                requiresIsolatedHost = true, requiresCurrentInputLease = true,
+                automaticRetry = false, hasFreshCscEvidence = false,
+                statuses = new[] { "CandidateOnly", "BackendFailed" },
+                publication = "NotRun", verification = "NotRun"
+            }));
+            return 0;
+        }
         if (args is ["csharp-hls", "architecture-capabilities", "--result-format", "transition-stage-v1"])
         {
             Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new

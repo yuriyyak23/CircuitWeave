@@ -105,7 +105,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
         bool IsInduction(string block, string id, int length)
         {
             loop ??= TransactionLoopBound.Derive(function, string.Empty, null);
-            if (loop.MaximumIterations > length) return false;
+            if ((loop.Induction?.RequiredElements(loop.Phases.Length) ?? loop.MaximumIterations) > length) return false;
             arguments ??= function.Body.BlockArguments.ToDictionary(p => p.Id, StringComparer.Ordinal);
             if (forbidden is null)
             {

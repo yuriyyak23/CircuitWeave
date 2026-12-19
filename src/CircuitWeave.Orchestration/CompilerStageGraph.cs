@@ -67,7 +67,22 @@ public sealed class HardwareSemanticGraph
     internal sealed class BatchCompositions
     {
         private readonly Dictionary<(string Bir, HardwareScheduleRequest Constraints), string> keys = new();
-        internal readonly Dictionary<string, WeakReference<PreparedHardwareSchedule>> Plans = new(StringComparer.Ordinal);
+        internal sealed class Slot
+        {
+            internal readonly SemaphoreSlim Gate = new(1, 1);
+            internal WeakReference<PreparedHardwareSchedule>? Plan;
+        }
+        private readonly Dictionary<string, Slot> slots = new(StringComparer.Ordinal);
+
+        internal Slot? FindSlot(string key)
+        {
+            lock (keys)
+            {
+                if (slots.TryGetValue(key, out var slot)) return slot;
+                if (slots.Count >= 64) return null;
+                return slots[key] = new Slot();
+            }
+        }
 
         internal string Key(CompilerStageKey bir, HardwareScheduleRequest constraints)
         {
@@ -76,7 +91,7 @@ public sealed class HardwareSemanticGraph
                 if (!keys.TryGetValue((bir.Digest, constraints), out var key))
                 {
                     key = CompositionKey(bir, constraints);
-                    keys.Add((bir.Digest, constraints), key);
+                    if (keys.Count < 64) keys.Add((bir.Digest, constraints), key);
                 }
                 return key;
             }
@@ -95,27 +110,29 @@ public sealed class HardwareSemanticGraph
         // this exact composition but each certificate must still be checked.
         token.ThrowIfCancellationRequested();
         string key = compositions?.Key(bir, constraints) ?? CompositionKey(bir, constraints);
-        var batch = compositions?.Plans;
-        token.ThrowIfCancellationRequested();
-        lock (_gate)
+        var slot = compositions?.FindSlot(key);
+        // A collected preflight plan may be requested concurrently. Serialize
+        // reconstruction for this key alone and never cache cancellation/failure.
+        if (slot is not null) await slot.Gate.WaitAsync(token).ConfigureAwait(false);
+        try
         {
             token.ThrowIfCancellationRequested();
-            if (batch is not null && batch.TryGetValue(key, out var previous) &&
-                previous.TryGetTarget(out var existing)) return existing;
-            if (_prepared is { } hit && hit.Key == key)
+            if (slot?.Plan is { } previous && previous.TryGetTarget(out var existing)) return existing;
+            lock (_gate)
             {
-                if (batch is not null) batch[key] = new(hit.Problem);
-                return hit.Problem;
+                if (_prepared is { } hit && hit.Key == key)
+                {
+                    if (slot is not null) slot.Plan = new(hit.Problem);
+                    return hit.Problem;
+                }
             }
-        }
-        var prepared = await stages.PrepareAsync(this, constraints, token).ConfigureAwait(false);
-        lock (_gate)
-        {
+            var prepared = await stages.PrepareAsync(this, constraints, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
-            _prepared = (key, prepared);
-            if (batch is not null) batch[key] = new(prepared);
+            lock (_gate) _prepared = (key, prepared);
+            if (slot is not null) slot.Plan = new(prepared);
+            return prepared;
         }
-        return prepared;
+        finally { slot?.Gate.Release(); }
     }
 
     internal ImmutableArray<ScheduleRootSource> RootBindings { get; }
@@ -142,9 +159,12 @@ public sealed record CompilerStageGraph(ImmutableArray<CompilerStageKey> Keys)
 
     internal CompilerStageGraph Add(CompilerStep step, object inputs, params CompilerStep[] parents)
     {
+        if (Keys.Any(key => key.Step == step)) throw new InvalidDataException("Duplicate compiler stage.");
         var dependencies = parents.Select(p => Keys.Single(k => k.Step == p).Digest).ToImmutableArray();
         var key = Hash(step.ToString(), new { Dependencies = dependencies, Inputs = inputs });
-        return new(Keys.Add(new(step, key, dependencies)));
+        var graph = new CompilerStageGraph(Keys.Add(new(step, key, dependencies)));
+        graph.Validate();
+        return graph;
     }
 
     public CompilerStageGraph ForPublication(string requestSha256, string evidenceSha256,

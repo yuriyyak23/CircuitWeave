@@ -20,7 +20,7 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
     internal (SyntaxTree Tree, Microsoft.CodeAnalysis.Text.TextSpan Span) StepSite { get; init; }
     internal bool IsProvedInductionStep(IOperation op) => IterationBound is > 0 and <= RamLoopBound.IterationLimit &&
         op.Syntax.SyntaxTree == StepSite.Tree && op.Syntax.Span == StepSite.Span &&
-        StepTarget(op) is { } target && IsUnitStep(op, target.Local);
+        StepTarget(op) is { } target && SignedStride(op, target.Local) != 0;
 
     internal static ILocalReferenceOperation? StepTarget(IOperation op) => op switch
     {
@@ -30,46 +30,48 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
     };
     // Normalize only the roles for range analysis. Preserve the actual C#
     // operand order in the projected operations and the executable BIR.
-    internal static (IOperation Counter, IOperation Limit, bool Inclusive)? Comparison(IOperation? value)
+    internal static (IOperation Counter, IOperation Limit, bool Inclusive, bool Descending)? Comparison(IOperation? value)
     {
         if (value is not IBinaryOperation { IsLifted: false, OperatorMethod: null } op) return null;
-        return op.OperatorKind switch
+        if (op.OperatorKind is not (BinaryOperatorKind.LessThan or BinaryOperatorKind.LessThanOrEqual or
+            BinaryOperatorKind.GreaterThan or BinaryOperatorKind.GreaterThanOrEqual)) return null;
+        var (left, right) = op.OperatorKind is BinaryOperatorKind.GreaterThan or BinaryOperatorKind.GreaterThanOrEqual
+            ? (op.RightOperand, op.LeftOperand) : (op.LeftOperand, op.RightOperand);
+        bool inclusive = op.OperatorKind is BinaryOperatorKind.LessThanOrEqual or BinaryOperatorKind.GreaterThanOrEqual;
+        // A decreasing address needs a proved nonnegative floor. Dynamic signed
+        // limits cannot be used as floors without a separate range witness.
+        return left.ConstantValue is { HasValue: true, Value: int } && right is ILocalReferenceOperation
+            ? (right, left, inclusive, true) : (left, right, inclusive, false);
+    }
+
+    // Only the proved latch may lose its checked-overflow guard.
+    internal static int SignedStride(IOperation op, ILocalSymbol induction)
+    {
+        if (StepTarget(op) is not { } target || !SymbolEqualityComparer.Default.Equals(target.Local, induction) ||
+            induction.Type.SpecialType != SpecialType.System_Int32) return 0;
+        static int Step(IOperation value) => value is { Type.SpecialType: SpecialType.System_Int32,
+            ConstantValue: { HasValue: true, Value: int n } } && n is > 0 and <= RamLoopBound.IterationLimit ? n : 0;
+        return op switch
         {
-            BinaryOperatorKind.LessThan => (op.LeftOperand, op.RightOperand, false),
-            BinaryOperatorKind.LessThanOrEqual => (op.LeftOperand, op.RightOperand, true),
-            BinaryOperatorKind.GreaterThan => (op.RightOperand, op.LeftOperand, false),
-            BinaryOperatorKind.GreaterThanOrEqual => (op.RightOperand, op.LeftOperand, true),
-            _ => null
+            IIncrementOrDecrementOperation { Kind: OperationKind.Increment, OperatorMethod: null } => 1,
+            IIncrementOrDecrementOperation { Kind: OperationKind.Decrement, OperatorMethod: null } => -1,
+            ICompoundAssignmentOperation { OperatorKind: BinaryOperatorKind.Subtract, IsLifted: false,
+                OperatorMethod: null, InConversion.IsIdentity: true, OutConversion.IsIdentity: true } sub => -Step(sub.Value),
+            ISimpleAssignmentOperation { IsRef: false, Value: IBinaryOperation { OperatorKind: BinaryOperatorKind.Subtract,
+                IsLifted: false, OperatorMethod: null, LeftOperand: ILocalReferenceOperation z } sub }
+                when SymbolEqualityComparer.Default.Equals(z.Local, induction) => -Step(sub.RightOperand),
+            ICompoundAssignmentOperation { OperatorKind: BinaryOperatorKind.Add, IsLifted: false,
+                OperatorMethod: null, InConversion.IsIdentity: true, OutConversion.IsIdentity: true } add => Step(add.Value),
+            ISimpleAssignmentOperation { IsRef: false, Value: IBinaryOperation { OperatorKind: BinaryOperatorKind.Add,
+                IsLifted: false, OperatorMethod: null, LeftOperand: ILocalReferenceOperation x } sum }
+                when SymbolEqualityComparer.Default.Equals(x.Local, induction) => Step(sum.RightOperand),
+            ISimpleAssignmentOperation { IsRef: false, Value: IBinaryOperation { OperatorKind: BinaryOperatorKind.Add,
+                IsLifted: false, OperatorMethod: null, RightOperand: ILocalReferenceOperation y } sum }
+                when SymbolEqualityComparer.Default.Equals(y.Local, induction) => Step(sum.LeftOperand),
+            _ => 0
         };
     }
 
-    // Checked unit steps are safe after SourceMaximum proves a zero-based
-    // induction bounded by the logical edge budget. Other checked arithmetic remains unsupported.
-    internal static bool IsUnitStep(IOperation op, ILocalSymbol induction) => op switch
-    {
-        IIncrementOrDecrementOperation { Kind: OperationKind.Increment,
-            OperatorMethod: null, Target: ILocalReferenceOperation x } =>
-            SymbolEqualityComparer.Default.Equals(x.Local, induction),
-        ICompoundAssignmentOperation { Target: ILocalReferenceOperation x,
-            OperatorKind: BinaryOperatorKind.Add, IsLifted: false, OperatorMethod: null,
-            InConversion.IsIdentity: true, OutConversion.IsIdentity: true,
-            Value: { Type.SpecialType: SpecialType.System_Int32, ConstantValue: { HasValue: true, Value: 1 } } } =>
-            SymbolEqualityComparer.Default.Equals(x.Local, induction),
-        ISimpleAssignmentOperation { IsRef: false, Target: ILocalReferenceOperation x,
-            Value: IBinaryOperation { OperatorKind: BinaryOperatorKind.Add,
-                IsLifted: false, OperatorMethod: null, LeftOperand: ILocalReferenceOperation y,
-                RightOperand.ConstantValue: { HasValue: true, Value: 1 } } } =>
-            SymbolEqualityComparer.Default.Equals(x.Local, induction) &&
-            SymbolEqualityComparer.Default.Equals(y.Local, induction),
-        ISimpleAssignmentOperation { IsRef: false, Target: ILocalReferenceOperation x,
-            Value: IBinaryOperation { OperatorKind: BinaryOperatorKind.Add,
-                IsLifted: false, OperatorMethod: null,
-                LeftOperand: { Type.SpecialType: SpecialType.System_Int32, ConstantValue: { HasValue: true, Value: 1 } },
-                RightOperand: ILocalReferenceOperation y } } =>
-            SymbolEqualityComparer.Default.Equals(x.Local, induction) &&
-            SymbolEqualityComparer.Default.Equals(y.Local, induction),
-        _ => false
-    };
     // C# promotes byte and sbyte to int before applying the mask.
     // Preserve the conversion in BIR. Only the range proof uses the mask.
     internal static bool TryMaskedBound(IOperation value, out int mask)
@@ -92,10 +94,24 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
         return true;
     }
 
-    internal static int SourceMaximum(BasicBlock[] blocks, BasicBlock conditionBlock,
+    internal static (int Minimum, int Maximum)? FormalRange(IOperation value)
+    {
+        if (TryMaskedBound(value, out int mask)) return (0, mask);
+        if (value is not IConversionOperation { IsImplicit: true, IsChecked: false, OperatorMethod: null,
+            Type.SpecialType: SpecialType.System_Int32,
+            Operand: IParameterReferenceOperation { Parameter.RefKind: RefKind.None } source }) return null;
+        return source.Parameter.Type.SpecialType switch
+        {
+            SpecialType.System_Byte => (byte.MinValue, byte.MaxValue),
+            SpecialType.System_SByte => (sbyte.MinValue, sbyte.MaxValue),
+            _ => null
+        };
+    }
+
+    internal static int SourceLimit(BasicBlock[] blocks, BasicBlock conditionBlock,
         CancellationToken cancellationToken)
     {
-        if (Comparison(conditionBlock.BranchValue) is not { } comparison) return 0;
+        if (Comparison(conditionBlock.BranchValue) is not { } comparison) return -1;
         var limit = comparison.Limit;
         // Follow unique reaching definitions on the single-entry prefix only.
         // This is a source-side candidate. Derive independently proves every
@@ -112,7 +128,7 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                 op is ICompoundAssignmentOperation { Target: ILocalReferenceOperation update } &&
                     SymbolEqualityComparer.Default.Equals(update.Local, local) ||
                 op is IIncrementOrDecrementOperation { Target: ILocalReferenceOperation step } &&
-                    SymbolEqualityComparer.Default.Equals(step.Local, local)))) return 0;
+                    SymbolEqualityComparer.Default.Equals(step.Local, local)))) return -1;
             var definitions = blocks.SelectMany(b => b.Operations.SelectMany(op => op.DescendantsAndSelf())
                 .OfType<ISimpleAssignmentOperation>()
                 .Where(a => a is { IsRef: false, Target: ILocalReferenceOperation target } &&
@@ -121,7 +137,7 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
             if (definitions is not [var definition]) break;
             // All paths reaching the loop must pass through the definition.
             // The only permitted cycle is the separately checked latch.
-            if (prefix.Length != 1) return 0;
+            if (prefix.Length != 1) return -1;
             var pending = new Stack<BasicBlock>();
             pending.Push(prefix[0].Source);
             var visited = new HashSet<BasicBlock>();
@@ -129,10 +145,10 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (current == definition.Block || !visited.Add(current)) continue;
-                if (current.Predecessors.IsEmpty) return 0;
+                if (current.Predecessors.IsEmpty) return -1;
                 foreach (var edge in current.Predecessors)
                 {
-                    if (edge.Source.Ordinal >= current.Ordinal) return 0;
+                    if (edge.Source.Ordinal >= current.Ordinal) return -1;
                     pending.Push(edge.Source);
                 }
             }
@@ -141,15 +157,10 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
         int upper = limit switch
         {
             { ConstantValue: { HasValue: true, Value: int n } } when n is >= 0 and <= RamLoopBound.IterationLimit => n,
-            IConversionOperation { IsImplicit: true, IsChecked: false, OperatorMethod: null,
-                Operand: IParameterReferenceOperation { Parameter.Type.SpecialType: SpecialType.System_Byte } } => byte.MaxValue,
-            IConversionOperation { IsImplicit: true, IsChecked: false, OperatorMethod: null,
-                Operand: IParameterReferenceOperation { Parameter.Type.SpecialType: SpecialType.System_SByte } } => sbyte.MaxValue,
-            _ when TryMaskedBound(limit, out int mask) && mask is > 0 and <= RamLoopBound.IterationLimit => mask,
+            _ when FormalRange(limit) is { Maximum: <= RamLoopBound.IterationLimit } range => range.Maximum,
             _ => -1
         };
-        // Keep unknown limits distinct from the valid singleton range 0..0.
-        return RamLoopBound.MaximumTrips(upper, comparison.Inclusive, blocks.Length);
+        return upper;
     }
 
     internal static TransactionFsmBir? Build(ControlFlowGraph graph, IMethodSymbol method,
@@ -165,16 +176,6 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
             SyntaxNode? declaration = method.DeclaringSyntaxReferences.SingleOrDefault()?.GetSyntax(cancellationToken);
             if (declaration is not MethodDeclarationSyntax syntax || syntax.Body is null)
             { refusal = "A single ordinary method body is required."; return null; }
-            ForStatementSyntax[] loops = syntax.Body.DescendantNodes().OfType<ForStatementSyntax>().ToArray();
-            if (loops.Length != 1 || syntax.Body.DescendantNodes().Any(node => node is WhileStatementSyntax or
-                    DoStatementSyntax or ForEachStatementSyntax or ForEachVariableStatementSyntax))
-            { refusal = "Exactly one non-nested for loop is supported."; return null; }
-            ForStatementSyntax loop = loops[0];
-            if (loop.Declaration?.Variables is not [var induction] || induction.Initializer is null ||
-                loop.Incrementors.Count != 1 || loop.Condition is null)
-            { refusal = "Loop must declare one induction local, initialize it, and increment it once."; return null; }
-            if (loop.Condition is not BinaryExpressionSyntax condition)
-            { refusal = "Loop condition must be induction < bound or induction <= bound."; return null; }
             BasicBlock[] blocks = graph.Blocks.Where(b => b.Kind == BasicBlockKind.Block).OrderBy(b => b.Ordinal).ToArray();
             if (blocks.Length is < 1 or > 64 || graph.Blocks.Any(b => b.Kind is not (BasicBlockKind.Entry or BasicBlockKind.Exit or BasicBlockKind.Block)))
             { refusal = "CFG exceeds the transaction BIR block limit or contains unsupported regions."; return null; }
@@ -190,41 +191,40 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                 }
             if (backEdges.Count != 1)
             { refusal = "CFG must contain exactly one regular loop backedge."; return null; }
-            BasicBlock? conditionBlock = blocks.SingleOrDefault(b => Comparison(b.BranchValue) is
-                { Counter: ILocalReferenceOperation inductionReference } &&
-                b.BranchValue!.Syntax.Span == condition.Span &&
-                inductionReference.Local.DeclaringSyntaxReferences is [var declarationSite] &&
-                declarationSite.SyntaxTree == induction.SyntaxTree && declarationSite.Span == induction.Span);
-            if (conditionBlock is null || !backEdges.Any(edge => edge.Source.Ordinal >= conditionBlock.Ordinal &&
-                edge.Target.Ordinal <= conditionBlock.Ordinal) ||
-                !conditionBlock.Predecessors.Any(edge => backEdges.Any(back =>
-                    back.Source.Ordinal == edge.Source.Ordinal && back.Target.Ordinal == conditionBlock.Ordinal)))
-            { refusal = "The unique CFG backedge is not controlled by the proven induction condition."; return null; }
-            ILocalSymbol? inductionSymbol = Comparison(conditionBlock.BranchValue) is
-                { Counter: ILocalReferenceOperation counter } ? counter.Local : null;
-            int bound = SourceMaximum(blocks, conditionBlock, cancellationToken);
-            if (bound == 0)
+            BasicBlock conditionBlock = backEdges[0].Target;
+            if (Comparison(conditionBlock.BranchValue) is not { Counter: ILocalReferenceOperation counter })
+            { refusal = "Backedge target must compare a local induction value."; return null; }
+            ILocalSymbol inductionSymbol = counter.Local;
+            int limit = SourceLimit(blocks, conditionBlock, cancellationToken);
+            if (limit < 0)
             { refusal = $"Loop requires a constant, byte/sbyte formal, or masked int/byte/sbyte formal (1..{RamLoopBound.TripCapacity(blocks.Length)} maximum trips across {blocks.Length} CFG blocks), directly or via a single-definition invariant int local."; return null; }
             ControlFlowBranch[] preheaders = conditionBlock.Predecessors.Where(p =>
                 p.Source.Kind == BasicBlockKind.Block && !backEdges.Any(back =>
                     back.Source.Ordinal == p.Source.Ordinal && back.Target.Ordinal == conditionBlock.Ordinal)).ToArray();
-            bool IsInitializer(IOperation op) => op switch
+            int InitialValue(IOperation op) => op switch
             {
-                IVariableDeclaratorOperation d => SymbolEqualityComparer.Default.Equals(d.Symbol, inductionSymbol) &&
-                    d.Initializer?.Value.ConstantValue is { HasValue: true, Value: 0 },
-                ISimpleAssignmentOperation { IsImplicit: true, IsRef: false,
-                    Target: ILocalReferenceOperation target, Value.ConstantValue: { HasValue: true, Value: 0 } } =>
-                    SymbolEqualityComparer.Default.Equals(target.Local, inductionSymbol),
-                _ => false
+                IVariableDeclaratorOperation d when SymbolEqualityComparer.Default.Equals(d.Symbol, inductionSymbol) &&
+                    d.Initializer?.Value.ConstantValue is { HasValue: true, Value: int n } => n,
+                ISimpleAssignmentOperation { IsRef: false,
+                    Target: ILocalReferenceOperation target, Value.ConstantValue: { HasValue: true, Value: int n } }
+                    when SymbolEqualityComparer.Default.Equals(target.Local, inductionSymbol) => n,
+                _ => -1
             };
+            bool IsInitializer(IOperation op) => InitialValue(op) >= 0;
             if (inductionSymbol is null || inductionSymbol.Type.SpecialType != SpecialType.System_Int32 ||
                 preheaders.Length != 1 || preheaders[0].Source.Operations.SelectMany(Flatten).Count(IsInitializer) != 1)
-            { refusal = "Induction local must be an int initialized to constant zero on its preheader."; return null; }
+            { refusal = "Induction local must be an int initialized to a nonnegative constant on its preheader."; return null; }
             static IEnumerable<IOperation> Flatten(IOperation operation)
             { yield return operation; foreach (IOperation child in operation.ChildOperations) foreach (IOperation nested in Flatten(child)) yield return nested; }
-            bool AtStep(IOperation op) => IsUnitStep(op, inductionSymbol) &&
-                op.Syntax.SyntaxTree == loop.Incrementors[0].SyntaxTree &&
-                op.Syntax.Span == loop.Incrementors[0].Span;
+            if (blocks.SelectMany(b => b.Operations.SelectMany(Flatten)
+                .Concat(b.BranchValue is { } branch ? Flatten(branch) : []))
+                .OfType<ILocalReferenceOperation>()
+                .Where(r => SymbolEqualityComparer.Default.Equals(r.Local, inductionSymbol))
+                .Any(r => r.Parent is IArgumentOperation { Parameter.RefKind: not RefKind.None } ||
+                    r.Parent is ISimpleAssignmentOperation { IsRef: true } ||
+                    r.Syntax.Ancestors().Any(n => n is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax)))
+            { refusal = "Induction local escapes through a reference or capture."; return null; }
+            bool AtStep(IOperation op) => op.Parent is IExpressionStatementOperation && SignedStride(op, inductionSymbol) != 0;
             if (blocks.Any(b => b.Operations.SelectMany(Flatten).Any(op =>
                 (op is ICompoundAssignmentOperation { Target: ILocalReferenceOperation update } &&
                     SymbolEqualityComparer.Default.Equals(update.Local, inductionSymbol) ||
@@ -235,8 +235,16 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                     SymbolEqualityComparer.Default.Equals(incremented.Local, inductionSymbol)) &&
                 !(b.Ordinal == backEdges[0].Source.Ordinal && AtStep(op)))))
             { refusal = "Induction local has an unsupported or additional mutation."; return null; }
-            if (backEdges[0].Source.Operations.SelectMany(Flatten).Count(AtStep) != 1)
-            { refusal = "The loop latch must perform one built-in unit increment."; return null; }
+            if (backEdges[0].Source.Operations.SelectMany(Flatten).Where(AtStep).Take(2).ToArray() is not [var step])
+            { refusal = "The loop latch requires one bounded nonzero constant int step."; return null; }
+            int start = InitialValue(preheaders[0].Source.Operations.SelectMany(Flatten).Single(IsInitializer));
+            var comparison = Comparison(conditionBlock.BranchValue)!.Value;
+            int stride = SignedStride(step, inductionSymbol);
+            if ((stride < 0) != comparison.Descending)
+            { refusal = "Induction step does not progress towards the proved limit."; return null; }
+            int bound = RamInductionRange.FromComparison(start, stride, limit, comparison.Inclusive).Trips(blocks.Length);
+            if (bound == 0)
+            { refusal = "Induction range is empty or exceeds the transaction edge budget."; return null; }
             int entry = graph.Blocks.SingleOrDefault(b => b.Kind == BasicBlockKind.Entry)?
                 .FallThroughSuccessor?.Destination?.Ordinal ?? -1;
             if (entry < 0 || !blockSet.Any(b => b.Ordinal == entry))
@@ -262,7 +270,7 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                     b.ConditionKind == ControlFlowConditionKind.WhenTrue ? targetId(b.FallThroughSuccessor) : targetId(b.ConditionalSuccessor), isReturn));
             }
             return new(result.MoveToImmutable(), entry, RamLoopBound.EdgeCeiling(bound, blocks.Length), bound,
-                regions.ToImmutableArray()) { StepSite = (loop.Incrementors[0].SyntaxTree, loop.Incrementors[0].Span) };
+                regions.ToImmutableArray()) { StepSite = (step.Syntax.SyntaxTree, step.Syntax.Span) };
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or OverflowException)

@@ -35,6 +35,13 @@
   <PropertyGroup Condition="'$(BridgeTransitionReuseV1)' == 'true'">
     <DefineConstants>$(DefineConstants);BRIDGE_TRANSITION_REUSE_V1</DefineConstants>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(BridgeProtectedDeploymentV1)' == 'true'">
+    <DefineConstants>$(DefineConstants);BRIDGE_PROTECTED_DEPLOYMENT_V1</DefineConstants>
+  </PropertyGroup>
+  <Target Name="RequireProtectedSdk" BeforeTargets="PrepareForBuild"
+          Condition="'$(BridgeProtectedDeploymentV1)' == 'true' and '$(BridgeProjectPinV1)' != 'true'">
+    <Error Text="BridgeProtectedDeploymentV1 requires BridgeProjectPinV1 and a pinned protected deployment SDK." />
+  </Target>
   <Target Name="RequireTransitionSdk" BeforeTargets="PrepareForBuild"
           Condition="'$(BridgeTransitionReuseV1)' == 'true' and '$(BridgeProjectPinV1)' != 'true'">
     <Error Text="BridgeTransitionReuseV1 requires BridgeProjectPinV1 and an SDK with ReopenProjectTransition." />

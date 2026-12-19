@@ -123,7 +123,10 @@ internal static class RamAllocationPlanner
         {
             var portPlan = BindPorts([]);
             if (retained is null && exploring && portPlan.PhysicalPhaseCount() > RamAllocationPlan.MaximumPhysicalPhases)
-                throw new RamCapacityUnavailableException("Port schedule exceeds the physical phase limit.", searchExhausted: true);
+                // With no shared FU choices, each bank read is placed at its
+                // earliest legal cycle and commits follow the final read.
+                // No alternate binding can reduce this phase count.
+                throw new RamCapacityUnavailableException("Earliest port schedule exceeds the physical phase limit.");
             if (retained is not null && !retained.Units.IsEmpty || !portPlan.TryReservations(out _)) throw Invalid();
             return WithDemand(portPlan);
         }

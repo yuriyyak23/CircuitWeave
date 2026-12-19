@@ -12,6 +12,12 @@ namespace CircuitWeave.Orchestration;
 
 public sealed record ScheduledOutput(string RootId, string OutputPort, string ResetBits);
 public sealed record ScheduledRootBinding(string RootId, IReadOnlyList<HwPortContract> Inputs, HwPortContract Output);
+public sealed record ScheduledArgumentBinding(string ValueId, int Ordinal, string InputPort);
+public sealed record ScheduledOperationBinding(string SourceOperationId, string SourceValueId,
+    string ScheduledOperationId, string PhysicalNode, string? Selector, bool? SelectedWhen);
+public sealed record ScheduledRootImplementation(ScheduledRootBinding Interface, string BehavioralDigest,
+    ImmutableArray<ScheduledArgumentBinding> Arguments, ImmutableArray<ScheduledOperationBinding> Operations,
+    string ReturnValueId, string OutputDriver, string OutputSignal);
 public sealed record ScheduleRootSource(HardwareSourceRequest Request, HardwareBindingEntry Binding);
 public sealed record HardwareScheduleRequest(string RequestSha256, string ClockPort, string ResetPort,
     string EnablePort, string OutputResetBits, long PeriodPicoseconds,
@@ -27,6 +33,53 @@ public sealed record PreparedHardwareSchedule(HwDesign Design, BehavioralSchedul
 
 public sealed partial class HardwareSchedulingStages
 {
+    private static string Scope(int count, int index) =>
+        count == 1 ? "" : FormattableString.Invariant($"res{index}_");
+
+    // Recover source operation identities before joint numbering, conditional
+    // steering and common-subexpression elimination erased their local names.
+    internal static ImmutableArray<ScheduledRootImplementation> DescribeRoots(HardwareSemanticGraph graph,
+        PreparedHardwareSchedule prepared, FixedPipelinePlan plan, CancellationToken token)
+    {
+        var physical = prepared.Projection.Operations.ToDictionary(op => op.ResultValueId, StringComparer.Ordinal);
+        var arms = new Dictionary<string, (ConditionalUnitBinding Unit, bool Side)>(StringComparer.Ordinal);
+        foreach (var unit in prepared.ConditionalUnits)
+        {
+            arms.Add(unit.TrueValue, (unit, true));
+            arms.Add(unit.FalseValue, (unit, false));
+        }
+        var result = ImmutableArray.CreateBuilder<ScheduledRootImplementation>(graph.Roots.Length);
+        if (prepared.Roots.Length != graph.Roots.Length || plan.Outputs.Length != graph.Roots.Length)
+            throw new InvalidDataException("Scheduled root count differs from the physical interface.");
+        for (int i = 0; i < graph.Roots.Length; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var source = graph.Sources[i].Projection!;
+            var root = prepared.Roots[i];
+            var driver = plan.Outputs[i];
+            if (root.RootId != graph.Roots[i] || root.Output.Name != driver.OutputPort)
+                throw new InvalidDataException("Scheduled output differs from the admitted root.");
+            var arguments = source.InputArgumentOrdinals.OrderBy(pair => pair.Value).ThenBy(pair => pair.Key, StringComparer.Ordinal)
+                .Select(pair => new ScheduledArgumentBinding(pair.Key, pair.Value, root.Inputs[pair.Value].Name));
+            var operations = ImmutableArray.CreateBuilder<ScheduledOperationBinding>(source.Operations.Count);
+            string scope = Scope(graph.Roots.Length, i);
+            foreach (var op in source.Operations)
+            {
+                token.ThrowIfCancellationRequested();
+                string value = scope + op.ResultValueId;
+                bool steered = arms.TryGetValue(value, out var arm);
+                if (steered) value = arm.Unit.ResultValue;
+                if (!physical.TryGetValue(value, out var scheduled))
+                    throw new InvalidDataException("Missing physical assignment for a scheduled source operation.");
+                operations.Add(new(op.OperationId, op.ResultValueId, scheduled.OperationId, plan.PhysicalNode(value),
+                    steered ? arm.Unit.SelectorValue : null, steered ? arm.Side : null));
+            }
+            result.Add(new(root, source.BehavioralDigest, [.. arguments], operations.MoveToImmutable(),
+                source.ReturnValueId, driver.Id, driver.Value));
+        }
+        return result.MoveToImmutable();
+    }
+
     public async Task<PreparedHardwareSchedule> PrepareAsync(ImmutableArray<ScheduleRootSource> roots,
         HardwareScheduleRequest schedule, CancellationToken token = default)
     {
@@ -198,7 +251,7 @@ public sealed partial class HardwareSchedulingStages
             ports.Add(outputPort);
             rootBindings.Add(new(extra?.RootId ?? selectedRootId, Array.AsReadOnly(rootInputs[i]), outputPort));
             resets.Add(port, reset);
-            string scope = sources.Count == 1 ? "" : FormattableString.Invariant($"res{i}_");
+            string scope = Scope(sources.Count, i);
             string Ssa(string id) => scope + id;
             // A local signal can have the same name as another root's formal.
             // Only ports declared by this root escape its SSA namespace.
@@ -235,7 +288,7 @@ public sealed partial class HardwareSchedulingStages
                 .ToDictionary(item => item.Name, item => item.index, StringComparer.Ordinal);
             for (int i = 0; i < sources.Count; i++)
             {
-                string scope = FormattableString.Invariant($"res{i}_");
+                string scope = Scope(sources.Count, i);
                 foreach ((string argumentId, int ordinal) in sources[i].Projection!.InputArgumentOrdinals)
                 {
                     if (ordinal < 0 || ordinal >= rootInputs[i].Length)

@@ -32,9 +32,30 @@ public sealed class RamVariantBackendException : InvalidOperationException
     public ImmutableArray<RamInfeasibleSelection> PriorRejections { get; internal init; } = [];
 }
 
+/// <summary>Capability discovery only. Actual timing comes from the admitted design or handshake plan.</summary>
+public sealed record ExecutionModelCapability(string Model, string Scope, string TimingSource,
+    string Progress, int? FixedInitiationInterval, string? HardwareProfile);
+
 /// <summary>One admitted input set. The owner supplies the scheduler lifetime and publication policy.</summary>
 public sealed partial class HardwareCompiler
 {
+    public static ImmutableArray<ExecutionModelCapability> ExecutionModels { get; } =
+    [
+        new("Combinational", "PureScalar", nameof(HwHardwareContract.Timing), "NoClock", null, null),
+        new("CycleExact", "ExplicitClockedTransition", nameof(HwHardwareContract.Timing),
+            "ResetDominatesHold", null, HwClockedProfiles.PerRegisterReset),
+        new("FixedLatency", "Temporal", nameof(HwHardwareContract.Timing),
+            "EnabledEdges", null, HwClockedProfiles.Temporal),
+        new("AutoScheduled", "SuppliedSolverAndCheckedCertificate", nameof(FixedBindingReport),
+            "EnabledEdges", 1, HwClockedProfiles.FixedPipeline),
+        new("Pipelined", "DedicatedFixedPipeline", nameof(FixedBindingReport),
+            "EnabledEdges", 1, HwClockedProfiles.FixedPipeline),
+        new("Elastic", "FixedPipelineWrapperOnly", nameof(ElasticHandshakePlan),
+            "GlobalStall", null, HwClockedProfiles.FixedPipeline),
+        new("TransactionFsm", "BoundedSingleTransaction", nameof(TransactionFsmTiming),
+            "HoldUnlessReset", null, HwClockedProfiles.TransactionFsm)
+    ];
+
     private readonly HardwareFrontendStages scalar;
     private readonly HardwareClockedCompilation clocked;
     private readonly HardwareSchedulingStages scheduling;
@@ -278,9 +299,25 @@ public sealed partial class HardwareCompiler
 
     /// <summary>Bounded structural exploration. Only checkpoints and measurements
     /// escape this call, never the full set of live compiler designs.</summary>
-    public async Task<RamExplorationReport> ExploreRamArchitecturesAsync(HardwareMemoryBirRequest input,
+    public Task<RamExplorationReport> ExploreRamArchitecturesAsync(HardwareMemoryBirRequest input,
         CompilerStageStore store, RamArchitectureIntent intent, string? birCheckpoint = null,
-        CancellationToken token = default)
+        CancellationToken token = default) =>
+        ExploreRamArchitecturesCoreAsync(input, store, intent, birCheckpoint, null, token);
+
+    /// <summary>Observe each feasible unpublished HWIR with its allocation, timing and control
+    /// witness on the same admitted BIR. Delivery is ordered and awaited before the next plan.
+    /// A cancelled search can deliver a prefix. A callback receives no workspace authority.</summary>
+    public Task<RamExplorationReport> ExploreRamArchitecturesAsync(HardwareMemoryBirRequest input,
+        CompilerStageStore store, RamArchitectureIntent intent, string? birCheckpoint,
+        Func<RamVariantCheckpoint, CompilationResult<ClockedCompilationOutcome>, CancellationToken, ValueTask> onCandidate,
+        CancellationToken token = default) =>
+        ExploreRamArchitecturesCoreAsync(input, store, intent, birCheckpoint,
+            onCandidate ?? throw new ArgumentNullException(nameof(onCandidate)), token);
+
+    private async Task<RamExplorationReport> ExploreRamArchitecturesCoreAsync(HardwareMemoryBirRequest input,
+        CompilerStageStore store, RamArchitectureIntent intent, string? birCheckpoint,
+        Func<RamVariantCheckpoint, CompilationResult<ClockedCompilationOutcome>, CancellationToken, ValueTask>? onCandidate,
+        CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(intent);
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -288,7 +325,7 @@ public sealed partial class HardwareCompiler
         try
         {
             return (await ExploreCoreAsync(input, store, birCheckpoint, limit.Token, false, null, null,
-                intent.OperatorBudget, true, intent).ConfigureAwait(false)).Report
+                intent.OperatorBudget, true, intent, onCandidate).ConfigureAwait(false)).Report
                 ?? throw new InvalidDataException("Missing RAM architecture report.");
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested && limit.IsCancellationRequested)
@@ -370,7 +407,8 @@ public sealed partial class HardwareCompiler
 
     private async Task<RamVariantSearchResult> ExploreCoreAsync(HardwareMemoryBirRequest input, CompilerStageStore store,
         string? birCheckpoint, CancellationToken token, bool emitRtl, IReadOnlyList<string>? capacities,
-        RamCapacitySearch? search, RamPhysicalBudget? budget, bool allowMissingBase, RamArchitectureIntent? intent = null)
+        RamCapacitySearch? search, RamPhysicalBudget? budget, bool allowMissingBase, RamArchitectureIntent? intent = null,
+        Func<RamVariantCheckpoint, CompilationResult<ClockedCompilationOutcome>, CancellationToken, ValueTask>? onCandidate = null)
     {
         if (budget is not null && emitRtl)
             throw new InvalidDataException("Budget-constrained exploration stops at HWIR.");
@@ -482,6 +520,16 @@ public sealed partial class HardwareCompiler
             {
                 RtlSha256 = candidate.RtlSha256, Candidate = intent is null ? result : null
             });
+            if (onCandidate is not null)
+            {
+                token.ThrowIfCancellationRequested();
+                if (result.ManifestSha256 is not null || candidate.RtlSha256 is not null ||
+                    result.RequestSha256 != request || result.SnapshotSha256 != snapshot ||
+                    result.Profile.Allocation?.BirSha256 != bir || witness.Loop.BirSha256 != bir ||
+                    result.HwirSha256 != candidate.HwirSha256)
+                    throw new InvalidDataException("RAM candidate differs from the admitted exploration.");
+                await onCandidate(rows[^1], result, token).ConfigureAwait(false);
+            }
         }
         token.ThrowIfCancellationRequested();
         var feasible = rows.ToImmutable();

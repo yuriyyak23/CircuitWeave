@@ -4,7 +4,7 @@ using CircuitWeave.Verification.Scheduling;
 
 namespace CircuitWeave.Orchestration;
 
-public enum ModuloScheduleOutcome { Scheduled, SearchExhausted, ResourceBound, RecurrenceBound }
+public enum ModuloScheduleOutcome { Scheduled, SearchExhausted, ResourceBound, RecurrenceBound, TimingBound }
 
 public sealed record ModuloScheduleResult(ScheduleCertificate? Certificate, int Attempts, int MaximumStartCycle)
 {
@@ -133,6 +133,10 @@ public static class ModuloScheduling
         if (minimumII > ii)
             return new(null, 0, maximumStartCycle)
                 { Outcome = ModuloScheduleOutcome.ResourceBound, ResourceMinimumII = minimumII };
+        // Even an isolated operation must fit the explicit clock period.
+        if (problem.Operations.Any(op => op.CombinationalDelayPicoseconds > problem.ClockPeriodPicoseconds))
+            return new(null, 0, maximumStartCycle)
+                { Outcome = ModuloScheduleOutcome.TimingBound, ResourceMinimumII = minimumII };
 
         // Difference constraints start[v] >= start[u] + latency - distance * II.
         // A strict update on pass |V| proves a positive cycle at this II only.
@@ -154,6 +158,28 @@ public static class ModuloScheduling
                     { Outcome = ModuloScheduleOutcome.RecurrenceBound, ResourceMinimumII = minimumII };
         }
 
+        // Close only after ruling out positive cycles. A path through an
+        // unplaced operation still constrains both ends of a partial schedule.
+        // At most 128 operations, with 64-bit separation for carried edges.
+        int count = indices.Count;
+        var distance = new long[count, count];
+        for (int i = 0; i < count; i++)
+            for (int j = 0; j < count; j++)
+                distance[i, j] = i == j ? 0 : long.MinValue;
+        foreach (var (from, to, separation) in edges)
+            distance[from, to] = Math.Max(distance[from, to], separation);
+        for (int via = 0; via < count; via++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            for (int from = 0; from < count; from++)
+            {
+                if (distance[from, via] == long.MinValue) continue;
+                for (int to = 0; to < count; to++)
+                    if (distance[via, to] != long.MinValue)
+                        distance[from, to] = Math.Max(distance[from, to],
+                            distance[from, via] + distance[via, to]);
+            }
+        }
         string digest = problem.ComputeDigest();
         var assignments = new ScheduleAssignment?[indices.Count];
         int attempts = 0;
@@ -173,15 +199,22 @@ public static class ModuloScheduling
             int index = order[depth];
             var op = problem.Operations[index];
             long earliest = lower[index], latest = maximumStartCycle;
-            foreach (var (from, to, separation) in edges)
+            for (int other = 0; other < count; other++)
             {
-                if (to == index && from == index && separation > 0) return false;
-                if (to == index && assignments[from] is { } producer)
-                    earliest = Math.Max(earliest, producer.StartCycle + separation);
-                if (from == index && assignments[to] is { } consumer)
-                    latest = Math.Min(latest, consumer.StartCycle - separation);
+                var placed = assignments[other];
+                if (placed is not null && distance[other, index] != long.MinValue)
+                    earliest = Math.Max(earliest, placed.StartCycle + distance[other, index]);
+                if (distance[index, other] != long.MinValue)
+                    latest = Math.Min(latest, (placed?.StartCycle ?? maximumStartCycle) - distance[index, other]);
             }
             if (earliest > latest) return false;
+            // Unused instances of a homogeneous pool are interchangeable.
+            // Try all used lanes and exactly the first new one at this depth.
+            int nextLane = 0;
+            if (op.RequiredResourceId is { } poolId)
+                foreach (var assigned in assignments)
+                    if (assigned is { ResourceInstance: int lane } && assigned.ResourceId == poolId)
+                        nextLane = Math.Max(nextLane, lane + 1);
             for (long cycle = earliest; cycle <= latest && attempts < searchBudget; cycle++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -196,7 +229,7 @@ public static class ModuloScheduling
                 var resource = resources[resourceId];
                 var pool = new FunctionalUnitReservation(resourceId, resource.Capacity, 0,
                     op.ResultLatencyCycles!.Value, op.ResourceOccupancyCycles, resource.IssueIntervalCycles, ii);
-                for (int lane = 0; lane < resource.Capacity && attempts < searchBudget; lane++)
+                for (int lane = 0; lane <= nextLane && lane < resource.Capacity && attempts < searchBudget; lane++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     attempts++;

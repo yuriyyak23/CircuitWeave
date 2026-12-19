@@ -139,7 +139,13 @@ internal sealed class HardwareBridgeStageRetention : IDisposable
     }
 #endif
 
+    internal Action? CheckInputs { get; init; }
+#if BRIDGE_PROTECTED_DEPLOYMENT_V1
+    internal CoreHlsAdvanceUncertainException? Unconfirmed { get; private set; }
+#endif
     internal string? ApprovedScalarRequestSha256 { get; init; }
+    internal string? ApprovedTargetFramework { get; init; }
+    internal string? ApprovedConfiguration { get; init; }
 
     internal void RequireIdentity(string? capture, string? snapshot, string? graph)
     {
@@ -175,6 +181,7 @@ internal sealed class HardwareBridgeStageRetention : IDisposable
 
     public IEnumerable<string> FindCheckpoints(CompilerStageGraph prefix, CancellationToken token)
     {
+        CheckInputs?.Invoke();
 #if HARDWAREBRIDGE_CAPTURE_HOST
         var (_, addresses) = StageArtifacts(prefix, token);
         var selection = engine.FindCompilerCheckpoints(expected, addresses, token);
@@ -208,7 +215,11 @@ internal sealed class HardwareBridgeStageRetention : IDisposable
         get
         {
 #if BRIDGE_PROJECT_PIN_V1
-            if (borrowedRun is { } run) return token => engine.RenewLease(run, token);
+            if (borrowedRun is { } run) return token =>
+            {
+                CheckInputs?.Invoke();
+                engine.RenewLease(run, token);
+            };
 #endif
             return null;
         }
@@ -216,6 +227,7 @@ internal sealed class HardwareBridgeStageRetention : IDisposable
 
     public void CommitRetained(CompilerStageGraph graph, byte[] manifest, CancellationToken token)
     {
+        CheckInputs?.Invoke();
 #if HARDWAREBRIDGE_CAPTURE_HOST
         var (nodes, addresses) = StageArtifacts(graph, token);
         // The checkpoint stores one payload for the complete graph. Preserve that
@@ -224,12 +236,23 @@ internal sealed class HardwareBridgeStageRetention : IDisposable
         nodes.Add(checkpoint);
         var root = new CoreHlsCompilerStageRootV1("checkpoint",
             Convert.ToHexStringLower(SHA256.HashData(manifest)), checkpoint.ComputeSha256());
+#if BRIDGE_PROTECTED_DEPLOYMENT_V1
+        if (Unconfirmed is not null) throw Unconfirmed;
+        try { engine.PublishCompilerStageGraph(expected, root, nodes, token); }
+        catch (CoreHlsAdvanceUncertainException ex)
+        {
+            Unconfirmed = ex;
+            throw;
+        }
+#else
         engine.PublishCompilerStageGraph(expected, root, nodes, token);
+#endif
 #endif
     }
 
     public bool WithRetained(string manifest, Action<byte[]> use, CancellationToken token)
     {
+        CheckInputs?.Invoke();
 #if HARDWAREBRIDGE_CAPTURE_HOST
         return engine.WithRetainedCompilerCheckpoint(expected, manifest, use, token);
 #else

@@ -107,12 +107,17 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                 return Refuse("Explicit RAM groups require a complete formal-to-backing mapping.", source.Path);
             if (!grouped && !sharedRoot && aliasing != (additionalImages.Count == 0 ? HardwareMemoryAliasing.Unspecified : HardwareMemoryAliasing.Disjoint))
                 return Refuse("Multiple RAM images require explicit disjoint memory semantics.", source.Path);
-            if (!receiverImages.IsDefaultOrEmpty && method.DeclaringSyntaxReferences.Single().GetSyntax(cancellationToken)
-                .DescendantNodes().OfType<ForStatementSyntax>().Any() == false)
-                return Refuse("Persistent receivers require an admitted cyclic method.", source.Path);
             SyntaxNode exactDeclaration = method.DeclaringSyntaxReferences.Single().GetSyntax(cancellationToken);
-            if (exactDeclaration is MethodDeclarationSyntax cyclicSyntax && cyclicSyntax.Body is not null &&
-                cyclicSyntax.DescendantNodes().OfType<ForStatementSyntax>().Any())
+            var rootBody = exactDeclaration is MethodDeclarationSyntax { Body: not null }
+                ? owner.Compilation.GetSemanticModel(exactDeclaration.SyntaxTree)
+                    .GetOperation(exactDeclaration, cancellationToken) as IMethodBodyOperation : null;
+            var rootGraph = rootBody is null ? null : ControlFlowGraph.Create(rootBody, cancellationToken);
+            bool cyclic = rootGraph?.Blocks.Any(b =>
+                b.FallThroughSuccessor?.Destination?.Ordinal <= b.Ordinal ||
+                b.ConditionalSuccessor?.Destination?.Ordinal <= b.Ordinal) == true;
+            if (!receiverImages.IsDefaultOrEmpty && !cyclic)
+                return Refuse("Persistent receivers require an admitted cyclic method.", source.Path);
+            if (cyclic && exactDeclaration is MethodDeclarationSyntax cyclicSyntax && rootBody is not null)
             {
                 IParameterSymbol[] cyclicMemories = method.Parameters.Where(parameter => parameter.Type is IArrayTypeSymbol
                     { IsSZArray: true, ElementType.SpecialType: SpecialType.System_Byte }).OrderBy(parameter => parameter.Ordinal).ToArray();
@@ -141,9 +146,6 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                         .Concat(method.ContainingAssembly.GetAttributes()).Any(attribute =>
                             attribute.AttributeClass?.Name is "HwIgnoreAttribute" or "HardwareIgnoreAttribute"))
                     return Refuse("Cyclic RAM requires one to four exact byte-array images and an ordinary byte- or int-returning method with by-value scalar controls.", source.Path);
-                var rootBody = owner.Compilation.GetSemanticModel(cyclicSyntax.SyntaxTree)
-                    .GetOperation(cyclicSyntax, cancellationToken);
-                if (rootBody is null) return Refuse("Missing cyclic method body.", source.Path);
                 var sources = new SortedDictionary<string, string>(StringComparer.Ordinal);
                 var validatedTrees = new HashSet<SyntaxTree>();
                 bool PinSource(SyntaxTree tree)
@@ -167,7 +169,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                         method.ContainingType) || helper.ContainingType.StaticConstructors.Any(c => !c.IsImplicitlyDeclared)))
                     return Refuse("RAM helpers must be pure scalar methods of the same pinned type.", source.Path);
                 var cyclicRegions = new List<Behavioral.TransactionMemoryRegion>(cyclicMemories.Length);
-                ControlFlowGraph? cyclicGraph = null;
+                ControlFlowGraph? cyclicGraph = rootGraph;
                 for (int index = 0; index < representatives.Length; index++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
@@ -279,7 +281,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
             var region = new HwMemoryRegionV1(memory.Name, (ulong)depth);
             var view = new HwMemoryViewV1("array", region.Id, 0, region.Extent);
             var report = AnalyzeResolvedMemory(exact, owner.Compilation, memory.Ordinal, region, view,
-                cancellationToken, out var graph);
+                cancellationToken, out var graph, null, rootGraph);
             if (!report.Analysis.Accepted || graph is null)
                 return new(false, null, report.Analysis.Diagnostics);
             IParameterSymbol? readEnable = null, previousValue = null, writeValue = writeValueRef.Parameter;

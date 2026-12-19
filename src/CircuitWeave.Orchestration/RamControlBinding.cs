@@ -178,8 +178,13 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
         if (nodes[comparison] is not HwOperationNode { Opcode: "lt_signed", Operands: [var induction, var bound] })
             throw Invalid();
         if (inclusive) (induction, bound) = (bound, induction);
-        int upper = loop.MaximumIterations - (inclusive ? 1 : 0);
-        if (loop.MaximumIterations <= 0 || RamLoopBound.MaximumTrips(upper, inclusive, loop.Phases.Length) != loop.MaximumIterations ||
+        var range = loop.Induction ?? new RamInductionRange(0, 1, loop.MaximumIterations);
+        bool descending = range.Stride < 0;
+        if (descending) (induction, bound) = (bound, induction);
+        int upper = descending ? range.LowerInclusive - (inclusive ? 0 : 1)
+            : range.ExclusiveExtent - (inclusive ? 1 : 0);
+        if (descending && (upper < 0 || loop.BoundInput is not null)) throw Invalid();
+        if (loop.MaximumIterations <= 0 || range.Trips(loop.Phases.Length) != loop.MaximumIterations ||
             loop.MaximumEnabledEdges != RamLoopBound.EdgeCeiling(loop.MaximumIterations, loop.Phases.Length) ||
             nodes[induction] is not HwRegisterNode { Type.Width: 32, Type.Signedness: HwSignedness.Signed })
             throw Invalid();
@@ -238,7 +243,7 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
             bool matches = nodes[bound] switch
             {
                 HwOperationNode { Opcode: "and", Operands: [var value, var mask] } =>
-                    upper > 0 && Masked(value, mask),
+                    Masked(value, mask),
                 _ => PromotedArgument(bound, false)
             };
             if (!matches) throw Invalid();
@@ -274,10 +279,11 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
             if (required.Count != 0 || cursor != id || selected is null) throw Invalid();
             return selected;
         }
-        if (!Constant(PhiInput(induction, Phase(loop.Preheader), header), 0)) throw Invalid();
+        if (!Constant(PhiInput(induction, Phase(loop.Preheader), header), range.Start)) throw Invalid();
         string increment = PhiInput(induction, latch, header);
-        if (nodes[increment] is not HwOperationNode { Opcode: "add", Operands: [var prior, var stride] } ||
-            !Constant(Select(stride, $"cw_pc_{latch}"), 1)) throw Invalid();
+        if (nodes[increment] is not HwOperationNode { Opcode: var opcode, Operands: [var prior, var stride] } ||
+            opcode != (descending ? "sub" : "add") ||
+            !Constant(Select(stride, $"cw_pc_{latch}"), Math.Abs(range.Stride))) throw Invalid();
         visited.Clear();
         void CheckCarry(int phase, string id, string expectedValue)
         {

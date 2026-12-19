@@ -69,18 +69,22 @@ internal static class TransactionLoopBound
         if (comparison.Opcode is BehavioralOpcode.GreaterThan or BehavioralOpcode.GreaterThanOrEqual)
             (left, right) = (right, left);
         var arguments = body.BlockArguments.ToDictionary(p => (p.BlockId, p.Id));
+        bool descending = !arguments.ContainsKey((header.Id, left));
+        if (descending) (left, right) = (right, left);
         if (!arguments.TryGetValue((header.Id, left), out var induction) ||
             induction.Type is not { Width: 32, IsSigned: true } ||
             induction.Type.ClrType is not ("int" or "global::System.Int32") ||
             !predecessors[header.Id].SetEquals(induction.IncomingByPredecessor.Keys)) throw Invalid();
         var initial = Definition(blocks[preheader], induction.IncomingByPredecessor[preheader]);
         var increment = Definition(latch, induction.IncomingByPredecessor[latch.Id]);
-        if (initial.Opcode != BehavioralOpcode.Constant || initial.ConstantBits != 0 ||
+        if (initial.Opcode != BehavioralOpcode.Constant || initial.ConstantBits is not { } start ||
+            start < 0 || start > RamLoopBound.IterationLimit ||
             initial.Type != induction.Type || initial.EffectOrder is null ||
-            increment.Opcode != BehavioralOpcode.Add || increment.Type != induction.Type ||
+            increment.Opcode != (descending ? BehavioralOpcode.Subtract : BehavioralOpcode.Add) || increment.Type != induction.Type ||
             increment.Operands is not [var carried, var oneId]) throw Invalid();
         var one = Definition(latch, oneId);
-        if (one.Opcode != BehavioralOpcode.Constant || one.ConstantBits != 1 ||
+        if (one.Opcode != BehavioralOpcode.Constant || one.ConstantBits is not { } stride ||
+            stride < 1 || stride > RamLoopBound.IterationLimit ||
             one.Type != induction.Type || increment.EffectOrder is null || one.EffectOrder is null ||
             one.EffectOrder >= increment.EffectOrder)
             throw Invalid();
@@ -178,13 +182,15 @@ internal static class TransactionLoopBound
                 (uint)parameter >= (uint)boundary.Parameters.Count ||
                 boundary.Parameters[parameter].Ordinal != parameter || boundary.Parameters[parameter].Type != masked.Type ||
                 literal is not { Opcode: BehavioralOpcode.Constant, ConstantBits: { } mask } ||
-                literal.Type != induction.Type || mask <= 0 || mask > RamLoopBound.IterationLimit) throw Invalid();
+                literal.Type != induction.Type || mask < 0 || mask > RamLoopBound.IterationLimit) throw Invalid();
             input = parameter;
             iterations = (int)mask;
         }
         else throw Invalid();
-        iterations = RamLoopBound.MaximumTrips(iterations,
-            comparison.Opcode is BehavioralOpcode.LessThanOrEqual or BehavioralOpcode.GreaterThanOrEqual, blocks.Count);
+        if (descending && (owner != header || bound.Opcode != BehavioralOpcode.Constant)) throw Invalid();
+        var range = RamInductionRange.FromComparison((int)start, descending ? -(int)stride : (int)stride, iterations,
+            comparison.Opcode is BehavioralOpcode.LessThanOrEqual or BehavioralOpcode.GreaterThanOrEqual);
+        iterations = range.Trips(blocks.Count);
         if (iterations == 0) throw Invalid();
         int derivedMaximum = RamLoopBound.EdgeCeiling(iterations, blocks.Count);
         if (maximum is not null && maximum != derivedMaximum) throw Invalid();
@@ -200,6 +206,7 @@ internal static class TransactionLoopBound
         });
         return new(pin, body.EntryBlock, header.Id, latch.Id, preheader, induction.Id, initial.Result,
             increment.Result, comparison.Result, input, iterations, derivedMaximum,
-            [.. body.Blocks.Select(b => phases[b.Id])], [.. banks]);
+            [.. body.Blocks.Select(b => phases[b.Id])], [.. banks])
+            { Induction = start == 0 && range.Stride == 1 ? null : range };
     }
 }

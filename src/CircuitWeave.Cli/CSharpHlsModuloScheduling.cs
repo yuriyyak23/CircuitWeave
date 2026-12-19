@@ -8,6 +8,7 @@ public sealed class ModuloSearchExhaustedException(int attempts, int maximumStar
     {
         ModuloScheduleOutcome.ResourceBound => "Resource demand exceeds the requested initiation interval.",
         ModuloScheduleOutcome.RecurrenceBound => "Loop recurrence exceeds the requested initiation interval.",
+        ModuloScheduleOutcome.TimingBound => "An operation exceeds the clock period even in isolation.",
         _ => "Bounded modulo search exhausted without a certificate."
     })
 {

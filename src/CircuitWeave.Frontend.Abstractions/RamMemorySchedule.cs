@@ -102,6 +102,9 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
     // readiness arithmetic. Full BIR replay additionally verifies completeness.
     internal bool MatchesReservations(Span<int> readCycles)
     {
+        if (Policy is not { WritePorts: >= 1 and <= 4 } || Accesses.IsDefault ||
+            Dependencies.IsDefault || Accesses.Length > 512 || Dependencies.Length > 16384 ||
+            readCycles.Length < 2) return false;
         var regions = new Dictionary<int, string>();
         var ports = new FunctionalUnitReservation.Calendar();
         var nextRead = new Dictionary<(int Phase, int Bank), int>();
@@ -109,7 +112,9 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
         int phase = 0, order = -1;
         foreach (var access in Accesses)
         {
-            if (access.Cycle is < 0 or >= RamAllocationPlan.MaximumPhysicalPhases || access.Order < 0 || access.Phase < phase ||
+            if (access is null || access.Phase < 1 || access.Phase >= readCycles.Length ||
+                access.Bank < 0 || access.Lane < 0 || access.Lane >= Policy.WritePorts ||
+                access.Cycle is < 0 or >= RamAllocationPlan.MaximumPhysicalPhases || access.Order < 0 || access.Phase < phase ||
                 access.Phase == phase && access.Order <= order || string.IsNullOrWhiteSpace(access.Region) ||
                 string.IsNullOrWhiteSpace(access.Address) || string.IsNullOrWhiteSpace(access.Data)) return false;
             if (phase != access.Phase) ports = new FunctionalUnitReservation.Calendar();

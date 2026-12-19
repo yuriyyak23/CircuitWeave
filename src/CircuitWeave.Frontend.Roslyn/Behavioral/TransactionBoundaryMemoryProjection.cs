@@ -32,7 +32,9 @@ internal sealed class TransactionBoundaryMemoryProjection
         blockId = id;
         foreach (var region in regions.Values)
         {
-            region.Block = region.Source.Report.Blocks.Single(block => block.Id == id);
+            if (!region.Blocks.TryGetValue(id, out var block))
+                throw new InvalidDataException("Memory projection lacks the executable CFG block.");
+            region.Block = block;
             region.Cursor = 0;
             region.Version = region.Source.Report.Analysis.EntryVersions[id];
         }
@@ -129,11 +131,13 @@ internal sealed class TransactionBoundaryMemoryProjection
                 .Select((version, number) => (version, number))
                 .ToDictionary(pair => pair.version, pair => pair.number, StringComparer.Ordinal);
             Rows = analysis.Accesses.ToDictionary(row => row.AccessId, StringComparer.Ordinal);
+            Blocks = source.Report.Blocks.ToDictionary(block => block.Id, StringComparer.Ordinal);
         }
         internal TransactionMemoryRegion Source { get; }
         internal string Id => Source.Report.RegionId!;
         internal Dictionary<string, int> Numbers { get; }
         internal Dictionary<string, HwMemorySsaAccessV1> Rows { get; }
+        internal Dictionary<string, HwMemoryEffectBlockV1> Blocks { get; }
         internal HwMemoryEffectBlockV1? Block { get; set; }
         internal int Cursor { get; set; }
         internal string? Version { get; set; }

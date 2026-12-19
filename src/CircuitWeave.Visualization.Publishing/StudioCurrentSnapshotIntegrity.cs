@@ -15,7 +15,22 @@ internal static class StudioCurrentSnapshotIntegrity
     private const int MaxFiles = 128;
     private const long MaxArtifactBytes = 32L * 1024 * 1024;
     private const long MaxTotalBytes = 128L * 1024 * 1024;
-    private const int MaxManifestBytes = 4 * 1024 * 1024;
+    internal const int MaxManifestBytes = 4 * 1024 * 1024;
+
+    internal static async Task<byte[]> ReadManifestAsync(string path, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+            throw Refuse("Linked manifest.");
+        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+            81920, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        long length = stream.Length;
+        if (length is < 1 or > MaxManifestBytes) throw Refuse("Invalid Studio manifest length.");
+        var bytes = new byte[(int)length];
+        await stream.ReadExactlyAsync(bytes, token).ConfigureAwait(false);
+        if (stream.Length != length) throw Refuse("Studio manifest changed during read.");
+        return bytes;
+    }
 
     public static async Task VerifyAsync(string workspaceRoot,
         StudioProjectManifest current, byte[] pointerBytes,
@@ -83,7 +98,7 @@ internal static class StudioCurrentSnapshotIntegrity
             {
                 if (info.Length > MaxManifestBytes)
                     throw Refuse("Current CAS manifest is oversized.");
-                originalManifest = await File.ReadAllBytesAsync(path, cancellationToken)
+                originalManifest = await ReadManifestAsync(path, cancellationToken)
                     .ConfigureAwait(false);
                 sha = Sha(originalManifest);
             }

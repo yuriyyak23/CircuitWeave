@@ -40,6 +40,13 @@ public sealed record CSharpHlsCompileResponse(CompilerOutcome Outcome, string? P
 #if BRIDGE_PROJECT_PIN_V1
     [System.Text.Json.Serialization.JsonIgnore]
     public ReopenedProjectIdentity? ReopenedProject { get; internal init; }
+    /// <summary>Frozen Host transport. The embedded stage payload retains its original byte identity.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ReopenedStageReceiptV1? ReopenedStage { get; internal init; }
+#if BRIDGE_PROTECTED_DEPLOYMENT_V1
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public UnconfirmedWorkspaceAdvance? UnconfirmedAdvance { get; internal init; }
+#endif
     /// <summary>Revision observed on an atomic reopen conflict. Requires independent approval before retry.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public global::HybridCPU.Compiler.HardwareBridge.CSharpCapture.CoreHlsProjectPinV1? ConflictingProjectPin { get; internal init; }
@@ -469,8 +476,14 @@ public sealed partial class CSharpHlsCompileService
                     producerImageSha256, producerSourceSnapshotSha256, request.ProfileId).ConfigureAwait(false);
             var bridgeIdentity = ReadBridgeIdentity(optional, bytes, request, transition is not null, segmented, borrowed is not null);
             if (borrowed is not null && (borrowed.ApprovedScalarRequestSha256 is not { } scalarPin ||
+                request.Snapshot.TargetFramework != borrowed.ApprovedTargetFramework ||
+                request.Configuration != borrowed.ApprovedConfiguration ||
                 (transition is null ? requestSha256 : parsed.ScalarRequestSha256) != scalarPin))
-                throw new InvalidDataException("CWHLS3001: scalar request differs from the leased project selection.");
+                return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new
+                {
+                    schema = "circuitweave.project-reuse-refusal/v1", status = "Refused", code = "CWHLS3001",
+                    reasonCode = "Stale", hasFreshCscEvidence = false, publication = "NotRun", verification = "NotRun"
+                }), true);
             var captureSupplements = ReadCaptureReceipt(optional, requestSha256, request, bridgeIdentity);
             bool hasGeneratorAttestations = request.Snapshot.GeneratorAttestation is not null ||
                 ContainsProjectAttestations(request.Snapshot.ProjectReferences);
@@ -673,6 +686,17 @@ public sealed partial class CSharpHlsCompileService
                         return new(reportPayload.Variants.IsEmpty ? CompilerOutcome.Refused : CompilerOutcome.CandidateOnly,
                             Encoding.UTF8.GetString(reportBytes));
                     }
+                    string? setManifest = stopAfter is null
+                        ? Path.Combine(Path.GetFullPath(inputSpec.Workspace), $"ram-variants-{requestSha256}.json")
+                        : null;
+                    string? previousSet = null;
+                    if (setManifest is not null && File.Exists(setManifest))
+                    {
+                        for (string? item = setManifest; item is not null; item = Path.GetDirectoryName(item))
+                            if (File.GetAttributes(item).HasFlag(FileAttributes.ReparsePoint))
+                                throw new InvalidDataException("Linked RAM variant set.");
+                        previousSet = Sha(await ReadRequestAsync(setManifest, _token, 8 * 1024 * 1024).ConfigureAwait(false));
+                    }
                     RamVariantSearchResult exploration;
                     try
                     {
@@ -705,7 +729,7 @@ public sealed partial class CSharpHlsCompileService
                     }
                     var publications = new List<JsonElement>(variants.Length);
                     var invocation = Guid.NewGuid();
-                    string? setManifest = null, setManifestSha256 = null;
+                    string? setManifestSha256 = null;
                     using var pending = new PendingRamGeneration();
                     if (stopAfter is null)
                     {
@@ -731,7 +755,6 @@ public sealed partial class CSharpHlsCompileService
                                 return response;
                             publications.Add(ReadVariantPublication(response, item, requestSha256, parsed.SnapshotDigest!, variantWorkspace));
                         }
-                        setManifest = Path.Combine(workspace, $"ram-variants-{requestSha256}.json");
                     }
                     var report = new
                     {
@@ -749,8 +772,7 @@ public sealed partial class CSharpHlsCompileService
                     byte[] manifest = JsonSerializer.SerializeToUtf8Bytes(report, wire);
                     setManifestSha256 = Sha(manifest);
                     string payload = JsonSerializer.Serialize(new { setManifest, setManifestSha256, report }, wire);
-                    CSharpHlsOpenRamVariantsCommand.ValidatePending(setManifest, manifest, _token);
-                    CommitVariantSet(setManifest, manifest, _token);
+                    CommitVariantSet(setManifest, manifest, previousSet, _token);
                     pending.Complete();
                     return new(CompilerOutcome.CandidateOnly, payload, Publication: PublicationOutcome.Committed);
                 }

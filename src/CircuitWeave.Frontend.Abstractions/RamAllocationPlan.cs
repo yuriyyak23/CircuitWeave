@@ -243,6 +243,8 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
         if (loop is null || BirSha256 != loop.BirSha256 || Phases.IsDefaultOrEmpty || Phases.Length > 32 ||
             loop.Phases.IsDefault || !Phases.SequenceEqual(loop.Phases) ||
             loop.MaximumIterations < 1 || loop.MaximumIterations > RamLoopBound.TripCapacity(Phases.Length) ||
+            loop.Induction is { } range && (range.Trips(Phases.Length) != loop.MaximumIterations ||
+                range.Stride < 0 && loop.BoundInput is not null) ||
             loop.MaximumEnabledEdges != RamLoopBound.EdgeCeiling(loop.MaximumIterations, Phases.Length) ||
             Banks.IsDefaultOrEmpty || loop.Banks.IsDefault || Banks.Length != loop.Banks.Length)
             return false;
