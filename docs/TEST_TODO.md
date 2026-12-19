@@ -290,3 +290,7 @@ AD-03/04/05 · M1/M3/M4 · NotRun. Проверить ноль и максиму
 AD-03/04/05 · M1/M3/M4 · NotRun. Вложенные циклы с нулевым внутренним пределом, граница бюджета, early return, сумма маскированного смещения и индексов, перенос условного view в следующий helper, совпадающие backing и отказ при неизвестном alias. Сопоставить исходный SSA, RTL, состав каналов и retained replay. Для Calendar.TryPlace проверить единичную и периодическую занятость, порядок lanes, отмену и классификацию превышения physical phases.
 
 AD-03/04/05/07 · M1/M3/M4/M5 · NotRun. Долг для identity общего backing 2–4 корневых массивов при fresh/resume, Range за границей даже при отсутствии чтения, read-only и escape Span, взаимных записей через массив и срез. Сопоставить modulo recurrence, II, residue conflicts, отмену, исчерпание поиска и fixed refusal. Для глобального stall нужны независимые RTL evidence по reset, bubbles, backpressure, стабильности выхода и точным pins ядра и wrapper.
+
+## Передача Core · 836c88a0 · NotRun
+
+AD-01–07, DEV-04/05/08/10–13/15/20/24. [Изменения production и ограничения](current/CORE_ARCHITECTURE_SEARCH_HANDOFF.md). Открыты фактическая совместимость failure envelope со Studio, Slice и Memory SSA, глубина 64 в SDK, ранжирование с точным HWIR, temporal reservations, bounded modulo search, v5 reopen и смена authority, отмена и счётчики batch. Выполнена только выборочная компиляция Roslyn в памяти. Исполнение, E2E и независимая приёмка NotRun.

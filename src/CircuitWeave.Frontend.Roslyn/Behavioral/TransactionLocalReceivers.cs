@@ -258,7 +258,7 @@ internal sealed partial class TransactionLocalReceivers
                     throw Invalid();
                 if (operation is IFieldReferenceOperation field && (!ObjectReference(field.Instance) ||
                     !SymbolEqualityComparer.Default.Equals(field.Field.ContainingType, field.Instance!.Type))) throw Invalid();
-                if (operation is IInvocationOperation nested && (!ObjectReference(nested.Instance) ||
+                if (operation is IInvocationOperation nested && !result.spanSlices.Contains(nested) && (!ObjectReference(nested.Instance) ||
                     nested.Arguments.Length != nested.TargetMethod.Parameters.Length ||
                     nested.Arguments.Any(a => a.ArgumentKind != ArgumentKind.Explicit || a.Parameter?.RefKind != RefKind.None ||
                         BoundType(a.Parameter.Type) && (!ObjectReference(a.Value) ||
@@ -270,6 +270,7 @@ internal sealed partial class TransactionLocalReceivers
             result.Updates.Add(method, flow);
             foreach (var nested in block.DescendantsAndSelf().OfType<IInvocationOperation>())
             {
+                if (result.spanSlices.Contains(nested)) continue;
                 CollectMethod(nested.TargetMethod, nested.Instance!.Type, depth + 1);
                 result.BindCall(nested);
             }

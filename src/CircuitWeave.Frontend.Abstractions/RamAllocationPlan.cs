@@ -12,7 +12,7 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
     ImmutableArray<RamSharedUnit> Units)
 {
     /// <summary>SDK register banks. The Studio v3/v2 interchange profile is narrower.</summary>
-    public const int MaximumBankElements = 32;
+    public const int MaximumBankElements = 64;
     public const int MaximumPublishedBankElements = 16;
 
     public static bool SupportsBankDepth(int elements) =>

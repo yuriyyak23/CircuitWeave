@@ -9,7 +9,13 @@ public sealed record TemporalBinding(string LogicalOperationId, string PhysicalO
     HwSourceOrigin? Origin);
 
 public sealed record TemporalArchitecture(string SourceDesignDigest, string Opcode,
-    HwTimingContract Timing, ImmutableArray<TemporalBinding> Bindings);
+    HwTimingContract Timing, ImmutableArray<TemporalBinding> Bindings)
+{
+    // Legacy publication schemas are closed. Expose this only on explicit
+    // structural reports and to SDK consumers of the materialized architecture.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public CircuitWeave.Frontend.FunctionalUnitReservation SlotReservation => TemporalAllocation.SlotUnit;
+}
 
 /// <summary>One enabled edge captures inputs, N issue operations, one commits all state.</summary>
 internal static class TemporalHardwareMaterializer
@@ -35,7 +41,7 @@ internal static class TemporalHardwareMaterializer
         var nodes = new List<HwNode>();
         var substitutions = new Dictionary<string, string>(StringComparer.Ordinal);
         var bindings = ImmutableArray.CreateBuilder<TemporalBinding>(operations.Length);
-        const string unit = "cw_shared_fu";
+        string unit = TemporalAllocation.SlotUnit.ResourceId;
         static string Phase(int i) => $"cw_phase_{i}";
         string Map(string id) => substitutions.GetValueOrDefault(id, id);
         HwRegisterNode Register(string id, HwBitVectorType type, string next, HwSourceOrigin? origin = null) =>

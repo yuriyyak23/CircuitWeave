@@ -13,6 +13,11 @@ public static class Program
 {
     public static async Task<int> Main(string[] args)
     {
+        if (args is ["csharp-hls", "architecture-capabilities"])
+        {
+            Console.WriteLine(CSharpHlsCompileService.ArchitectureCapabilities());
+            return 0;
+        }
         if (args is ["csharp-hls", "ram-capabilities", "--result-format", "ram-structural-v3"])
         {
             Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new

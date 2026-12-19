@@ -1,13 +1,20 @@
 using System.Collections.Immutable;
 using CircuitWeave.Contracts;
+using CircuitWeave.Frontend;
 using CircuitWeave.HWIR;
 
 namespace CircuitWeave.Orchestration;
 
 internal static class TemporalAllocation
 {
-    private static readonly HashSet<string> SupportedOpcodes = new(StringComparer.Ordinal)
-        { "add", "sub", "mul", "and", "or", "xor" };
+    internal static ImmutableArray<string> SupportedOpcodes { get; } =
+        ["add", "sub", "mul", "and", "or", "xor"];
+
+    // The slot register is part of this reservation. Its Q is usable at
+    // the next enabled phase, including when enable has stalled the machine.
+    internal static readonly FunctionalUnitReservation SlotUnit =
+        new("cw_shared_fu", Capacity: 1, Instance: 0, ResultLatency: 1,
+            Occupancy: 1, IssueInterval: 1, MinimumLaunchGap: 1);
 
     internal static bool Supports(string? opcode) => opcode is not null && SupportedOpcodes.Contains(opcode);
 
@@ -85,16 +92,22 @@ internal static class TemporalAllocation
         }
 
         var remaining = selected.Select(node => node.Id).ToHashSet(StringComparer.Ordinal);
-        var emitted = new HashSet<string>(StringComparer.Ordinal);
+        int period = selected.Length + 2;
+        var calendar = new FunctionalUnitReservation.Calendar(period);
+        var ready = new Dictionary<string, int>(StringComparer.Ordinal);
         var ordered = ImmutableArray.CreateBuilder<HwOperationNode>(selected.Length);
         while (remaining.Count != 0)
         {
             token.ThrowIfCancellationRequested();
-            string? next = remaining.Where(id => dependencies[id].All(emitted.Contains))
+            int launch = ordered.Count + 1;
+            string? next = remaining.Where(id => dependencies[id].All(parent =>
+                    ready.TryGetValue(parent, out int phase) && phase <= launch))
                 .OrderBy(id => id, StringComparer.Ordinal).FirstOrDefault();
             if (next is null) throw new InvalidDataException("Temporal allocation found a dependency cycle between selected operations.");
             ordered.Add((HwOperationNode)nodes[next]);
-            emitted.Add(next);
+            if (!calendar.TryReserve(SlotUnit, launch, out _) || SlotUnit.ReadyCycle(launch) > period - 1)
+                throw new InvalidDataException("Temporal unit cannot supply its result before commit.");
+            ready.Add(next, SlotUnit.ReadyCycle(launch));
             remaining.Remove(next);
         }
         return ordered.ToImmutable();

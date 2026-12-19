@@ -125,7 +125,7 @@ internal sealed partial class CSharpHlsCompileService
         if (optional.Keys.Any(key => key is not ("--root-sandbox-request" or "--root-sandbox-request-sha256" or "--generator-attestation-public-key" or "--generator-attestation-public-key-sha256" or
                     "--generator-attestation-key-id" or "--generator-request-pins" or "--generator-request-pins-sha256" or "--producer-image-sha256" or "--producer-source-snapshot-sha256" or
                     "--capture-receipt" or "--capture-receipt-sha256" or "--packed-state" or "--packed-state-sha256" or "--schedule" or "--schedule-sha256" or "--clocked-rtl" or "--prototype-rtl-profile" or "--prototype-rtl-profile-sha256" or "--prototype-rtl-run-id" or
-                    "--bridge-workspace" or "--bridge-key-file" or "--bridge-retention-manifest" or "--bridge-retention-sha256" or "--bridge-collect" or "--stage-store" or "--resume-stage" or "--schedule-store" or "--resume-schedule" or "--compare-forwarding" or "--snapshot-input" or "--stop-after" or "--result-format" or "--source-display-root" or "--schedule-circt" or "--validation-mode" or "--run-policy-session" or "--run-policy-result" or "--run-policy-session-sha256" or "--temporal-unit" or "--architecture" or "--architecture-unit" or "--ram-operator-budget" or "--ram-max-edges" or "--ram-max-ii")))
+                    "--bridge-workspace" or "--bridge-key-file" or "--bridge-retention-manifest" or "--bridge-retention-sha256" or "--bridge-collect" or "--stage-store" or "--resume-stage" or "--schedule-store" or "--resume-schedule" or "--compare-forwarding" or "--snapshot-input" or "--stop-after" or "--result-format" or "--source-display-root" or "--schedule-circt" or "--validation-mode" or "--run-policy-session" or "--run-policy-result" or "--run-policy-session-sha256" or "--temporal-unit" or "--architecture" or "--architecture-unit" or "--ram-operator-budget" or "--ram-max-edges" or "--ram-max-ii" or "--ram-priorities" or "--temporal-max-edges")))
             return new(CompilerOutcome.Refused, null, true);
         try
         {
@@ -219,7 +219,21 @@ internal sealed partial class CSharpHlsCompileService
                 "Expected a supported mode, session, result path and producer identity pins.");
         }
         string? format = optional.GetValueOrDefault("--result-format");
-        bool extendedSearch = format == "ram-structural-v3";
+        bool ranked = format == "ram-ranked-v1";
+        bool temporalSearch = format == "temporal-structural-v1";
+        bool extendedSearch = ranked || format == "ram-structural-v3";
+        if (hasAnyPolicyOption && (ranked || temporalSearch || optional.ContainsKey("--ram-priorities") ||
+            optional.ContainsKey("--temporal-max-edges")))
+            return PolicyRefusal(optional.GetValueOrDefault("--validation-mode"), "InvalidPolicyRequest",
+                "The policy session does not cover architecture search and ranking.");
+        int? temporalEdges = Bound(optional.GetValueOrDefault("--temporal-max-edges"));
+        if (ranked != optional.ContainsKey("--ram-priorities") ||
+            ranked && (optional.GetValueOrDefault("--clocked-rtl") != "CandidateOnly" ||
+                !optional.ContainsKey("--resume-stage") || optional["--ram-priorities"] is not { Length: > 0 and <= 512 }) ||
+            temporalSearch != temporalEdges.HasValue || temporalSearch &&
+            (temporalEdges is not (>= 4 and <= 18) || optional.GetValueOrDefault("--architecture") != "temporal" ||
+             optional.GetValueOrDefault("--stop-after") != "hwir" || optional.ContainsKey("--architecture-unit")))
+            return new(CompilerOutcome.Refused, "Invalid architecture search scope, priorities or bounds.", true);
         bool exactPublication = format == "ram-compilation-v2";
         bool unifiedResult = format == "compilation-v1" || exactPublication;
         if (exactPublication && (optional.GetValueOrDefault("--architecture") != "temporal" ||
@@ -229,7 +243,7 @@ internal sealed partial class CSharpHlsCompileService
             return new(CompilerOutcome.Refused, "Expected an exact RAM architecture or HWIR and CandidateOnly RTL.", true);
         bool structuralReport = extendedSearch || format is "ram-structural-v1" or "ram-structural-v2";
         if (structuralReport ? optional.GetValueOrDefault("--architecture") != "ram-variants" ||
-            optional.GetValueOrDefault("--stop-after") != "hwir" : format is not null && !unifiedResult)
+            optional.GetValueOrDefault("--stop-after") != (ranked ? "rtl" : "hwir") : format is not null && !unifiedResult && !temporalSearch)
         {
             return new(CompilerOutcome.Refused, null, true);
         }
@@ -255,22 +269,22 @@ internal sealed partial class CSharpHlsCompileService
             : null;
         var requestedBudget = RamPhysicalBudget.Parse(optional.GetValueOrDefault("--ram-operator-budget"));
         if (optional.ContainsKey("--ram-operator-budget") && (requestedBudget is null || architecture != "ram-variants" ||
-            optional.GetValueOrDefault("--stop-after") != "hwir"))
-            return new(CompilerOutcome.Refused, "RAM operator budgets require ram-variants and --stop-after hwir.", true);
+            optional.GetValueOrDefault("--stop-after") != (ranked ? "rtl" : "hwir")))
+            return new(CompilerOutcome.Refused, "RAM operator budgets require an HWIR search or ranked RTL preview.", true);
         static int? Bound(string? text) => text is null ? null :
             int.TryParse(text, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture,
                 out int value) && value > 0 && value.ToString(System.Globalization.CultureInfo.InvariantCulture) == text ? value : 0;
         int? edges = Bound(optional.GetValueOrDefault("--ram-max-edges"));
         int? interval = Bound(optional.GetValueOrDefault("--ram-max-ii"));
         if (edges == 0 || interval == 0 || !extendedSearch && (edges.HasValue || interval.HasValue))
-            return new(CompilerOutcome.Refused, "Positive timing bounds require ram-structural-v3.", true);
+            return new(CompilerOutcome.Refused, "Positive timing bounds require ram-structural-v3 or ram-ranked-v1.", true);
         RamArchitectureIntent? intentV3 = null;
         if (extendedSearch)
         {
             try
             {
                 intentV3 = RamArchitectureIntent.Parse(capacities ?? throw new InvalidDataException(
-                    "Use explicit policies for ram-structural-v3."), requestedBudget) with
+                    "Use explicit policies for bounded architecture search."), requestedBudget) with
                     { MaximumEnabledEdges = edges, MaximumInitiationInterval = interval };
             }
             catch (InvalidDataException ex)
@@ -284,9 +298,9 @@ internal sealed partial class CSharpHlsCompileService
             architecture is not ("fixed" or "temporal" or "fsm" or "ram-variants") ||
             (architecture == "ram-variants"
                 ? !extendedSearch && capacitySearch is null && !HardwareCompiler.ValidRamVariantCapacities(capacities!)
-                : (architecture == "temporal") != (architectureUnit is not null)) ||
+                : (architecture == "temporal" && !temporalSearch) != (architectureUnit is not null)) ||
             architecture != "ram-variants" && architectureUnit is not null && !RamAllocationPlan.SupportsTemporalUnit(architectureUnit) ||
-            architecture != "fixed" && (!unifiedResult && !ramStageOnly || optional.ContainsKey("--temporal-unit")))
+            architecture != "fixed" && (!unifiedResult && !ramStageOnly && !temporalSearch || optional.ContainsKey("--temporal-unit")))
             return new(CompilerOutcome.Refused, null, true);
         string[] attestationNames = ["--generator-attestation-public-key", "--generator-attestation-public-key-sha256", "--generator-attestation-key-id"];
         bool hasAnyAttestationOption = attestationNames.Any(optional.ContainsKey);
@@ -403,6 +417,8 @@ internal sealed partial class CSharpHlsCompileService
             };
             bool compare = optional.TryGetValue("--compare-forwarding", out string? compareMode);
             bool pinnedRam = parsed.RamTransition is not null;
+            if (temporalSearch && pinnedRam)
+                throw new InvalidDataException("Temporal exploration requires a scalar root.");
             if (architectureUnit?.StartsWith("v1-", StringComparison.Ordinal) == true &&
                 (!pinnedRam || !exactPublication && (unifiedResult || stopAfter is not (CompilerStep.Architecture or CompilerStep.Hwir))))
                 throw new InvalidDataException("This allocation requires a pinned RAM Architecture or HWIR stage request.");
@@ -412,7 +428,7 @@ internal sealed partial class CSharpHlsCompileService
                 optional.ContainsKey("--schedule-circt")))
                 throw new InvalidDataException("Forwarding comparison requires a retained schedule and an HWIR or RTL stop.");
             bool variantSet = architecture == "ram-variants";
-            if (variantSet && (!pinnedRam || (stopAfter is null ? !unifiedResult : stopAfter != CompilerStep.Hwir || unifiedResult) ||
+            if (variantSet && (!pinnedRam || (stopAfter is null ? !unifiedResult : stopAfter != (ranked ? CompilerStep.Rtl : CompilerStep.Hwir) || unifiedResult) ||
                 !optional.ContainsKey("--stage-store")))
                 throw new InvalidDataException("RAM variants require a cyclic RAM request, a stage store and either an HWIR stage response or compilation-v1 publication.");
             bool alternateArchitecture = architecture != "fixed";
@@ -424,7 +440,8 @@ internal sealed partial class CSharpHlsCompileService
                 ? schedule is not null || new[] { "--schedule-circt", "--schedule-store", "--resume-schedule",
                     "--compare-forwarding" }.Any(optional.ContainsKey)
                 : schedule is null || new[] { "--schedule-circt", "--schedule-store", "--resume-schedule",
-                    "--stage-store", "--resume-stage", "--stop-after", "--compare-forwarding" }.Any(optional.ContainsKey) ||
+                    "--stage-store", "--resume-stage", "--compare-forwarding" }.Any(optional.ContainsKey) ||
+                    !temporalSearch && stopAfter is not null ||
                     schedule.Certificate is not null || schedule.AdditionalResults is not null || schedule.DedicatedForwarding))
                 throw new InvalidDataException("Alternate RAM architectures use the pinned RAM companion; scalar variants require interface-only constraints.");
             string? resume = optional.GetValueOrDefault("--resume-schedule");
@@ -438,10 +455,10 @@ internal sealed partial class CSharpHlsCompileService
             if (storePath is not null && (schedule is null || stopAfter is CompilerStep.Bir or CompilerStep.Architecture) ||
                 resume is not null && (storePath is null || compare || optional.ContainsKey("--schedule-circt") || !Digest(resume)))
                 throw new InvalidDataException("Schedule resume requires an explicit store, pinned constraints and one schedule source.");
-            if (stopAfter is not null && (schedule is null && !(parsed.RamTransition is not null && stagePath is not null &&
+            if (!ranked && stopAfter is not null && (schedule is null && !(parsed.RamTransition is not null && stagePath is not null &&
                     stopAfter is CompilerStep.Bir or CompilerStep.Architecture or CompilerStep.Hwir) || unifiedResult ||
                 optional.ContainsKey("--clocked-rtl") != (stopAfter == CompilerStep.Rtl) ||
-                alternateArchitecture && (!pinnedRam || stopAfter is not (CompilerStep.Bir or CompilerStep.Architecture or CompilerStep.Hwir))))
+                alternateArchitecture && !temporalSearch && (!pinnedRam || stopAfter is not (CompilerStep.Bir or CompilerStep.Architecture or CompilerStep.Hwir))))
                 throw new InvalidDataException("A stage response requires a schedule or persisted RAM BIR, no publication format, and RTL only for the rtl stage.");
             if (schedule is not null && (parsed.PackedTransition is not null || parsed.RamTransition is not null ||
                 transition is not null || isolatedRtl))
@@ -483,6 +500,10 @@ internal sealed partial class CSharpHlsCompileService
                 RequirePublishedDepth(variantSet || exactPublication || alternateArchitecture || architecture == "fsm");
                 if (variantSet)
                 {
+                    if (ranked)
+                        return await RankedAsync(domain, memory, checkpointStore!, intentV3!, stageResume!.ToLowerInvariant(),
+                            optional["--ram-priorities"], requestSha256, parsed.SnapshotDigest!,
+                            producerImageSha256, producerSourceSnapshotSha256).ConfigureAwait(false);
                     if (structuralReport)
                     {
                         if (intentV3 is not null)
@@ -763,6 +784,9 @@ internal sealed partial class CSharpHlsCompileService
                         architecture == "temporal" ? HardwareClockedVariantKind.Temporal : HardwareClockedVariantKind.TransactionFsm,
                         architectureUnit);
                     var clockedCompiler = domain.Variants(null);
+                    if (temporalSearch)
+                        return await TemporalAsync(clockedCompiler, graph, interfaceVariantRequest, temporalEdges!.Value,
+                            optional["--schedule-sha256"].ToLowerInvariant()).ConfigureAwait(false);
                     var outcome = (await clockedCompiler.CompileArchitectureAsync(graph, interfaceVariantRequest,
                         selector, _token).ConfigureAwait(false)).Clocked!;
                     return await PublishScalarClockedVariantAsync(outcome, graph, request, parsed, requestSha256,
@@ -884,8 +908,18 @@ internal sealed partial class CSharpHlsCompileService
                 : EmitSelectedRootRtl(validated.Validated, request.Toolchain);
             if (isolatedRtl && rtlAttempt.IsolationCandidateStatus != "CandidateOnly")
             {
-                return new(CompilerOutcome.BackendFailed, JsonSerializer.Serialize(new
-                    { status = "Refused", code = rtlAttempt.Code, message = BoundMessage(rtlAttempt.Message) }), true);
+                _token.ThrowIfCancellationRequested();
+                string hwirSha256 = primary.ArtifactSha("root-design");
+                if (rtlAttempt.Status == "BackendFailed")
+                    return BackendFailure(primary.Invocation, requestSha256, parsed.SnapshotDigest!, hwirSha256,
+                        null, null, null, [new(rtlAttempt.Code, HwDiagnosticSeverity.Error, rtlAttempt.Message)]);
+                return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new
+                {
+                    status = "Refused", code = rtlAttempt.Code, message = BoundMessage(rtlAttempt.Message),
+                    requestSha256, snapshotSha256 = parsed.SnapshotDigest, producerImageSha256,
+                    producerSourceSnapshotSha256, invocation = primary.Invocation, hwirSha256,
+                    publication = "NotRun", verification = "NotRun"
+                }), true);
             }
             var bindingById = resolution.Bindings.ToDictionary(b => b.BindingId, StringComparer.Ordinal);
             var symbolOutcomeById = (resolution.RootOutcomes ?? Array.Empty<CSharpHlsRootResolutionOutcomeV1>())

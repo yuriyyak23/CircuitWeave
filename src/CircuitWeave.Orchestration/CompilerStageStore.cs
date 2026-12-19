@@ -19,6 +19,7 @@ public sealed class CompilerStageStore
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
     };
 
+    internal object InstanceIdentity { get; } = new();
     private readonly string directory;
 
     private readonly Action<CompilerStageGraph, byte[], CancellationToken>? commitRetained;

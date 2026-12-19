@@ -42,6 +42,7 @@ public readonly record struct MemoryStageMetrics(long Extractions, long FreshPla
     [JsonIgnore] public long RetainedBirReads { get; init; }
     [JsonIgnore] public long DecodeTicks { get; init; }
     [JsonIgnore] public long BirHashTicks { get; init; }
+    [JsonIgnore] public long ReusedSemanticKeys { get; init; }
     [JsonIgnore] public long PreparedTransactions { get; init; }
     [JsonIgnore] public long ReusedTransactions { get; init; }
 }
@@ -50,7 +51,7 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
     IManagedWorkScheduler work)
 {
     private long extractions, plans, revalidations, materializations, replays, decodes, reusedDecodes;
-    private long decodeTicks, birHashTicks;
+    private long decodeTicks, birHashTicks, reusedSemanticKeys;
     private long decodedBytes, hashedBytes, retainedBirReads, preparations, reusedTransactions;
     public MemoryStageMetrics Metrics => new(Interlocked.Read(ref extractions), Interlocked.Read(ref plans),
         Interlocked.Read(ref revalidations), Interlocked.Read(ref materializations), Interlocked.Read(ref replays))
@@ -59,7 +60,8 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
             EnvelopeDecodes = Interlocked.Read(ref decodes), ReusedEnvelopeDecodes = Interlocked.Read(ref reusedDecodes),
             EnvelopeBytesDecoded = Interlocked.Read(ref decodedBytes), BirPayloadBytesHashed = Interlocked.Read(ref hashedBytes),
             RetainedBirReads = Interlocked.Read(ref retainedBirReads), PreparedTransactions = Interlocked.Read(ref preparations),
-            ReusedTransactions = Interlocked.Read(ref reusedTransactions)
+            ReusedTransactions = Interlocked.Read(ref reusedTransactions),
+            ReusedSemanticKeys = Interlocked.Read(ref reusedSemanticKeys)
         };
 
     // Invocation-local reverse links only. A match selects a checkpoint for the normal
@@ -68,6 +70,7 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
     {
         // A new Open, even of the same address, always requires a fresh decode.
         internal Dictionary<byte[], object> Decoded { get; } = new(ReferenceEqualityComparer.Instance);
+        internal (string Snapshot, string Request, CompilerStageGraph Graph)? Semantic { get; set; }
         internal HardwareMemoryBirRequest? Frozen { get; set; }
         internal HardwareRamFsmPlan? Transaction { get; set; }
         internal Dictionary<string, (CompilerStageGraph Graph, byte[] Payload)> Opened { get; } = new(StringComparer.Ordinal);
@@ -207,13 +210,11 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
         if (stopAfter is not (CompilerStep.Bir or CompilerStep.Architecture or CompilerStep.Hwir))
             throw new ArgumentOutOfRangeException(nameof(stopAfter));
         static bool Digest(string value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigitLower);
-        if (!Digest(snapshotSha256) || !Digest(requestSha256) || !Digest(request.Source.SymbolDigest!) ||
+        if (request is null || !request.HasValidMemoryBackings() ||
+            !Digest(snapshotSha256) || !Digest(requestSha256) || !Digest(request.Source.SymbolDigest!) ||
             !Digest(request.Source.SourceDigest!) || request.AdditionalImages.Count > 3 ||
             request.InitialBytes.Length is < 2 or > 4096 ||
-            request.AdditionalImages.Any(row => row.Key < 0 || row.Value.Length is < 2 or > 4096) ||
-            !request.HasValidMemoryBackings() ||
-            request.AdditionalImages.Count != 0 && request.MemoryAliasing is not
-                (HardwareMemoryAliasing.Disjoint or HardwareMemoryAliasing.ExplicitGroups))
+            request.AdditionalImages.Any(row => row.Key < 0 || row.Value.Length is < 2 or > 4096))
             throw new InvalidDataException("Expected independently pinned bounded memory inputs.");
         if (!request.Receivers.IsDefault && (request.Receivers.Length is < 1 or > 16 ||
             request.Receivers.Any(r => r is null || r.Fields is not { Count: > 0 and <= 16 } ||
@@ -234,12 +235,24 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
         if (index is not null) index.Frozen = frozen;
         if (temporalUnit is not null && !RamAllocationPlan.SupportsTemporalUnit(temporalUnit))
             throw new InvalidDataException("Invalid temporal RAM unit opcode.");
-        var semantic = new CompilerStageGraph([]).Add(CompilerStep.Semantic, new
+        CompilerStageGraph semantic;
+        if (batch?.Index?.Semantic is { } cached && ReferenceEquals(batch.Index.Frozen, frozen) &&
+            cached.Snapshot == snapshotSha256 && cached.Request == requestSha256)
         {
-            Contract = "circuitweave.memory-bir-checkpoint/v1",
-            // Guarded helper loads now carry explicit predicates and inactive values.
-            SemanticRevision = 5, snapshotSha256, requestSha256, frozen
-        });
+            semantic = cached.Graph;
+            Interlocked.Increment(ref reusedSemanticKeys);
+        }
+        else
+        {
+            semantic = new CompilerStageGraph([]).Add(CompilerStep.Semantic, new
+            {
+                Contract = "circuitweave.memory-bir-checkpoint/v1",
+                // Slice is normalized to the same validated offset and length as a range.
+                // No change to existing v5 guarded loads or the persisted instruction set.
+                SemanticRevision = 5, snapshotSha256, requestSha256, frozen
+            });
+            if (index is not null) index.Semantic = (snapshotSha256, requestSha256, semantic);
+        }
         CompilerStageGraph Graph(byte[] payload)
         {
             long start = System.Diagnostics.Stopwatch.GetTimestamp();

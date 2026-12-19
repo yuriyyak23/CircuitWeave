@@ -8,6 +8,10 @@ internal sealed partial class TransactionLocalReceivers
     internal sealed record SpanView(IOperation Array, int Offset, int? Length, bool ReadOnly);
     private readonly Dictionary<ILocalSymbol, SpanView> spans = new(SymbolEqualityComparer.Default);
 
+    // Only the exact framework calls validated below are view construction.
+    // Other invocations still need an admitted receiver and helper body.
+    private readonly HashSet<IInvocationOperation> spanSlices = new(ReferenceEqualityComparer.Instance);
+
     internal SpanView? SpanOf(ILocalSymbol local) => spans.GetValueOrDefault(local);
 
     internal bool IsSpanIndex(IPropertyReferenceOperation property) =>
@@ -28,6 +32,14 @@ internal sealed partial class TransactionLocalReceivers
             if (value is IConversionOperation { IsImplicit: true, Operand: var operand }) value = operand;
             return value?.ConstantValue is { HasValue: true, Value: int n } && n is >= 0 and <= RamAllocationPlan.MaximumBankElements
                 ? n : throw Invalid();
+        }
+        static SpanView Window(SpanView parent, int start, int end)
+        {
+            // The common memory analysis also checks each declaration against
+            // the actual backing extent, even if the new local is never indexed.
+            if (start > end || end > (parent.Length ?? RamAllocationPlan.MaximumBankElements) ||
+                parent.Offset + end > RamAllocationPlan.MaximumBankElements) throw Invalid();
+            return new(parent.Array, parent.Offset + start, end - start, parent.ReadOnly);
         }
         foreach (var declaration in block.DescendantsAndSelf().OfType<IVariableDeclaratorOperation>())
         {
@@ -58,10 +70,33 @@ internal sealed partial class TransactionLocalReceivers
                 int end = range.RightOperand is null
                     ? prior.Length ?? throw Invalid()
                     : Endpoint(range.RightOperand);
-                // The exact backing extent and each indexed access are checked by RoslynMemoryAccessAnalysis.
-                if (start > end || end > (prior.Length ?? RamAllocationPlan.MaximumBankElements) ||
-                    prior.Offset + end > RamAllocationPlan.MaximumBankElements) throw Invalid();
-                view = new(prior.Array, prior.Offset + start, end - start, readOnly);
+                view = Window(prior, start, end);
+            }
+            else if (source is IInvocationOperation
+                {
+                    Instance: ILocalReferenceOperation receiver,
+                    TargetMethod: { Name: "Slice", IsStatic: false, IsGenericMethod: false },
+                    Arguments.Length: 1 or 2
+                } call && SpanOf(receiver.Local) is { } backing &&
+                SymbolEqualityComparer.Default.Equals(receiver.Type, type) &&
+                SymbolEqualityComparer.Default.Equals(call.TargetMethod.ContainingType, type) &&
+                SymbolEqualityComparer.Default.Equals(call.Type, type))
+            {
+                // Both arguments must be constant Int32 values. Named arguments
+                // are resolved by formal ordinal, never by their source position.
+                int Argument(int ordinal)
+                {
+                    var argument = call.Arguments.SingleOrDefault(a => a.Parameter?.Ordinal == ordinal);
+                    if (argument is not { ArgumentKind: ArgumentKind.Explicit,
+                        Parameter: { RefKind: RefKind.None, Type.SpecialType: SpecialType.System_Int32 },
+                        Value.ConstantValue: { HasValue: true, Value: int n } } ||
+                        n is < 0 or > RamAllocationPlan.MaximumBankElements) throw Invalid();
+                    return n;
+                }
+                int start = Argument(0);
+                int end = call.Arguments.Length == 2 ? start + Argument(1) : backing.Length ?? throw Invalid();
+                view = Window(backing, start, end);
+                spanSlices.Add(call);
             }
             else throw Invalid();
             spans.Add(declaration.Symbol, view);
@@ -70,7 +105,9 @@ internal sealed partial class TransactionLocalReceivers
         {
             token.ThrowIfCancellationRequested();
             if (!spans.ContainsKey(local.Local)) continue;
-            if (local.Parent is IPropertyReferenceOperation access && IsSpanIndex(access) ||
+            if (local.Parent is IInvocationOperation sliceCall && spanSlices.Contains(sliceCall) &&
+                    ReferenceEquals(sliceCall.Instance, local) ||
+                local.Parent is IPropertyReferenceOperation access && IsSpanIndex(access) ||
                 local.Parent is IVariableInitializerOperation { Parent: IVariableDeclaratorOperation copy }
                     && spans.ContainsKey(copy.Symbol) ||
                 local.Parent is IImplicitIndexerReferenceOperation { Parent: IVariableInitializerOperation

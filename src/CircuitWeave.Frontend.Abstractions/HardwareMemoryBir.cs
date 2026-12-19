@@ -17,7 +17,17 @@ public sealed record HardwareMemoryBirRequest(HardwareBindingSource Source, stri
 
     public bool HasValidMemoryBackings()
     {
-        if (MemoryAliasing != HardwareMemoryAliasing.ExplicitGroups) return MemoryBackings is null;
+        // Apply the same alias contract before retained-stage lookup as before
+        // fresh Roslyn extraction. Unknown enum values never mean one backing.
+        if (Source?.ParameterTypes is null || AdditionalImages is null) return false;
+        if (MemoryAliasing != HardwareMemoryAliasing.ExplicitGroups)
+            return MemoryBackings is null && MemoryAliasing switch
+            {
+                HardwareMemoryAliasing.Unspecified or HardwareMemoryAliasing.AllSameStorage =>
+                    AdditionalImages.Count == 0,
+                HardwareMemoryAliasing.Disjoint => AdditionalImages.Count is >= 1 and <= 3,
+                _ => false
+            };
         if (MemoryBackings is not { Count: >= 3 and <= 4 } map ||
             map.KeyComparer != Comparer<int>.Default || map.Any(pair =>
                 (uint)pair.Key >= Source.ParameterTypes.Count || pair.Value < 0 || pair.Value > pair.Key ||

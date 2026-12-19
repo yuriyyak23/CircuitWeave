@@ -43,6 +43,39 @@ internal sealed partial class CSharpHlsCompileService
     private sealed record PartialRamArtifacts(string schema, PartialStageReference bir,
         PartialStageReference architecture, PartialStageReference hwir, string artifactId, string artifactSha256);
 
+    // Studio's closed CWHLS2018 envelope allows 128 KiB including WriteLine,
+    // 256 diagnostics and 512 UTF-16 code units per message. Reserve space for
+    // pins, stage lineage and an explicit omission marker. Keep full SDK data.
+    private static CSharpHlsCompileResponse BackendFailure(Guid invocation, string requestSha256,
+        string snapshotDigest, string? hwirSha256, string? checkpointSha256, PartialRamArtifacts? partialStages,
+        string? failedSelection, IReadOnlyList<HwDiagnostic> source)
+    {
+        List<HwDiagnostic> diagnostics = [];
+        int remaining = 124 * 1024;
+        foreach (var item in source)
+        {
+            if (diagnostics.Count == 255 && source.Count > 256) break;
+            var bounded = item with
+            {
+                Message = item.Message.Length <= 512 ? item.Message : item.Message[..511] + "…",
+                SourcePath = item.SourcePath is { Length: > 4096 } ? null : item.SourcePath
+            };
+            int bytes = JsonSerializer.SerializeToUtf8Bytes(bounded).Length + 1;
+            if (bytes > remaining) break;
+            remaining -= bytes;
+            diagnostics.Add(bounded);
+        }
+        if (diagnostics.Count < source.Count)
+            diagnostics.Add(new("CWHLS2018", HwDiagnosticSeverity.Warning,
+                $"{source.Count - diagnostics.Count} additional backend diagnostics omitted by the report limit."));
+        return new(CompilerOutcome.BackendFailed, JsonSerializer.Serialize(new
+        {
+            status = "BackendFailed", code = "CWHLS2018", diagnostics, snapshotDigest, requestSha256,
+            invocation, hwirSha256, checkpointSha256, partialStages, failedSelection,
+            publication = "NotRun", verification = "NotRun"
+        }));
+    }
+
     private static CSharpHlsCompileResponse ClockedFailure<TProfile>(CompilationResult<TProfile> compilation,
         string requestSha256, string snapshotDigest, string? bir = null, string? architecture = null, string? hwir = null, string? failedSelection = null)
     {
@@ -59,6 +92,9 @@ internal sealed partial class CSharpHlsCompileService
                     new("Architecture", architecture), new("Hwir", hwir), "transition-design",
                     compilation.ArtifactSha("transition-design"));
             }
+            return BackendFailure(compilation.Invocation, requestSha256, snapshotDigest, compilation.HwirSha256,
+                (compilation.Profile as HardwareVariantResult)?.CheckpointSha256 ?? partial?.hwir.checkpointSha256,
+                partial, failedSelection, compilation.Diagnostics);
         }
         if (compilation.Outcome == CompilerOutcome.CandidateOnly)
             throw new InvalidDataException("A partial stage cannot be reported as a completed clocked failure.");

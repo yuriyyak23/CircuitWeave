@@ -13,8 +13,50 @@ public sealed record ModuloScheduleResult(ScheduleCertificate? Certificate, int 
     public int ResourceMinimumII { get; internal init; }
 }
 
+public sealed record ModuloTrial(int InitiationInterval, ModuloScheduleResult Result);
+
+/// <summary>Analytical certificates only. No overlapped datapath or target timing is implied.</summary>
+public sealed record ModuloExploration(ImmutableArray<ModuloTrial> Trials, int MinimumII, int MaximumII,
+    int SearchBudget)
+{
+    public ModuloTrial? Selected => Trials.FirstOrDefault(t => t.Result.Certificate is not null);
+    public int Attempts => Trials.Sum(t => t.Result.Attempts);
+    public bool RangeCovered => Trials.Length == MaximumII - MinimumII + 1;
+    public bool HasUnresolvedIntervals => Trials.Any(t => t.Result.Outcome == ModuloScheduleOutcome.SearchExhausted);
+    public string PhysicalRealization => "NotRun";
+}
+
 public static class ModuloScheduling
 {
+    /// <summary>Search increasing II until the first verified schedule certificate.
+    /// Reserve a share of the total placement budget for later intervals, carrying
+    /// unused attempts forward. A bounded miss never rules out a smaller II.</summary>
+    public static ModuloExploration ExploreIntervals(ScheduleProblemInput problem, int minimumII, int maximumII,
+        int maximumStartCycle = 256, int searchBudget = 20_000, CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(problem);
+        token.ThrowIfCancellationRequested();
+        if (problem.InitiationInterval is not null)
+            throw new InvalidDataException("A pinned II requires ScheduleModulo. Supply an unpinned problem for exploration.");
+        if (minimumII < 1 || maximumII > 1024 || maximumII < minimumII || maximumII - minimumII >= 64)
+            throw new InvalidDataException("Expected 1 to 64 consecutive initiation intervals within 1..1024.");
+        if (searchBudget < maximumII - minimumII + 1 || searchBudget > 100_000)
+            throw new ArgumentOutOfRangeException(nameof(searchBudget));
+        int remaining = searchBudget;
+        var trials = ImmutableArray.CreateBuilder<ModuloTrial>();
+        for (int ii = minimumII; ii <= maximumII; ii++)
+        {
+            token.ThrowIfCancellationRequested();
+            var result = ScheduleModulo(problem with { InitiationInterval = ii }, maximumStartCycle,
+                remaining / (maximumII - ii + 1), token);
+            remaining -= result.Attempts;
+            trials.Add(new(ii, result));
+            if (result.Certificate is not null) break;
+        }
+        token.ThrowIfCancellationRequested();
+        return new(trials.ToImmutable(), minimumII, maximumII, searchBudget);
+    }
+
     /// <summary>Attempts a bounded periodic schedule for an explicitly supplied SDK problem.
     /// Failure to find a certificate within the search bounds does not establish infeasibility.</summary>
     public static ModuloScheduleResult ScheduleModulo(ScheduleProblemInput problem, int maximumStartCycle = 256,

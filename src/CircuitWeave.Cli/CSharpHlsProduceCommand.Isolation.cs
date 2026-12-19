@@ -17,6 +17,7 @@ internal sealed partial class CSharpHlsCompileService
         string sourcePin, string symbolPin, CSharpHlsRequestResultV2 parsed,
         string producerImageSha256, string producerSourceSnapshotSha256)
     {
+        bool dispatched = false;
         try
         {
             if (!OperatingSystem.IsLinux())
@@ -35,6 +36,8 @@ internal sealed partial class CSharpHlsCompileService
                 throw new InvalidDataException("Request and isolation profile must pin the same firtool.");
             string directory = Path.Combine(profile.CandidateOutputRoot, "candidate-" +
                 Sha(System.Text.Encoding.UTF8.GetBytes(runId + "\n" + requestPin)));
+            _token.ThrowIfCancellationRequested();
+            dispatched = true;
             var emission = await new CirctCliBackend().EmitIsolatedPrototypeCandidateAsync(design, profileBytes,
                 profilePin, runId, requestPin, sourcePin, symbolPin, directory, _token).ConfigureAwait(false);
             var request = parsed.Request!;
@@ -70,7 +73,8 @@ internal sealed partial class CSharpHlsCompileService
             InvalidOperationException or ArgumentException or JsonException or OverflowException or
             System.ComponentModel.Win32Exception or TimeoutException or OperationCanceledException or NotSupportedException)
         {
-            return new("Refused", "CWHLS2105", BoundMessage(ex.Message));
+            _token.ThrowIfCancellationRequested();
+            return new(dispatched ? "BackendFailed" : "Refused", "CWHLS2105", BoundMessage(ex.Message));
         }
     }
 }

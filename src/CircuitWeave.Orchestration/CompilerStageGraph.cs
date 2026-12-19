@@ -85,7 +85,7 @@ public sealed class HardwareSemanticGraph
     }
 
     internal ImmutableArray<ScheduleRootSource> RootBindings { get; }
-    internal (string Digest, CompilerStageGraph Stages, HardwareVariantCompiler.Checkpoint Payload)? Resume { get; set; }
+    internal (object StoreIdentity, string Digest, CompilerStageGraph Stages, HardwareVariantCompiler.Checkpoint Payload)? Resume { get; set; }
     internal string ImplementationId { get; }
     internal string SemanticContract { get; }
     public string InputsId { get; }

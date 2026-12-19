@@ -466,7 +466,7 @@ public sealed class HardwareCompiler
             ? SemanticCheckpointCodec.Decode(retained, roots, token)
             : await AnalyzeAsync(roots, token).ConfigureAwait(false);
         HardwareVariantCompiler.RequirePrefix(HardwareVariantCompiler.SemanticStages(graph), entry.Graph);
-        graph.Resume = (resumeSha256, entry.Graph, payload);
+        graph.Resume = (store.InstanceIdentity, resumeSha256, entry.Graph, payload);
         return graph;
     }
 
