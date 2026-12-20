@@ -537,7 +537,8 @@ public sealed partial class HardwareCompiler
         var measurements = structural.ToImmutable();
         var report = new RamExplorationReport(request, snapshot, birCheckpoint, bir, search, selections,
             budget, common.ReferenceState.LoopBound, common.ReferenceState.BankLayouts, common.ReferenceState.FieldLayouts,
-            feasible, measurements, infeasible, RamStructuralComparison.Pareto(measurements)) { Intent = intent };
+            feasible, measurements, infeasible, RamStructuralComparison.Pareto(measurements))
+            { Intent = intent, MemorySsa = common.ReferenceState.MemorySsa };
         token.ThrowIfCancellationRequested();
         return new(feasible, infeasible, budget)
         {

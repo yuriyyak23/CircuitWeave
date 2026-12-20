@@ -335,7 +335,8 @@ public sealed partial class CSharpHlsCompileService
         catch (CoreHlsAdvanceUncertainException uncertain)
         {
             CoreHlsProjectPinV1? current = null;
-            try { current = engine.ReadProjectPin(approvedRevision.ProjectId, token); }
+            try { current = engine.ReconcileProjectPin(approvedRevision.ProjectId, uncertain, token); }
+            catch (CoreHlsPinConflictException conflict) { current = conflict.Current; }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException
                 or InvalidOperationException or OperationCanceledException or CryptographicException) { }
             return Refuse("AuthorityUnavailable") with

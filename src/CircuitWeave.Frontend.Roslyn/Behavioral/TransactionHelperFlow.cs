@@ -69,6 +69,25 @@ internal sealed class TransactionHelperFlow
         // No individual invocation can exceed the existing caller expansion budget.
         const int expansionBudget = 256;
         int remaining = expansionBudget;
+        var boundWhiles = new HashSet<IWhileLoopOperation>(ReferenceEqualityComparer.Instance);
+        // A nested loop may compare directly against a read-only enclosing
+        // counter. Its envelope sizes the guarded plan, never the actual trip count.
+        var ranges = new Dictionary<ILocalSymbol, (ILoopOperation Owner, int Min, int Max)>(
+            SymbolEqualityComparer.Default);
+        void Register(ILoopOperation loop, ILocalSymbol counter, int lower, int exclusive)
+        {
+            ranges.Add(counter, (loop, lower, exclusive - 1));
+            bindRange?.Invoke(counter, lower, exclusive);
+        }
+        int? OuterLimit(IOperation bound, bool descending)
+        {
+            if (bound is not ILocalReferenceOperation local ||
+                !ranges.TryGetValue(local.Local, out var range)) return null;
+            for (var parent = bound.Parent; parent is not null; parent = parent.Parent)
+                if (ReferenceEquals(parent, range.Owner.Body))
+                    return descending ? range.Min : range.Max;
+            return null;
+        }
         var tripCounts = new Dictionary<IForLoopOperation, (int Trips, bool Runtime)>(ReferenceEqualityComparer.Instance);
         // Expand only a proved induction variable. Both projections see the
         // same declaration, body and increment sites in source evaluation order.
@@ -155,6 +174,7 @@ internal sealed class TransactionHelperFlow
             int end = bound switch
             {
                 { ConstantValue: { HasValue: true, Value: int limit } } => limit,
+                _ when OuterLimit(bound, descending) is int outer => outer,
                 _ when TransactionFsmBir.FormalRange(bound) is { } range => descending ? range.Minimum : range.Maximum,
                 _ => throw new InvalidDataException("Unproved helper loop upper bound.")
             };
@@ -183,7 +203,7 @@ internal sealed class TransactionHelperFlow
                 IVariableInitializerOperation { Parent: IVariableDeclaratorOperation { Symbol.RefKind: RefKind.None } } => true,
                 _ => false
             };
-            var boundParameter = runtime
+            var boundParameter = runtime && bound is not ILocalReferenceOperation
                 ? bound.DescendantsAndSelf().OfType<IParameterReferenceOperation>().Single().Parameter
                 : null;
             foreach (var op in loop.Body.DescendantsAndSelf())
@@ -199,7 +219,7 @@ internal sealed class TransactionHelperFlow
                     !ReadOnlyUse(local))
                     throw new InvalidDataException("Helper induction must be read-only and single-entry.");
             }
-            if (trips > 0) bindRange?.Invoke(init.Symbol, (int)Math.Min(first, last), (int)upper);
+            if (trips > 0) Register(loop, init.Symbol, (int)Math.Min(first, last), (int)upper);
             tripCounts.Add(loop, ((int)trips, runtime));
             return (int)trips;
         }
@@ -207,6 +227,90 @@ internal sealed class TransactionHelperFlow
         IEnumerable<IOperation> Flatten(IOperation op)
         {
             token.ThrowIfCancellationRequested();
+            if (op is IWhileLoopOperation loopWhile)
+            {
+                // Preserve the initializer and latch. Runtime trips are predicated
+                // through the same joins as ordinary conditional helper effects.
+                int nesting = 1;
+                for (var parent = loopWhile.Parent; parent is not null; parent = parent.Parent)
+                    if (parent is ILoopOperation && ++nesting > 64)
+                        throw new InvalidDataException("Helper loop nesting exceeds the control depth budget.");
+                if (!loopWhile.ConditionIsTop || loopWhile.ConditionIsUntil ||
+                    loopWhile.Condition is not IBinaryOperation { OperatorMethod: null, IsLifted: false,
+                        LeftOperand: ILocalReferenceOperation counter,
+                        RightOperand: var bound } condition ||
+                    counter.Local is not { RefKind: RefKind.None, Type.SpecialType: SpecialType.System_Int32 } local ||
+                    loopWhile.Parent is not IBlockOperation parentBlock)
+                    throw new InvalidDataException("Expected a bounded pre-test helper loop.");
+                var siblings = parentBlock.Operations;
+                int position = -1;
+                for (int j = 0; j < siblings.Length; j++)
+                    if (ReferenceEquals(siblings[j], loopWhile)) { position = j; break; }
+                if (position <= 0 || siblings[position - 1] is not IVariableDeclarationGroupOperation
+                    { Declarations: [{ Declarators: [{ } init] }] } ||
+                    !SymbolEqualityComparer.Default.Equals(init.Symbol, local) ||
+                    init.Initializer?.Value.ConstantValue is not { HasValue: true, Value: int first })
+                    throw new InvalidDataException("While induction requires an adjacent local initializer.");
+                var bodyOps = loopWhile.Body is IBlockOperation block
+                    ? block.Operations : ImmutableArray.Create(loopWhile.Body);
+                if (bodyOps.IsEmpty) throw new InvalidDataException("Missing while latch.");
+                var latch = bodyOps[^1] is IExpressionStatementOperation statement ? statement.Operation : bodyOps[^1];
+                int stride = TransactionFsmBir.SignedStride(latch, local);
+                bool ascending = condition.OperatorKind is BinaryOperatorKind.LessThan or BinaryOperatorKind.LessThanOrEqual;
+                bool descending = condition.OperatorKind is BinaryOperatorKind.GreaterThan or BinaryOperatorKind.GreaterThanOrEqual;
+                if (!(ascending && stride > 0 || descending && stride < 0))
+                    throw new InvalidDataException("While latch must advance towards the proved bound.");
+                bool inclusive = condition.OperatorKind is BinaryOperatorKind.LessThanOrEqual or BinaryOperatorKind.GreaterThanOrEqual;
+                bool runtimeBound = !bound.ConstantValue.HasValue;
+                int limit = bound switch
+                {
+                    { ConstantValue: { HasValue: true, Value: int value } } => value,
+                    _ when OuterLimit(bound, descending) is int outer => outer,
+                    _ when TransactionFsmBir.FormalRange(bound) is { } range => ascending ? range.Maximum : range.Minimum,
+                    _ => throw new InvalidDataException("Unproved while limit.")
+                };
+                // A while local can outlive the loop. Never apply the body's
+                // induction range to an address using the final counter.
+                if (body.DescendantsAndSelf().OfType<ILocalReferenceOperation>().Any(use =>
+                    SymbolEqualityComparer.Default.Equals(use.Local, local) &&
+                    !loopWhile.Syntax.Span.Contains(use.Syntax.Span)))
+                    throw new InvalidDataException("While counter escapes its proved range.");
+                if (runtimeBound && bound is not ILocalReferenceOperation)
+                {
+                    var parameter = bound.DescendantsAndSelf().OfType<IParameterReferenceOperation>().Single().Parameter;
+                    if (loopWhile.Body.DescendantsAndSelf().OfType<IParameterReferenceOperation>().Any(use =>
+                        SymbolEqualityComparer.Default.Equals(use.Parameter, parameter) &&
+                        use.Parent is not (IBinaryOperation or IConversionOperation or IArrayElementReferenceOperation
+                            or IArgumentOperation { Parameter.RefKind: RefKind.None })))
+                        throw new InvalidDataException("While limit is not invariant.");
+                }
+                long distance = (ascending ? (long)limit - first : (long)first - limit) + (inclusive ? 1 : 0);
+                long magnitude = Math.Abs((long)stride);
+                long trips = distance <= 0 ? 0 : (distance + magnitude - 1) / magnitude;
+                long exit = first + trips * stride;
+                if (trips >= expansionBudget || exit is < int.MinValue or > int.MaxValue)
+                    throw new InvalidDataException("While induction exceeds the expansion or integer bound.");
+                for (int j = 0; j < bodyOps.Length - 1; j++)
+                    foreach (var use in bodyOps[j].DescendantsAndSelf().OfType<ILocalReferenceOperation>())
+                        if (SymbolEqualityComparer.Default.Equals(use.Local, local) &&
+                            use.Parent is not (IBinaryOperation or IUnaryOperation or IConversionOperation or
+                                IArrayElementReferenceOperation) &&
+                            use.Parent is not IArgumentOperation { Parameter.RefKind: RefKind.None })
+                            throw new InvalidDataException("While induction escapes or is modified in the body.");
+                if (trips > 0 && boundWhiles.Add(loopWhile))
+                {
+                    long last = exit - stride;
+                    long upper = Math.Max(first, last) + 1;
+                    if (upper > int.MaxValue) throw new InvalidDataException("While induction range exceeds Int32.");
+                    Register(loopWhile, local, (int)Math.Min(first, last), (int)upper);
+                }
+                for (long j = 0; j < trips; j++)
+                {
+                    if (runtimeBound) yield return loopWhile;
+                    else foreach (var item in Flatten(loopWhile.Body)) yield return item;
+                }
+                yield break;
+            }
             if (op is IForLoopOperation loop)
             {
                 int nesting = 1;
@@ -240,6 +344,12 @@ internal sealed class TransactionHelperFlow
             {
                 token.ThrowIfCancellationRequested();
                 if (--remaining < 0) throw new InvalidDataException("Cyclic helper expansion budget exceeded.");
+                if (op is IWhileLoopOperation guarded)
+                {
+                    steps.Add((op, new Split(guarded.Condition!, Plan([guarded.Body], depth + 1),
+                        Plan([], depth + 1))));
+                    continue;
+                }
                 if (op is IForLoopOperation iteration)
                 {
                     // Reuse the ordinary split/phi and retired-path machinery.
@@ -299,6 +409,20 @@ internal sealed class TransactionInvocationPath
         string site = FormattableString.Invariant($"{parent}/{file.Length}:{file}/{syntax.SpanStart}/{syntax.Span.Length}");
         return Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(
             System.Text.Encoding.UTF8.GetBytes(site)));
+    }
+
+    internal static bool MatchesWrite(string source, string block, int sequence)
+    {
+        // AccessId binds either the root symbol or its nested invocation path.
+        // Retained SSA can verify the site shape and the exact per-bank ordinal
+        // without recovering Roslyn objects or claiming fresh source evidence.
+        var parts = source.Split('/', 4);
+        return parts.Length == 4 && parts[0].Length == "mem_write_".Length + 64 &&
+            parts[0].StartsWith("mem_write_", StringComparison.Ordinal) &&
+            parts[0]["mem_write_".Length..].All(char.IsAsciiHexDigit) &&
+            parts[1] == block && parts[2] == sequence.ToString(System.Globalization.CultureInfo.InvariantCulture) &&
+            int.TryParse(parts[3], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture,
+                out var spanStart) && parts[3] == spanStart.ToString(System.Globalization.CultureInfo.InvariantCulture);
     }
 
     internal string AccessId(string symbol, string block, int sequence, IOperation element)

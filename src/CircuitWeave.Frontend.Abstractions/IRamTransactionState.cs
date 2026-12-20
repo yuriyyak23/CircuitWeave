@@ -18,6 +18,7 @@ public interface IRamTransactionState
     ImmutableDictionary<string, ulong> CommittedFields => ImmutableDictionary<string, ulong>.Empty;
     ImmutableDictionary<string, RamBankSnapshot> Banks { get; }
     ImmutableArray<RamBankLayout> BankLayouts => [];
+    RamMemorySsaView? MemorySsa => null;
     ImmutableArray<RamFieldLayout> FieldLayouts => [];
 
     /// <summary>Read one SSA value of the last logical block without exposing its mutable frame.</summary>
@@ -36,6 +37,14 @@ public interface IRamTransactionState
 public sealed record RamFieldLayout(string Target, int Ordinal, int Width, bool Signed, ulong InitialBits);
 public sealed record RamBankLayout(string Target, string BackingRegion, int Ordinal, int Offset, int Elements,
     int InitialVersion, ImmutableArray<RamBankAccess> Accesses);
+/// <summary>Read-only projection of the checked BIR. Versions are local to a target.
+/// A null incoming map denotes a block without a memory phi.</summary>
+public sealed record RamMemorySsaView(string BirSha256, ImmutableArray<RamBlockMemory> Blocks,
+    ImmutableArray<RamVersionSource> Sources);
+public sealed record RamBlockMemory(string Block, string Target, int EntryVersion, int ExitVersion,
+    ImmutableSortedDictionary<string, int>? PhiInputs);
+public sealed record RamVersionSource(string Target, int Version, string SourceVersionId);
+
 public sealed record RamBankAccess(int Phase, int Order, string IndexValue, string DataValue,
     int InputVersion, int? OutputVersion)
 {

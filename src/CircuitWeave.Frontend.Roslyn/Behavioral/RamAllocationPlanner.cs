@@ -140,7 +140,17 @@ internal static class RamAllocationPlanner
             ? new RamCapacityUnavailableException(message)
             : new InvalidDataException(message);
         bool combined = sized || (registered ?? opcode) == "add,mul";
-        string? induction = registered is "add" or "add,mul" ? (program?.Bound ?? TransactionLoopBound.Derive(boundary, pin, null)).Increment : null;
+        HashSet<string>? induction = null;
+        if (registered is "add" or "add,mul" or "sub")
+        {
+            var loop = program?.Bound ?? TransactionLoopBound.Derive(boundary, pin, null);
+            induction = new(StringComparer.Ordinal);
+            foreach (var header in loop.AllLoops())
+            {
+                var counter = body.BlockArguments.Single(a => a.BlockId == header.Header && a.Id == header.InductionPhi);
+                foreach (string id in header.Latches) induction.Add(counter.IncomingByPredecessor[id]);
+            }
+        }
         bool staged = registered is not null || opcode == "mul3";
         var wanted = (registered ?? opcode) switch
         {
@@ -183,7 +193,7 @@ internal static class RamAllocationPlanner
                     if (instructions.TryGetValue(position, out var inst))
                     {
                         foreach (string id in inst.Operands) Input(id, inst.Result);
-                        if (inst.Result != induction && (inst.Opcode == wanted || combined && inst.Opcode == BehavioralOpcode.Multiply))
+                        if (induction?.Contains(inst.Result) != true && (inst.Opcode == wanted || combined && inst.Opcode == BehavioralOpcode.Multiply))
                         {
                             if (inst.Operands is not [var left, var right] || found.Count >= 3500) throw Invalid();
                             var use = new RamUnitUse(inst.Result, OriginalNode(inst.Opcode, phase.Phase, position)!, phase.Phase,

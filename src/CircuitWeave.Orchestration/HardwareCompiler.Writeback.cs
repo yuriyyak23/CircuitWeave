@@ -52,6 +52,9 @@ public sealed partial class HardwareCompiler
             original.Design.Modules is not [var module] || !RamArchitectureMetrics.MatchesPlan(module, allocation))
             throw new InvalidDataException("Expected the exact register-bank HWIR checkpoint for this allocation.");
         var loop = reference.LoopBound;
+        if (!loop.NestedLoops.IsDefault || loop.Latches.Skip(1).Any() ||
+            loop.Phases.Single(p => p.Block == loop.Latch).FalseTarget is not null)
+            throw new InvalidDataException("Writeback overlap requires a single unconditional latch.");
         int latch = loop.Phases.Single(p => p.Block == loop.Latch).Phase;
         int header = loop.Phases.Single(p => p.Block == loop.Header).Phase;
         string pc = $"cw_pc_{latch}";

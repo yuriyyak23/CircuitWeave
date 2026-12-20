@@ -177,6 +177,26 @@ public static class Program
             Console.WriteLine(CSharpHlsCompileService.ArchitectureCapabilities());
             return 0;
         }
+        if (args is ["csharp-hls", "ram-capabilities", "--result-format", "ram-loop-v2"])
+        {
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+            {
+                schema = "circuitweave.ram-loop-capabilities/v2",
+                nestedHeaders = true, preheadersPerHeader = 1, multipleUnconditionalLatches = true,
+                combinedIterationBudget = "product(trips+1)-1",
+                cyclicHelperContinuation = "unchecked-int32-left-chain",
+                conditionalLatchesWithForwardExit = true, cyclicIdentityTailCall = true,
+                induction = "int32", commonConstantStride = true, inclusiveSupported = true,
+                bounds = new[] { "constant", "byte", "sbyte", "masked-int32", "masked-byte", "masked-sbyte" },
+                maximumEnabledEdges = RamLoopBound.LogicalEdgeLimit,
+                maximumPhysicalPhases = RamAllocationPlan.MaximumPhysicalPhases,
+                sdkMaximumBankElements = RamAllocationPlan.MaximumBankElements,
+                publishedMaximumBankElements = RamAllocationPlan.MaximumPublishedBankElements,
+                multipleLatchWritebackOverlap = false,
+                timing = "SingleFlight", independentVerification = "NotRun"
+            }));
+            return 0;
+        }
         if (args is ["csharp-hls", "ram-capabilities", "--result-format", "ram-loop-v1"])
         {
             Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new

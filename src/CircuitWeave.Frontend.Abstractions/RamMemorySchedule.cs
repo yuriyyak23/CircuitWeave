@@ -326,6 +326,8 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
             if (phase is null || phase.Phase != phases.Count + 1 || string.IsNullOrEmpty(phase.Block) ||
                 !phases.TryAdd(phase.Block, phase))
                 throw new InvalidDataException("Ambiguous RAM control phase.");
+        if (!loop.HasCanonicalLoop()) throw new InvalidDataException("Invalid RAM loop topology.");
+        var latches = loop.AllLoops().SelectMany(h => h.Latches.Select(id => (id, h.Header))).ToHashSet();
         var paths = new HashSet<(int From, int To, bool Carried)>();
         foreach (var start in loop.Phases)
         {
@@ -338,7 +340,7 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
                 {
                     if (successor is null) continue;
                     if (!phases.TryGetValue(successor, out var target)) throw new InvalidDataException("Missing RAM successor.");
-                    bool carried = item.Carried || item.Phase.Block == loop.Latch && successor == loop.Header;
+                    bool carried = item.Carried || latches.Contains((item.Phase.Block, successor));
                     if (paths.Add((start.Phase, target.Phase, carried))) queue.Enqueue((target, carried));
                 }
             }

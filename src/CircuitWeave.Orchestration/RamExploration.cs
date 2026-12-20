@@ -23,6 +23,14 @@ public sealed record RamStructuralRow(string Selection, RamArchitectureMetrics M
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public ImmutableArray<RamBankReservations>? MemoryReservations { get; internal init; }
 
+    /// <summary>Physical access order, guards, versions and dependency endpoints
+    /// retained by the selected allocation. Endpoint indices address Accesses.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public RamMemorySchedule? MemorySchedule => Allocation?.MemorySchedule;
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public RamAllocationPlan? Allocation { get; internal init; }
+
     internal IReadOnlyList<int> Costs => new int[] { HwirNodes, Metrics.Operations, Metrics.Registers, Muxes,
         Timing.MaximumEnabledEdges, DeclaredInitiationIntervalCeilingEnabledEdges };
 }
@@ -36,6 +44,64 @@ public sealed record RamExplorationReport(string RequestSha256, string SnapshotS
 {
     [System.Text.Json.Serialization.JsonIgnore]
     public RamArchitectureIntent? Intent { get; internal init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public RamMemorySsaView? MemorySsa { get; internal init; }
+
+    /// <summary>Opt-in SDK projection for a single physical selection. Does not
+    /// reopen checkpoints, establish authority or import verification evidence.</summary>
+    public byte[] EncodeMemoryPlan(string selection)
+    {
+        var variant = Variants.Single(v => v.Selection == selection);
+        var row = StructuralRows.Single(r => r.Selection == selection);
+        if (variant.BirCheckpointSha256 != BirCheckpointSha256 || variant.BirSha256 != BirSha256 ||
+            Loop.BirSha256 != BirSha256 || MemorySsa?.BirSha256 != BirSha256 ||
+            row.Allocation is not { } plan ||
+            (plan.Opcode ?? "dedicated") != selection || !plan.MatchesLoop(Loop))
+            throw new InvalidDataException("RAM selection does not share the report's bounded BIR.");
+        var versions = MemorySsa.Blocks.ToDictionary(v => (v.Block, v.Target));
+        foreach (var header in Loop.AllLoops())
+        {
+            var latches = header.Latches.ToArray();
+            for (int i = 0; i < header.Banks.Length; i++)
+            {
+                var bank = header.Banks[i];
+                if (Banks.Length != header.Banks.Length || Banks[i].Target != bank.Target ||
+                    !versions.TryGetValue((header.Header, bank.Target), out var state) ||
+                    state.EntryVersion != bank.HeaderVersion || state.PhiInputs is not { } inputs ||
+                    inputs.Count != latches.Length + 1)
+                    throw new InvalidDataException("RAM memory phi differs from the selected loop.");
+                void RequireInput(string block, int expected)
+                {
+                    if (!inputs.TryGetValue(block, out int actual) || actual != expected ||
+                        !versions.TryGetValue((block, bank.Target), out var source) || source.ExitVersion != actual)
+                        throw new InvalidDataException("RAM memory phi differs from its predecessor.");
+                }
+                RequireInput(header.Preheader, bank.PreheaderVersion);
+                for (int j = 0; j < latches.Length; j++)
+                    RequireInput(latches[j], header.LatchBindings.IsDefault
+                        ? bank.LatchVersion : header.LatchBindings[j].BankExitVersions[i]);
+            }
+        }
+        return System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            Schema = "circuitweave.ram-sdk-memory-plan/v1",
+            RequestSha256, SnapshotSha256, BirCheckpointSha256, BirSha256,
+            variant.Selection, variant.ArchitectureCheckpointSha256, variant.HwirCheckpointSha256,
+            variant.HwirSha256, Loop, MemorySsa, Fields,
+            Banks = Banks.Select(b => new
+            {
+                b.Target, b.BackingRegion, b.Ordinal, b.Offset, b.Elements, b.InitialVersion,
+                Accesses = b.Accesses.Select(a => new
+                {
+                    a.Phase, a.Order, a.IndexValue, a.DataValue, a.InputVersion, a.OutputVersion,
+                    a.GuardValueId, RequiredReadOrders = a.RequiredReadOrders.IsDefault
+                        ? (ImmutableArray<int>?)null : a.RequiredReadOrders
+                })
+            }),
+            Allocation = plan, row.MemoryReservations, row.ChannelPools, row.UnitReservations,
+            row.Timing, Verification, Publication
+        });
+    }
     public string Schema => Banks.Any(bank => bank.Elements > RamAllocationPlan.MaximumPublishedBankElements)
         ? "circuitweave.ram-sdk-exploration/v1" : Intent is null ? "circuitweave.ram-structural-exploration/v1" :
         Intent.Policies.Any(p => p.AddChannels.HasValue) ? "circuitweave.ram-sdk-exploration/v1" :
@@ -216,6 +282,7 @@ public static class RamStructuralComparison
             plan.PhysicalPhaseCount(), RamPhysicalBudget.Count(module), timing, contract.InitiationInterval,
             plan.ChannelPools(), reservations)
         {
+            Allocation = plan,
             MemoryReservations = plan.MemorySchedule is not { } schedule ? null :
                 [.. plan.Banks.Select(bank =>
                 {

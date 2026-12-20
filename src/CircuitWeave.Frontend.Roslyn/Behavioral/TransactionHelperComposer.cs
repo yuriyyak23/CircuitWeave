@@ -310,7 +310,9 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
                     }
                     case IIncrementOrDecrementOperation { Target: ILocalReferenceOperation counter, IsChecked: false,
                         IsLifted: false, OperatorMethod: null, Kind: OperationKind.Increment or OperationKind.Decrement } increment
-                        when increment.Parent?.Parent is IForLoopOperation &&
+                        when (increment.Parent?.Parent is IForLoopOperation ||
+                            increment.Parent?.Parent is IWhileLoopOperation ||
+                            increment.Parent?.Parent?.Parent is IWhileLoopOperation) &&
                             counter.Type?.SpecialType == SpecialType.System_Int32:
                     {
                         string previous = locals[counter.Local];

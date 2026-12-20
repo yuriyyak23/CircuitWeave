@@ -110,12 +110,18 @@ public sealed partial class BoundedRoslynHardwareFrontend
         }
         var edges = blocks.SelectMany(b => new[] { b.FallThroughSuccessor, b.ConditionalSuccessor }
             .Where(e => e?.Destination is { } d && d.Ordinal <= b.Ordinal)
-            .Select(e => (From: b, Edge: e!))).ToArray();
-        if (edges is not [var edge] || edge.Edge.Semantics != ControlFlowBranchSemantics.Regular ||
-            edge.Edge.Destination is not { } header ||
+            .Select(e => (From: b, Edge: e!)))
+            .Where(e => Behavioral.TransactionFsmBir.Comparison(e.Edge.Destination?.BranchValue)
+                is { Counter: ILocalReferenceOperation induction } &&
+                SymbolEqualityComparer.Default.Equals(induction.Local, local)).ToArray();
+        if (edges.Length == 0 || edges.Any(e => e.Edge.Semantics != ControlFlowBranchSemantics.Regular ||
+            e.Edge.Destination != edges[0].Edge.Destination ||
+            new[] { e.From.FallThroughSuccessor, e.From.ConditionalSuccessor }
+                .Count(s => s?.Destination == e.Edge.Destination) != 1) ||
+            edges[0].Edge.Destination is not { } header ||
             Behavioral.TransactionFsmBir.Comparison(header.BranchValue) is not { Counter: ILocalReferenceOperation counter } roles ||
             !SymbolEqualityComparer.Default.Equals(counter.Local, local)) return false;
-        var pre = header.Predecessors.Where(p => p.Source != edge.From).ToArray();
+        var pre = header.Predecessors.Where(p => !edges.Any(e => e.From == p.Source)).ToArray();
         if (pre is not [var predecessor]) return false;
         bool Same(IOperation op) => op is ILocalReferenceOperation r &&
             SymbolEqualityComparer.Default.Equals(r.Local, local);
@@ -140,20 +146,25 @@ public sealed partial class BoundedRoslynHardwareFrontend
             _ => -1
         };
         var init = writes.Where(w => w.Block == predecessor.Source && Initial(w.Op) >= 0).ToArray();
-        var steps = writes.Where(w => w.Block == edge.From &&
+        var steps = edges.Select(edge => writes.Where(w => w.Block == edge.From &&
             Behavioral.TransactionFsmBir.SignedStride(w.Op, local) != 0 &&
-            w.Op.Parent is IExpressionStatementOperation).ToArray();
-        if (init is not [var initial] || steps is not [var step] || writes.Length != 2 ||
-            update is not null && (update.Syntax.SyntaxTree != step.Op.Syntax.SyntaxTree ||
-                update.Syntax.Span != step.Op.Syntax.Span)) return false;
+            w.Op.Parent is IExpressionStatementOperation).ToArray()).ToArray();
+        if (init is not [var initial] || steps.Any(row => row.Length != 1) ||
+            writes.Length != 1 + edges.Length ||
+            steps.Select(row => Behavioral.TransactionFsmBir.SignedStride(row[0].Op, local)).Distinct().Count() != 1)
+            return false;
+        var step = steps[0][0];
+        if (update is not null && !steps.Any(row => update.Syntax.SyntaxTree == row[0].Op.Syntax.SyntaxTree &&
+            update.Syntax.Span == row[0].Op.Syntax.Span)) return false;
         var addressBlock = blocks.FirstOrDefault(b => b.Operations.SelectMany(Walk)
             .Concat(b.BranchValue is { } branch ? Walk(branch) : []).Any(op =>
                 op.Syntax.SyntaxTree == address.Syntax.SyntaxTree && op.Syntax.Span == address.Syntax.Span));
         if (addressBlock is null) return false;
         // Roslyn may coalesce the body and the latch. A standalone update
         // is itself being checked here, or the address must precede it.
-        if (addressBlock == edge.From && update is null &&
-            !addressBlock.Operations.TakeWhile(op => !ReferenceEquals(op, step.Op.Parent))
+        var sameBlockStep = steps.Select(row => row[0]).Where(row => row.Block == addressBlock).ToArray();
+        if (sameBlockStep is [var blockStep] && update is null &&
+            !addressBlock.Operations.TakeWhile(op => !ReferenceEquals(op, blockStep.Op.Parent))
                 .SelectMany(Walk).Any(op => ReferenceEquals(op, address))) return false;
         // The compared counter can equal the exclusive bound on the final
         // header visit. Prove the access is reachable only after the continuing
@@ -165,10 +176,16 @@ public sealed partial class BoundedRoslynHardwareFrontend
             ? header.ConditionalSuccessor : header.FallThroughSuccessor;
         if (trueEdge?.Destination is not { } trueBlock ||
             trueBlock.Ordinal <= header.Ordinal || addressBlock.Ordinal <= header.Ordinal ||
-            addressBlock.Ordinal > edge.From.Ordinal) return false;
+            addressBlock.Ordinal > edges.Max(e => e.From.Ordinal)) return false;
         var reachable = new HashSet<BasicBlock>();
         var pending = new Stack<BasicBlock>();
         pending.Push(blocks[0]);
+        // The forward exit of a conditional latch sees the updated counter.
+        // Its old in-body range becomes valid again only after the next test.
+        foreach (var edge in edges)
+            foreach (var successor in new[] { edge.From.FallThroughSuccessor, edge.From.ConditionalSuccessor })
+                if (successor?.Destination is { Kind: BasicBlockKind.Block } exit && exit != header)
+                    pending.Push(exit);
         while (pending.TryPop(out var current))
         {
             token.ThrowIfCancellationRequested();
@@ -215,13 +232,13 @@ public sealed partial class BoundedRoslynHardwareFrontend
         CancellationToken cancellationToken, out ControlFlowGraph? analyzedGraph,
         IReadOnlySet<IParameterSymbol>? admittedMemoryParameters, ControlFlowGraph? sharedGraph = null,
         IReadOnlyDictionary<IMethodSymbol, IOperation>? helpers = null,
-        Behavioral.TransactionLocalReceivers? receivers = null)
+        Behavioral.TransactionLocalReceivers? receivers = null, IInvocationOperation? forwardedCall = null)
     {
         analyzedGraph = null;
         static SourceMemorySsaReportV1 Refuse(string message) => RefuseMemory(message);
         try
         {
-            var method = exact.Method;
+            var method = forwardedCall?.TargetMethod ?? exact.Method;
             if (!method.IsStatic || method.IsAsync || method.IsExtern || method.IsGenericMethod ||
                 method.IsVirtual || method.IsOverride || method.IsAbstract || method.ReturnsByRef || method.ReturnsByRefReadonly ||
                 parameterOrdinal < 0 || parameterOrdinal >= method.Parameters.Length ||
@@ -305,6 +322,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
             {
                 var accesses = new List<HwMemoryAccessV1>();
                 var invocation = new Behavioral.TransactionInvocationPath();
+                using var tailFrame = forwardedCall is null ? null : invocation.Enter(forwardedCall);
                 // A helper's array formals denote the caller's storage. In particular, two
                 // formals may resolve to the same root parameter and must share its SSA bank.
                 var arrayBindings = new Dictionary<IParameterSymbol, IParameterSymbol>(SymbolEqualityComparer.Default);
@@ -520,7 +538,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         case ILocalReferenceOperation { Local.RefKind: RefKind.None }:
                         case IIncrementOrDecrementOperation { OperatorMethod: null, IsChecked: false,
                             Target: ILocalReferenceOperation { Local.RefKind: RefKind.None } } increment
-                            when increment.Kind == OperationKind.Increment &&
+                            when (increment.Kind == OperationKind.Increment ||
+                                activeHelpers.Count != 0 && increment.Kind == OperationKind.Decrement) &&
                                 increment.Type?.SpecialType == SpecialType.System_Int32:
                         case IVariableDeclarationGroupOperation or IVariableDeclarationOperation or IVariableInitializerOperation:
                         case IExpressionStatementOperation or IReturnOperation or IParenthesizedOperation or ILiteralOperation:

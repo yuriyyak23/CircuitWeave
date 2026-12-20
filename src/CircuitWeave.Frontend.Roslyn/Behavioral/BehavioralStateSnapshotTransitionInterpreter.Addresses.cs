@@ -99,23 +99,31 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
         }
         if (dependents.Keys.Any(input => !masks.ContainsKey(input)))
             throw new InvalidDataException("Unresolved transaction address SSA input.");
-        RamLoopBound? loop = null;
-        HashSet<string>? forbidden = null;
+        RamLoopBound? root = null;
+        var excluded = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         Dictionary<string, BehavioralBlockArgument>? arguments = null;
         bool IsInduction(string block, string id, int length)
         {
-            loop ??= TransactionLoopBound.Derive(function, string.Empty, null);
+            root ??= TransactionLoopBound.Derive(function, string.Empty, null);
+            return root.AllLoops().Any(loop => MatchesCounter(loop, block, id, length));
+        }
+        bool MatchesCounter(RamLoopBound loop, string block, string id, int length)
+        {
             if ((loop.Induction?.RequiredElements(loop.Phases.Length) ?? loop.MaximumIterations) > length) return false;
             arguments ??= function.Body.BlockArguments.ToDictionary(p => p.Id, StringComparer.Ordinal);
-            if (forbidden is null)
+            if (!excluded.TryGetValue(loop.Header, out var forbidden))
             {
                 // Remove the true edge. All blocks still reachable may see the final i == bound.
-                forbidden = new(StringComparer.Ordinal) { loop.Entry };
-                foreach (var p in loop.Phases)
+                excluded.Add(loop.Header, forbidden = new(StringComparer.Ordinal));
+                var phases = loop.Phases.ToDictionary(p => p.Block, StringComparer.Ordinal);
+                var pending = new Stack<string>();
+                pending.Push(loop.Entry);
+                while (pending.TryPop(out var current))
                 {
-                    if (!forbidden.Contains(p.Block)) continue;
-                    if (p.Block != loop.Header && p.TrueTarget is { } yes) forbidden.Add(yes);
-                    if (p.FalseTarget is { } no) forbidden.Add(no);
+                    if (!forbidden.Add(current)) continue;
+                    var p = phases[current];
+                    if (p.Block != loop.Header && p.TrueTarget is { } yes) pending.Push(yes);
+                    if (p.FalseTarget is { } no) pending.Push(no);
                 }
             }
             if (forbidden.Contains(block)) return false;

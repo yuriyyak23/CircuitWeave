@@ -23,16 +23,16 @@ internal static class TransactionMemoryVersions
         var states = boundary.MemoryBlockVersions.ToDictionary(row => (row.BlockId, row.TargetId));
         var phis = boundary.MemoryPhis.ToDictionary(phi => (phi.BlockId, phi.TargetId));
         var effects = boundary.MemoryOperations.ToLookup(effect => (effect.BlockId, effect.TargetId));
-        // Effects across banks share one source order. Two independently valid
-        // bank chains must not claim the same execution slot.
-        var blockEffects = boundary.MemoryOperations.ToLookup(effect => effect.BlockId, StringComparer.Ordinal);
-        foreach (var block in body.Blocks)
+        // The serialized projection preserves the global source order across
+        // banks, including both arms of predicated calls. Do not repair a
+        // reordered checkpoint by sorting independently for each bank.
+        var lastPosition = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var effect in boundary.MemoryOperations)
         {
             token.ThrowIfCancellationRequested();
-            var ordered = blockEffects[block.Id]
-                .Select(effect => effect.Order).ToArray();
-            if (ordered.Any(order => order < 0) || ordered.Distinct().Count() != ordered.Length)
-                throw new InvalidDataException("Memory effects across banks require distinct ordered slots.");
+            if (effect.Order <= lastPosition.GetValueOrDefault(effect.BlockId, -1))
+                throw new InvalidDataException("Memory effects differ from the block execution order.");
+            lastPosition[effect.BlockId] = effect.Order;
         }
         var identities = boundary.MemoryVersionIdentities.ToDictionary(id => (id.TargetId, id.Version), id => id.SourceVersionId);
         if (targets.Count != boundary.MemoryTargets.Count ||
@@ -80,17 +80,19 @@ internal static class TransactionMemoryVersions
                     : pred.Count == 0 || incoming.Values.Any(version => version != current))
                     throw new InvalidDataException("Memory entry version differs from its predecessor versions.");
 
-                foreach (var effect in effects[key].OrderBy(effect => effect.Order))
+                int sequence = 0;
+                foreach (var effect in effects[key])
                 {
                     if (effect.InputVersion != current)
                         throw new InvalidDataException("Memory effect input version differs from the active version.");
                     if (effect is BehavioralMemoryWriteOperation write)
                     {
                         if (!definitions.Add(write.OutputVersion) ||
-                            !Source(write.OutputVersion).StartsWith("mem_write_", StringComparison.Ordinal))
+                            !TransactionInvocationPath.MatchesWrite(Source(write.OutputVersion), block.Id, sequence))
                             throw new InvalidDataException("Memory write must define its own source SSA version.");
                         current = write.OutputVersion;
                     }
+                    sequence++;
                 }
                 if (current != state.ExitVersion)
                     throw new InvalidDataException("Memory exit version differs from the last executed effect.");

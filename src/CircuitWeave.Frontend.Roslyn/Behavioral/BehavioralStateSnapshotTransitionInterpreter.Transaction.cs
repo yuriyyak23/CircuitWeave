@@ -104,6 +104,14 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
         internal RamAllocationPlanner.PreparedSharing Sharing { get; } = new();
         internal RamAllocationPlanner.PreparedDemand Demand { get; } = new();
         internal RamMemorySchedule.Prepared PortSchedule { get; } = new(Layouts, Bound);
+        internal ImmutableDictionary<string, RamLoopBound> Headers { get; } =
+            Bound.AllLoops().ToImmutableDictionary(loop => loop.Header, StringComparer.Ordinal);
+        internal Lazy<RamMemorySsaView> MemorySsa { get; } = new(() => new(Bound.BirSha256,
+            [.. Boundary.MemoryBlockVersions.Select(v => new RamBlockMemory(v.BlockId, v.TargetId,
+                v.EntryVersion, v.ExitVersion, Phis.TryGetValue((v.BlockId, v.TargetId), out var phi)
+                    ? phi.IncomingByPredecessor.ToImmutableSortedDictionary(StringComparer.Ordinal) : null))],
+            [.. Boundary.MemoryVersionIdentities.Select(v =>
+                new RamVersionSource(v.TargetId, v.Version, v.SourceVersionId))]));
         internal ImmutableArray<RamFieldLayout> Fields { get; } = [.. Boundary.StateTargets.Select((t, i) =>
             new RamFieldLayout(t.Id, i, t.Type.Width, t.Type.IsSigned, t.InitialBits!.Value))];
 
@@ -122,6 +130,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
         ImmutableDictionary<string, ulong> CommittedFields) : IRamTransactionState
     {
         public ImmutableArray<RamBankLayout> BankLayouts => Program.Layouts;
+        public RamMemorySsaView MemorySsa => Program.MemorySsa.Value;
         public ImmutableArray<RamFieldLayout> FieldLayouts => Program.Fields;
         public ImmutableDictionary<string, int> FieldOrdinals => Program.FieldOrdinals;
         public byte Result => Program.Boundary.Results[0].Type.Width == 8 ? checked((byte)ResultBits) :
@@ -279,6 +288,19 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             };
             if (edges >= MaximumEnabledEdges || !Program.Blocks.ContainsKey(next))
                 throw new InvalidDataException("Transaction cannot complete within its enabled-edge budget.");
+            if (Program.Headers.TryGetValue(next, out var header))
+            {
+                bool entering = block.Id == header.Preheader;
+                var edge = entering || header.LatchBindings.IsDefault ? null :
+                    header.LatchBindings.Single(item => item.Block == block.Id);
+                for (int i = 0; i < header.Banks.Length; i++)
+                {
+                    var bank = header.Banks[i];
+                    int expected = entering ? bank.PreheaderVersion : edge?.BankExitVersions[i] ?? bank.LatchVersion;
+                    if (banks[bank.Target].SsaVersion != expected)
+                        throw new InvalidDataException("Transaction header received an unexpected bank version.");
+                }
+            }
             return new TransactionState(Program, next, edges, false, ResultBits, banks.ToImmutable(), Inputs, block.Id, values, CommittedFields);
         }
     }

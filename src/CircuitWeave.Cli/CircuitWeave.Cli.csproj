@@ -40,7 +40,7 @@
   </PropertyGroup>
   <Target Name="RequireProtectedSdk" BeforeTargets="PrepareForBuild"
           Condition="'$(BridgeProtectedDeploymentV1)' == 'true' and '$(BridgeProjectPinV1)' != 'true'">
-    <Error Text="BridgeProtectedDeploymentV1 requires BridgeProjectPinV1 and a pinned protected deployment SDK." />
+    <Error Text="BridgeProtectedDeploymentV1 requires BridgeProjectPinV1 and a pinned SDK with AcquireApprovedInputLease and ReconcileProjectPin." />
   </Target>
   <Target Name="RequireTransitionSdk" BeforeTargets="PrepareForBuild"
           Condition="'$(BridgeTransitionReuseV1)' == 'true' and '$(BridgeProjectPinV1)' != 'true'">

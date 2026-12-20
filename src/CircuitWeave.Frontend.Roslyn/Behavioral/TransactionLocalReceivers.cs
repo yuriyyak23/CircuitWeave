@@ -253,7 +253,7 @@ internal sealed partial class TransactionLocalReceivers
                 // Branch-local scalar graphs are speculated before Select. Faulting operations require
                 // explicit guarded control lowering and remain outside this bounded profile.
                 if (operation is IBinaryOperation { OperatorKind: BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder } ||
-                    operation is ILoopOperation and not IForLoopOperation or ITryOperation or IThrowOperation or IAwaitOperation ||
+                    operation is ILoopOperation and not (IForLoopOperation or IWhileLoopOperation) or ITryOperation or IThrowOperation or IAwaitOperation ||
                     operation is IObjectCreationOperation creation && !result.IsSpanCreation(creation) ||
                     operation is IPropertyReferenceOperation property && !result.IsSpanIndex(property))
                     throw Invalid();

@@ -108,10 +108,74 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
             if (!grouped && !sharedRoot && aliasing != (additionalImages.Count == 0 ? HardwareMemoryAliasing.Unspecified : HardwareMemoryAliasing.Disjoint))
                 return Refuse("Multiple RAM images require explicit disjoint memory semantics.", source.Path);
             SyntaxNode exactDeclaration = method.DeclaringSyntaxReferences.Single().GetSyntax(cancellationToken);
-            var rootBody = exactDeclaration is MethodDeclarationSyntax { Body: not null }
+            var rootBody = exactDeclaration is MethodDeclarationSyntax
                 ? owner.Compilation.GetSemanticModel(exactDeclaration.SyntaxTree)
                     .GetOperation(exactDeclaration, cancellationToken) as IMethodBodyOperation : null;
             var rootGraph = rootBody is null ? null : ControlFlowGraph.Create(rootBody, cancellationToken);
+            IInvocationOperation? forwardedCall = null;
+            IOperation? continuationStart = null;
+            // Peel pure scalar continuations. Keep the call as the first evaluated
+            // operand and replay each operation at the unique BIR return.
+            static (IInvocationOperation Call, IOperation Start)? Forwarded(IBlockOperation? body)
+            {
+                if (body?.Operations is not [.., IReturnOperation { ReturnedValue: { } value }] ||
+                    body.Operations.Length > 2) return null;
+                int depth = 0;
+                while (value is IBinaryOperation { IsChecked: false, IsLifted: false, OperatorMethod: null,
+                    Type.SpecialType: SpecialType.System_Int32, LeftOperand.Type.SpecialType: SpecialType.System_Int32,
+                    RightOperand.Type.SpecialType: SpecialType.System_Int32 } op &&
+                    TransactionBoundaryProjector.UpdateOpcode(op.OperatorKind) is not null &&
+                    (op.RightOperand is IParameterReferenceOperation ||
+                     op.RightOperand.ConstantValue is { HasValue: true, Value: int }))
+                {
+                    if (++depth > 64) return null;
+                    value = op.LeftOperand;
+                }
+                if (body.Operations.Length == 1)
+                    return value is IInvocationOperation direct ? (direct, direct) : null;
+                // A sole by-value result temporary needs no second call or state slot.
+                if (body.Operations[0] is IVariableDeclarationGroupOperation
+                    { Declarations: [{ Declarators: [{ Symbol: { RefKind: RefKind.None } result,
+                        Initializer.Value: IInvocationOperation call }] }] } &&
+                    value is ILocalReferenceOperation reference &&
+                    SymbolEqualityComparer.Default.Equals(reference.Local, result) &&
+                    SymbolEqualityComparer.Default.Equals(result.Type, call.Type))
+                    return (call, reference);
+                return null;
+            }
+            // Keep the selected root as the external symbol and port contract.
+            if (rootBody is not null && receiverImages.IsDefaultOrEmpty &&
+                Forwarded(rootBody.BlockBody ?? rootBody.ExpressionBody) is { Call: var tailCall, Start: var startValue } &&
+                method is { IsStatic: true, IsAsync: false, IsGenericMethod: false, IsVararg: false,
+                    ReturnsByRef: false, ReturnsByRefReadonly: false, MethodKind: MethodKind.Ordinary } &&
+                !method.GetAttributes().Any(a => a.AttributeClass?.Name is "HwIgnoreAttribute" or "HardwareIgnoreAttribute") &&
+                tailCall is { Instance: null, IsVirtual: false, TargetMethod: { IsStatic: true, IsVararg: false,
+                    MethodKind: MethodKind.Ordinary, IsGenericMethod: false } tailMethod } &&
+                SymbolEqualityComparer.Default.Equals(method.ContainingType, tailMethod.ContainingType) &&
+                SymbolEqualityComparer.Default.Equals(method.ReturnType, tailMethod.ReturnType) &&
+                !method.ContainingType.StaticConstructors.Any(c => !c.IsImplicitlyDeclared) &&
+                tailMethod.Parameters.Length == method.Parameters.Length && tailCall.Arguments.Length == method.Parameters.Length &&
+                tailCall.Arguments.Select((a, i) => a is { ArgumentKind: ArgumentKind.Explicit,
+                    Value: IParameterReferenceOperation reference, Parameter: { } formal } &&
+                    formal.Ordinal == i && formal.RefKind == RefKind.None && method.Parameters[i].RefKind == RefKind.None &&
+                    SymbolEqualityComparer.Default.Equals(reference.Parameter, method.Parameters[i]) &&
+                    SymbolEqualityComparer.Default.Equals(formal.Type, method.Parameters[i].Type)).All(ok => ok) &&
+                tailMethod.DeclaringSyntaxReferences is [var declarationRef] &&
+                declarationRef.GetSyntax(cancellationToken) is MethodDeclarationSyntax { Body: not null } callee &&
+                owner.Compilation.GetSemanticModel(callee.SyntaxTree).GetOperation(callee, cancellationToken)
+                    is IMethodBodyOperation calleeBody)
+            {
+                var tailGraph = ControlFlowGraph.Create(calleeBody, cancellationToken);
+                if (tailGraph.Blocks.Any(b => b.FallThroughSuccessor?.Destination?.Ordinal <= b.Ordinal ||
+                    b.ConditionalSuccessor?.Destination?.Ordinal <= b.Ordinal))
+                {
+                    method = tailMethod;
+                    forwardedCall = tailCall;
+                    continuationStart = startValue;
+                    rootBody = calleeBody;
+                    rootGraph = tailGraph;
+                }
+            }
             bool cyclic = rootGraph?.Blocks.Any(b =>
                 b.FallThroughSuccessor?.Destination?.Ordinal <= b.Ordinal ||
                 b.ConditionalSuccessor?.Destination?.Ordinal <= b.Ordinal) == true;
@@ -160,7 +224,8 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                     sources.Add(path, pin);
                     return true;
                 }
-                if (!PinSource(cyclicSyntax.SyntaxTree)) return Refuse("Missing or stale RAM root source pin.", source.Path);
+                if (!PinSource(cyclicSyntax.SyntaxTree) || !PinSource(rootBody.Syntax.SyntaxTree))
+                    return Refuse("Missing or stale RAM root or tail helper source pin.", source.Path);
                 var receivers = Behavioral.TransactionLocalReceivers.Collect(owner.Compilation, method, rootBody,
                     receiverImages, PinSource, cancellationToken, memoryBackings);
                 var helpers = Behavioral.OwnedScalarExpressions.Collect(owner.Compilation, rootBody,
@@ -181,7 +246,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                     var cyclicView = new HwMemoryViewV1(cyclicMemory.Name + ".view", cyclicRegion.Id, 0, cyclicRegion.Extent);
                     SourceMemorySsaReportV1 cyclicReport = AnalyzeResolvedMemory(exact, owner.Compilation,
                         cyclicMemory.Ordinal, cyclicRegion, cyclicView, cancellationToken, out var regionGraph,
-                        admittedMemoryParameters, cyclicGraph, helpers, receivers);
+                        admittedMemoryParameters, cyclicGraph, helpers, receivers, forwardedCall);
                     if (!cyclicReport.Analysis.Accepted || regionGraph is null)
                         return new(false, null, cyclicReport.Analysis.Diagnostics);
                     if (cyclicGraph is not null && !SameCfgShape(cyclicGraph, regionGraph))
@@ -199,11 +264,11 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                     exact.SymbolDigest, HwSourceRole.Primary, cyclicLine.Line + 1, cyclicLine.Character + 1,
                     cyclicSyntax.SpanStart, cyclicSyntax.Span.Length);
                 BehavioralFunctionBoundary cyclicBoundary = Behavioral.TransactionBoundaryProjector.Build(
-                    bir, method, cancellationToken, helpers, receivers, sources);
+                    bir, method, cancellationToken, helpers, receivers, sources, exact.Method, forwardedCall, continuationStart);
                 string[] orderedInputPorts = method.Parameters
                     .Where(parameter => !admittedMemoryParameters.Contains(parameter) && !receivers.Locations.ContainsKey(parameter))
                     .OrderBy(parameter => parameter.Ordinal)
-                    .Select(parameter => parameter.Name)
+                    .Select(parameter => exact.Method.Parameters[parameter.Ordinal].Name)
                     .ToArray();
                 if (deferMaterialization)
                 {

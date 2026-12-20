@@ -86,6 +86,7 @@ internal static partial class CSharpHlsExactCaptureBindingV1
         verifier.ImportSubjectPublicKeyInfo(key, out int consumed);
         if (consumed != key.Length || signature.Length != 64 ||
             verifier.ExportParameters(false).Curve.Oid.Value != "1.2.840.10045.3.1.7" ||
+            !verifier.ExportSubjectPublicKeyInfo().AsSpan().SequenceEqual(key) ||
             !verifier.VerifyData(bytes, signature, HashAlgorithmName.SHA256,
                 DSASignatureFormat.IeeeP1363FixedFieldConcatenation))
             throw Invalid("observer signature");

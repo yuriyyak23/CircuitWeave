@@ -2,13 +2,127 @@ using System.Collections.Immutable;
 
 namespace CircuitWeave.Frontend;
 
-/// <summary>Reconstructible witness for the bounded, single-backedge transaction profile.
+/// <summary>Reconstructible witness for the bounded transaction profile.
 /// The digest covers the complete ordered instructions, effects and edge arguments.</summary>
 public sealed record RamLoopBound(string BirSha256, string Entry, string Header, string Latch,
     string Preheader, string InductionPhi, string InitialValue, string Increment, string Compare,
     int? BoundInput, int MaximumIterations, int MaximumEnabledEdges,
     ImmutableArray<RamControlPhase> Phases, ImmutableArray<RamLoopBank> Banks)
 {
+    // Latch and Increment identify the first update for legacy consumers.
+    // All incoming edges are encoded in the ordered phase graph and typed SSA.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IEnumerable<string> Latches => Phases.Where(p => p.Block != Preheader &&
+        (p.TrueTarget == Header || p.FalseTarget == Header)).Select(p => p.Block);
+
+    /// <summary>For multiple latches, each update and its ordered bank exits.
+    /// Bank positions follow Banks. A single latch uses the original fields.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public ImmutableArray<RamLatchBinding> LatchBindings { get; init; }
+
+    // Flat in phase order. Each additional witness has its local ceiling;
+    // the first witness carries the combined transaction ceiling.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public ImmutableArray<RamLoopBound> NestedLoops { get; init; }
+
+    public IEnumerable<RamLoopBound> AllLoops()
+    {
+        yield return this;
+        if (!NestedLoops.IsDefault)
+            foreach (var nested in NestedLoops) yield return nested;
+    }
+
+    public bool HasCanonicalLoop()
+    {
+        if (Phases.IsDefaultOrEmpty || Phases.Length > 64 || Banks.IsDefaultOrEmpty ||
+            Banks.Length > 4 || Banks.Any(b => b is null)) return false;
+        var ranks = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var phase in Phases)
+            if (phase is null || string.IsNullOrEmpty(phase.Block) || phase.Phase != ranks.Count + 1 ||
+                !ranks.TryAdd(phase.Block, phase.Phase)) return false;
+        if (!NestedLoops.IsDefault && (NestedLoops.IsEmpty || NestedLoops.Length >= Phases.Length)) return false;
+        var headers = new HashSet<string>(StringComparer.Ordinal);
+        long segments = 1;
+        int previous = 0;
+        foreach (var item in AllLoops())
+        {
+            if (item is null || item.Header is null || !ranks.TryGetValue(item.Header, out int rank) ||
+                rank <= previous || item.Entry != Entry || item.BirSha256 != BirSha256 ||
+                item.Phases.IsDefault || !Phases.SequenceEqual(item.Phases) ||
+                item.MaximumIterations < 1 || item.MaximumIterations > TripCapacity(Phases.Length) ||
+                item.Induction is { } range && (range.Trips(Phases.Length) != item.MaximumIterations ||
+                    range.Stride < 0 && item.BoundInput is not null) ||
+                previous != 0 && (!item.NestedLoops.IsDefault ||
+                    item.MaximumEnabledEdges != EdgeCeiling(item.MaximumIterations, Phases.Length)) ||
+                item.Banks.IsDefault || item.Banks.Length != Banks.Length ||
+                item.Banks.Where((b, i) => b is null || b.Target != Banks[i].Target ||
+                    b.ReadCount != Banks[i].ReadCount || b.WriteCount != Banks[i].WriteCount ||
+                    b.HeaderVersion < 0 || b.PreheaderVersion < 0 || b.LatchVersion < 0).Any() ||
+                !item.CheckHeader(ranks)) return false;
+            previous = rank;
+            headers.Add(item.Header);
+            segments *= item.MaximumIterations + 1L;
+            if (segments > TripCapacity(Phases.Length) + 1L) return false;
+        }
+        return MaximumEnabledEdges == EdgeCeiling((int)segments - 1, Phases.Length) &&
+            Phases.All(p => new[] { p.TrueTarget, p.FalseTarget }.All(next =>
+                next is null || ranks[next] > p.Phase || headers.Contains(next)));
+    }
+
+    private bool CheckHeader(Dictionary<string, int> ranks)
+    {
+        if (Header is null || Preheader is null || !ranks.TryGetValue(Header, out int head) ||
+            !ranks.TryGetValue(Preheader, out int pre) || pre >= head || Entry != Phases[0].Block) return false;
+        bool entered = false;
+        string? first = null;
+        foreach (var phase in Phases)
+        foreach (var next in new[] { phase.TrueTarget, phase.FalseTarget })
+        {
+            if (next is null) continue;
+            if (!ranks.TryGetValue(next, out int rank)) return false;
+            if (rank <= phase.Phase)
+            {
+                if (rank != head) continue;
+                if (rank == phase.Phase || phase.TrueTarget is null ||
+                    phase.TrueTarget == phase.FalseTarget) return false;
+                first ??= phase.Block;
+            }
+            else if (rank == head)
+            {
+                if (entered || phase.Block != Preheader) return false;
+                entered = true;
+            }
+        }
+        if (!entered || first is null || first != Latch) return false;
+        var ids = Latches.ToArray();
+        // Removing the continuing edge must cut every route to a latch.
+        // Traverse all other headers normally, including their backedges.
+        if (Phases[head - 1] is not { TrueTarget: not null, FalseTarget: not null }) return false;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var pending = new Stack<string>();
+        pending.Push(Entry);
+        while (pending.TryPop(out var block))
+        {
+            if (!seen.Add(block)) continue;
+            var phase = Phases[ranks[block] - 1];
+            if (block != Header && phase.TrueTarget is { } yes) pending.Push(yes);
+            if (phase.FalseTarget is { } no) pending.Push(no);
+        }
+        if (!seen.Contains(Header) || ids.Any(seen.Contains)) return false;
+        if (ids.Length == 1) return LatchBindings.IsDefault;
+        if (Banks.IsDefaultOrEmpty || LatchBindings.IsDefault || LatchBindings.Length != ids.Length) return false;
+        var updates = new HashSet<string>(StringComparer.Ordinal);
+        for (int i = 0; i < ids.Length; i++)
+        {
+            if (LatchBindings[i] is not { } edge || edge.Block != ids[i] ||
+                string.IsNullOrEmpty(edge.Increment) || !updates.Add(edge.Increment) ||
+                edge.BankExitVersions.IsDefault || edge.BankExitVersions.Length != Banks.Length ||
+                edge.BankExitVersions.Any(v => v < 0)) return false;
+        }
+        return LatchBindings[0].Increment == Increment &&
+            Banks.All(b => b is not null) && LatchBindings[0].BankExitVersions.SequenceEqual(Banks.Select(b => b.LatchVersion));
+    }
+
     // Omit the traditional zero-based unit induction from existing checkpoints.
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public RamInductionRange? Induction { get; init; }
@@ -45,6 +159,7 @@ public sealed record RamLoopBound(string BirSha256, string Entry, string Header,
 }
 
 public sealed record RamControlPhase(string Block, int Phase, string? TrueTarget, string? FalseTarget);
+public sealed record RamLatchBinding(string Block, string Increment, ImmutableArray<int> BankExitVersions);
 
 /// <summary>Exclusive extent bounds the comparison domain. A stride may skip its final addresses.</summary>
 public sealed record RamInductionRange(int Start, int Stride, int ExclusiveExtent, int LowerInclusive = 0)

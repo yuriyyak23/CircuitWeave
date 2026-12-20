@@ -135,6 +135,14 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
                 completion = Edge(p.Phase, 0);
                 expected.Add(completion);
             }
+            if (p.TrueTarget is { } yes && p.FalseTarget is { } no)
+            {
+                var positive = (HwMuxNode)nodes[Edge(p.Phase, Launch(Phase(yes)))];
+                var negative = (HwMuxNode)nodes[Edge(p.Phase, Launch(Phase(no)))];
+                if (yes == no || nodes.GetValueOrDefault(negative.WhenTrue) is not
+                    HwOperationNode { Opcode: "not", Operands: [var predicate] } ||
+                    predicate != positive.WhenTrue) throw Invalid();
+            }
             foreach (string next in new[] { p.TrueTarget, p.FalseTarget }.OfType<string>())
             {
                 expected.Add(Edge(p.Phase, Launch(Phase(next))));
@@ -163,141 +171,168 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
             if (!RamArchitectureMetrics.MatchesPlan(module, allocation)) throw Invalid();
         }
 
-        int header = Phase(loop.Header), latch = Phase(loop.Latch);
-        string trueEdge = Edge(header, Launch(Phase(phases[loop.Header].TrueTarget!)));
-        if (nodes[trueEdge] is not HwMuxNode guard) throw Invalid();
-        // EmitInstruction lowers i <= limit as !(limit < i). Keep the
-        // actual guard as the witness and validate both operand positions.
-        string comparison = guard.WhenTrue;
-        bool inclusive = false;
-        if (nodes[comparison] is HwOperationNode { Opcode: "not", Operands: [var reversed] })
+        (string, string, string) ValidateLoop(RamLoopBound witness)
         {
-            inclusive = true;
-            comparison = reversed;
-        }
-        if (nodes[comparison] is not HwOperationNode { Opcode: "lt_signed", Operands: [var induction, var bound] })
-            throw Invalid();
-        if (inclusive) (induction, bound) = (bound, induction);
-        var range = loop.Induction ?? new RamInductionRange(0, 1, loop.MaximumIterations);
-        bool descending = range.Stride < 0;
-        if (descending) (induction, bound) = (bound, induction);
-        int upper = descending ? range.LowerInclusive - (inclusive ? 0 : 1)
-            : range.ExclusiveExtent - (inclusive ? 1 : 0);
-        if (descending && (upper < 0 || loop.BoundInput is not null)) throw Invalid();
-        if (loop.MaximumIterations <= 0 || range.Trips(loop.Phases.Length) != loop.MaximumIterations ||
-            loop.MaximumEnabledEdges != RamLoopBound.EdgeCeiling(loop.MaximumIterations, loop.Phases.Length) ||
-            nodes[induction] is not HwRegisterNode { Type.Width: 32, Type.Signedness: HwSignedness.Signed })
-            throw Invalid();
-        bool Constant(string id, int n) => nodes[id] is HwConstantNode { Type.Width: 32 } c &&
-            c.BitPattern == Convert.ToString(n, 2).PadLeft(32, '0');
-        var visited = new HashSet<(int, string)>();
-        int boundPhase = header;
-        if (nodes[bound] is HwRegisterNode)
-        {
-            CheckCarry(latch, PhiInput(bound, latch, header), bound);
-            var pending = new Stack<(int Phase, string Wire)>();
-            int start = Phase(loop.Preheader);
-            pending.Push((start, PhiInput(bound, start, header)));
-            visited.Clear();
-            (int Phase, string Wire)? origin = null;
-            while (pending.TryPop(out var item))
-            {
-                if (!visited.Add(item)) continue;
-                if (nodes[item.Wire] is not HwRegisterNode)
-                {
-                    if (origin is { } priorOrigin && priorOrigin != item) throw Invalid();
-                    origin = item;
-                    continue;
-                }
-                if (incoming[item.Phase].Count == 0) throw Invalid();
-                foreach (int from in incoming[item.Phase])
-                {
-                    if (from >= item.Phase) throw Invalid();
-                    pending.Push((from, PhiInput(item.Wire, from, item.Phase)));
-                }
-            }
-            (boundPhase, bound) = origin ?? throw Invalid();
-        }
-        if (loop.BoundInput is int ordinal)
-        {
-            string argument = $"cw_arg_{ordinal}";
-            bool PromotedArgument(string id, bool masked) => nodes.GetValueOrDefault(id) switch
-            {
-                HwRegisterNode { Type.Width: 32, Type.Signedness: HwSignedness.Signed } =>
-                    masked && id == argument,
-                HwOperationNode { Opcode: "bitcast", Operands: [var extended] } =>
-                    nodes[extended] is HwOperationNode { Opcode: "zext", Operands: [var value] } &&
-                    value == argument && nodes[value] is HwRegisterNode { Type.Width: 8, Type.Signedness: HwSignedness.Unsigned } &&
-                    (masked || upper == byte.MaxValue),
-                HwOperationNode { Opcode: "sext", Operands: [var value] } =>
-                    value == argument && nodes[value] is HwRegisterNode { Type.Width: 8, Type.Signedness: HwSignedness.Signed } &&
-                    (masked || upper == sbyte.MaxValue),
-                _ => false
-            };
-            bool Masked(string first, string second)
-            {
-                string a = Select(first, $"cw_pc_{boundPhase}"), b = Select(second, $"cw_pc_{boundPhase}");
-                return PromotedArgument(a, true) && Constant(b, upper) ||
-                    PromotedArgument(b, true) && Constant(a, upper);
-            }
-            bool matches = nodes[bound] switch
-            {
-                HwOperationNode { Opcode: "and", Operands: [var value, var mask] } =>
-                    Masked(value, mask),
-                _ => PromotedArgument(bound, false)
-            };
-            if (!matches) throw Invalid();
-        }
-        else if (!Constant(bound, upper)) throw Invalid();
-
-        // Resolve mux chains only for one known active edge or phase. An unknown
-        // predicate must never be treated as false when establishing the bound.
-        string Select(string id, string active)
-        {
-            int remaining = nodes.Count;
-            while (nodes[id] is HwMuxNode mux)
-            {
-                if (--remaining < 0 || !mux.Condition.StartsWith("cw_pc_", StringComparison.Ordinal) ||
-                    nodes[mux.Condition] is not HwRegisterNode) throw Invalid();
-                id = mux.Condition == active ? mux.WhenTrue : mux.WhenFalse;
-            }
-            return id;
-        }
-        string PhiInput(string id, int from, int to)
-        {
-            if (nodes[id] is not HwRegisterNode register || !id.StartsWith("cw_phi_", StringComparison.Ordinal))
+            int header = Phase(witness.Header), latch = Phase(witness.Latch);
+            var latchPhases = witness.Latches.Select(Phase).ToArray();
+            if (latchPhases.Length == 0 || latchPhases[0] != latch ||
+                latchPhases.Distinct().Count() != latchPhases.Length ||
+                latchPhases.Any(p => p < 1 || p > witness.Phases.Length ||
+                    (witness.Phases[p - 1].TrueTarget != witness.Header && witness.Phases[p - 1].FalseTarget != witness.Header)) ||
+                !incoming[header].Order().SequenceEqual(latchPhases.Append(Phase(witness.Preheader)).Order()))
                 throw Invalid();
-            var required = incoming[to].Select(p => Edge(p, Launch(to))).ToHashSet(StringComparer.Ordinal);
-            string cursor = register.NextValue;
-            string? selected = null;
-            while (nodes.GetValueOrDefault(cursor) is HwMuxNode mux)
+            string trueEdge = Edge(header, Launch(Phase(phases[witness.Header].TrueTarget!)));
+            if (nodes[trueEdge] is not HwMuxNode guard) throw Invalid();
+            // EmitInstruction lowers i <= limit as !(limit < i). Keep the
+            // actual guard as the witness and validate both operand positions.
+            string comparison = guard.WhenTrue;
+            bool inclusive = false;
+            if (nodes[comparison] is HwOperationNode { Opcode: "not", Operands: [var reversed] })
             {
-                if (!required.Remove(mux.Condition) || mux.ResultType != register.Type) throw Invalid();
-                if (mux.Condition == Edge(from, Launch(to))) selected = mux.WhenTrue;
-                cursor = mux.WhenFalse;
+                inclusive = true;
+                comparison = reversed;
             }
-            if (required.Count != 0 || cursor != id || selected is null) throw Invalid();
-            return selected;
-        }
-        if (!Constant(PhiInput(induction, Phase(loop.Preheader), header), range.Start)) throw Invalid();
-        string increment = PhiInput(induction, latch, header);
-        if (nodes[increment] is not HwOperationNode { Opcode: var opcode, Operands: [var prior, var stride] } ||
-            opcode != (descending ? "sub" : "add") ||
-            !Constant(Select(stride, $"cw_pc_{latch}"), Math.Abs(range.Stride))) throw Invalid();
-        visited.Clear();
-        void CheckCarry(int phase, string id, string expectedValue)
-        {
-            if (phase == header)
+            if (nodes[comparison] is not HwOperationNode { Opcode: "lt_signed", Operands: [var induction, var bound] })
+                throw Invalid();
+            if (inclusive) (induction, bound) = (bound, induction);
+            var range = witness.Induction ?? new RamInductionRange(0, 1, witness.MaximumIterations);
+            bool descending = range.Stride < 0;
+            if (descending) (induction, bound) = (bound, induction);
+            int upper = descending ? range.LowerInclusive - (inclusive ? 0 : 1)
+                : range.ExclusiveExtent - (inclusive ? 1 : 0);
+            if (descending && (upper < 0 || witness.BoundInput is not null)) throw Invalid();
+            if (witness.MaximumIterations <= 0 || range.Trips(witness.Phases.Length) != witness.MaximumIterations ||
+                witness.MaximumEnabledEdges < RamLoopBound.EdgeCeiling(witness.MaximumIterations, witness.Phases.Length) ||
+                nodes[induction] is not HwRegisterNode { Type.Width: 32, Type.Signedness: HwSignedness.Signed })
+                throw Invalid();
+            bool Constant(string id, int n) => nodes[id] is HwConstantNode { Type.Width: 32 } c &&
+                c.BitPattern == Convert.ToString(n, 2).PadLeft(32, '0');
+            var visited = new HashSet<(int, string)>();
+            int boundPhase = header;
+            if (nodes[bound] is HwRegisterNode)
             {
-                if (id != expectedValue) throw Invalid();
-                return;
+                foreach (int from in latchPhases)
+                {
+                    visited.Clear();
+                    CheckCarry(from, PhiInput(bound, from, header), bound);
+                }
+                var pending = new Stack<(int Phase, string Wire)>();
+                int start = Phase(witness.Preheader);
+                pending.Push((start, PhiInput(bound, start, header)));
+                visited.Clear();
+                (int Phase, string Wire)? origin = null;
+                while (pending.TryPop(out var item))
+                {
+                    if (!visited.Add(item)) continue;
+                    if (nodes[item.Wire] is not HwRegisterNode)
+                    {
+                        if (origin is { } priorOrigin && priorOrigin != item) throw Invalid();
+                        origin = item;
+                        continue;
+                    }
+                    if (incoming[item.Phase].Count == 0) throw Invalid();
+                    foreach (int from in incoming[item.Phase])
+                    {
+                        // An enclosing loop can carry the same invariant through a phi.
+                        pending.Push((from, PhiInput(item.Wire, from, item.Phase)));
+                    }
+                }
+                (boundPhase, bound) = origin ?? throw Invalid();
             }
-            if (!visited.Add((phase, id))) return;
-            if (incoming[phase].Count == 0) throw Invalid();
-            foreach (int from in incoming[phase]) CheckCarry(from, PhiInput(id, from, phase), expectedValue);
+            if (witness.BoundInput is int ordinal)
+            {
+                string argument = $"cw_arg_{ordinal}";
+                bool PromotedArgument(string id, bool masked) => nodes.GetValueOrDefault(id) switch
+                {
+                    HwRegisterNode { Type.Width: 32, Type.Signedness: HwSignedness.Signed } =>
+                        masked && id == argument,
+                    HwOperationNode { Opcode: "bitcast", Operands: [var extended] } =>
+                        nodes[extended] is HwOperationNode { Opcode: "zext", Operands: [var value] } &&
+                        value == argument && nodes[value] is HwRegisterNode { Type.Width: 8, Type.Signedness: HwSignedness.Unsigned } &&
+                        (masked || upper == byte.MaxValue),
+                    HwOperationNode { Opcode: "sext", Operands: [var value] } =>
+                        value == argument && nodes[value] is HwRegisterNode { Type.Width: 8, Type.Signedness: HwSignedness.Signed } &&
+                        (masked || upper == sbyte.MaxValue),
+                    _ => false
+                };
+                bool Masked(string first, string second)
+                {
+                    string a = Select(first, $"cw_pc_{boundPhase}"), b = Select(second, $"cw_pc_{boundPhase}");
+                    return PromotedArgument(a, true) && Constant(b, upper) ||
+                        PromotedArgument(b, true) && Constant(a, upper);
+                }
+                bool matches = nodes[bound] switch
+                {
+                    HwOperationNode { Opcode: "and", Operands: [var value, var mask] } =>
+                        Masked(value, mask),
+                    _ => PromotedArgument(bound, false)
+                };
+                if (!matches) throw Invalid();
+            }
+            else if (!Constant(bound, upper)) throw Invalid();
+
+            // Resolve mux chains only for one known active edge or phase. An unknown
+            // predicate must never be treated as false when establishing the bound.
+            string Select(string id, string active)
+            {
+                int remaining = nodes.Count;
+                while (nodes[id] is HwMuxNode mux)
+                {
+                    if (--remaining < 0 || !mux.Condition.StartsWith("cw_pc_", StringComparison.Ordinal) ||
+                        nodes[mux.Condition] is not HwRegisterNode) throw Invalid();
+                    id = mux.Condition == active ? mux.WhenTrue : mux.WhenFalse;
+                }
+                return id;
+            }
+            string PhiInput(string id, int from, int to)
+            {
+                if (nodes[id] is not HwRegisterNode register || !id.StartsWith("cw_phi_", StringComparison.Ordinal))
+                    throw Invalid();
+                var required = incoming[to].Select(p => Edge(p, Launch(to))).ToHashSet(StringComparer.Ordinal);
+                string cursor = register.NextValue;
+                string? selected = null;
+                while (nodes.GetValueOrDefault(cursor) is HwMuxNode mux)
+                {
+                    if (!required.Remove(mux.Condition) || mux.ResultType != register.Type) throw Invalid();
+                    if (mux.Condition == Edge(from, Launch(to))) selected = mux.WhenTrue;
+                    cursor = mux.WhenFalse;
+                }
+                if (required.Count != 0 || cursor != id || selected is null) throw Invalid();
+                return selected;
+            }
+            if (!Constant(PhiInput(induction, Phase(witness.Preheader), header), range.Start)) throw Invalid();
+            string increment = PhiInput(induction, latch, header);
+            void CheckCarry(int phase, string id, string expectedValue)
+            {
+                if (phase == header)
+                {
+                    if (id != expectedValue) throw Invalid();
+                    return;
+                }
+                if (!visited.Add((phase, id))) return;
+                if (incoming[phase].Count == 0) throw Invalid();
+                foreach (int from in incoming[phase]) CheckCarry(from, PhiInput(id, from, phase), expectedValue);
+            }
+            foreach (int from in latchPhases)
+            {
+                string value = PhiInput(induction, from, header);
+                if (nodes[value] is not HwOperationNode { Opcode: var opcode, Operands: [var prior, var stride] } ||
+                    opcode != (descending ? "sub" : "add") ||
+                    !Constant(Select(stride, $"cw_pc_{from}"), Math.Abs(range.Stride))) throw Invalid();
+                visited.Clear();
+                CheckCarry(from, Select(prior, $"cw_pc_{from}"), induction);
+            }
+            return (guard.WhenTrue, induction, increment);
         }
-        CheckCarry(latch, Select(prior, $"cw_pc_{latch}"), induction);
-        return (guard.WhenTrue, induction, increment, completion,
+        if (!loop.HasCanonicalLoop()) throw Invalid();
+        var outer = ValidateLoop(loop);
+        if (!loop.NestedLoops.IsDefaultOrEmpty)
+            foreach (var nested in loop.NestedLoops)
+            {
+                if (!nested.NestedLoops.IsDefaultOrEmpty || !nested.Phases.SequenceEqual(loop.Phases)) throw Invalid();
+                ValidateLoop(nested);
+            }
+        return (outer.Item1, outer.Item2, outer.Item3, completion,
             [.. nodes.Keys.Where(id => id.StartsWith("cw_ram_shared_fu", StringComparison.Ordinal)).Order(StringComparer.Ordinal)]);
     }
 }

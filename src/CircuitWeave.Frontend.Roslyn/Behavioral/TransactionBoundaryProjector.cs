@@ -47,7 +47,8 @@ internal static class TransactionBoundaryProjector
             ? opcode : null;
     internal static BehavioralFunctionBoundary Build(TransactionFsmBir bir, IMethodSymbol method,
         CancellationToken ct, IReadOnlyDictionary<IMethodSymbol, IOperation> helpers, TransactionLocalReceivers receivers,
-        SortedDictionary<string, string> pinnedSources)
+        SortedDictionary<string, string> pinnedSources, IMethodSymbol selectedRoot, IInvocationOperation? forwardedCall,
+        IOperation? continuationStart)
     {
         string BlockId(int ordinal) => ordinal == bir.Entry ? "entry" : $"b{ordinal.ToString(CultureInfo.InvariantCulture)}";
         var predecessors = bir.Blocks.ToDictionary(b => b.Ordinal, _ => new SortedSet<int>());
@@ -112,11 +113,15 @@ internal static class TransactionBoundaryProjector
             SymbolEqualityComparer.Default.Equals(r.Parameter, receivers.Canonical(p)))).ToArray();
         var ordinals = new Dictionary<IParameterSymbol, int>(SymbolEqualityComparer.Default);
         for (int i = 0; i < parameters.Length; i++) ordinals.Add(parameters[i], i);
+        if (forwardedCall is not null)
+            for (int i = 0; i < parameters.Length; i++)
+                ordinals.Add(selectedRoot.Parameters[parameters[i].Ordinal], i);
         var blocks = new List<BehavioralFunctionBodyBlock>();
         var selectors = new List<BehavioralFunctionResultSelector>();
         var exits = new Dictionary<int, string[]>();
         var captureExits = new Dictionary<int, Dictionary<CaptureId, (string Value, BehavioralScalarType Type)>>();
         var memory = new TransactionBoundaryMemoryProjection(bir);
+        using var tailFrame = forwardedCall is null ? null : memory.Invocation.Enter(forwardedCall);
         int nextValue = 0, expansions = 0;
         void ChargeHelper()
         {
@@ -282,6 +287,25 @@ internal static class TransactionBoundaryProjector
             foreach (var operation in block.Operations) Statement(operation);
 
             string? branch = block.BranchValue is { } branchValue ? Lower(branchValue) : null;
+            if (block.IsReturn && branch is not null && forwardedCall is not null)
+            {
+                IOperation current = continuationStart ?? throw new InvalidDataException("Missing helper continuation.");
+                while (current.Parent is IBinaryOperation continuation &&
+                    ReferenceEquals(continuation.LeftOperand, current) &&
+                    UpdateOpcode(continuation.OperatorKind) is { } opcode)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var type = Scalar(continuation.Type);
+                    var rhs = continuation.RightOperand;
+                    string operand = rhs.ConstantValue is { HasValue: true, Value: int literal }
+                        ? Emit(BehavioralOpcode.Constant, [], type, rhs, new BigInteger(unchecked((uint)literal)), null, null)
+                        : Emit(BehavioralOpcode.Argument, [], type, rhs, null, null, null);
+                    branch = Emit(opcode, [branch, operand], type, continuation, null, null, null);
+                    current = continuation;
+                }
+                if (current.Parent is not IReturnOperation)
+                    throw new InvalidDataException("Cyclic helper continuation did not reach the selected return.");
+            }
             var frozen = instructions.AsReadOnly();
             if (block.IsReturn && branch is not null)
             {
@@ -324,7 +348,7 @@ internal static class TransactionBoundaryProjector
                     new ReadOnlyDictionary<string, string>(predecessors[block.Ordinal].ToDictionary(
                         BlockId, pred => captureExits[pred][capture].Value, StringComparer.Ordinal))));
             }
-        string rootPath = method.DeclaringSyntaxReferences.Single().SyntaxTree.FilePath.Replace('\\', '/');
+        string rootPath = selectedRoot.DeclaringSyntaxReferences.Single().SyntaxTree.FilePath.Replace('\\', '/');
         string semanticSha = pinnedSources[rootPath];
         if (pinnedSources.Count > 1)
         {
@@ -342,7 +366,7 @@ internal static class TransactionBoundaryProjector
             semanticSha = Convert.ToHexStringLower(SHA256.HashData(bytes.ToArray()));
         }
         return memory.Attach(new BehavioralFunctionBoundary(
-            method.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), semanticSha,
+            selectedRoot.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), semanticSha,
             Array.AsReadOnly(parameters.Select((p, i) => new BehavioralFunctionParameter(i, Scalar(p.Type))).ToArray()),
             [new(0, "return", Scalar(method.ReturnType))], selectors.AsReadOnly(),
             new("entry", blocks.AsReadOnly(), blockArguments.AsReadOnly(), BehavioralFunctionEffectStatus.ExplicitStateTransition))
