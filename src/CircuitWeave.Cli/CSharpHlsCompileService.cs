@@ -324,13 +324,16 @@ public sealed partial class CSharpHlsCompileService
         bool scalarMapping = format is "scalar-mapping-v3" or "scalar-mapping-v4";
         bool stageV2 = scalarMapping || format == "scalar-stage-v2";
         bool transitionStage = format == "transition-stage-v1";
+        bool foldedPublication = format == "ram-folded-publication-v1";
         bool birBoundWriteback = format == "ram-writeback-v2";
-        bool sharedMappingWriteback = format == "ram-writeback-v9";
-        bool mappingWriteback = sharedMappingWriteback || format == "ram-writeback-v7";
+        bool sharedMappingWriteback = format == "ram-writeback-v9" ||
+            foldedPublication && optional.GetValueOrDefault("--architecture") == "temporal";
+        bool mappingWriteback = sharedMappingWriteback || format == "ram-writeback-v7" || foldedPublication;
         bool sharedHeaderFusionWriteback = sharedMappingWriteback || format == "ram-writeback-v8";
-        bool headerFusionWriteback = sharedHeaderFusionWriteback || format is "ram-writeback-v6" or "ram-writeback-v7";
+        bool headerFusionWriteback = sharedHeaderFusionWriteback || foldedPublication || format is "ram-writeback-v6" or "ram-writeback-v7";
         bool fullBirWriteback = headerFusionWriteback || format is "ram-writeback-v4" or "ram-writeback-v5";
-        bool dedicatedFullBirWriteback = format is "ram-writeback-v5" or "ram-writeback-v6" or "ram-writeback-v7";
+        bool dedicatedFullBirWriteback = (foldedPublication && !sharedMappingWriteback) ||
+            format is "ram-writeback-v5" or "ram-writeback-v6" or "ram-writeback-v7";
         bool sharedWriteback = sharedHeaderFusionWriteback || format is "ram-writeback-v3" or "ram-writeback-v4";
         bool writeback = sharedWriteback || dedicatedFullBirWriteback || birBoundWriteback || format == "ram-writeback-v1";
         string? writebackPin = optional.GetValueOrDefault("--writeback-certificate-sha256");
@@ -347,14 +350,19 @@ public sealed partial class CSharpHlsCompileService
             (!mappingWriteback || writebackPin is null || writebackHwirPin is null ||
              !CanonicalWritebackPin(writebackMappingPin)))
             return new(CompilerOutcome.Refused,
-                "The memory mapping pin requires a v7 or v9 replay with certificate and lowered HWIR pins.", true);
+                "The memory mapping pin requires a mapped folded replay with certificate and lowered HWIR pins.", true);
+        if (foldedPublication && (writebackMappingPin is null || optional.ContainsKey("--stop-after") ||
+            !CanonicalWritebackPin(optional.GetValueOrDefault("--resume-stage")) ||
+            optional.GetValueOrDefault("--clocked-rtl") != "CandidateOnly" || borrowed is not null || reopenedBytes is not null))
+            return new(CompilerOutcome.Refused,
+                "Folded publication requires a separate CandidateOnly RTL invocation with exact certificate, HWIR and mapping pins.", true);
         if (writebackHwirPin is not null &&
             (!(sharedWriteback || dedicatedFullBirWriteback) || !Digest(writebackPin) || !Digest(writebackHwirPin)))
             return new(CompilerOutcome.Refused, "A lowered HWIR pin requires writeback v3 or later and a certificate replay pin.", true);
         if (writebackPin is not null && (!writeback || !Digest(writebackPin)) ||
             writeback && (hasAnyPolicyOption ||
-                optional.GetValueOrDefault("--stop-after") is not ("hwir" or "rtl") ||
-                optional.ContainsKey("--clocked-rtl") != (optional["--stop-after"] == "rtl") ||
+                !foldedPublication && (optional.GetValueOrDefault("--stop-after") is not ("hwir" or "rtl") ||
+                    optional.ContainsKey("--clocked-rtl") != (optional["--stop-after"] == "rtl")) ||
                 !optional.ContainsKey("--stage-store") || !optional.ContainsKey("--resume-stage") ||
                 (sharedWriteback
                     ? optional.GetValueOrDefault("--architecture") != "temporal" ||
@@ -375,10 +383,12 @@ public sealed partial class CSharpHlsCompileService
         string? expectedManifest = optional.GetValueOrDefault("--expected-manifest-sha256");
         string? missingManifest = optional.GetValueOrDefault("--require-missing-manifest");
         if ((expectedManifest is not null || missingManifest is not null) &&
-            (!rankedPublication || expectedManifest is not null &&
+            (!rankedPublication && !foldedPublication || expectedManifest is not null &&
                 (!Digest(expectedManifest) || !expectedManifest.All(char.IsAsciiHexDigitLower) || missingManifest is not null) ||
              missingManifest is not null and not "true"))
-            return new(CompilerOutcome.Refused, "Ranked RAM publication requires one canonical pointer precondition.", true);
+            return new(CompilerOutcome.Refused, "RAM publication requires one canonical pointer precondition.", true);
+        if (foldedPublication && expectedManifest is null && missingManifest is null)
+            return new(CompilerOutcome.Refused, "Folded publication requires an expected manifest or an approved missing pointer.", true);
         if (rankedPublication != optional.ContainsKey("--ranked-report") ||
             rankedPublication != optional.ContainsKey("--ranked-report-sha256") ||
             rankedPublication && !Digest(optional["--ranked-report-sha256"]))
@@ -492,7 +502,7 @@ public sealed partial class CSharpHlsCompileService
                 ? !extendedSearch && capacitySearch is null && !HardwareCompiler.ValidRamVariantCapacities(capacities!)
                 : (architecture == "temporal" && !temporalSearch) != (architectureUnit is not null)) ||
             architecture != "ram-variants" && architectureUnit is not null && !sharedWriteback && !RamAllocationPlan.SupportsTemporalUnit(architectureUnit) ||
-            architecture != "fixed" && (!unifiedResult && !ramStageOnly && !temporalSearch || optional.ContainsKey("--temporal-unit")))
+            architecture != "fixed" && (!unifiedResult && !ramStageOnly && !temporalSearch && !foldedPublication || optional.ContainsKey("--temporal-unit")))
             return new(CompilerOutcome.Refused, null, true);
         string[] attestationNames = ["--generator-attestation-public-key", "--generator-attestation-public-key-sha256", "--generator-attestation-key-id"];
         bool hasAnyAttestationOption = attestationNames.Any(optional.ContainsKey);
@@ -795,8 +805,14 @@ public sealed partial class CSharpHlsCompileService
                         (false, false, false, { } pin) => await domain.ReplayCertifiedRamWritebackAsync(memory, checkpointStore!,
                             parentHwirCheckpoint, "dedicated", pin.ToLowerInvariant(), emit, _token).ConfigureAwait(false)
                     };
-                    return WritebackStageResponse(written, stopAfter!.Value, producerImageSha256, producerSourceSnapshotSha256,
-                        birBoundWriteback, writebackSelection, fullBirWriteback, headerFusionWriteback, mappingWriteback, _token);
+                    if (foldedPublication && written.Result.Outcome == CompilerOutcome.CandidateOnly)
+                        return await PublishFoldedRtlAsync(written, request, parsed, requestSha256,
+                            producerImageSha256, producerSourceSnapshotSha256, inputSpec.Workspace, captureSupplements,
+                            expectedManifest, missingManifest == "true").ConfigureAwait(false);
+                    return WritebackStageResponse(written, foldedPublication ? CompilerStep.Rtl : stopAfter!.Value,
+                        producerImageSha256, producerSourceSnapshotSha256,
+                        birBoundWriteback, writebackSelection, fullBirWriteback, headerFusionWriteback, mappingWriteback,
+                        writebackMappingPin, _token);
                 }
                 if (variantSet)
                 {

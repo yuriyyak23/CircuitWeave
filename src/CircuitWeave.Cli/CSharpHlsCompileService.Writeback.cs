@@ -7,7 +7,7 @@ public sealed partial class CSharpHlsCompileService
 {
     private static CSharpHlsCompileResponse WritebackStageResponse(RamWritebackCandidate written,
         CompilerStep stop, string image, string source, bool birBound, string? selection, bool fullBir, bool headerFusion, bool mapping,
-        CancellationToken token)
+        string? expectedMappingSha256, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var result = written.Result;
@@ -26,6 +26,17 @@ public sealed partial class CSharpHlsCompileService
             result.Outcome == CompilerOutcome.CandidateOnly &&
                 (hwir is null || (stop == CompilerStep.Rtl) != (rtl is not null)))
             throw new InvalidDataException("Certified writeback differs from the requested stage.");
+        if (result.Outcome == CompilerOutcome.CandidateOnly && stop == CompilerStep.Rtl && expectedMappingSha256 is not null &&
+            (written.FoldedRtlReplayIdentity is not { } identity || identity.Invocation != written.Invocation ||
+                identity.RequestSha256 != written.RequestSha256 || identity.SnapshotSha256 != written.SnapshotSha256 ||
+                identity.Selection != selection || identity.BirSha256 != written.Plan.BirSha256 ||
+                identity.ParentArchitectureSha256 != written.Plan.ParentArchitectureSha256 ||
+                identity.ParentCheckpointSha256 != written.Plan.ParentCheckpointSha256 ||
+                identity.ParentHwirSha256 != written.Plan.ParentHwirSha256 || identity.PlanSha256 != written.PlanSha256 ||
+                identity.CertificateSha256 != written.CertificateSha256 ||
+                identity.MappingSha256 != expectedMappingSha256 || identity.MappingSha256 != written.MemoryMappingSha256 ||
+                identity.LoweredHwirSha256 != candidate?.HwirSha256 || identity.RtlSha256 != candidate?.RtlSha256))
+            throw new InvalidDataException("Folded RTL replay differs from the identity issued by Core.");
         if ((long)(hwir?.Length ?? 0) + (rtl?.Length ?? 0) > 5 * 1024 * 1024)
             throw new InvalidDataException("Certified writeback exceeds the stage result budget.");
         string version = (fullBir, mapping, headerFusion, selection) switch

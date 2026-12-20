@@ -314,6 +314,19 @@ public static class Program
             }));
             return 0;
         }
+        if (args is ["csharp-hls", "ram-capabilities", "--result-format", "ram-folded-publication-v1"])
+        {
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+            {
+                schema = "circuitweave.ram-folded-publication-capabilities/v1",
+                resultSchema = "circuitweave.ram-folded-publication/v1",
+                exactHwirParent = true,
+                replayPins = new[] { "--writeback-certificate-sha256", "--writeback-hwir-sha256", "--writeback-memory-mapping-sha256" },
+                pointerPreconditions = new[] { "--expected-manifest-sha256", "--require-missing-manifest" },
+                status = "CandidateOnly", verification = "NotRun"
+            }));
+            return 0;
+        }
         if (args is ["csharp-hls", "ram-capabilities", "--result-format", var writeback] &&
             writeback is "ram-writeback-v1" or "ram-writeback-v2" or "ram-writeback-v3" or "ram-writeback-v4" or "ram-writeback-v5" or "ram-writeback-v6" or "ram-writeback-v7" or "ram-writeback-v8" or "ram-writeback-v9")
         {
@@ -645,6 +658,7 @@ public static class Program
                   csharp-hls ram-capabilities --result-format memory-bir-snapshot-v1
                   Ranked RAM publication (ram-ranked-publication-v1) accepts --expected-manifest-sha256 <approved-sha256> or --require-missing-manifest true.
                   csharp-hls produce ... --result-format ram-writeback-v1|ram-writeback-v2|ram-writeback-v3|ram-writeback-v4|ram-writeback-v5|ram-writeback-v6|ram-writeback-v7|ram-writeback-v8|ram-writeback-v9 --stage-store <private-directory> --resume-stage <hwir-checkpoint-sha256> --stop-after hwir|rtl [--clocked-rtl CandidateOnly] [--writeback-certificate-sha256 <approved-sha256>] [--writeback-hwir-sha256 <approved-sha256>]
+                  csharp-hls produce ... --result-format ram-folded-publication-v1 --stage-store <private-directory> --resume-stage <approved-parent-hwir-checkpoint-sha256> --clocked-rtl CandidateOnly --writeback-certificate-sha256 <approved-sha256> --writeback-hwir-sha256 <approved-sha256> --writeback-memory-mapping-sha256 <approved-sha256> (--expected-manifest-sha256 <approved-sha256> | --require-missing-manifest true) [--architecture temporal --architecture-unit <approved-selection>]
                     v3 and v4 require --architecture temporal --architecture-unit <shared-policy>. v5 selects dedicated full-BIR writeback. v3 through v5 accept --writeback-hwir-sha256 <approved-sha256> with the certificate replay pin.
                     v6 through v9 support initial discovery at HWIR. Replay at HWIR or RTL requires --writeback-certificate-sha256 and --writeback-hwir-sha256, both lowercase.
                     v7 and v9 accept --writeback-memory-mapping-sha256 <approved-sha256> with both replay pins. Core checks the mapping pin before RTL emission.

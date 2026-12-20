@@ -16,6 +16,43 @@ public sealed record RamWritebackPlan(string BirSha256, string ParentArchitectur
     public string Forwarding => "PendingBankImage";
 }
 
+/// <summary>Identity of a completed folded RTL replay. This receipt grants no publication or evidence authority.</summary>
+public sealed class RamFoldedRtlReplayIdentity
+{
+    internal RamFoldedRtlReplayIdentity(Guid invocation, string requestSha256, string snapshotSha256,
+        string selection, RamWritebackPlan plan, string planSha256, string certificateSha256,
+        string mappingSha256, string loweredHwirSha256, string rtlSha256)
+    {
+        Invocation = invocation;
+        RequestSha256 = requestSha256;
+        SnapshotSha256 = snapshotSha256;
+        Selection = selection;
+        BirSha256 = plan.BirSha256;
+        ParentArchitectureSha256 = plan.ParentArchitectureSha256;
+        ParentCheckpointSha256 = plan.ParentCheckpointSha256;
+        ParentHwirSha256 = plan.ParentHwirSha256;
+        PlanSha256 = planSha256;
+        CertificateSha256 = certificateSha256;
+        MappingSha256 = mappingSha256;
+        LoweredHwirSha256 = loweredHwirSha256;
+        RtlSha256 = rtlSha256;
+    }
+
+    public Guid Invocation { get; }
+    public string RequestSha256 { get; }
+    public string SnapshotSha256 { get; }
+    public string Selection { get; }
+    public string BirSha256 { get; }
+    public string ParentArchitectureSha256 { get; }
+    public string ParentCheckpointSha256 { get; }
+    public string ParentHwirSha256 { get; }
+    public string PlanSha256 { get; }
+    public string CertificateSha256 { get; }
+    public string MappingSha256 { get; }
+    public string LoweredHwirSha256 { get; }
+    public string RtlSha256 { get; }
+}
+
 public sealed record RamWritebackCandidate(RamWritebackPlan Plan, string PlanSha256, Guid Invocation,
     string RequestSha256, string SnapshotSha256, ClockedCompilationOutcome Result)
 {
@@ -25,6 +62,10 @@ public sealed record RamWritebackCandidate(RamWritebackPlan Plan, string PlanSha
     public string? MemoryMappingSha256 { get; init; }
     public string? CertificateSha256 { get; init; }
     public RamWritebackScheduleCertificate? Certificate { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public RamFoldedRtlReplayIdentity? FoldedRtlReplayIdentity { get; internal init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public CompilationResult<ClockedCompilationOutcome>? FoldedRtlCompilation { get; internal init; }
     internal RamWritebackScheduleCertificate? HeaderFusionSchedule { get; init; }
     public string Publication => "NotRun";
     public string Verification => "NotRun";
@@ -401,9 +442,26 @@ public sealed partial class HardwareCompiler
             outcome is not ({ Outcome: CompilerOutcome.CandidateOnly, Candidate: not null } or
                 { Outcome: CompilerOutcome.BackendFailed, PartialHwir: not null }))
             return new(plan, planPin, invocation, request, snapshot, outcome);
+        RamFoldedRtlReplayIdentity? replayIdentity = null;
+        CompilationResult<ClockedCompilationOutcome>? replayCompilation = null;
+        if (headerFusion == HeaderFusionMode.Materialize && includeMapping && emitRtl &&
+            expectedCertificateSha256 is not null && expectedLoweredHwirSha256 is not null &&
+            expectedMemoryMappingSha256 is not null && outcome.Outcome == CompilerOutcome.CandidateOnly)
+        {
+            if (outcome is not { PartialHwir: null, Candidate: { RtlSha256: { } rtlPin } finalCandidate } ||
+                certificate is null || certificatePin is null || mappingSha256 is null ||
+                certificatePin != expectedCertificateSha256 || mappingSha256 != expectedMemoryMappingSha256 ||
+                finalCandidate.HwirSha256 != expectedLoweredHwirSha256 ||
+                !HardwareBuildSession.IsSha256(rtlPin) || invocation == Guid.Empty)
+                throw new InvalidDataException("Folded RTL replay differs from its verified pins.");
+            replayIdentity = new(invocation, request, snapshot, selection, plan, planPin, certificatePin,
+                mappingSha256, finalCandidate.HwirSha256, rtlPin);
+            replayCompilation = ClockedResult(invocation, request, snapshot, validation, outcome);
+        }
         return new(plan, planPin, invocation, request, snapshot, outcome)
         { Certificate = certificate, CertificateSha256 = certificatePin, HeaderFusionSchedule = headerFusionSchedule,
-            MemoryMapping = mapping, MemoryMappingSha256 = mappingSha256 };
+            MemoryMapping = mapping, MemoryMappingSha256 = mappingSha256, FoldedRtlReplayIdentity = replayIdentity,
+            FoldedRtlCompilation = replayCompilation };
     }
 
     private static bool SameWritebackControl(HwRegisterNode first, HwRegisterNode second) =>

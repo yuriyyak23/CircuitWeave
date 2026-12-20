@@ -1,5 +1,13 @@
 # Фаза 09 — Стоимость хранения и повторной работы
 
+## Срез исполнения
+
+В Core уже подключены `CompositionMeasurements` в `HardwareSemanticGraph.PrepareAsync` и измерения `Open`, `Retain`, проверки ownership и `Collect` в `CompilerStageStore`. В HB измеряются read/commit ledger и wait/hold authority lock. В Studio `CommitObserved` измеряет длительность и outcome. Успешный вызов передаёт собственный снимок измерения вместе с live lease. При завершении handoff UIv2 показывает длительность в миллисекундах, только когда generation и SHA-256 ledger совпадают с текущей подтверждённой ревизией. UI читает данные конкретного вызова из pending lease и не принимает решений о CAS или admission на их основе.
+
+Для полного COST1 всё ещё необходимы подтверждённая конфигурация R1/R2 и сопоставимая выборка вызовов для конкретной операции. COST2 ждёт production baseline с одинаковыми входами и фактически применённой policy. Снимок последней операции и накопительные счётчики не подтверждают повторяемую стоимость или экономию.
+
+Передача измерения в UIv2 имеет статусы `Implemented` и `ProductionConnected`. `BuildConfirmed` подтверждён для `dotnet build src/CircuitWeave.Studio.UIv2/CircuitWeave.Studio.UIv2.csproj -c Release --no-restore -p:Platform=x64 -r win-x64`. `CrossProjectIntegrated` для всей цепочки R1/R2 остаётся открытым. Native execution и race acceptance — `NotRun`.
+
 ## Результат и границы
 
 Фаза уточняет существующие production counters и добавляет только измерения, для которых указан конкретный call site. В текущем Core уже есть `CompilerStageStore.Metrics`, а `BatchCompositions` ограничивает число ключей и weak plan slots. HB ledger имеет предел 16 MiB и bounded read. Эти свойства не означают, что все операции уже измерены. Studio показывает ledger generation/hash в retention flow, но это не latency telemetry.

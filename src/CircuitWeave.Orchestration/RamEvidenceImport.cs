@@ -142,6 +142,122 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
             allocation.Opcode ?? "dedicated") { MeasurementContextSha256 = expectedContextSha256 } };
     }
 
+    /// <summary>Digest the immutable folded RTL replay identity independently of legacy allocation witnesses.</summary>
+    public static string FoldedCandidateDigest(RamFoldedRtlReplayIdentity identity)
+    {
+        ArgumentNullException.ThrowIfNull(identity);
+        if (identity.Invocation == Guid.Empty || !HardwareBuildSession.IsSha256(identity.RequestSha256) ||
+            !HardwareBuildSession.IsSha256(identity.SnapshotSha256) ||
+            !HardwareBuildSession.IsSha256(identity.BirSha256) ||
+            !HardwareBuildSession.IsSha256(identity.ParentArchitectureSha256) ||
+            !HardwareBuildSession.IsSha256(identity.ParentCheckpointSha256) ||
+            !HardwareBuildSession.IsSha256(identity.ParentHwirSha256) ||
+            !HardwareBuildSession.IsSha256(identity.PlanSha256) ||
+            !HardwareBuildSession.IsSha256(identity.CertificateSha256) ||
+            !HardwareBuildSession.IsSha256(identity.MappingSha256) ||
+            !HardwareBuildSession.IsSha256(identity.LoweredHwirSha256) ||
+            !HardwareBuildSession.IsSha256(identity.RtlSha256) ||
+            string.IsNullOrWhiteSpace(identity.Selection) || identity.Selection.Length > 128)
+            throw new InvalidDataException("Invalid folded RTL replay identity.");
+        return Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            schema = "circuitweave.ram-folded-evidence-candidate/v1",
+            compilerInvocation = identity.Invocation.ToString("D"),
+            identity.RequestSha256, identity.SnapshotSha256, identity.Selection, identity.BirSha256,
+            identity.ParentArchitectureSha256, identity.ParentCheckpointSha256, identity.ParentHwirSha256,
+            identity.PlanSha256, identity.CertificateSha256, identity.MappingSha256,
+            identity.LoweredHwirSha256, identity.RtlSha256
+        }, Strict)));
+    }
+
+    /// <summary>Review v3 for the exact folded RTL replay. Evidence remains diagnostic and unqualified.</summary>
+    public static RamEvidenceImport OpenFoldedBoundContext(RamFoldedRtlReplayIdentity identity,
+        string expectedRunId, string expectedBindingSha256, string expectedContextSha256,
+        ReadOnlySpan<byte> binding, ReadOnlySpan<byte> manifest, ReadOnlySpan<byte> invocation,
+        ReadOnlySpan<byte> constraints, ReadOnlySpan<byte> toolImage,
+        IReadOnlyList<ReadOnlyMemory<byte>> artifacts, CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(identity);
+        token.ThrowIfCancellationRequested();
+        static string Hash(ReadOnlySpan<byte> bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
+        if (binding.Length is < 1 or > 8192 || toolImage.Length is < 1 or > 512 * 1024 * 1024 ||
+            constraints.Length is < 1 or > 4194304 || !HardwareBuildSession.IsSha256(expectedBindingSha256))
+            throw new InvalidDataException("Invalid independent folded review input sizes.");
+        byte[] owned = binding.ToArray();
+        if (Hash(owned) != expectedBindingSha256)
+            throw new InvalidDataException("Invalid independent folded review binding.");
+        var link = JsonSerializer.Deserialize<ContextBinding>(owned, Strict);
+        string candidateDigest = FoldedCandidateDigest(identity);
+        if (link is not { Schema: "circuitweave.ram-evidence-binding/v3", Scope: "Target" } ||
+            !HardwareBuildSession.IsSha256(expectedContextSha256) ||
+            link.MeasurementContextSha256 != expectedContextSha256 ||
+            link.ConstraintsSha256 != Hash(constraints) ||
+            link.CompilerInvocation != identity.Invocation.ToString("D") ||
+            link.CandidateSha256 != candidateDigest || link.RunId != expectedRunId)
+            throw new InvalidDataException("Folded measurement context, candidate or constraints differ from independent binding.");
+        VerifyTool(toolImage, link.ToolSha256, token);
+
+        if (manifest.Length is < 1 or > 65536 || invocation.Length is < 1 or > 1048576 ||
+            artifacts.Count is < 1 or > 64 || !HardwareBuildSession.IsSha256(link.ManifestSha256))
+            throw new InvalidDataException("Invalid folded independent evidence inventory bounds.");
+        byte[] manifestBytes = manifest.ToArray();
+        if (Hash(manifestBytes) != link.ManifestSha256)
+            throw new InvalidDataException("Folded evidence manifest pin mismatch.");
+        var report = JsonSerializer.Deserialize<Manifest>(manifestBytes, Strict)
+            ?? throw new InvalidDataException("Missing folded evidence manifest.");
+        if (report.Schema != "circuitweave.ram-external-evidence/v2" || report.Scope != "Target" ||
+            report.RunId != expectedRunId || !Label(report.Producer) || !Label(report.Target) ||
+            !HardwareBuildSession.IsSha256(report.ToolSha256) ||
+            report.InvocationSha256 != Hash(invocation) || report.ConstraintsSha256 != Hash(constraints) ||
+            report.RequestSha256 != identity.RequestSha256 || report.SnapshotSha256 != identity.SnapshotSha256 ||
+            report.BirSha256 != identity.BirSha256 || report.Selection != identity.Selection ||
+            report.HwirSha256 != identity.LoweredHwirSha256 || report.RtlSha256 != identity.RtlSha256 ||
+            report.ToolSha256 != link.ToolSha256 || report.Artifacts.Length != artifacts.Count ||
+            report.Artifacts.Distinct(StringComparer.Ordinal).Count() != artifacts.Count ||
+            !report.Measurements.ContainsKey("latencyCycles") ||
+            !report.Measurements.ContainsKey("initiationIntervalCycles") ||
+            report.Measurements.Any(pair => pair.Value < 0 || pair.Key switch
+            {
+                "latencyCycles" or "initiationIntervalCycles" =>
+                    pair.Value is < 1 or > int.MaxValue || decimal.Truncate(pair.Value) != pair.Value,
+                "lut" or "dsp" or "bram" => decimal.Truncate(pair.Value) != pair.Value,
+                "fmaxHz" or "areaUm2" => pair.Value == 0,
+                "powerW" => false,
+                _ => true
+            }))
+            throw new InvalidDataException("Folded target evidence differs from the exact replay or has invalid measurements.");
+        long total = 0;
+        for (int i = 0; i < report.Artifacts.Length; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var bytes = artifacts[i].Span;
+            if (bytes.Length is < 1 or > 64 * 1024 * 1024 || (total += bytes.Length) > 256 * 1024 * 1024 ||
+                Hash(bytes) != report.Artifacts[i])
+                throw new InvalidDataException("Folded external artifact digest or byte budget mismatch.");
+        }
+        var result = new RamEvidenceImport(
+            new(report.Producer, report.InvocationSha256, report.SnapshotSha256, report.HwirSha256,
+                report.RtlSha256, report.Artifacts.ToImmutableArray(), report.Scope),
+            link.ManifestSha256, expectedRunId, report.Target, report.ToolSha256,
+            report.ConstraintsSha256, report.Measurements.ToImmutableDictionary(StringComparer.Ordinal))
+        {
+            CompilerInvocation = identity.Invocation,
+            BindingSha256 = expectedBindingSha256,
+            CandidateSha256 = candidateDigest
+        };
+        if (result.ConstraintsSha256 != link.ConstraintsSha256 || result.Submission.ProducerId != link.Producer ||
+            result.Target != link.Target || result.ToolSha256 != link.ToolSha256)
+            throw new InvalidDataException("Folded target observation differs from the independent binding.");
+        return result with
+        {
+            TimedTarget = new(result, identity.RequestSha256, identity.BirSha256, identity.Selection)
+            { MeasurementContextSha256 = expectedContextSha256 }
+        };
+    }
+
+    private static bool Label(string? value) => !string.IsNullOrWhiteSpace(value) && value.Length <= 256 &&
+        !value.Any(char.IsControl);
+
     /// <summary>Bounded review export. Pins refer to the original independently reviewed bytes.</summary>
     public byte[] EncodeReview()
     {
