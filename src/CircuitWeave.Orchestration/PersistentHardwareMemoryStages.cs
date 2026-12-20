@@ -15,6 +15,8 @@ public sealed record RamVariantCheckpoint(string Selection, string BirCheckpoint
 {
     public string? RtlSha256 { get; init; }
     [JsonIgnore]
+    public string? ScheduleSha256 { get; internal init; }
+    [JsonIgnore]
     public CompilationResult<ClockedCompilationOutcome>? Candidate { get; internal init; }
 }
 

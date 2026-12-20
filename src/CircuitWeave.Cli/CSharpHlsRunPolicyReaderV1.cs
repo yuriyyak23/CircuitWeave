@@ -73,10 +73,19 @@ internal static class CSharpHlsRunPolicyReaderV1
     // Evidence is supplied by the stage that performed the check. A missing check
     // is never interpreted as a successful check.
     internal sealed record PolicyEvidence(string Id, DiagnosticReason Reason, CheckOutcome Outcome);
-    internal sealed record PolicyDecision(ValidationMode RequestedMode, ValidationMode? EffectiveMode,
-        string RunId, string SnapshotSha256, string PolicySha256, bool CandidatePermitted,
-        IReadOnlyList<PolicyEvidence> Checks, byte[] CanonicalDecision)
+    internal sealed class PolicyDecision(ValidationMode requestedMode, Session session, bool candidatePermitted,
+        PolicyEvidence[] checks, byte[] canonical)
     {
+        private readonly byte[] canonicalDecision = canonical;
+        internal ValidationMode RequestedMode { get; } = requestedMode;
+        internal ValidationMode? EffectiveMode { get; } = candidatePermitted ? requestedMode : null;
+        internal Session Session { get; } = session;
+        internal string RunId => Session.RunId;
+        internal string SnapshotSha256 => Session.SnapshotSha256;
+        internal string PolicySha256 { get; } = Convert.ToHexStringLower(SHA256.HashData(canonical));
+        internal bool CandidatePermitted { get; } = candidatePermitted;
+        internal IReadOnlyList<PolicyEvidence> Checks { get; } = Array.AsReadOnly(checks);
+        internal ReadOnlySpan<byte> CanonicalDecision => canonicalDecision;
         // Only stage evidence participates here. A syntactically valid
         // diagnostic envelope is never an execution or publication grant.
         internal string? RefusalReason => CandidatePermitted ? null :
@@ -143,8 +152,7 @@ internal static class CSharpHlsRunPolicyReaderV1
             required = required.Order(StringComparer.Ordinal).ToArray(),
             checks = ordered.Select(x => new { x.Id, reason = x.Reason.ToString(), outcome = x.Outcome.ToString() }).ToArray()
         });
-        return new(mode, permitted ? mode : null, session.RunId, session.SnapshotSha256,
-            Convert.ToHexString(SHA256.HashData(canonical)).ToLowerInvariant(), permitted, Array.AsReadOnly(ordered), canonical);
+        return new(mode, session, permitted, ordered, canonical);
     }
 
     /// <summary>

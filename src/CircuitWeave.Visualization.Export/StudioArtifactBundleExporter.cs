@@ -130,7 +130,7 @@ public sealed class StudioArtifactBundleExporter(
     {
         ArgumentNullException.ThrowIfNull(options);
         cancellationToken.ThrowIfCancellationRequested();
-        StudioGraphSnapshot graph = graphProjector.Project(design, options.ProjectId, options.Title);
+        StudioGraphSnapshot graph = graphProjector.Project(design, options.ProjectId, options.Title, cancellationToken);
         if (options.IncludeStructuralGraph)
         {
             if (options.StructuralGraphFormat is not (StudioVisualizationSchemas.Graph or StudioVisualizationSchemas.GraphV2))
@@ -145,7 +145,9 @@ public sealed class StudioArtifactBundleExporter(
                     Hierarchy = HwirStudioHierarchyProjection.ProjectValidated(design, cancellationToken) };
             }
         }
+        cancellationToken.ThrowIfCancellationRequested();
         byte[] preview = hwirPreviewSerializer.Serialize(design);
+        cancellationToken.ThrowIfCancellationRequested();
         if (options.IncludeStructuralGraph)
         {
             string? canonicalPin = options.StructuralGraphCanonicalHwirSha256;
@@ -154,6 +156,7 @@ public sealed class StudioArtifactBundleExporter(
             graph = graph with { Provenance = new(null, null, canonicalPin ?? Sha256(preview), null, null, null) };
         }
         StudioSourceMap sourceMap = sourceMapProvider.Build(graph);
+        cancellationToken.ThrowIfCancellationRequested();
         SortedDictionary<string, byte[]> files = new SortedDictionary<string, byte[]>(StringComparer.Ordinal)
         {
             ["hwir-preview.json"] = preview,

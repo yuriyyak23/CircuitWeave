@@ -34,14 +34,20 @@ public sealed record ScheduleProblemInput(string ClockDomain, long ClockPeriodPi
     ImmutableArray<ScheduleDependence> Dependences,
     ImmutableArray<ScheduleResourceCapacity> Resources)
 {
-    public string ComputeDigest()
+    /// <summary>Computes the canonical problem digest.</summary>
+    public string ComputeDigest() => ComputeDigest(default);
+
+    /// <summary>Computes the canonical problem digest with cancellation.</summary>
+    public string ComputeDigest(CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         StringBuilder text = new();
         Field(text, "clock", ClockDomain);
         Field(text, "period-ps", ClockPeriodPicoseconds.ToString(CultureInfo.InvariantCulture));
         Field(text, "ii", InitiationInterval?.ToString(CultureInfo.InvariantCulture) ?? "none");
         foreach (ScheduleOperationProfile operation in Operations)
         {
+            token.ThrowIfCancellationRequested();
             Field(text, "operation", operation.Id);
             Field(text, "latency", operation.ResultLatencyCycles?.ToString(CultureInfo.InvariantCulture) ?? "unknown");
             Field(text, "delay-ps", operation.CombinationalDelayPicoseconds?.ToString(CultureInfo.InvariantCulture) ?? "unknown");
@@ -51,6 +57,7 @@ public sealed record ScheduleProblemInput(string ClockDomain, long ClockPeriodPi
         }
         foreach (ScheduleDependence dependence in Dependences)
         {
+            token.ThrowIfCancellationRequested();
             Field(text, "edge-from", dependence.ProducerId);
             Field(text, "edge-to", dependence.ConsumerId);
             Field(text, "separation", dependence.MinimumSeparationCycles.ToString(CultureInfo.InvariantCulture));
@@ -59,10 +66,12 @@ public sealed record ScheduleProblemInput(string ClockDomain, long ClockPeriodPi
         }
         foreach (ScheduleResourceCapacity resource in Resources)
         {
+            token.ThrowIfCancellationRequested();
             Field(text, "capacity-id", resource.Id);
             Field(text, "capacity", resource.Capacity.ToString(CultureInfo.InvariantCulture));
             Field(text, "issue-interval", resource.IssueIntervalCycles.ToString(CultureInfo.InvariantCulture));
         }
+        token.ThrowIfCancellationRequested();
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString())))
             .ToLowerInvariant();
     }
@@ -82,6 +91,8 @@ public sealed record ScheduleCertificate(string ProblemDigest,
 public sealed record ScheduleCertificateCheck(bool Feasible, string? Refusal)
 {
     public const string EvidenceDisposition = "FeasibilityOnly/DiagnosticOnly";
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool DependencePlacementConflict { get; internal init; }
 }
 
 /// <summary>
@@ -127,12 +138,18 @@ public static class ScheduleCertificateVerifier
 
     /// <summary>Binds a phase certificate to the problem and its typed resource identities.</summary>
     public static string ComputeEnabledCyclesDigest(ScheduleProblemInput problem,
-        IReadOnlyDictionary<string, ResourceDescriptor> descriptors)
+        IReadOnlyDictionary<string, ResourceDescriptor> descriptors) =>
+        ComputeEnabledCyclesDigest(problem, descriptors, default);
+
+    /// <summary>Computes the canonical enabled-cycle digest with cancellation.</summary>
+    public static string ComputeEnabledCyclesDigest(ScheduleProblemInput problem,
+        IReadOnlyDictionary<string, ResourceDescriptor> descriptors, CancellationToken token)
     {
         var digestInput = new StringBuilder("circuitweave.enabled-cycle-schedule/v1\n");
-        digestInput.Append(problem.ComputeDigest());
+        digestInput.Append(problem.ComputeDigest(token));
         foreach (var resource in problem.Resources)
         {
+            token.ThrowIfCancellationRequested();
             var descriptor = descriptors[resource.Id];
             digestInput.Append('\n').Append((int)descriptor.Kind).Append(':')
                 .Append((int)descriptor.TimeDomain).Append(':')
@@ -169,13 +186,14 @@ public static class ScheduleCertificateVerifier
         Dictionary<string, ScheduleOperationProfile> operations = new(StringComparer.Ordinal);
         foreach (ScheduleOperationProfile? operation in problem.Operations)
         {
+            token.ThrowIfCancellationRequested();
             if (operation is null || !Identity(operation.Id) ||
                 operation.ResultLatencyCycles is null or < 0 ||
                 (enabled ? operation.CombinationalDelayPicoseconds is not null :
                     operation.CombinationalDelayPicoseconds is null or < 0) ||
                 !operation.ResourceModelKnown ||
                 operation.RequiredResourceId is not null &&
-                    (!Identity(operation.RequiredResourceId) || operation.ResourceOccupancyCycles is < 1 or > MaxResourceOccupancy) ||
+                    operation.ResourceOccupancyCycles is < 1 or > MaxResourceOccupancy ||
                 operation.RequiredResourceId is null && operation.ResourceOccupancyCycles != 0 ||
                 !operations.TryAdd(operation.Id, operation))
                 return Refuse("Operation identity, known latency/delay, resource occupancy, or uniqueness is invalid.");
@@ -183,10 +201,12 @@ public static class ScheduleCertificateVerifier
 
         Dictionary<string, int> capacities = new(StringComparer.Ordinal);
         foreach (ScheduleResourceCapacity? resource in problem.Resources)
-            if (resource is null || !Identity(resource.Id) || resource.Capacity < 1 ||
+            if (resource is null || resource.Capacity < 1 ||
                 resource.IssueIntervalCycles is < 1 or > MaxResourceOccupancy ||
+                (!enabled && !Identity(resource.Id)) ||
                 enabled && (!descriptors!.TryGetValue(resource.Id, out var descriptor) ||
                     descriptor is not { IsValid: true, TimeDomain: ResourceTimeDomain.EnabledCycles } ||
+                    !Identity(resource.Id) && !(descriptor.Kind == ResourceKind.FunctionalUnit && RamPoolIdentity(resource.Id)) ||
                     descriptor.ResourceId != resource.Id || descriptor.Capacity != resource.Capacity ||
                     descriptor.BackingId.Length > 4096) ||
                 !capacities.TryAdd(resource.Id, resource.Capacity))
@@ -198,6 +218,7 @@ public static class ScheduleCertificateVerifier
         Dictionary<string, ScheduleAssignment> assignments = new(StringComparer.Ordinal);
         foreach (ScheduleAssignment? assignment in certificate.Assignments)
         {
+            token.ThrowIfCancellationRequested();
             if (assignment is null || !Identity(assignment.OperationId) ||
                 !operations.TryGetValue(assignment.OperationId, out ScheduleOperationProfile? operation))
                 return Refuse("Assignment identity, start cycle, resource binding, or uniqueness is invalid.");
@@ -214,6 +235,7 @@ public static class ScheduleCertificateVerifier
 
         foreach (ScheduleDependence? dependence in problem.Dependences)
         {
+            token.ThrowIfCancellationRequested();
             if (dependence is null || !Identity(dependence.ProducerId) || !Identity(dependence.ConsumerId) ||
                 !operations.TryGetValue(dependence.ProducerId, out ScheduleOperationProfile? producer) ||
                 !operations.ContainsKey(dependence.ConsumerId) || dependence.MinimumSeparationCycles < 0 ||
@@ -226,8 +248,10 @@ public static class ScheduleCertificateVerifier
                 return Refuse("Value dependence separation must equal its producer's explicit result latency.");
         }
         if (!DigestEquals(certificate.ProblemDigest, enabled
-            ? ComputeEnabledCyclesDigest(problem, descriptors!) : problem.ComputeDigest()))
+            ? ComputeEnabledCyclesDigest(problem, descriptors!, token) : problem.ComputeDigest(token)))
             return Refuse("Certificate is unbound or stale for the exact schedule problem bytes.");
+        if (!ZeroDistanceGraphAcyclic(problem, operations.Keys, token, out string? cycleFailure))
+            return Refuse(cycleFailure!);
 
         foreach (ScheduleDependence dependence in problem.Dependences)
         {
@@ -237,15 +261,14 @@ public static class ScheduleCertificateVerifier
             long actual = (long)assignments[dependence.ConsumerId].StartCycle -
                 assignments[dependence.ProducerId].StartCycle;
             if (actual < required)
-                return Refuse($"Dependence '{dependence.ProducerId}->{dependence.ConsumerId}' violates separation-distance-II.");
+                return Refuse($"Dependence '{dependence.ProducerId}->{dependence.ConsumerId}' violates separation-distance-II.")
+                    with { DependencePlacementConflict = true };
         }
 
         if (!ResourceOccupancyFits(problem, operations, assignments, capacities, descriptors, token, out string? resourceFailure))
             return Refuse(resourceFailure!);
-        if (!ZeroDistanceGraphAcyclic(problem, operations.Keys, out string? cycleFailure))
-            return Refuse(cycleFailure!);
         if ((!enabled || periodicEnabled) &&
-            !SameCycleDelayFits(problem, operations, assignments, out string? delayFailure, checkDelay: !enabled))
+            !SameCycleDelayFits(problem, operations, assignments, token, out string? delayFailure, checkDelay: !enabled))
             return Refuse(delayFailure!);
         token.ThrowIfCancellationRequested();
         return new(true, null);
@@ -262,6 +285,7 @@ public static class ScheduleCertificateVerifier
         var intervals = problem.Resources.ToDictionary(r => r.Id, r => r.IssueIntervalCycles, StringComparer.Ordinal);
         foreach ((string operationId, ScheduleOperationProfile operation) in operations)
         {
+            token.ThrowIfCancellationRequested();
             if (operation.RequiredResourceId is not { } resourceId) continue;
             int start = assignments[operationId].StartCycle;
             int lane = assignments[operationId].ResourceInstance!.Value;
@@ -286,7 +310,8 @@ public static class ScheduleCertificateVerifier
 
     private static bool SameCycleDelayFits(ScheduleProblemInput problem,
         IReadOnlyDictionary<string, ScheduleOperationProfile> operations,
-        IReadOnlyDictionary<string, ScheduleAssignment> assignments, out string? refusal, bool checkDelay)
+        IReadOnlyDictionary<string, ScheduleAssignment> assignments, CancellationToken token,
+        out string? refusal, bool checkDelay)
     {
         refusal = null;
         string[] ids = operations.Keys.ToArray();
@@ -295,6 +320,7 @@ public static class ScheduleCertificateVerifier
         Dictionary<string, int> indegree = ids.ToDictionary(id => id, _ => 0, StringComparer.Ordinal);
         foreach (ScheduleDependence edge in problem.Dependences)
         {
+            token.ThrowIfCancellationRequested();
             long delta = (long)assignments[edge.ConsumerId].StartCycle -
                 assignments[edge.ProducerId].StartCycle +
                 (long)edge.IterationDistance * (problem.InitiationInterval ?? 0);
@@ -311,9 +337,11 @@ public static class ScheduleCertificateVerifier
         int visited = 0;
         while (ready.TryDequeue(out string? current))
         {
+            token.ThrowIfCancellationRequested();
             visited++;
             foreach (string next in successors[current])
             {
+                token.ThrowIfCancellationRequested();
                 if (pathDelay is not null)
                 {
                     long candidate;
@@ -347,14 +375,16 @@ public static class ScheduleCertificateVerifier
     }
 
     private static bool ZeroDistanceGraphAcyclic(ScheduleProblemInput problem,
-        IEnumerable<string> operationIds, out string? refusal)
+        IEnumerable<string> operationIds, CancellationToken token, out string? refusal)
     {
         refusal = null;
         string[] ids = operationIds.ToArray();
         Dictionary<string, int> indegree = ids.ToDictionary(id => id, _ => 0, StringComparer.Ordinal);
         Dictionary<string, List<string>> successors = ids.ToDictionary(id => id, _ => new List<string>(), StringComparer.Ordinal);
-        foreach (ScheduleDependence edge in problem.Dependences.Where(edge => edge.IterationDistance == 0))
+        foreach (ScheduleDependence edge in problem.Dependences)
         {
+            token.ThrowIfCancellationRequested();
+            if (edge.IterationDistance != 0) continue;
             successors[edge.ProducerId].Add(edge.ConsumerId);
             indegree[edge.ConsumerId]++;
         }
@@ -362,9 +392,13 @@ public static class ScheduleCertificateVerifier
         int visited = 0;
         while (ready.TryDequeue(out string? current))
         {
+            token.ThrowIfCancellationRequested();
             visited++;
             foreach (string next in successors[current])
+            {
+                token.ThrowIfCancellationRequested();
                 if (--indegree[next] == 0) ready.Enqueue(next);
+            }
         }
         if (visited == ids.Length) return true;
         refusal = "Zero-distance dependence graph contains an unsupported cycle.";
@@ -373,6 +407,16 @@ public static class ScheduleCertificateVerifier
 
     private static bool Identity(string? value) => value is { Length: > 0 and <= 128 } &&
         value.All(character => char.IsAsciiLetterOrDigit(character) || character is '_' or '.' or ':' or '-');
+
+    // RamChannelPool.ResourceId uses opcode/width/signedness. This spelling is
+    // reserved for typed enabled-cycle functional units, not general identities.
+    private static bool RamPoolIdentity(string? value)
+    {
+        if (value is not { Length: >= 6 and <= 8 } || value.Split('/') is not [var opcode, var width, "s" or "u"] ||
+            opcode is not ("add" or "sub" or "mul" or "and" or "or" or "xor") ||
+            width.Length is < 1 or > 2 || width[0] == '0') return false;
+        return int.TryParse(width, NumberStyles.None, CultureInfo.InvariantCulture, out int bits) && bits is >= 1 and <= 64;
+    }
 
     private static bool DigestEquals(string? actual, string expected)
     {

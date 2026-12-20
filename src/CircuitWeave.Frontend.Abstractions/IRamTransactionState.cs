@@ -59,17 +59,36 @@ public sealed record RamSourceSpan(string Path, int Start, int Length, string So
 /// <summary>One checked BIR operation. InputOrders names direct producers in the
 /// same phase, including ordered accesses to the same backing memory.</summary>
 public sealed record RamPhaseOperation(int Phase, int Order, string? ResultId, string Opcode,
-    string? TypeIdentity, RamSourceSpan? SourceSpan, ImmutableArray<int> InputOrders, int? Bank, bool IsWrite);
+    string? TypeIdentity, RamSourceSpan? SourceSpan, ImmutableArray<int> InputOrders, int? Bank, bool IsWrite)
+{
+    /// <summary>Ordered checked scalar operands. Default denotes unavailable scalar details.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public ImmutableArray<string> ScalarOperands { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public System.Numerics.BigInteger? ScalarConstantBits { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? ScalarConversion { get; init; }
+}
 
 /// <summary>One predecessor's incoming value for a block argument. A null order
 /// denotes a value available at the producer phase's entry.</summary>
 public sealed record RamPhaseTransfer(int ProducerPhase, int? ProducerOrder, int ConsumerPhase,
-    string ArgumentId, string IncomingValueId);
+    string ArgumentId, string IncomingValueId)
+{
+    /// <summary>Ordinal in the admitted BIR block argument sequence. Null means unavailable.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public int? ArgumentOrdinal { get; init; }
+}
 
 /// <summary>One checked conditional terminator. A null producer order denotes
 /// a predicate available at phase entry.</summary>
 public sealed record RamPhaseBranch(int Phase, string ConditionValueId, int? ProducerOrder,
-    int TruePhase, int FalsePhase);
+    int TruePhase, int FalsePhase)
+{
+    /// <summary>Checked, bounded scalar-only loop header eligible for hypothetical fusion.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool HeaderFusionEligible { get; init; }
+}
 
 public sealed record RamBankAccess(int Phase, int Order, string IndexValue, string DataValue,
     int InputVersion, int? OutputVersion)

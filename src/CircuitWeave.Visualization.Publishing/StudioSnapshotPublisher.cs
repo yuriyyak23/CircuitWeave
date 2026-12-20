@@ -32,7 +32,10 @@ public sealed class StudioSnapshotPublisher(
     ];
     private const int MaxArtifact = 32 * 1024 * 1024;
     private const int MaxTotal = 128 * 1024 * 1024;
+    private const int MaxBackendFiles = 16;
     private const int MaxSupplements = 128;
+    // Four default exporter files, then build state, provenance, optional mapping and manifest.
+    internal const int MaximumSnapshotFiles = 4 + MaxBackendFiles + MaxSupplements + 4;
 
     /// <summary>Serialize stable pointer commits in one workspace, including RAM variant sets.</summary>
     public static IDisposable AcquireCommitLock(string workspaceRoot)
@@ -105,7 +108,7 @@ public sealed class StudioSnapshotPublisher(
             throw Refuse("A rejected backend result cannot publish partial RTL.");
         if (request.Backend is { Accepted: true, Files.Count: 0 })
             throw Refuse("Backend reported success but generated no RTL files.");
-        if (request.Backend?.Files.Count > 16 || request.Supplements?.Count > MaxSupplements)
+        if (request.Backend?.Files.Count > MaxBackendFiles || request.Supplements?.Count > MaxSupplements)
             throw Refuse("Too many artifacts for a bounded Studio publication.");
 
         StudioPublicationStatus publicationStatus = StudioCandidateEvidenceGate.Stages(request.Stages);
@@ -157,10 +160,14 @@ public sealed class StudioSnapshotPublisher(
             throw Refuse("Compiler candidate cannot be promoted by an exporter.");
         if (includeHierarchy)
         {
-            var expected = HwirStudioHierarchyProjection.Project(request.ValidatedDesign.Design, cancellationToken);
-            if (bundle.Graph.Hierarchy is not { } actual ||
-                !StudioVisualizationJson.Serialize(expected).AsSpan().SequenceEqual(StudioVisualizationJson.Serialize(actual)))
-                throw Refuse("CWSP1303: Structural hierarchy differs from its canonical HWIR.");
+            var expected = HwirStudioHierarchyProjection.ProjectGraph(request.ValidatedDesign.Design,
+                request.ProjectId, request.Title, cancellationToken);
+            // Provenance is checked against the retained canonical artifact below.
+            var actual = bundle.Graph with { Provenance = null };
+            if (!StudioVisualizationJson.Serialize(expected).AsSpan().SequenceEqual(StudioVisualizationJson.Serialize(actual)) ||
+                !StudioVisualizationJson.Serialize(new HwirOriginSourceMapProvider().Build(expected)).AsSpan()
+                    .SequenceEqual(StudioVisualizationJson.Serialize(bundle.SourceMap)))
+                throw Refuse("CWSP1303: Structural graph or source map differs from its canonical HWIR.");
         }
         else if (bundle.Graph.Hierarchy is not null)
             throw Refuse("CWSP1303: Unrequested structural hierarchy.");
@@ -176,6 +183,7 @@ public sealed class StudioSnapshotPublisher(
             throw Refuse("CWSP1302: Exporter forged a qualified graph/source map or mismatched its bytes.");
 
         SortedDictionary<string, byte[]> payloads = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
+        var payloadNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach ((string? name, byte[]? bytes) in bundle.Files)
         {
             if (name == "studio.project.json") continue;
@@ -292,8 +300,10 @@ public sealed class StudioSnapshotPublisher(
             AddPayload("rtl-mapping-candidate.json", mappingBytes);
             // A lexical mapping proposal is not a VerificationReport.
         }
-        if (artifacts.Select(a => a.Id).Distinct(StringComparer.Ordinal).Count() != artifacts.Count)
-            throw Refuse("CWSP1303: Duplicate generated/supplemental artifact IDs.");
+        if (artifacts.Select(a => a.Id).Distinct(StringComparer.Ordinal).Count() != artifacts.Count ||
+            artifacts.Select(a => a.RelativePath).Distinct(StringComparer.OrdinalIgnoreCase).Count() != artifacts.Count ||
+            !artifacts.Any(a => a.Id == bundle.Project.DefaultGraphArtifactId))
+            throw Refuse("CWSP1303: Ambiguous artifact inventory or missing default graph.");
 
         if (payloads.Values.Sum(x => (long)x.Length) > MaxTotal)
             throw Refuse("Publication exceeds bounded 128 MiB payload budget.");
@@ -492,7 +502,7 @@ public sealed class StudioSnapshotPublisher(
         void AddPayload(string name, byte[] bytes)
         {
             if (!ValidFileName(name) || bytes is null || bytes.Length == 0 ||
-                bytes.Length > MaxArtifact || payloads.ContainsKey(name))
+                bytes.Length > MaxArtifact || payloads.Count >= MaximumSnapshotFiles || !payloadNames.Add(name))
                 throw Refuse("Invalid, duplicate, empty or oversized payload: " + name);
             // Do not retain caller-owned mutable arrays across CAS/hash/staging.
             payloads.Add(name, (byte[])bytes.Clone());
@@ -560,20 +570,17 @@ public sealed class StudioSnapshotPublisher(
         string folder, IReadOnlyDictionary<string, byte[]> expected,
         CancellationToken cancellationToken)
     {
-        string[] actual = Directory.EnumerateFileSystemEntries(folder).ToArray();
+        cancellationToken.ThrowIfCancellationRequested();
+        StudioCurrentSnapshotIntegrity.RequireUnlinkedDirectory(folder);
+        string[] actual = Directory.EnumerateFileSystemEntries(folder).Take(expected.Count + 1).ToArray();
         if (actual.Length != expected.Count ||
             actual.Any(path => !expected.ContainsKey(Path.GetFileName(path))))
             throw Refuse("An existing content-addressed snapshot differs from the expected file set.");
         foreach ((string? name, byte[]? bytes) in expected)
         {
             string path = Path.Combine(folder, name);
-            if (!File.Exists(path) ||
-                (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0 ||
-                new FileInfo(path).Length != bytes.LongLength)
-                throw Refuse("Existing snapshot has a missing, linked or changed artifact.");
-            await using FileStream stream = File.OpenRead(path);
-            string digest = Convert.ToHexString(
-                await SHA256.HashDataAsync(stream, cancellationToken)).ToLowerInvariant();
+            string digest = await StudioCurrentSnapshotIntegrity.ReadArtifactShaAsync(path, bytes.LongLength,
+                cancellationToken).ConfigureAwait(false);
             if (digest != Sha(bytes))
                 throw Refuse("Existing snapshot bytes differ from their content address.");
         }

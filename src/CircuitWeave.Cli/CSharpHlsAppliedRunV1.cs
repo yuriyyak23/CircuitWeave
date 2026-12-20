@@ -19,18 +19,19 @@ internal static class CSharpHlsAppliedRunV1
     internal static byte[] Encode(Policy.PolicyDecision decision, Policy.Session expected,
         ReadOnlySpan<byte> sessionBytes, ReadOnlySpan<byte> resultBytes, Pins pins)
     {
+        if (sessionBytes.Length is < 1 or > MaximumBytes || resultBytes.Length is < 1 or > MaximumBytes)
+            throw new InvalidDataException("Policy evidence exceeds the wire budget.");
+        byte[] ownedSession = sessionBytes.ToArray(), ownedResult = resultBytes.ToArray();
         if (decision is not { CandidatePermitted: true, EffectiveMode: { } mode } ||
-            decision.RequestedMode != mode || decision.RunId != expected.RunId ||
-            decision.SnapshotSha256 != expected.SnapshotSha256 ||
+            decision.RequestedMode != mode || decision.Session != expected ||
             !Hash(pins.RequestSha256) || !Hash(pins.SnapshotSha256) || !Hash(pins.SessionSha256) ||
             !Hash(pins.IsolationReceiptSha256) || !Hash(pins.CompilationSha256) ||
             !Hash(pins.InventorySha256) || !Hash(pins.DesignSetSha256) ||
             !AuthorityPin(pins.SessionLockSha256, mode != Policy.ValidationMode.Prototype) ||
             !AuthorityPin(pins.IndependentDecisionSha256, mode == Policy.ValidationMode.Qualification) ||
-            sessionBytes.Length is < 1 or > MaximumBytes || resultBytes.Length is < 1 or > MaximumBytes ||
             decision.CanonicalDecision.Length is < 1 or > MaximumBytes ||
-            Digest(sessionBytes) != pins.SessionSha256 || Digest(decision.CanonicalDecision) != decision.PolicySha256 ||
-            !Policy.TryResolveBound(sessionBytes, resultBytes, mode, pins.RequestSha256, pins.SnapshotSha256,
+            Digest(ownedSession) != pins.SessionSha256 || Digest(decision.CanonicalDecision) != decision.PolicySha256 ||
+            !Policy.TryResolveBound(ownedSession, ownedResult, mode, pins.RequestSha256, pins.SnapshotSha256,
                 expected.ProducerId, expected.SemanticProfile, out var resolution, out _) ||
             resolution is null || resolution.Session != expected || resolution.EffectiveMode != mode ||
             !resolution.Result.Checks.SequenceEqual(decision.Checks.Select(x => (x.Id, x.Reason, x.Outcome))) ||
@@ -52,7 +53,7 @@ internal static class CSharpHlsAppliedRunV1
             sessionSha256 = pins.SessionSha256,
             policySha256 = decision.PolicySha256,
             isolationReceiptSha256 = pins.IsolationReceiptSha256,
-            resultSha256 = Digest(resultBytes),
+            resultSha256 = Digest(ownedResult),
             compilationSha256 = pins.CompilationSha256,
             inventorySha256 = pins.InventorySha256,
             designSetSha256 = pins.DesignSetSha256,

@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -12,7 +13,7 @@ namespace CircuitWeave.Visualization.Publishing;
 /// </summary>
 internal static class StudioCurrentSnapshotIntegrity
 {
-    private const int MaxFiles = 128;
+    private const int MaxFiles = StudioSnapshotPublisher.MaximumSnapshotFiles;
     private const long MaxArtifactBytes = 32L * 1024 * 1024;
     private const long MaxTotalBytes = 128L * 1024 * 1024;
     internal const int MaxManifestBytes = 4 * 1024 * 1024;
@@ -30,6 +31,43 @@ internal static class StudioCurrentSnapshotIntegrity
         await stream.ReadExactlyAsync(bytes, token).ConfigureAwait(false);
         if (stream.Length != length) throw Refuse("Studio manifest changed during read.");
         return bytes;
+    }
+
+    internal static async Task<string> ReadArtifactShaAsync(string path, long expectedLength, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (expectedLength is < 1 or > MaxArtifactBytes ||
+            (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+            throw Refuse("Invalid or linked CAS artifact.");
+        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+            81920, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        if (stream.Length != expectedLength)
+            throw Refuse("CAS artifact length differs from its expected length.");
+        using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(81920);
+        try
+        {
+            long remaining = expectedLength;
+            while (remaining > 0)
+            {
+                int count = (int)Math.Min(remaining, buffer.Length);
+                await stream.ReadExactlyAsync(buffer.AsMemory(0, count), token).ConfigureAwait(false);
+                sha.AppendData(buffer.AsSpan(0, count));
+                remaining -= count;
+            }
+            if (await stream.ReadAsync(buffer.AsMemory(0, 1), token).ConfigureAwait(false) != 0 ||
+                stream.Length != expectedLength)
+                throw Refuse("CAS artifact changed during read.");
+            return Convert.ToHexStringLower(sha.GetHashAndReset());
+        }
+        finally { ArrayPool<byte>.Shared.Return(buffer, clearArray: true); }
+    }
+
+    internal static void RequireUnlinkedDirectory(string path)
+    {
+        for (DirectoryInfo? candidate = new(path); candidate is not null; candidate = candidate.Parent)
+            if (!candidate.Exists || (candidate.Attributes & FileAttributes.ReparsePoint) != 0)
+                throw Refuse("CAS directory or ancestor is absent or linked.");
     }
 
     public static async Task VerifyAsync(string workspaceRoot,
@@ -64,14 +102,12 @@ internal static class StudioCurrentSnapshotIntegrity
         }
 
         string snapshot = Path.Combine(workspaceRoot, "snapshots", folderHash!);
-        if (!Directory.Exists(snapshot) ||
-            (File.GetAttributes(snapshot) & FileAttributes.ReparsePoint) != 0)
-            throw Refuse("Current CAS snapshot is absent or linked.");
+        RequireUnlinkedDirectory(snapshot);
 
         // A snapshot includes unindexed supplementary bytes. Hash the COMPLETE
         // directory, not only references visible to Studio, so a changed raw
         // report or sidecar cannot be hidden behind an intact visible manifest.
-        string[] actual = Directory.EnumerateFileSystemEntries(snapshot).ToArray();
+        string[] actual = Directory.EnumerateFileSystemEntries(snapshot).Take(MaxFiles + 1).ToArray();
         if (actual.Length is < 2 or > MaxFiles)
             throw Refuse("Current CAS snapshot has an unexpected file count.");
 
@@ -100,14 +136,13 @@ internal static class StudioCurrentSnapshotIntegrity
                     throw Refuse("Current CAS manifest is oversized.");
                 originalManifest = await ReadManifestAsync(path, cancellationToken)
                     .ConfigureAwait(false);
+                if (originalManifest.LongLength != info.Length)
+                    throw Refuse("Current CAS manifest changed length.");
                 sha = Sha(originalManifest);
             }
             else
             {
-                await using FileStream stream = new(path, FileMode.Open, FileAccess.Read,
-                    FileShare.Read, 81920, FileOptions.Asynchronous);
-                sha = Convert.ToHexString(
-                    await SHA256.HashDataAsync(stream, cancellationToken)).ToLowerInvariant();
+                sha = await ReadArtifactShaAsync(path, info.Length, cancellationToken).ConfigureAwait(false);
             }
             if (!found.TryAdd(name, (info.Length, sha)))
                 throw Refuse("Current CAS snapshot contains duplicate filenames.");

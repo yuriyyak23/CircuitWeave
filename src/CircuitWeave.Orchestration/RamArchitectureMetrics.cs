@@ -122,7 +122,8 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
         {
             var unit = plan.Units[lane];
             string prefix = plan.Units.Length == 1 ? "cw_ram_share_operand_" : $"cw_ram_share_operand_{lane}_";
-            if (unit.Id != (lane == 0 ? "cw_ram_shared_fu" : $"cw_ram_shared_fu_{lane}") ||
+            if (unit.Uses.IsDefaultOrEmpty ||
+                unit.Id != (lane == 0 ? "cw_ram_shared_fu" : $"cw_ram_shared_fu_{lane}") ||
                 unit.Uses[0].LeftMux is not null || unit.Uses[0].RightMux is not null) return false;
             for (int depth = 1; depth < unit.Uses.Length; depth++)
                 if (unit.Uses[depth].LeftMux != $"{prefix}0_{depth}" ||
@@ -137,6 +138,13 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
             // Operand SSA names are resolved in TransactionFsmMaterializer before folding.
             if (unit.Uses.Any(use => string.IsNullOrWhiteSpace(use.Left) || string.IsNullOrWhiteSpace(use.Right) ||
                 use.Consumers.IsDefault || use.Consumers.Any(string.IsNullOrWhiteSpace))) return false;
+            // Combinational steering is emitted in Uses order, with the last
+            // selector at the FU input and the first use as the implicit fallback.
+            // Operand values can be aliases of other shared outputs, so validate
+            // the selector topology without assuming dedicated SSA wire names.
+            if (unit.Timing is null && (op.Operands is not [var leftInput, var rightInput] ||
+                leftInput != unit.Uses[^1].LeftMux || rightInput != unit.Uses[^1].RightMux ||
+                op.Overflow != HwOverflowMode.Wrap || op.Faults != HwFaultSemantics.None)) return false;
             if (unit.Timing?.ResultLatency == 2)
             {
                 if (nodes.GetValueOrDefault(unit.OutputWire()) is not HwRegisterNode registered ||
@@ -163,6 +171,9 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
                     nodes.GetValueOrDefault(use.LeftMux) is not HwMuxNode left ||
                     nodes.GetValueOrDefault(use.RightMux) is not HwMuxNode right ||
                     left.Condition != $"cw_pc_{(unit.Timing is null ? use.Phase : plan.IssuePhase(use))}" || right.Condition != left.Condition) return false;
+                if (unit.Timing is null && (left.ResultType != op.ResultType || right.ResultType != op.ResultType ||
+                    i > 1 && (left.WhenFalse != unit.Uses[i - 1].LeftMux || right.WhenFalse != unit.Uses[i - 1].RightMux)))
+                    return false;
                 muxes -= 2;
             }
         }

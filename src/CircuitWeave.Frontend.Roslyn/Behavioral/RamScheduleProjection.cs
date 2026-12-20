@@ -242,7 +242,7 @@ internal static class RamScheduleProjection
                     .ThenBy(e => e.MinimumSeparationCycles)],
                 [.. resources.Values]);
             var certificate = new ScheduleCertificate(
-                ScheduleCertificateVerifier.ComputeEnabledCyclesDigest(problem, descriptors), [.. assignments]);
+                ScheduleCertificateVerifier.ComputeEnabledCyclesDigest(problem, descriptors, token), [.. assignments]);
             var check = ScheduleCertificateVerifier.VerifyEnabledCycles(problem, certificate, descriptors, token);
             if (!check.Feasible)
                 throw new InvalidDataException($"RAM phase {phase} schedule rejected: {check.Refusal}");

@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Security.Cryptography;
+using System.Text.Json;
 using CircuitWeave.Bindings;
 using CircuitWeave.Contracts;
 using CircuitWeave.Frontend;
@@ -542,7 +543,7 @@ public sealed partial class HardwareCompiler
                 throw new InvalidDataException("RAM variant refused: " + string.Join(", ", result.Diagnostics.Select(d => d.Message)));
             var candidate = result.Profile.Candidate!;
             var witness = result.Profile.LoopBound!;
-            var measured = RamStructuralComparison.Measure(selection, validated.Design.Modules.Single(), allocation,
+            var measured = RamStructuralComparison.Measure(selection, validated.Design, allocation,
                 witness, candidate.TransactionTiming ?? throw new InvalidDataException("Missing RAM timing."));
             if (measured.PhysicalOperators != required)
                 throw new InvalidDataException("Candidate and checkpoint physical counts differ.");
@@ -560,7 +561,10 @@ public sealed partial class HardwareCompiler
             rows.Add(new(selection, birCheckpoint, bir, architecture, hwir, candidate.HwirSha256,
                 witness.Architecture, witness.Loop.MaximumEnabledEdges, allocation.MaximumEnabledEdges(witness.Loop.MaximumEnabledEdges))
             {
-                RtlSha256 = candidate.RtlSha256, Candidate = intent is null ? result : null
+                RtlSha256 = candidate.RtlSha256, Candidate = intent is null ? result : null,
+                ScheduleSha256 = onCandidate is not null && allocation.MemorySchedule is { } schedule
+                    ? Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(schedule, JsonSerializerOptions.Web)))
+                    : null
             });
             if (onCandidate is not null)
             {

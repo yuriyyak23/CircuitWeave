@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using CircuitWeave.Orchestration;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -166,6 +167,7 @@ internal static class CSharpHlsAttachRtlLineageCommand
             Directory.CreateDirectory(outputParent);
             string stagingRoot = Path.Combine(outputParent,
                 "." + Path.GetFileName(outputRoot) + ".staging-" + Guid.NewGuid().ToString("N"));
+            bool moveAttempted = false;
             try
             {
                 string snapshotsPath = Path.Combine(stagingRoot, "snapshots", snapshotDigest);
@@ -175,11 +177,30 @@ internal static class CSharpHlsAttachRtlLineageCommand
                 File.WriteAllBytes(Path.Combine(stagingRoot, "studio.project.json"), newManifestBytes);
                 // A same-volume directory rename makes the complete publication visible at once.
                 // If another writer wins the destination race, Move fails and the target is untouched.
-                Directory.Move(stagingRoot, outputRoot);
+                moveAttempted = true;
+                try { Directory.Move(stagingRoot, outputRoot); }
+                catch (Exception moveError) when (moveError is IOException or UnauthorizedAccessException)
+                {
+                    // A filesystem can install the directory and lose the acknowledgement.
+                    // Inspect the exact proposed dataset once. Never repeat the move.
+                    using var recovery = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                    try
+                    {
+                        ConfirmInstalledAttachment(outputRoot, newManifestBytes, snapshotDigest, artifacts, recovery.Token);
+                    }
+                    catch (Exception readError) when (readError is IOException or InvalidDataException or
+                        UnauthorizedAccessException or OperationCanceledException or ArgumentException)
+                    {
+                        throw new CompilerPublicationUnconfirmedException(Sha(newManifestBytes), null,
+                            new AggregateException(moveError, readError));
+                    }
+                }
             }
             finally
             {
-                if (Directory.Exists(stagingRoot)) Directory.Delete(stagingRoot, recursive: true);
+                // Once a move has been attempted, its source may still be in use
+                // by the filesystem. Preserve it for independent recovery.
+                if (!moveAttempted && Directory.Exists(stagingRoot)) Directory.Delete(stagingRoot, recursive: true);
             }
 
             Console.WriteLine(JsonSerializer.Serialize(new
@@ -194,6 +215,11 @@ internal static class CSharpHlsAttachRtlLineageCommand
             _ = snapshotPayload;
             return 0;
         }
+        catch (CompilerPublicationUnconfirmedException error)
+        {
+            Console.Error.WriteLine(CSharpHlsPublicationService.UnconfirmedResponse(error).Payload);
+            return 2;
+        }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or JsonException or FormatException)
         {
             Console.Error.WriteLine(JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS2003", message = ex.Message }));
@@ -202,6 +228,49 @@ internal static class CSharpHlsAttachRtlLineageCommand
     }
 
     private sealed record Artifact(string Id, string Kind, string FileName, JsonObject Json, byte[] Bytes);
+
+    private static void ConfirmInstalledAttachment(string root, byte[] manifest, string snapshot,
+        Dictionary<string, Artifact> artifacts, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        RejectLinkedAncestors(root);
+        string pointer = Path.Combine(root, "studio.project.json");
+        string snapshots = Path.Combine(root, "snapshots");
+        string folder = Path.Combine(snapshots, snapshot);
+        RejectLinkedAncestors(folder);
+        if (!Directory.Exists(folder) ||
+            !MatchesEntries(root, ["studio.project.json", "snapshots"], token) ||
+            !MatchesEntries(snapshots, [snapshot], token) ||
+            !MatchesEntries(folder, artifacts.Values.Select(a => a.FileName), token))
+            throw new InvalidDataException("Installed attachment directory differs from the proposed dataset.");
+
+        string manifestPin = Sha(manifest);
+        byte[] observed = CSharpHlsOpenRamVariantsCommand.ReadPinned(pointer, manifestPin, MaxManifestBytes);
+        if (!observed.AsSpan().SequenceEqual(manifest))
+            throw new InvalidDataException("Installed attachment manifest differs from the proposal.");
+        foreach (Artifact artifact in artifacts.Values)
+        {
+            token.ThrowIfCancellationRequested();
+            byte[] bytes = CSharpHlsOpenRamVariantsCommand.ReadPinned(Path.Combine(folder, artifact.FileName),
+                Sha(artifact.Bytes), MaxArtifactBytes);
+            if (!bytes.AsSpan().SequenceEqual(artifact.Bytes))
+                throw new InvalidDataException("Installed attachment artifact differs from the proposal.");
+        }
+        token.ThrowIfCancellationRequested();
+        _ = CSharpHlsOpenRamVariantsCommand.ReadPinned(pointer, manifestPin, MaxManifestBytes);
+    }
+
+    private static bool MatchesEntries(string directory, IEnumerable<string> expected, CancellationToken token)
+    {
+        var remaining = expected.ToHashSet(StringComparer.Ordinal);
+        foreach (string entry in Directory.EnumerateFileSystemEntries(directory))
+        {
+            token.ThrowIfCancellationRequested();
+            if (!remaining.Remove(Path.GetFileName(entry)) ||
+                (File.GetAttributes(entry) & FileAttributes.ReparsePoint) != 0) return false;
+        }
+        return remaining.Count == 0;
+    }
 
     internal static bool IsBoundedArtifactTotal(long currentBytes, long nextBytes, long maxBytes) =>
         currentBytes >= 0 && nextBytes >= 0 && maxBytes >= 0 && currentBytes <= maxBytes && nextBytes <= maxBytes - currentBytes;

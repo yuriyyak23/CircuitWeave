@@ -216,7 +216,7 @@ public sealed partial class CSharpHlsCompileService
             if (resume is not null)
             {
                 if (!resume.Compatible || approved.RequestSha256 != resume.RequestSha256 ||
-                    frozen.ContainsKey("--result-format") && frozen["--result-format"] != "scalar-mapping-v3" ||
+                    frozen.ContainsKey("--result-format") && frozen["--result-format"] is not ("scalar-mapping-v3" or "scalar-mapping-v4") ||
                     frozen.Keys.Any(k => k is not ("--stage-store" or "--producer-image-sha256" or
                         "--producer-source-snapshot-sha256" or "--source-display-root" or
                         "--generator-attestation-public-key" or "--generator-attestation-public-key-sha256" or
@@ -239,14 +239,14 @@ public sealed partial class CSharpHlsCompileService
                     k.StartsWith("--run-policy-", StringComparison.Ordinal) ||
                     k.StartsWith("--capture-receipt", StringComparison.Ordinal) ||
                     k is "--snapshot-input" or "--validation-mode" or "--schedule-circt") ||
-                !allowScalarMapping && frozen.GetValueOrDefault("--result-format") == "scalar-mapping-v3" ||
+                !allowScalarMapping && frozen.GetValueOrDefault("--result-format") is ("scalar-mapping-v3" or "scalar-mapping-v4") ||
                 (transition is not null
                 ? !ScalarResumeInputV1.Pin(transitionPin) || transitionPin == approved.RequestSha256 ||
                   frozen.GetValueOrDefault("--result-format") != "transition-stage-v1" ||
                   frozen.GetValueOrDefault("--stop-after") is not ("hwir" or "rtl")
-                : frozen.GetValueOrDefault("--result-format") is not ("scalar-stage-v2" or "elastic-v2" or "scalar-mapping-v3") ||
+                : frozen.GetValueOrDefault("--result-format") is not ("scalar-stage-v2" or "elastic-v2" or "scalar-mapping-v3" or "scalar-mapping-v4") ||
                 frozen.GetValueOrDefault("--stop-after") is not ("bir" or "architecture" or "schedule" or "hwir" or "rtl") ||
-                frozen["--result-format"] == "scalar-mapping-v3" && frozen["--stop-after"] is not ("schedule" or "hwir" or "rtl") ||
+                frozen["--result-format"] is ("scalar-mapping-v3" or "scalar-mapping-v4") && frozen["--stop-after"] is not ("schedule" or "hwir" or "rtl") ||
                 frozen["--result-format"] == "elastic-v2" && frozen["--stop-after"] != "rtl" ||
                 !frozen.ContainsKey("--stage-store")))
                 return Refuse("Incompatible");
@@ -413,7 +413,7 @@ public sealed partial class CSharpHlsCompileService
         bool failed = response.Outcome == CompilerOutcome.BackendFailed;
         var (invocation, snapshot, hwir, rtl) = (response.StageResult, response.TransitionStage, response.ElasticResult) switch
         {
-            ({ } s, null, null) when (format == "scalar-stage-v2" || format == "scalar-mapping-v3" || format == "elastic-v2" && failed) &&
+            ({ } s, null, null) when (format is "scalar-stage-v2" or "scalar-mapping-v3" or "scalar-mapping-v4" || format == "elastic-v2" && failed) &&
                 transition is null && s.RequestSha256 == request && s.Outcome == response.Outcome &&
                 s.RequestedStage.ToString().ToLowerInvariant() == stop && s.PartialHwir == failed =>
                 (s.Invocation, s.SnapshotSha256, s.HwirSha256, s.RtlSha256),
@@ -431,8 +431,8 @@ public sealed partial class CSharpHlsCompileService
             (stop == "rtl" && !failed) != (rtl is not null) || rtl is not null && !Digest(rtl))
             throw new InvalidDataException("Inconsistent reopened artifact lineage.");
         var bytes = Encoding.UTF8.GetBytes(payload);
-        var composition = format == "scalar-mapping-v3"
-            ? ReadReopenedMapping(payload, request, snapshot, response.StageResult?.PhysicalBindings is not null)
+        var composition = format is "scalar-mapping-v3" or "scalar-mapping-v4"
+            ? ReadReopenedMapping(payload, request, snapshot, response.StageResult?.PhysicalBindings, format)
             : response.StageResult?.PhysicalBindings?.EncodeComposition();
         return new ReopenedStageReceiptV1(identity.RunId, identity.ApprovedRevision, identity.Inputs, request, transition,
             format, stop, invocation, snapshot, response.Outcome.ToString(), hwir, rtl, failed,
@@ -444,7 +444,8 @@ public sealed partial class CSharpHlsCompileService
         };
     }
 
-    private static byte[]? ReadReopenedMapping(string payload, string request, string snapshot, bool hasBindings)
+    private static byte[]? ReadReopenedMapping(string payload, string request, string snapshot,
+        FixedBindingReport? bindings, string format)
     {
         using var document = JsonDocument.Parse(payload);
         var envelope = document.RootElement;
@@ -456,7 +457,7 @@ public sealed partial class CSharpHlsCompileService
             result.GetProperty("snapshotSha256").GetString() != snapshot)
             throw new InvalidDataException("Scalar stage identity differs from its envelope.");
         var encoded = result.GetProperty("bindingsBase64");
-        if (!hasBindings)
+        if (bindings is null)
         {
             if (encoded.ValueKind != JsonValueKind.Null || result.GetProperty("bindingsSha256").ValueKind != JsonValueKind.Null ||
                 result.GetProperty("bindingsBytes").ValueKind != JsonValueKind.Null)
@@ -469,12 +470,12 @@ public sealed partial class CSharpHlsCompileService
         if (bytes.Length is < 1 or > 96 * 1024 || result.GetProperty("bindingsBytes").GetInt32() != bytes.Length ||
             Sha(bytes) != result.GetProperty("bindingsSha256").GetString())
             throw new InvalidDataException("Scalar mapping differs from the stage pin.");
-        using var mapping = JsonDocument.Parse(bytes);
-        var root = mapping.RootElement;
-        if (root.GetProperty("schema").GetString() != "circuitweave.fixed-bindings/v3" ||
-            root.GetProperty("requestSha256").GetString() != request || root.GetProperty("snapshotSha256").GetString() != snapshot ||
-            root.GetProperty("birSha256").GetString() != result.GetProperty("birId").GetString())
-            throw new InvalidDataException("Scalar mapping identity differs from the stage.");
+        var bir = result.GetProperty("birId").GetString() ?? throw new InvalidDataException("Missing scalar BIR identity.");
+        var expected = format == "scalar-mapping-v4"
+            ? bindings.EncodeCompositionV4(request, snapshot, bir)
+            : bindings.EncodeCompositionV3(request, snapshot, bir);
+        if (!bytes.AsSpan().SequenceEqual(expected))
+            throw new InvalidDataException("Scalar mapping differs from the admitted bindings.");
         return bytes;
     }
 }

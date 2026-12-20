@@ -398,10 +398,13 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
     // several times during one compilation (for example Schedule, HWIR, then RTL).
     // One immutable graph per enumeration. Retain still validates each graph,
     // reopens existing entries and performs workspace authorization per request.
-    private sealed class BatchBir(HardwareSemanticGraph graph)
+    private readonly CompositionMeasurements compositionMeasurements = new();
+    public CompositionMetrics CompositionMetrics => compositionMeasurements.Read();
+
+    private sealed class BatchBir(HardwareSemanticGraph graph, CompositionMeasurements measurements)
     {
         internal readonly Lazy<byte[]> Semantic = new(() => SemanticCheckpointCodec.Encode(graph));
-        internal readonly HardwareSemanticGraph.BatchCompositions Prepared = new();
+        internal readonly HardwareSemanticGraph.BatchCompositions Prepared = new(measurements);
         internal readonly CompilerStageGraph Prefix = SemanticStages(graph);
         internal readonly ArchitectureCheckpointCodec.BatchEncoding Encoding = new();
         private byte[]? payload;
@@ -546,7 +549,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
         }
         // Check all supplied problems and certificates before the first store
         // write or yield. Solver results are checked when the solver returns.
-        var semantic = new BatchBir(graph);
+        var semantic = new BatchBir(graph, compositionMeasurements);
         var bir = semantic.Prefix.Keys[^1];
         foreach (var request in variants)
         {
@@ -744,7 +747,8 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             architectureInputs ??= ArchitectureInputs();
             if (checkpoint?.ArchitectureInputs is { } pinnedInputs && pinnedInputs != architectureInputs)
                 throw new InvalidDataException("Checkpoint architecture differs from the current constraints or target.");
-            var prepared = await graph.PrepareAsync(scheduling, c, stages.Keys[^1], token, batchSemantic?.Prepared).ConfigureAwait(false);
+            var prepared = await graph.PrepareAsync(scheduling, c, stages.Keys[^1], token,
+                batchSemantic?.Prepared, batchSemantic is null ? compositionMeasurements : null).ConfigureAwait(false);
             if (checkpoint?.Architecture is { } retainedArchitecture)
             {
                 // A canonical, internally consistent schedule problem can still belong
@@ -832,6 +836,16 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             var compiled = await clocked.CompileAsync(new(validation, false), token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             if (compiled.Candidate is not { } candidate) return Refused(compiled.Diagnostics);
+            // Validate the report against the exact frozen candidate before RTL emission or
+            // publication. The same check applies to cached and checkpoint-reopened HWIR.
+            var materializedDesign = candidate.OpenDesign().Design;
+            plan.ValidateMaterialization(materializedDesign, physicalBindings, token);
+            physicalBindings = physicalBindings with
+            {
+                HwirSha256 = candidate.HwirSha256,
+                InstancePathId = "instance-path:" + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(
+                    System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new[] { materializedDesign.TopModule })))
+            };
             stages = stages.Add(CompilerStep.Hwir, new { candidate.HwirSha256, plan.LatencyCycles }, CompilerStep.Architecture, CompilerStep.Schedule);
             RequirePrefix(stages, prior);
             graph.RememberMaterialization(materialization, candidate, token);
@@ -856,7 +870,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             }
             else if (stageStore is not null)
             {
-                var module = candidate.OpenDesign().Design.Modules.Single();
+                var module = materializedDesign.Modules.Single();
                 hwirCheckpoint = new(certificate, candidate.CopyHwir(), module.Ports.Select(p => p.Name).ToArray(),
                     module.Nodes.Select(n => n.Id).ToArray(), Semantic: semantic, Architecture: architecture,
                     ArchitectureInputs: architectureInputs);

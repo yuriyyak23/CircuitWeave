@@ -1,10 +1,49 @@
 using CircuitWeave.Contracts;
 using System.Collections.Immutable;
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
 using CircuitWeave.Frontend.Roslyn;
 
 namespace CircuitWeave.Orchestration;
+
+public enum CompositionOutcome { Reused, Prepared, Canceled, Failed }
+
+public sealed record CompositionMeasurement(Guid BatchId, string BirSha256, string CompositionSha256,
+    CompositionOutcome Outcome, bool SlotHit, bool SlotAvailable, bool InvokedPreparation, TimeSpan GateWait,
+    TimeSpan PreparationElapsed)
+{
+    /// <summary>Single-variant operations have no batch identity.</summary>
+    public bool IsBatch => BatchId != Guid.Empty;
+}
+
+/// <summary>Measured composition operations and the latest operation's identity.</summary>
+public readonly record struct CompositionMetrics(long SlotHits, long SlotMisses, long SlotBypasses,
+    long PlanHits, long PreparationCalls, long Canceled, long Failed, TimeSpan GateWait,
+    TimeSpan PreparationElapsed, CompositionMeasurement? Latest);
+
+internal sealed class CompositionMeasurements
+{
+    private readonly object gate = new();
+    private CompositionMetrics totals;
+    internal CompositionMetrics Read() { lock (gate) return totals; }
+    private static TimeSpan AddDuration(TimeSpan a, TimeSpan b) =>
+        TimeSpan.FromTicks(a.Ticks > long.MaxValue - b.Ticks ? long.MaxValue : a.Ticks + b.Ticks);
+    internal void Record(CompositionMeasurement value)
+    {
+        lock (gate)
+        {
+            totals = new(totals.SlotHits + (value.SlotHit ? 1 : 0),
+                totals.SlotMisses + (value.SlotAvailable && !value.SlotHit ? 1 : 0),
+                totals.SlotBypasses + (value.IsBatch && !value.SlotAvailable ? 1 : 0),
+                totals.PlanHits + (value.Outcome == CompositionOutcome.Reused ? 1 : 0),
+                totals.PreparationCalls + (value.InvokedPreparation ? 1 : 0),
+                totals.Canceled + (value.Outcome == CompositionOutcome.Canceled ? 1 : 0),
+                totals.Failed + (value.Outcome == CompositionOutcome.Failed ? 1 : 0),
+                AddDuration(totals.GateWait, value.GateWait), AddDuration(totals.PreparationElapsed, value.PreparationElapsed), value);
+        }
+    }
+}
 
 /// <summary>Only the admission path constructs this handle. Physical plans never mutate the projections.</summary>
 public sealed class HardwareSemanticGraph
@@ -64,8 +103,10 @@ public sealed class HardwareSemanticGraph
 
     // A single batch is bounded to 64 variants. Only the keys are held
     // strongly, so preflight cannot retain an entire batch of large designs.
-    internal sealed class BatchCompositions
+    internal sealed class BatchCompositions(CompositionMeasurements measurements)
     {
+        internal Guid Id { get; } = Guid.NewGuid();
+        internal void Record(CompositionMeasurement value) => measurements.Record(value);
         private readonly Dictionary<(string Bir, HardwareScheduleRequest Constraints), string> keys = new();
         internal sealed class Slot
         {
@@ -74,11 +115,12 @@ public sealed class HardwareSemanticGraph
         }
         private readonly Dictionary<string, Slot> slots = new(StringComparer.Ordinal);
 
-        internal Slot? FindSlot(string key)
+        internal Slot? FindSlot(string key, out bool hit)
         {
             lock (keys)
             {
-                if (slots.TryGetValue(key, out var slot)) return slot;
+                hit = slots.TryGetValue(key, out var slot);
+                if (hit) return slot;
                 if (slots.Count >= 64) return null;
                 return slots[key] = new Slot();
             }
@@ -103,36 +145,74 @@ public sealed class HardwareSemanticGraph
 
     internal async Task<PreparedHardwareSchedule> PrepareAsync(HardwareSchedulingStages stages,
         HardwareScheduleRequest constraints, CompilerStageKey bir, CancellationToken token,
-        BatchCompositions? compositions = null)
+        BatchCompositions? compositions = null, CompositionMeasurements? singleMeasurements = null)
     {
         // The legacy joint-result certificate also binds the specific request envelope.
         // Forwarding policy changes physical storage only. Both variants can share
         // this exact composition but each certificate must still be checked.
-        token.ThrowIfCancellationRequested();
-        string key = compositions?.Key(bir, constraints) ?? CompositionKey(bir, constraints);
-        var slot = compositions?.FindSlot(key);
-        // A collected preflight plan may be requested concurrently. Serialize
-        // reconstruction for this key alone and never cache cancellation/failure.
-        if (slot is not null) await slot.Gate.WaitAsync(token).ConfigureAwait(false);
+        string key = token.IsCancellationRequested ? CompositionKey(bir, constraints) :
+            compositions?.Key(bir, constraints) ?? CompositionKey(bir, constraints);
+        bool slotHit = false;
+        BatchCompositions.Slot? slot = null;
+        bool acquired = false, invoked = false;
+        TimeSpan wait = default, elapsed = default;
+        var outcome = CompositionOutcome.Failed;
         try
         {
             token.ThrowIfCancellationRequested();
-            if (slot?.Plan is { } previous && previous.TryGetTarget(out var existing)) return existing;
+            slot = compositions?.FindSlot(key, out slotHit);
+            if (slot is not null)
+            {
+                long start = Stopwatch.GetTimestamp();
+                try
+                {
+                    await slot.Gate.WaitAsync(token).ConfigureAwait(false);
+                    acquired = true;
+                }
+                finally { wait = Stopwatch.GetElapsedTime(start); }
+            }
+            token.ThrowIfCancellationRequested();
+            if (slot?.Plan is { } previous && previous.TryGetTarget(out var existing))
+            {
+                outcome = CompositionOutcome.Reused;
+                return existing;
+            }
             lock (_gate)
             {
                 if (_prepared is { } hit && hit.Key == key)
                 {
                     if (slot is not null) slot.Plan = new(hit.Problem);
+                    outcome = CompositionOutcome.Reused;
                     return hit.Problem;
                 }
             }
-            var prepared = await stages.PrepareAsync(this, constraints, token).ConfigureAwait(false);
+            invoked = true;
+            bool measure = compositions is not null || singleMeasurements is not null;
+            long prepareStart = measure ? Stopwatch.GetTimestamp() : 0;
+            PreparedHardwareSchedule prepared;
+            try { prepared = await stages.PrepareAsync(this, constraints, token).ConfigureAwait(false); }
+            finally
+            {
+                if (measure) elapsed = Stopwatch.GetElapsedTime(prepareStart);
+            }
             token.ThrowIfCancellationRequested();
             lock (_gate) _prepared = (key, prepared);
             if (slot is not null) slot.Plan = new(prepared);
+            outcome = CompositionOutcome.Prepared;
             return prepared;
         }
-        finally { slot?.Gate.Release(); }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            outcome = CompositionOutcome.Canceled;
+            throw;
+        }
+        finally
+        {
+            if (acquired) slot!.Gate.Release();
+            compositions?.Record(new(compositions.Id, bir.Digest, key, outcome, slotHit, slot is not null, invoked, wait, elapsed));
+            if (compositions is null)
+                singleMeasurements?.Record(new(Guid.Empty, bir.Digest, key, outcome, slotHit, false, invoked, wait, elapsed));
+        }
     }
 
     internal ImmutableArray<ScheduleRootSource> RootBindings { get; }

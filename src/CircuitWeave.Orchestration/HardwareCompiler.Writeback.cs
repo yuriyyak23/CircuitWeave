@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Security.Cryptography;
 using CircuitWeave.Contracts;
 using CircuitWeave.Frontend;
 using CircuitWeave.HWIR;
@@ -18,14 +19,51 @@ public sealed record RamWritebackPlan(string BirSha256, string ParentArchitectur
 public sealed record RamWritebackCandidate(RamWritebackPlan Plan, string PlanSha256, Guid Invocation,
     string RequestSha256, string SnapshotSha256, ClockedCompilationOutcome Result)
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public byte[]? MemoryMapping { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? MemoryMappingSha256 { get; init; }
     public string? CertificateSha256 { get; init; }
     public RamWritebackScheduleCertificate? Certificate { get; init; }
+    internal RamWritebackScheduleCertificate? HeaderFusionSchedule { get; init; }
     public string Publication => "NotRun";
     public string Verification => "NotRun";
 }
 
+/// <summary>Enabled-cycle feasibility of evaluating the next header at the current latch.</summary>
+public sealed record RamWritebackHeaderFusionAnalysis(string RequestSha256, string SnapshotSha256,
+    RamWritebackPlan Parent, int ParentInitiationInterval, RamWritebackScheduleCertificate Schedule)
+{
+    public string PhysicalRealization => "NotRun";
+}
+
 public sealed partial class HardwareCompiler
 {
+    public Task<RamWritebackCandidate> PipelineRamWritebackHeaderFusionMappingAsync(HardwareMemoryBirRequest input,
+        CompilerStageStore store, string hwirCheckpoint, CancellationToken token = default) =>
+        PipelineRamWritebackCoreAsync(input, store, hwirCheckpoint, "dedicated", true, null, false, token,
+            bindBirSchedule: true, fullBirSchedule: true, headerFusion: HeaderFusionMode.Materialize, includeMapping: true);
+
+    public Task<RamWritebackCandidate> ReplayRamWritebackHeaderFusionMappingAsync(HardwareMemoryBirRequest input,
+        CompilerStageStore store, string hwirCheckpoint, string certPin, string hwirPin, bool emitRtl,
+        CancellationToken token = default) =>
+        ReplayRamWritebackHeaderFusionMappingAsync(input, store, hwirCheckpoint, certPin, hwirPin, null, emitRtl, token);
+
+    public Task<RamWritebackCandidate> ReplayRamWritebackHeaderFusionMappingAsync(HardwareMemoryBirRequest input,
+        CompilerStageStore store, string hwirCheckpoint, string certPin, string hwirPin, string? mappingPin,
+        bool emitRtl, CancellationToken token = default)
+    {
+        RequireCertificatePin(certPin);
+        if (hwirPin is not { Length: 64 } || !hwirPin.All(char.IsAsciiHexDigitLower))
+            throw new InvalidDataException("A canonical lowered HWIR pin is required.");
+        if (mappingPin is not null && !HardwareBuildSession.IsSha256(mappingPin))
+            throw new InvalidDataException("A canonical memory mapping pin is required.");
+        return PipelineRamWritebackCoreAsync(input, store, hwirCheckpoint, "dedicated", true, certPin, emitRtl, token,
+            bindBirSchedule: true, expectedLoweredHwirSha256: hwirPin, fullBirSchedule: true,
+            headerFusion: HeaderFusionMode.Materialize, includeMapping: true, expectedMemoryMappingSha256: mappingPin);
+    }
+    private enum HeaderFusionMode { None, Analyze, Materialize }
+
     /// <summary>Overlap latch writeback with the next header, retaining one
     /// transaction token. No change to iteration distance or completion bound.</summary>
     public Task<RamWritebackCandidate> PipelineRamWritebackAsync(HardwareMemoryBirRequest input,
@@ -62,6 +100,78 @@ public sealed partial class HardwareCompiler
         CancellationToken token = default) =>
         PipelineRamWritebackCoreAsync(input, store, hwirCheckpoint, selection, true, null, emitRtl, token,
             bindBirSchedule: true, bindSharedSchedule: selection != "dedicated", fullBirSchedule: true);
+
+    /// <summary>Check a shorter enabled-cycle placement against the exact dedicated parent.</summary>
+    public async Task<RamWritebackHeaderFusionAnalysis> AnalyzeRamWritebackHeaderFusionAsync(
+        HardwareMemoryBirRequest input, CompilerStageStore store, string hwirCheckpoint,
+        CancellationToken token = default)
+    {
+        var baseline = await PipelineRamWritebackCoreAsync(input, store, hwirCheckpoint, "dedicated",
+            true, null, false, token, bindBirSchedule: true, fullBirSchedule: true, headerFusion: HeaderFusionMode.Analyze)
+            .ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        if (baseline.Result.Candidate is null || baseline.Certificate is not { } certificate ||
+            baseline.HeaderFusionSchedule is not { } fused)
+            throw new InvalidDataException("Header-fusion analysis requires a validated pending-image baseline.");
+        return new(baseline.RequestSha256, baseline.SnapshotSha256, baseline.Plan,
+            certificate.InitiationInterval, fused);
+    }
+
+    /// <summary>Materialize the verified folded-header placement as an unpublished HWIR candidate.</summary>
+    public Task<RamWritebackCandidate> PipelineRamWritebackHeaderFusionAsync(HardwareMemoryBirRequest input,
+        CompilerStageStore store, string hwirCheckpoint, CancellationToken token = default) =>
+        PipelineRamWritebackCoreAsync(input, store, hwirCheckpoint, "dedicated", true, null, false, token,
+            bindBirSchedule: true, fullBirSchedule: true, headerFusion: HeaderFusionMode.Materialize);
+
+    /// <summary>Fold a dedicated header while retaining combinational lanes in the loop body.</summary>
+    public Task<RamWritebackCandidate> PipelineSharedRamWritebackHeaderFusionAsync(HardwareMemoryBirRequest input,
+        CompilerStageStore store, string hwirCheckpoint, string selection, CancellationToken token = default) =>
+        PipelineRamWritebackCoreAsync(input, store, hwirCheckpoint, selection, true, null, false, token,
+            bindBirSchedule: true, bindSharedSchedule: true, fullBirSchedule: true, headerFusion: HeaderFusionMode.Materialize);
+
+    /// <summary>Materialize the verified shared folded placement and its memory mapping.</summary>
+    public Task<RamWritebackCandidate> PipelineSharedRamWritebackHeaderFusionMappingAsync(HardwareMemoryBirRequest input,
+        CompilerStageStore store, string hwirCheckpoint, string selection, CancellationToken token = default) =>
+        PipelineRamWritebackCoreAsync(input, store, hwirCheckpoint, selection, true, null, false, token,
+            bindBirSchedule: true, bindSharedSchedule: true, fullBirSchedule: true,
+            headerFusion: HeaderFusionMode.Materialize, includeMapping: true);
+
+    /// <summary>Replay a folded-header candidate against its approved certificate and lowered HWIR.</summary>
+    public Task<RamWritebackCandidate> ReplayRamWritebackHeaderFusionAsync(HardwareMemoryBirRequest input,
+        CompilerStageStore store, string hwirCheckpoint, string expectedCertificateSha256,
+        string expectedLoweredHwirSha256, bool emitRtl, CancellationToken token = default) =>
+        ReplayRamWritebackHeaderFusionCoreAsync(input, store, hwirCheckpoint, "dedicated", false,
+            expectedCertificateSha256, expectedLoweredHwirSha256, emitRtl, token);
+
+    /// <summary>Replay the shared folded placement and require its exact certificate and HWIR.</summary>
+    public Task<RamWritebackCandidate> ReplaySharedRamWritebackHeaderFusionAsync(HardwareMemoryBirRequest input,
+        CompilerStageStore store, string hwirCheckpoint, string selection, string expectedCertificateSha256,
+        string expectedLoweredHwirSha256, bool emitRtl, CancellationToken token = default) =>
+        ReplayRamWritebackHeaderFusionCoreAsync(input, store, hwirCheckpoint, selection, true,
+            expectedCertificateSha256, expectedLoweredHwirSha256, emitRtl, token);
+
+    /// <summary>Replay the shared folded placement and bind its mapping before backend emission.</summary>
+    public Task<RamWritebackCandidate> ReplaySharedRamWritebackHeaderFusionMappingAsync(HardwareMemoryBirRequest input,
+        CompilerStageStore store, string hwirCheckpoint, string selection, string expectedCertificateSha256,
+        string expectedLoweredHwirSha256, string? mappingPin, bool emitRtl, CancellationToken token = default) =>
+        ReplayRamWritebackHeaderFusionCoreAsync(input, store, hwirCheckpoint, selection, true,
+            expectedCertificateSha256, expectedLoweredHwirSha256, emitRtl, token, includeMapping: true, mappingPin: mappingPin);
+
+    private Task<RamWritebackCandidate> ReplayRamWritebackHeaderFusionCoreAsync(HardwareMemoryBirRequest input,
+        CompilerStageStore store, string hwirCheckpoint, string selection, bool shared, string expectedCertificateSha256,
+        string expectedLoweredHwirSha256, bool emitRtl, CancellationToken token,
+        bool includeMapping = false, string? mappingPin = null)
+    {
+        RequireCertificatePin(expectedCertificateSha256);
+        if (expectedLoweredHwirSha256 is not { Length: 64 } || !expectedLoweredHwirSha256.All(char.IsAsciiHexDigitLower))
+            throw new InvalidDataException("A canonical lowered HWIR pin is required for folded-header replay.");
+        if (mappingPin is not null && !HardwareBuildSession.IsSha256(mappingPin))
+            throw new InvalidDataException("A canonical memory mapping pin is required.");
+        return PipelineRamWritebackCoreAsync(input, store, hwirCheckpoint, selection, true, expectedCertificateSha256,
+            emitRtl, token, bindBirSchedule: true, bindSharedSchedule: shared, expectedLoweredHwirSha256: expectedLoweredHwirSha256,
+            fullBirSchedule: true, headerFusion: HeaderFusionMode.Materialize, includeMapping: includeMapping,
+            expectedMemoryMappingSha256: mappingPin);
+    }
 
     public Task<RamWritebackCandidate> ReplayFullBirRamWritebackAsync(HardwareMemoryBirRequest input,
         CompilerStageStore store, string hwirCheckpoint, string selection, string expectedCertificateSha256,
@@ -125,7 +235,9 @@ public sealed partial class HardwareCompiler
     private async Task<RamWritebackCandidate> PipelineRamWritebackCoreAsync(HardwareMemoryBirRequest input,
         CompilerStageStore store, string hwirCheckpoint, string selection, bool certified,
         string? expectedCertificateSha256, bool emitRtl, CancellationToken token, bool bindBirSchedule = false,
-        bool bindSharedSchedule = false, string? expectedLoweredHwirSha256 = null, bool fullBirSchedule = false)
+        bool bindSharedSchedule = false, string? expectedLoweredHwirSha256 = null, bool fullBirSchedule = false,
+        HeaderFusionMode headerFusion = HeaderFusionMode.None, bool includeMapping = false,
+        string? expectedMemoryMappingSha256 = null)
     {
         string? opcode = selection == "dedicated" ? null : selection;
         if (string.IsNullOrEmpty(selection) || opcode is not null &&
@@ -169,6 +281,7 @@ public sealed partial class HardwareCompiler
             throw new InvalidDataException("Writeback requires the same enabled-edge and reset contract at latch and header.");
 
         var targets = ImmutableArray.CreateBuilder<string>();
+        var writtenBanks = new HashSet<int>();
         foreach (var bank in allocation.Banks)
         for (int i = 0; i < bank.Elements; i++)
         {
@@ -183,6 +296,7 @@ public sealed partial class HardwareCompiler
                 gate.Condition != pc || gate.WhenFalse != id)
                 throw new InvalidDataException("Only writes confined to the loop latch can be pipelined.");
             targets.Add(id);
+            writtenBanks.Add(bank.Ordinal);
         }
         if (targets.Count == 0) throw new InvalidDataException("No latch writes to pipeline.");
         var plan = new RamWritebackPlan(allocation.BirSha256, architecture, hwirCheckpoint, parent,
@@ -190,8 +304,9 @@ public sealed partial class HardwareCompiler
         // The parent architecture and HWIR pins already bind the selected units.
         var planPin = CompilerStageGraph.Hash(plan.Schema, plan);
         RamWritebackScheduleCertificate? certificate = null;
+        RamWritebackScheduleCertificate? headerFusionSchedule = null;
+        RamWritebackSchedule.VerifiedHeaderFusionPlacement? verifiedHeaderFusion = null;
         string? certificatePin = null;
-        int writebackDelay = plan.DelayEnabledEdges;
         if (certified)
         {
             if (bindSharedSchedule == allocation.Units.IsEmpty)
@@ -212,34 +327,76 @@ public sealed partial class HardwareCompiler
                 certificate = RamWritebackSchedule.Create(plan, interval, token);
                 RamWritebackSchedule.Verify(plan, interval, certificate, token);
             }
-            var placements = certificate.Schedule.Assignments.ToDictionary(a => a.OperationId, StringComparer.Ordinal);
-            var delays = placements.Values.Where(a => a.OperationId.StartsWith("capture:", StringComparison.Ordinal))
-                .Select(a => checked(placements["commit:" + a.OperationId["capture:".Length..]].StartCycle - a.StartCycle))
-                .Distinct().ToArray();
-            if (delays is not [1])
-                throw new InvalidDataException("The writeback materializer requires one enabled edge from capture to commit.");
-            writebackDelay = delays[0];
             string certificateSchema = fullBirSchedule
                 ? (bindSharedSchedule ? "circuitweave.ram-writeback-certificate/v4" : "circuitweave.ram-writeback-certificate/v5") :
                 bindSharedSchedule ? "circuitweave.ram-writeback-certificate/v3" :
                 bindBirSchedule ? "circuitweave.ram-writeback-certificate/v2" : "circuitweave.ram-writeback-certificate/v1";
             certificatePin = CompilerStageGraph.Hash(certificateSchema,
                 new { RequestSha256 = request, SnapshotSha256 = snapshot, Selection = selection, Certificate = certificate });
-            if (expectedCertificateSha256 is not null && certificatePin != expectedCertificateSha256)
+            if (headerFusion != HeaderFusionMode.Materialize &&
+                expectedCertificateSha256 is not null && certificatePin != expectedCertificateSha256)
                 throw new InvalidDataException("Writeback certificate does not match the retained replay pin.");
             if (fullBirSchedule)
                 VerifyWritebackController(loop, lookup, token);
+            if (headerFusion != HeaderFusionMode.None)
+            {
+                headerFusionSchedule = RamWritebackSchedule.AnalyzeHeaderFusion(plan, reference, allocation, token);
+                verifiedHeaderFusion = RamWritebackSchedule.VerifiedHeaderFusionPlacement.Verify(
+                    plan, reference, allocation, headerFusionSchedule, token);
+                if (headerFusion == HeaderFusionMode.Materialize)
+                {
+                    var fused = verifiedHeaderFusion.Certificate;
+                    RamWritebackSchedule.RequirePendingImagePlacement(fused, writtenBanks, token);
+                    string foldedSchema = bindSharedSchedule
+                        ? "circuitweave.ram-writeback-certificate/v8" : "circuitweave.ram-writeback-certificate/v6";
+                    certificatePin = CompilerStageGraph.Hash(foldedSchema,
+                        new { RequestSha256 = request, SnapshotSha256 = snapshot, Selection = selection, Certificate = fused });
+                    if (expectedCertificateSha256 is not null && certificatePin != expectedCertificateSha256)
+                        throw new InvalidDataException("Folded-header certificate does not match the retained replay pin.");
+                }
+            }
         }
-        var validation = LowerWriteback(original.Design, module, lookup, plan, writebackDelay, bindBirSchedule, token);
+        var validation = LowerWriteback(original.Design, module, lookup, plan, certificate, writtenBanks,
+            bindBirSchedule, token);
+        if (headerFusion == HeaderFusionMode.Materialize)
+        {
+            if (validation.Validated is not { } pendingImage || verifiedHeaderFusion is not { } placement)
+                throw new InvalidDataException("Folded-header lowering requires a validated pending-image baseline and placement.");
+            validation = RamWritebackHeaderFusion.Lower(pendingImage, placement, token);
+            certificate = placement.Certificate;
+        }
         if (certified && validation.Validated is { } lowered &&
             (original.TransactionFsm is not { } originalTiming || lowered.TransactionFsm != originalTiming))
             throw new InvalidDataException("Writeback lowering changed the admitted transaction timing or handshake.");
         var invocation = Guid.NewGuid();
-        var outcome = await clocked.CompileAsync(new(validation, emitRtl)
+        var outcome = await clocked.CompileAsync(new(validation, emitRtl && !includeMapping)
             { ExpectedHwirSha256 = expectedLoweredHwirSha256 }, token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
+        byte[]? mapping = null;
+        string? mappingSha256 = null;
+        if (includeMapping && outcome.Candidate is { } mappedCandidate)
+        {
+            if (certificate is null || certificatePin is null)
+                throw new InvalidDataException("A RAM mapping requires the verified writeback certificate.");
+            // Validate the mapping against the same frozen HWIR used for emission.
+            // If mapping fails, there is no complete v7 stage to send to the backend.
+            mapping = RamWritebackMemoryMapping.Encode(reference, allocation, mappedCandidate.OpenDesign().Design,
+                plan, planPin, certificate, certificatePin, request, snapshot, mappedCandidate.HwirSha256, selection, token);
+            mappingSha256 = Convert.ToHexStringLower(SHA256.HashData(mapping));
+            token.ThrowIfCancellationRequested();
+            if (expectedMemoryMappingSha256 is not null && mappingSha256 != expectedMemoryMappingSha256)
+                throw new InvalidDataException("Memory mapping does not match the retained replay pin.");
+            if (emitRtl)
+                outcome = await clocked.EmitAsync(mappedCandidate, token).ConfigureAwait(false);
+        }
+        token.ThrowIfCancellationRequested();
+        if (headerFusion == HeaderFusionMode.Materialize &&
+            outcome is not ({ Outcome: CompilerOutcome.CandidateOnly, Candidate: not null } or
+                { Outcome: CompilerOutcome.BackendFailed, PartialHwir: not null }))
+            return new(plan, planPin, invocation, request, snapshot, outcome);
         return new(plan, planPin, invocation, request, snapshot, outcome)
-        { Certificate = certificate, CertificateSha256 = certificatePin };
+        { Certificate = certificate, CertificateSha256 = certificatePin, HeaderFusionSchedule = headerFusionSchedule,
+            MemoryMapping = mapping, MemoryMappingSha256 = mappingSha256 };
     }
 
     private static bool SameWritebackControl(HwRegisterNode first, HwRegisterNode second) =>
@@ -318,11 +475,14 @@ public sealed partial class HardwareCompiler
     }
 
     private static HwValidationResult LowerWriteback(HwDesign design, HwModule module,
-        Dictionary<string, HwNode> lookup, RamWritebackPlan plan, int delayEnabledEdges,
-        bool bindBirSchedule, CancellationToken token)
+        Dictionary<string, HwNode> lookup, RamWritebackPlan plan, RamWritebackScheduleCertificate? certificate,
+        IReadOnlySet<int> writtenBanks, bool bindBirSchedule, CancellationToken token)
     {
-        if (delayEnabledEdges != 1)
-            throw new InvalidDataException("The writeback materializer supports one pending register stage.");
+        token.ThrowIfCancellationRequested();
+        if (certificate is not null)
+            RamWritebackSchedule.RequirePendingImagePlacement(certificate, writtenBanks, token);
+        else if (bindBirSchedule)
+            throw new InvalidDataException("BIR-bound lowering requires a verified writeback certificate.");
         var targets = plan.Registers.ToHashSet(StringComparer.Ordinal);
         string Read(string id) => targets.Contains(id) ? "cw_wb_visible_" + id : id;
         const string pending = "cw_wb_pending";

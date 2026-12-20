@@ -5,6 +5,14 @@ namespace CircuitWeave.Visualization.Export;
 public interface IHardwareGraphProjector
 {
     StudioGraphSnapshot Project(HwDesign design, string projectId, string title);
+
+    StudioGraphSnapshot Project(HwDesign design, string projectId, string title, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var graph = Project(design, projectId, title);
+        token.ThrowIfCancellationRequested();
+        return graph;
+    }
 }
 
 public interface IStudioArtifactBundleExporter

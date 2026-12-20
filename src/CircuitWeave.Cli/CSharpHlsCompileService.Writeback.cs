@@ -6,9 +6,19 @@ namespace CircuitWeave.Cli;
 public sealed partial class CSharpHlsCompileService
 {
     private static CSharpHlsCompileResponse WritebackStageResponse(RamWritebackCandidate written,
-        CompilerStep stop, string image, string source, bool birBound, string? selection, bool fullBir)
+        CompilerStep stop, string image, string source, bool birBound, string? selection, bool fullBir, bool headerFusion, bool mapping,
+        CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         var result = written.Result;
+        if (headerFusion && result is not ({ Outcome: CompilerOutcome.CandidateOnly, Candidate: not null } or
+            { Outcome: CompilerOutcome.BackendFailed, PartialHwir: not null }))
+        {
+            string message = result.Diagnostics.IsDefaultOrEmpty
+                ? "Folded-header lowering did not produce validated HWIR."
+                : result.Diagnostics[0].Message;
+            throw new InvalidDataException(message);
+        }
         var candidate = result.Candidate ?? result.PartialHwir;
         byte[]? hwir = candidate?.CopyHwir();
         byte[]? rtl = result.Candidate?.CopyRtl();
@@ -18,12 +28,20 @@ public sealed partial class CSharpHlsCompileService
             throw new InvalidDataException("Certified writeback differs from the requested stage.");
         if ((long)(hwir?.Length ?? 0) + (rtl?.Length ?? 0) > 5 * 1024 * 1024)
             throw new InvalidDataException("Certified writeback exceeds the stage result budget.");
+        string version = (fullBir, mapping, headerFusion, selection) switch
+        {
+            (true, true, _, "dedicated") => "v7",
+            (true, true, _, _) => "v9",
+            (true, false, true, "dedicated") => "v6",
+            (true, false, true, _) => "v8",
+            (true, false, false, "dedicated") => "v5",
+            (true, false, false, _) => "v4",
+            (_, _, _, not null) => "v3",
+            _ => birBound ? "v2" : "v1"
+        };
         var payload = new
         {
-            schema = fullBir
-                ? (selection == "dedicated" ? "circuitweave.ram-writeback-stage-result/v5" : "circuitweave.ram-writeback-stage-result/v4") :
-                selection is not null ? "circuitweave.ram-writeback-stage-result/v3" :
-                birBound ? "circuitweave.ram-writeback-stage-result/v2" : "circuitweave.ram-writeback-stage-result/v1",
+            schema = "circuitweave.ram-writeback-stage-result/" + version,
             status = result.Outcome.ToString(),
             stage = result.Outcome == CompilerOutcome.BackendFailed ? "Hwir" : stop.ToString(),
             written.Invocation,
@@ -47,13 +65,37 @@ public sealed partial class CSharpHlsCompileService
         string json = JsonSerializer.Serialize(payload, JsonSerializerOptions.Web);
         if (selection is not null)
         {
-            var selectedPayload = System.Text.Json.Nodes.JsonNode.Parse(json)!.AsObject();
-            selectedPayload["selection"] = selection;
-            json = selectedPayload.ToJsonString(JsonSerializerOptions.Web);
+            if (mapping)
+            {
+                if (written.MemoryMapping is not { } mappingBytes || written.MemoryMappingSha256 is null)
+                    throw new InvalidDataException("Missing certified memory mapping.");
+                var digest = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(mappingBytes));
+                if (digest != written.MemoryMappingSha256)
+                    throw new InvalidDataException("Memory mapping differs from its pin.");
+                using var document = JsonDocument.Parse(json);
+                using var buffer = new MemoryStream();
+                using var writer = new Utf8JsonWriter(buffer);
+                writer.WriteStartObject();
+                foreach (var property in document.RootElement.EnumerateObject()) property.WriteTo(writer);
+                writer.WriteString("selection", selection);
+                writer.WritePropertyName("memoryMapping");
+                writer.WriteRawValue(mappingBytes);
+                writer.WriteString("memoryMappingSha256", digest);
+                writer.WriteEndObject();
+                writer.Flush();
+                json = System.Text.Encoding.UTF8.GetString(buffer.GetBuffer(), 0, checked((int)buffer.Length));
+            }
+            else
+            {
+                var selectedPayload = System.Text.Json.Nodes.JsonNode.Parse(json)!.AsObject();
+                selectedPayload["selection"] = selection;
+                json = selectedPayload.ToJsonString(JsonSerializerOptions.Web);
+            }
             if (System.Text.Encoding.UTF8.GetByteCount(json) >
                 8 * 1024 * 1024 - System.Text.Encoding.UTF8.GetByteCount(Environment.NewLine))
                 throw new InvalidDataException("Writeback exceeds the stage result envelope.");
         }
+        token.ThrowIfCancellationRequested();
         return new(result.Outcome, json, result.Outcome != CompilerOutcome.CandidateOnly);
     }
 }

@@ -167,8 +167,9 @@ internal static class CSharpHlsPublicationService
             !CSharpHlsCompileService.Digest(companionSha256) || invocation == Guid.Empty)
             throw new InvalidDataException("Missing compilation identity.");
         var indexArtifact = publication.Supplements?.SingleOrDefault(a => a.Id == "csharp-hls-design-index");
-        var index = indexArtifact is null ? null : CSharpHlsDesignIndexCodecV1.Parse(indexArtifact.Bytes);
-        string? indexSha256 = indexArtifact is null ? null : CSharpHlsDesignIndexCodecV1.Sha256(indexArtifact.Bytes);
+        byte[]? indexBytes = indexArtifact?.Bytes.ToArray();
+        var index = indexBytes is null ? null : CSharpHlsDesignIndexCodecV1.Parse(indexBytes);
+        string? indexSha256 = indexBytes is null ? null : CSharpHlsDesignIndexCodecV1.Sha256(indexBytes);
         return new StudioSnapshotPublisher().PublishWithResultAsync(publication, Path.GetFullPath(workspace),
             (receipt, artifacts) =>
             {

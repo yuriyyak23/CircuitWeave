@@ -33,6 +33,14 @@ public sealed record FixedBindingReport(string ArchitectureStageSha256, string S
     [System.Text.Json.Serialization.JsonIgnore]
     internal string? AdmittedBirSha256 { get; init; }
 
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal string? HwirSha256 { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal string? InstancePathId { get; init; }
+
+    public byte[] EncodeCompositionV4(string requestSha256, string snapshotSha256, string birSha256) =>
+        FixedCompositionMapping.EncodeV4(this, requestSha256, snapshotSha256, birSha256);
+
     public byte[] EncodeCompositionV3(string requestSha256, string snapshotSha256, string birSha256) =>
         FixedCompositionMapping.Encode(this, requestSha256, snapshotSha256, birSha256);
 
@@ -60,6 +68,95 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
     internal ImmutableDictionary<string, string> PhysicalAliases { get; init; } =
         ImmutableDictionary<string, string>.Empty;
     internal string PhysicalNode(string logical) => PhysicalAliases.GetValueOrDefault(logical, logical);
+
+    // Check the report against the frozen, admitted materialization. Canonical serialization
+    // may reorder declarations, and CSE or conditional steering may share a physical node.
+    internal void ValidateMaterialization(HwDesign design, FixedBindingReport report, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (design.Modules is not [{ Contract.Kind: HwModuleKind.Clocked, Instances.Count: 0 } module])
+            throw new InvalidDataException("Fixed bindings require one standalone clocked module.");
+        if (module.Id != design.TopModule || module.Contract.Timing.LatencyCycles != report.LatencyEnabledEdges ||
+            module.Contract.Timing.InitiationInterval != report.InitiationIntervalEnabledEdges)
+            throw new InvalidDataException("Materialized fixed-pipeline identity or timing differs from the binding report.");
+        var nodes = module.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
+        var ports = module.Ports.ToDictionary(p => p.Name, StringComparer.Ordinal);
+        if (module.Contract.Reset?.Signal != report.Reset || module.Contract.Timing.ClockDomain != report.Clock ||
+            !ports.TryGetValue(report.Enable, out var enable) || enable.Direction != HwPortDirection.Input ||
+            enable.Type.Width != 1)
+            throw new InvalidDataException("Materialized fixed-pipeline controls differ from the binding report.");
+        // Compare against the exact rewritten nodes installed by Emit. Source operations
+        // may alias a representative, and lowering may also introduce auxiliary nodes.
+        var expectedLogic = Constants.Cast<HwNode>().Concat(Operations).Concat(RomReads).Concat(Multiplexers)
+            .ToDictionary(n => n.Id, StringComparer.Ordinal);
+        static bool SameLogic(HwNode expected, HwNode actual) => (expected, actual) switch
+        {
+            (HwConstantNode e, HwConstantNode a) => e == a,
+            (HwOperationNode e, HwOperationNode a) => e.Id == a.Id && e.Opcode == a.Opcode &&
+                e.ResultType == a.ResultType && e.Overflow == a.Overflow && e.Faults == a.Faults &&
+                e.Origin == a.Origin && e.Operands.SequenceEqual(a.Operands, StringComparer.Ordinal),
+            (HwRomReadNode e, HwRomReadNode a) => e.Id == a.Id && e.Address == a.Address &&
+                e.ResultType == a.ResultType && e.Origin == a.Origin && e.Words.SequenceEqual(a.Words),
+            (HwMuxNode e, HwMuxNode a) => e.Id == a.Id && e.Condition == a.Condition &&
+                e.WhenTrue == a.WhenTrue && e.WhenFalse == a.WhenFalse &&
+                e.ResultType == a.ResultType && e.Origin == a.Origin,
+            _ => false
+        };
+        if (module.Nodes.Count(n => n is HwConstantNode or HwOperationNode or HwRomReadNode or HwMuxNode) != expectedLogic.Count)
+            throw new InvalidDataException("Materialized logic inventory differs from the fixed plan.");
+        foreach (var expected in expectedLogic.Values)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!nodes.TryGetValue(expected.Id, out var actual) || !SameLogic(expected, actual))
+                throw new InvalidDataException("Materialized logic differs from the fixed plan: " + expected.Id);
+        }
+        foreach (var binding in report.Operations)
+        {
+            token.ThrowIfCancellationRequested();
+            if (binding.PhysicalNode != PhysicalNode(binding.LogicalValue) ||
+                !nodes.TryGetValue(binding.PhysicalNode, out var node) ||
+                node is not (HwOperationNode or HwMuxNode or HwRomReadNode))
+                throw new InvalidDataException("A scheduled physical operation is missing from materialized HWIR.");
+        }
+        if (report.Forwarding.Length != Registers.Length)
+            throw new InvalidDataException("Materialized forwarding inventory differs from the binding report.");
+        for (int i = 0; i < Registers.Length; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var expected = Registers[i];
+            var binding = report.Forwarding[i];
+            var reg = expected.Register;
+            if (binding.Id != reg.Id || binding.SourceValue != expected.SourceValue || binding.Boundary != expected.Boundary ||
+                binding.NextValue != reg.NextValue || binding.Width != reg.Type.Width || binding.ResetBits != reg.Reset?.Value ||
+                !nodes.TryGetValue(reg.Id, out var actual) || actual is not HwRegisterNode materialized ||
+                materialized.Type != reg.Type || materialized.Clock != reg.Clock || materialized.Clock != report.Clock ||
+                materialized.NextValue != reg.NextValue || materialized.Enable != reg.Enable || materialized.Enable != report.Enable ||
+                materialized.Reset != reg.Reset || materialized.Reset?.Signal != report.Reset ||
+                materialized.EnablePolicy != reg.EnablePolicy || materialized.InitialValue != reg.InitialValue)
+                throw new InvalidDataException("A materialized forwarding register differs from its fixed binding.");
+        }
+        if (report.OutputValues.Length != Outputs.Length || report.Roots.Length != Outputs.Length)
+            throw new InvalidDataException("Materialized output inventory differs from the admitted roots.");
+        var expectedOutputs = Outputs.Select(o => o.OutputPort).ToHashSet(StringComparer.Ordinal);
+        if (design.Toolchain.HardwareLanguageProfile == HwClockedProfiles.FixedPipeline)
+            expectedOutputs.Add(HwClockedProfiles.ValidOutput);
+        if (!expectedOutputs.SetEquals(module.Ports.Where(p => p.Direction == HwPortDirection.Output).Select(p => p.Name)) ||
+            !expectedOutputs.SetEquals(module.Nodes.OfType<HwOutputDriveNode>().Select(d => d.OutputPort)))
+            throw new InvalidDataException("Materialized output ports or drivers differ from the fixed-pipeline interface.");
+        for (int i = 0; i < Outputs.Length; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var output = Outputs[i];
+            var root = report.Roots[i];
+            if (root.Interface.Output.Name != output.OutputPort || root.OutputDriver != output.Id ||
+                root.OutputSignal != output.Value || report.OutputValues[i] != output.Value ||
+                !ports.TryGetValue(output.OutputPort, out var port) || port != root.Interface.Output ||
+                port.Direction != HwPortDirection.Output || !nodes.TryGetValue(output.Id, out var node) ||
+                node is not HwOutputDriveNode driver || driver.OutputPort != output.OutputPort || driver.Value != output.Value ||
+                module.Nodes.OfType<HwOutputDriveNode>().Count(d => d.OutputPort == output.OutputPort) != 1)
+                throw new InvalidDataException("A materialized output differs from its admitted root binding.");
+        }
+    }
 
     public ImmutableArray<HwRomReadNode> RomReads { get; init; } = [];
     public ImmutableArray<HwMuxNode> Multiplexers { get; init; } = [];

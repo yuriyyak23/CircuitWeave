@@ -8,8 +8,12 @@ namespace CircuitWeave.Visualization.Export;
 /// </summary>
 public sealed class HwirStudioGraphProjector : IHardwareGraphProjector
 {
-    public StudioGraphSnapshot Project(HwDesign design, string projectId, string title)
+    public StudioGraphSnapshot Project(HwDesign design, string projectId, string title) =>
+        Project(design, projectId, title, default);
+
+    public StudioGraphSnapshot Project(HwDesign design, string projectId, string title, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(design);
         if (design.SchemaVersion != CircuitWeaveContractVersions.Hwir)
             throw new StudioVisualizationException("Unsupported HWIR schema.");
@@ -33,6 +37,7 @@ public sealed class HwirStudioGraphProjector : IHardwareGraphProjector
         Dictionary<string, StudioGraphEdge> edges = new Dictionary<string, StudioGraphEdge>(StringComparer.Ordinal);
         void Node(StudioGraphNode node)
         {
+            token.ThrowIfCancellationRequested();
             if (!nodes.TryAdd(node.Id, node))
                 throw new StudioVisualizationException("Duplicate Studio graph node: " + node.Id);
         }
@@ -46,6 +51,7 @@ public sealed class HwirStudioGraphProjector : IHardwareGraphProjector
 
         foreach (HwModule? module in design.Modules.OrderBy(m => m.Id, StringComparer.Ordinal))
         {
+            token.ThrowIfCancellationRequested();
             string moduleNodeId = "module:" + module.Id;
             Node(new StudioGraphNode(moduleNodeId, module.Name, StudioGraphNodeKind.Module,
                 null, null, Source(module.Origin), Props(module.Origin, module.ArchitecturalTags)));
@@ -53,6 +59,7 @@ public sealed class HwirStudioGraphProjector : IHardwareGraphProjector
 
         foreach (HwModule? module in design.Modules.OrderBy(m => m.Id, StringComparer.Ordinal))
         {
+            token.ThrowIfCancellationRequested();
             if (module.Ports is null || module.Nodes is null || module.Instances is null)
                 throw new StudioVisualizationException("Null HWIR port/node/instance collection.");
             Dictionary<string, string> signals = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -60,6 +67,7 @@ public sealed class HwirStudioGraphProjector : IHardwareGraphProjector
             Dictionary<string, HwPortContract> portsByName = new(StringComparer.Ordinal);
             foreach (HwPortContract? port in module.Ports.OrderBy(p => p.Name, StringComparer.Ordinal))
             {
+                token.ThrowIfCancellationRequested();
                 if (port is null || string.IsNullOrWhiteSpace(port.Name) ||
                     port.Type is null || port.Type.Width <= 0 ||
                     port.Type.Width > 1_000_000)
@@ -83,6 +91,7 @@ public sealed class HwirStudioGraphProjector : IHardwareGraphProjector
             // HWIR v0.1 permits instances in either Nodes or Instances; duplicates must agree.
             foreach (HwInstanceNode? inst in module.Instances.Concat(module.Nodes.OfType<HwInstanceNode>()))
             {
+                token.ThrowIfCancellationRequested();
                 if (inst is null || string.IsNullOrWhiteSpace(inst.Id) ||
                     string.IsNullOrWhiteSpace(inst.ModuleReference))
                     throw new StudioVisualizationException("Invalid HWIR instance.");
@@ -100,6 +109,7 @@ public sealed class HwirStudioGraphProjector : IHardwareGraphProjector
             foreach (HwNode? node in module.Nodes.Where(n => n is not HwInstanceNode)
                          .OrderBy(n => n.Id, StringComparer.Ordinal))
             {
+                token.ThrowIfCancellationRequested();
                 if (node is null || string.IsNullOrWhiteSpace(node.Id))
                     throw new StudioVisualizationException("Invalid HWIR node.");
                 string id = $"hwir:{module.Id}:{node.Id}";
@@ -141,6 +151,7 @@ public sealed class HwirStudioGraphProjector : IHardwareGraphProjector
             // absent rather than becoming fabricated implicit nets.
             foreach (HwNode? node in module.Nodes.Where(n => n is not HwInstanceNode))
             {
+                token.ThrowIfCancellationRequested();
                 string to = $"hwir:{module.Id}:{node.Id}";
                 if (node is HwChannelNode channel)
                 {
@@ -181,6 +192,7 @@ public sealed class HwirStudioGraphProjector : IHardwareGraphProjector
                 };
                 foreach ((string? signal, string? label, StudioGraphEdgeKind kind) in references)
                 {
+                    token.ThrowIfCancellationRequested();
                     if (signals.TryGetValue(signal, out string? from))
                         Edge(new($"ref:{module.Id}:{node.Id}:{label}", from, to, kind, label));
                 }
@@ -190,6 +202,7 @@ public sealed class HwirStudioGraphProjector : IHardwareGraphProjector
 
             foreach (HwInstanceNode? inst in instantiated.Values.OrderBy(i => i.Id, StringComparer.Ordinal))
             {
+                token.ThrowIfCancellationRequested();
                 string id = $"instance:{module.Id}:{inst.Id}";
                 bool internalTarget = modulesById.TryGetValue(inst.ModuleReference, out HwModule? child);
                 if (internalTarget && inst.IpBindingId is not null ||
@@ -207,6 +220,7 @@ public sealed class HwirStudioGraphProjector : IHardwareGraphProjector
                         throw new StudioVisualizationException("Invalid or oversized external IP port mapping.");
                     foreach (var (pin, local) in inst.PortConnections)
                     {
+                        token.ThrowIfCancellationRequested();
                         if (string.IsNullOrWhiteSpace(pin) || string.IsNullOrWhiteSpace(local) ||
                             !signals.TryGetValue(local, out string? signal) ||
                             !properties.TryAdd("externalPort:" + pin, signal))
@@ -231,6 +245,7 @@ public sealed class HwirStudioGraphProjector : IHardwareGraphProjector
                         throw new StudioVisualizationException("Incomplete internal instance port mapping.");
                     foreach (HwPortContract? port in child.Ports.OrderBy(p => p.Name, StringComparer.Ordinal))
                     {
+                        token.ThrowIfCancellationRequested();
                         if (!inst.PortConnections.TryGetValue(port.Name, out string? local) || !signals.TryGetValue(local, out string? signal))
                             throw new StudioVisualizationException("Unresolved internal instance port mapping.");
                         if (!signalTypes.TryGetValue(local, out var localType) ||
@@ -264,6 +279,7 @@ public sealed class HwirStudioGraphProjector : IHardwareGraphProjector
         int visited = 0;
         while (roots.TryDequeue(out string? current))
         {
+            token.ThrowIfCancellationRequested();
             visited++;
             foreach (string childId in children[current])
                 if (--incoming[childId] == 0)
@@ -272,6 +288,7 @@ public sealed class HwirStudioGraphProjector : IHardwareGraphProjector
         if (visited != moduleIds.Count)
             throw new StudioVisualizationException("Cyclic HWIR module containment.");
 
+        token.ThrowIfCancellationRequested();
         return new(
             StudioVisualizationSchemas.Graph, projectId, "module:" + design.TopModule,
             title, nodes.Values.OrderBy(n => n.Id, StringComparer.Ordinal).ToArray(),

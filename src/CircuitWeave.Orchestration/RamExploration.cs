@@ -183,10 +183,57 @@ public static class RamStructuralComparison
         ImmutableArray<string> priorities, Dictionary<string, int> columns)
     {
         var rows = report.StructuralRows;
-        if (rows.IsDefault || report.Variants.IsDefault || rows.Length != report.Variants.Length ||
+        if (rows.IsDefault || report.Variants.IsDefault || report.Infeasible.IsDefault ||
+            rows.Length != report.Variants.Length ||
             !HardwareBuildSession.IsSha256(report.BirSha256))
             throw new InvalidDataException("Incomplete RAM comparison.");
-        var front = Pareto(rows).Selections.ToHashSet(StringComparer.Ordinal);
+        var requested = report.RequestedSelections;
+        int baseCount = RamExplorationCapabilities.Current.BaseSelections.Length;
+        if (requested.IsDefaultOrEmpty || requested.Length > RamCapacitySearch.MaximumPairs + baseCount ||
+            requested.Distinct(StringComparer.Ordinal).Count() != requested.Length ||
+            (long)rows.Length + report.Infeasible.Length != requested.Length)
+            throw new InvalidDataException("Incomplete RAM selection inventory.");
+        if (report.Intent is { } intent)
+        {
+            if (report.Budget != intent.OperatorBudget || report.Search is not null ||
+                !requested.SequenceEqual(intent.Selections()))
+                throw new InvalidDataException("RAM inventory differs from the applied intent.");
+        }
+        else
+        {
+            // Legacy requests always prepend the base implementations to
+            // the caller's distinct channel pairs. Explicit pairs retain caller order.
+            var pairs = requested.Skip(baseCount).ToArray();
+            if (pairs.Length == 0 || !HardwareCompiler.ValidRamVariantCapacities(pairs) ||
+                !requested.SequenceEqual(HardwareCompiler.RamVariantSelections(pairs)) ||
+                report.Search is { } search && (!search.Valid ||
+                    !pairs.SequenceEqual(search.Policies())))
+                throw new InvalidDataException("RAM inventory differs from the legacy request.");
+        }
+        var positions = requested.Select((selection, index) => (selection, index))
+            .ToDictionary(item => item.selection, item => item.index, StringComparer.Ordinal);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        void CheckOrder(IEnumerable<string> selections)
+        {
+            int previous = -1;
+            foreach (var selection in selections)
+            {
+                if (selection is null || !positions.TryGetValue(selection, out int index) ||
+                    index <= previous || !seen.Add(selection))
+                    throw new InvalidDataException("RAM outcomes do not partition the requested selections in order.");
+                previous = index;
+            }
+        }
+        if (rows.Any(row => row is null) || report.Infeasible.Any(item => item is null))
+            throw new InvalidDataException("Missing RAM outcome.");
+        CheckOrder(rows.Select(row => row.Selection));
+        CheckOrder(report.Infeasible.Select(item => item.Selection));
+        var actual = Pareto(rows);
+        if (report.Pareto is not { } claimed || claimed.Objectives.IsDefault || claimed.Selections.IsDefault ||
+            claimed.Direction != actual.Direction || !claimed.Objectives.SequenceEqual(actual.Objectives) ||
+            !claimed.Selections.SequenceEqual(actual.Selections))
+            throw new InvalidDataException("RAM frontier differs from the structural rows.");
+        var front = actual.Selections.ToHashSet(StringComparer.Ordinal);
         foreach (var (row, variant) in rows.Zip(report.Variants))
             if (variant is null || variant.Selection != row.Selection || variant.BirSha256 != report.BirSha256 ||
                 variant.BirCheckpointSha256 != report.BirCheckpointSha256 || variant.Metrics != row.Metrics ||
@@ -202,7 +249,7 @@ public static class RamStructuralComparison
     public static void ValidateRankedSelection(ImmutableArray<RamStructuralRow> rows,
         ImmutableArray<string> priorities, RamStructuralPareto claimed, RamVariantCheckpoint selected)
     {
-        if (rows.IsDefaultOrEmpty || rows.Length > RamCapacitySearch.MaximumPairs + 3 ||
+        if (rows.IsDefaultOrEmpty || rows.Length > RamCapacitySearch.MaximumPairs + RamExplorationCapabilities.Current.BaseSelections.Length ||
             claimed is null || claimed.Objectives.IsDefault || claimed.Selections.IsDefault || selected is null)
             throw new InvalidDataException("Missing ranked inventory.");
         var columns = ValidatePriorities(priorities);
@@ -269,7 +316,7 @@ public static class RamStructuralComparison
         if (!derived.SharedUnits.SequenceEqual(certificate.SharedUnits) ||
             derived != (certificate with { SharedUnits = derived.SharedUnits }))
             throw new InvalidDataException("RAM control certificate differs from physical bindings.");
-        return Measure(selection, design.Design.Modules.Single(), plan, derived, timing);
+        return Measure(selection, design.Design, plan, derived, timing);
     }
 
     /// <summary>Reconstruct a structural row from an issued, unpublished physical
@@ -280,16 +327,19 @@ public static class RamStructuralComparison
         token.ThrowIfCancellationRequested();
         var (candidate, design) = result.OpenClockedPublication(request, snapshot);
         if (result.Profile.Allocation is not { } plan || result.Profile.LoopBound is not { } witness ||
-            candidate.TransactionTiming is not { } timing || design.Design.Modules is not [var module])
+            candidate.TransactionTiming is not { } timing)
             throw new InvalidDataException("Expected a complete physical RAM candidate.");
-        var row = Measure(plan.Opcode ?? "dedicated", module, plan, witness, timing);
+        var row = Measure(plan.Opcode ?? "dedicated", design.Design, plan, witness, timing);
         token.ThrowIfCancellationRequested();
         return row;
     }
 
-    internal static RamStructuralRow Measure(string selection, HwModule module, RamAllocationPlan plan,
+    internal static RamStructuralRow Measure(string selection, HwDesign design, RamAllocationPlan plan,
         RamControlBinding binding, TransactionFsmTiming timing)
     {
+        if (design.Modules is not [var module] || string.IsNullOrWhiteSpace(design.TopModule) ||
+            module.Id != design.TopModule || module.Instances.Count != 0 || module.Nodes.OfType<HwInstanceNode>().Any())
+            throw new InvalidDataException("RAM lineage requires a single top-level module without child instances.");
         if (selection != (plan.Opcode ?? "dedicated") || !plan.MatchesLoop(binding.Loop) ||
             !plan.TryReservations(out var reservations) || module.Contract?.Timing is not { } contract ||
             timing.MaximumEnabledEdges != plan.MaximumEnabledEdges(binding.Loop.MaximumEnabledEdges) ||

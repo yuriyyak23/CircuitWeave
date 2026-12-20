@@ -152,6 +152,12 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                     RamSourceSpan? span = origin is not null && sourceHashes.TryGetValue(origin.Path, out string? hash)
                         ? new(origin.Path, origin.Start, origin.Length, hash) : null;
                     Add(instruction.Result, instruction.Opcode.ToString(), TypeIdentity(instruction.Type), span, null, false);
+                    result[^1] = result[^1] with
+                    {
+                        ScalarOperands = [.. instruction.Operands],
+                        ScalarConstantBits = instruction.ConstantBits,
+                        ScalarConversion = instruction.ConversionKind?.ToString()
+                    };
                     continue;
                 }
                 var effect = order.Effects[position];
@@ -203,12 +209,24 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             }
         }
 
+        // Match the physical cw_phi_<ordinal> naming in TransactionFsmMaterializer.
+        // IDs are globally unique in the checked transaction boundary.
+        var argumentOrdinals = new Dictionary<string, (string Block, int Ordinal)>(StringComparer.Ordinal);
+        int ordinal = 0;
+        foreach (var argument in program.Boundary.Body.BlockArguments)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!argumentOrdinals.TryAdd(argument.Id, (argument.BlockId, ordinal++)))
+                throw new InvalidDataException("Duplicate scalar block argument in transaction BIR.");
+        }
         var definitions = PhaseDefinitions(program, token);
         var transfers = ImmutableArray.CreateBuilder<RamPhaseTransfer>();
         foreach (var phase in phases.OrderBy(phase => phase.Phase))
         foreach (var argument in program.Arguments[phase.Block].OrderBy(argument => argument.Id, StringComparer.Ordinal))
         {
             token.ThrowIfCancellationRequested();
+            if (!argumentOrdinals.TryGetValue(argument.Id, out var identity) || identity.Block != phase.Block)
+                throw new InvalidDataException("Block argument differs from its checked physical identity.");
             var incoming = predecessors[phase.Block];
             if (argument.IncomingByPredecessor.Count != incoming.Count ||
                 incoming.Any(prior => !argument.IncomingByPredecessor.ContainsKey(prior.Block)))
@@ -220,7 +238,10 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 if (!definitions[prior.Block].TryGetValue(value, out int? order))
                     throw new InvalidDataException("Block argument references an unavailable predecessor value.");
                 if (transfers.Count >= 16384) throw new InvalidDataException("Phase transfers exceed the supported bound.");
-                transfers.Add(new(prior.Phase, order, phase.Phase, argument.Id, value));
+                transfers.Add(new(prior.Phase, order, phase.Phase, argument.Id, value)
+                {
+                    ArgumentOrdinal = identity.Ordinal
+                });
             }
         }
         return transfers.ToImmutable();
@@ -275,9 +296,53 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 !definitions[phase.Block].TryGetValue(condition, out int? order))
                 throw new InvalidDataException("Conditional terminator has an unavailable predicate or target.");
             if (branches.Count >= 16384) throw new InvalidDataException("Phase branches exceed the supported bound.");
-            branches.Add(new(phase.Phase, condition, order, whenTrue.Phase, whenFalse.Phase));
+            branches.Add(new(phase.Phase, condition, order, whenTrue.Phase, whenFalse.Phase)
+            {
+                HeaderFusionEligible = IsFusionHeader(phase.Block, condition, order)
+            });
         }
         return branches.ToImmutable();
+
+        bool IsFusionHeader(string id, string condition, int? producer)
+        {
+            // This projection only admits a hypothetical scalar placement. It never
+            // authorizes moving effects or executing an unverified schedule.
+            if (!program.Headers.TryGetValue(id, out var loop) || producer is not int conditionOrder ||
+                id == program.Boundary.Body.EntryBlock || loop.Latches.Count() != 1)
+                return false;
+            string latch = loop.Latches.Single();
+            if (!program.Blocks.TryGetValue(latch, out var latchBlock) ||
+                latchBlock.TerminatorKind != BehavioralTerminatorKind.Branch ||
+                latchBlock.TrueTarget != id || latchBlock.FalseTarget is not null)
+                return false;
+            var incoming = phases.Where(p => p.TrueTarget == id || p.FalseTarget == id).Select(p => p.Block).ToArray();
+            if (incoming.Length != 2 || !incoming.Contains(latch) || !incoming.Contains(loop.Preheader)) return false;
+            var local = program.Orders[id];
+            if (local.Positions.Length is < 1 or > 16 || local.Effects.Count != 0 ||
+                !local.Instructions.TryGetValue(conditionOrder, out var predicate) || !predicate.Type.IsBoolean ||
+                predicate.Result != condition || !IsComparison(predicate.Opcode) ||
+                program.Blocks[id].ReturnValues.Count != 0 ||
+                program.Boundary.Selectors.Any(s => s.BlockId is null || s.BlockId == id) ||
+                program.Boundary.StateCommits.Any(c => c.Write.Incoming.Any(s => s.BlockId is null || s.BlockId == id)))
+                return false;
+            var available = program.Arguments[id].Select(a => a.Id).ToHashSet(StringComparer.Ordinal);
+            foreach (int position in local.Positions)
+            {
+                var instruction = local.Instructions[position];
+                if (instruction.Type.Width is < 1 or > 64 || !IsScalar(instruction.Opcode) ||
+                    instruction.Operands.Any(operand => !available.Contains(operand)) || !available.Add(instruction.Result))
+                    return false;
+            }
+            return available.Contains(condition);
+        }
+
+        static bool IsComparison(BehavioralOpcode opcode) => opcode is BehavioralOpcode.Equal or
+            BehavioralOpcode.NotEqual or BehavioralOpcode.LessThan or BehavioralOpcode.LessThanOrEqual or
+            BehavioralOpcode.GreaterThan or BehavioralOpcode.GreaterThanOrEqual;
+        static bool IsScalar(BehavioralOpcode opcode) => IsComparison(opcode) || opcode is
+            BehavioralOpcode.Constant or BehavioralOpcode.Copy or BehavioralOpcode.Convert or
+            BehavioralOpcode.Add or BehavioralOpcode.Subtract or BehavioralOpcode.BitwiseAnd or
+            BehavioralOpcode.BitwiseOr or BehavioralOpcode.BitwiseXor or BehavioralOpcode.LogicalNot;
     }
 
     internal sealed record TransactionProgram(BehavioralFunctionBoundary Boundary, RamLoopBound Bound,

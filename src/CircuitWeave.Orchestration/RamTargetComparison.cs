@@ -1,15 +1,34 @@
 using System.Collections.Immutable;
+using System.Text.Json.Serialization;
 
 namespace CircuitWeave.Orchestration;
 
 /// <summary>One issued physical result and its optional independently bound target observation.</summary>
 public sealed record RamRankingCandidate(CompilationResult<ClockedCompilationOutcome> Compilation,
-    RamEvidenceImport.TargetObservation? Observation);
+    RamEvidenceImport.TargetObservation? Observation)
+{
+    [JsonIgnore]
+    public RamEquivalencePair? Equivalence { get; init; }
+}
+
+public sealed record RamEquivalencePair(RamEvidenceImport.EquivalenceObservation Reference,
+    RamEvidenceImport.EquivalenceObservation Implementation, string ExpectedConstraintsSha256);
+
+public sealed record RamEquivalenceReview(RamEvidenceImport.EquivalenceObservation Reference,
+    RamEvidenceImport.EquivalenceObservation Implementation, string ConstraintsSha256)
+{
+    public string Status => "NotRun";
+}
 
 public sealed record RamTargetRanking(string Status, string Reason,
     ImmutableArray<string> Selections, ImmutableArray<string> Objectives,
     ImmutableArray<string> ParetoSelections,
-    ImmutableArray<RamEvidenceImport.TargetObservation> OrderedObservations);
+    ImmutableArray<RamEvidenceImport.TargetObservation> OrderedObservations)
+{
+    [JsonIgnore]
+    public ImmutableDictionary<string, RamEquivalenceReview> EquivalenceReviews { get; internal init; } =
+        ImmutableDictionary<string, RamEquivalenceReview>.Empty;
+}
 
 /// <summary>Ranks only exact issued candidates with complete comparable target observations.
 /// A missing observation leaves target ranking unrun; structural ranking remains available separately.</summary>
@@ -26,26 +45,29 @@ public static class RamTargetComparison
             throw new ArgumentException("Expected distinct measured target objectives.", nameof(priorities));
 
         token.ThrowIfCancellationRequested();
+        int maximumRows = RamCapacitySearch.MaximumPairs + RamExplorationCapabilities.Current.BaseSelections.Length;
         var inventory = new List<RamRankingCandidate>();
         foreach (var candidate in candidates)
         {
             token.ThrowIfCancellationRequested();
-            if (inventory.Count >= RamCapacitySearch.MaximumPairs + 1)
+            if (inventory.Count >= maximumRows)
                 throw new ArgumentException("Candidate inventory exceeds the ranking budget.", nameof(candidates));
             inventory.Add(candidate);
         }
         var rows = inventory.ToArray();
-        if (rows.Length == 0 || rows.Length > RamCapacitySearch.MaximumPairs + 1)
+        if (rows.Length == 0 || rows.Length > maximumRows)
             throw new ArgumentException("Expected a bounded nonempty candidate inventory.", nameof(candidates));
         var selections = new HashSet<string>(StringComparer.Ordinal);
         var observations = new List<RamEvidenceImport.TargetObservation>();
+        var reviews = ImmutableDictionary.CreateBuilder<string, RamEquivalenceReview>(StringComparer.Ordinal);
         foreach (var row in rows)
         {
             token.ThrowIfCancellationRequested();
             ArgumentNullException.ThrowIfNull(row);
             var compilation = row.Compilation;
             ArgumentNullException.ThrowIfNull(compilation);
-            var digest = RamEvidenceImport.CandidateDigest(compilation);
+            var (issued, _) = compilation.OpenClockedPublication(compilation.RequestSha256, compilation.SnapshotSha256);
+            var digest = RamEvidenceImport.DigestOpened(compilation, issued);
             var first = rows[0].Compilation;
             if (first.RequestSha256 != compilation.RequestSha256 || first.SnapshotSha256 != compilation.SnapshotSha256 ||
                 first.Profile.Allocation!.BirSha256 != compilation.Profile.Allocation!.BirSha256)
@@ -53,6 +75,18 @@ public static class RamTargetComparison
             var selection = compilation.Profile!.Allocation!.Opcode ?? "dedicated";
             if (!selections.Add(selection))
                 throw new InvalidDataException("Duplicate physical selection.");
+            if (row.Equivalence is { } pair)
+            {
+                ArgumentNullException.ThrowIfNull(pair.Reference);
+                var (reference, _) = pair.Reference.PairForReview(pair.Implementation,
+                    pair.ExpectedConstraintsSha256);
+                var referenceEvidence = pair.Reference.Evidence;
+                if (referenceEvidence.CompilerInvocation != compilation.Invocation || referenceEvidence.CandidateSha256 != digest ||
+                    referenceEvidence.BindingSha256 is null || reference.SourceDigest != compilation.SnapshotSha256 ||
+                    reference.HwirDigest != issued.HwirSha256 || reference.RtlDigest != issued.RtlSha256)
+                    throw new InvalidDataException("Equivalence review differs from the issued candidate.");
+                reviews.Add(selection, new(pair.Reference, pair.Implementation, pair.ExpectedConstraintsSha256));
+            }
             if (row.Observation is not { } observation)
                 continue;
             var evidence = observation.Evidence;
@@ -66,9 +100,11 @@ public static class RamTargetComparison
             observations.Add(observation);
         }
 
+        token.ThrowIfCancellationRequested();
         if (observations.Count != rows.Length || observations.Any(o =>
                 priorities.Any(p => !o.Evidence.Measurements.ContainsKey(p))))
-            return new("NotRun", "CompleteComparableTargetObservationsRequired", [], priorities, [], []);
+            return new("NotRun", "CompleteComparableTargetObservationsRequired", [], priorities, [], [])
+                { EquivalenceReviews = reviews.ToImmutable() };
 
         // Normalize only for ordering. Return the original observations and
         // all their evidence pins, without interpreting a rank as verification.
@@ -92,7 +128,9 @@ public static class RamTargetComparison
             ordered = ordered.ThenBy(o => Cost(o, priority));
         var ranked = ordered.ThenBy(o => o.Selection, StringComparer.Ordinal).ToImmutableArray();
         var pareto = RamArchitectureMetrics.Frontier(ranked, Dominates, token);
+        token.ThrowIfCancellationRequested();
         return new("Ranked", "ComparableBoundTargetObservations",
-            [.. ranked.Select(o => o.Selection)], priorities, [.. pareto.Select(o => o.Selection)], ranked);
+            [.. ranked.Select(o => o.Selection)], priorities, [.. pareto.Select(o => o.Selection)], ranked)
+            { EquivalenceReviews = reviews.ToImmutable() };
     }
 }

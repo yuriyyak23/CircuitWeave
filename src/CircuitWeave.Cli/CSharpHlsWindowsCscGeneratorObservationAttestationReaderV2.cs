@@ -50,22 +50,25 @@ public static class CSharpHlsWindowsCscGeneratorObservationAttestationReaderV2
         error = string.Empty;
         if (documentBytes.Length is < 2 or > MaximumDocumentBytes)
             return Refuse("Attestation document is empty or exceeds its byte bound.", out error);
-        if (expected is null || expected.InvocationPins is null || !ValidExpected(expected) ||
-            trustedPublicKeyPem.Length is < 1 or > MaximumPublicKeyBytes || !IsSha(trustedPublicKeySha256) ||
-            !FixedEquals(Sha(trustedPublicKeyPem), trustedPublicKeySha256) || !ValidKeyId(trustedKeyId) ||
-            !IsCanonicalP256PublicKey(trustedPublicKeyPem))
+        if (trustedPublicKeyPem.Length is < 1 or > MaximumPublicKeyBytes)
+            return Refuse("External pins or trusted signer identity are invalid.", out error);
+        byte[] ownedKey = trustedPublicKeyPem.ToArray();
+        if (expected is null || !ValidExpected(expected) || !IsSha(trustedPublicKeySha256) ||
+            !FixedEquals(Sha(ownedKey), trustedPublicKeySha256) || !ValidKeyId(trustedKeyId) ||
+            !IsCanonicalP256PublicKey(ownedKey))
             return Refuse("External pins or trusted signer identity are invalid.", out error);
 
+        byte[] ownedDocument = documentBytes.ToArray();
         CSharpHlsWindowsCscGeneratorObservationAttestationV2 value;
         try
         {
-            using JsonDocument parsed = JsonDocument.Parse(documentBytes.ToArray(),
+            using JsonDocument parsed = JsonDocument.Parse(ownedDocument,
                 new JsonDocumentOptions { MaxDepth = 8, AllowTrailingCommas = false, CommentHandling = JsonCommentHandling.Disallow });
             if (HasDuplicateProperties(parsed.RootElement))
                 return Refuse("Attestation contains duplicate JSON properties.", out error);
-            value = JsonSerializer.Deserialize<CSharpHlsWindowsCscGeneratorObservationAttestationV2>(documentBytes, Json)
+            value = JsonSerializer.Deserialize<CSharpHlsWindowsCscGeneratorObservationAttestationV2>(ownedDocument, Json)
                 ?? throw new JsonException("Attestation is null.");
-            if (!SerializeCanonical(value).AsSpan().SequenceEqual(documentBytes))
+            if (!SerializeCanonical(value).AsSpan().SequenceEqual(ownedDocument))
                 return Refuse("Attestation is not in canonical JSON encoding.", out error);
         }
         catch (JsonException)
@@ -88,7 +91,7 @@ public static class CSharpHlsWindowsCscGeneratorObservationAttestationReaderV2
                 System.Globalization.DateTimeStyles.RoundtripKind, out DateTimeOffset issued) ||
             issued > now || now - issued > TimeSpan.FromMinutes(15))
             return Refuse("Attestation issue time is invalid or stale.", out error);
-        if (!VerifySignature(value, trustedPublicKeyPem))
+        if (!VerifySignature(value, ownedKey))
             return Refuse("Attestation signature is invalid.", out error);
 
         result = new(Schema, "VerifiedObservationNotAdmitted", "AcceptedZeroOutputForPreObservationRequestAndOwnedSymbol",

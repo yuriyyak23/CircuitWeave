@@ -200,6 +200,8 @@ public sealed partial class CSharpHlsCompileService
         throw new CompilerPublicationUnconfirmedException(proposed, observed, moveError);
     }
 
+    internal const string FixedBindingPublicationSchema = "circuitweave.fixed-bindings/v4";
+
     private async Task<CSharpHlsCompileResponse> PublishTransitionAsync<TProfile>(CompilationResult<TProfile> compilation,
         CSharpHlsTransitionV1? transition, IReadOnlyList<ClockedStateWriteV1> writes,
         CSharpHlsRequestV2 request, CSharpHlsRequestResultV2 parsed, string requestSha256,
@@ -209,7 +211,8 @@ public sealed partial class CSharpHlsCompileService
         HardwareSemanticGraph? graph = null, bool scalarClockedVariant = false,
         string? memoryBirCheckpointSha256 = null, string? ramBirSha256 = null,
         string? ramSharedOpcode = null, string? architecturePin = null, string? hwirPin = null, string? publicationSuffix = null,
-        RankedApproval? approval = null, string? expectedManifestSha256 = null, bool requireMissingManifest = false)
+        RankedApproval? approval = null, string? expectedManifestSha256 = null, bool requireMissingManifest = false,
+        bool includeFixedBindings = false, bool includeScheduledGraph = false)
     {
         _token.ThrowIfCancellationRequested();
         if (compilation.Outcome != CompilerOutcome.CandidateOnly)
@@ -430,6 +433,28 @@ public sealed partial class CSharpHlsCompileService
         }
         if (cyclicRamFsm && boundPin is null)
             throw new InvalidDataException("A cyclic RAM FSM publication requires a validated loop-bound witness.");
+        string? candidateReviewPinSha256 = null;
+        if (_ramCandidatePin)
+        {
+            if (approval is not null || !staged || !unifiedResult ||
+                (object)compilation is not CompilationResult<ClockedCompilationOutcome> typed ||
+                typed.Invocation == Guid.Empty || typed.Profile.Allocation is null || typed.Profile.LoopBound is null ||
+                ramAllocationPin is null || boundPin is null || rtlPin is null ||
+                typed.HwirSha256 != digest || typed.Profile.Candidate?.RtlSha256 != rtlPin ||
+                typed.RequestSha256 != requestSha256 || typed.SnapshotSha256 != parsed.SnapshotDigest)
+                throw new InvalidDataException("Candidate review pin requires the exact unranked final RAM compilation.");
+            byte[] pin = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                schema = RamCandidatePinFormat, compilerInvocation = typed.Invocation.ToString("D"),
+                candidateSha256 = RamEvidenceImport.CandidateDigest(typed), requestSha256,
+                snapshotSha256 = typed.SnapshotSha256, hwirSha256 = digest, rtlSha256 = rtlPin,
+                allocationSha256 = ramAllocationPin, loopBoundSha256 = boundPin
+            });
+            if (pin.Length > 4096) throw new InvalidDataException("RAM candidate review pin exceeds its byte budget.");
+            candidateReviewPinSha256 = Sha(pin);
+            supplements.Add(new(RamCandidatePinArtifact, StudioArtifactKind.CandidateRunProvenance,
+                RamCandidatePinArtifact + ".json", pin, candidateReviewPinSha256));
+        }
         if (allocationBytes is not null)
             supplements.Add(new("ram-allocation", StudioArtifactKind.CandidateRunProvenance,
                 "ram-allocation.json", allocationBytes, ramAllocationPin!));
@@ -562,6 +587,22 @@ public sealed partial class CSharpHlsCompileService
             _ => new CompilationStageRecord(stage, CompilationStageStatus.NotRun,
                 "Outside the synchronous candidate publication.")
         }).ToArray();
+        string? fixedBindingsPin = null;
+        if (includeFixedBindings)
+        {
+            if (schedule is null || graph is null || variant?.Profile.PhysicalBindings is not { } bindings ||
+                variant.HwirSha256 != digest)
+                throw new InvalidDataException("Missing fixed bindings for the validated scheduled candidate.");
+            byte[] mapping = bindings.EncodeCompositionV4(requestSha256, parsed.SnapshotDigest!, graph.BirId);
+            using var mappingDocument = JsonDocument.Parse(mapping);
+            if (mappingDocument.RootElement.GetProperty("hwirSha256").GetString() != digest)
+                throw new InvalidDataException("Fixed bindings differ from the published HWIR.");
+            fixedBindingsPin = Sha(mapping);
+            supplements.Add(new("fixed-bindings", StudioArtifactKind.CandidateRunProvenance,
+                "fixed-bindings.json", mapping, fixedBindingsPin));
+        }
+        if (includeScheduledGraph && (fixedBindingsPin is null || root is null))
+            throw new InvalidDataException("Scheduled graph requires the indexed fixed pipeline candidate.");
         string? lineagePin = null;
         if (variant is not null && graph is not null)
         {
@@ -584,9 +625,18 @@ public sealed partial class CSharpHlsCompileService
             "C# transition " + (schedule?.ModuleName ?? direct?.ModuleName ?? transition?.ModuleName ?? module.Name), "transition-" + digest[..24], design,
             new HwTargetDescription(request.Target.Name, request.Target.Family, request.Target.Backend),
             stages, Supplements: supplements, SourceDigest: parsed.SnapshotDigest,
-            ExpectedManifestSha256: expectedManifestSha256, RequireMissingManifest: requireMissingManifest);
+            ExpectedManifestSha256: expectedManifestSha256, RequireMissingManifest: requireMissingManifest)
+        {
+            IncludeStructuralGraph = includeScheduledGraph,
+            StructuralGraphFormat = includeScheduledGraph ? StudioVisualizationSchemas.GraphV2 : StudioVisualizationSchemas.Graph,
+            StructuralGraphRootArtifactId = includeScheduledGraph ? "transition-design" : null
+        };
         string PrepareResponse(CSharpHlsCompilationResult compiled)
         {
+            if (candidateReviewPinSha256 is not null &&
+                (compiled.Domain.Invocation != compilation.Invocation ||
+                 compiled.ArtifactSha(RamCandidatePinArtifact) != candidateReviewPinSha256))
+                throw new InvalidDataException("Published RAM candidate review pin differs from the original compilation.");
             var receipt = compiled.Publication;
             if (variant is not null)
             {
@@ -594,6 +644,7 @@ public sealed partial class CSharpHlsCompileService
                     variant.RequestSha256 != compiled.RequestSha256 || variant.Profile.Candidate != candidate ||
                     variant.Artifacts.Any(a => compiled.ArtifactSha(a.Id) != a.Sha256) ||
                     lineagePin is null || compiled.ArtifactSha("scheduled-lineage") != lineagePin ||
+                    fixedBindingsPin is not null && compiled.ArtifactSha("fixed-bindings") != fixedBindingsPin ||
                     compiled.ArtifactSha("transition-provenance") != Sha(record))
                     throw new InvalidDataException("Scheduled lineage differs from the candidate.");
             }

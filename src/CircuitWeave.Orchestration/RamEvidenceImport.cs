@@ -79,6 +79,8 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
             ArgumentNullException.ThrowIfNull(other);
             var left = Evidence;
             var right = other.Evidence;
+            if (left.Submission.HwirDigest == right.Submission.HwirDigest && left.Submission.RtlDigest == right.Submission.RtlDigest)
+                throw new InvalidDataException("RAM observations require distinct physical implementations.");
             if (RequestSha256 != other.RequestSha256 || BirSha256 != other.BirSha256 ||
                 left.Submission.SourceDigest != right.Submission.SourceDigest ||
                 left.Submission.ProducerId != right.Submission.ProducerId ||
@@ -178,7 +180,7 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
         return DigestOpened(compilation, candidate);
     }
 
-    private static string DigestOpened(CompilationResult<ClockedCompilationOutcome> compilation, ClockedCandidate candidate)
+    internal static string DigestOpened(CompilationResult<ClockedCompilationOutcome> compilation, ClockedCandidate candidate)
     {
         if (compilation.Profile is not { Allocation: { } plan, LoopBound: { } derived } || candidate.RtlSha256 is null)
             throw new InvalidDataException("Expected a complete RAM RTL candidate.");

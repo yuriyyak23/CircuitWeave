@@ -4,7 +4,7 @@ using CircuitWeave.Verification.Scheduling;
 
 namespace CircuitWeave.Orchestration;
 
-public enum ModuloScheduleOutcome { Scheduled, SearchExhausted, ResourceBound, RecurrenceBound, TimingBound }
+public enum ModuloScheduleOutcome { Scheduled, SearchExhausted, ResourceBound, RecurrenceBound, TimingBound, FixedPlacementConflict }
 
 public sealed record ModuloScheduleResult(ScheduleCertificate? Certificate, int Attempts, int MaximumStartCycle)
 {
@@ -112,14 +112,16 @@ public static class ModuloScheduling
                 operation.ResultLatencyCycles!.Value, operation.ResourceOccupancyCycles, resource.IssueIntervalCycles, ii);
             if (!calendar.TryReserve(binding, descriptors[id], assignment.StartCycle, out long conflict, token))
             {
-                if (conflict >= 0) return Result(null, attempts, ModuloScheduleOutcome.ResourceBound);
+                if (conflict >= 0) return Result(null, attempts, ModuloScheduleOutcome.FixedPlacementConflict);
                 throw new InvalidDataException("Invalid fixed enabled-cycle reservation.");
             }
         }
-        var certificate = new ScheduleCertificate(ScheduleCertificateVerifier.ComputeEnabledCyclesDigest(problem, descriptors),
+        var certificate = new ScheduleCertificate(ScheduleCertificateVerifier.ComputeEnabledCyclesDigest(problem, descriptors, token),
             physicalConstraints);
         var check = ScheduleCertificateVerifier.VerifyEnabledModuloCycles(problem, certificate, descriptors, token);
         token.ThrowIfCancellationRequested();
+        if (check.DependencePlacementConflict)
+            return Result(null, attempts, ModuloScheduleOutcome.FixedPlacementConflict);
         if (!check.Feasible)
             throw new InvalidDataException($"Fixed enabled-cycle placement rejected: {check.Refusal}");
         return Result(certificate, attempts, ModuloScheduleOutcome.Scheduled);
@@ -212,8 +214,10 @@ public static class ModuloScheduling
             token.ThrowIfCancellationRequested();
             if (remaining == 0)
             {
-                trials.Add(new(ii, new ModuloScheduleResult(null, 0, maximumStartCycle)
-                { Outcome = ModuloScheduleOutcome.SearchExhausted }));
+                // Only a placement search consumes attempts. The exhausted
+                // trial already computed bounds for this unchanged graph.
+                var previous = trials[^1].Result;
+                trials.Add(new(ii, previous with { Attempts = 0 }));
                 continue;
             }
             int intervalBudget = Math.Max(1, remaining / (maximumII - ii + 1));
@@ -377,7 +381,7 @@ public static class ModuloScheduling
                             distance[from, via] + distance[via, to]);
             }
         }
-        string digest = problem.ComputeDigest();
+        string digest = problem.ComputeDigest(cancellationToken);
         var assignments = new ScheduleAssignment?[indices.Count];
         int attempts = 0;
         ScheduleCertificate? found = null;

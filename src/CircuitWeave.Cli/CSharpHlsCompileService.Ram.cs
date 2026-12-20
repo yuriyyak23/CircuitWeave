@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Security.Cryptography;
 using CircuitWeave.Orchestration;
 
 namespace CircuitWeave.Cli;
@@ -7,9 +8,12 @@ namespace CircuitWeave.Cli;
 public sealed partial class CSharpHlsCompileService
 {
     internal const string RamPortLineageSchema = "circuitweave.ram-structural-exploration/v4";
+    internal const string RamComparisonSchema = "circuitweave.ram-structural-exploration/v5";
     internal const string RamSearchPrefixSchema = "circuitweave.ram-structural-prefix/v1";
+    internal const string RamSearchPrefixSchemaV2 = "circuitweave.ram-structural-prefix/v2";
 
-    private static CSharpHlsCompileResponse InterruptedRamSearch(RamSynthesisResult result, RamArchitectureIntent intent)
+    private static CSharpHlsCompileResponse InterruptedRamSearch(RamSynthesisResult result, RamArchitectureIntent intent,
+        bool includeScheduleIdentity)
     {
         var identity = result.InterruptedIdentity ?? throw new InvalidDataException("Missing interrupted RAM identity.");
         var requested = intent.Selections();
@@ -31,14 +35,15 @@ public sealed partial class CSharpHlsCompileService
         }
         var payload = JsonSerializer.Serialize(new
         {
-            schema = RamSearchPrefixSchema, status = result.Status.ToString(), reasonCode = result.Reason,
+            schema = includeScheduleIdentity ? RamSearchPrefixSchemaV2 : RamSearchPrefixSchema,
+            status = result.Status.ToString(), reasonCode = result.Reason,
             identity.RequestSha256, identity.SnapshotSha256, identity.BirCheckpointSha256,
             identity.BirSha256, identity.ParentIntentSha256, requestedSelections = requested,
             completedSelectionCount = completed,
             rows = result.InterruptedPrefix.Select(row => new
             {
                 row.Selection, row.ArchitectureCheckpointSha256, row.HwirCheckpointSha256, row.HwirSha256,
-                scheduleSha256 = (string?)null, rtlSha256 = (string?)null
+                scheduleSha256 = includeScheduleIdentity ? row.ScheduleSha256 : null, rtlSha256 = (string?)null
             }),
             publication = "NotRun", verification = "NotRun"
         }, JsonSerializerOptions.Web);
@@ -48,7 +53,7 @@ public sealed partial class CSharpHlsCompileService
     }
 
     private CSharpHlsCompileResponse StructuralReport(RamExplorationReport report, RamArchitectureIntent intent,
-        MemoryStageMetrics? compiler, CompilerStageStoreMetrics store, bool includePortLineage)
+        MemoryStageMetrics? compiler, CompilerStageStoreMetrics store, bool includePortLineage, bool includeComparison)
     {
         string parentIntentSha256 = intent.IntentSha256();
         if (report.ParentIntentSha256 != parentIntentSha256)
@@ -75,7 +80,34 @@ public sealed partial class CSharpHlsCompileService
         try
         {
             var options = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
-            if (includePortLineage)
+            if (includeComparison)
+            {
+                var rows = report.Variants.Select(variant =>
+                {
+                    _token.ThrowIfCancellationRequested();
+                    var row = report.StructuralRows.Single(r => r.Selection == variant.Selection);
+                    if (variant.BirSha256 != report.BirSha256 || variant.BirCheckpointSha256 != report.BirCheckpointSha256 ||
+                        row.Allocation is not { } allocation || allocation.BirSha256 != report.BirSha256 ||
+                        (allocation.Opcode ?? "dedicated") != variant.Selection || !allocation.MatchesLoop(report.Loop))
+                        throw new InvalidDataException("RAM comparison differs from the admitted selection.");
+                    string? scheduleSha256 = allocation.MemorySchedule is { } schedule
+                        ? Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(schedule, JsonSerializerOptions.Web)))
+                        : null;
+                    return new
+                    {
+                        selection = variant.Selection, variant.ArchitectureCheckpointSha256,
+                        variant.HwirCheckpointSha256, variant.HwirSha256, scheduleSha256, variant.RtlSha256
+                    };
+                }).ToArray();
+                JsonSerializer.Serialize(stream, new
+                {
+                    schema = RamComparisonSchema,
+                    lineage = new { schema = RamPortLineageSchema, parentIntentSha256, report = envelope,
+                        mappings = report.BuildPortLineage(_token) },
+                    rows
+                }, options);
+            }
+            else if (includePortLineage)
                 JsonSerializer.Serialize(stream, new
                 {
                     schema = RamPortLineageSchema,

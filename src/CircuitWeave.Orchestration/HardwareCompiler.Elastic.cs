@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Security.Cryptography;
 using CircuitWeave.Verification.Scheduling;
 using System.Text;
 using System.Text.Json;
@@ -97,11 +98,13 @@ public sealed partial class HardwareCompiler
         var parent = await AnalyzeAsync(roots, store, saved.CoreCheckpointSha256, token).ConfigureAwait(false);
         if (parent.Resume is not { } entry || entry.Stages.Keys[^1].Step != CompilerStep.Rtl ||
             !HardwareVariantCompiler.SameGraph(new(graph.Keys.RemoveAt(graph.Keys.Length - 1)), entry.Stages) ||
-            entry.Payload.Architecture is null || entry.Payload.Rtl is not { Length: > 0 } ||
+            entry.Payload.Architecture is null || entry.Payload.Hwir is not { Length: > 0 } hwir ||
+            entry.Payload.Rtl is not { Length: > 0 } rtl ||
             entry.Payload.Certificate is not { } certificate ||
             approved is not null && (approved.ProblemDigest != certificate.ProblemDigest ||
                 approved.Assignments.IsDefaultOrEmpty || !approved.Assignments.SequenceEqual(certificate.Assignments)))
             throw new InvalidDataException("Elastic replay requires the exact retained RTL parent and schedule.");
+        ValidateElasticSidecar(graph, saved, Sha(hwir), Sha(rtl));
         token.ThrowIfCancellationRequested();
         return (parent, saved.CoreCheckpointSha256);
     }
@@ -116,6 +119,7 @@ public sealed partial class HardwareCompiler
         }) ?? throw new InvalidDataException("Missing elastic checkpoint.");
         if (saved.Schema != "circuitweave.elastic-checkpoint/v1" || saved.OutputStages is < 0 or > 16 ||
             !HardwareBuildSession.IsSha256(saved.CoreCheckpointSha256) ||
+            !HardwareBuildSession.IsSha256(saved.ArchitectureSha256) ||
             saved.Sidecar.Length is < 1 or > 4194304 || saved.Wrapper.Length == 0 ||
             !bytes.AsSpan().SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(saved)))
             throw new InvalidDataException("Invalid elastic checkpoint.");
@@ -125,35 +129,48 @@ public sealed partial class HardwareCompiler
     private async Task<ElasticStageResult> ReplayAsync(CompilationResult<HardwareVariantResult> compilation,
         CompilerStageGraph graph, ElasticCheckpoint saved, string checkpointSha256, CancellationToken token)
     {
+        var parent = compilation.Profile.Candidate ?? throw new InvalidDataException("Missing elastic RTL parent.");
+        Guid original = ValidateElasticSidecar(graph, saved, parent.HwirSha256,
+            parent.RtlSha256 ?? throw new InvalidDataException("Missing elastic parent RTL digest."));
+        token.ThrowIfCancellationRequested();
         var candidate = await clocked.LowerElasticAsync(compilation, request, snapshot, saved.WrapperModule, token, saved.OutputStages)
             .ConfigureAwait(false);
         var plan = candidate.HandshakePlan ?? throw new InvalidDataException("Missing elastic plan.");
-        // A new invocation has a different sidecar. Verify the stored sidecar against
-        // its original invocation and compare stable architecture and emitted bytes.
-        using var doc = JsonDocument.Parse(saved.Sidecar, new JsonDocumentOptions { AllowDuplicateProperties = false });
-        var root = doc.RootElement;
-        if (root.GetProperty("schema").GetString() != "circuitweave.fixed-pipeline-elastic/v1" ||
-            root.GetProperty("architectureSha256").GetString() != plan.ArchitectureSha256 ||
-            root.GetProperty("requestSha256").GetString() != request ||
-            root.GetProperty("snapshotSha256").GetString() != snapshot ||
-            root.GetProperty("coreHwirSha256").GetString() != plan.HwirSha256 ||
-            root.GetProperty("coreRtlSha256").GetString() != plan.RtlSha256 ||
-            root.GetProperty("wrapperSha256").GetString() != candidate.WrapperSha256 ||
-            saved.ArchitectureSha256 != plan.ArchitectureSha256 ||
+        if (saved.ArchitectureSha256 != plan.ArchitectureSha256 ||
             !saved.Wrapper.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(candidate.WrapperSystemVerilog)))
             throw new InvalidDataException("Elastic checkpoint differs from the re-emitted architecture.");
-        var expected = new CompilerStageGraph(graph.Keys.RemoveAt(graph.Keys.Length - 1))
-            .Add(CompilerStep.Elastic, new { plan.ArchitectureSha256, candidate.WrapperSha256 }, CompilerStep.Rtl);
-        if (expected.Keys[^1].Digest != graph.Keys[^1].Digest)
-            throw new InvalidDataException("Elastic stage key differs from checkpoint contents.");
-        // Require canonical sidecar bytes, including every field, using its original invocation.
-        var originalInvocation = root.GetProperty("invocation").GetString();
-        if (!Guid.TryParseExact(originalInvocation, "D", out var original) || original == Guid.Empty)
-            throw new InvalidDataException("Invalid elastic invocation.");
+        // A new invocation has a different sidecar. Compare the canonical bytes
+        // using the original invocation after re-emitting the wrapper.
         var canonical = plan.EncodeCheckpointForInvocation(original);
         if (!canonical.AsSpan().SequenceEqual(saved.Sidecar))
             throw new InvalidDataException("Noncanonical elastic sidecar.");
         token.ThrowIfCancellationRequested();
         return new(candidate, graph, checkpointSha256);
     }
+
+    private Guid ValidateElasticSidecar(CompilerStageGraph graph, ElasticCheckpoint saved, string hwir, string rtl)
+    {
+        string wrapperSha256 = Sha(saved.Wrapper);
+        using var doc = JsonDocument.Parse(saved.Sidecar,
+            new JsonDocumentOptions { AllowDuplicateProperties = false, MaxDepth = 16 });
+        var root = doc.RootElement;
+        if (root.GetProperty("schema").GetString() != "circuitweave.fixed-pipeline-elastic/v1" ||
+            root.GetProperty("architectureSha256").GetString() != saved.ArchitectureSha256 ||
+            root.GetProperty("requestSha256").GetString() != request ||
+            root.GetProperty("snapshotSha256").GetString() != snapshot ||
+            root.GetProperty("coreHwirSha256").GetString() != hwir ||
+            root.GetProperty("coreRtlSha256").GetString() != rtl ||
+            root.GetProperty("wrapperSha256").GetString() != wrapperSha256 ||
+            root.GetProperty("wrapperModule").GetString() != saved.WrapperModule ||
+            root.GetProperty("outputStages").GetInt32() != saved.OutputStages ||
+            !Guid.TryParseExact(root.GetProperty("invocation").GetString(), "D", out var original) || original == Guid.Empty)
+            throw new InvalidDataException("Elastic sidecar differs from the retained RTL parent or wrapper.");
+        var expected = new CompilerStageGraph(graph.Keys.RemoveAt(graph.Keys.Length - 1))
+            .Add(CompilerStep.Elastic, new { saved.ArchitectureSha256, WrapperSha256 = wrapperSha256 }, CompilerStep.Rtl);
+        if (expected.Keys[^1].Digest != graph.Keys[^1].Digest)
+            throw new InvalidDataException("Elastic stage key differs from checkpoint contents.");
+        return original;
+    }
+
+    private static string Sha(ReadOnlySpan<byte> bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 }
