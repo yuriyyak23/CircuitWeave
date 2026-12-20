@@ -99,7 +99,10 @@ public static class ScheduleCertificateVerifier
     private const int MaxResourceOccupancy = 32;
 
     public static ScheduleCertificateCheck Verify(ScheduleProblemInput? problem,
-        ScheduleCertificate? certificate) => VerifyCore(problem, certificate, null, default);
+        ScheduleCertificate? certificate) => Verify(problem, certificate, default);
+
+    public static ScheduleCertificateCheck Verify(ScheduleProblemInput? problem,
+        ScheduleCertificate? certificate, CancellationToken token) => VerifyCore(problem, certificate, null, token);
 
     /// <summary>Checks an exact single-token phase assignment in enabled cycles.
     /// The caller supplies the resource descriptors and proves CFG/SSA coverage.

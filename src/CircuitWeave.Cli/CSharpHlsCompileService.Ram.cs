@@ -7,6 +7,45 @@ namespace CircuitWeave.Cli;
 public sealed partial class CSharpHlsCompileService
 {
     internal const string RamPortLineageSchema = "circuitweave.ram-structural-exploration/v4";
+    internal const string RamSearchPrefixSchema = "circuitweave.ram-structural-prefix/v1";
+
+    private static CSharpHlsCompileResponse InterruptedRamSearch(RamSynthesisResult result, RamArchitectureIntent intent)
+    {
+        var identity = result.InterruptedIdentity ?? throw new InvalidDataException("Missing interrupted RAM identity.");
+        var requested = intent.Selections();
+        bool cancelled = result.Status == RamSynthesisStatus.Cancelled;
+        if ((!cancelled && result.Status != RamSynthesisStatus.SearchExhausted) ||
+            result.Reason != (cancelled ? "callerCancelled" : "timeBudgetExceeded") ||
+            result.CompletedSelectionCount is not int completed || completed < 0 || completed > requested.Length ||
+            result.InterruptedPrefix.IsDefault || result.InterruptedPrefix.Length > completed ||
+            identity.ParentIntentSha256 != intent.IntentSha256())
+            throw new InvalidDataException("Interrupted RAM search differs from the admitted intent.");
+        int previous = -1;
+        foreach (var row in result.InterruptedPrefix)
+        {
+            int index = requested.IndexOf(row.Selection);
+            if (index <= previous || index >= completed || row.BirSha256 != identity.BirSha256 ||
+                row.BirCheckpointSha256 != identity.BirCheckpointSha256 || row.Candidate is not null || row.RtlSha256 is not null)
+                throw new InvalidDataException("Interrupted RAM search contains a foreign or incomplete checkpoint.");
+            previous = index;
+        }
+        var payload = JsonSerializer.Serialize(new
+        {
+            schema = RamSearchPrefixSchema, status = result.Status.ToString(), reasonCode = result.Reason,
+            identity.RequestSha256, identity.SnapshotSha256, identity.BirCheckpointSha256,
+            identity.BirSha256, identity.ParentIntentSha256, requestedSelections = requested,
+            completedSelectionCount = completed,
+            rows = result.InterruptedPrefix.Select(row => new
+            {
+                row.Selection, row.ArchitectureCheckpointSha256, row.HwirCheckpointSha256, row.HwirSha256,
+                scheduleSha256 = (string?)null, rtlSha256 = (string?)null
+            }),
+            publication = "NotRun", verification = "NotRun"
+        }, JsonSerializerOptions.Web);
+        if (Encoding.UTF8.GetByteCount(payload) > RamArchitectureIntent.MaximumReportBytes - Encoding.UTF8.GetByteCount(Environment.NewLine))
+            throw new InvalidDataException("Interrupted RAM prefix exceeds the report budget.");
+        return new(cancelled ? CompilerOutcome.Cancelled : CompilerOutcome.Refused, payload);
+    }
 
     private CSharpHlsCompileResponse StructuralReport(RamExplorationReport report, RamArchitectureIntent intent,
         MemoryStageMetrics? compiler, CompilerStageStoreMetrics store, bool includePortLineage)

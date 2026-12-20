@@ -100,7 +100,8 @@ public sealed record RamArchitectureIntent(ImmutableArray<RamStagedPolicy> Polic
         return Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes));
     }
 
-    internal ImmutableArray<string> Selections()
+    /// <summary>Returns the validated search order, including the base selections.</summary>
+    public ImmutableArray<string> Selections()
     {
         if (Policies.IsDefault || ChannelPairs.IsDefault || Policies.Length + (long)ChannelPairs.Length
             is < 1 or > RamCapacitySearch.MaximumPairs || MaximumEnabledEdges is <= 0 ||

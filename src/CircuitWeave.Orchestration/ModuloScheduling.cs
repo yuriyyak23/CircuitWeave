@@ -110,14 +110,19 @@ public static class ModuloScheduling
             var resource = resources[id];
             var binding = new FunctionalUnitReservation(id, resource.Capacity, assignment.ResourceInstance!.Value,
                 operation.ResultLatencyCycles!.Value, operation.ResourceOccupancyCycles, resource.IssueIntervalCycles, ii);
-            if (!calendar.TryReserve(binding, descriptors[id], assignment.StartCycle, out _, token))
-                return Result(null, attempts, ModuloScheduleOutcome.SearchExhausted);
+            if (!calendar.TryReserve(binding, descriptors[id], assignment.StartCycle, out long conflict, token))
+            {
+                if (conflict >= 0) return Result(null, attempts, ModuloScheduleOutcome.ResourceBound);
+                throw new InvalidDataException("Invalid fixed enabled-cycle reservation.");
+            }
         }
         var certificate = new ScheduleCertificate(ScheduleCertificateVerifier.ComputeEnabledCyclesDigest(problem, descriptors),
             physicalConstraints);
         var check = ScheduleCertificateVerifier.VerifyEnabledModuloCycles(problem, certificate, descriptors, token);
-        return check.Feasible ? Result(certificate, attempts, ModuloScheduleOutcome.Scheduled) :
-            Result(null, attempts, ModuloScheduleOutcome.SearchExhausted);
+        token.ThrowIfCancellationRequested();
+        if (!check.Feasible)
+            throw new InvalidDataException($"Fixed enabled-cycle placement rejected: {check.Refusal}");
+        return Result(certificate, attempts, ModuloScheduleOutcome.Scheduled);
     }
 
     /// <summary>Dependence-cycle lower bound, independent of resource and clock limits.
@@ -196,15 +201,23 @@ public static class ModuloScheduling
             throw new InvalidDataException("A pinned II requires ScheduleModulo. Supply an unpinned problem for exploration.");
         if (minimumII < 1 || maximumII > 1024 || maximumII < minimumII || maximumII - minimumII >= 64)
             throw new InvalidDataException("Expected 1 to 64 consecutive initiation intervals within 1..1024.");
-        if (searchBudget < maximumII - minimumII + 1 || searchBudget > 100_000)
+        if (maximumStartCycle is < 0 or > 4096)
+            throw new ArgumentOutOfRangeException(nameof(maximumStartCycle));
+        if (searchBudget is < 1 or > 100_000)
             throw new ArgumentOutOfRangeException(nameof(searchBudget));
         int remaining = searchBudget;
         var trials = ImmutableArray.CreateBuilder<ModuloTrial>();
         for (int ii = minimumII; ii <= maximumII; ii++)
         {
             token.ThrowIfCancellationRequested();
-            var result = ScheduleModulo(problem with { InitiationInterval = ii }, maximumStartCycle,
-                remaining / (maximumII - ii + 1), token);
+            if (remaining == 0)
+            {
+                trials.Add(new(ii, new ModuloScheduleResult(null, 0, maximumStartCycle)
+                { Outcome = ModuloScheduleOutcome.SearchExhausted }));
+                continue;
+            }
+            int intervalBudget = Math.Max(1, remaining / (maximumII - ii + 1));
+            var result = ScheduleModulo(problem with { InitiationInterval = ii }, maximumStartCycle, intervalBudget, token);
             remaining -= result.Attempts;
             trials.Add(new(ii, result));
             if (result.Certificate is not null) break;
@@ -376,7 +389,7 @@ public static class ModuloScheduling
             {
                 var candidate = new ScheduleCertificate(digest,
                     assignments.Select(a => a!).ToImmutableArray());
-                if (!ScheduleCertificateVerifier.Verify(problem, candidate).Feasible) return false;
+                if (!ScheduleCertificateVerifier.Verify(problem, candidate, cancellationToken).Feasible) return false;
                 found = candidate;
                 return true;
             }
@@ -431,6 +444,7 @@ public static class ModuloScheduling
             return false;
         }
         _ = Search(0);
+        cancellationToken.ThrowIfCancellationRequested();
         return new(found, attempts, maximumStartCycle) { ResourceMinimumII = minimumII, RecurrenceMinimumII = recurrenceMinimumII };
     }
 }

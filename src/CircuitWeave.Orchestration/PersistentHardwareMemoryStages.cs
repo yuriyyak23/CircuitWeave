@@ -292,10 +292,21 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
                 }
                 Discover(store, prefix, stopAfter, temporalUnit, index, ct, out discovered, decoded, resumeSha256, verified);
             }
-            (CompilerStageGraph Graph, byte[] Payload)? retained = batch is not null && resumeSha256 == batch.Address
-                ? (batch.Graph, batch.Payload) : verified is { } explicitBir ? (explicitBir.Graph, explicitBir.Payload) :
-                    resumeSha256 is null ? null : discovered.TryGetValue(resumeSha256, out var selected)
-                    ? selected : store.Open(resumeSha256, ct);
+
+            // The cache owns decoded bytes for this invocation. Workspace
+            // ownership must still be established at each checkpoint use.
+            (CompilerStageGraph Graph, byte[] Payload) Reuse(string address,
+                (CompilerStageGraph Graph, byte[] Payload) entry)
+            {
+                if (store.RequireRetainedOwnership) store.RecheckAddress(address, ct);
+                return entry;
+            }
+            (CompilerStageGraph Graph, byte[] Payload) OpenSelected(string address) =>
+                discovered.TryGetValue(address, out var entry) ? Reuse(address, entry) : store.Open(address, ct);
+
+            (CompilerStageGraph Graph, byte[] Payload)? retained = resumeSha256 is null ? null :
+                batch is not null && resumeSha256 == batch.Address ? Reuse(resumeSha256, (batch.Graph, batch.Payload)) :
+                verified is { } explicitBir ? Reuse(resumeSha256, (explicitBir.Graph, explicitBir.Payload)) : OpenSelected(resumeSha256);
             var last = retained?.Graph.Keys[^1].Step;
             if (requireHwir && last != CompilerStep.Hwir)
                 throw Incompatible("Exact HWIR replay requires a retained HWIR checkpoint.");
@@ -310,9 +321,7 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
                 throw new InvalidDataException("Memory HWIR has no pinned Architecture parent.");
             var architectureAddress = savedHwir?.Architecture ?? (last == CompilerStep.Architecture ? resumeSha256 : null);
             var savedArchitecture = last == CompilerStep.Architecture ? retained!.Value : architectureAddress is not null
-                ? discovered.TryGetValue(architectureAddress, out var discoveredArchitecture)
-                    ? discoveredArchitecture
-                    : store.Open(architectureAddress, ct) : default;
+                ? OpenSelected(architectureAddress) : default;
             var architectureEntry = architectureAddress is not null ? Decode<ArchitectureEntry>(savedArchitecture.Payload, batch?.Index, decoded) : null;
             if (requirePhysical && (architectureEntry is null || architectureAddress is null ||
                 last == CompilerStep.Hwir && savedHwir?.Architecture != architectureAddress))
@@ -327,11 +336,9 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
             string? birAddress = architectureEntry?.Bir ?? (last == CompilerStep.Bir ? resumeSha256 : null);
             if (batch is not null && birAddress != batch.Address)
                 throw new InvalidDataException("Retained physical variant belongs to another BIR checkpoint.");
-            var birEntry = batch is not null ? (Graph: batch.Graph, Payload: batch.Payload)
-                : last == CompilerStep.Bir ? retained!.Value : birAddress is not null
-                ? discovered.TryGetValue(birAddress, out var discoveredBir)
-                    ? discoveredBir
-                    : store.Open(birAddress, ct) : default;
+            var birEntry = last == CompilerStep.Bir ? retained!.Value :
+                batch is not null ? Reuse(batch.Address, (batch.Graph, batch.Payload)) :
+                birAddress is not null ? OpenSelected(birAddress) : default;
             byte[] bir;
             CompilerStageGraph graph;
 

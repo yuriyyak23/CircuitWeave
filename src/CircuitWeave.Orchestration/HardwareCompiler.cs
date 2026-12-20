@@ -343,8 +343,17 @@ public sealed partial class HardwareCompiler
     public async Task<RamSynthesisResult> SynthesizeRamAsync(HardwareMemoryBirRequest input,
         CompilerStageStore store, RamArchitectureIntent intent, string? birCheckpoint = null,
         CancellationToken token = default)
+        => await SynthesizeRamAsync(input, store, intent, birCheckpoint,
+            TimeSpan.FromSeconds(RamArchitectureIntent.MaximumSeconds), token).ConfigureAwait(false);
+
+    /// <summary>Typed SDK adapter with a caller-selected bounded wall-clock search budget.</summary>
+    public async Task<RamSynthesisResult> SynthesizeRamAsync(HardwareMemoryBirRequest input,
+        CompilerStageStore store, RamArchitectureIntent intent, string? birCheckpoint,
+        TimeSpan searchBudget, CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(intent);
+        if (searchBudget <= TimeSpan.Zero || searchBudget > TimeSpan.FromSeconds(RamArchitectureIntent.MaximumSeconds))
+            throw new ArgumentOutOfRangeException(nameof(searchBudget), "Search budget must be positive and within the supported maximum.");
         if (token.IsCancellationRequested)
             return new(RamSynthesisStatus.Cancelled, "callerCancelled") { CompletedSelectionCount = 0 };
         if (persistentMemory is null) return new(RamSynthesisStatus.Unsupported, "missingPersistentFrontend");
@@ -358,7 +367,7 @@ public sealed partial class HardwareCompiler
         int completedSelections = 0;
         RamInterruptedSearchIdentity? admittedIdentity = null;
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
-        limit.CancelAfter(TimeSpan.FromSeconds(RamArchitectureIntent.MaximumSeconds));
+        limit.CancelAfter(searchBudget);
         ValueTask RecordCandidate(RamVariantCheckpoint candidate,
             CompilationResult<ClockedCompilationOutcome> _, CancellationToken cancellation)
         {

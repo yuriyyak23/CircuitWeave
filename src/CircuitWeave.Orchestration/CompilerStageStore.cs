@@ -90,8 +90,13 @@ public sealed class CompilerStageStore
             if (++count > MaximumEntries)
                 throw new InvalidDataException("Workspace checkpoint discovery budget exceeded.");
             if (!seen.Add(pin)) throw new InvalidDataException("Duplicate workspace checkpoint.");
-            var entry = opened is { } prior && prior.Address == pin
-                ? (prior.Graph, prior.Payload) : Open(pin, token);
+            (CompilerStageGraph Graph, byte[] Payload) entry;
+            if (opened is { } prior && prior.Address == pin)
+            {
+                if (RequireRetainedOwnership) RecheckAddress(pin, token);
+                entry = (prior.Graph, prior.Payload);
+            }
+            else entry = Open(pin, token);
             Interlocked.Increment(ref discoveredEntries);
             bytes += entry.Payload.Length;
             Interlocked.Add(ref discoveryBytes, entry.Payload.Length);

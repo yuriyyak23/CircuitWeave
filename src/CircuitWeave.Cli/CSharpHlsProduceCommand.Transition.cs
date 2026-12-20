@@ -209,7 +209,7 @@ public sealed partial class CSharpHlsCompileService
         HardwareSemanticGraph? graph = null, bool scalarClockedVariant = false,
         string? memoryBirCheckpointSha256 = null, string? ramBirSha256 = null,
         string? ramSharedOpcode = null, string? architecturePin = null, string? hwirPin = null, string? publicationSuffix = null,
-        RankedApproval? approval = null)
+        RankedApproval? approval = null, string? expectedManifestSha256 = null, bool requireMissingManifest = false)
     {
         _token.ThrowIfCancellationRequested();
         if (compilation.Outcome != CompilerOutcome.CandidateOnly)
@@ -583,7 +583,8 @@ public sealed partial class CSharpHlsCompileService
             (publicationSuffix is null ? "" : "-" + publicationSuffix),
             "C# transition " + (schedule?.ModuleName ?? direct?.ModuleName ?? transition?.ModuleName ?? module.Name), "transition-" + digest[..24], design,
             new HwTargetDescription(request.Target.Name, request.Target.Family, request.Target.Backend),
-            stages, Supplements: supplements, SourceDigest: parsed.SnapshotDigest);
+            stages, Supplements: supplements, SourceDigest: parsed.SnapshotDigest,
+            ExpectedManifestSha256: expectedManifestSha256, RequireMissingManifest: requireMissingManifest);
         string PrepareResponse(CSharpHlsCompilationResult compiled)
         {
             var receipt = compiled.Publication;

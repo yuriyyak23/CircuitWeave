@@ -139,7 +139,7 @@ internal static class RamWritebackSchedule
             certificate.RecurrenceMinimumII != RecurrenceMinimumII(projection.Problem, token, fullBirSchedule) ||
             certificate.Schedule is null || certificate.Schedule.Assignments.IsDefault ||
             !certificate.Schedule.Assignments.SequenceEqual(projection.Assignments))
-            throw new InvalidDataException("Writeback certificate differs from the shared BIR placement.");
+            throw new InvalidDataException("Writeback certificate differs from the selected BIR allocation and placement.");
         var check = ScheduleCertificateVerifier.VerifyEnabledModuloCycles(projection.Problem,
             certificate.Schedule, projection.Descriptors, token);
         if (!check.Feasible)
@@ -165,7 +165,7 @@ internal static class RamWritebackSchedule
     private static int RecurrenceMinimumII(ScheduleProblemInput problem, CancellationToken token, bool fullBirSchedule = false)
     {
         var bound = ModuloScheduling.RecurrenceMinimumII(problem, token);
-        // The v4 projection includes the entire single-token control recurrence.
+        // Full BIR projections include the entire single-token control recurrence.
         // Older schemas bind the two-edge pending-image recurrence alone.
         int expected = fullBirSchedule ? problem.InitiationInterval!.Value : 2;
         if (bound != expected || bound > problem.InitiationInterval)
@@ -244,6 +244,9 @@ internal static class RamWritebackSchedule
                     throw new InvalidDataException("Invalid writeback access.");
             }
         }
+
+        if (fullBirSchedule)
+            ValidateMemoryVersions(loop, banks, memory, accessCount, token);
 
         // JsonIgnore on the guard and required reads protects the legacy wire
         // format. Include them explicitly in this versioned problem identity.
@@ -335,10 +338,11 @@ internal static class RamWritebackSchedule
         if (allocation is not null)
         {
             if (allocation.BirSha256 != reference.BirSha256 || !allocation.MatchesLoop(loop) ||
-                allocation.Units.IsDefaultOrEmpty || allocation.MemorySchedule is not null ||
+                allocation.Units.IsDefault || (allocation.Units.IsEmpty && !fullBirSchedule) ||
+                allocation.MemorySchedule is not null ||
                 allocation.Units.Any(unit => unit is null || unit.Timing is not null || unit.Uses.IsDefaultOrEmpty) ||
                 !allocation.TryReservations(out _, out var bindings))
-                throw new InvalidDataException("Shared writeback requires exact combinational unit reservations.");
+                throw new InvalidDataException("Writeback requires an exact unstaged allocation and combinational unit reservations.");
 
             var pools = allocation.ChannelPools();
             foreach (var pool in pools)
@@ -375,7 +379,8 @@ internal static class RamWritebackSchedule
                     operations.Add(new(id, 0, null, true, binding.ResourceId, 1));
                     assignments.Add(new(id, offset, binding.ResourceId, binding.Instance));
                 }
-            if (issues.Count == 0) throw new InvalidDataException("No periodic shared-unit issue.");
+            if (issues.Count == 0 && !allocation.Units.IsEmpty)
+                throw new InvalidDataException("No periodic shared-unit issue.");
             foreach (var (use, consumer) in issues)
             {
                 token.ThrowIfCancellationRequested();
@@ -557,13 +562,15 @@ internal static class RamWritebackSchedule
                 }
                 if (periodicBranches != 1)
                     throw new InvalidDataException("Full BIR writeback requires exactly one periodic conditional branch.");
-                string fullPin = CompilerStageGraph.Hash("circuitweave.ram-writeback-full-bir/v4",
+                string fullSchema = allocation.Units.IsEmpty
+                    ? "circuitweave.ram-writeback-full-bir/v5" : "circuitweave.ram-writeback-full-bir/v4";
+                string fullPin = CompilerStageGraph.Hash(fullSchema,
                     new { Plan = planPin, Bir = birProjection, Allocation = allocation, Operations = phaseOperations,
                         Transfers = phaseTransfers, Branches = branches });
                 problemIdentity = "ram-writeback:" + fullPin;
             }
             if (operations.Count > 1024 || resources.Count > 128 || edges.Count > 16384)
-                throw new InvalidDataException("Shared writeback exceeds the schedule verifier bounds.");
+                throw new InvalidDataException("Writeback exceeds the schedule verifier bounds.");
             if (!fullBirSchedule)
             {
                 string sharedPin = CompilerStageGraph.Hash("circuitweave.ram-writeback-shared-bir/v3",
@@ -574,6 +581,87 @@ internal static class RamWritebackSchedule
         var problem = new ScheduleProblemInput(problemIdentity, 0, ii,
             operations.ToImmutable(), edges.ToImmutable(), resources.ToImmutable());
         return (planPin, problem, descriptors, assignments.ToImmutable());
+    }
+
+    private static void ValidateMemoryVersions(RamLoopBound loop, ImmutableArray<RamBankLayout> banks,
+        RamMemorySsaView memory, int accessCount, CancellationToken token)
+    {
+        var phases = loop.Phases.ToDictionary(phase => phase.Block, StringComparer.Ordinal);
+        int blockCount = phases.Count * banks.Length;
+        if (memory.Blocks.Length != blockCount || memory.Sources.Length > banks.Length + blockCount + accessCount)
+            throw new InvalidDataException("Writeback memory SSA differs from the bounded block and access inventory.");
+        var predecessors = phases.Keys.ToDictionary(block => block, _ => new List<string>(), StringComparer.Ordinal);
+        foreach (var phase in loop.Phases)
+        {
+            if (phase.TrueTarget is { } yes) predecessors[yes].Add(phase.Block);
+            if (phase.FalseTarget is { } no) predecessors[no].Add(phase.Block);
+        }
+        var targets = banks.Select(bank => bank.Target).ToHashSet(StringComparer.Ordinal);
+        var blocks = new Dictionary<(string Block, string Target), RamBlockMemory>();
+        foreach (var row in memory.Blocks)
+        {
+            token.ThrowIfCancellationRequested();
+            if (row is null || row.Block is null || row.Target is null || !phases.ContainsKey(row.Block) ||
+                !targets.Contains(row.Target) || !blocks.TryAdd((row.Block, row.Target), row))
+                throw new InvalidDataException("Writeback memory SSA has an invalid block or target.");
+        }
+        if (targets.Count != banks.Length)
+            throw new InvalidDataException("Writeback memory SSA does not cover every block and bank.");
+        var sources = new HashSet<(string Target, int Version)>();
+        var sourceIds = new HashSet<(string Target, string Source)>();
+        foreach (var source in memory.Sources)
+        {
+            token.ThrowIfCancellationRequested();
+            if (source is null || source.Target is null || !targets.Contains(source.Target) || source.Version < 0 ||
+                string.IsNullOrWhiteSpace(source.SourceVersionId) || !sources.Add((source.Target, source.Version)) ||
+                !sourceIds.Add((source.Target, source.SourceVersionId)))
+                throw new InvalidDataException("Writeback memory SSA has an invalid source version.");
+        }
+
+        var definitions = new HashSet<(string Target, int Version)>();
+        foreach (var bank in banks)
+        {
+            definitions.Add((bank.Target, bank.InitialVersion));
+            var accesses = bank.Accesses.ToLookup(access => access.Phase);
+            var witness = loop.Banks[bank.Ordinal];
+            var header = blocks[(loop.Header, bank.Target)];
+            if (header.EntryVersion != witness.HeaderVersion ||
+                header.PhiInputs is not { Count: 2 } headerInputs ||
+                !headerInputs.TryGetValue(loop.Preheader, out int fromEntry) || fromEntry != witness.PreheaderVersion ||
+                !headerInputs.TryGetValue(loop.Latch, out int fromLatch) || fromLatch != witness.LatchVersion)
+                throw new InvalidDataException("Writeback memory phi differs from the loop witness.");
+            foreach (var phase in loop.Phases)
+            {
+                token.ThrowIfCancellationRequested();
+                var row = blocks[(phase.Block, bank.Target)];
+                var incoming = predecessors[phase.Block];
+                int version = row.EntryVersion;
+                if (row.PhiInputs is { } phi)
+                {
+                    if (phi.Count != incoming.Count || incoming.Count < 2 ||
+                        incoming.Any(block => !phi.TryGetValue(block, out int input) ||
+                            input != blocks[(block, bank.Target)].ExitVersion) ||
+                        !definitions.Add((bank.Target, version)))
+                        throw new InvalidDataException("Writeback memory phi does not bind its predecessor versions.");
+                }
+                else if (phase.Block == loop.Entry ? incoming.Count != 0 || version != bank.InitialVersion :
+                    incoming.Count == 0 || incoming.Any(block => blocks[(block, bank.Target)].ExitVersion != version))
+                    throw new InvalidDataException("Writeback memory entry differs from its predecessor versions.");
+                foreach (var access in accesses[phase.Phase].OrderBy(access => access.Order))
+                {
+                    if (access.InputVersion != version)
+                        throw new InvalidDataException("Writeback access differs from its active memory version.");
+                    if (access.OutputVersion is not int output) continue;
+                    if (!definitions.Add((bank.Target, output)))
+                        throw new InvalidDataException("Writeback access redefines a memory version.");
+                    version = output;
+                }
+                if (row.ExitVersion != version)
+                    throw new InvalidDataException("Writeback memory exit differs from the last access.");
+            }
+        }
+        if (!definitions.SetEquals(sources))
+            throw new InvalidDataException("Writeback memory definitions differ from their source identities.");
     }
 
     private static (string PlanPin, ScheduleProblemInput Problem,

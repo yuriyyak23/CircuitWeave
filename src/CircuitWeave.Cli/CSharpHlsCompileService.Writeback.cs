@@ -6,7 +6,7 @@ namespace CircuitWeave.Cli;
 public sealed partial class CSharpHlsCompileService
 {
     private static CSharpHlsCompileResponse WritebackStageResponse(RamWritebackCandidate written,
-        CompilerStep stop, string image, string source, bool birBound, string? sharedSelection, bool fullBir)
+        CompilerStep stop, string image, string source, bool birBound, string? selection, bool fullBir)
     {
         var result = written.Result;
         var candidate = result.Candidate ?? result.PartialHwir;
@@ -20,8 +20,9 @@ public sealed partial class CSharpHlsCompileService
             throw new InvalidDataException("Certified writeback exceeds the stage result budget.");
         var payload = new
         {
-            schema = fullBir ? "circuitweave.ram-writeback-stage-result/v4" :
-                sharedSelection is not null ? "circuitweave.ram-writeback-stage-result/v3" :
+            schema = fullBir
+                ? (selection == "dedicated" ? "circuitweave.ram-writeback-stage-result/v5" : "circuitweave.ram-writeback-stage-result/v4") :
+                selection is not null ? "circuitweave.ram-writeback-stage-result/v3" :
                 birBound ? "circuitweave.ram-writeback-stage-result/v2" : "circuitweave.ram-writeback-stage-result/v1",
             status = result.Outcome.ToString(),
             stage = result.Outcome == CompilerOutcome.BackendFailed ? "Hwir" : stop.ToString(),
@@ -44,14 +45,14 @@ public sealed partial class CSharpHlsCompileService
             written.Verification
         };
         string json = JsonSerializer.Serialize(payload, JsonSerializerOptions.Web);
-        if (sharedSelection is not null)
+        if (selection is not null)
         {
-            var sharedPayload = System.Text.Json.Nodes.JsonNode.Parse(json)!.AsObject();
-            sharedPayload["selection"] = sharedSelection;
-            json = sharedPayload.ToJsonString(JsonSerializerOptions.Web);
+            var selectedPayload = System.Text.Json.Nodes.JsonNode.Parse(json)!.AsObject();
+            selectedPayload["selection"] = selection;
+            json = selectedPayload.ToJsonString(JsonSerializerOptions.Web);
             if (System.Text.Encoding.UTF8.GetByteCount(json) >
                 8 * 1024 * 1024 - System.Text.Encoding.UTF8.GetByteCount(Environment.NewLine))
-                throw new InvalidDataException("Shared writeback exceeds the stage result envelope.");
+                throw new InvalidDataException("Writeback exceeds the stage result envelope.");
         }
         return new(result.Outcome, json, result.Outcome != CompilerOutcome.CandidateOnly);
     }

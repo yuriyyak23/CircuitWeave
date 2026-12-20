@@ -229,6 +229,19 @@ public static class Program
             }));
             return 0;
         }
+        if (args is ["csharp-hls", "architecture-capabilities", "--result-format", "ram-ranked-publication-cas-v1"])
+        {
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+            {
+                schema = "circuitweave.ram-ranked-publication-cas-capabilities/v1",
+                resultFormat = "ram-ranked-publication-v1",
+                expectedManifestPin = "--expected-manifest-sha256",
+                missingManifestFlag = "--require-missing-manifest",
+                missingManifestValue = "true",
+                mismatch = "RefusedBeforePointerMove"
+            }));
+            return 0;
+        }
         if (args is ["csharp-hls", "architecture-capabilities", "--result-format", "ram-ranked-publication-v1"])
         {
             Console.WriteLine(CSharpHlsCompileService.RankedPublicationCapabilities());
@@ -239,11 +252,21 @@ public static class Program
             Console.WriteLine(CSharpHlsCompileService.ArchitectureCapabilities());
             return 0;
         }
-        if (args is ["csharp-hls", "ram-capabilities", "--result-format", var writeback] &&
-            writeback is "ram-writeback-v1" or "ram-writeback-v2" or "ram-writeback-v3" or "ram-writeback-v4")
+        if (args is ["csharp-hls", "ram-capabilities", "--result-format", "ram-structural-prefix-v1"])
         {
-            string version = writeback == "ram-writeback-v4" ? "v4" : writeback == "ram-writeback-v3" ? "v3" :
-                writeback == "ram-writeback-v2" ? "v2" : "v1";
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+            {
+                schema = "circuitweave.ram-structural-prefix-capabilities/v1",
+                option = "--ram-prefix-budget-ms",
+                resultSchema = CSharpHlsCompileService.RamSearchPrefixSchema,
+                maximumBudgetMilliseconds = RamArchitectureIntent.MaximumSeconds * 1000
+            }));
+            return 0;
+        }
+        if (args is ["csharp-hls", "ram-capabilities", "--result-format", var writeback] &&
+            writeback is "ram-writeback-v1" or "ram-writeback-v2" or "ram-writeback-v3" or "ram-writeback-v4" or "ram-writeback-v5")
+        {
+            string version = writeback["ram-writeback-".Length..];
             Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
             {
                 schema = "circuitweave.ram-writeback-capabilities/" + version,
@@ -256,13 +279,13 @@ public static class Program
             return 0;
         }
         if (args is ["csharp-hls", "ram-capabilities", "--result-format", var replayProbe] &&
-            replayProbe is "ram-writeback-replay-hwir-v1" or "ram-writeback-replay-hwir-v2")
+            replayProbe is "ram-writeback-replay-hwir-v1" or "ram-writeback-replay-hwir-v2" or "ram-writeback-replay-hwir-v3")
         {
-            bool fullBir = replayProbe == "ram-writeback-replay-hwir-v2";
+            string version = replayProbe["ram-writeback-replay-hwir-".Length..];
             Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
             {
-                schema = "circuitweave.ram-writeback-replay-hwir-capabilities/" + (fullBir ? "v2" : "v1"),
-                resultFormat = fullBir ? "ram-writeback-v4" : "ram-writeback-v3",
+                schema = "circuitweave.ram-writeback-replay-hwir-capabilities/" + version,
+                resultFormat = version switch { "v3" => "ram-writeback-v5", "v2" => "ram-writeback-v4", _ => "ram-writeback-v3" },
                 hwirPin = "--writeback-hwir-sha256",
                 replayPin = "--writeback-certificate-sha256",
                 mismatch = "RefusedBeforeBackend"
@@ -497,7 +520,9 @@ public static class Program
                   csharp-hls attach-rtl-lineage --publication <v5 studio.project.json> --evidence <verified source-HWIR-RTL evidence JSON> --output <new publication directory>
                       For final scalar publications, --studio-graph-format cwstudio.graph/v1|cwstudio.graph/v2 includes the composed structural graph; v2 includes exact HWIR occurrences.
                   csharp-hls ram-capabilities --result-format memory-bir-snapshot-v1
-                  csharp-hls produce ... --result-format ram-writeback-v1|ram-writeback-v2|ram-writeback-v3|ram-writeback-v4 --stage-store <private-directory> --resume-stage <hwir-checkpoint-sha256> --stop-after hwir|rtl [--clocked-rtl CandidateOnly] [--writeback-certificate-sha256 <approved-sha256>] (v3 and v4 require --architecture temporal --architecture-unit <shared-policy>)
+                  Ranked RAM publication (ram-ranked-publication-v1) accepts --expected-manifest-sha256 <approved-sha256> or --require-missing-manifest true.
+                  csharp-hls produce ... --result-format ram-writeback-v1|ram-writeback-v2|ram-writeback-v3|ram-writeback-v4|ram-writeback-v5 --stage-store <private-directory> --resume-stage <hwir-checkpoint-sha256> --stop-after hwir|rtl [--clocked-rtl CandidateOnly] [--writeback-certificate-sha256 <approved-sha256>]
+                    v3 and v4 require --architecture temporal --architecture-unit <shared-policy>. v5 selects dedicated full-BIR writeback. v3 through v5 accept --writeback-hwir-sha256 with the certificate replay pin.
                   A v3 or v4 certificate replay can also pin the lowered artifact with --writeback-hwir-sha256 <approved-sha256>.
                   csharp-hls produce ... --stage-store <private-directory> --memory-bir-format snapshot-bound-v1 [--resume-stage <checkpoint-sha256>]
                   csharp-hls validate-retained-handoff --handoff <retained-handoff.json> [--output <new validation-report.json>]

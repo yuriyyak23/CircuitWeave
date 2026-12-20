@@ -19,7 +19,17 @@ public sealed record ReopenedProjectIdentity(string RunId, CoreHlsProjectPinV1 A
 #if BRIDGE_PROTECTED_DEPLOYMENT_V1
 /// <summary>Recovery information only. Neither an acknowledgement nor permission to replay a write.</summary>
 public sealed record UnconfirmedWorkspaceAdvance(long ProposedGeneration, string ProposedLedgerSha256,
-    CoreHlsProjectPinV1? ObservedRevision, bool MatchesProposal);
+    CoreHlsProjectPinV1? ObservedRevision, bool MatchesProposal)
+{
+    public long? PreviousGeneration { get; internal init; }
+    public string? PreviousLedgerSha256 { get; internal init; }
+
+    public string ObservedHead => ObservedRevision is null ? "Unavailable" :
+        MatchesProposal ? "ProposedHead" :
+        PreviousGeneration is null || PreviousLedgerSha256 is null ? "PriorHeadUnavailable" :
+        ObservedRevision.Generation == PreviousGeneration && ObservedRevision.LedgerSha256 == PreviousLedgerSha256
+            ? "PreviousHead" : "DifferentHead";
+}
 #endif
 
 /// <summary>Exact scalar resume selection. The deployment supplies the HB authority,
@@ -352,15 +362,31 @@ public sealed partial class CSharpHlsCompileService
             // still requires one bounded read through the same authority.
             using var reconciliation = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             try { current = engine.ReconcileProjectPin(approvedRevision.ProjectId, uncertain, reconciliation.Token); }
-            catch (CoreHlsPinConflictException conflict) { current = conflict.Current; }
+            catch (CoreHlsPinConflictException conflict)
+            {
+                if (conflict.Current.ProjectId == approvedRevision.ProjectId) current = conflict.Current;
+            }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException
                 or InvalidOperationException or OperationCanceledException or CryptographicException) { }
+            // Older approved SDKs do not attach the pre-Advance head. The
+            // admission revision is not a substitute for the authority CAS base.
+            long? previousGeneration = null;
+            string? previousLedger = null;
+            if (uncertain.Data["CircuitWeave.HardwareBridge.PreviousAuthorityGeneration"] is long generation &&
+                generation > 0 && generation == uncertain.ProposedGeneration - 1 &&
+                uncertain.Data["CircuitWeave.HardwareBridge.PreviousAuthorityLedgerSha256"] is string ledger &&
+                ScalarResumeInputV1.Pin(ledger))
+            {
+                previousGeneration = generation;
+                previousLedger = ledger;
+            }
             return Refuse("AuthorityUnavailable") with
             {
                 UnconfirmedAdvance = new(uncertain.ProposedGeneration, uncertain.ProposedLedgerSha256, current,
                     current is not null && current.ProjectId == approvedRevision.ProjectId &&
                     current.Generation == uncertain.ProposedGeneration &&
                     current.LedgerSha256 == uncertain.ProposedLedgerSha256 && current.Retention == approved.Project)
+                { PreviousGeneration = previousGeneration, PreviousLedgerSha256 = previousLedger }
             };
         }
 #endif

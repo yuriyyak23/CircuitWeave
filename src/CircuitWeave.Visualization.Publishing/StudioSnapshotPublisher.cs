@@ -341,7 +341,6 @@ public sealed class StudioSnapshotPublisher(
         IDisposable? publishLock = null;
         string? stagingDirectory = null;
         string? temporaryManifest = null;
-        bool pointerMoveAttempted = false;
         try
         {
             // OpenOrCreate + an exclusive OS handle survives a prior process
@@ -452,7 +451,6 @@ public sealed class StudioSnapshotPublisher(
                     throw Refuse("CWSP1307: Project pointer changed during publication.");
             }
             cancellationToken.ThrowIfCancellationRequested();
-            pointerMoveAttempted = true;
             try
             {
                 File.Move(temporaryManifest, current, overwrite: previousPointer is not null);
@@ -468,16 +466,25 @@ public sealed class StudioSnapshotPublisher(
         }
         finally
         {
-            publishLock?.Dispose();
-            if (stagingDirectory is not null && Directory.Exists(stagingDirectory))
-                Directory.Delete(stagingDirectory, recursive: true);
-            if (temporaryManifest is not null && File.Exists(temporaryManifest))
+            try
             {
-                try { File.Delete(temporaryManifest); }
-                catch (Exception error) when (pointerMoveAttempted && (error is IOException or UnauthorizedAccessException))
+                // Finish private staging cleanup before another publisher can
+                // enumerate the same names under the commit lock.
+                if (stagingDirectory is not null)
                 {
-                    // This private temporary name can be cleaned by the next lock holder.
+                    try { Directory.Delete(stagingDirectory, recursive: true); }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
                 }
+                if (temporaryManifest is not null)
+                {
+                    try { File.Delete(temporaryManifest); }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+                }
+            }
+            finally
+            {
+                // Private names left behind are handled by the next lock holder.
+                publishLock?.Dispose();
             }
             // The persistent path prevents unlink/open races between publishers.
         }

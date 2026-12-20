@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using CircuitWeave.Contracts;
 using CircuitWeave.Frontend;
 using CircuitWeave.HWIR;
+using CircuitWeave.Verification.Scheduling;
 
 namespace CircuitWeave.Orchestration;
 
@@ -55,12 +56,12 @@ public sealed partial class HardwareCompiler
         PipelineRamWritebackCoreAsync(input, store, hwirCheckpoint, selection, true, null, emitRtl, token,
             bindBirSchedule: true, bindSharedSchedule: true);
 
-    /// <summary>Certify the complete checked BIR dataflow and periodic control of shared writeback.</summary>
+    /// <summary>Certify the checked BIR dataflow and periodic control of dedicated or shared writeback.</summary>
     public Task<RamWritebackCandidate> PipelineFullBirRamWritebackAsync(HardwareMemoryBirRequest input,
         CompilerStageStore store, string hwirCheckpoint, string selection, bool emitRtl,
         CancellationToken token = default) =>
         PipelineRamWritebackCoreAsync(input, store, hwirCheckpoint, selection, true, null, emitRtl, token,
-            bindBirSchedule: true, bindSharedSchedule: true, fullBirSchedule: true);
+            bindBirSchedule: true, bindSharedSchedule: selection != "dedicated", fullBirSchedule: true);
 
     public Task<RamWritebackCandidate> ReplayFullBirRamWritebackAsync(HardwareMemoryBirRequest input,
         CompilerStageStore store, string hwirCheckpoint, string selection, string expectedCertificateSha256,
@@ -70,7 +71,7 @@ public sealed partial class HardwareCompiler
         if (expectedLoweredHwirSha256 is not null && !HardwareBuildSession.IsSha256(expectedLoweredHwirSha256))
             throw new InvalidDataException("A canonical lowered HWIR pin is required for exact writeback replay.");
         return PipelineRamWritebackCoreAsync(input, store, hwirCheckpoint, selection, true, expectedCertificateSha256,
-            emitRtl, token, bindBirSchedule: true, bindSharedSchedule: true, expectedLoweredHwirSha256,
+            emitRtl, token, bindBirSchedule: true, bindSharedSchedule: selection != "dedicated", expectedLoweredHwirSha256,
             fullBirSchedule: true);
     }
 
@@ -196,7 +197,7 @@ public sealed partial class HardwareCompiler
             if (bindSharedSchedule == allocation.Units.IsEmpty)
                 throw new InvalidDataException("Certified writeback allocation differs from its profile.");
             int interval = RamWritebackSchedule.InitiationInterval(loop, token);
-            if (bindSharedSchedule)
+            if (bindSharedSchedule || fullBirSchedule)
             {
                 certificate = RamWritebackSchedule.Create(plan, reference, allocation, interval, token, fullBirSchedule);
                 RamWritebackSchedule.Verify(plan, reference, allocation, interval, certificate, token, fullBirSchedule);
@@ -218,13 +219,16 @@ public sealed partial class HardwareCompiler
             if (delays is not [1])
                 throw new InvalidDataException("The writeback materializer requires one enabled edge from capture to commit.");
             writebackDelay = delays[0];
-            string certificateSchema = fullBirSchedule ? "circuitweave.ram-writeback-certificate/v4" :
+            string certificateSchema = fullBirSchedule
+                ? (bindSharedSchedule ? "circuitweave.ram-writeback-certificate/v4" : "circuitweave.ram-writeback-certificate/v5") :
                 bindSharedSchedule ? "circuitweave.ram-writeback-certificate/v3" :
                 bindBirSchedule ? "circuitweave.ram-writeback-certificate/v2" : "circuitweave.ram-writeback-certificate/v1";
             certificatePin = CompilerStageGraph.Hash(certificateSchema,
                 new { RequestSha256 = request, SnapshotSha256 = snapshot, Selection = selection, Certificate = certificate });
             if (expectedCertificateSha256 is not null && certificatePin != expectedCertificateSha256)
                 throw new InvalidDataException("Writeback certificate does not match the retained replay pin.");
+            if (fullBirSchedule)
+                VerifyWritebackController(loop, lookup, token);
         }
         var validation = LowerWriteback(original.Design, module, lookup, plan, writebackDelay, bindBirSchedule, token);
         if (certified && validation.Validated is { } lowered &&
@@ -242,6 +246,76 @@ public sealed partial class HardwareCompiler
         first.Clock == second.Clock && first.Enable == second.Enable &&
         first.EnablePolicy == second.EnablePolicy && second.Reset is { } reset &&
         first.Reset == reset with { Value = first.Reset?.Value ?? "" };
+
+    private static void VerifyWritebackController(RamLoopBound loop, Dictionary<string, HwNode> nodes,
+        CancellationToken token)
+    {
+        var phases = loop.Phases.ToDictionary(phase => phase.Block, StringComparer.Ordinal);
+        string Pc(int phase) => FormattableString.Invariant($"cw_pc_{phase}");
+        var bit = new HwBitVectorType(1);
+        var latch = (HwRegisterNode)nodes[Pc(phases[loop.Latch].Phase)];
+        var incoming = loop.Phases.Select(phase => phase.Phase).Prepend(0)
+            .ToDictionary(phase => phase, _ => new HashSet<string>(StringComparer.Ordinal));
+
+        VerifyUnconditional(ReadEdge(0, phases[loop.Entry].Phase));
+        foreach (var phase in loop.Phases)
+        {
+            token.ThrowIfCancellationRequested();
+            int target = phase.TrueTarget is { } successor ? phases[successor].Phase : 0;
+            var taken = ReadEdge(phase.Phase, target);
+            if (phase.FalseTarget is { } alternative)
+            {
+                var other = ReadEdge(phase.Phase, phases[alternative].Phase);
+                if (nodes.GetValueOrDefault(other.WhenTrue) is not HwOperationNode { Opcode: "not", Operands: [var input] } invert ||
+                    input != taken.WhenTrue || invert.ResultType != bit)
+                    throw new InvalidDataException("The RAM branch edges must use complementary predicates.");
+            }
+            else VerifyUnconditional(taken);
+        }
+
+        foreach (var (phase, expected) in incoming)
+        {
+            token.ThrowIfCancellationRequested();
+            if (nodes.GetValueOrDefault(Pc(phase)) is not HwRegisterNode register ||
+                register.Type != bit || register.Reset?.Value != (phase == 0 ? "1" : "0") ||
+                !SameWritebackControl(latch, register))
+                throw new InvalidDataException("Certified RAM phases must advance on the same enabled edge.");
+
+            // Match the complete OR of transitions driving the state register.
+            var pending = new Stack<string>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            pending.Push(register.NextValue);
+            while (pending.TryPop(out string? current))
+            {
+                token.ThrowIfCancellationRequested();
+                if (expected.Remove(current)) continue;
+                if (!seen.Add(current) || nodes.GetValueOrDefault(current) is not HwOperationNode
+                    { Opcode: "or", Operands: [var left, var right] } join || join.ResultType != bit)
+                    throw new InvalidDataException("A RAM phase has an unexpected incoming control edge.");
+                pending.Push(left);
+                pending.Push(right);
+            }
+            if (expected.Count != 0)
+                throw new InvalidDataException("A RAM phase is missing an incoming control edge.");
+        }
+
+        HwMuxNode ReadEdge(int from, int to)
+        {
+            string id = FormattableString.Invariant($"cw_edge_{from}_{to}");
+            if (nodes.GetValueOrDefault(id) is not HwMuxNode mux || mux.ResultType != bit ||
+                mux.Condition != Pc(from) ||
+                nodes.GetValueOrDefault(mux.WhenFalse) is not HwConstantNode { BitPattern: "0" } zero || zero.Type != bit ||
+                !incoming[to].Add(id))
+                throw new InvalidDataException("The physical RAM control edge differs from the certified phase graph.");
+            return mux;
+        }
+
+        void VerifyUnconditional(HwMuxNode edge)
+        {
+            if (nodes.GetValueOrDefault(edge.WhenTrue) is not HwConstantNode { BitPattern: "1" } one || one.Type != bit)
+                throw new InvalidDataException("A certified RAM control edge must be unconditional.");
+        }
+    }
 
     private static HwValidationResult LowerWriteback(HwDesign design, HwModule module,
         Dictionary<string, HwNode> lookup, RamWritebackPlan plan, int delayEnabledEdges,
