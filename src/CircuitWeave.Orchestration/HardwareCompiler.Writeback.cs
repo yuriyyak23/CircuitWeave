@@ -237,7 +237,7 @@ public sealed partial class HardwareCompiler
         string? expectedCertificateSha256, bool emitRtl, CancellationToken token, bool bindBirSchedule = false,
         bool bindSharedSchedule = false, string? expectedLoweredHwirSha256 = null, bool fullBirSchedule = false,
         HeaderFusionMode headerFusion = HeaderFusionMode.None, bool includeMapping = false,
-        string? expectedMemoryMappingSha256 = null)
+        string? expectedMemoryMappingSha256 = null, bool reportProfileRefusal = false)
     {
         string? opcode = selection == "dedicated" ? null : selection;
         if (string.IsNullOrEmpty(selection) || opcode is not null &&
@@ -362,7 +362,14 @@ public sealed partial class HardwareCompiler
         {
             if (validation.Validated is not { } pendingImage || verifiedHeaderFusion is not { } placement)
                 throw new InvalidDataException("Folded-header lowering requires a validated pending-image baseline and placement.");
-            validation = RamWritebackHeaderFusion.Lower(pendingImage, placement, token);
+            try
+            {
+                validation = RamWritebackHeaderFusion.Lower(pendingImage, placement, token);
+            }
+            catch (RamFoldedNodeBudgetException error) when (!reportProfileRefusal)
+            {
+                throw new InvalidDataException(error.Message, error);
+            }
             certificate = placement.Certificate;
         }
         if (certified && validation.Validated is { } lowered &&

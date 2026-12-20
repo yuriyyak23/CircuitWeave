@@ -2,6 +2,18 @@
 
 > Запрет исполнения: запрещено создавать, изменять и запускать тесты, smoke checks, тестовые harnesses, симуляции и qualification workflows. При исполнении разрешены статическая сверка и выборочные сборки изменённых production-проектов и критической цепочки с `--no-restore`. Сборка не подтверждает native execution или race acceptance.
 
+## Срез исполнения · 20.12.2026
+
+HEAD, локальные изменения и подтверждённые конфигурации указаны в [индексе](README.md#execution-a2-v3). Исторические контракты ниже сохраняют ссылки на исходные критерии.
+
+| Узел | Реализовано и подключено | Владелец и оставшийся вход |
+|---|---|---|
+| V1 | [RamVariantComparisonV1](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.Integration/RamVariantComparisonV1.cs) проверяет bounded candidate rows и точные request/BIR/checkpoint/intent pins. [Folded reader](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.Integration/StudioRamFoldedSearchV1.cs) принимает v1/v2 и различает complete и partial. [Host](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.ToolProviders/External/CSharpHlsProducerHost.cs) допускает выбор только полного результата. | Core владеет поиском, Studio Integration проверяет отчёт, ToolProviders передаёт выбранный plan. Для полного результата [каталог v5](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.ToolProviders/External/CSharpHlsRamCatalog.cs) сохраняет digest отчёта и parent pins. Основной диалог RAM поддерживает кооперативную остановку v2. Host создаёт `ram-stop-request` рядом с каталогом публикации и проверяет префикс из stdout при exit 130 до показа в UIv2. Для жёсткой отмены и закрытия окна владельцем cleanup остаётся runner. Native execution и race acceptance — `NotRun`. |
+| V2 | [RunRamCandidateAsync](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.ToolProviders/External/OpenRoadWslPhysicalRun.cs) связывает диагностические отчёты с точным кандидатом и runtime. [RamTargetReviewV1](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.Integration/RamTargetReviewV1.cs) сохраняет метрики отдельно от structural metrics; статус `EvidenceUnavailable`, verification `NotRun`. | ToolProviders владеет runtime и report inventory. Для квалифицированного сравнения нужны независимые provenance/SBOM, одинаковые target constraints и сопоставимый измеренный baseline. Фиксированный scalar power experiment не закрывает RAM evidence. |
+| V3 | Поддерживаемое сравнение сохраняет `CandidateOnly` и отсутствие независимой проверки. Полный verdict не подключён. | Независимый владелец должен предоставить semantic equivalence, reset/hold/stall и physical evidence для точных BIR/HWIR/RTL и constraints. До проверки authority, integrity и scope остаётся `EvidenceUnavailable` по [G5](README.md#gates). U3 владеет долговечным прикреплением; P2 — applied policy. |
+
+`Implemented` и `ProductionConnected` относятся к указанным узким путям. `CrossProjectIntegrated` подтверждён на уровне статического согласования контрактов Core/Studio, без native acceptance. `BuildConfirmed` относится только к перечисленным в индексе конфигурациям. Полный V3 остаётся Blocked. Native execution и race acceptance — `NotRun`.
+
 ## Результат
 
 Подключить ограниченный поток вариантов Core к сравнению кандидатов Studio, сохранив происхождение и статус `CandidateOnly`. Привязывать фактические физические измерения к точной identity кандидата и закреплённым входам EDA. Структурные оценки, measured metrics, stage result, publication и независимые свидетельства остаются отдельными категориями. Фаза не повышает кандидат до квалифицированного результата.

@@ -212,7 +212,7 @@ public sealed partial class CSharpHlsCompileService
         string? memoryBirCheckpointSha256 = null, string? ramBirSha256 = null,
         string? ramSharedOpcode = null, string? architecturePin = null, string? hwirPin = null, string? publicationSuffix = null,
         RankedApproval? approval = null, string? expectedManifestSha256 = null, bool requireMissingManifest = false,
-        bool includeFixedBindings = false, bool includeScheduledGraph = false)
+        bool includeFixedBindings = false, bool includeScheduledGraph = false, bool includeRamGraph = false)
     {
         _token.ThrowIfCancellationRequested();
         if (compilation.Outcome != CompilerOutcome.CandidateOnly)
@@ -601,6 +601,10 @@ public sealed partial class CSharpHlsCompileService
             supplements.Add(new("fixed-bindings", StudioArtifactKind.CandidateRunProvenance,
                 "fixed-bindings.json", mapping, fixedBindingsPin));
         }
+        if (includeRamGraph && (!cyclicRamFsm || !unifiedResult || rtlPin is null ||
+            memoryBirCheckpointSha256 is null || architecturePin is null || hwirPin is null ||
+            candidate.HwirSha256 != digest || ramArchitectureLineagePin is null))
+            throw new InvalidDataException("RAM graph v2 requires exact published transaction HWIR lineage.");
         if (includeScheduledGraph && (fixedBindingsPin is null || root is null))
             throw new InvalidDataException("Scheduled graph requires the indexed fixed pipeline candidate.");
         string? lineagePin = null;
@@ -627,9 +631,9 @@ public sealed partial class CSharpHlsCompileService
             stages, Supplements: supplements, SourceDigest: parsed.SnapshotDigest,
             ExpectedManifestSha256: expectedManifestSha256, RequireMissingManifest: requireMissingManifest)
         {
-            IncludeStructuralGraph = includeScheduledGraph,
-            StructuralGraphFormat = includeScheduledGraph ? StudioVisualizationSchemas.GraphV2 : StudioVisualizationSchemas.Graph,
-            StructuralGraphRootArtifactId = includeScheduledGraph ? "transition-design" : null
+            IncludeStructuralGraph = includeScheduledGraph || includeRamGraph,
+            StructuralGraphFormat = includeScheduledGraph || includeRamGraph ? StudioVisualizationSchemas.GraphV2 : StudioVisualizationSchemas.Graph,
+            StructuralGraphRootArtifactId = includeScheduledGraph || includeRamGraph ? "transition-design" : null
         };
         string PrepareResponse(CSharpHlsCompilationResult compiled)
         {

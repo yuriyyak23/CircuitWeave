@@ -1,5 +1,17 @@
 # 07 · Архитектурное планирование и отображение
 
+## Срез исполнения · 20.12.2026
+
+Исторические строки и предложенные контракты ниже сохраняют исходную трассировку. HEAD, локальные изменения и конфигурации сборок зафиксированы в [индексе](README.md#execution-a2-v3).
+
+| Узел | Реализованный production-путь | Оставшееся ограничение |
+|---|---|---|
+| A1/A2 | Общий календарь ресурсов и портов проверяет назначение. [Folded search](../../../src/CircuitWeave.Orchestration/HardwareCompiler.FoldedSearch.cs) выводит поддерживаемый RAM loop из BIR, использует календарь, verifier и materializer. [Writeback](../../../src/CircuitWeave.Orchestration/HardwareCompiler.Writeback.cs) и [header fusion](../../../src/CircuitWeave.Orchestration/RamWritebackHeaderFusion.cs) связывают v6/v8 certificate и HWIR, v7/v9 дополнительно mapping. Старые schema readers сохранены. | Только ограниченное подмножество и подтверждённые pins. Отказ по capability, бюджету или расписанию не доказывает общую невозможность. Native execution и race acceptance — `NotRun`. |
+| A2 → Studio | [ToolProviders host](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.ToolProviders/External/CSharpHlsProducerHost.cs) согласует folded search v1/v2, проверяет родительские identities и передаёт отдельно одобренный replay. [Каталог v5](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.ToolProviders/External/CSharpHlsRamCatalog.cs) сохраняет полный unranked report и точный physical parent. Частичный результат доступен для просмотра. | V2 возвращает упорядоченный префикс при таймауте или кооперативной остановке. Основной диалог Studio запрашивает остановку через согласованный приватный маркер. Host проверяет exit 130 и checkpoint lineage перед показом. Жёсткая отмена использует прежний cleanup. Native execution и race acceptance — `NotRun`. |
+| A3 | [Graph v2 validator](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.Integration/StudioHierarchyValidator.cs) сверяет canonical HWIR, occurrence, port, channel, имена узлов и declared clock/reset/RAM facts. Fixed-bindings/v4 и opt-in RAM graph привязаны к точному HWIR; [inspector](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.UIv2/Panels/ObjectInspectorProjection.cs) показывает принятые mapping rows. | Представление иерархии доступно для объявленных фактов. Полная cross-instance source→physical mapping, доказанная channel protocol/clock/reset связь и IP implementation authority требуют нового Core export contract. Внешний IP остаётся `ExternalContractUnavailable`. |
+
+**Владельцы и порядок.** Core владеет certificate, allocation и canonical HWIR; Studio Integration проверяет wire и lineage, ToolProviders выполняет только явно выбранный replay, UIv2 отображает принятый immutable результат. Для расширения A3 Core export должен сначала определить identity обоих концов, clock/reset и provenance IP; затем Studio reader проверяет schema и limits, затем активируется writer. Старые v1–v4 каталоги и wire readers остаются читаемыми. Статусы сборок и ограничения приведены в [индексе](README.md#build).
+
 ## Результат
 
 Фаза связывает общие BIR-семантики с единым физическим планом и далее с иерархическими bindings/export. Зависимость N06 от SEM2 явная. A3 зависит от A1/A2 и совместимого mapping contract. Candidate вариантов и structural Pareto сохраняют отдельный статус от физического evidence.

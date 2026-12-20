@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Security.Cryptography;
+using CircuitWeave.Frontend;
 using CircuitWeave.Orchestration;
 
 namespace CircuitWeave.Cli;
@@ -9,8 +10,75 @@ public sealed partial class CSharpHlsCompileService
 {
     internal const string RamPortLineageSchema = "circuitweave.ram-structural-exploration/v4";
     internal const string RamComparisonSchema = "circuitweave.ram-structural-exploration/v5";
+    internal const string RamFoldedSearchSchema = "circuitweave.ram-folded-search/v1";
+    internal const string RamFoldedSearchSchemaV2 = "circuitweave.ram-folded-search/v2";
     internal const string RamSearchPrefixSchema = "circuitweave.ram-structural-prefix/v1";
     internal const string RamSearchPrefixSchemaV2 = "circuitweave.ram-structural-prefix/v2";
+
+    private async Task<CSharpHlsCompileResponse> FoldedPrefixReportAsync(HardwareCompiler compiler,
+        HardwareMemoryBirRequest input, CompilerStageStore store, RamArchitectureIntent intent,
+        string birCheckpoint, TimeSpan budget, string? stopFile)
+    {
+        using var searchStop = CancellationTokenSource.CreateLinkedTokenSource(_token);
+        using var monitorStop = new CancellationTokenSource();
+        async Task WatchStopFileAsync()
+        {
+            if (stopFile is null) return;
+            try
+            {
+                while (!monitorStop.IsCancellationRequested)
+                {
+                    if (File.Exists(stopFile))
+                    {
+                        searchStop.Cancel();
+                        return;
+                    }
+                    await Task.Delay(TimeSpan.FromMilliseconds(50), monitorStop.Token).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException) when (monitorStop.IsCancellationRequested) { }
+        }
+        var monitor = WatchStopFileAsync();
+        try
+        {
+            var searchToken = searchStop.Token;
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            var result = await compiler.SynthesizeRamAsync(input, store, intent, birCheckpoint, budget, searchToken).ConfigureAwait(false);
+            if (result.Report is not { } baseline)
+            {
+                if (result.InterruptedIdentity is not null)
+                    return InterruptedRamSearch(result, intent, includeScheduleIdentity: true);
+                if (result.Status == RamSynthesisStatus.Cancelled)
+                    return new(CompilerOutcome.Cancelled, JsonSerializer.Serialize(new
+                    { status = "Cancelled", publication = "NotRun", verification = "NotRun" }), true);
+                if (result.Status == RamSynthesisStatus.SearchExhausted)
+                    return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new
+                    { status = "SearchExhausted", reasonCode = "timeBudgetExceeded", publication = "NotRun" }), true);
+                throw new InvalidDataException("Missing admitted RAM search result.");
+            }
+
+            var remaining = budget - System.Diagnostics.Stopwatch.GetElapsedTime(start);
+            var progress = remaining <= TimeSpan.Zero || baseline.Variants.IsEmpty
+                ? new RamFoldedSearchProgress([], baseline.Variants.IsEmpty)
+                : await compiler.ExploreFoldedRamAlternativesWithPrefixAsync(input, store, baseline, remaining, searchToken).ConfigureAwait(false);
+            CSharpHlsCompileResponse Encode(bool cancelled) => StructuralReport(baseline, intent, compiler.MemoryMetrics,
+                store.Metrics, includePortLineage: true, includeComparison: true, foldedAlternatives: progress.Rows,
+                foldedComplete: progress.IsComplete && !cancelled, foldedCancelled: cancelled, effectiveToken: searchToken);
+            try
+            {
+                bool cancelled = progress.Cancelled || searchToken.IsCancellationRequested;
+                var response = Encode(cancelled);
+                return !cancelled && searchToken.IsCancellationRequested ? Encode(cancelled: true) : response;
+            }
+            catch (OperationCanceledException) when (searchToken.IsCancellationRequested)
+            { return Encode(cancelled: true); }
+        }
+        finally
+        {
+            monitorStop.Cancel();
+            await monitor.ConfigureAwait(false);
+        }
+    }
 
     private static CSharpHlsCompileResponse InterruptedRamSearch(RamSynthesisResult result, RamArchitectureIntent intent,
         bool includeScheduleIdentity)
@@ -53,8 +121,12 @@ public sealed partial class CSharpHlsCompileService
     }
 
     private CSharpHlsCompileResponse StructuralReport(RamExplorationReport report, RamArchitectureIntent intent,
-        MemoryStageMetrics? compiler, CompilerStageStoreMetrics store, bool includePortLineage, bool includeComparison)
+        MemoryStageMetrics? compiler, CompilerStageStoreMetrics store, bool includePortLineage, bool includeComparison,
+        System.Collections.Immutable.ImmutableArray<RamFoldedSearchRow>? foldedAlternatives = null, bool? foldedComplete = null,
+        bool foldedCancelled = false, CancellationToken? effectiveToken = null)
     {
+        // A cancelled v2 result encodes the frozen baseline and verified prefix only.
+        CancellationToken encodeToken = foldedCancelled ? CancellationToken.None : effectiveToken ?? _token;
         string parentIntentSha256 = intent.IntentSha256();
         if (report.ParentIntentSha256 != parentIntentSha256)
             throw new InvalidDataException("RAM structural report differs from the requested search constraints.");
@@ -84,7 +156,7 @@ public sealed partial class CSharpHlsCompileService
             {
                 var rows = report.Variants.Select(variant =>
                 {
-                    _token.ThrowIfCancellationRequested();
+                    encodeToken.ThrowIfCancellationRequested();
                     var row = report.StructuralRows.Single(r => r.Selection == variant.Selection);
                     if (variant.BirSha256 != report.BirSha256 || variant.BirCheckpointSha256 != report.BirCheckpointSha256 ||
                         row.Allocation is not { } allocation || allocation.BirSha256 != report.BirSha256 ||
@@ -99,13 +171,44 @@ public sealed partial class CSharpHlsCompileService
                         variant.HwirCheckpointSha256, variant.HwirSha256, scheduleSha256, variant.RtlSha256
                     };
                 }).ToArray();
-                JsonSerializer.Serialize(stream, new
+                var comparison = new
                 {
                     schema = RamComparisonSchema,
                     lineage = new { schema = RamPortLineageSchema, parentIntentSha256, report = envelope,
-                        mappings = report.BuildPortLineage(_token) },
+                        mappings = report.BuildPortLineage(encodeToken) },
                     rows
-                }, options);
+                };
+                if (foldedAlternatives is { } alternatives)
+                {
+                    var foldedRows = alternatives.Select(row => new
+                        {
+                            row.Selection, row.ParentHwirCheckpointSha256, row.ParentHwirSha256,
+                            row.ParentArchitectureCheckpointSha256, disposition = row.Disposition.ToString(),
+                            scheduleRefusal = row.ScheduleRefusal is { } refusal ? new
+                            {
+                                outcome = refusal.Outcome.ToString(), refusal.InitiationInterval,
+                                refusal.ResourceMinimumII, refusal.RecurrenceMinimumII
+                            } : null,
+                            row.CertificateSha256, row.LoweredHwirSha256, row.MappingSha256,
+                            row.CertifiedInitiationInterval, row.ParentInitiationInterval
+                        });
+                    if (foldedComplete is bool complete)
+                        JsonSerializer.Serialize(stream, new
+                        {
+                            schema = RamFoldedSearchSchemaV2, baseline = comparison, alternatives = foldedRows,
+                            status = foldedCancelled ? "Cancelled" : complete ? "Completed" : "SearchExhausted",
+                            completedCount = alternatives.Length, totalCount = report.Variants.Length,
+                            publication = "NotRun", verification = "NotRun"
+                        }, options);
+                    else
+                        JsonSerializer.Serialize(stream, new
+                        {
+                            schema = RamFoldedSearchSchema, baseline = comparison, alternatives = foldedRows,
+                            publication = "NotRun", verification = "NotRun"
+                        }, options);
+                }
+                else
+                    JsonSerializer.Serialize(stream, comparison, options);
             }
             else if (includePortLineage)
                 JsonSerializer.Serialize(stream, new
@@ -113,7 +216,7 @@ public sealed partial class CSharpHlsCompileService
                     schema = RamPortLineageSchema,
                     parentIntentSha256,
                     report = envelope,
-                    mappings = report.BuildPortLineage(_token)
+                    mappings = report.BuildPortLineage(encodeToken)
                 }, options);
             else
                 JsonSerializer.Serialize(stream, envelope, options);
@@ -122,8 +225,9 @@ public sealed partial class CSharpHlsCompileService
         {
             throw new InvalidDataException("Could not encode the bounded structural RAM report.", ex);
         }
-        _token.ThrowIfCancellationRequested();
-        return new(report.Variants.IsEmpty ? CompilerOutcome.Refused : CompilerOutcome.CandidateOnly,
+        encodeToken.ThrowIfCancellationRequested();
+        return new(foldedCancelled ? CompilerOutcome.Cancelled :
+            report.Variants.IsEmpty || foldedComplete == false ? CompilerOutcome.Refused : CompilerOutcome.CandidateOnly,
             Encoding.UTF8.GetString(buffer, 0, checked((int)stream.Position)));
     }
 }

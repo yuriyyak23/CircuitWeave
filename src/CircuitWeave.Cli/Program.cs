@@ -14,6 +14,26 @@ public static class Program
 {
     public static async Task<int> Main(string[] args)
     {
+        if (args is ["csharp-hls", "architecture-capabilities", "--result-format", "studio-ram-graph-v2"])
+        {
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+            {
+                schema = "circuitweave.studio-ram-structural-graph-capabilities/v1",
+                graphSchema = StudioVisualizationSchemas.GraphV2,
+                projectSchema = StudioVisualizationSchemas.Project,
+                artifactId = StudioArtifactBundleExporter.StructuralGraphArtifactId,
+                artifactKind = "structuralGraph",
+                mediaType = StudioArtifactBundleExporter.StructuralGraphMediaType,
+                maximumGraphBytes = StudioArtifactBundleExporter.MaximumStructuralGraphBytes,
+                scope = "FinalUnrankedRamPublication",
+                trust = "StructuralOnly",
+                maximumHierarchyOccurrences = HwirStudioHierarchyProjection.MaximumOccurrences,
+                maximumHierarchyRows = HwirStudioHierarchyProjection.MaximumRows,
+                maximumHierarchyDepth = HwirStudioHierarchyProjection.MaximumDepth,
+                maximumHierarchySegmentBytes = HwirStudioHierarchyProjection.MaximumSegmentBytes
+            }));
+            return 0;
+        }
         if (args is ["csharp-hls", "architecture-capabilities", "--result-format", var structuralGraph] &&
             structuralGraph is "studio-structural-graph-v1" or "studio-structural-graph-v2" or "studio-scheduled-structural-graph-v2")
         {
@@ -381,6 +401,49 @@ public static class Program
                 phaseLimits = Enumerable.Range(1, RamAllocationPlan.MaximumPhysicalPhases)
                     .Select(n => new { phases = n, maximumTrips = RamLoopBound.TripCapacity(n) })
             }));
+            return 0;
+        }
+        if (args is ["csharp-hls", "ram-capabilities", "--result-format", "ram-folded-search-stop-file-v1"])
+        {
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+            {
+                schema = "circuitweave.ram-folded-search-stop-file-capabilities/v1",
+                resultFormat = "ram-folded-search-v2", option = "--ram-cooperative-stop-file",
+                fileName = "ram-stop-request", status = "Cancelled", exitCode = 130, publication = "NotRun"
+            }));
+            return 0;
+        }
+        if (args is ["csharp-hls", "ram-capabilities", "--result-format", "ram-folded-search-cancellation-v1"])
+        {
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+            {
+                schema = "circuitweave.ram-folded-search-cancellation-capabilities/v1",
+                resultFormat = "ram-folded-search-v2", resultSchema = CSharpHlsCompileService.RamFoldedSearchSchemaV2,
+                status = "Cancelled", exitCode = 130, transport = "Cooperative", publication = "NotRun"
+            }));
+            return 0;
+        }
+        if (args is ["csharp-hls", "ram-capabilities", "--result-format", var foldedFormat] &&
+            foldedFormat is "ram-folded-search-v1" or "ram-folded-search-v2")
+        {
+            bool prefix = foldedFormat == "ram-folded-search-v2";
+            var capability = System.Text.Json.JsonSerializer.SerializeToNode(new
+            {
+                schema = prefix ? "circuitweave.ram-folded-search-capabilities/v2" : "circuitweave.ram-folded-search-capabilities/v1",
+                resultSchema = prefix ? CSharpHlsCompileService.RamFoldedSearchSchemaV2 : CSharpHlsCompileService.RamFoldedSearchSchema,
+                resultFormat = foldedFormat, baseResultFormat = "ram-structural-v5",
+                stopAfter = "hwir", searchResume = "Bir",
+                maximumBytes = RamArchitectureIntent.MaximumReportBytes,
+                maximumSeconds = RamArchitectureIntent.MaximumSeconds,
+                replayPins = new[] { "certificate", "hwir", "mapping" },
+                publication = "NotRun", verification = "NotRun"
+            }, System.Text.Json.JsonSerializerOptions.Web)!.AsObject();
+            if (prefix)
+            {
+                capability["budgetOption"] = "--ram-prefix-budget-ms";
+                capability["partialStatus"] = "SearchExhausted";
+            }
+            Console.WriteLine(capability.ToJsonString());
             return 0;
         }
         if (args is ["csharp-hls", "ram-capabilities", "--result-format", "ram-structural-v5"])

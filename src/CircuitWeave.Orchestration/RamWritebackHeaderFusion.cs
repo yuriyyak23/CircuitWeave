@@ -3,6 +3,9 @@ using CircuitWeave.HWIR;
 
 namespace CircuitWeave.Orchestration;
 
+internal sealed class RamFoldedNodeBudgetException()
+    : Exception("Folded-header lowering exceeds the canonical HWIR node limit.");
+
 /// <summary>Fuse a checked scalar loop header into the preceding latch edge.</summary>
 internal static class RamWritebackHeaderFusion
 {
@@ -19,7 +22,7 @@ internal static class RamWritebackHeaderFusion
         const int maximumCanonicalNodes = 4096;
         const int latchBranchEdges = 2;
         int generatedNodeBudget = maximumCanonicalNodes - module.Nodes.Count - latchBranchEdges;
-        static InvalidDataException NodeBudgetExceeded() => new("Folded-header lowering exceeds the canonical HWIR node limit.");
+        static RamFoldedNodeBudgetException NodeBudgetExceeded() => new();
         if (generatedNodeBudget < 1)
             throw NodeBudgetExceeded();
         var original = module.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
@@ -273,4 +276,3 @@ internal static class RamWritebackHeaderFusion
         }, token);
     }
 }
-

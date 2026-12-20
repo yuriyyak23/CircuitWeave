@@ -1,6 +1,46 @@
 # CircuitWeave 4.0 · План модернизации production-кода
 
-Цель — возобновлять компиляцию по одобренным входам, публиковать выбранный результат без потери identity и сравнивать реализации одного BIR по проверяемым данным. [Аудит от 20.12.2026](../CircuitWeave_4_RU.md) описывает исходную точку. План отделяет текущее состояние от предложенных изменений. За этот проход изменены только документы RepairPlan.
+Цель — возобновлять компиляцию по одобренным входам, публиковать выбранный результат без потери identity и сравнивать реализации одного BIR по проверяемым данным. [Аудит от 20.12.2026](../CircuitWeave_4_RU.md) описывает исходную точку. Исторический срез ниже сохранён для трассировки. Текущее состояние исполнения приведено далее.
+
+<a id="execution-a2-v3"></a>
+## Срез исполнения A2–A3 и V1–V3 · 20.12.2026
+
+| Область | HEAD и значимые локальные изменения |
+|---|---|
+| Core | `0649430c8800d00fe0d704cd9648bb1398921c61`. Изменены CLI `CSharpHlsCompileService{,.Ram}`, `CSharpHlsProduceCommand.Transition`, `Program`, orchestration `HardwareCompiler.Writeback` и `RamWritebackHeaderFusion`. Добавлен `HardwareCompiler.FoldedSearch.cs`. |
+| Studio | `8d069ef1ac35f3e4ad0c3bc08c59e143b3dcce8a`. Изменены Integration, ToolProviders и UIv2, включая `RamVariantComparisonV1`, `StudioHierarchyValidator`, `CSharpHlsProducerHost`, `CSharpHlsRamCatalog`, `StudioRoot`, `CSharpHlsBuildCoordinator`, диалоги и inspector. Добавлен `StudioRamFoldedSearchV1.cs`. |
+| HB | `60c8e7fb1a560923266113466f0fede3abf89923`. `git status --short -- Compilers/HybridCPU_Compiler/HardwareBridge` пуст. Изменения HB в этом срезе не заявлены. |
+
+Это рабочие деревья, а не утверждённые deployment pins. Для воспроизведения сверить `git rev-parse HEAD` и `git status --short -- <область>`. Локальные изменения Studio также включают `CompiledDesignCatalog`, `StudioArchitectureCapabilities`, `CSharpHlsPartialRamStages`, `SavedRamVariants` и `WorkspaceLoadCoordinator`.
+
+| Узел | Маршрут и файлы | Граница и следующий вход |
+|---|---|---|
+| A1/A2 | Общий календарь и ограниченный RAM modulo lowering подключены к verifier и materializer. Folded writeback v6–v9 проверяет certificate, HWIR и для v7/v9 mapping pins. [Core folded search](../../../src/CircuitWeave.Orchestration/HardwareCompiler.FoldedSearch.cs), [writeback](../../../src/CircuitWeave.Orchestration/HardwareCompiler.Writeback.cs). | Совместимость подтверждена статической сверкой Core → Studio для opt-in путей. Реальное исполнение RTL и race acceptance — `NotRun`. Общие циклы за пределами поддерживаемого подмножества остаются закрытыми. |
+| A2 search / V1 | [Studio reader](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.Integration/StudioRamFoldedSearchV1.cs) и [host](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.ToolProviders/External/CSharpHlsProducerHost.cs) согласуют opt-in folded v1/v2. V2 отдаёт упорядоченный непубликуемый префикс при истечении бюджета и кооперативной остановке. Полный результат допускает отдельный выбор и replay. [Каталог v5](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.ToolProviders/External/CSharpHlsRamCatalog.cs) сохраняет точный отчёт и родительские pins. | Кнопка остановки основного поиска появляется при подтверждённых capabilities Core `ram-folded-search-cancellation-v1` и `ram-folded-search-stop-file-v1`. ToolProviders владеет маркером остановки в приватном каталоге вызова и принимает `Cancelled` с exit 130 после проверки доступных checkpoint. Закрытие окна и жёсткая отмена используют прежний cleanup. Native execution и race acceptance остаются `NotRun`. |
+| A3 | Graph v2 и fixed-bindings/v4 согласуют точный HWIR, root и source pins. [Hierarchy validator](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.Integration/StudioHierarchyValidator.cs) проверяет occurrence, port и channel facts; [inspector](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.UIv2/Panels/ObjectInspectorProjection.cs) показывает принятые данные. Opt-in RAM graph требует финальный unranked cyclic publication. | Core/Studio соединены для указанных ограниченных маршрутов. Общая cross-instance source→physical mapping, channel protocol и независимая IP implementation authority остаются открытыми. Владелец Core export должен предоставить новый контракт и доказуемую provenance до подключения Studio. |
+| V1–V3 | V1 показывает bounded structural comparison и CandidateOnly. V2 привязывает доступные диагностические измерения к точному кандидату и runtime. V3 не повышает статус без независимых свидетельств. См. [фазу 08](08-variants.md). | V1 соединён для поддерживаемого пути. Для V2 нет независимого подтверждения provenance/SBOM и сопоставимого полного target baseline. Для V3 нужны независимые semantic/reset/hold и physical evidence по G5. `EvidenceUnavailable`. |
+
+`BuildConfirmed` относится только к выполненным production-конфигурациям. Подтверждены Core Orchestration и CLI с `--no-restore -p:TargetFramework=net11.0`, Studio Integration и ToolProviders с `-c Release --no-restore`, UIv2 с `-c Release --no-restore -p:Platform=x64 -r win-x64`. Защищённые bridge flags, deployment approval, native execution и race acceptance этим не подтверждены. Команды и условия выбора проектов приведены в [разделе сборок](#build). Сборка с утверждёнными HB pins остаётся отдельной проверкой.
+
+| Маршрут | Implemented | ProductionConnected | CrossProjectIntegrated | BuildConfirmed |
+|---|---|---|---|---|
+| A2, поддерживаемый folded lowering, выбор и точный replay | Да | Да | Да | Да |
+| A3, Graph v2 и поддерживаемая публикация fixed-binding/RAM | Да | Да | Да | Да |
+| V1, истечение бюджета и кооперативная остановка folded v2 в основном диалоге RAM | Да | Да | Да | Да |
+
+Для этих маршрутов `CrossProjectIntegrated` означает статически проверенную цепочку Core → Studio. Native execution и race acceptance — `NotRun`.
+
+Фактически подтверждённые команды ниже. Ссылочные команды раздела сборок с bridge flags требуют отдельного утверждения.
+
+~~~powershell
+# Core
+dotnet build src/CircuitWeave.Orchestration/CircuitWeave.Orchestration.csproj --no-restore -p:TargetFramework=net11.0
+dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj --no-restore -p:TargetFramework=net11.0
+# Studio
+dotnet build src/CircuitWeave.Studio.Integration/CircuitWeave.Studio.Integration.csproj -c Release --no-restore
+dotnet build src/CircuitWeave.Studio.ToolProviders/CircuitWeave.Studio.ToolProviders.csproj -c Release --no-restore
+dotnet build src/CircuitWeave.Studio.UIv2/CircuitWeave.Studio.UIv2.csproj -c Release --no-restore -p:Platform=x64 -r win-x64
+~~~
 
 **Запрещено создавать, изменять и запускать тесты, smoke checks, тестовые harnesses, симуляции и qualification workflows.** Запрет распространяется на все фазы и делегированные задачи. Только статическая сверка и выборочные сборки production с `--no-restore` при последующем исполнении. Внешние receipts — условия приёмки, их получение через запрещённые запуски не входит в план. Проект CircuitWeave.Studio.WinUI полностью исключён. В HybridCPU разрешена область HardwareBridge, зависимости Companion перечислены в [H2](01-capture.md#h2).
 
