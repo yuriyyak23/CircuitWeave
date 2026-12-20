@@ -131,12 +131,39 @@ public sealed class StudioSnapshotPublisher(
             (emission.Status == CircuitWeave.Orchestration.CompilationStageStatus.Completed) != hasRtlOutput)
             throw Refuse("CWSP1310: RTL stage status contradicts emitted candidate bytes.");
         StudioCandidateEvidenceGate.StructuralIdentity(request.ValidatedDesign);
+        bool includeHierarchy = request.StructuralGraphFormat == StudioVisualizationSchemas.GraphV2;
+        if (request.StructuralGraphFormat is not (StudioVisualizationSchemas.Graph or StudioVisualizationSchemas.GraphV2) ||
+            includeHierarchy && (!request.IncludeStructuralGraph || request.StructuralGraphRootArtifactId is null))
+            throw Refuse("CWSP1303: Unsupported structural graph format or missing canonical hierarchy root.");
+        string? graphRootPin = null;
+        if (request.StructuralGraphRootArtifactId is { } graphRootId)
+        {
+            var roots = request.Supplements?.Where(artifact => artifact?.Id == graphRootId).Take(2).ToArray();
+            if (!request.IncludeStructuralGraph || roots is not [{ Kind: StudioArtifactKind.HardwareIr, Unindexed: false } graphRoot] ||
+                graphRoot.Sha256 != Sha(graphRoot.Bytes) ||
+                !graphRoot.Bytes.AsSpan().SequenceEqual(new CanonicalHwirSerializer().Serialize(request.ValidatedDesign)))
+                throw Refuse("CWSP1303: Structural graph root does not match the retained canonical HWIR.");
+            graphRootPin = graphRoot.Sha256;
+        }
         StudioExportBundle bundle = _exporter.Export(request.ValidatedDesign.Design,
-            new StudioExportOptions(request.ProjectId, request.Title), cancellationToken);
+            new StudioExportOptions(request.ProjectId, request.Title)
+            { IncludeStructuralGraph = request.IncludeStructuralGraph, StructuralGraphCanonicalHwirSha256 = graphRootPin,
+                StructuralGraphFormat = request.StructuralGraphFormat },
+            cancellationToken);
         if (bundle.Graph.Trust != StudioDocumentTrust.StructuralOnly ||
+            bundle.Graph.SchemaVersion != request.StructuralGraphFormat ||
             bundle.Project.SchemaVersion != StudioVisualizationSchemas.Project ||
             bundle.Project.DefaultGraphArtifactId != "hwir")
             throw Refuse("Compiler candidate cannot be promoted by an exporter.");
+        if (includeHierarchy)
+        {
+            var expected = HwirStudioHierarchyProjection.Project(request.ValidatedDesign.Design, cancellationToken);
+            if (bundle.Graph.Hierarchy is not { } actual ||
+                !StudioVisualizationJson.Serialize(expected).AsSpan().SequenceEqual(StudioVisualizationJson.Serialize(actual)))
+                throw Refuse("CWSP1303: Structural hierarchy differs from its canonical HWIR.");
+        }
+        else if (bundle.Graph.Hierarchy is not null)
+            throw Refuse("CWSP1303: Unrequested structural hierarchy.");
         if (bundle.SourceMap.SchemaVersion != StudioVisualizationSchemas.SourceMap ||
             bundle.SourceMap.Completeness != "partial" ||
             bundle.SourceMap.SnapshotId != bundle.Graph.SnapshotId ||
@@ -155,6 +182,21 @@ public sealed class StudioSnapshotPublisher(
             AddPayload(name, bytes);
         }
         List<StudioArtifactReference> artifacts = bundle.Project.Artifacts.ToList();
+        var projectedGraph = artifacts.Where(artifact => artifact.Kind == StudioArtifactKind.StructuralGraph ||
+            artifact.Id == StudioArtifactBundleExporter.StructuralGraphArtifactId).ToArray();
+        if (request.IncludeStructuralGraph)
+        {
+            if (projectedGraph is not [{ Kind: StudioArtifactKind.StructuralGraph,
+                    Id: StudioArtifactBundleExporter.StructuralGraphArtifactId, RelativePath: "graph.json",
+                    MediaType: StudioArtifactBundleExporter.StructuralGraphMediaType }] ||
+                artifacts.SingleOrDefault(artifact => artifact.Id == "hwir") is not
+                    { Kind: StudioArtifactKind.HardwareIr, Sha256: { } hwirPin } ||
+                bundle.Graph.SnapshotId != request.ProjectId ||
+                bundle.Graph.Provenance != new StudioProvenance(null, null, graphRootPin ?? hwirPin, null, null, null))
+                throw Refuse("CWSP1303: Structural graph is missing or differs from its HWIR preview pin.");
+        }
+        else if (projectedGraph.Length != 0)
+            throw Refuse("CWSP1303: Unrequested structural graph artifact.");
         List<StudioCandidateEvidenceGate.PublishedRtl> rtlEntries = new List<StudioCandidateEvidenceGate.PublishedRtl>();
         if (artifacts.Select(a => a.Id).Distinct(StringComparer.Ordinal).Count() != artifacts.Count ||
             artifacts.Any(a => !ValidName(a.Id) || !ValidFileName(a.RelativePath) ||
@@ -299,6 +341,7 @@ public sealed class StudioSnapshotPublisher(
         IDisposable? publishLock = null;
         string? stagingDirectory = null;
         string? temporaryManifest = null;
+        bool pointerMoveAttempted = false;
         try
         {
             // OpenOrCreate + an exclusive OS handle survives a prior process
@@ -409,8 +452,18 @@ public sealed class StudioSnapshotPublisher(
                     throw Refuse("CWSP1307: Project pointer changed during publication.");
             }
             cancellationToken.ThrowIfCancellationRequested();
-            File.Move(temporaryManifest, current, overwrite: previousPointer is not null);
-            temporaryManifest = null;
+            pointerMoveAttempted = true;
+            try
+            {
+                File.Move(temporaryManifest, current, overwrite: previousPointer is not null);
+                temporaryManifest = null;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                if (!await ConfirmPointerAfterMoveErrorAsync(root.FullName, current, previousPointer,
+                        currentManifest, currentManifestBytes, receipt.ManifestSha256, error).ConfigureAwait(false))
+                    throw;
+            }
             return result;
         }
         finally
@@ -419,7 +472,13 @@ public sealed class StudioSnapshotPublisher(
             if (stagingDirectory is not null && Directory.Exists(stagingDirectory))
                 Directory.Delete(stagingDirectory, recursive: true);
             if (temporaryManifest is not null && File.Exists(temporaryManifest))
-                File.Delete(temporaryManifest);
+            {
+                try { File.Delete(temporaryManifest); }
+                catch (Exception error) when (pointerMoveAttempted && (error is IOException or UnauthorizedAccessException))
+                {
+                    // This private temporary name can be cleaned by the next lock holder.
+                }
+            }
             // The persistent path prevents unlink/open races between publishers.
         }
 
@@ -431,6 +490,38 @@ public sealed class StudioSnapshotPublisher(
             // Do not retain caller-owned mutable arrays across CAS/hash/staging.
             payloads.Add(name, (byte[])bytes.Clone());
         }
+    }
+
+    private static async Task<bool> ConfirmPointerAfterMoveErrorAsync(string workspace, string pointer,
+        byte[]? previous, StudioProjectManifest proposed, byte[] proposedBytes, string proposedSha256, Exception moveError)
+    {
+        using var reconciliation = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        string? observedSha256 = null;
+        try
+        {
+            var observed = await StudioCurrentSnapshotIntegrity.ReadManifestAsync(pointer, reconciliation.Token)
+                .ConfigureAwait(false);
+            observedSha256 = Sha(observed);
+            if (previous is not null && observed.AsSpan().SequenceEqual(previous) &&
+                !observed.AsSpan().SequenceEqual(proposedBytes)) return false;
+            if (observed.AsSpan().SequenceEqual(proposedBytes))
+            {
+                await StudioCurrentSnapshotIntegrity.VerifyAsync(workspace, proposed, observed, reconciliation.Token)
+                    .ConfigureAwait(false);
+                var confirmed = await StudioCurrentSnapshotIntegrity.ReadManifestAsync(pointer, reconciliation.Token)
+                    .ConfigureAwait(false);
+                if (confirmed.AsSpan().SequenceEqual(proposedBytes)) return true;
+                observedSha256 = Sha(confirmed);
+            }
+        }
+        catch (FileNotFoundException) when (previous is null && observedSha256 is null) { return false; }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
+            JsonException or OperationCanceledException)
+        {
+            throw new CompilerPublicationUnconfirmedException(proposedSha256, observedSha256,
+                new AggregateException(moveError, error));
+        }
+        throw new CompilerPublicationUnconfirmedException(proposedSha256, observedSha256, moveError);
     }
 
     private static void CleanupAbandonedStaging(string root)

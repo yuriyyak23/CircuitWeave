@@ -100,13 +100,13 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
 
     // Check the physical reservation table before using its cycle indices in
     // readiness arithmetic. Full BIR replay additionally verifies completeness.
-    internal bool MatchesReservations(Span<int> readCycles)
+    internal bool MatchesReservations(Span<int> readCycles,
+        FunctionalUnitReservation.Calendar?[] phaseCalendars)
     {
         if (Policy is not { WritePorts: >= 1 and <= 4 } || Accesses.IsDefault ||
             Dependencies.IsDefault || Accesses.Length > 512 || Dependencies.Length > 16384 ||
-            readCycles.Length < 2) return false;
+            readCycles.Length < 2 || phaseCalendars.Length != readCycles.Length) return false;
         var regions = new Dictionary<int, string>();
-        var ports = new FunctionalUnitReservation.Calendar();
         var nextRead = new Dictionary<(int Phase, int Bank), int>();
         var writes = new Dictionary<(int Phase, int Bank), int>();
         int phase = 0, order = -1;
@@ -117,11 +117,16 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
                 access.Cycle is < 0 or >= RamAllocationPlan.MaximumPhysicalPhases || access.Order < 0 || access.Phase < phase ||
                 access.Phase == phase && access.Order <= order || string.IsNullOrWhiteSpace(access.Region) ||
                 string.IsNullOrWhiteSpace(access.Address) || string.IsNullOrWhiteSpace(access.Data)) return false;
-            if (phase != access.Phase) ports = new FunctionalUnitReservation.Calendar();
+            var ports = phaseCalendars[access.Phase] ??= new FunctionalUnitReservation.Calendar();
             bool read = access.OutputVersion is null;
-            var binding = new FunctionalUnitReservation((read ? "read/" : "write/") + access.Region,
-                read ? 1 : Policy.WritePorts, access.Lane, read ? 1 : 0, 1, 1, null);
-            if (!ports.TryReserve(binding, access.Cycle, out _)) return false;
+            string resourceId = (read ? "read/" : "write/") + access.Region;
+            int capacity = read ? 1 : Policy.WritePorts;
+            var binding = new FunctionalUnitReservation(resourceId,
+                capacity, access.Lane, read ? 1 : 0, 1, 1, null);
+            var descriptor = new ResourceDescriptor(resourceId,
+                read ? ResourceKind.MemoryReadPort : ResourceKind.MemoryWritePort,
+                ResourceTimeDomain.EnabledCycles, $"bank:{access.Bank}:{access.Region}", capacity);
+            if (!ports.TryReserve(binding, descriptor, access.Cycle, out _)) return false;
             phase = access.Phase;
             order = access.Order;
             if (!regions.TryAdd(access.Bank, access.Region) && regions[access.Bank] != access.Region) return false;
@@ -172,10 +177,13 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
         private ImmutableArray<RamMemoryDependency> dependencies;
 
         public RamMemorySchedule Bind(RamMemoryPortPolicy policy, ImmutableArray<RamSharedUnit> units,
-            CancellationToken token)
+            CancellationToken token) => Bind(policy, units, token, null);
+
+        internal RamMemorySchedule Bind(RamMemoryPortPolicy policy, ImmutableArray<RamSharedUnit> units,
+            CancellationToken token, Action<int, int, FunctionalUnitReservation.Calendar>? reserveUnits)
         {
             token.ThrowIfCancellationRequested();
-            var accesses = AllocateAccesses(policy, banks, loop, token, units);
+            var accesses = AllocateAccesses(policy, banks, loop, token, units, reserveUnits);
             // DeriveDependencies depends only on stable bank, phase, source order,
             // read/write kind and CFG. AllocateAccesses preserves that order.
             var edges = ImmutableInterlocked.InterlockedCompareExchange(ref dependencies, default, default);
@@ -191,7 +199,8 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
 
     private static ImmutableArray<RamScheduledMemoryAccess> AllocateAccesses(RamMemoryPortPolicy policy,
         ImmutableArray<RamBankLayout> banks, RamLoopBound loop, CancellationToken token,
-        ImmutableArray<RamSharedUnit> units)
+        ImmutableArray<RamSharedUnit> units,
+        Action<int, int, FunctionalUnitReservation.Calendar>? reserveUnits)
     {
         if (policy.WritePorts is < 1 or > 4 || banks.IsDefaultOrEmpty ||
             banks.Where((b, i) => b is null || b.Ordinal != i || string.IsNullOrWhiteSpace(b.BackingRegion)).Any() ||
@@ -250,9 +259,14 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
         var rows = ImmutableArray.CreateBuilder<RamScheduledMemoryAccess>(accessCount);
         // One next-free cycle per independent backing region. A producer in
         // another bank delays issue only when its registered data is required.
-        foreach (var group in banks.SelectMany(b => b.Accesses.Select(a => (Bank: b, Access: a)))
-            .OrderBy(x => x.Access.Phase).ThenBy(x => x.Access.Order).GroupBy(x => x.Access.Phase))
+        var accessesByPhase = banks.SelectMany(b => b.Accesses.Select(a => (Bank: b, Access: a)))
+            .OrderBy(x => x.Access.Order).ToLookup(x => x.Access.Phase);
+        // A phase without memory accesses can still issue functional units.
+        // Give every phase its own shared calendar, including those phases.
+        for (int phase = 1; phase <= loop.Phases.Length; phase++)
         {
+            token.ThrowIfCancellationRequested();
+            var group = accessesByPhase[phase];
             var calendar = new FunctionalUnitReservation.Calendar();
             var free = new int[banks.Length];
             int allReadsReady = 0;
@@ -272,12 +286,15 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
                 }
                 if (!a.IsWrite)
                 {
-                    var port = new FunctionalUnitReservation("read/" + bank.BackingRegion, 1, 0, 1, 1, 1, null);
+                    string resourceId = "read/" + bank.BackingRegion;
+                    var port = new FunctionalUnitReservation(resourceId, 1, 0, 1, 1, 1, null);
+                    var descriptor = new ResourceDescriptor(resourceId, ResourceKind.MemoryReadPort,
+                        ResourceTimeDomain.EnabledCycles, $"bank:{bank.Ordinal}:{bank.BackingRegion}", 1);
                     // Preserve program order even if a previous read waited on another bank.
                     int earliest = Math.Max(issue, free[bank.Ordinal]);
                     // Keep the measured demand even above the physical limit. The planner
                     // classifies that outcome after accounting for every phase and FU.
-                    if (!calendar.TryPlace(port, earliest, earliest,
+                    if (!calendar.TryPlace(port, descriptor, earliest, earliest,
                         token, out issue, out lane))
                         throw new InvalidDataException("Registered read conflicts with its bank readiness.");
                     int availableAt = port.ReadyCycle(issue);
@@ -289,13 +306,17 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
                     a.GuardValueId, a.InputVersion, a.OutputVersion, issue, lane));
                 if (rows.Count > 512) throw new InvalidDataException("RAM port schedule exceeds the access limit.");
             }
-            int commit = RamAllocationPlan.CommitWhenReady(group.Key, allReadsReady, units);
+            int commit = RamAllocationPlan.CommitWhenReady(phase, allReadsReady, units);
+            reserveUnits?.Invoke(phase, allReadsReady, calendar);
             for (int i = first; i < rows.Count; i++)
             {
                 var write = rows[i];
                 if (!write.OutputVersion.HasValue) continue;
-                var port = new FunctionalUnitReservation("write/" + write.Region, policy.WritePorts, 0, 0, 1, 1, null);
-                if (!calendar.TryPlace(port, commit, commit, token, out _, out int lane))
+                string resourceId = "write/" + write.Region;
+                var port = new FunctionalUnitReservation(resourceId, policy.WritePorts, 0, 0, 1, 1, null);
+                var descriptor = new ResourceDescriptor(resourceId, ResourceKind.MemoryWritePort,
+                    ResourceTimeDomain.EnabledCycles, $"bank:{write.Bank}:{write.Region}", policy.WritePorts);
+                if (!calendar.TryPlace(port, descriptor, commit, commit, token, out _, out int lane))
                     throw new InvalidDataException("Atomic write calendar differs from the admitted bank demand.");
                 rows[i] = write with { Cycle = commit, Lane = lane };
             }

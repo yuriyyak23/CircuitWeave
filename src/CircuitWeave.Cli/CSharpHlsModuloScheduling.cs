@@ -19,6 +19,8 @@ public sealed class ModuloSearchExhaustedException(int attempts, int maximumStar
     public int MaximumStartCycle { get; } = maximumStartCycle;
     public ModuloScheduleOutcome Outcome { get; } = outcome;
     public int ResourceMinimumII { get; } = resourceMinimumII;
+    /// <summary>Null denotes a recurrence with no finite feasible II.</summary>
+    public long? RecurrenceMinimumII { get; init; }
 }
 
 public static partial class CSharpHlsScheduling
@@ -27,7 +29,8 @@ public static partial class CSharpHlsScheduling
         int searchBudget = 20_000, CancellationToken cancellationToken = default)
     {
         var result = ModuloScheduling.ScheduleModulo(problem, maximumStartCycle, searchBudget, cancellationToken);
-        var certificate = result.Certificate ?? throw new ModuloSearchExhaustedException(result.Attempts, result.MaximumStartCycle, result.Outcome, result.ResourceMinimumII);
+        var certificate = result.Certificate ?? throw new ModuloSearchExhaustedException(result.Attempts, result.MaximumStartCycle, result.Outcome, result.ResourceMinimumII)
+            { RecurrenceMinimumII = result.RecurrenceMinimumII };
         cancellationToken.ThrowIfCancellationRequested();
         return ProjectVerifiedSchedule(problem, certificate);
     }

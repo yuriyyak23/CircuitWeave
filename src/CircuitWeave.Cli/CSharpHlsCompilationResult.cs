@@ -142,11 +142,21 @@ internal static class CSharpHlsPublicationService
                 Publication: PublicationOutcome.Committed),
             PublicationOutcome.Cancelled => new(CompilerOutcome.Cancelled, JsonSerializer.Serialize(new
                 { status = "Cancelled", publication = "Cancelled" }), true, PublicationOutcome.Cancelled),
+            PublicationOutcome.CommitUnknown => UnconfirmedResponse(publicationResult.Unconfirmed!),
             _ => new(CompilerOutcome.Refused, JsonSerializer.Serialize(new
                 { status = "Refused", code = "CWHLS2003", publication = "Failed", message = publicationResult.Failure }),
                 true, PublicationOutcome.Failed)
         };
     }
+
+    internal static CSharpHlsCompileResponse UnconfirmedResponse(CompilerPublicationUnconfirmedException error) =>
+        new(CompilerOutcome.Refused, JsonSerializer.Serialize(new
+        {
+            status = "Refused", code = "CWHLS2003", publication = "CommitUnknown",
+            message = error.Message,
+            proposedManifestSha256 = error.ProposedManifestSha256,
+            observedManifestSha256 = error.ObservedManifestSha256
+        }), true, PublicationOutcome.CommitUnknown);
 
     private static Task<TResult> PrepareAndCommitAsync<TResult>(StudioCompilerPublicationRequest publication,
         string workspace, string requestSha256, string companionSha256, string hwirArtifactId, string hwirSha256,

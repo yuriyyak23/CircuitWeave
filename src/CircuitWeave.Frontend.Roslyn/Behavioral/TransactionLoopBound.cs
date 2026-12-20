@@ -219,23 +219,30 @@ internal static class TransactionLoopBound
             if (iterations == 0) throw Invalid();
             int derivedMaximum = RamLoopBound.EdgeCeiling(iterations, blocks.Count);
 
+            var bankPhis = new Dictionary<string, BehavioralMemoryPhi>(StringComparer.Ordinal);
+            foreach (var phi in boundary.MemoryPhis.Where(phi => phi.BlockId == header.Id))
+                if (!predecessors[header.Id].SetEquals(phi.IncomingByPredecessor.Keys) ||
+                    !bankPhis.TryAdd(phi.TargetId, phi))
+                    throw Invalid();
+            if (bankPhis.Count != boundary.MemoryTargets.Count)
+                throw Invalid();
             var banks = boundary.MemoryTargets.Select(t =>
             {
-                var phi = boundary.MemoryPhis.SingleOrDefault(p => p.BlockId == header.Id && p.TargetId == t.Id)
-                    ?? throw Invalid();
+                if (!bankPhis.TryGetValue(t.Id, out var phi)) throw Invalid();
                 var effects = boundary.MemoryOperations.Where(e => e.TargetId == t.Id);
+                // Multi-latch transactions carry the selected predecessor's exact
+                // memory version in RamLatchBinding. Keep the legacy summary field
+                // aligned with the first deterministic latch for older readers.
                 return new RamLoopBank(t.Id, phi.OutputVersion, phi.IncomingByPredecessor[preheader],
                     phi.IncomingByPredecessor[latch.Id], effects.OfType<BehavioralMemoryReadOperation>().Count(),
                     effects.OfType<BehavioralMemoryWriteOperation>().Count());
-            });
-            var headerPhis = boundary.MemoryPhis.Where(p => p.BlockId == header.Id)
-                .ToDictionary(p => p.TargetId, StringComparer.Ordinal);
+            }).ToImmutableArray();
             ImmutableArray<RamLatchBinding> bindings = latches.Length == 1 ? default :
                 [.. latches.Select(from => new RamLatchBinding(from.Id, induction.IncomingByPredecessor[from.Id],
-                    [.. boundary.MemoryTargets.Select(t => headerPhis[t.Id].IncomingByPredecessor[from.Id])]))];
+                    [.. boundary.MemoryTargets.Select(t => bankPhis[t.Id].IncomingByPredecessor[from.Id])]))];
             return new(pin, body.EntryBlock, header.Id, latch.Id, preheader, induction.Id, initial.Result,
                 increment.Result, comparison.Result, input, iterations, derivedMaximum,
-                orderedPhases, [.. banks])
+                orderedPhases, banks)
                 { Induction = start == 0 && range.Stride == 1 ? null : range, LatchBindings = bindings };
         }
         var proofs = groups.Select(g => Prove(g.ToList())).ToArray();

@@ -1,0 +1,148 @@
+# CircuitWeave 4.0 · План модернизации production-кода
+
+Цель — возобновлять компиляцию по одобренным входам, публиковать выбранный результат без потери identity и сравнивать реализации одного BIR по проверяемым данным. [Аудит от 20.12.2026](../CircuitWeave_4_RU.md) описывает исходную точку. План отделяет текущее состояние от предложенных изменений. За этот проход изменены только документы RepairPlan.
+
+**Запрещено создавать, изменять и запускать тесты, smoke checks, тестовые harnesses, симуляции и qualification workflows.** Запрет распространяется на все фазы и делегированные задачи. Только статическая сверка и выборочные сборки production с `--no-restore` при последующем исполнении. Внешние receipts — условия приёмки, их получение через запрещённые запуски не входит в план. Проект CircuitWeave.Studio.WinUI полностью исключён. В HybridCPU разрешена область HardwareBridge, зависимости Companion перечислены в [H2](01-capture.md#h2).
+
+## Срез и порядок чтения
+
+| Репозиторий | HEAD, к которому привязаны номера строк | Локальные изменения до плана |
+|---|---|---|
+| [Core](../../../) | `2304b5c847697fe818a7d8794050d376d90101a0` | Неотслеживаемый пользовательский [аудит](../CircuitWeave_4_RU.md). В production изменений нет |
+| [Studio UIv2](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.UIv2/) | `024f22bec015e79a05c6df1d57cea29d4cf90cf6` | В UIv2, Integration, ToolProviders, Contracts, Model и docs изменений не найдено |
+| [HybridCPU Compilers · HB](../../../../HybridCPU%20Compilers/Compilers/HybridCPU_Compiler/HardwareBridge/) | `05b103b3c2c9ddb862abd23b13515d1632e6f725` | В HardwareBridge изменений не найдено |
+
+[Инструкция Core](../../../AGENTS.md) отделяет долг проверок от функционального развития. [Очередь](../../TEST_TODO.md) остаётся без правок. В проверенных родительских и рабочих каталогах Studio и HB дополнительных AGENTS.md не найдено. Старые базы в [Core status](../../current/STATUS.md#L3), [Core handoff](../../current/CORE_AD_HANDOFF_20261219.md#L3) и [Studio status](../../../../CircuitWeave-Studio-main/docs/current/STATUS.md#L3) отличаются от HEAD. Приоритет имеют текущие вызовы. Упомянутое в [§I](../CircuitWeave_4_RU.md#L24) приложение Cxx/Hxx/Sxx отсутствует в локальном аудите, который заканчивается [§XIV](../CircuitWeave_4_RU.md#L524). Эти метки не использовать как подтверждённые ссылки или идентификаторы стадий.
+
+1. Найти задачу ниже и проверить только её входы. Из соответствующего корня выполнить `git rev-parse HEAD` и `git status --short -- <пути из задачи>`. Проверить перечисленные объявления и прямые вызовы. При расхождении строк найти символ в том же файле, при изменении схемы пересмотреть producer и непосредственные consumers этой границы. Не перезаписывать рабочие изменения.
+2. Брать первый доступный узел. Номер файла определяет порядок чтения и последовательность при одном исполнителе. Независимые части поздних фаз можно начинать сразу. Владелец контракта фиксирует поля и пределы до раздачи consumer-задач. У каждого общего файла один редактор на время интеграции, особенно CLI, CSharpHlsProducerHost и StudioRoot. Остальные готовят свои непересекающиеся методы в отдельных файлах либо передают изменения владельцу.
+3. Для каждого узла отмечать отдельно `Implemented` (реализация есть), `ProductionConnected` (назван достижимый production-вызов и его условия), `CrossProjectIntegrated` (согласованные поставки и подтверждённая передача), `BuildConfirmed` (успешная сборка конкретной конфигурации с ревизиями и pins). В текущем срезе первые две оценки применимы только к указанным существующим путям. Для новой сквозной цепочки CrossProjectIntegrated и BuildConfirmed не установлены. Native execution и race acceptance — `NotRun`. Недостающие независимые свидетельства — `EvidenceUnavailable`.
+
+## Граф и владельцы
+
+| Файл и задачи в порядке исполнения | Старт, передача результата и параллельность |
+|---|---|
+| 01 · [H1](01-capture.md#h1) / [H2](01-capture.md#h2) → [H3](01-capture.md#h3) | HB governance и evaluation независимо. HB Csc и Core admission соединяются после согласования closure. Положительный вход требует G1 |
+| 02 · [P1](02-policy.md#p1) → [P2](02-policy.md#p2) | Core и Studio готовят контракт независимо от capture. После фиксации схемы P1 параллельно готовить reader P2 и publisher R2 |
+| 03 · [R1](03-retention.md#r1) → [R2](03-retention.md#r2) | HB и Core готовят retention сразу. R2 реализует recovery и публикацию, её подключение к resumed result после X2 |
+| 04 · [X1](04-host.md#x1) → [X2](04-host.md#x2) | Core host и ToolProviders готовят X1 независимо. Включение X2 после H3, R1, X1. UI caller принадлежит U2 |
+| 05 · [U1](05-workspace.md#u1) → [U2](05-workspace.md#u2) → [U3](05-workspace.md#u3) | UIv2 начинает с обычного open и read-only представления. U2 требует X2, U3 требует U2, P2 и R2 |
+| 06 · [SEM1](06-semantics.md#sem1) → [SEM2](06-semantics.md#sem2) | Независимая линия Core. Сначала фиксировать семантику ограниченного CFG на общем interpreter/materializer, затем обобщать |
+| 07 · [A1](07-architecture.md#a1) → [A2](07-architecture.md#a2) → [A3](07-architecture.md#a3) | После SEM2. Подготовка solver параллельна календарю ресурсов, подключение после A1. Mapping и hierarchy после A2 параллельно V3 |
+| 08 · [V1](08-variants.md#v1) / [V2](08-variants.md#v2) → [V3](08-variants.md#v3) | Сразу доступны сравнение текущих кандидатов и проверка поставки EDA. Полный поток после A2, подключение к принятой публикации после U3 и P2. Независимые решения даёт G5 |
+| 09 · [COST1](09-cost.md#cost1) → [COST2](09-cost.md#cost2) | После R1/R2 параллельно архитектуре. Оптимизировать только при наличии сопоставимых данных |
+
+**Критический путь** проходит через H1 + H2 → H3 → активация R1 → X2 → U2 → подключение R2 → U3 → V3. Подготовка R2 не требует готового X2. Таким образом, взаимные ссылки [N02](../CircuitWeave_4_RU.md#L450) и [N07](../CircuitWeave_4_RU.md#L455) относятся к разным моментам. SEM1 → SEM2 → A1 → A2 входит в V3 со стороны синтеза. Ни G5, ни Qualification не являются входом для разработки кандидатов.
+
+<a id="gates"></a>
+## Условия входа и текущие исправления
+
+| Условие | Состояние, ответственный и недостающее подтверждение | Зависимые узлы |
+|---|---|---|
+| [G1](../CircuitWeave_4_RU.md#L467) | Blocked · независимый владелец HB deployment и сборщик Core. Требуются защищённый ref, раздельные governance и observer, проверенная подпись для фактических DLL, runtime, manifest, capabilities, SID и selection. Локальный HEAD не доказывает защиту ref | H1, H3, активация R1 и X2 |
+| [G2](../CircuitWeave_4_RU.md#L468) | Blocked · HB и Core. Нет нового допущенного неизменённого Actual8080 ADC с closure, независимыми Csc/generator и isolation receipts, подтверждённой неизменностью исходников. Нужен также разобранный отказ codec/importer | H3, X2, U2–U3 для этого маршрута |
+| [G3](../CircuitWeave_4_RU.md#L469) | Blocked · Core host, HB authority и Studio ToolProviders. Отсутствует согласованный выдающий challenge launcher с проверяемой изоляцией, живой вызов и его exact stage receipt. [Состояние потребителя](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.ToolProviders/External/CSharpHlsBridgeWorkspace.cs#L224) | X2, U2, окончательная интеграция R2 |
+| [G4](../CircuitWeave_4_RU.md#L470) | Partial · HB, Core Publishing и Studio. Требуются действующая authority, согласованная публикация, внешнее подтверждение обычного открытия и сохранения last-good при stale, cancel, разрыве после CAS, конкурентной записи, restart и GC | U3, долговременная привязка V1–V3. COST1 может измерять реализацию без утверждения приёмки |
+| [G5](../CircuitWeave_4_RU.md#L471) | Blocked · независимые владельцы семантической проверки, RTL и физических результатов. Нет решений для одного unchanged MAC, трёх вариантов и одного target/constraints/toolchain | V3 и утверждения о корректности, качестве, Qualification |
+| [Явные режимы](../CircuitWeave_4_RU.md#L320) | Blocked · Core policy и deployment owner. Нет атомарного applied-run, Engineering lock и отдельного qualification verdict по применимости. Предложенный [ADR-0023](../../adr/ADR-0023-validation-modes.md#L3) требует согласования | P1/P2 и U3 только в явных режимах. LegacyStrict остаётся доступен по текущим правилам |
+
+<a id="baseline"></a>
+### Исторические отказы и N13
+
+N13 как работа над документацией и QA вынесен из production-фаз. Владелец HB передаёт разбор инвентаря в H2 до заявления G2. Владелец Core закрывает ссылку P15 отдельно от фаз 01–09. Не препятствует подготовке H2.
+
+[§VIII.2](../CircuitWeave_4_RU.md#L337) — исторические результаты. Доли 7/8, 0/3 и 0/2 не перенесены на текущие HEAD. Для смены статуса нужен уже существующий независимый результат на совместимых revisions. Здесь не выполнять указанные проверки.
+
+* **Studio, N01.** Windows first commit, обычный open, S03 rename и ALU duplicate manifest требуют подтверждения через [U1](05-workspace.md#u1). Три policy baseline зависят от P2. Для ConsumerE2E, ReadOnlyProjectGateway, No-EDA и CS0117/CS0234/CS0246 владелец Studio должен предоставить актуальное подтверждение совместимости. В production существуют [CSharpHlsProducerRun](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.ToolProviders/External/CSharpHlsProducerHost.cs#L518), [вызовы helpers](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.ToolProviders/External/CSharpHlsProducerHost.cs#L3461), private [RequestUsesGeneratorAttestation](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.ToolProviders/External/CSharpHlsProducerHost.cs#L3628) и [ValidateRequestToolchain](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.ToolProviders/External/CSharpHlsProducerHost.cs#L3662). ReadCapturedArtifacts в разрешённой production-области не найден. Не открывать private API ради старого потребителя. Исправление проверочных проектов OutOfScope. Закрытие общей Studio baseline остаётся Blocked для заявления G4.
+* **HB, N03/N13.** Для HB-INT-05 владелец projection сверяет утверждённые blob IDs, роли и семантический diff инвентаря (60,20) и (60,21). Исходная пара манифестов и её одобрение отсутствуют. Не менять ожидание. Для HB-INT-06 нужны точный отказ codec и protected importer. Для R0-01 причина no-source-write не установлена, нужен привязанный к тому же корню receipt [H3](01-capture.md#h3). Изменения проверок OutOfScope.
+* **Core, N13.** [Ссылка Studio в unified-refactoring](../unified-refactoring/README.md#L10) разрешается в этой локальной раскладке. Для отдельного checkout она по-прежнему требует sibling. Владелец документации при отдельном сопровождении заменяет её на устойчивую ссылку на опубликованную версию Studio status. Исправление документации вне каталога сейчас OutOfScope. P15 остаётся Open, не блокирует C#.
+
+## Матрица покрытия
+
+Closed означает закрытие ровно названного дефекта по локальному коду. Partial оставляет ограничение в рабочем пути. Open означает требуемое изменение. Blocked требует указанного внешнего факта или контракта. OutOfScope выводит действие за границы разрешённой работы. Прямая ссылка задачи ведёт к вызовам, файлам и критериям. [§XI](../CircuitWeave_4_RU.md#L409) не даёт оснований автоматически закрывать старые группы.
+
+| Замечание | Статус | Основание | Задачи |
+|---|---|---|---|
+| [AUD-Δ01](../CircuitWeave_4_RU.md#L415) | Partial | Чтение отказа Closed в узком объёме. В CLI при policy options до сих пор выбирается refusal, applied binding отсутствует. | [P1](02-policy.md#p1) · [P2](02-policy.md#p2) |
+| [AUD-Δ02](../CircuitWeave_4_RU.md#L416) | Partial | Есть loader seal, gates и TryAccept, нет подтверждённой Windows приёмки первого открытия, reload и last-good. | [U1](05-workspace.md#u1) · [U3](05-workspace.md#u3) |
+| [AUD-Δ03](../CircuitWeave_4_RU.md#L417) | Blocked | Исторические CS0117/CS0234/CS0246. Совместимость проверочных проектов не подтверждена. Изменения этих проектов OutOfScope. | [условие N01/N13](#baseline) |
+| [AUD-Δ04](../CircuitWeave_4_RU.md#L418) | Blocked | Проверка approval реализована. Независимое подтверждение protected ref отсутствует. | [H1](01-capture.md#h1) |
+| [AUD-Δ05](../CircuitWeave_4_RU.md#L419) | Blocked | Нет рассмотренной пары blob inventories для HB-INT-05. Разница tuple не определяет дефект producer. | [условие N01/N13](#baseline) |
+| [AUD-Δ06](../CircuitWeave_4_RU.md#L420) | Partial | Есть слабый кэш по ключу и сравнение manifest. Экономия и повторное извлечение при restart не измерены. | [R1](03-retention.md#r1) · [COST1](09-cost.md#cost1) |
+| [AUD-Δ07](../CircuitWeave_4_RU.md#L421) | Partial | Elastic ограничен fixed parent и GlobalStall. Нет общего replay и доказанного backpressure. | [R1](03-retention.md#r1) · [A2](07-architecture.md#a2) |
+| [CWHLS3001](../CircuitWeave_4_RU.md#L422) | Partial | Exact revision и selection обязательны, живой переход через Studio отсутствует. | [R1](03-retention.md#r1) · [X2](04-host.md#x2) |
+| [CWHLS3011](../CircuitWeave_4_RU.md#L423) | Open | Evaluation и SDK import оставляют closure неполной, Update наблюдается частично. | [H2](01-capture.md#h2) · [H3](01-capture.md#h3) |
+| [CWHLS1017](../CircuitWeave_4_RU.md#L424) | Blocked | Недостаёт независимого подтверждения фактического Csc и цепочки генераторов, включая нулевой выход. | [H3](01-capture.md#h3) |
+| [CWHLS2010](../CircuitWeave_4_RU.md#L425) | Open | Нет единой фиксации applied policy и результата. Отказ с null сохраняется. | [P1](02-policy.md#p1) · [P2](02-policy.md#p2) |
+| [R4-F12/17/20/23](../CircuitWeave_4_RU.md#L426) | Partial | CFG и memory Phi исполнимы в subset. Общий alias, calls, fault/commit не установлены. | [SEM1](06-semantics.md#sem1) · [SEM2](06-semantics.md#sem2) |
+| [R4-F22/23/27](../CircuitWeave_4_RU.md#L427) | Partial | Typed outcome и отдельный publisher существуют. Нет сквозного host и проверенной доставки. | [X2](04-host.md#x2) · [R2](03-retention.md#r2) · [U3](05-workspace.md#u3) |
+| [R4-F24–26](../CircuitWeave_4_RU.md#L428) | Partial | Есть reconcile, но нет внешней приёмки retention, GC, restart и A→B→A. | [R1](03-retention.md#r1) · [R2](03-retention.md#r2) · [COST1](09-cost.md#cost1) |
+| [R4-F28–36](../CircuitWeave_4_RU.md#L429) | Partial | Групповая оценка. Ограничены общие FU, расписание, overlap и измеренное сравнение. | [A1](07-architecture.md#a1) · [A2](07-architecture.md#a2) · [V3](08-variants.md#v3) |
+| [AUD-Δ08](../CircuitWeave_4_RU.md#L430) | Blocked | Роль generated-source совпадает в writer и importer. Отсутствует конкретный отрицательный вход и причина выхода codec 1. | [H2](01-capture.md#h2) |
+| [AUD-Δ09](../CircuitWeave_4_RU.md#L431) | Open | Общий ledger и проверки SDK есть. Не установлены длительность lock, объём повторных чтений и доля конфликтов. | [COST1](09-cost.md#cost1) · [COST2](09-cost.md#cost2) |
+| [AUD-Δ10](../CircuitWeave_4_RU.md#L432) | Partial | Есть поток и структурный Pareto. Сопоставимых измеренных вариантов нет. | [V1](08-variants.md#v1) · [V3](08-variants.md#v3) |
+| [AUD-Δ11](../CircuitWeave_4_RU.md#L433) | Partial | Защищённый API в Core условный. Studio остаётся в InvocationUnavailable. | [X1](04-host.md#x1) · [X2](04-host.md#x2) |
+| [AUD-Δ12](../CircuitWeave_4_RU.md#L434) | Partial | LastConfirmedPin и refresh есть. Окно после CAS до Claim и crash recovery не приняты. | [R2](03-retention.md#r2) · [U3](05-workspace.md#u3) |
+| [AUD-Δ13](../CircuitWeave_4_RU.md#L435) | Partial | Несколько заголовков и ограниченный helper подключены, внешнего решения об эквивалентности нет. | [SEM1](06-semantics.md#sem1) · [V3](08-variants.md#v3) |
+| [AUD-Δ14](../CircuitWeave_4_RU.md#L436) | Open | Хеши runtime есть. Не подтверждены происхождение, лицензии, SBOM, воспроизводимость и откат поставки. | [V2](08-variants.md#v2) |
+| [AUD-Δ15](../CircuitWeave_4_RU.md#L437) | Open | Локальный sibling по-прежнему нужен. Для изолированного checkout нет подтверждения P15. | [условие N01/N13](#baseline) |
+| [AUD-Δ16](../CircuitWeave_4_RU.md#L438) | Partial | Консервативный бюджет и отдельный отказ overlap сохранены. Нет общей границы для каждого допустимого CFG. | [SEM1](06-semantics.md#sem1) · [A2](07-architecture.md#a2) |
+| [AUD-Δ17](../CircuitWeave_4_RU.md#L439) | Partial | Admission привязан к loader instance. Причина исторических отказов synthetic DTO не доказана. | [U1](05-workspace.md#u1) |
+
+| [§XII](../CircuitWeave_4_RU.md#L443) | Статус | Граница | Исполнение |
+|---|---|---|---|
+| [N01](../CircuitWeave_4_RU.md#L449) | Partial | Studio admission и last-good, внешняя baseline в условиях выше | [U1](05-workspace.md#u1) · [U3](05-workspace.md#u3) |
+| [N02](../CircuitWeave_4_RU.md#L450) | Blocked | Нет защищённого вызова | [X1](04-host.md#x1) · [X2](04-host.md#x2) · [U2](05-workspace.md#u2) |
+| [N03](../CircuitWeave_4_RU.md#L451) | Blocked | Не подтверждён свежий допуск | [H1](01-capture.md#h1) · [H2](01-capture.md#h2) · [H3](01-capture.md#h3) |
+| [N04](../CircuitWeave_4_RU.md#L452) | Open | Реализован только отказ для явного режима | [P1](02-policy.md#p1) · [P2](02-policy.md#p2) |
+| [N05](../CircuitWeave_4_RU.md#L453) | Partial | Общий BIR пока ограничен | [SEM2](06-semantics.md#sem2) |
+| [N06](../CircuitWeave_4_RU.md#L454) | Partial | Общий календарь и lowering неполны | [A1](07-architecture.md#a1) · [A2](07-architecture.md#a2) |
+| [N07](../CircuitWeave_4_RU.md#L455) | Partial | Недостаточно данных recovery и GC | [R1](03-retention.md#r1) · [R2](03-retention.md#r2) |
+| [N08](../CircuitWeave_4_RU.md#L456) | Partial | Структурный поиск без measured frontier | [V1](08-variants.md#v1) · [V3](08-variants.md#v3) |
+| [N09](../CircuitWeave_4_RU.md#L457) | Open | Нет базы измерений | [COST1](09-cost.md#cost1) · [COST2](09-cost.md#cost2) |
+| [N10](../CircuitWeave_4_RU.md#L458) | Partial | Скалярные roots без общей иерархии | [A3](07-architecture.md#a3) |
+| [N11](../CircuitWeave_4_RU.md#L459) | Partial | Нет независимого решения по MAC | [SEM1](06-semantics.md#sem1) · [V3](08-variants.md#v3) |
+| [N12](../CircuitWeave_4_RU.md#L460) | Partial | Поставщик есть, цепочка поставки не принята | [V2](08-variants.md#v2) |
+| [N13](../CircuitWeave_4_RU.md#L461) | OutOfScope | Отдельная документация и QA, вне production-изменений | [условие N01/N13](#baseline) |
+
+### Трассировка нормативных решений
+
+[Стратегия](../unified-refactoring/STRATEGY_V4.md), [пять пакетов](../unified-refactoring/07_EXECUTION_PACKAGES.md#L6), [потоки M1–M4](../unified-refactoring/03_CIRCUITWEAVE_CORE.md#L13), [M5 и старые R4-F](../../current/CORE_ARCHITECTURE_DELTA_20261218.md#L22), [сводка C1–C6](../../current/CORE_C1_C6_HANDOFF.md#L81) и [аудит §II](../CircuitWeave_4_RU.md#L37) задают разные разрезы одних работ. Идентификаторы без префикса R4 не приравнивать к R4-F.
+
+| Норма и граница | Статус и фактический предел | Задача |
+|---|---|---|
+| AD-01, AD-02 · DEV-04/05/24 · M2 · C4 · R4-F09/22/23/24/27 | Partial для результата и SDK, M2 Blocked по G2–G4. Общий compilation result отсутствует на части путей | [X1](04-host.md#x1), [U3](05-workspace.md#u3) |
+| AD-03 · DEV-01/02/03/08/19 · M1 · C2 · R4-F12/17/20 | Partial, ограничены receiver, helper, независимые объекты и порядок эффектов | [SEM2](06-semantics.md#sem2) |
+| AD-03/04 · DEV-09/10/12/23 · M3 · R4-F13/17/18/20/23 | Partial, SSA по банкам не охватывает общий alias и RAW/WAR/WAW | [SEM1](06-semantics.md#sem1), [SEM2](06-semantics.md#sem2) |
+| AD-04/05 · DEV-10/11/13/19B/21/23 · M4 · ARCH-01/02 · C3 · R4-F02/07/15/21/25/28/29/31/33/34/35/36 | Partial, нет общей проверенной материализации multi-op FU и циклических расписаний | [A1](07-architecture.md#a1), [A2](07-architecture.md#a2) |
+| AD-06/07 · DEV-06/07/15/20 · C1/C5 · R4-F16/19/22/24/25/26 | Partial, production admission Blocked и reuse ограничен authority | [H3](01-capture.md#h3), [R1](03-retention.md#r1), [COST1](09-cost.md#cost1) |
+| DEV-14/15/16/17/18/22 · M5 · C6 | Partial, fixed-bindings/v2 и memory map не дают общего instance, channel, IP | [A3](07-architecture.md#a3) |
+| ADR-0023, F06/RF6-F03, F11/F12 | Blocked по [Studio handoff](../../../../CircuitWeave-Studio-main/docs/current/UIV2_CONSUMER_20261219.md#L27), нет связанной policy и native acceptance | [P2](02-policy.md#p2), [U1](05-workspace.md#u1) |
+
+Для R4-F01/03–06/08/10/11/14/30/32 статус отдельных критериев **Blocked**, EvidenceUnavailable. [Локальная оговорка](../../current/CORE_ARCHITECTURE_DELTA_20261218.md#L30) не задаёт их отдельного содержания. Владелец Core должен предоставить первичное соответствие до индивидуального закрытия. F30/32 входят только в групповую оценку R4-F28–36. Это не задерживает известные задачи.
+
+**Studio.** [Потребительские срезы handoff](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.UIv2/docs/unified-refactoring-v2/STUDIO_CORE_HB_HANDOFF_20261218.md#L48) S1 и S5 — Partial, ordered inventory и receipt [U1](05-workspace.md#u1), S2 — Blocked по [H3](01-capture.md#h3), S3 — Partial, saved pins и reload [U3](05-workspace.md#u3), S4 и связанный S6 — Partial, выбор вариантов и frozen context [V1](08-variants.md#v1). Стадии [S01–S08](../../../../CircuitWeave-Studio-main/docs/current/UIV2_CONSUMER_20261219.md#L29) рассматриваются отдельно. S01–S05 Partial для кандидатных представлений, S06–S08 Blocked для утверждений о trace, verification и физическом результате. Основания — [DECISIONS](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.UIv2/DECISIONS.md#L6), [UIv2 roadmap](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.UIv2/docs/unified-refactoring-v2/README.md#L5), [acceptance](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.UIv2/docs/unified-refactoring-v2/08_EXECUTION_AND_ACCEPTANCE.md#L14) и [границы Core/Studio](../unified-refactoring/09_UIV2_V2_CROSSWALK.md#L4). Последняя таблица историческая, текущие RAM readers учтены в V1.
+
+**Классы и автоматизация.** В [§IX](../CircuitWeave_4_RU.md#L357) ALU, CRC/FIR, vector/matrix, FIFO/register file, RAM-loop, multi-header, helper, alias-rich, controller и complex HybridCPU остаются Partial на уровне возможностей [SEM1](06-semantics.md#sem1), [SEM2](06-semantics.md#sem2) и [A3](07-architecture.md#a3). Для конкретных неизменённых программ EvidenceUnavailable. Actual8080 ADC Blocked уже на [G2](#gates). Ни один последующий этап не считается пройденным по аналогии. В [§X](../CircuitWeave_4_RU.md#L390) преобразование управления и memory layout ведут SEM1/SEM2, FU, binding, lifetime и регистры — A1, scheduling, pipeline и stalls — A2, интерфейсы — A3, alternatives — V1, incremental — R1/R2, target optimization и verification — V2/V3. Все Partial в указанных узких профилях, независимая оценка Blocked. [§XIII](../CircuitWeave_4_RU.md#L502) — критерий [V3](08-variants.md#v3), без создания примера или запусков в этом задании.
+
+<a id="build"></a>
+## Совместимая поставка и выборочные сборки
+
+Три исходных HEAD — координаты для чтения. Они не образуют подтверждённый минимальный комплект запуска. На каждом переходе поставщик сохраняет строгий старый формат и вводит отдельно согласуемую версию. После подключения reader включается новый writer для согласных клиентов. При неизвестной версии — отказ без повторной попытки через менее строгий путь. Старую запись отключать только после обновления всех разрешённых поставок, сохранения чтения архивов и подтверждения совместимости. Не выдавать совместимость за счёт добавления полей в закрытую схему.
+
+* HB → Core → ToolProviders. Владелец HB фиксирует commit, ABI, SHA-256 и MVID DLL, Core фиксирует commit, сборочные флаги, CLI hash и capabilities, Studio — commit и потребляемые версии. Governance независимо связывает этот набор с фактическим runtime и manifest. До этого допустимо только диагностическое чтение и поддерживаемые старые маршруты. Не брать SHA из произвольной локальной сборки как approval.
+* Core → Studio. P1/P2 владеют форматом policy, X1/X2 — вызовом и stage, R2/U3 — publication и admission, A3/V1 — mapping и выбором. Studio посылает только одобренный intent. Семантика, scheduling и legality остаются в Core. ToolProviders → UIv2 передаёт неизменяемые результаты, V3 отдельно проверяет независимого поставщика evidence. Один общий статус Success запрещён.
+* При исполнении брать только относящиеся к задаче строки ниже. [Core SDK](../../../global.json#L3) и [Studio SDK](../../../../CircuitWeave-Studio-main/global.json#L3) закрепляют 11.0.101. [HB SDK](../../../../HybridCPU%20Compilers/Compilers/HybridCPU_Compiler/HardwareBridge/CSharpCapture/HardwareBridge.CSharpCapture.csproj#L3) — net11.0. Для [Core CLI](../../../src/CircuitWeave.Cli/CircuitWeave.Cli.csproj#L22) и [ToolProviders](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.ToolProviders/CircuitWeave.Studio.ToolProviders.csproj#L12) переменные PowerShell `$dll` и `$sha` должны уже содержать абсолютный путь и независимо утверждённые 64 hex SHA-256 того же HardwareBridge.CSharpCapture.dll. [UIv2](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.UIv2/CircuitWeave.Studio.UIv2.csproj#L5) — Windows x64, win-x64. Отсутствие pins, assets или подходящего SDK означает Blocked для соответствующей сборки. Не выполнять restore, solution build или неявную замену DLL.
+
+~~~powershell
+# HybridCPU Compilers
+dotnet build Compilers/HybridCPU_Compiler/HardwareBridge/CSharpCapture/HardwareBridge.CSharpCapture.csproj -c Release --no-restore
+# Core, защищённый SDK
+dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Release --no-restore "-p:BridgeCaptureAssembly=$dll" "-p:BridgeCaptureAssemblySha256=$sha" -p:BridgeProjectPinV1=true -p:BridgeTransitionReuseV1=true -p:BridgeProtectedDeploymentV1=true
+# Studio
+dotnet build src/CircuitWeave.Studio.Integration/CircuitWeave.Studio.Integration.csproj -c Release --no-restore
+dotnet build src/CircuitWeave.Studio.ToolProviders/CircuitWeave.Studio.ToolProviders.csproj -c Release --no-restore "-p:BridgeCaptureAssembly=$dll" "-p:BridgeCaptureAssemblySha256=$sha"
+dotnet build src/CircuitWeave.Studio.UIv2/CircuitWeave.Studio.UIv2.csproj -c Release --no-restore -p:Platform=x64 -r win-x64 "-p:BridgeCaptureAssembly=$dll" "-p:BridgeCaptureAssemblySha256=$sha"
+~~~
+
+В отчёте исполнителя оставить ревизии и локальные отклонения, выбранную конфигурацию, подключённые production-вызовы, владельца каждого перехода и отдельно недостающие доказательства. Сборка без bridge flags проверяет лишь доступную часть кода.

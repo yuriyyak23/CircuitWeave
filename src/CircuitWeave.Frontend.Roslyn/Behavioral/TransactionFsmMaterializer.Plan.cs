@@ -15,7 +15,8 @@ internal static partial class TransactionFsmMaterializer
         ImmutableDictionary<string, FunctionalUnitReservation> Reservations,
         ImmutableDictionary<string, RamUnitUse> Uses)
     {
-        internal static PhysicalPlan Bind(BehavioralFunctionBoundary boundary, RamLoopBound loop,
+        internal static PhysicalPlan Bind(BehavioralFunctionBoundary boundary,
+            IReadOnlyDictionary<string, TransactionBlockOrder> orders, RamLoopBound loop,
             ImmutableArray<RamBankLayout> banks, RamAllocationPlan? allocation,
             ImmutableArray<HwPortContract> ports, string clock, CancellationToken token)
         {
@@ -57,6 +58,9 @@ internal static partial class TransactionFsmMaterializer
                 }
                 if (rows.Count != 0) throw new InvalidDataException("Extra scheduled memory access.");
             }
+            if (allocation is not null &&
+                (allocation.MemorySchedule is not null || allocation.Units.Any(unit => unit.Timing is not null)))
+                RamScheduleProjection.Verify(boundary, orders, allocation, reservations, token);
             var uses = (allocation?.Units ?? []).SelectMany(u => u.Uses)
                 .ToImmutableDictionary(u => u.Result, StringComparer.Ordinal);
             if (uses.Count != reservations.Count || uses.Keys.Any(id => !reservations.ContainsKey(id)))

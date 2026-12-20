@@ -21,6 +21,16 @@ public interface IRamTransactionState
     RamMemorySsaView? MemorySsa => null;
     ImmutableArray<RamFieldLayout> FieldLayouts => [];
 
+    /// <summary>Checked phase-local BIR dataflow. An empty result means the producer
+    /// does not provide this projection. Positions are local to the phase.</summary>
+    ImmutableArray<RamPhaseOperation> GetPhaseOperations(CancellationToken token = default) => [];
+
+    /// <summary>Checked transfers into block arguments on every CFG edge.</summary>
+    ImmutableArray<RamPhaseTransfer> GetPhaseTransfers(CancellationToken token = default) => [];
+
+    /// <summary>Checked conditional terminators and their phase-local predicates.</summary>
+    ImmutableArray<RamPhaseBranch> GetPhaseBranches(CancellationToken token = default) => [];
+
     /// <summary>Read one SSA value of the last logical block without exposing its mutable frame.</summary>
     bool TryReadLastValue(string block, string value, out ulong bits)
     {
@@ -44,10 +54,28 @@ public sealed record RamMemorySsaView(string BirSha256, ImmutableArray<RamBlockM
 public sealed record RamBlockMemory(string Block, string Target, int EntryVersion, int ExitVersion,
     ImmutableSortedDictionary<string, int>? PhiInputs);
 public sealed record RamVersionSource(string Target, int Version, string SourceVersionId);
+public sealed record RamSourceSpan(string Path, int Start, int Length, string SourceSha256);
+
+/// <summary>One checked BIR operation. InputOrders names direct producers in the
+/// same phase, including ordered accesses to the same backing memory.</summary>
+public sealed record RamPhaseOperation(int Phase, int Order, string? ResultId, string Opcode,
+    string? TypeIdentity, RamSourceSpan? SourceSpan, ImmutableArray<int> InputOrders, int? Bank, bool IsWrite);
+
+/// <summary>One predecessor's incoming value for a block argument. A null order
+/// denotes a value available at the producer phase's entry.</summary>
+public sealed record RamPhaseTransfer(int ProducerPhase, int? ProducerOrder, int ConsumerPhase,
+    string ArgumentId, string IncomingValueId);
+
+/// <summary>One checked conditional terminator. A null producer order denotes
+/// a predicate available at phase entry.</summary>
+public sealed record RamPhaseBranch(int Phase, string ConditionValueId, int? ProducerOrder,
+    int TruePhase, int FalsePhase);
 
 public sealed record RamBankAccess(int Phase, int Order, string IndexValue, string DataValue,
     int InputVersion, int? OutputVersion)
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public RamSourceSpan? SourceSpan { get; init; }
     /// <summary>BIR predicate controlling this write. Null denotes unconditional execution.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public string? GuardValueId { get; init; }

@@ -1,0 +1,128 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text;
+using CircuitWeave.Contracts;
+using CircuitWeave.HWIR;
+
+namespace CircuitWeave.Visualization.Export;
+
+/// <summary>Occurrence paths and connections from the declared HWIR instance graph.</summary>
+public static class HwirStudioHierarchyProjection
+{
+    public const int MaximumOccurrences = 4096;
+    public const int MaximumRows = 65536;
+    public const int MaximumDepth = 128;
+    public const int MaximumSegmentBytes = 1024;
+
+    public static StudioHierarchy Project(HwDesign design, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        _ = new HwirStudioGraphProjector().Project(design, "hierarchy-validation", "Hierarchy validation");
+        return ProjectValidated(design, token);
+    }
+
+    internal static StudioHierarchy ProjectValidated(HwDesign design, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var modules = design.Modules.ToDictionary(module => module.Id, StringComparer.Ordinal);
+        if (!modules.ContainsKey(design.TopModule)) throw Invalid("Missing top module.");
+        var instances = new List<StudioHierarchyInstance>();
+        var ports = new List<StudioHierarchyPortBinding>();
+        var channels = new List<StudioHierarchyChannel>();
+        var paths = new HashSet<string>(StringComparer.Ordinal);
+        var pending = new Stack<(string[] Segments, string Module, string? Parent, string? Instance, string? Ip)>();
+        pending.Push(([design.TopModule], design.TopModule, null, null, null));
+        string top = PathId([design.TopModule]);
+
+        while (pending.TryPop(out var occurrence))
+        {
+            token.ThrowIfCancellationRequested();
+            string path = PathId(occurrence.Segments);
+            if (!paths.Add(path) || paths.Count > MaximumOccurrences)
+                throw Invalid("Duplicate or excessive instance paths.");
+            instances.Add(new(path, occurrence.Parent, occurrence.Module, occurrence.Instance, occurrence.Ip));
+            if (occurrence.Ip is not null) continue;
+            if (!modules.TryGetValue(occurrence.Module, out var module)) throw Invalid("Missing instance module.");
+            var signals = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var port in module.Ports)
+                if (!signals.TryAdd(port.Name, $"port:{module.Id}:{port.Name}")) throw Invalid("Duplicate port.");
+            foreach (var node in module.Nodes.Where(node => node is not HwInstanceNode))
+                if (!signals.TryAdd(node.Id, $"hwir:{module.Id}:{node.Id}")) throw Invalid("Duplicate signal.");
+            string Signal(string id) => signals.TryGetValue(id, out string? signal) ? signal :
+                throw Invalid("Unresolved parent signal.");
+
+            foreach (var channel in module.Nodes.OfType<HwChannelNode>().OrderBy(node => node.Id, StringComparer.Ordinal))
+            {
+                token.ThrowIfCancellationRequested();
+                if (string.IsNullOrWhiteSpace(channel.ClockDomain) || channel.PayloadType.Width <= 0)
+                    throw Invalid("Invalid channel contract.");
+                channels.Add(new(path, Signal(channel.Id), Signal(channel.Valid), Signal(channel.Ready),
+                    channel.ClockDomain, channel.PayloadType.Width, channel.PayloadType.Signedness.ToString(),
+                    channel.PayloadType.FourState));
+                CheckRows();
+            }
+
+            // HWIR may list the same instance in Nodes and Instances. The graph
+            // projector has already checked that duplicate declarations agree.
+            var children = module.Instances.Concat(module.Nodes.OfType<HwInstanceNode>())
+                .GroupBy(instance => instance.Id, StringComparer.Ordinal).Select(group => group.First())
+                .OrderBy(instance => instance.Id, StringComparer.Ordinal).ToArray();
+            foreach (var child in children)
+            {
+                token.ThrowIfCancellationRequested();
+                if (occurrence.Segments.Length >= MaximumDepth) throw Invalid("Instance depth exceeds the limit.");
+                string[] segments = [.. occurrence.Segments, child.Id];
+                string childPath = PathId(segments);
+                bool external = child.IpBindingId is not null;
+                if (external == modules.ContainsKey(child.ModuleReference)) throw Invalid("Ambiguous instance target.");
+                if (external)
+                {
+                    foreach (var (pin, local) in child.PortConnections.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+                    {
+                        token.ThrowIfCancellationRequested();
+                        ports.Add(new(path, childPath, pin, Signal(local), "ExternalContractUnavailable",
+                            null, null, null, null, null));
+                        CheckRows();
+                    }
+                }
+                else
+                {
+                    var target = modules[child.ModuleReference];
+                    if (child.PortConnections.Count != target.Ports.Count) throw Invalid("Incomplete instance port mapping.");
+                    foreach (var port in target.Ports.OrderBy(port => port.Name, StringComparer.Ordinal))
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (!child.PortConnections.TryGetValue(port.Name, out string? local))
+                            throw Invalid("Missing instance port connection.");
+                        ports.Add(new(path, childPath, port.Name, Signal(local), "Bound", port.Direction.ToString(),
+                            port.Type.Width, port.Type.Signedness.ToString(), port.Type.FourState, port.Kind.ToString()));
+                        CheckRows();
+                    }
+                }
+                // Bound queued occurrences as well as processed ones to avoid
+                // expanding a wide hierarchy beyond the agreed limit.
+                if (instances.Count + pending.Count >= MaximumOccurrences)
+                    throw Invalid("Instance count exceeds the limit.");
+                pending.Push((segments, child.ModuleReference, path, child.Id, child.IpBindingId));
+            }
+        }
+        return new("StructuralOnly", top, instances.OrderBy(row => row.InstancePathId, StringComparer.Ordinal).ToArray(),
+            ports.OrderBy(row => row.InstancePathId, StringComparer.Ordinal).ThenBy(row => row.PortId, StringComparer.Ordinal).ToArray(),
+            channels.OrderBy(row => row.InstancePathId, StringComparer.Ordinal).ThenBy(row => row.LogicalNodeId, StringComparer.Ordinal).ToArray());
+
+        void CheckRows()
+        {
+            if ((long)ports.Count + channels.Count > MaximumRows) throw Invalid("Hierarchy row count exceeds the limit.");
+        }
+    }
+
+    private static string PathId(string[] segments)
+    {
+        foreach (string segment in segments)
+            if (string.IsNullOrWhiteSpace(segment) || Encoding.UTF8.GetByteCount(segment) > MaximumSegmentBytes)
+                throw Invalid("Invalid instance path segment.");
+        return "instance-path:" + Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(segments)));
+    }
+
+    private static StudioVisualizationException Invalid(string message) => new(message);
+}

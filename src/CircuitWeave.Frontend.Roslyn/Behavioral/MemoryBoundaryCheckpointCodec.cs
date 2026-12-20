@@ -39,7 +39,7 @@ internal static class MemoryBoundaryCheckpointCodec
         {
             throw new InvalidDataException("Behavioral checkpoint has an invalid or unsupported schema.", exception);
         }
-        if (dto.SchemaVersion is not (SchemaVersion or 2))
+        if (dto.SchemaVersion is not (SchemaVersion or 2 or 3))
             throw new InvalidDataException($"Unsupported behavioral checkpoint schema version {dto.SchemaVersion}.");
         byte[] canonical = JsonSerializer.SerializeToUtf8Bytes(dto, JsonOptions);
         if (!bytes.AsSpan().SequenceEqual(canonical))
@@ -87,6 +87,17 @@ internal static class MemoryBoundaryCheckpointCodec
         Bound(dto.StateTargets.Length); Bound(dto.MemoryTargets.Length); Bound(dto.MemoryAliasProofs.Length);
         Bound(dto.MemoryPhis.Length); Bound(dto.MemoryOperations.Length); Bound(dto.MemoryBlockVersions.Length);
         Bound(dto.MemoryVersionIdentities.Length);
+        foreach (var operation in dto.MemoryOperations)
+        {
+            if (dto.SchemaVersion == 3 && operation.Origin is null ||
+                dto.SchemaVersion != 3 && operation.Origin is not null)
+                throw new InvalidDataException("Behavioral memory origin does not match the checkpoint version.");
+            if (operation.Origin is { } origin && (string.IsNullOrWhiteSpace(origin.Path) ||
+                origin.Start < 0 || origin.Length <= 0 || (long)origin.Start + origin.Length > int.MaxValue ||
+                origin.SourceSha256 is not { Length: 64 } ||
+                origin.SourceSha256.Any(c => c is not (>= '0' and <= '9' or >= 'a' and <= 'f'))))
+                throw new InvalidDataException("Behavioral memory origin is invalid.");
+        }
         Defined(dto.Body.EffectStatus);
         foreach (var block in dto.Body.Blocks)
         {
@@ -118,7 +129,8 @@ internal static class MemoryBoundaryCheckpointCodec
 
     private static BoundaryDto ToDto(BehavioralFunctionBoundary b) => new()
     {
-        SchemaVersion = b.StateTargets.Any(t => t.InitialBits is not null) ? 2 : SchemaVersion,
+        SchemaVersion = b.MemoryOperations.Any(op => op.Origin is not null) ? 3 :
+            b.StateTargets.Any(t => t.InitialBits is not null) ? 2 : SchemaVersion,
         ExactSymbol = Required(b.ExactSymbol), SemanticTextSha256 = Required(b.SemanticTextSha256),
         Parameters = b.Parameters.Select(p => new ParameterDto(p.Ordinal, TypeDto.From(p.Type))).ToArray(),
         Results = b.Results.Select(r => new ResultDto(r.Ordinal, Required(r.Name), TypeDto.From(r.Type))).ToArray(),
@@ -284,24 +296,35 @@ internal static class MemoryBoundaryCheckpointCodec
     private sealed record OperationDto(string Kind, int Order, string BlockId, string TargetId, string IndexValueId,
         int InputVersion, string? ResultValueId, int? OutputVersion, string? ValueId, string? GuardValueId, string? HoldValueId)
     {
-        public static OperationDto From(BehavioralMemoryOperation x) => x switch
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public MemoryOriginDto? Origin { get; init; }
+        public static OperationDto From(BehavioralMemoryOperation x)
         {
-            BehavioralMemoryReadOperation r => new("read", r.Order, Required(r.BlockId), Required(r.TargetId), Required(r.IndexValueId),
-                r.InputVersion, Required(r.ResultValueId), null, null, r.GuardValueId, r.HoldValueId),
-            BehavioralMemoryWriteOperation w => new("write", w.Order, Required(w.BlockId), Required(w.TargetId), Required(w.IndexValueId),
-                w.InputVersion, null, w.OutputVersion, Required(w.ValueId), w.GuardValueId, null),
-            _ => throw new InvalidDataException("Behavioral checkpoint operation type is not whitelisted.")
-        };
+            OperationDto dto = x switch
+            {
+                BehavioralMemoryReadOperation r => new("read", r.Order, Required(r.BlockId), Required(r.TargetId), Required(r.IndexValueId),
+                    r.InputVersion, Required(r.ResultValueId), null, null, r.GuardValueId, r.HoldValueId),
+                BehavioralMemoryWriteOperation w => new("write", w.Order, Required(w.BlockId), Required(w.TargetId), Required(w.IndexValueId),
+                    w.InputVersion, null, w.OutputVersion, Required(w.ValueId), w.GuardValueId, null),
+                _ => throw new InvalidDataException("Behavioral checkpoint operation type is not whitelisted.")
+            };
+            return dto with { Origin = x.Origin is null ? null : new(x.Origin.Path, x.Origin.Start, x.Origin.Length, x.Origin.SourceSha256) };
+        }
         public static BehavioralMemoryOperation ToModel(OperationDto x) => x.Kind switch
         {
             "read" when x.ResultValueId is not null && x.OutputVersion is null && x.ValueId is null =>
                 new BehavioralMemoryReadOperation(x.Order, x.BlockId, x.TargetId, x.IndexValueId, x.InputVersion, x.ResultValueId)
-                { GuardValueId = x.GuardValueId, HoldValueId = x.HoldValueId },
+                { GuardValueId = x.GuardValueId, HoldValueId = x.HoldValueId, Origin = x.Origin?.ToModel() },
             "write" when x.ResultValueId is null && x.OutputVersion.HasValue && x.ValueId is not null && x.HoldValueId is null =>
                 new BehavioralMemoryWriteOperation(x.Order, x.BlockId, x.TargetId, x.IndexValueId, x.InputVersion,
-                    x.OutputVersion.Value, x.ValueId) { GuardValueId = x.GuardValueId },
+                    x.OutputVersion.Value, x.ValueId) { GuardValueId = x.GuardValueId, Origin = x.Origin?.ToModel() },
             _ => throw new InvalidDataException("Behavioral checkpoint operation discriminator or fields are invalid.")
         };
+    }
+
+    private sealed record MemoryOriginDto(string Path, int Start, int Length, string SourceSha256)
+    {
+        public BehavioralMemoryOrigin ToModel() => new(Path, Start, Length, SourceSha256);
     }
 
     private static BigInteger ParseBigInteger(string value)

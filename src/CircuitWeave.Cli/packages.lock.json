@@ -137,6 +137,7 @@
           "CircuitWeave.Bindings": "[1.0.0, )",
           "CircuitWeave.Frontend.Abstractions": "[1.0.0, )",
           "CircuitWeave.RoslynSandbox": "[1.0.0, )",
+          "CircuitWeave.Verification": "[1.0.0, )",
           "Microsoft.CodeAnalysis": "[5.12.0, )"
         }
       },

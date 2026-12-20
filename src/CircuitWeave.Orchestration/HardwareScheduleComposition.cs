@@ -14,7 +14,11 @@ public sealed record ScheduledOutput(string RootId, string OutputPort, string Re
 public sealed record ScheduledRootBinding(string RootId, IReadOnlyList<HwPortContract> Inputs, HwPortContract Output);
 public sealed record ScheduledArgumentBinding(string ValueId, int Ordinal, string InputPort);
 public sealed record ScheduledOperationBinding(string SourceOperationId, string SourceValueId,
-    string ScheduledOperationId, string PhysicalNode, string? Selector, bool? SelectedWhen);
+    string ScheduledOperationId, string PhysicalNode, string? Selector, bool? SelectedWhen)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal FixedSourceOrigin? MappingOrigin { get; init; }
+}
 public sealed record ScheduledRootImplementation(ScheduledRootBinding Interface, string BehavioralDigest,
     ImmutableArray<ScheduledArgumentBinding> Arguments, ImmutableArray<ScheduledOperationBinding> Operations,
     string ReturnValueId, string OutputDriver, string OutputSignal);
@@ -55,6 +59,8 @@ public sealed partial class HardwareSchedulingStages
         {
             token.ThrowIfCancellationRequested();
             var source = graph.Sources[i].Projection!;
+            var sourceNodes = graph.Sources[i].Candidate!.Modules.Single().Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
+            var admittedSource = graph.RootBindings[i].Binding.Source;
             var root = prepared.Roots[i];
             var driver = plan.Outputs[i];
             if (root.RootId != graph.Roots[i] || root.Output.Name != driver.OutputPort)
@@ -71,14 +77,24 @@ public sealed partial class HardwareSchedulingStages
                 if (steered) value = arm.Unit.ResultValue;
                 if (!physical.TryGetValue(value, out var scheduled))
                     throw new InvalidDataException("Missing physical assignment for a scheduled source operation.");
+                var origin = sourceNodes.GetValueOrDefault(op.ResultValueId)?.Origin;
+                FixedSourceOrigin? mappingOrigin = origin is not null &&
+                    origin.Repository == admittedSource.Repository && origin.Commit == admittedSource.Commit &&
+                    origin.Path.Replace('\\', '/') == admittedSource.Path.Replace('\\', '/') &&
+                    origin.IdentityDigest == admittedSource.SymbolDigest &&
+                    origin.SpanStart is >= 0 && origin.SpanLength is > 0 && IsDigest(admittedSource.SourceDigest)
+                    ? new(origin.Path.Replace('\\', '/'), origin.SpanStart.Value, origin.SpanLength.Value,
+                        admittedSource.SourceDigest!.ToLowerInvariant()) : null;
                 operations.Add(new(op.OperationId, op.ResultValueId, scheduled.OperationId, plan.PhysicalNode(value),
-                    steered ? arm.Unit.SelectorValue : null, steered ? arm.Side : null));
+                    steered ? arm.Unit.SelectorValue : null, steered ? arm.Side : null) { MappingOrigin = mappingOrigin });
             }
             result.Add(new(root, source.BehavioralDigest, [.. arguments], operations.MoveToImmutable(),
                 source.ReturnValueId, driver.Id, driver.Value));
         }
         return result.MoveToImmutable();
     }
+
+    private static bool IsDigest(string? value) => value is { Length: 64 } && value.All(Uri.IsHexDigit);
 
     public async Task<PreparedHardwareSchedule> PrepareAsync(ImmutableArray<ScheduleRootSource> roots,
         HardwareScheduleRequest schedule, CancellationToken token = default)

@@ -83,11 +83,29 @@ public sealed record RamArchitectureIntent(ImmutableArray<RamStagedPolicy> Polic
         return intent;
     }
 
+    /// <summary>Digest of the validated, ordered search constraints.</summary>
+    public string IntentSha256()
+    {
+        var selections = Selections();
+        var bytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            schema = "circuitweave.ram-parent-intent/v1",
+            executionModel = ExecutionModel,
+            timingUnit = TimingUnit,
+            requestedSelections = selections,
+            operatorBudget = OperatorBudget is { } budget ? new { add = budget.Add, mul = budget.Mul } : null,
+            maximumEnabledEdges = MaximumEnabledEdges,
+            maximumInitiationInterval = MaximumInitiationInterval
+        });
+        return Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes));
+    }
+
     internal ImmutableArray<string> Selections()
     {
         if (Policies.IsDefault || ChannelPairs.IsDefault || Policies.Length + (long)ChannelPairs.Length
             is < 1 or > RamCapacitySearch.MaximumPairs || MaximumEnabledEdges is <= 0 ||
-            MaximumInitiationInterval is <= 0 || Policies.Distinct().Count() != Policies.Length)
+            MaximumInitiationInterval is <= 0 || Policies.Distinct().Count() != Policies.Length ||
+            OperatorBudget is { Add: < 0 } or { Mul: < 0 })
             throw new InvalidDataException("Invalid or duplicate RAM constraints.");
         return [.. HardwareCompiler.RamVariantSelections(ChannelPairs.Select(p => p.Selection()).ToArray(), allowEmpty: true),
             .. Policies.Select(p => p.Selection())];

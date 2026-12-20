@@ -121,8 +121,24 @@ public enum RamSearchDisposition
 /// <summary>SDK outcome. Infeasibility is scoped to the enumerated physical plans.</summary>
 public enum RamSynthesisStatus { Feasible, ProvenInfeasible, SearchExhausted, Unsupported, Cancelled, BackendFailed }
 
+/// <summary>Identity of the admitted input and semantic intent for an interrupted search.
+/// This identifies the prefix only and grants no publication authority.</summary>
+public sealed record RamInterruptedSearchIdentity(string RequestSha256, string SnapshotSha256,
+    string BirCheckpointSha256, string BirSha256, string ParentIntentSha256);
+
 public sealed record RamSynthesisResult(RamSynthesisStatus Status, string Reason,
-    RamExplorationReport? Report = null, RamVariantBackendException? BackendFailure = null);
+    RamExplorationReport? Report = null, RamVariantBackendException? BackendFailure = null)
+{
+    /// <summary>Identity of the interrupted search, absent before BIR admission.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public RamInterruptedSearchIdentity? InterruptedIdentity { get; internal init; }
+
+    /// <summary>Verified checkpoint identities delivered before interruption. The
+    /// prefix has no final frontier and grants no publication authority.</summary>
+    public System.Collections.Immutable.ImmutableArray<RamVariantCheckpoint> InterruptedPrefix { get; internal init; } = [];
+    /// <summary>Number of completed selections before interruption, including rejected selections.</summary>
+    public int? CompletedSelectionCount { get; internal init; }
+}
 
 public sealed record RamSearchOutcome(RamSearchDisposition Disposition,
     System.Collections.Immutable.ImmutableArray<string> ReasonCodes);

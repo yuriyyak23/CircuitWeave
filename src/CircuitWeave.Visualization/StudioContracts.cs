@@ -4,6 +4,7 @@ namespace CircuitWeave.Visualization;
 public static class StudioVisualizationSchemas
 {
     public const string Graph = "cwstudio.graph/v1";
+    public const string GraphV2 = "cwstudio.graph/v2";
     public const string Project = "cwstudio.project/v1";
     public const string SourceMap = "cwstudio.sourcemap/v1";
 }
@@ -12,7 +13,8 @@ public enum StudioArtifactKind
 {
     HardwareIr, HardwareBindings, Mlir, SystemVerilog, YosysNetlist,
     SvgDiagram, DotGraph, VcdWaveform, FstWaveform, RetireTrace,
-    VerificationReport, SourceMap, ToolchainLock, SourceInventory, BridgeProvenance, CapturedSources, SourceDependencies, CandidateRunProvenance
+    VerificationReport, SourceMap, ToolchainLock, SourceInventory, BridgeProvenance, CapturedSources, SourceDependencies, CandidateRunProvenance,
+    StructuralGraph
 }
 public enum StudioGraphNodeKind
 {
@@ -50,7 +52,22 @@ public sealed record StudioGraphSnapshot(
     IReadOnlyList<StudioGraphNode> Nodes, IReadOnlyList<StudioGraphEdge> Edges,
     StudioProvenance? Provenance = null,
     StudioDocumentTrust Trust = StudioDocumentTrust.Untrusted,
-    string? Notice = null);
+    string? Notice = null)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public StudioHierarchy? Hierarchy { get; init; }
+}
+
+public sealed record StudioHierarchyInstance(string InstancePathId, string? ParentInstancePathId,
+    string ModuleId, string? InstanceId, string? IpBindingId);
+public sealed record StudioHierarchyPortBinding(string ParentInstancePathId, string InstancePathId,
+    string PortId, string ParentSignalId, string Disposition, string? Direction, int? Width,
+    string? Signedness, bool? FourState, string? SignalKind);
+public sealed record StudioHierarchyChannel(string InstancePathId, string LogicalNodeId, string ValidSignalId,
+    string ReadySignalId, string ClockDomain, int PayloadWidth, string Signedness, bool FourState);
+public sealed record StudioHierarchy(string Scope, string TopInstancePathId,
+    IReadOnlyList<StudioHierarchyInstance> Instances, IReadOnlyList<StudioHierarchyPortBinding> PortBindings,
+    IReadOnlyList<StudioHierarchyChannel> Channels);
 
 public sealed record StudioProjectManifest(
     string SchemaVersion, string ProjectId, string Title,

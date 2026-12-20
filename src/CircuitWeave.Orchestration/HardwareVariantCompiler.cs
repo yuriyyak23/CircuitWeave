@@ -801,7 +801,8 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                 certificate, clock, request.DedicatedForwarding, token) with
             {
                 Roots = HardwareSchedulingStages.DescribeRoots(graph, prepared, plan, token),
-                ConditionalUnits = prepared.ConditionalUnits
+                ConditionalUnits = prepared.ConditionalUnits,
+                AdmittedBirSha256 = graph.BirId
             };
             if (request.StopAfter == CompilerStep.Schedule)
                 return Partial(certificate, prepared.Roots, prepared.ConditionalUnits, physicalBindings);

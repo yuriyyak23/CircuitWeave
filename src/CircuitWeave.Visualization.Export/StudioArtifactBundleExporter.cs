@@ -71,9 +71,9 @@ public sealed class StudioDotGraphExporter : IStudioDotExporter
     public string Render(StudioGraphSnapshot graph)
     {
         ArgumentNullException.ThrowIfNull(graph);
-        if (graph.SchemaVersion != StudioVisualizationSchemas.Graph ||
+        if (graph.SchemaVersion is not (StudioVisualizationSchemas.Graph or StudioVisualizationSchemas.GraphV2) ||
             graph.Trust != StudioDocumentTrust.StructuralOnly)
-            throw new StudioVisualizationException("Expected a structural-only graph v1.");
+            throw new StudioVisualizationException("Expected a supported structural-only graph.");
         StringBuilder builder = new StringBuilder("digraph circuitweave {\n")
             .AppendLine("  graph [rankdir=LR];")
             .AppendLine("  node [shape=box];");
@@ -112,6 +112,10 @@ public sealed class StudioArtifactBundleExporter(
     IStudioDotExporter dotExporter,
     IStudioSourceMapProvider sourceMapProvider) : IStudioArtifactBundleExporter
 {
+    public const string StructuralGraphArtifactId = "structural-graph";
+    public const string StructuralGraphMediaType = "application/vnd.circuitweave.structural-graph+json";
+    public const int MaximumStructuralGraphBytes = 16 * 1024 * 1024;
+
     public StudioArtifactBundleExporter() : this(
         new HwirStudioGraphProjector(),
         new StudioHwirPreviewSerializer(),
@@ -127,23 +131,53 @@ public sealed class StudioArtifactBundleExporter(
         ArgumentNullException.ThrowIfNull(options);
         cancellationToken.ThrowIfCancellationRequested();
         StudioGraphSnapshot graph = graphProjector.Project(design, options.ProjectId, options.Title);
+        if (options.IncludeStructuralGraph)
+        {
+            if (options.StructuralGraphFormat is not (StudioVisualizationSchemas.Graph or StudioVisualizationSchemas.GraphV2))
+                throw new StudioVisualizationException("Unsupported structural graph format.");
+            if (options.StructuralGraphFormat == StudioVisualizationSchemas.GraphV2)
+            {
+                if (options.StructuralGraphCanonicalHwirSha256 is not { Length: 64 } pin || !pin.All(char.IsAsciiHexDigitLower))
+                    throw new StudioVisualizationException("The hierarchy graph requires a canonical HWIR pin.");
+                if (new CanonicalHwirSerializer().ComputeArtifactSha256(design) != pin)
+                    throw new StudioVisualizationException("The hierarchy graph HWIR pin differs from the design.");
+                graph = graph with { SchemaVersion = StudioVisualizationSchemas.GraphV2,
+                    Hierarchy = HwirStudioHierarchyProjection.ProjectValidated(design, cancellationToken) };
+            }
+        }
+        byte[] preview = hwirPreviewSerializer.Serialize(design);
+        if (options.IncludeStructuralGraph)
+        {
+            string? canonicalPin = options.StructuralGraphCanonicalHwirSha256;
+            if (canonicalPin is not null && (canonicalPin.Length != 64 || !canonicalPin.All(char.IsAsciiHexDigitLower)))
+                throw new StudioVisualizationException("Structural graph requires a lowercase SHA-256 pin.");
+            graph = graph with { Provenance = new(null, null, canonicalPin ?? Sha256(preview), null, null, null) };
+        }
         StudioSourceMap sourceMap = sourceMapProvider.Build(graph);
         SortedDictionary<string, byte[]> files = new SortedDictionary<string, byte[]>(StringComparer.Ordinal)
         {
-            ["hwir-preview.json"] = hwirPreviewSerializer.Serialize(design),
+            ["hwir-preview.json"] = preview,
             ["graph.json"] = StudioVisualizationJson.Serialize(graph),
             ["graph.dot"] = Encoding.UTF8.GetBytes(dotExporter.Render(graph)),
             ["source-map.json"] = StudioVisualizationJson.Serialize(sourceMap)
         };
-        StudioArtifactReference[] artifacts = new[]
-        {
+        List<StudioArtifactReference> artifacts =
+        [
             CreateReference("hwir", StudioArtifactKind.HardwareIr,
                 "hwir-preview.json", "application/json"),
             CreateReference("dot", StudioArtifactKind.DotGraph,
                 "graph.dot", "text/vnd.graphviz"),
             CreateReference("source-map", StudioArtifactKind.SourceMap,
                 "source-map.json", "application/json")
-        };
+        ];
+        if (options.IncludeStructuralGraph)
+        {
+            if (files["graph.json"].Length > MaximumStructuralGraphBytes ||
+                graph.Nodes.Any(node => node.Properties is { Count: > 512 }))
+                throw new StudioVisualizationException("Structural graph exceeds the Studio inspection limits.");
+            artifacts.Add(CreateReference(StructuralGraphArtifactId, StudioArtifactKind.StructuralGraph,
+                "graph.json", StructuralGraphMediaType));
+        }
         StudioArtifactReference CreateReference(
             string id, StudioArtifactKind kind, string path, string mediaType)
         {

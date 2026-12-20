@@ -10,6 +10,7 @@ namespace CircuitWeave.Orchestration;
 public sealed record ClockedCompilationRequest(HwValidationResult Validation, bool EmitCandidateRtl)
 {
     public string? TemporalUnit { get; init; }
+    internal string? ExpectedHwirSha256 { get; init; }
 }
 public sealed record ClockedCompilationOutcome(ClockedCandidate? Candidate, ImmutableArray<HwDiagnostic> Diagnostics)
 {
@@ -144,6 +145,9 @@ public sealed class HardwareClockedCompilation(IManagedWorkScheduler managedWork
                 [new(error.Code, HwDiagnosticSeverity.Error, error.Message)]));
         }
         token.ThrowIfCancellationRequested();
+        if (request.ExpectedHwirSha256 is { } expected &&
+            Convert.ToHexStringLower(SHA256.HashData(bytes)) != expected)
+            throw new InvalidDataException("Lowered writeback HWIR differs from the approved replay pin.");
         var snapshot = new ClockedCandidate(design, bytes);
         return managedWork.RunCpuBoundAsync(ct =>
         {

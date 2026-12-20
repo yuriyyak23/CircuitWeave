@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using CircuitWeave.Frontend;
 
 namespace CircuitWeave.Verification.Scheduling;
 
@@ -98,17 +99,68 @@ public static class ScheduleCertificateVerifier
     private const int MaxResourceOccupancy = 32;
 
     public static ScheduleCertificateCheck Verify(ScheduleProblemInput? problem,
-        ScheduleCertificate? certificate)
+        ScheduleCertificate? certificate) => VerifyCore(problem, certificate, null, default);
+
+    /// <summary>Checks an exact single-token phase assignment in enabled cycles.
+    /// The caller supplies the resource descriptors and proves CFG/SSA coverage.
+    /// Clock period zero and absent combinational delay mean no physical timing model.</summary>
+    public static ScheduleCertificateCheck VerifyEnabledCycles(ScheduleProblemInput? problem,
+        ScheduleCertificate? certificate, IReadOnlyDictionary<string, ResourceDescriptor> descriptors,
+        CancellationToken token = default)
     {
+        ArgumentNullException.ThrowIfNull(descriptors);
+        return VerifyCore(problem, certificate, descriptors, token);
+    }
+
+    /// <summary>Checks an explicit periodic assignment in enabled cycles, including
+    /// carried dependence constraints and residue occupancy.</summary>
+    public static ScheduleCertificateCheck VerifyEnabledModuloCycles(ScheduleProblemInput? problem,
+        ScheduleCertificate? certificate, IReadOnlyDictionary<string, ResourceDescriptor> descriptors,
+        CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(descriptors);
+        return VerifyCore(problem, certificate, descriptors, token, periodicEnabled: true);
+    }
+
+    /// <summary>Binds a phase certificate to the problem and its typed resource identities.</summary>
+    public static string ComputeEnabledCyclesDigest(ScheduleProblemInput problem,
+        IReadOnlyDictionary<string, ResourceDescriptor> descriptors)
+    {
+        var digestInput = new StringBuilder("circuitweave.enabled-cycle-schedule/v1\n");
+        digestInput.Append(problem.ComputeDigest());
+        foreach (var resource in problem.Resources)
+        {
+            var descriptor = descriptors[resource.Id];
+            digestInput.Append('\n').Append((int)descriptor.Kind).Append(':')
+                .Append((int)descriptor.TimeDomain).Append(':')
+                .Append(descriptor.BackingId.Length.ToString(CultureInfo.InvariantCulture)).Append(':')
+                .Append(descriptor.BackingId);
+        }
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(digestInput.ToString())));
+    }
+
+    private static ScheduleCertificateCheck VerifyCore(ScheduleProblemInput? problem,
+        ScheduleCertificate? certificate, IReadOnlyDictionary<string, ResourceDescriptor>? descriptors,
+        CancellationToken token, bool periodicEnabled = false)
+    {
+        token.ThrowIfCancellationRequested();
+        bool enabled = descriptors is not null;
+        int maxOperations = enabled ? 1024 : MaxOperations;
+        int maxDependences = enabled ? 16384 : MaxDependences;
+        int maxResources = enabled ? 128 : MaxResources;
         if (problem is null || certificate is null)
             return Refuse("Problem or schedule certificate is null.");
-        if (!Identity(problem.ClockDomain) || problem.ClockPeriodPicoseconds <= 0 ||
+        if (!Identity(problem.ClockDomain) ||
+            (enabled ? problem.ClockPeriodPicoseconds != 0 ||
+                periodicEnabled != problem.InitiationInterval.HasValue :
+                problem.ClockPeriodPicoseconds <= 0) ||
             problem.InitiationInterval is <= 0 or > MaxInitiationInterval ||
             problem.Operations.IsDefault || problem.Dependences.IsDefault || problem.Resources.IsDefault ||
-            problem.Operations.Length is < 1 or > MaxOperations ||
-            problem.Dependences.Length > MaxDependences || problem.Resources.Length > MaxResources)
+            problem.Operations.Length < 1 || problem.Operations.Length > maxOperations ||
+            problem.Dependences.Length > maxDependences || problem.Resources.Length > maxResources ||
+            enabled && descriptors!.Count != problem.Resources.Length)
             return Refuse("Clock profile, II, or bounded immutable input collections are invalid.");
-        if (certificate.Assignments.IsDefault || certificate.Assignments.Length > MaxOperations)
+        if (certificate.Assignments.IsDefault || certificate.Assignments.Length > maxOperations)
             return Refuse("Certificate assignments are absent or exceed the bounded operation count.");
 
         Dictionary<string, ScheduleOperationProfile> operations = new(StringComparer.Ordinal);
@@ -116,7 +168,8 @@ public static class ScheduleCertificateVerifier
         {
             if (operation is null || !Identity(operation.Id) ||
                 operation.ResultLatencyCycles is null or < 0 ||
-                operation.CombinationalDelayPicoseconds is null or < 0 ||
+                (enabled ? operation.CombinationalDelayPicoseconds is not null :
+                    operation.CombinationalDelayPicoseconds is null or < 0) ||
                 !operation.ResourceModelKnown ||
                 operation.RequiredResourceId is not null &&
                     (!Identity(operation.RequiredResourceId) || operation.ResourceOccupancyCycles is < 1 or > MaxResourceOccupancy) ||
@@ -129,6 +182,10 @@ public static class ScheduleCertificateVerifier
         foreach (ScheduleResourceCapacity? resource in problem.Resources)
             if (resource is null || !Identity(resource.Id) || resource.Capacity < 1 ||
                 resource.IssueIntervalCycles is < 1 or > MaxResourceOccupancy ||
+                enabled && (!descriptors!.TryGetValue(resource.Id, out var descriptor) ||
+                    descriptor is not { IsValid: true, TimeDomain: ResourceTimeDomain.EnabledCycles } ||
+                    descriptor.ResourceId != resource.Id || descriptor.Capacity != resource.Capacity ||
+                    descriptor.BackingId.Length > 4096) ||
                 !capacities.TryAdd(resource.Id, resource.Capacity))
                 return Refuse("Resource capacity/issue-interval model is invalid or unsupported.");
         foreach (ScheduleOperationProfile operation in operations.Values)
@@ -165,11 +222,13 @@ public static class ScheduleCertificateVerifier
                 dependence.MinimumSeparationCycles != producer.ResultLatencyCycles)
                 return Refuse("Value dependence separation must equal its producer's explicit result latency.");
         }
-        if (!DigestEquals(certificate.ProblemDigest, problem.ComputeDigest()))
+        if (!DigestEquals(certificate.ProblemDigest, enabled
+            ? ComputeEnabledCyclesDigest(problem, descriptors!) : problem.ComputeDigest()))
             return Refuse("Certificate is unbound or stale for the exact schedule problem bytes.");
 
         foreach (ScheduleDependence dependence in problem.Dependences)
         {
+            token.ThrowIfCancellationRequested();
             long required = dependence.MinimumSeparationCycles -
                 (long)dependence.IterationDistance * (problem.InitiationInterval ?? 0);
             long actual = (long)assignments[dependence.ConsumerId].StartCycle -
@@ -178,29 +237,32 @@ public static class ScheduleCertificateVerifier
                 return Refuse($"Dependence '{dependence.ProducerId}->{dependence.ConsumerId}' violates separation-distance-II.");
         }
 
-        if (!ResourceOccupancyFits(problem, operations, assignments, capacities, out string? resourceFailure))
+        if (!ResourceOccupancyFits(problem, operations, assignments, capacities, descriptors, token, out string? resourceFailure))
             return Refuse(resourceFailure!);
         if (!ZeroDistanceGraphAcyclic(problem, operations.Keys, out string? cycleFailure))
             return Refuse(cycleFailure!);
-        if (!SameCycleDelayFits(problem, operations, assignments, out string? delayFailure))
+        if ((!enabled || periodicEnabled) &&
+            !SameCycleDelayFits(problem, operations, assignments, out string? delayFailure, checkDelay: !enabled))
             return Refuse(delayFailure!);
+        token.ThrowIfCancellationRequested();
         return new(true, null);
     }
 
     private static bool ResourceOccupancyFits(ScheduleProblemInput problem,
         IReadOnlyDictionary<string, ScheduleOperationProfile> operations,
         IReadOnlyDictionary<string, ScheduleAssignment> assignments,
-        IReadOnlyDictionary<string, int> capacities, out string? refusal)
+        IReadOnlyDictionary<string, int> capacities, IReadOnlyDictionary<string, ResourceDescriptor>? descriptors,
+        CancellationToken token, out string? refusal)
     {
         refusal = null;
-        var occupied = new CircuitWeave.Frontend.FunctionalUnitReservation.Calendar(problem.InitiationInterval);
+        var occupied = new FunctionalUnitReservation.Calendar(problem.InitiationInterval);
         var intervals = problem.Resources.ToDictionary(r => r.Id, r => r.IssueIntervalCycles, StringComparer.Ordinal);
         foreach ((string operationId, ScheduleOperationProfile operation) in operations)
         {
             if (operation.RequiredResourceId is not { } resourceId) continue;
             int start = assignments[operationId].StartCycle;
             int lane = assignments[operationId].ResourceInstance!.Value;
-            var binding = new CircuitWeave.Frontend.FunctionalUnitReservation(resourceId, capacities[resourceId],
+            var binding = new FunctionalUnitReservation(resourceId, capacities[resourceId],
                 lane, operation.ResultLatencyCycles!.Value, operation.ResourceOccupancyCycles,
                 intervals[resourceId], problem.InitiationInterval);
             if (!binding.Feasible)
@@ -208,7 +270,9 @@ public static class ScheduleCertificateVerifier
                 refusal = $"Resource '{resourceId}' instance {lane} cannot relaunch at the requested II.";
                 return false;
             }
-            if (!occupied.TryReserve(binding, start, out long cycle))
+            var resource = descriptors is null ? new ResourceDescriptor(resourceId, ResourceKind.FunctionalUnit,
+                ResourceTimeDomain.ClockCycles, resourceId, binding.Capacity) : descriptors[resourceId];
+            if (!occupied.TryReserve(binding, resource, start, out long cycle, token))
             {
                 refusal = $"Resource '{resourceId}' instance {lane} overlaps at cycle/residue {cycle}.";
                 return false;
@@ -219,7 +283,7 @@ public static class ScheduleCertificateVerifier
 
     private static bool SameCycleDelayFits(ScheduleProblemInput problem,
         IReadOnlyDictionary<string, ScheduleOperationProfile> operations,
-        IReadOnlyDictionary<string, ScheduleAssignment> assignments, out string? refusal)
+        IReadOnlyDictionary<string, ScheduleAssignment> assignments, out string? refusal, bool checkDelay)
     {
         refusal = null;
         string[] ids = operations.Keys.ToArray();
@@ -238,8 +302,8 @@ public static class ScheduleCertificateVerifier
             }
         }
 
-        Dictionary<string, long> pathDelay = ids.ToDictionary(id => id,
-            id => operations[id].CombinationalDelayPicoseconds!.Value, StringComparer.Ordinal);
+        Dictionary<string, long>? pathDelay = checkDelay ? ids.ToDictionary(id => id,
+            id => operations[id].CombinationalDelayPicoseconds!.Value, StringComparer.Ordinal) : null;
         Queue<string> ready = new(indegree.Where(pair => pair.Value == 0).Select(pair => pair.Key));
         int visited = 0;
         while (ready.TryDequeue(out string? current))
@@ -247,17 +311,20 @@ public static class ScheduleCertificateVerifier
             visited++;
             foreach (string next in successors[current])
             {
-                long candidate;
-                try
+                if (pathDelay is not null)
                 {
-                    candidate = checked(pathDelay[current] + operations[next].CombinationalDelayPicoseconds!.Value);
+                    long candidate;
+                    try
+                    {
+                        candidate = checked(pathDelay[current] + operations[next].CombinationalDelayPicoseconds!.Value);
+                    }
+                    catch (OverflowException)
+                    {
+                        refusal = "Same-cycle delay accumulation overflowed its explicit integer model.";
+                        return false;
+                    }
+                    pathDelay[next] = Math.Max(pathDelay[next], candidate);
                 }
-                catch (OverflowException)
-                {
-                    refusal = "Same-cycle delay accumulation overflowed its explicit integer model.";
-                    return false;
-                }
-                pathDelay[next] = Math.Max(pathDelay[next], candidate);
                 if (--indegree[next] == 0) ready.Enqueue(next);
             }
         }
@@ -266,6 +333,7 @@ public static class ScheduleCertificateVerifier
             refusal = "Same-cycle dependence graph contains a cycle across modulo residues.";
             return false;
         }
+        if (pathDelay is null) return true;
         long worst = pathDelay.Values.DefaultIfEmpty(0).Max();
         if (worst > problem.ClockPeriodPicoseconds)
         {

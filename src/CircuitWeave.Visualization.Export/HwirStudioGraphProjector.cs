@@ -25,6 +25,9 @@ public sealed class HwirStudioGraphProjector : IHardwareGraphProjector
         if (string.IsNullOrWhiteSpace(design.TopModule) || !moduleIds.Contains(design.TopModule))
             throw new StudioVisualizationException("The HWIR top module does not exist.");
         Dictionary<string, HwModule> modulesById = design.Modules.ToDictionary(m => m.Id, StringComparer.Ordinal);
+        Dictionary<string, List<string>> children = moduleIds.ToDictionary(
+            id => id, _ => new List<string>(), StringComparer.Ordinal);
+        Dictionary<string, int> incoming = moduleIds.ToDictionary(id => id, _ => 0, StringComparer.Ordinal);
 
         Dictionary<string, StudioGraphNode> nodes = new Dictionary<string, StudioGraphNode>(StringComparer.Ordinal);
         Dictionary<string, StudioGraphEdge> edges = new Dictionary<string, StudioGraphEdge>(StringComparer.Ordinal);
@@ -53,6 +56,8 @@ public sealed class HwirStudioGraphProjector : IHardwareGraphProjector
             if (module.Ports is null || module.Nodes is null || module.Instances is null)
                 throw new StudioVisualizationException("Null HWIR port/node/instance collection.");
             Dictionary<string, string> signals = new Dictionary<string, string>(StringComparer.Ordinal);
+            Dictionary<string, HwBitVectorType> signalTypes = new(StringComparer.Ordinal);
+            Dictionary<string, HwPortContract> portsByName = new(StringComparer.Ordinal);
             foreach (HwPortContract? port in module.Ports.OrderBy(p => p.Name, StringComparer.Ordinal))
             {
                 if (port is null || string.IsNullOrWhiteSpace(port.Name) ||
@@ -62,6 +67,8 @@ public sealed class HwirStudioGraphProjector : IHardwareGraphProjector
                 string id = $"port:{module.Id}:{port.Name}";
                 if (!signals.TryAdd(port.Name, id))
                     throw new StudioVisualizationException("Duplicate port name.");
+                signalTypes.Add(port.Name, port.Type);
+                portsByName.Add(port.Name, port);
                 StudioGraphNodeKind kind = port.Direction switch
                 {
                     HwPortDirection.Input => StudioGraphNodeKind.InputPort,
@@ -98,9 +105,35 @@ public sealed class HwirStudioGraphProjector : IHardwareGraphProjector
                 string id = $"hwir:{module.Id}:{node.Id}";
                 if (!signals.TryAdd(node.Id, id))
                     throw new StudioVisualizationException("A HWIR node conflicts with an input/output port.");
+                HwBitVectorType? signalType = node switch
+                {
+                    HwConstantNode constant => constant.Type,
+                    HwOperationNode operation => operation.ResultType,
+                    HwMuxNode mux => mux.ResultType,
+                    HwRomReadNode rom => rom.ResultType,
+                    HwWireNode wire => wire.WireType,
+                    HwRegisterNode register => register.Type,
+                    HwRam1R1WNode => new HwBitVectorType(8),
+                    HwChannelNode stream => stream.PayloadType,
+                    _ => null
+                };
+                if (signalType is not null) signalTypes.Add(node.Id, signalType);
                 (StudioGraphNodeKind kind, string? name, string? width) = Describe(node);
+                var properties = Props(node.Origin, null);
+                if (node is HwChannelNode channel)
+                {
+                    if (string.IsNullOrWhiteSpace(channel.ClockDomain) || channel.PayloadType.Width is < 1 or > 1_000_000)
+                        throw new StudioVisualizationException("Invalid HWIR channel clock domain or payload width.");
+                    var channelProperties = new SortedDictionary<string, string>(StringComparer.Ordinal)
+                    {
+                        ["clockDomain"] = channel.ClockDomain
+                    };
+                    if (properties is not null)
+                        foreach (var property in properties) channelProperties.Add(property.Key, property.Value);
+                    properties = channelProperties;
+                }
                 Node(new(id, name, kind, module.Id, width,
-                    Source(node.Origin), Props(node.Origin, null)));
+                    Source(node.Origin), properties));
                 Ownership(module.Id, id);
             }
 
@@ -109,6 +142,20 @@ public sealed class HwirStudioGraphProjector : IHardwareGraphProjector
             foreach (HwNode? node in module.Nodes.Where(n => n is not HwInstanceNode))
             {
                 string to = $"hwir:{module.Id}:{node.Id}";
+                if (node is HwChannelNode channel)
+                {
+                    var controlType = new HwBitVectorType(1);
+                    if (string.IsNullOrWhiteSpace(channel.Valid) || string.IsNullOrWhiteSpace(channel.Ready) ||
+                        channel.Valid == channel.Ready || channel.Valid == channel.Id || channel.Ready == channel.Id ||
+                        signalTypes.GetValueOrDefault(channel.Valid) != controlType ||
+                        signalTypes.GetValueOrDefault(channel.Ready) != controlType)
+                        throw new StudioVisualizationException("Channel controls must be distinct unsigned one-bit two-state signals.");
+                    if (portsByName.TryGetValue(channel.Valid, out var validPort) &&
+                        portsByName.TryGetValue(channel.Ready, out var readyPort) &&
+                        (validPort.Direction, readyPort.Direction) is not ((HwPortDirection.Input, HwPortDirection.Output) or
+                            (HwPortDirection.Output, HwPortDirection.Input)))
+                        throw new StudioVisualizationException("Channel control ports must have opposite directions.");
+                }
                 IEnumerable<(string id, string, StudioGraphEdgeKind Data)> references = node switch
                 {
                     HwOperationNode op => op.Operands.Select((id, i) =>
@@ -144,34 +191,86 @@ public sealed class HwirStudioGraphProjector : IHardwareGraphProjector
             foreach (HwInstanceNode? inst in instantiated.Values.OrderBy(i => i.Id, StringComparer.Ordinal))
             {
                 string id = $"instance:{module.Id}:{inst.Id}";
+                bool internalTarget = modulesById.TryGetValue(inst.ModuleReference, out HwModule? child);
+                if (internalTarget && inst.IpBindingId is not null ||
+                    !internalTarget && string.IsNullOrWhiteSpace(inst.IpBindingId))
+                    throw new StudioVisualizationException("HWIR instance has an ambiguous or unresolved target.");
+                var properties = new SortedDictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["targetModule"] = inst.ModuleReference,
+                    ["targetStatus"] = internalTarget ? "present" : "external"
+                };
+                if (inst.IpBindingId is { } ip)
+                {
+                    properties["ipBindingId"] = ip;
+                    if (inst.PortConnections is null || inst.PortConnections.Count > 1024)
+                        throw new StudioVisualizationException("Invalid or oversized external IP port mapping.");
+                    foreach (var (pin, local) in inst.PortConnections)
+                    {
+                        if (string.IsNullOrWhiteSpace(pin) || string.IsNullOrWhiteSpace(local) ||
+                            !signals.TryGetValue(local, out string? signal) ||
+                            !properties.TryAdd("externalPort:" + pin, signal))
+                            throw new StudioVisualizationException("Unresolved or duplicate external IP pin mapping.");
+                    }
+                }
+                if (Props(inst.Origin, null) is { } sourceProperties)
+                    foreach (var property in sourceProperties)
+                        properties.Add(property.Key, property.Value);
                 Node(new(id, inst.Id, inst.IpBindingId is null
                     ? StudioGraphNodeKind.Instance : StudioGraphNodeKind.IpBlock,
-                    module.Id, null, Source(inst.Origin), Props(inst.Origin, null)));
+                    module.Id, null, Source(inst.Origin), properties));
                 Ownership(module.Id, id, StudioGraphEdgeKind.Instantiates);
-                if (moduleIds.Contains(inst.ModuleReference))
+                if (child is not null)
                 {
-                    if (inst.IpBindingId is not null)
-                        throw new StudioVisualizationException("Internal module also has external IP identity.");
+                    children[module.Id].Add(child.Id);
+                    incoming[child.Id]++;
                     Edge(new("target:" + id, id, "module:" + inst.ModuleReference,
                         StudioGraphEdgeKind.Instantiates));
-                    HwModule child = modulesById[inst.ModuleReference];
+                    if (child.Ports is null || inst.PortConnections is null ||
+                        inst.PortConnections.Count != child.Ports.Count)
+                        throw new StudioVisualizationException("Incomplete internal instance port mapping.");
                     foreach (HwPortContract? port in child.Ports.OrderBy(p => p.Name, StringComparer.Ordinal))
                     {
                         if (!inst.PortConnections.TryGetValue(port.Name, out string? local) || !signals.TryGetValue(local, out string? signal))
-                            continue;
+                            throw new StudioVisualizationException("Unresolved internal instance port mapping.");
+                        if (!signalTypes.TryGetValue(local, out var localType) ||
+                            localType.Width is < 1 or > 1_000_000 || localType != port.Type)
+                            throw new StudioVisualizationException("Internal instance port type differs from its connected signal.");
+                        portsByName.TryGetValue(local, out HwPortContract? localPort);
+                        if (port.Kind is HwSignalKind.Clock or HwSignalKind.Reset &&
+                            (port.Direction != HwPortDirection.Input ||
+                             localPort is not { Direction: HwPortDirection.Input } || localPort.Kind != port.Kind))
+                            throw new StudioVisualizationException("Internal clock/reset must connect to a matching parent input.");
+                        if (port.Direction == HwPortDirection.Output &&
+                            localPort?.Kind is HwSignalKind.Clock or HwSignalKind.Reset)
+                            throw new StudioVisualizationException("Internal output cannot drive a parent clock/reset.");
                         if (port.Direction == HwPortDirection.Input)
                             Edge(new($"pin:{module.Id}:{inst.Id}:{port.Name}", signal, id, StudioGraphEdgeKind.Data, port.Name));
                         else if (port.Direction == HwPortDirection.Output)
                             Edge(new($"pin:{module.Id}:{inst.Id}:{port.Name}", id, signal, StudioGraphEdgeKind.Drives, port.Name));
+                        else
+                            throw new StudioVisualizationException("Unsupported internal instance port direction.");
                     }
                 }
-                else if (string.IsNullOrWhiteSpace(inst.IpBindingId))
-                    throw new StudioVisualizationException("Unresolved internal module without external IP ID.");
             }
 
             if (nodes.Count > 100_000 || edges.Count > 500_000)
                 throw new StudioVisualizationException("Studio graph size limit exceeded.");
         }
+
+        // Check every declared module, including those unreachable from the top.
+        // Each validated instance contributes one incoming edge, including repeated targets.
+        Queue<string> roots = new(incoming.Where(pair => pair.Value == 0).Select(pair => pair.Key));
+        int visited = 0;
+        while (roots.TryDequeue(out string? current))
+        {
+            visited++;
+            foreach (string childId in children[current])
+                if (--incoming[childId] == 0)
+                    roots.Enqueue(childId);
+        }
+        if (visited != moduleIds.Count)
+            throw new StudioVisualizationException("Cyclic HWIR module containment.");
 
         return new(
             StudioVisualizationSchemas.Graph, projectId, "module:" + design.TopModule,
@@ -194,7 +293,9 @@ public sealed class HwirStudioGraphProjector : IHardwareGraphProjector
             HwWireNode n => (StudioGraphNodeKind.Operation, "wire", n.WireType.Width.ToString()),
             HwRegisterNode n => (StudioGraphNodeKind.Register, n.Id, n.Type.Width.ToString()),
             HwMemoryNode n => (StudioGraphNodeKind.Memory, n.Id, n.Contract.WordWidth.ToString()),
-            HwChannelNode n => (StudioGraphNodeKind.Channel, n.Id, n.PayloadType.Width.ToString()),
+            HwChannelNode { PayloadType: { } payload } n => (StudioGraphNodeKind.Channel, n.Id,
+                payload.Width.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+            HwChannelNode => throw new StudioVisualizationException("Missing HWIR channel payload type."),
             HwAssertionNode n => (StudioGraphNodeKind.Operation, "assert", null),
             _ => (StudioGraphNodeKind.Unknown, node.Id, null)
         };

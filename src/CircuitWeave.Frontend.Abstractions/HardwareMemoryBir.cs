@@ -9,6 +9,11 @@ public sealed record HardwareMemoryBirRequest(HardwareBindingSource Source, stri
     IReadOnlyDictionary<int, ReadOnlyMemory<byte>> AdditionalImages, HardwareMemoryAliasing MemoryAliasing,
     HwToolchainIdentity Toolchain)
 {
+    /// <summary>Independently admitted semantic input snapshot for snapshot-bound BIR.
+    /// A null pin selects the legacy checkpoint contract.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? SemanticSnapshotSha256 { get; init; }
+
     /// <summary>Exact storage contract for mixed alias groups. Keys are all byte[] formal
     /// ordinals. Values name the first formal of each disjoint backing. The first
     /// backing owns InitialBytes, the other representatives own AdditionalImages.</summary>

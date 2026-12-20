@@ -30,6 +30,8 @@ public sealed record RamStructuralRow(string Selection, RamArchitectureMetrics M
 
     [System.Text.Json.Serialization.JsonIgnore]
     public RamAllocationPlan? Allocation { get; internal init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? ModuleId { get; internal init; }
 
     internal IReadOnlyList<int> Costs => new int[] { HwirNodes, Metrics.Operations, Metrics.Registers, Muxes,
         Timing.MaximumEnabledEdges, DeclaredInitiationIntervalCeilingEnabledEdges };
@@ -42,8 +44,22 @@ public sealed record RamExplorationReport(string RequestSha256, string SnapshotS
     ImmutableArray<RamVariantCheckpoint> Variants, ImmutableArray<RamStructuralRow> StructuralRows,
     ImmutableArray<RamInfeasibleSelection> Infeasible, RamStructuralPareto Pareto)
 {
+    public ImmutableArray<RamPortLineageSelection> BuildPortLineage(CancellationToken token = default) =>
+        RamPortLineage.Build(this, token);
     [System.Text.Json.Serialization.JsonIgnore]
     public RamArchitectureIntent? Intent { get; internal init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? ParentIntentSha256
+    {
+        get
+        {
+            if (Intent is not { } intent) return null;
+            if (RequestedSelections.IsDefault || Budget != intent.OperatorBudget ||
+                !RequestedSelections.SequenceEqual(intent.Selections()))
+                throw new InvalidDataException("RAM report differs from the applied intent.");
+            return intent.IntentSha256();
+        }
+    }
     [System.Text.Json.Serialization.JsonIgnore]
     public RamMemorySsaView? MemorySsa { get; internal init; }
 
@@ -133,6 +149,7 @@ public static class RamStructuralComparison
                 r.Selection != (r.Metrics.SharedOpcode ?? "dedicated") ||
                 !HardwareBuildSession.IsSha256(r.Metrics.HwirSha256) ||
                 !HardwareBuildSession.IsSha256(r.Metrics.BirSha256) || r.Costs.Any(cost => cost < 0)) ||
+            bounded.Select(r => r.Selection).Distinct(StringComparer.Ordinal).Count() != bounded.Length ||
             bounded.Select(r => r.Metrics.BirSha256).Distinct(StringComparer.Ordinal).Skip(1).Any())
             throw new InvalidDataException("Expected a bounded comparison of one RAM BIR.");
         return new([.. Objectives.Select(m => m.Name)], "Minimize",
@@ -282,7 +299,7 @@ public static class RamStructuralComparison
             plan.PhysicalPhaseCount(), RamPhysicalBudget.Count(module), timing, contract.InitiationInterval,
             plan.ChannelPools(), reservations)
         {
-            Allocation = plan,
+            Allocation = plan, ModuleId = module.Id,
             MemoryReservations = plan.MemorySchedule is not { } schedule ? null :
                 [.. plan.Banks.Select(bank =>
                 {

@@ -82,4 +82,7 @@ public sealed class CanonicalHwirSerializer : IHardwareCanonicalSerializer
     public byte[] Serialize(HwValidatedDesign design) => CanonicalHwirCodec.Serialize(design);
     public HwDesign Deserialize(ReadOnlySpan<byte> payload) => CanonicalHwirCodec.Deserialize(payload);
     public string ComputeSha256(HwDesign design) => CanonicalHwirCodec.ComputeSha256(design);
+
+    /// <summary>Raw digest of canonical bytes for artifact integrity.</summary>
+    public string ComputeArtifactSha256(HwDesign design) => CanonicalHwirCodec.ComputeArtifactSha256(design);
 }

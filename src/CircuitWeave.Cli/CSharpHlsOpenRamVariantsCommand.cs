@@ -283,13 +283,21 @@ internal static class CSharpHlsOpenRamVariantsCommand
 
     internal static byte[] ReadPinned(string path, string pin, int maximum)
     {
+        byte[] bytes = ReadSetBytes(path, maximum);
+        Require(Convert.ToHexStringLower(SHA256.HashData(bytes)) == pin);
+        return bytes;
+    }
+
+    // Read a bounded pointer without assuming which revision was installed.
+    internal static byte[] ReadSetBytes(string path, int maximum)
+    {
         for (string? entry = path; entry is not null; entry = Path.GetDirectoryName(entry))
             Require((File.GetAttributes(entry) & FileAttributes.ReparsePoint) == 0);
         using var stream = File.OpenRead(path);
         Require(stream.Length > 0 && stream.Length <= maximum);
         byte[] bytes = new byte[(int)stream.Length];
         stream.ReadExactly(bytes);
-        Require(stream.ReadByte() == -1 && Convert.ToHexStringLower(SHA256.HashData(bytes)) == pin);
+        Require(stream.ReadByte() == -1);
         return bytes;
     }
 

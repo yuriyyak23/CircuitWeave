@@ -84,6 +84,14 @@
           "System.Composition": "10.0.10"
         }
       },
+      "circuitweave.backend.abstractions": {
+        "type": "Project",
+        "dependencies": {
+          "CircuitWeave.Contracts": "[1.0.0, )",
+          "CircuitWeave.HWIR": "[1.0.0, )",
+          "Microsoft.CodeAnalysis": "[5.12.0, )"
+        }
+      },
       "circuitweave.bindings": {
         "type": "Project",
         "dependencies": {
@@ -117,6 +125,22 @@
       "circuitweave.roslynsandbox": {
         "type": "Project",
         "dependencies": {
+          "Microsoft.CodeAnalysis": "[5.12.0, )"
+        }
+      },
+      "circuitweave.toolbridge": {
+        "type": "Project",
+        "dependencies": {
+          "CircuitWeave.Backend.Abstractions": "[1.0.0, )",
+          "Microsoft.CodeAnalysis": "[5.12.0, )"
+        }
+      },
+      "circuitweave.verification": {
+        "type": "Project",
+        "dependencies": {
+          "CircuitWeave.Bindings": "[1.0.0, )",
+          "CircuitWeave.HWIR": "[1.0.0, )",
+          "CircuitWeave.ToolBridge": "[1.0.0, )",
           "Microsoft.CodeAnalysis": "[5.12.0, )"
         }
       },

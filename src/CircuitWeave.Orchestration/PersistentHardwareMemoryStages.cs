@@ -179,12 +179,12 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
 
     internal Task<MemoryBirCheckpointResult> ResumePhysicalAsync(HardwareMemoryBirRequest request,
         string snapshotSha256, string requestSha256, CompilerStageStore store, string checkpoint,
-        string? opcode, CancellationToken token)
+        string? opcode, CancellationToken token, bool requireHwir = false)
     {
         if (!HardwareBuildSession.IsSha256(checkpoint))
             throw new InvalidDataException("Expected a pinned physical RAM checkpoint.");
         return CompileCoreAsync(request, snapshotSha256, requestSha256, store, checkpoint, null,
-            token, CompilerStep.Hwir, opcode, requirePhysical: true);
+            token, CompilerStep.Hwir, opcode, requirePhysical: true, requireHwir: requireHwir);
     }
 
     // A batch owns the validated bytes just for this invocation. Never cache the handle
@@ -199,13 +199,14 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
 
     internal Task<MemoryBirCheckpointResult> CompileBatchVariantAsync(HardwareMemoryBirRequest request,
         string snapshot, string requestPin, CompilerStageStore store, BatchBir batch, string? unit, CancellationToken token) =>
-        CompileCoreAsync(batch.Index?.Frozen ?? request, snapshot, requestPin, store,
+        CompileCoreAsync(request, snapshot, requestPin, store,
             batch.Index?.Select(batch.Address, unit) ?? batch.Address, batch, token, CompilerStep.Hwir, unit);
 
     private Task<MemoryBirCheckpointResult> CompileCoreAsync(HardwareMemoryBirRequest request,
         string snapshotSha256, string requestSha256, CompilerStageStore store, string? resumeSha256, BatchBir? batch,
         CancellationToken token = default, CompilerStep stopAfter = CompilerStep.Hwir, string? temporalUnit = null,
-        bool selectCompatibleBir = false, VariantIndex? index = null, bool requirePhysical = false)
+        bool selectCompatibleBir = false, VariantIndex? index = null, bool requirePhysical = false,
+        bool requireHwir = false)
     {
         token.ThrowIfCancellationRequested();
         if (stopAfter is not (CompilerStep.Bir or CompilerStep.Architecture or CompilerStep.Hwir))
@@ -217,6 +218,13 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
             request.InitialBytes.Length is < 2 or > 4096 ||
             request.AdditionalImages.Any(row => row.Key < 0 || row.Value.Length is < 2 or > 4096))
             throw new InvalidDataException("Expected independently pinned bounded memory inputs.");
+        if (request.SemanticSnapshotSha256 is { } semanticSnapshot &&
+            (!Digest(semanticSnapshot) || !string.Equals(semanticSnapshot, snapshotSha256, StringComparison.Ordinal)))
+            throw Incompatible("Bound memory BIR snapshot differs from the orchestration snapshot pin.");
+        if (batch?.Index?.Frozen is { } cachedRequest &&
+            (batch.Index.Semantic is not { } batchSemantic || batchSemantic.Snapshot != snapshotSha256 ||
+             batchSemantic.Request != requestSha256 || cachedRequest.SemanticSnapshotSha256 != request.SemanticSnapshotSha256))
+            throw Incompatible("Prepared memory BIR belongs to another request or snapshot contract.");
         if (!request.Receivers.IsDefault && (request.Receivers.Length is < 1 or > 16 ||
             request.Receivers.Any(r => r is null || r.Fields is not { Count: > 0 and <= 16 } ||
                 r.StorageId is not { Length: > 0 and <= 64 } || r.StorageId.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '_') ||
@@ -250,7 +258,8 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
                 Contract = "circuitweave.memory-bir-checkpoint/v1",
                 // Slice is normalized to the same validated offset and length as a range.
                 // No change to existing v5 guarded loads or the persisted instruction set.
-                SemanticRevision = 5, snapshotSha256, requestSha256, frozen
+                SemanticRevision = frozen.SemanticSnapshotSha256 is null ? 5 : 6,
+                snapshotSha256, requestSha256, frozen
             });
             if (index is not null) index.Semantic = (snapshotSha256, requestSha256, semantic);
         }
@@ -288,6 +297,8 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
                     resumeSha256 is null ? null : discovered.TryGetValue(resumeSha256, out var selected)
                     ? selected : store.Open(resumeSha256, ct);
             var last = retained?.Graph.Keys[^1].Step;
+            if (requireHwir && last != CompilerStep.Hwir)
+                throw Incompatible("Exact HWIR replay requires a retained HWIR checkpoint.");
             if (requirePhysical && last is not (CompilerStep.Architecture or CompilerStep.Hwir))
                 throw Incompatible("Exact physical resume requires an Architecture or HWIR checkpoint.");
             if (last is not (null or CompilerStep.Bir or CompilerStep.Architecture or CompilerStep.Hwir) ||

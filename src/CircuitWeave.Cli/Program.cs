@@ -14,6 +14,34 @@ public static class Program
 {
     public static async Task<int> Main(string[] args)
     {
+        if (args is ["csharp-hls", "architecture-capabilities", "--result-format", var structuralGraph] &&
+            structuralGraph is "studio-structural-graph-v1" or "studio-structural-graph-v2")
+        {
+            bool hierarchy = structuralGraph == "studio-structural-graph-v2";
+            var capability = new
+            {
+                schema = "circuitweave.studio-structural-graph-capabilities/" + (hierarchy ? "v2" : "v1"),
+                graphSchema = hierarchy ? StudioVisualizationSchemas.GraphV2 : StudioVisualizationSchemas.Graph,
+                projectSchema = StudioVisualizationSchemas.Project,
+                artifactId = StudioArtifactBundleExporter.StructuralGraphArtifactId,
+                artifactKind = "structuralGraph",
+                mediaType = StudioArtifactBundleExporter.StructuralGraphMediaType,
+                maximumGraphBytes = StudioArtifactBundleExporter.MaximumStructuralGraphBytes,
+                scope = "FinalUnscheduledScalarPublication",
+                trust = "StructuralOnly"
+            };
+            if (hierarchy)
+            {
+                var extended = System.Text.Json.JsonSerializer.SerializeToNode(capability)!.AsObject();
+                extended["maximumHierarchyOccurrences"] = HwirStudioHierarchyProjection.MaximumOccurrences;
+                extended["maximumHierarchyRows"] = HwirStudioHierarchyProjection.MaximumRows;
+                extended["maximumHierarchyDepth"] = HwirStudioHierarchyProjection.MaximumDepth;
+                extended["maximumHierarchySegmentBytes"] = HwirStudioHierarchyProjection.MaximumSegmentBytes;
+                Console.WriteLine(extended.ToJsonString());
+            }
+            else Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(capability));
+            return 0;
+        }
         if (args is ["csharp-hls", "architecture-capabilities", "--result-format", "execution-models-v1"])
         {
             Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
@@ -106,6 +134,40 @@ public static class Program
             }));
             return 0;
         }
+        if (args is ["csharp-hls", "architecture-capabilities", "--result-format", "reopened-scalar-mapping-v3"])
+        {
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+            {
+                schema = "circuitweave.reopened-scalar-mapping-capabilities/v3",
+                resultSchema = "circuitweave.reopened-stage/v1", format = "scalar-mapping-v3",
+                composition = "circuitweave.fixed-bindings/v3", maximumInlineCompositionBytes = 96 * 1024,
+                hostMethod = "ResumeApprovedAsync",
+#if BRIDGE_PROJECT_PIN_V1 && BRIDGE_PROTECTED_DEPLOYMENT_V1
+                hostAvailable = OperatingSystem.IsWindows(),
+#else
+                hostAvailable = false,
+#endif
+                stops = new[] { "schedule", "hwir", "rtl" },
+                requiresIsolatedHost = true, requiresCurrentInputLease = true,
+                automaticRetry = false, hasFreshCscEvidence = false,
+                publication = "NotRun", verification = "NotRun"
+            }));
+            return 0;
+        }
+        if (args is ["csharp-hls", "architecture-capabilities", "--result-format", "scalar-mapping-v3"])
+        {
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+            {
+                schema = "circuitweave.scalar-mapping-capabilities/v3",
+                resultSchema = CSharpHlsCompileService.ScalarStageSchema,
+                composition = "circuitweave.fixed-bindings/v3",
+                scope = "StandaloneScalarRoots", architecture = "fixed", schedulePinRequired = true,
+                maximumRoots = 16, maximumInlineCompositionBytes = 96 * 1024,
+                stops = new[] { "schedule", "hwir", "rtl" },
+                publication = "NotRun", verification = "NotRun", rtl = "CandidateOnly"
+            }));
+            return 0;
+        }
         if (args is ["csharp-hls", "architecture-capabilities", "--result-format", "scalar-stage-v2"])
         {
             Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
@@ -177,6 +239,47 @@ public static class Program
             Console.WriteLine(CSharpHlsCompileService.ArchitectureCapabilities());
             return 0;
         }
+        if (args is ["csharp-hls", "ram-capabilities", "--result-format", var writeback] &&
+            writeback is "ram-writeback-v1" or "ram-writeback-v2" or "ram-writeback-v3" or "ram-writeback-v4")
+        {
+            string version = writeback == "ram-writeback-v4" ? "v4" : writeback == "ram-writeback-v3" ? "v3" :
+                writeback == "ram-writeback-v2" ? "v2" : "v1";
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+            {
+                schema = "circuitweave.ram-writeback-capabilities/" + version,
+                resultSchema = "circuitweave.ram-writeback-stage-result/" + version,
+                allocation = version is "v3" or "v4" ? "combinationalShared" : "dedicated", timeDomain = "EnabledCycles", exactHwirParent = true,
+                loop = "single-deterministic-body-unconditional-latch",
+                replayPin = "--writeback-certificate-sha256",
+                stopAfter = new[] { "hwir", "rtl" }, publication = "NotRun", verification = "NotRun"
+            }));
+            return 0;
+        }
+        if (args is ["csharp-hls", "ram-capabilities", "--result-format", var replayProbe] &&
+            replayProbe is "ram-writeback-replay-hwir-v1" or "ram-writeback-replay-hwir-v2")
+        {
+            bool fullBir = replayProbe == "ram-writeback-replay-hwir-v2";
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+            {
+                schema = "circuitweave.ram-writeback-replay-hwir-capabilities/" + (fullBir ? "v2" : "v1"),
+                resultFormat = fullBir ? "ram-writeback-v4" : "ram-writeback-v3",
+                hwirPin = "--writeback-hwir-sha256",
+                replayPin = "--writeback-certificate-sha256",
+                mismatch = "RefusedBeforeBackend"
+            }));
+            return 0;
+        }
+        if (args is ["csharp-hls", "ram-capabilities", "--result-format", "memory-bir-snapshot-v1"])
+        {
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+            {
+                schema = "circuitweave.memory-bir-snapshot-capabilities/v1",
+                option = "--memory-bir-format",
+                format = CSharpHlsProduceCommand.SnapshotBoundMemoryBirFormat,
+                envelope = "circuitweave.memory-bir-snapshot/v1"
+            }));
+            return 0;
+        }
         if (args is ["csharp-hls", "ram-capabilities", "--result-format", "ram-loop-v2"])
         {
             Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
@@ -213,6 +316,23 @@ public static class Program
                 phaseLimits = Enumerable.Range(1, RamAllocationPlan.MaximumPhysicalPhases)
                     .Select(n => new { phases = n, maximumTrips = RamLoopBound.TripCapacity(n) })
             }));
+            return 0;
+        }
+        if (args is ["csharp-hls", "ram-capabilities", "--result-format", "ram-structural-v4"])
+        {
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+            {
+                schema = "circuitweave.ram-structural-capabilities/v4",
+                resultSchema = CSharpHlsCompileService.RamPortLineageSchema,
+                resultFormat = "ram-structural-v4",
+                baseResultFormat = "ram-structural-v3",
+                stopAfter = "hwir",
+                maximumBytes = RamArchitectureIntent.MaximumReportBytes,
+                maximumSeconds = RamArchitectureIntent.MaximumSeconds,
+                searchResume = "Bir",
+                mappingScope = "RegisterBankPorts",
+                publication = "NotRun"
+            }, System.Text.Json.JsonSerializerOptions.Web));
             return 0;
         }
         if (args is ["csharp-hls", "ram-capabilities", "--result-format", "ram-structural-v3"])
@@ -375,6 +495,11 @@ public static class Program
                       generator-observe executes only on a qualified Linux host; result remains StructuralOnly/NotEstablished.
                   csharp-hls produce --request <json> --request-sha256 <sha256> --workspace <existing-directory> --producer-image-sha256 <sha256> --producer-source-snapshot-sha256 <sha256> [--generator-attestation-public-key <pem> --generator-attestation-public-key-sha256 <sha256> --generator-attestation-key-id <id>]
                   csharp-hls attach-rtl-lineage --publication <v5 studio.project.json> --evidence <verified source-HWIR-RTL evidence JSON> --output <new publication directory>
+                      For final scalar publications, --studio-graph-format cwstudio.graph/v1|cwstudio.graph/v2 includes the composed structural graph; v2 includes exact HWIR occurrences.
+                  csharp-hls ram-capabilities --result-format memory-bir-snapshot-v1
+                  csharp-hls produce ... --result-format ram-writeback-v1|ram-writeback-v2|ram-writeback-v3|ram-writeback-v4 --stage-store <private-directory> --resume-stage <hwir-checkpoint-sha256> --stop-after hwir|rtl [--clocked-rtl CandidateOnly] [--writeback-certificate-sha256 <approved-sha256>] (v3 and v4 require --architecture temporal --architecture-unit <shared-policy>)
+                  A v3 or v4 certificate replay can also pin the lowered artifact with --writeback-hwir-sha256 <approved-sha256>.
+                  csharp-hls produce ... --stage-store <private-directory> --memory-bir-format snapshot-bound-v1 [--resume-stage <checkpoint-sha256>]
                   csharp-hls validate-retained-handoff --handoff <retained-handoff.json> [--output <new validation-report.json>]
                   pipeline inspect --session <owned-absolute-leaf> --session-sha256 <external-sha256> --stage-sha256 <external-sha256> --source-sha256 <current-sha256> --lock-sha256 <current-sha256> --target-sha256 <current-sha256> --toolchain-file <current-toolchain-json>
                       Read-only pinned receipt assessment: RequiresExecution/InputsInvalidated, always exit 2; never replays evidence.

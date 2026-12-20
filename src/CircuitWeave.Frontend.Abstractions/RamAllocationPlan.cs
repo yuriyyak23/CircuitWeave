@@ -66,6 +66,32 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
         policy is "add,mul" or "mul3" or "add" or "sub" or "mul" or "and" or "or" or "xor" ||
         RamStagedPolicy.Parse(policy) is not null || TryChannelCounts(policy, out _, out _);
 
+    /// <summary>Bind bank accesses and issue slots in the same enabled-cycle calendar.</summary>
+    public RamMemorySchedule BindMemoryPorts(RamMemorySchedule.Prepared schedule, RamMemoryPortPolicy policy,
+        CancellationToken token, bool exploring = false)
+    {
+        var lanes = ResourceLanes(ChannelPools());
+        var issues = Units.SelectMany(unit => unit.Uses.Select(use => (Unit: unit, Use: use)))
+            .ToLookup(issue => issue.Use.Phase);
+        return schedule.Bind(policy, Units, token, (phase, reads, calendar) =>
+        {
+            foreach (var (unit, use) in issues[phase])
+            {
+                token.ThrowIfCancellationRequested();
+                var (pool, instance) = lanes[unit.Id];
+                var timing = unit.Timing ?? new RamUnitTiming(0, 1, 1);
+                var binding = new FunctionalUnitReservation(pool.ResourceId(), pool.Capacity, instance,
+                    timing.ResultLatency, timing.Occupancy, timing.IssueInterval, null);
+                if (!ReserveIssue(calendar, binding, reads, use, token))
+                {
+                    const string message = "Selected functional-unit lanes conflict in the RAM phase calendar.";
+                    if (exploring) throw new RamCapacityUnavailableException(message, searchExhausted: true);
+                    throw new InvalidDataException(message);
+                }
+            }
+        });
+    }
+
     // Shortest nonempty CFG walk between launches. A diagonal entry must
     // traverse a real backedge, so never seed it with zero.
     public bool TryReservations(out ImmutableArray<RamUnitReservation> reservations) =>
@@ -147,7 +173,8 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
         // readiness table for commit, CFG distances and all pairwise FU gaps.
         Span<int> reads = stackalloc int[n + 1];
         reads.Clear();
-        if (MemorySchedule is { } memory && !memory.MatchesReservations(reads)) return false;
+        var calendars = new FunctionalUnitReservation.Calendar?[n + 1];
+        if (MemorySchedule is { } memory && !memory.MatchesReservations(reads, calendars)) return false;
         Span<int> commits = stackalloc int[n + 1];
         int physical = n;
         for (int phase = 1; phase <= n; phase++)
@@ -179,13 +206,8 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
 
         var pools = ChannelPools();
         if (combined && (!pools.Any(p => p.Opcode == "add") || !pools.Any(p => p.Opcode == "mul"))) return false;
-        var lanes = new Dictionary<string, (RamChannelPool Pool, int Instance)>(StringComparer.Ordinal);
-        foreach (var pool in pools)
-        {
-            if (pool.PeakConcurrentIssues > pool.Capacity) return false;
-            for (int lane = 0; lane < pool.ChannelIds.Length; lane++)
-                lanes.Add(pool.ChannelIds[lane], (pool, lane));
-        }
+        if (pools.Any(pool => pool.PeakConcurrentIssues > pool.Capacity)) return false;
+        var lanes = ResourceLanes(pools);
         var assigned = ImmutableDictionary.CreateBuilder<string, FunctionalUnitReservation>(StringComparer.Ordinal);
         var rows = ImmutableArray.CreateBuilder<RamUnitReservation>(Units.Length);
         foreach (var unit in Units)
@@ -213,7 +235,9 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
             {
                 // Registered operands sample after the final scheduled load.
                 int commit = commits[use.Phase];
-                if (binding.ReadyCycle(reads[use.Phase] + use.IssueOffset) > commit) return false;
+                var calendar = calendars[use.Phase] ??= new FunctionalUnitReservation.Calendar();
+                if (binding.ReadyCycle(reads[use.Phase] + use.IssueOffset) > commit ||
+                    !ReserveIssue(calendar, binding, reads[use.Phase], use)) return false;
                 assigned.Add(use.Result, binding);
             }
             rows.Add(reservation);
@@ -228,6 +252,21 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
         reservations = rows.MoveToImmutable();
         return true;
     }
+
+    private static Dictionary<string, (RamChannelPool Pool, int Instance)> ResourceLanes(ImmutableArray<RamChannelPool> pools)
+    {
+        var lanes = new Dictionary<string, (RamChannelPool, int)>(StringComparer.Ordinal);
+        foreach (var pool in pools)
+            for (int lane = 0; lane < pool.ChannelIds.Length; lane++)
+                lanes.Add(pool.ChannelIds[lane], (pool, lane));
+        return lanes;
+    }
+
+    private static bool ReserveIssue(FunctionalUnitReservation.Calendar calendar, FunctionalUnitReservation binding,
+        int reads, RamUnitUse use, CancellationToken token = default) =>
+        calendar.TryReserve(binding, new ResourceDescriptor(binding.ResourceId, ResourceKind.FunctionalUnit,
+            ResourceTimeDomain.EnabledCycles, binding.ResourceId, binding.Capacity),
+            checked(reads + use.IssueOffset), out _, token);
 
     // Persisted unit order defines the lane index. Simultaneous issues are
     // counted per one-hot phase, separately for each compatible datapath.

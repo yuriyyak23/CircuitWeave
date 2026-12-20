@@ -5,11 +5,20 @@ using CircuitWeave.Contracts;
 namespace CircuitWeave.Orchestration;
 
 public enum CompilerOutcome { Refused, NeedsContract, CandidateOnly, Cancelled, BackendFailed }
-public enum PublicationOutcome { NotRun, Committed, Failed, Cancelled }
+public enum PublicationOutcome { NotRun, Committed, Failed, Cancelled, CommitUnknown }
+
+public sealed class CompilerPublicationUnconfirmedException(string proposedManifestSha256,
+    string? observedManifestSha256, Exception cause)
+    : IOException("Publication pointer replacement could not be confirmed.", cause)
+{
+    public string ProposedManifestSha256 { get; } = proposedManifestSha256;
+    public string? ObservedManifestSha256 { get; } = observedManifestSha256;
+}
 
 /// <summary>Only the atomic publisher returning successfully establishes a committed result.</summary>
 public sealed record CompilerPublication<T>(PublicationOutcome Outcome, T? Result, string? Failure)
 {
+    public CompilerPublicationUnconfirmedException? Unconfirmed { get; private init; }
     public static async Task<CompilerPublication<T>> CommitAsync(
         Func<CancellationToken, Task<T>> commit, CancellationToken token)
     {
@@ -23,6 +32,10 @@ public sealed record CompilerPublication<T>(PublicationOutcome Outcome, T? Resul
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
             return new(PublicationOutcome.Cancelled, default, null);
+        }
+        catch (CompilerPublicationUnconfirmedException ex)
+        {
+            return new(PublicationOutcome.CommitUnknown, default, ex.Message) { Unconfirmed = ex };
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or
             ArgumentException or InvalidOperationException or System.Text.Json.JsonException)

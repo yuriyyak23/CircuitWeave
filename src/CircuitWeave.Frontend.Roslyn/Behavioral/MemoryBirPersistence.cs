@@ -15,7 +15,9 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
     private const string MemoryBirSchemaV2 = "circuitweave.memory-materialization-input/v2";
     private const string SharedMemoryBirSchema = "circuitweave.memory-materialization-input/shared-root/v1";
     private const string GroupSchema = "circuitweave.memory-materialization-input/grouped-roots/v1";
+    private const string SnapshotSchema = "circuitweave.memory-bir-snapshot/v1";
     private sealed record GroupedEnvelope(string Schema, KeyValuePair<int, int>[] Backings, MemoryBirEnvelope Input);
+    private sealed record SnapshotEnvelope(string Schema, string SemanticSnapshotSha256, JsonElement Input);
     private const int MemoryBirMaximumBytes = 8 * 1024 * 1024;
     private sealed record MemoryBirEnvelope(string Schema, byte[] Boundary, HwSourceOrigin Origin,
         string[] OrderedInputPorts, int? MaximumEnabledEdges, string? CanonicalHwirDigest);
@@ -33,6 +35,8 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
     {
         if (!request.HasValidMemoryBackings())
             throw new InvalidDataException("Mixed alias groups require a canonical backing and one image per group.");
+        if (request.SemanticSnapshotSha256 is { } snapshot && !IsSnapshotPin(snapshot))
+            throw new InvalidDataException("A bound memory BIR requires a canonical semantic snapshot digest.");
         var validation = ExtractBoundedRamCore(request.Source, request.ModuleName, request.SemanticId,
             request.ClockPort, request.ReadDataPort, request.InitialBytes, request.AdditionalImages,
             request.MemoryAliasing, request.Toolchain, out var boundary, out _, out var cyclicCapture,
@@ -107,13 +111,19 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
 
     private static byte[] EncodeMemoryBir(MemoryBirEnvelope envelope, HardwareMemoryBirRequest request)
     {
-        byte[] bytes = request.MemoryBackings is { } groups
-            ? JsonSerializer.SerializeToUtf8Bytes(new GroupedEnvelope(GroupSchema, [.. groups], envelope), MemoryBirWire)
-            : JsonSerializer.SerializeToUtf8Bytes(envelope, MemoryBirWire);
+        object input = request.MemoryBackings is { } groups
+            ? new GroupedEnvelope(GroupSchema, [.. groups], envelope) : envelope;
+        byte[] bytes = request.SemanticSnapshotSha256 is { } snapshot
+            ? JsonSerializer.SerializeToUtf8Bytes(new SnapshotEnvelope(SnapshotSchema, snapshot,
+                JsonSerializer.SerializeToElement(input, MemoryBirWire)), MemoryBirWire)
+            : JsonSerializer.SerializeToUtf8Bytes(input, MemoryBirWire);
         if (bytes.Length > MemoryBirMaximumBytes)
             throw new InvalidDataException("Memory materialization checkpoint exceeds its byte budget.");
         return bytes;
     }
+
+    private static bool IsSnapshotPin(string? digest) =>
+        digest is { Length: 64 } && digest.All(char.IsAsciiHexDigitLower);
 
     HwValidationResult IPersistentHardwareMemoryFrontend.MaterializeMemoryBir(HardwareMemoryBirRequest request,
         ReadOnlyMemory<byte> payload, CancellationToken token)
@@ -185,10 +195,22 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
             throw new InvalidDataException("Memory materialization checkpoint exceeds its byte budget.");
         if (!request.HasValidMemoryBackings())
             throw new InvalidDataException("Invalid memory alias contract.");
+        JsonElement? boundInput = null;
+        if (request.SemanticSnapshotSha256 is { } expectedSnapshot)
+        {
+            if (!IsSnapshotPin(expectedSnapshot))
+                throw new InvalidDataException("A bound replay requires a canonical semantic snapshot digest.");
+            var snapshot = JsonSerializer.Deserialize<SnapshotEnvelope>(payload.Span, MemoryBirWire);
+            if (snapshot is not { Schema: SnapshotSchema, Input.ValueKind: JsonValueKind.Object } ||
+                snapshot.SemanticSnapshotSha256 != expectedSnapshot)
+                throw new InvalidDataException("Memory checkpoint belongs to a different semantic snapshot.");
+            boundInput = snapshot.Input;
+        }
         MemoryBirEnvelope entry;
         if (request.MemoryBackings is { } groups)
         {
-            var grouped = JsonSerializer.Deserialize<GroupedEnvelope>(payload.Span, MemoryBirWire);
+            var grouped = boundInput is { } input ? input.Deserialize<GroupedEnvelope>(MemoryBirWire) :
+                JsonSerializer.Deserialize<GroupedEnvelope>(payload.Span, MemoryBirWire);
             if (grouped is not { Schema: GroupSchema, Backings.Length: >= 3 and <= 4,
                     Input: { Schema: MemoryBirSchemaV2, MaximumEnabledEdges: not null } } ||
                 !grouped.Backings.SequenceEqual(groups))
@@ -196,7 +218,8 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
             entry = grouped.Input;
         }
         else
-            entry = JsonSerializer.Deserialize<MemoryBirEnvelope>(payload.Span, MemoryBirWire)
+            entry = (boundInput is { } input ? input.Deserialize<MemoryBirEnvelope>(MemoryBirWire) :
+                JsonSerializer.Deserialize<MemoryBirEnvelope>(payload.Span, MemoryBirWire))
                 ?? throw new InvalidDataException("Missing memory checkpoint envelope.");
         bool legacyV1 = entry.Schema == MemoryBirSchema;
         bool legacySemantic = entry.Schema == SemanticMemoryBirSchema;
@@ -204,6 +227,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
         if (shared != (request.MemoryAliasing == HardwareMemoryAliasing.AllSameStorage) ||
             shared && (entry.MaximumEnabledEdges is null || request.AdditionalImages.Count != 0) ||
             entry.Schema is not (MemoryBirSchema or SemanticMemoryBirSchema or MemoryBirSchemaV2 or SharedMemoryBirSchema) ||
+            boundInput is not null && entry.Schema is not (MemoryBirSchemaV2 or SharedMemoryBirSchema) ||
             legacySemantic && (entry.MaximumEnabledEdges is null || entry.CanonicalHwirDigest is not null) ||
             entry.Boundary is not { Length: > 0 } ||
             entry.Origin is not { Role: HwSourceRole.Primary } origin ||
@@ -217,6 +241,34 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
             entry.OrderedInputPorts.Distinct(StringComparer.Ordinal).Count() != entry.OrderedInputPorts.Length)
             throw new InvalidDataException("Memory materialization checkpoint differs from the pinned source.");
         boundary = MemoryBoundaryCheckpointCodec.Decode(entry.Boundary);
+        if (boundary.MemoryOperations.Any(operation => operation.Origin is not null))
+        {
+            var owner = inputs.CompileSourceNodes(token).SingleOrDefault(node =>
+                node.Compilation.AssemblyName == request.Source.Assembly && node.PinnedTrees.ContainsKey(request.Source.Path));
+            if (owner is null)
+                throw new InvalidDataException("Memory source spans lack their pinned Roslyn owner.");
+
+            var files = new Dictionary<string, (string Sha256, int Length)>(StringComparer.Ordinal);
+            foreach (var operation in boundary.MemoryOperations)
+            {
+                token.ThrowIfCancellationRequested();
+                if (operation.Origin is not { } span)
+                    throw new InvalidDataException("Memory source span inventory is incomplete.");
+                if (!files.TryGetValue(span.Path, out var file))
+                {
+                    var tree = owner.Compilation.SyntaxTrees.SingleOrDefault(candidate =>
+                        candidate.FilePath.Replace('\\', '/') == span.Path);
+                    if (tree is null || !owner.PinnedTrees.TryGetValue(span.Path, out string? pin) ||
+                        RoslynHardwareSymbolFingerprint.ComputeSourceDigest(tree) != pin)
+                        throw new InvalidDataException("Memory source span refers to an unpinned file.");
+                    file = (pin, tree.GetText(token).Length);
+                    files.Add(span.Path, file);
+                }
+                if (span.SourceSha256 != file.Sha256 || span.Start < 0 || span.Length <= 0 ||
+                    (long)span.Start + span.Length > file.Length)
+                    throw new InvalidDataException("Memory source span differs from the pinned file.");
+            }
+        }
         int holdOrdinal = entry.MaximumEnabledEdges is null ? HoldOrdinal(boundary) : -1;
         if (boundary.Parameters.Count != entry.OrderedInputPorts.Length ||
             entry.OrderedInputPorts.Where((port, index) => index == holdOrdinal ? port != "" :

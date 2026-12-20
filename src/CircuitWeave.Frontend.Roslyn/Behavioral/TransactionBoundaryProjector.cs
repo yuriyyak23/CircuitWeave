@@ -120,7 +120,7 @@ internal static class TransactionBoundaryProjector
         var selectors = new List<BehavioralFunctionResultSelector>();
         var exits = new Dictionary<int, string[]>();
         var captureExits = new Dictionary<int, Dictionary<CaptureId, (string Value, BehavioralScalarType Type)>>();
-        var memory = new TransactionBoundaryMemoryProjection(bir);
+        var memory = new TransactionBoundaryMemoryProjection(bir, pinnedSources);
         using var tailFrame = forwardedCall is null ? null : memory.Invocation.Enter(forwardedCall);
         int nextValue = 0, expansions = 0;
         void ChargeHelper()

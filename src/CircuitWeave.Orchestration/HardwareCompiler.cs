@@ -151,6 +151,8 @@ public sealed partial class HardwareCompiler
         HardwareRamAnalysis analysis;
         if (store is null)
         {
+            if (input.SemanticSnapshotSha256 is not null)
+                throw new InvalidDataException("A snapshot-bound memory BIR requires a stage store.");
             if (resumeSha256 is not null || !input.Receivers.IsDefault || input.MemoryBackings is not null)
                 throw new InvalidDataException("RAM resume, receiver images and explicit groups require a stage store.");
             analysis = await Memory.AnalyzeBoundedRamAsync(input.Source, input.ModuleName, input.SemanticId,
@@ -343,18 +345,44 @@ public sealed partial class HardwareCompiler
         CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(intent);
-        if (token.IsCancellationRequested) return new(RamSynthesisStatus.Cancelled, "callerCancelled");
+        if (token.IsCancellationRequested)
+            return new(RamSynthesisStatus.Cancelled, "callerCancelled") { CompletedSelectionCount = 0 };
         if (persistentMemory is null) return new(RamSynthesisStatus.Unsupported, "missingPersistentFrontend");
         if (intent.OperatorBudget is { Add: < 0 } or { Mul: < 0 })
             return new(RamSynthesisStatus.Unsupported, "invalidOperatorBudget");
-        try { _ = intent.Selections(); }
+        ImmutableArray<string> selections;
+        try { selections = intent.Selections(); }
         catch (InvalidDataException) { return new(RamSynthesisStatus.Unsupported, "unsupportedPolicy"); }
+
+        var prefix = ImmutableArray.CreateBuilder<RamVariantCheckpoint>();
+        int completedSelections = 0;
+        RamInterruptedSearchIdentity? admittedIdentity = null;
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+        limit.CancelAfter(TimeSpan.FromSeconds(RamArchitectureIntent.MaximumSeconds));
+        ValueTask RecordCandidate(RamVariantCheckpoint candidate,
+            CompilationResult<ClockedCompilationOutcome> _, CancellationToken cancellation)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            if (admittedIdentity is null || completedSelections >= selections.Length ||
+                selections[completedSelections] != candidate.Selection ||
+                admittedIdentity.BirCheckpointSha256 != candidate.BirCheckpointSha256 ||
+                admittedIdentity.BirSha256 != candidate.BirSha256)
+                throw new InvalidDataException("Interrupted RAM prefix differs from the admitted search.");
+            prefix.Add(candidate with { Candidate = null });
+            return ValueTask.CompletedTask;
+        }
+
+        RamSynthesisResult Interrupted(RamSynthesisStatus status, string reason) =>
+            new(status, reason) { InterruptedPrefix = prefix.ToImmutable(),
+                CompletedSelectionCount = completedSelections, InterruptedIdentity = admittedIdentity };
 
         try
         {
-            var report = await ExploreRamArchitecturesAsync(input, store, intent, birCheckpoint, token)
-                .ConfigureAwait(false);
-            token.ThrowIfCancellationRequested();
+            var search = await ExploreCoreAsync(input, store, birCheckpoint, limit.Token, false, null, null,
+                intent.OperatorBudget, true, intent, RecordCandidate, count => completedSelections = count,
+                identity => admittedIdentity = identity).ConfigureAwait(false);
+            var report = search.Report ?? throw new InvalidDataException("Missing RAM architecture report.");
+            limit.Token.ThrowIfCancellationRequested();
             if (!report.Variants.IsEmpty) return new(RamSynthesisStatus.Feasible, "candidateFound", report);
             // Resource minima apply only to the selected implementations. A failed
             // coloring, a measured overrun or an unsupported lane count is no proof.
@@ -366,8 +394,9 @@ public sealed partial class HardwareCompiler
                 : new(RamSynthesisStatus.SearchExhausted, "noFeasiblePlanFound", report);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
-        { return new(RamSynthesisStatus.Cancelled, "callerCancelled"); }
-        catch (RamSearchTimeoutException) { return new(RamSynthesisStatus.SearchExhausted, "timeBudgetExceeded"); }
+        { return Interrupted(RamSynthesisStatus.Cancelled, "callerCancelled"); }
+        catch (OperationCanceledException) when (limit.IsCancellationRequested)
+        { return Interrupted(RamSynthesisStatus.SearchExhausted, "timeBudgetExceeded"); }
         catch (RamVariantBackendException error)
         { return new(RamSynthesisStatus.BackendFailed, "backendFailed", BackendFailure: error); }
     }
@@ -408,7 +437,8 @@ public sealed partial class HardwareCompiler
     private async Task<RamVariantSearchResult> ExploreCoreAsync(HardwareMemoryBirRequest input, CompilerStageStore store,
         string? birCheckpoint, CancellationToken token, bool emitRtl, IReadOnlyList<string>? capacities,
         RamCapacitySearch? search, RamPhysicalBudget? budget, bool allowMissingBase, RamArchitectureIntent? intent = null,
-        Func<RamVariantCheckpoint, CompilationResult<ClockedCompilationOutcome>, CancellationToken, ValueTask>? onCandidate = null)
+        Func<RamVariantCheckpoint, CompilationResult<ClockedCompilationOutcome>, CancellationToken, ValueTask>? onCandidate = null,
+        Action<int>? onSelectionCompleted = null, Action<RamInterruptedSearchIdentity>? onBirAdmitted = null)
     {
         if (budget is not null && emitRtl)
             throw new InvalidDataException("Budget-constrained exploration stops at HWIR.");
@@ -435,6 +465,8 @@ public sealed partial class HardwareCompiler
 
         if (!index.Opened.TryGetValue(birCheckpoint, out var validatedBir))
             throw new InvalidDataException("Batch discovery omitted the admitted BIR envelope.");
+        if (onBirAdmitted is not null && intent is not null)
+            onBirAdmitted(new(request, snapshot, birCheckpoint, bir, intent.IntentSha256()));
         var batch = new PersistentHardwareMemoryStages.BatchBir(birCheckpoint, validatedBir.Graph, validatedBir.Payload,
             budget, index, common.ReferenceState, allowMissingBase, intent);
         var compiler = Variants(null);
@@ -443,6 +475,7 @@ public sealed partial class HardwareCompiler
         var rows = ImmutableArray.CreateBuilder<RamVariantCheckpoint>(selections.Length);
         foreach (string selection in selections)
         {
+            onSelectionCompleted?.Invoke(rows.Count + rejected.Count);
             string? opcode = selection == "dedicated" ? null : selection;
             token.ThrowIfCancellationRequested();
             MemoryBirCheckpointResult saved;
@@ -531,6 +564,7 @@ public sealed partial class HardwareCompiler
                 await onCandidate(rows[^1], result, token).ConfigureAwait(false);
             }
         }
+        onSelectionCompleted?.Invoke(rows.Count + rejected.Count);
         token.ThrowIfCancellationRequested();
         var feasible = rows.ToImmutable();
         var infeasible = rejected.ToImmutable();

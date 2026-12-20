@@ -20,7 +20,12 @@ public sealed record StudioCompilerPublicationRequest(
     string? BindingsLockDigest = null,
     StudioRtlMappingCandidateSet? MappingCandidates = null,
     string? ExpectedManifestSha256 = null,
-    bool RequireMissingManifest = false);
+    bool RequireMissingManifest = false)
+{
+    public bool IncludeStructuralGraph { get; init; }
+    public string StructuralGraphFormat { get; init; } = StudioVisualizationSchemas.Graph;
+    public string? StructuralGraphRootArtifactId { get; init; }
+}
 
 /// <summary>
 /// Artifact bytes supplied by an *already run* external tool or verification stage.

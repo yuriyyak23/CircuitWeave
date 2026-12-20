@@ -1,0 +1,645 @@
+using System.Collections.Immutable;
+using System.Globalization;
+using CircuitWeave.Frontend;
+using CircuitWeave.Verification.Scheduling;
+
+namespace CircuitWeave.Orchestration;
+
+/// <summary>Enabled-cycle evidence for the fixed, one-token writeback lowering.</summary>
+public sealed record RamWritebackScheduleCertificate(string PlanSha256, int InitiationInterval,
+    ScheduleCertificate Schedule)
+{
+    public int ResourceMinimumII { get; init; } = 1;
+    public int RecurrenceMinimumII { get; init; } = 2;
+}
+
+internal static class RamWritebackSchedule
+{
+    // The physical FSM advances one phase per enabled edge. Only the straight-line
+    // header-to-latch path is supported by this lowering.
+    internal static int InitiationInterval(RamLoopBound loop, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!loop.HasCanonicalLoop() || !loop.NestedLoops.IsDefault || loop.Latches.Count() != 1)
+            throw new InvalidDataException("Writeback requires one canonical, unnested loop.");
+        var phases = loop.Phases.ToDictionary(p => p.Block, StringComparer.Ordinal);
+        if (!phases.TryGetValue(loop.Header, out var header) || header.TrueTarget is null ||
+            header.FalseTarget is null || !phases.TryGetValue(loop.Latch, out var latch) ||
+            latch.TrueTarget != loop.Header || latch.FalseTarget is not null || loop.Header == loop.Latch)
+            throw new InvalidDataException("Writeback requires a conditional header and unconditional latch.");
+        var seen = new HashSet<string>(StringComparer.Ordinal) { loop.Header };
+        string? current = header.TrueTarget;
+        while (current != loop.Latch)
+        {
+            token.ThrowIfCancellationRequested();
+            if (current is null || !seen.Add(current) || !phases.TryGetValue(current, out var phase) ||
+                phase.FalseTarget is not null)
+                throw new InvalidDataException("Writeback requires a straight-line loop body.");
+            current = phase.TrueTarget;
+        }
+        if (seen.Contains(loop.Latch) || seen.Contains(header.FalseTarget) || header.FalseTarget == loop.Latch ||
+            seen.Contains(loop.Preheader) || loop.Latch == loop.Preheader)
+            throw new InvalidDataException("Writeback requires a distinct loop exit and preheader.");
+        return checked(seen.Count + 1);
+    }
+
+    internal static RamWritebackScheduleCertificate Create(RamWritebackPlan plan, int initiationInterval,
+        CancellationToken token)
+    {
+        var projection = LegacyProject(plan, initiationInterval, token);
+        return CreateCertificate(projection, initiationInterval, token);
+    }
+
+    internal static void Verify(RamWritebackPlan plan, int initiationInterval,
+        RamWritebackScheduleCertificate certificate, CancellationToken token)
+    {
+        var projection = LegacyProject(plan, initiationInterval, token);
+        // A feasible alternative schedule is insufficient. The HWIR implements this
+        // particular placement and lane binding, so compare those before admission.
+        if (certificate is null || certificate.PlanSha256 != projection.PlanPin ||
+            certificate.InitiationInterval != initiationInterval || certificate.ResourceMinimumII != 1 ||
+            certificate.RecurrenceMinimumII != RecurrenceMinimumII(projection.Problem, token) ||
+            certificate.Schedule is null ||
+            certificate.Schedule.Assignments.IsDefault ||
+            !certificate.Schedule.Assignments.SequenceEqual(projection.Assignments))
+            throw new InvalidDataException("Writeback certificate differs from the lowered placement.");
+        var check = ScheduleCertificateVerifier.VerifyEnabledModuloCycles(projection.Problem,
+            certificate.Schedule, projection.Descriptors, token);
+        if (!check.Feasible)
+            throw new InvalidDataException($"Writeback schedule rejected: {check.Refusal}");
+    }
+
+    // The v1 overloads above retain the original projection for retained receipts.
+    // The v2 projection binds the checked BIR memory identities and actual phase
+    // traversal, including guarded writes and source-version identities.
+    internal static RamWritebackScheduleCertificate Create(RamWritebackPlan plan, IRamTransactionState reference,
+        int initiationInterval, CancellationToken token)
+    {
+        var projection = Project(plan, reference, initiationInterval, token);
+        return CreateCertificate(projection, initiationInterval, token);
+    }
+
+    internal static void Verify(RamWritebackPlan plan, IRamTransactionState reference, int initiationInterval,
+        RamWritebackScheduleCertificate certificate, CancellationToken token)
+    {
+        var projection = Project(plan, reference, initiationInterval, token);
+        if (certificate is null || certificate.PlanSha256 != projection.PlanPin ||
+            certificate.InitiationInterval != initiationInterval ||
+            certificate.ResourceMinimumII != ResourceMinimumII(projection.Problem) ||
+            certificate.RecurrenceMinimumII != RecurrenceMinimumII(projection.Problem, token) ||
+            certificate.Schedule is null ||
+            certificate.Schedule.Assignments.IsDefault ||
+            !certificate.Schedule.Assignments.SequenceEqual(projection.Assignments))
+            throw new InvalidDataException("Writeback certificate differs from the BIR phase placement.");
+        var check = ScheduleCertificateVerifier.VerifyEnabledModuloCycles(projection.Problem,
+            certificate.Schedule, projection.Descriptors, token);
+        if (!check.Feasible)
+            throw new InvalidDataException($"Writeback schedule rejected: {check.Refusal}");
+    }
+
+    // v3 additionally binds the actual combinational shared-unit allocation.
+    // The v2 entry points continue to project the original bank-only problem.
+    internal static RamWritebackScheduleCertificate Create(RamWritebackPlan plan, IRamTransactionState reference,
+        RamAllocationPlan allocation, int initiationInterval, CancellationToken token, bool fullBirSchedule = false)
+    {
+        ArgumentNullException.ThrowIfNull(allocation);
+        var projection = Project(plan, reference, initiationInterval, token, allocation, fullBirSchedule);
+        return CreateCertificate(projection, initiationInterval, token, fullBirSchedule);
+    }
+
+    private static RamWritebackScheduleCertificate CreateCertificate(
+        (string PlanPin, ScheduleProblemInput Problem, Dictionary<string, ResourceDescriptor> Descriptors,
+            ImmutableArray<ScheduleAssignment> Assignments) projection, int initiationInterval, CancellationToken token,
+        bool fullBirSchedule = false)
+    {
+        // The FSM fixes the legal phase and the retained allocation fixes the lane.
+        // Schedule only placements the pending-image materializer can implement.
+        var result = ModuloScheduling.ScheduleEnabledModulo(projection.Problem, projection.Descriptors,
+            projection.Assignments, token);
+        if (result.Certificate is not { } schedule)
+            throw new InvalidDataException($"Writeback modulo schedule rejected: {result.Outcome}.");
+        if (result.RecurrenceMinimumII is not long recurrence || recurrence != (fullBirSchedule ? initiationInterval : 2) ||
+            !schedule.Assignments.SequenceEqual(projection.Assignments))
+            throw new InvalidDataException("Writeback scheduling changed the supported phase or lane binding.");
+        return new(projection.PlanPin, initiationInterval, schedule)
+        {
+            ResourceMinimumII = result.ResourceMinimumII,
+            RecurrenceMinimumII = checked((int)recurrence)
+        };
+    }
+
+    internal static void Verify(RamWritebackPlan plan, IRamTransactionState reference, RamAllocationPlan allocation,
+        int initiationInterval, RamWritebackScheduleCertificate certificate, CancellationToken token, bool fullBirSchedule = false)
+    {
+        ArgumentNullException.ThrowIfNull(allocation);
+        var projection = Project(plan, reference, initiationInterval, token, allocation, fullBirSchedule);
+        if (certificate is null || certificate.PlanSha256 != projection.PlanPin ||
+            certificate.InitiationInterval != initiationInterval ||
+            certificate.ResourceMinimumII != SharedResourceMinimumII(projection.Problem) ||
+            certificate.RecurrenceMinimumII != RecurrenceMinimumII(projection.Problem, token, fullBirSchedule) ||
+            certificate.Schedule is null || certificate.Schedule.Assignments.IsDefault ||
+            !certificate.Schedule.Assignments.SequenceEqual(projection.Assignments))
+            throw new InvalidDataException("Writeback certificate differs from the shared BIR placement.");
+        var check = ScheduleCertificateVerifier.VerifyEnabledModuloCycles(projection.Problem,
+            certificate.Schedule, projection.Descriptors, token);
+        if (!check.Feasible)
+            throw new InvalidDataException($"Writeback schedule rejected: {check.Refusal}");
+    }
+
+    private static int SharedResourceMinimumII(ScheduleProblemInput problem)
+    {
+        int minimum = 1;
+        foreach (var group in problem.Operations.Where(operation => operation.RequiredResourceId is not null)
+            .GroupBy(operation => operation.RequiredResourceId, StringComparer.Ordinal))
+        {
+            var resource = problem.Resources.Single(resource => resource.Id == group.Key);
+            long occupancy = group.Sum(operation => (long)Math.Max(operation.ResourceOccupancyCycles,
+                resource.IssueIntervalCycles));
+            int longest = group.Max(operation => Math.Max(operation.ResourceOccupancyCycles, resource.IssueIntervalCycles));
+            minimum = Math.Max(minimum, Math.Max(longest,
+                checked((int)((occupancy + resource.Capacity - 1) / resource.Capacity))));
+        }
+        return minimum;
+    }
+
+    private static int RecurrenceMinimumII(ScheduleProblemInput problem, CancellationToken token, bool fullBirSchedule = false)
+    {
+        var bound = ModuloScheduling.RecurrenceMinimumII(problem, token);
+        // The v4 projection includes the entire single-token control recurrence.
+        // Older schemas bind the two-edge pending-image recurrence alone.
+        int expected = fullBirSchedule ? problem.InitiationInterval!.Value : 2;
+        if (bound != expected || bound > problem.InitiationInterval)
+            throw new InvalidDataException("Writeback recurrence differs from the admitted pending-bank pipeline.");
+        return expected;
+    }
+
+    // Every projected resource is one dedicated port, occupied for one enabled edge per issue.
+    private static int ResourceMinimumII(ScheduleProblemInput problem) =>
+        problem.Operations.GroupBy(operation => operation.RequiredResourceId, StringComparer.Ordinal)
+            .Max(group => group.Count());
+
+    private static (string PlanPin, ScheduleProblemInput Problem,
+        Dictionary<string, ResourceDescriptor> Descriptors, ImmutableArray<ScheduleAssignment> Assignments)
+        Project(RamWritebackPlan plan, IRamTransactionState reference, int ii, CancellationToken token,
+            RamAllocationPlan? allocation = null, bool fullBirSchedule = false)
+    {
+        token.ThrowIfCancellationRequested();
+        var loop = reference.LoopBound;
+        var banks = reference.BankLayouts;
+        var memory = reference.MemorySsa;
+        if (ii != InitiationInterval(loop, token) || ii is < 2 or > 1024 ||
+            plan.BirSha256 != reference.BirSha256 || loop.BirSha256 != reference.BirSha256 ||
+            memory is null || memory.BirSha256 != reference.BirSha256 ||
+            banks.IsDefaultOrEmpty || banks.Length > 4 || banks.Length != loop.Banks.Length ||
+            memory.Blocks.IsDefault || memory.Sources.IsDefault || plan.Registers.IsDefaultOrEmpty)
+            throw new InvalidDataException("Writeback requires the exact bounded BIR memory state.");
+
+        var phases = loop.Phases.ToDictionary(p => p.Block, StringComparer.Ordinal);
+        var offsets = new Dictionary<string, int>(StringComparer.Ordinal);
+        string? current = loop.Header;
+        while (current is not null && offsets.TryAdd(current, offsets.Count))
+        {
+            token.ThrowIfCancellationRequested();
+            if (current == loop.Latch) break;
+            current = phases[current].TrueTarget;
+        }
+        if (!offsets.ContainsKey(loop.Latch) || offsets.Count != ii ||
+            phases[loop.Header].Phase != plan.HeaderPhase || phases[loop.Latch].Phase != plan.LatchPhase)
+            throw new InvalidDataException("Writeback loop placement differs from its plan.");
+
+        var writtenBanks = new HashSet<int>();
+        var registerIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string register in plan.Registers)
+        {
+            token.ThrowIfCancellationRequested();
+            var parts = register.Split('_');
+            if (parts.Length != 4 || parts[0] != "cw" || parts[1] != "mem" ||
+                !int.TryParse(parts[2], NumberStyles.None, CultureInfo.InvariantCulture, out int bank) ||
+                !int.TryParse(parts[3], NumberStyles.None, CultureInfo.InvariantCulture, out int index) ||
+                bank < 0 || bank >= banks.Length || banks[bank] is null || index < 0 || index >= banks[bank].Elements ||
+                register != FormattableString.Invariant($"cw_mem_{bank}_{index}") || !registerIds.Add(register))
+                throw new InvalidDataException("Invalid writeback register identity.");
+            writtenBanks.Add(bank);
+        }
+
+        var phaseByNumber = loop.Phases.ToDictionary(p => p.Phase);
+        int accessCount = 0;
+        for (int i = 0; i < banks.Length; i++)
+        {
+            var bank = banks[i];
+            if (bank is null || bank.Ordinal != i || bank.Target != loop.Banks[i].Target ||
+                string.IsNullOrWhiteSpace(bank.BackingRegion) || bank.Accesses.IsDefault)
+                throw new InvalidDataException("Invalid writeback bank layout.");
+            accessCount = checked(accessCount + bank.Accesses.Length);
+            if (accessCount > 512 || bank.Accesses.Any(a => a is null) ||
+                bank.Accesses.Count(a => a.IsWrite) != loop.Banks[i].WriteCount ||
+                bank.Accesses.Count(a => !a.IsWrite) != loop.Banks[i].ReadCount ||
+                writtenBanks.Contains(i) != bank.Accesses.Any(a => a.IsWrite))
+                throw new InvalidDataException("Writeback bank accesses differ from the loop witness.");
+            foreach (var access in bank.Accesses)
+            {
+                token.ThrowIfCancellationRequested();
+                if (access is null || !phaseByNumber.ContainsKey(access.Phase) || access.Order < 0 ||
+                    access.IsWrite && access.Phase != plan.LatchPhase)
+                    throw new InvalidDataException("Invalid writeback access.");
+            }
+        }
+
+        // JsonIgnore on the guard and required reads protects the legacy wire
+        // format. Include them explicitly in this versioned problem identity.
+        string birProjection = CompilerStageGraph.Hash("circuitweave.ram-writeback-bir/v2", new
+        {
+            Plan = plan, Loop = loop, Memory = memory,
+            Banks = banks.Select(b => new
+            {
+                b.Target, b.BackingRegion, b.Ordinal, b.Offset, b.Elements, b.InitialVersion,
+                Accesses = b.Accesses.Select(a => new
+                {
+                    a.Phase, a.Order, a.IndexValue, a.DataValue, a.InputVersion, a.OutputVersion,
+                    a.GuardValueId, RequiredReadOrders = a.RequiredReadOrders.IsDefault
+                        ? (ImmutableArray<int>?)null : a.RequiredReadOrders
+                })
+            })
+        });
+        var operations = ImmutableArray.CreateBuilder<ScheduleOperationProfile>();
+        var assignments = ImmutableArray.CreateBuilder<ScheduleAssignment>();
+        var edges = ImmutableArray.CreateBuilder<ScheduleDependence>();
+        var resources = ImmutableArray.CreateBuilder<ScheduleResourceCapacity>();
+        var descriptors = new Dictionary<string, ResourceDescriptor>(StringComparer.Ordinal);
+        string AddResource(string id, ResourceKind kind, string backing)
+        {
+            resources.Add(new(id, 1, 1));
+            descriptors.Add(id, new(id, kind, ResourceTimeDomain.EnabledCycles, backing, 1));
+            return id;
+        }
+        string AddOp(string id, int start, int latency, string resource)
+        {
+            operations.Add(new(id, latency, null, true, resource, 1));
+            assignments.Add(new(id, start, resource, 0));
+            return id;
+        }
+        var readImages = new Dictionary<(int Phase, int Order), string>();
+        foreach (var bank in banks)
+            foreach (var access in bank.Accesses.Where(a => !a.IsWrite))
+                if (!readImages.TryAdd((access.Phase, access.Order),
+                    FormattableString.Invariant($"read:{bank.Ordinal}:{access.Phase}")))
+                    throw new InvalidDataException("Ambiguous writeback read identity.");
+        foreach (var bank in banks)
+        {
+            token.ThrowIfCancellationRequested();
+            string b = bank.Ordinal.ToString(CultureInfo.InvariantCulture);
+            // The combinational muxes see an entire bank image in parallel.
+            // One issue per phase represents that image, including preservation
+            // of untouched cells on guarded writes.
+            var bankReads = new List<string>();
+            string? readResource = null;
+            foreach (int phase in bank.Accesses.Select(a => a.Phase).Distinct()
+                .OrderBy(p => offsets.GetValueOrDefault(phaseByNumber[p].Block, int.MaxValue)))
+            {
+                if (!offsets.TryGetValue(phaseByNumber[phase].Block, out int offset)) continue;
+                readResource ??= AddResource("read:" + b, ResourceKind.MemoryReadPort,
+                    "live-bank:" + b + ":forwarded");
+                string read = AddOp(FormattableString.Invariant($"read:{b}:{phase}"), offset, 0, readResource);
+                bankReads.Add(read);
+            }
+            if (!writtenBanks.Contains(bank.Ordinal)) continue;
+            string capture = AddOp("capture:" + b, ii - 1, 1,
+                AddResource("capture:" + b, ResourceKind.MemoryWritePort, "pending-bank:" + b));
+            string commit = AddOp("commit:" + b, ii, 1,
+                AddResource("commit:" + b, ResourceKind.MemoryWritePort, "live-bank:" + b));
+            foreach (string read in bankReads)
+            {
+                edges.Add(new(read, capture, 0, 0, ScheduleDependenceKind.Control));
+                edges.Add(new(capture, read, 1, 1, ScheduleDependenceKind.Value));
+            }
+            // A guarded write or its address/data may depend on a read from
+            // another bank in the same phase. Preserve those producer edges.
+            foreach (var write in bank.Accesses.Where(a => a.IsWrite))
+            {
+                if (!offsets.ContainsKey(phaseByNumber[write.Phase].Block) || write.RequiredReadOrders.IsDefault)
+                    continue;
+                foreach (int order in write.RequiredReadOrders)
+                {
+                    if (!readImages.TryGetValue((write.Phase, order), out string? producer))
+                        throw new InvalidDataException("Writeback read dependency is missing.");
+                    if (!bankReads.Contains(producer, StringComparer.Ordinal) &&
+                        !edges.Any(e => e.ProducerId == producer && e.ConsumerId == capture))
+                        edges.Add(new(producer, capture, 0, 0, ScheduleDependenceKind.Value));
+                }
+            }
+            edges.Add(new(capture, commit, 1, 0, ScheduleDependenceKind.Value));
+            edges.Add(new(commit, capture, 1, 1, ScheduleDependenceKind.Control));
+        }
+        string problemIdentity = "ram-writeback:" + birProjection;
+        string planPin = CompilerStageGraph.Hash(plan.Schema, plan);
+        if (allocation is not null)
+        {
+            if (allocation.BirSha256 != reference.BirSha256 || !allocation.MatchesLoop(loop) ||
+                allocation.Units.IsDefaultOrEmpty || allocation.MemorySchedule is not null ||
+                allocation.Units.Any(unit => unit is null || unit.Timing is not null || unit.Uses.IsDefaultOrEmpty) ||
+                !allocation.TryReservations(out _, out var bindings))
+                throw new InvalidDataException("Shared writeback requires exact combinational unit reservations.");
+
+            var pools = allocation.ChannelPools();
+            foreach (var pool in pools)
+            {
+                string id = pool.ResourceId();
+                resources.Add(new(id, pool.Capacity, 1));
+                descriptors.Add(id, new(id, ResourceKind.FunctionalUnit, ResourceTimeDomain.EnabledCycles,
+                    id, pool.Capacity));
+            }
+
+            // Each operation is a concrete issue of the retained physical unit.
+            // Assign stable bounded operation names and bind the actual lane.
+            var producers = new Dictionary<string, (string Id, int Phase)>(StringComparer.Ordinal);
+            var readsByValue = new Dictionary<(int Phase, string Value), string>();
+            foreach (var bank in banks)
+                foreach (var access in bank.Accesses.Where(a => !a.IsWrite))
+                    if (!readsByValue.TryAdd((access.Phase, access.DataValue), readImages[(access.Phase, access.Order)]))
+                        throw new InvalidDataException("Ambiguous shared writeback read value.");
+            var issues = new List<(RamUnitUse Use, string Id)>();
+            int issue = 0;
+            foreach (var unit in allocation.Units)
+                foreach (var use in unit.Uses)
+                {
+                    token.ThrowIfCancellationRequested();
+                    string id = FormattableString.Invariant($"fu:{issue++}");
+                    if (use.IssueOffset != 0 || !phaseByNumber.TryGetValue(use.Phase, out var phase) ||
+                        !bindings.TryGetValue(use.Result, out var binding) ||
+                        binding.ResultLatency != 0 || binding.Occupancy != 1 || binding.IssueInterval != 1)
+                        throw new InvalidDataException("Invalid combinational shared-unit issue.");
+                    if (!offsets.TryGetValue(phase.Block, out int offset)) continue;
+                    if (!producers.TryAdd(use.Result, (id, use.Phase)))
+                        throw new InvalidDataException("Ambiguous shared-unit result.");
+                    issues.Add((use, id));
+                    operations.Add(new(id, 0, null, true, binding.ResourceId, 1));
+                    assignments.Add(new(id, offset, binding.ResourceId, binding.Instance));
+                }
+            if (issues.Count == 0) throw new InvalidDataException("No periodic shared-unit issue.");
+            foreach (var (use, consumer) in issues)
+            {
+                token.ThrowIfCancellationRequested();
+                foreach (string operand in new[] { use.Left, use.Right }.Distinct(StringComparer.Ordinal))
+                {
+                    if (producers.TryGetValue(operand, out var producer) && producer.Phase == use.Phase)
+                        edges.Add(new(producer.Id, consumer, 0, 0, ScheduleDependenceKind.Value));
+                    if (readsByValue.TryGetValue((use.Phase, operand), out var read))
+                        edges.Add(new(read, consumer, 0, 0, ScheduleDependenceKind.Value));
+                }
+            }
+            foreach (var bank in banks)
+                foreach (var write in bank.Accesses.Where(a => a.IsWrite))
+                {
+                    if (!offsets.ContainsKey(phaseByNumber[write.Phase].Block)) continue;
+                    string capture = FormattableString.Invariant($"capture:{bank.Ordinal}");
+                    foreach (string? operand in new[] { write.IndexValue, write.DataValue, write.GuardValueId }
+                        .Distinct(StringComparer.Ordinal))
+                        if (operand is not null && producers.TryGetValue(operand, out var producer) &&
+                            producer.Phase == write.Phase &&
+                            !edges.Any(e => e.ProducerId == producer.Id && e.ConsumerId == capture))
+                            edges.Add(new(producer.Id, capture, 0, 0, ScheduleDependenceKind.Value));
+                }
+            if (fullBirSchedule)
+            {
+                var phaseOperations = reference.GetPhaseOperations(token);
+                if (phaseOperations.IsDefaultOrEmpty || phaseOperations.Length > 1024 ||
+                    phaseOperations.Any(operation => operation is null || !phaseByNumber.ContainsKey(operation.Phase)))
+                    throw new InvalidDataException("Full BIR writeback requires bounded checked phase dataflow.");
+                var orderedPhases = phaseByNumber.Values.Where(phase => offsets.ContainsKey(phase.Block))
+                    .OrderBy(phase => offsets[phase.Block]).ToArray();
+                var periodic = phaseOperations.Where(operation => offsets.ContainsKey(phaseByNumber[operation.Phase].Block))
+                    .OrderBy(operation => offsets[phaseByNumber[operation.Phase].Block]).ThenBy(operation => operation.Order).ToArray();
+                if (periodic.Length == 0 || operations.Count + orderedPhases.Length + periodic.Length > 1024 ||
+                    periodic.Any(operation => operation.Order < 0 || operation.InputOrders.IsDefault ||
+                        string.IsNullOrWhiteSpace(operation.Opcode)))
+                    throw new InvalidDataException("Full BIR writeback exceeds the periodic operation bound.");
+
+                string PhaseId(int phase) => FormattableString.Invariant($"phase:{phase}");
+                string BirId(int phase, int order) => FormattableString.Invariant($"bir:{phase}:{order}");
+                var nextPhases = new Dictionary<int, (int Phase, int Distance)>();
+                for (int i = 0; i < orderedPhases.Length; i++)
+                {
+                    int phase = orderedPhases[i].Phase;
+                    int next = orderedPhases[(i + 1) % orderedPhases.Length].Phase;
+                    int distance = i == orderedPhases.Length - 1 ? 1 : 0;
+                    nextPhases.Add(phase, (next, distance));
+                    operations.Add(new(PhaseId(phase), 1, null, true, null, 0));
+                    assignments.Add(new(PhaseId(phase), i, null, null));
+                    edges.Add(new(PhaseId(phase), PhaseId(next), 1, distance, ScheduleDependenceKind.Control));
+                }
+
+                var accessRows = banks.SelectMany(bank => bank.Accesses.Select(access => (bank.Ordinal, Access: access)))
+                    .Where(row => nextPhases.ContainsKey(row.Access.Phase))
+                    .ToDictionary(row => (row.Access.Phase, row.Access.Order));
+                var seen = new HashSet<(int Phase, int Order)>();
+                var usedSharedResults = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var operation in periodic)
+                {
+                    token.ThrowIfCancellationRequested();
+                    int phase = operation.Phase;
+                    string id = BirId(phase, operation.Order);
+                    if (!seen.Add((phase, operation.Order)))
+                        throw new InvalidDataException("Full BIR writeback contains duplicate operation identity.");
+                    operations.Add(new(id, 0, null, true, null, 0));
+                    assignments.Add(new(id, offsets[phaseByNumber[phase].Block], null, null));
+                    edges.Add(new(PhaseId(phase), id, 0, 0, ScheduleDependenceKind.Control));
+                    var successor = nextPhases[phase];
+                    edges.Add(new(id, PhaseId(successor.Phase), 1, successor.Distance, ScheduleDependenceKind.Control));
+
+                    // A shared issue computes the value described by the BIR row. Its
+                    // actual input dependencies reach the physical issue before the result.
+                    string consumer = id;
+                    if (operation.ResultId is { } result && producers.TryGetValue(result, out var physical))
+                    {
+                        if (physical.Phase != phase || operation.Bank is not null || !usedSharedResults.Add(result))
+                            throw new InvalidDataException("Full BIR writeback has an ambiguous shared-unit result.");
+                        consumer = physical.Id;
+                        edges.Add(new(PhaseId(phase), consumer, 0, 0, ScheduleDependenceKind.Control));
+                        edges.Add(new(consumer, id, 0, 0, ScheduleDependenceKind.Value));
+                    }
+                    foreach (int input in operation.InputOrders)
+                    {
+                        if (input >= operation.Order || !seen.Contains((phase, input)))
+                            throw new InvalidDataException("Full BIR writeback references an unavailable phase value.");
+                        edges.Add(new(BirId(phase, input), consumer, 0, 0, ScheduleDependenceKind.Control));
+                    }
+
+                    if (operation.Bank is int bank)
+                    {
+                        if (!accessRows.Remove((phase, operation.Order), out var access) || bank != access.Ordinal ||
+                            operation.IsWrite != access.Access.IsWrite ||
+                            operation.ResultId != (operation.IsWrite ? null : access.Access.DataValue))
+                            throw new InvalidDataException("Full BIR writeback differs from the checked memory effects.");
+                        // Each individual access depends on its forwarded bank image. The
+                        // image resource represents a whole bank, separate from read results.
+                        string image = FormattableString.Invariant($"read:{bank}:{phase}");
+                        edges.Add(new(image, id, 0, 0, ScheduleDependenceKind.Value));
+                        if (operation.IsWrite)
+                            edges.Add(new(id, FormattableString.Invariant($"capture:{bank}"), 0, 0, ScheduleDependenceKind.Control));
+                    }
+                    else if (operation.IsWrite || accessRows.ContainsKey((phase, operation.Order)))
+                        throw new InvalidDataException("Full BIR writeback has an unbound memory operation.");
+                    if (edges.Count > 16384)
+                        throw new InvalidDataException("Full BIR writeback exceeds the periodic dependence bound.");
+                }
+                if (accessRows.Count != 0 || usedSharedResults.Count != producers.Count)
+                    throw new InvalidDataException("Full BIR writeback omits a memory effect or shared-unit issue.");
+                var phaseTransfers = reference.GetPhaseTransfers(token);
+                if (phaseTransfers.IsDefault || phaseTransfers.Length > 16384)
+                    throw new InvalidDataException("Full BIR writeback exceeds the phase transfer bound.");
+                var transferIds = new HashSet<(int Producer, int Consumer, string Argument)>();
+                var valueEdges = new HashSet<ScheduleDependence>();
+                var periodicOperations = periodic.ToDictionary(operation => (operation.Phase, operation.Order));
+                foreach (var transfer in phaseTransfers)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (transfer is null || !phaseByNumber.ContainsKey(transfer.ProducerPhase) ||
+                        !phaseByNumber.ContainsKey(transfer.ConsumerPhase) || string.IsNullOrWhiteSpace(transfer.ArgumentId) ||
+                        string.IsNullOrWhiteSpace(transfer.IncomingValueId) ||
+                        !transferIds.Add((transfer.ProducerPhase, transfer.ConsumerPhase, transfer.ArgumentId)))
+                        throw new InvalidDataException("Full BIR writeback has an invalid SSA phase transfer.");
+                    // Preheader and exit transfers are part of the checked BIR identity,
+                    // while the calendar represents only repeating loop edges.
+                    if (!nextPhases.TryGetValue(transfer.ProducerPhase, out var next) ||
+                        !nextPhases.ContainsKey(transfer.ConsumerPhase)) continue;
+                    if (next.Phase != transfer.ConsumerPhase)
+                        throw new InvalidDataException("Full BIR writeback contains a noncanonical carried SSA edge.");
+                    string producer = PhaseId(transfer.ProducerPhase);
+                    int latency = 1;
+                    if (transfer.ProducerOrder is int order)
+                    {
+                        if (!periodicOperations.TryGetValue((transfer.ProducerPhase, order), out var source) ||
+                            source.ResultId != transfer.IncomingValueId)
+                            throw new InvalidDataException("Full BIR writeback cannot bind an SSA transfer source.");
+                        producer = BirId(transfer.ProducerPhase, order);
+                        latency = 0;
+                    }
+                    // The phase control edge supplies the one-edge register timing.
+                    // Retain a value edge for the exact producer and carried distance.
+                    var valueEdge = new ScheduleDependence(producer, PhaseId(transfer.ConsumerPhase), latency,
+                        next.Distance, ScheduleDependenceKind.Value);
+                    if (valueEdges.Add(valueEdge)) edges.Add(valueEdge);
+                    if (edges.Count > 16384)
+                        throw new InvalidDataException("Full BIR writeback exceeds the periodic dependence bound.");
+                }
+                var branches = reference.GetPhaseBranches(token);
+                if (branches.IsDefaultOrEmpty || branches.Length > 32)
+                    throw new InvalidDataException("Full BIR writeback lacks checked branch identity.");
+                var branchPhases = new HashSet<int>();
+                int periodicBranches = 0;
+                foreach (var branch in branches)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (branch is null || !branchPhases.Add(branch.Phase) || string.IsNullOrWhiteSpace(branch.ConditionValueId) ||
+                        !phaseByNumber.TryGetValue(branch.Phase, out var control) ||
+                        !phaseByNumber.TryGetValue(branch.TruePhase, out var whenTrue) ||
+                        !phaseByNumber.TryGetValue(branch.FalsePhase, out var whenFalse) ||
+                        control.TrueTarget != whenTrue.Block || control.FalseTarget != whenFalse.Block)
+                        throw new InvalidDataException("Full BIR writeback has an invalid branch identity.");
+                    if (!nextPhases.TryGetValue(branch.Phase, out var next)) continue;
+                    if (branch.Phase != plan.HeaderPhase || next.Phase != branch.TruePhase ||
+                        nextPhases.ContainsKey(branch.FalsePhase))
+                        throw new InvalidDataException("Full BIR writeback requires the checked conditional loop header.");
+                    periodicBranches++;
+                    string producer = PhaseId(branch.Phase);
+                    int latency = 1;
+                    if (branch.ProducerOrder is int order)
+                    {
+                        if (!periodicOperations.TryGetValue((branch.Phase, order), out var source) ||
+                            source.ResultId != branch.ConditionValueId)
+                            throw new InvalidDataException("Full BIR writeback cannot bind the branch condition source.");
+                        producer = BirId(branch.Phase, order);
+                        latency = 0;
+                    }
+                    var branchEdge = new ScheduleDependence(producer, PhaseId(next.Phase), latency,
+                        next.Distance, ScheduleDependenceKind.Value);
+                    if (valueEdges.Add(branchEdge)) edges.Add(branchEdge);
+                }
+                if (periodicBranches != 1)
+                    throw new InvalidDataException("Full BIR writeback requires exactly one periodic conditional branch.");
+                string fullPin = CompilerStageGraph.Hash("circuitweave.ram-writeback-full-bir/v4",
+                    new { Plan = planPin, Bir = birProjection, Allocation = allocation, Operations = phaseOperations,
+                        Transfers = phaseTransfers, Branches = branches });
+                problemIdentity = "ram-writeback:" + fullPin;
+            }
+            if (operations.Count > 1024 || resources.Count > 128 || edges.Count > 16384)
+                throw new InvalidDataException("Shared writeback exceeds the schedule verifier bounds.");
+            if (!fullBirSchedule)
+            {
+                string sharedPin = CompilerStageGraph.Hash("circuitweave.ram-writeback-shared-bir/v3",
+                    new { Plan = planPin, Bir = birProjection, Allocation = allocation });
+                problemIdentity = "ram-writeback:" + sharedPin;
+            }
+        }
+        var problem = new ScheduleProblemInput(problemIdentity, 0, ii,
+            operations.ToImmutable(), edges.ToImmutable(), resources.ToImmutable());
+        return (planPin, problem, descriptors, assignments.ToImmutable());
+    }
+
+    private static (string PlanPin, ScheduleProblemInput Problem,
+        Dictionary<string, ResourceDescriptor> Descriptors, ImmutableArray<ScheduleAssignment> Assignments)
+        LegacyProject(RamWritebackPlan plan, int ii, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (ii is < 2 or > 1024 || plan.Registers.IsDefaultOrEmpty ||
+            plan.Registers.Length > 4 * RamAllocationPlan.MaximumBankElements ||
+            plan.Registers.Distinct(StringComparer.Ordinal).Count() != plan.Registers.Length)
+            throw new InvalidDataException("Invalid writeback period or register image.");
+        // One port represents the parallel image of a bank, matching the generated
+        // register muxes. Each bank has separate live and pending register storage.
+        var banks = new SortedSet<int>();
+        foreach (string register in plan.Registers)
+        {
+            token.ThrowIfCancellationRequested();
+            var parts = register.Split('_');
+            if (parts.Length != 4 || parts[0] != "cw" || parts[1] != "mem" ||
+                !int.TryParse(parts[2], NumberStyles.None, CultureInfo.InvariantCulture, out int bank) ||
+                !int.TryParse(parts[3], NumberStyles.None, CultureInfo.InvariantCulture, out int index) ||
+                bank < 0 || index < 0 || register != FormattableString.Invariant($"cw_mem_{bank}_{index}"))
+                throw new InvalidDataException("Invalid writeback register identity.");
+            banks.Add(bank);
+        }
+        if (banks.Count > 4) throw new InvalidDataException("Writeback exceeds the supported bank count.");
+        string pin = CompilerStageGraph.Hash(plan.Schema, plan);
+        var operations = ImmutableArray.CreateBuilder<ScheduleOperationProfile>();
+        var assignments = ImmutableArray.CreateBuilder<ScheduleAssignment>();
+        var edges = ImmutableArray.CreateBuilder<ScheduleDependence>();
+        var resources = ImmutableArray.CreateBuilder<ScheduleResourceCapacity>();
+        var descriptors = new Dictionary<string, ResourceDescriptor>(StringComparer.Ordinal);
+
+        string AddResource(string id, ResourceKind kind, string backing)
+        {
+            resources.Add(new(id, 1, 1));
+            descriptors.Add(id, new(id, kind, ResourceTimeDomain.EnabledCycles, backing, 1));
+            return id;
+        }
+        string AddOp(string id, int start, int latency, string resource)
+        {
+            operations.Add(new(id, latency, null, true, resource, 1));
+            assignments.Add(new(id, start, resource, 0));
+            return id;
+        }
+        foreach (int bank in banks)
+        {
+            string b = bank.ToString(CultureInfo.InvariantCulture);
+            string live = "live-bank:" + b, pending = "pending-bank:" + b;
+            // Header consumes the forwarded image at the first phase. The latch
+            // captures at the last phase; the next enabled edge commits pending.
+            string read = AddOp("header:" + b, 0, 0,
+                AddResource("read:" + b, ResourceKind.MemoryReadPort, live + ":forwarded"));
+            string capture = AddOp("capture:" + b, ii - 1, 1,
+                AddResource("capture:" + b, ResourceKind.MemoryWritePort, pending));
+            string commit = AddOp("commit:" + b, ii, 1,
+                AddResource("commit:" + b, ResourceKind.MemoryWritePort, live));
+            edges.Add(new(read, capture, 0, 0, ScheduleDependenceKind.Control));
+            edges.Add(new(capture, commit, 1, 0, ScheduleDependenceKind.Value));
+            // Forwarding exposes the captured image to the following header.
+            edges.Add(new(capture, read, 1, 1, ScheduleDependenceKind.Value));
+            // Pending storage cannot be overwritten before its previous commit.
+            edges.Add(new(commit, capture, 1, 1, ScheduleDependenceKind.Control));
+        }
+        var problem = new ScheduleProblemInput("ram-writeback:" + pin, 0, ii,
+            operations.ToImmutable(), edges.ToImmutable(), resources.ToImmutable());
+        return (pin, problem, descriptors, assignments.ToImmutable());
+    }
+}

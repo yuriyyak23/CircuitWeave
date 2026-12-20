@@ -74,7 +74,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                     if (write.GuardValueId is { } guard) Use(guard);
                     pending[bank] = deps;
                     accesses[bank].Add(new RamBankAccess(phase.Phase, position, e.IndexValueId, write.ValueId,
-                        e.InputVersion, write.OutputVersion) { GuardValueId = write.GuardValueId,
+                        e.InputVersion, write.OutputVersion) { SourceSpan = e.Origin is { } origin ? new(origin.Path, origin.Start, origin.Length, origin.SourceSha256) : null, GuardValueId = write.GuardValueId,
                         RequiredReadOrders = [.. deps.Where(d => d >= 0)] });
                 }
                 else if (e is BehavioralMemoryReadOperation read)
@@ -82,7 +82,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                     if (read.GuardValueId is { } predicate) Use(predicate);
                     if (read.HoldValueId is { } hold) Use(hold);
                     accesses[bank].Add(new RamBankAccess(phase.Phase, position, e.IndexValueId,
-                        read.ResultValueId, e.InputVersion, null) { GuardValueId = read.GuardValueId, RequiredReadOrders = [.. deps.Where(d => d >= 0)] });
+                        read.ResultValueId, e.InputVersion, null) { SourceSpan = e.Origin is { } origin ? new(origin.Path, origin.Start, origin.Length, origin.SourceSha256) : null, GuardValueId = read.GuardValueId, RequiredReadOrders = [.. deps.Where(d => d >= 0)] });
                     deps[bank] = position;
                     producers.Add(read.ResultValueId, deps);
                 }
@@ -91,6 +91,193 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
         }
         return [.. targets.Select((t, i) => new RamBankLayout(t.Id, t.BackingRegionId, i, t.ElementOffset,
             t.ElementCount, t.CurrentVersion, accesses[i].ToImmutable()))];
+    }
+
+    // This projection is requested only by consumers that need the full dataflow.
+    // Ordinary transaction execution and retained certificates do not require it.
+    private static ImmutableArray<RamPhaseOperation> PhaseOperations(TransactionProgram program, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (program.Orders.Values.Sum(order => (long)order.Positions.Length) > 1024)
+            throw new InvalidDataException("Phase dataflow exceeds the supported operation bound.");
+
+        var boundary = program.Boundary;
+        var banks = boundary.MemoryTargets.Select((target, index) => (target, index))
+            .ToDictionary(pair => pair.target.Id, StringComparer.Ordinal);
+        // Scalar origins do not carry a file hash. Only attach one when the checked
+        // memory origins provide an unambiguous hash for that exact path.
+        var sourceHashes = boundary.MemoryOperations.Select(effect => effect.Origin)
+            .OfType<BehavioralMemoryOrigin>().GroupBy(origin => origin.Path, StringComparer.Ordinal)
+            .Where(group => group.Select(origin => origin.SourceSha256).Distinct(StringComparer.Ordinal).Count() == 1)
+            .ToDictionary(group => group.Key, group => group.First().SourceSha256, StringComparer.Ordinal);
+        string TypeIdentity(BehavioralScalarType type) => type.IsBoolean ? "bool" :
+            FormattableString.Invariant($"{(type.IsSigned ? 's' : 'u')}{type.Width}");
+        var result = ImmutableArray.CreateBuilder<RamPhaseOperation>();
+        int edgeCount = 0;
+        foreach (var phase in program.Bound.Phases)
+        {
+            token.ThrowIfCancellationRequested();
+            var order = program.Orders[phase.Block];
+            var values = new Dictionary<string, int>(StringComparer.Ordinal);
+            var boundaryValues = program.Arguments[phase.Block].Select(argument => argument.Id)
+                .ToHashSet(StringComparer.Ordinal);
+            if (phase.Block == boundary.Body.EntryBlock)
+                foreach (var read in boundary.StateCommits.SelectMany(commit => commit.Reads))
+                    boundaryValues.Add(read.Value);
+            var lastWrites = new Dictionary<string, int>(StringComparer.Ordinal);
+            var readsSinceWrite = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+            foreach (int position in order.Positions)
+            {
+                token.ThrowIfCancellationRequested();
+                var inputs = new SortedSet<int>();
+                void Use(string? id)
+                {
+                    if (id is null) return;
+                    if (values.TryGetValue(id, out int producer)) inputs.Add(producer);
+                    else if (!boundaryValues.Contains(id))
+                        throw new InvalidDataException("Phase dataflow references an unavailable BIR value.");
+                }
+                void Add(string? value, string opcode, string? type, RamSourceSpan? span, int? bank, bool write)
+                {
+                    edgeCount = checked(edgeCount + inputs.Count);
+                    if (edgeCount > 16384) throw new InvalidDataException("Phase dataflow exceeds the supported edge bound.");
+                    result.Add(new(phase.Phase, position, value, opcode, type, span, [.. inputs], bank, write));
+                    if (value is not null && !values.TryAdd(value, position))
+                        throw new InvalidDataException("Phase dataflow redefines a BIR value.");
+                }
+                if (order.Instructions.TryGetValue(position, out var instruction))
+                {
+                    foreach (string operand in instruction.Operands) Use(operand);
+                    var origin = instruction.Origin;
+                    RamSourceSpan? span = origin is not null && sourceHashes.TryGetValue(origin.Path, out string? hash)
+                        ? new(origin.Path, origin.Start, origin.Length, hash) : null;
+                    Add(instruction.Result, instruction.Opcode.ToString(), TypeIdentity(instruction.Type), span, null, false);
+                    continue;
+                }
+                var effect = order.Effects[position];
+                var (target, bank) = banks[effect.TargetId];
+                string backing = target.BackingRegionId;
+                Use(effect.IndexValueId);
+                if (lastWrites.TryGetValue(backing, out int previousWrite)) inputs.Add(previousWrite);
+                RamSourceSpan? source = effect.Origin is { } sourceOrigin
+                    ? new(sourceOrigin.Path, sourceOrigin.Start, sourceOrigin.Length, sourceOrigin.SourceSha256) : null;
+                if (effect is BehavioralMemoryReadOperation read)
+                {
+                    Use(read.GuardValueId);
+                    Use(read.HoldValueId);
+                    if (!readsSinceWrite.TryGetValue(backing, out var reads)) readsSinceWrite.Add(backing, reads = []);
+                    reads.Add(position);
+                    Add(read.ResultValueId, "MemoryRead", TypeIdentity(target.ElementType), source, bank, false);
+                }
+                else if (effect is BehavioralMemoryWriteOperation write)
+                {
+                    Use(write.ValueId);
+                    Use(write.GuardValueId);
+                    if (readsSinceWrite.TryGetValue(backing, out var reads))
+                    {
+                        inputs.UnionWith(reads);
+                        reads.Clear();
+                    }
+                    lastWrites[backing] = position;
+                    Add(null, "MemoryWrite", null, source, bank, true);
+                }
+                else throw new InvalidDataException("Unknown phase dataflow effect.");
+            }
+        }
+        return result.ToImmutable();
+    }
+
+    private static ImmutableArray<RamPhaseTransfer> PhaseTransfers(TransactionProgram program, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var phases = program.Bound.Phases;
+        var predecessors = phases.ToDictionary(phase => phase.Block, _ => new List<RamControlPhase>(), StringComparer.Ordinal);
+        foreach (var phase in phases)
+        {
+            token.ThrowIfCancellationRequested();
+            foreach (string target in new[] { phase.TrueTarget, phase.FalseTarget }.OfType<string>().Distinct(StringComparer.Ordinal))
+            {
+                if (!predecessors.TryGetValue(target, out var incoming))
+                    throw new InvalidDataException("Phase transfer refers to an unknown CFG successor.");
+                incoming.Add(phase);
+            }
+        }
+
+        var definitions = PhaseDefinitions(program, token);
+        var transfers = ImmutableArray.CreateBuilder<RamPhaseTransfer>();
+        foreach (var phase in phases.OrderBy(phase => phase.Phase))
+        foreach (var argument in program.Arguments[phase.Block].OrderBy(argument => argument.Id, StringComparer.Ordinal))
+        {
+            token.ThrowIfCancellationRequested();
+            var incoming = predecessors[phase.Block];
+            if (argument.IncomingByPredecessor.Count != incoming.Count ||
+                incoming.Any(prior => !argument.IncomingByPredecessor.ContainsKey(prior.Block)))
+                throw new InvalidDataException("Block argument differs from its checked CFG predecessors.");
+            foreach (var prior in incoming.OrderBy(prior => prior.Phase))
+            {
+                token.ThrowIfCancellationRequested();
+                string value = argument.IncomingByPredecessor[prior.Block];
+                if (!definitions[prior.Block].TryGetValue(value, out int? order))
+                    throw new InvalidDataException("Block argument references an unavailable predecessor value.");
+                if (transfers.Count >= 16384) throw new InvalidDataException("Phase transfers exceed the supported bound.");
+                transfers.Add(new(prior.Phase, order, phase.Phase, argument.Id, value));
+            }
+        }
+        return transfers.ToImmutable();
+    }
+
+    private static Dictionary<string, Dictionary<string, int?>> PhaseDefinitions(TransactionProgram program, CancellationToken token)
+    {
+        // Null denotes an entry value (block argument or state read). All other
+        // values are resolved to the producing instruction or memory read.
+        var definitions = new Dictionary<string, Dictionary<string, int?>>(StringComparer.Ordinal);
+        foreach (var phase in program.Bound.Phases)
+        {
+            token.ThrowIfCancellationRequested();
+            var values = new Dictionary<string, int?>(StringComparer.Ordinal);
+            foreach (var argument in program.Arguments[phase.Block]) values.Add(argument.Id, null);
+            if (phase.Block == program.Boundary.Body.EntryBlock)
+                foreach (var read in program.Boundary.StateCommits.SelectMany(commit => commit.Reads))
+                    values.Add(read.Value, null);
+            var order = program.Orders[phase.Block];
+            foreach (int position in order.Positions)
+            {
+                token.ThrowIfCancellationRequested();
+                if (order.Instructions.TryGetValue(position, out var instruction)) values.Add(instruction.Result, position);
+                else if (order.Effects[position] is BehavioralMemoryReadOperation read) values.Add(read.ResultValueId, position);
+            }
+            definitions.Add(phase.Block, values);
+        }
+        return definitions;
+    }
+
+    private static ImmutableArray<RamPhaseBranch> PhaseBranches(TransactionProgram program, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var phases = program.Bound.Phases;
+        var byBlock = phases.ToDictionary(phase => phase.Block, StringComparer.Ordinal);
+        var definitions = PhaseDefinitions(program, token);
+        var branches = ImmutableArray.CreateBuilder<RamPhaseBranch>();
+        foreach (var phase in phases.OrderBy(phase => phase.Phase))
+        {
+            token.ThrowIfCancellationRequested();
+            var block = program.Blocks[phase.Block];
+            if (block.TrueTarget != phase.TrueTarget || block.FalseTarget != phase.FalseTarget)
+                throw new InvalidDataException("Phase branch differs from the checked CFG.");
+            if (block.TerminatorKind != BehavioralTerminatorKind.ConditionalBranch)
+            {
+                if (phase.FalseTarget is not null) throw new InvalidDataException("Unexpected conditional CFG edge.");
+                continue;
+            }
+            if (block.Condition is not { } condition || phase.TrueTarget is not { } trueTarget ||
+                phase.FalseTarget is not { } falseTarget || !byBlock.TryGetValue(trueTarget, out var whenTrue) ||
+                !byBlock.TryGetValue(falseTarget, out var whenFalse) ||
+                !definitions[phase.Block].TryGetValue(condition, out int? order))
+                throw new InvalidDataException("Conditional terminator has an unavailable predicate or target.");
+            if (branches.Count >= 16384) throw new InvalidDataException("Phase branches exceed the supported bound.");
+            branches.Add(new(phase.Phase, condition, order, whenTrue.Phase, whenFalse.Phase));
+        }
+        return branches.ToImmutable();
     }
 
     internal sealed record TransactionProgram(BehavioralFunctionBoundary Boundary, RamLoopBound Bound,
@@ -132,6 +319,12 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
         public ImmutableArray<RamBankLayout> BankLayouts => Program.Layouts;
         public RamMemorySsaView MemorySsa => Program.MemorySsa.Value;
         public ImmutableArray<RamFieldLayout> FieldLayouts => Program.Fields;
+        public ImmutableArray<RamPhaseOperation> GetPhaseOperations(CancellationToken token = default) =>
+            PhaseOperations(Program, token);
+        public ImmutableArray<RamPhaseTransfer> GetPhaseTransfers(CancellationToken token = default) =>
+            PhaseTransfers(Program, token);
+        public ImmutableArray<RamPhaseBranch> GetPhaseBranches(CancellationToken token = default) =>
+            PhaseBranches(Program, token);
         public ImmutableDictionary<string, int> FieldOrdinals => Program.FieldOrdinals;
         public byte Result => Program.Boundary.Results[0].Type.Width == 8 ? checked((byte)ResultBits) :
             throw new InvalidOperationException("Use ResultBits for non-byte transaction results.");

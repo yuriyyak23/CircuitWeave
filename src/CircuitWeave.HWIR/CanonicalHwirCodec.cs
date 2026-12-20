@@ -45,6 +45,9 @@ internal static class CanonicalHwirCodec
 
     public static string ComputeSha256(HwDesign design) => Hash(Encode(design));
 
+    public static string ComputeArtifactSha256(HwDesign design) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encode(design)));
+
     // Prototype artifacts use the same deterministic field encoding as v0.1 inside
     // a separately versioned CandidateOnly envelope. They are never emitted through
     // the strict serializer, which requires HwValidatedDesign.

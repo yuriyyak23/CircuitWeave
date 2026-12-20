@@ -1,6 +1,22 @@
 // Keep the existing SDK namespace while sharing the reservation with certificate verification.
 namespace CircuitWeave.Frontend;
 
+/// <summary>Kind of capacity represented by a calendar resource.</summary>
+public enum ResourceKind { FunctionalUnit, MemoryReadPort, MemoryWritePort }
+
+/// <summary>Timing coordinate used for resource occupancy. Enabled-cycle calendars
+/// advance only along executable paths; clock-cycle calendars include stalls.</summary>
+public enum ResourceTimeDomain { EnabledCycles, ClockCycles }
+
+/// <summary>Stable identity and capacity contract for one allocatable resource pool.</summary>
+public sealed record ResourceDescriptor(string ResourceId, ResourceKind Kind,
+    ResourceTimeDomain TimeDomain, string BackingId, int Capacity)
+{
+    public bool IsValid => !string.IsNullOrWhiteSpace(ResourceId) &&
+        !string.IsNullOrWhiteSpace(BackingId) && Capacity > 0 &&
+        Enum.IsDefined(Kind) && Enum.IsDefined(TimeDomain);
+}
+
 /// <summary>Reservation of one indexed instance. Gaps are measured along executable
 /// paths in enabled cycles. Null means no second launch within the observed scope.</summary>
 public sealed record FunctionalUnitReservation(string ResourceId, int Capacity, int Instance,
@@ -12,7 +28,7 @@ public sealed record FunctionalUnitReservation(string ResourceId, int Capacity, 
 
     public int ReservedCycles => Math.Max(Occupancy, IssueInterval);
 
-    /// <summary>Atomic occupancy check in one enabled-cycle domain. Use one
+    /// <summary>Atomic occupancy check in one cycle domain. Use one
     /// table per mutually exclusive phase, or a periodic table for overlap.</summary>
     public sealed class Calendar
     {
@@ -21,11 +37,62 @@ public sealed record FunctionalUnitReservation(string ResourceId, int Capacity, 
         // For a one-cycle request every lane below
         // this cursor is known occupied at the same cycle (or residue).
         private readonly Dictionary<(string Resource, long Cycle), int> firstFree = [];
+        private readonly Dictionary<string, ResourceDescriptor> descriptors = new(StringComparer.Ordinal);
+        private ResourceTimeDomain? timeDomain;
 
         public Calendar(int? initiationInterval = null)
         {
             if (initiationInterval is <= 0) throw new ArgumentOutOfRangeException(nameof(initiationInterval));
             period = initiationInterval;
+        }
+
+        /// <summary>Choose a placement under an explicit resource identity contract.
+        /// Reusing an ID with different kind, domain, backing identity or capacity is rejected.</summary>
+        public bool TryPlace(FunctionalUnitReservation pool, ResourceDescriptor descriptor,
+            int earliest, int latest, CancellationToken token, out int launch, out int instance)
+        {
+            launch = instance = -1;
+            token.ThrowIfCancellationRequested();
+            if (!Matches(pool, descriptor) || !CanRegister(descriptor)) return false;
+            latest = Math.Min(latest, LastRepresentableLaunch(pool));
+            if (!TryPlace(pool, earliest, latest, token, out launch, out instance)) return false;
+            Register(descriptor);
+            return true;
+        }
+
+        /// <summary>Reserve an explicit resource binding after validating and registering
+        /// its stable descriptor in this calendar.</summary>
+        public bool TryReserve(FunctionalUnitReservation binding, ResourceDescriptor descriptor,
+            int launch, out long conflict, CancellationToken token = default)
+        {
+            conflict = -1;
+            token.ThrowIfCancellationRequested();
+            if (!Matches(binding, descriptor) || !CanRegister(descriptor) ||
+                launch > LastRepresentableLaunch(binding) ||
+                !TryReserve(binding, launch, out conflict, token)) return false;
+            Register(descriptor);
+            return true;
+        }
+
+        private static bool Matches(FunctionalUnitReservation binding, ResourceDescriptor descriptor) =>
+            descriptor is not null && descriptor.IsValid && binding.ResourceId == descriptor.ResourceId &&
+            binding.Capacity == descriptor.Capacity && binding.Feasible;
+
+        private static int LastRepresentableLaunch(FunctionalUnitReservation binding) =>
+            int.MaxValue - Math.Max(binding.ResultLatency, binding.ReservedCycles - 1);
+
+        private bool CanRegister(ResourceDescriptor descriptor)
+        {
+            if (timeDomain is { } domain && domain != descriptor.TimeDomain) return false;
+            if (descriptors.TryGetValue(descriptor.ResourceId, out ResourceDescriptor? existing))
+                return existing == descriptor;
+            return true;
+        }
+
+        private void Register(ResourceDescriptor descriptor)
+        {
+            timeDomain = descriptor.TimeDomain;
+            descriptors.TryAdd(descriptor.ResourceId, descriptor);
         }
 
         /// <summary>Choose the earliest available cycle, then the lowest instance.
@@ -58,6 +125,34 @@ public sealed record FunctionalUnitReservation(string ResourceId, int Capacity, 
 
         /// <summary>Reserve one branch of a bounded search. Nested branches must
         /// backtrack their own placements. Release this lane on failure or cancellation.</summary>
+        public bool TryBranch(FunctionalUnitReservation binding, ResourceDescriptor descriptor,
+            int launch, Func<bool> search, CancellationToken token = default)
+        {
+            ArgumentNullException.ThrowIfNull(search);
+            token.ThrowIfCancellationRequested();
+            if (!Matches(binding, descriptor) || !CanRegister(descriptor) ||
+                launch > LastRepresentableLaunch(binding) ||
+                !TryReserve(binding, launch, out _, token)) return false;
+            bool wasRegistered = descriptors.ContainsKey(descriptor.ResourceId);
+            var previousDomain = timeDomain;
+            Register(descriptor);
+            bool accepted = false;
+            try
+            {
+                accepted = search();
+                return accepted;
+            }
+            finally
+            {
+                if (!accepted)
+                {
+                    Release(binding, launch);
+                    if (!wasRegistered) descriptors.Remove(descriptor.ResourceId);
+                    timeDomain = previousDomain;
+                }
+            }
+        }
+
         public bool TryBranch(FunctionalUnitReservation binding, int launch, Func<bool> search)
         {
             ArgumentNullException.ThrowIfNull(search);
@@ -70,13 +165,17 @@ public sealed record FunctionalUnitReservation(string ResourceId, int Capacity, 
             }
             finally
             {
-                if (!accepted)
-                    for (int offset = 0; offset < binding.ReservedCycles; offset++)
-                    {
-                        long cycle = Cycle(launch, offset);
-                        occupied.Remove((binding.ResourceId, binding.Instance, cycle));
-                        firstFree.Remove((binding.ResourceId, cycle));
-                    }
+                if (!accepted) Release(binding, launch);
+            }
+        }
+
+        private void Release(FunctionalUnitReservation binding, int launch)
+        {
+            for (int offset = 0; offset < binding.ReservedCycles; offset++)
+            {
+                long cycle = Cycle(launch, offset);
+                occupied.Remove((binding.ResourceId, binding.Instance, cycle));
+                firstFree.Remove((binding.ResourceId, cycle));
             }
         }
 

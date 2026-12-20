@@ -66,8 +66,12 @@ internal sealed record BehavioralMemoryPhi(string BlockId, string TargetId, int 
 internal sealed record BehavioralMemoryBlockVersion(string BlockId, string TargetId, int EntryVersion, int ExitVersion);
 internal sealed record BehavioralMemoryVersionIdentity(string TargetId, int Version, string SourceVersionId);
 
+internal sealed record BehavioralMemoryOrigin(string Path, int Start, int Length, string SourceSha256);
 internal abstract record BehavioralMemoryOperation(int Order, string BlockId, string TargetId,
-    string IndexValueId, int InputVersion);
+    string IndexValueId, int InputVersion)
+{
+    public BehavioralMemoryOrigin? Origin { get; init; }
+}
 internal sealed record BehavioralMemoryReadOperation(int Order, string BlockId, string TargetId,
     string IndexValueId, int InputVersion, string ResultValueId)
     : BehavioralMemoryOperation(Order, BlockId, TargetId, IndexValueId, InputVersion)

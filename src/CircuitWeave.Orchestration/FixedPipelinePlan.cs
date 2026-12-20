@@ -28,6 +28,13 @@ public sealed record FixedBindingReport(string ArchitectureStageSha256, string S
     public ImmutableArray<ScheduledRootImplementation> Roots { get; internal init; } = [];
     [System.Text.Json.Serialization.JsonIgnore]
     public ImmutableArray<ConditionalUnitBinding> ConditionalUnits { get; internal init; } = [];
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal ScheduleCertificate? Certificate { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal string? AdmittedBirSha256 { get; init; }
+
+    public byte[] EncodeCompositionV3(string requestSha256, string snapshotSha256, string birSha256) =>
+        FixedCompositionMapping.Encode(this, requestSha256, snapshotSha256, birSha256);
 
     public byte[] EncodeComposition()
     {
@@ -78,7 +85,7 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
             clock.ClockPort, clock.Reset!.Signal, clock.EnablePort!, dedicatedForwarding, operations.ToImmutable(),
             problem.Dependences, [.. Registers.Select(r => new FixedRegisterBinding(r.Register.Id, r.SourceValue,
                 r.Boundary, r.Register.NextValue, r.Register.Type.Width, r.Register.Reset!.Value))],
-            [.. Outputs.Select(o => o.Value)]);
+            [.. Outputs.Select(o => o.Value)]) { Certificate = certificate };
     }
 
     internal static void ValidateSchedule(ScheduleProblemInput problem, ScheduleCertificate certificate)

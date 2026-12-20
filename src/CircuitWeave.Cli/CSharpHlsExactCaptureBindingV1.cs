@@ -86,7 +86,8 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                     "--generator-attestation-key-id" or "--generator-request-pins" or
                     "--generator-request-pins-sha256" or "--sdk-import-closure" or
                     "--sdk-import-closure-sha256" or "--sdk-input-manifest" or "--sdk-input-manifest-sha256" or
-                    "--sdk-build-run-id" or "--evaluation-csc-binding" or "--evaluation-csc-binding-sha256") &&
+                    "--sdk-build-run-id" or "--evaluation-csc-binding" or "--evaluation-csc-binding-sha256" or
+                    "--exact-evaluation-index" or "--exact-evaluation-index-sha256") &&
                     !ExecutionOptions.Contains(args[i], StringComparer.Ordinal) &&
                     !ScopeOptions.Contains(args[i], StringComparer.Ordinal) || !options.TryAdd(args[i], args[i + 1]))
                     throw new ArgumentException("Unknown, duplicated or valueless exact-capture-bind option.");
@@ -99,6 +100,7 @@ internal static partial class CSharpHlsExactCaptureBindingV1
             string[] closureOptions = ["--sdk-import-closure", "--sdk-import-closure-sha256",
                 "--sdk-input-manifest", "--sdk-input-manifest-sha256", "--sdk-build-run-id"];
             bool closurePathSupplied = closureOptions.Any(options.ContainsKey);
+            bool exactIndex = options.ContainsKey("--exact-evaluation-index");
             bool cscBinding = options.ContainsKey("--evaluation-csc-binding");
             bool execution = ExecutionOptions.Any(options.ContainsKey);
             if (ScopeOptions.Any(options.ContainsKey) && (!execution || !ScopeOptions.All(options.ContainsKey)))
@@ -109,6 +111,8 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                 throw new ArgumentException("Evaluation/Csc binding requires a digest and the complete graph option group.");
             if (closurePathSupplied && !closureOptions.All(options.ContainsKey))
                 throw new ArgumentException("Expected the pinned HB graph, SDK input manifest and independent build run ID.");
+            if (exactIndex != options.ContainsKey("--exact-evaluation-index-sha256") || exactIndex && !closurePathSupplied)
+                throw new ArgumentException("Exact evaluation index requires a digest and the complete graph option group.");
             if (!CSharpHlsGeneratorAttestationTrustReaderV1.TryRead(options, out var generatorTrust, out string? trustError))
                 return RefuseGenerator(trustError);
 
@@ -142,6 +146,14 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                 var closure = CSharpHlsSdkImportClosureV1Reader.Read(closureBytes, options["--sdk-import-closure-sha256"],
                     sdkManifest, options["--sdk-input-manifest-sha256"], options["--sdk-build-run-id"],
                     JsonSerializer.SerializeToElement(evaluation, StrictJson));
+                IReadOnlyList<string> gaps = closure.RemainingEvidence;
+                if (exactIndex)
+                {
+                    var index = ReadPinned(options["--exact-evaluation-index"], options["--exact-evaluation-index-sha256"],
+                        CSharpHlsExactEvaluationIndexV2.MaximumBytes, "exact evaluation index");
+                    gaps = CSharpHlsExactEvaluationIndexV2.ReadDiagnostic(index, closureBytes,
+                        options["--sdk-build-run-id"], closure.ManifestSha256);
+                }
                 if (cscBinding)
                 {
                     var report = ReadPinned(options["--evaluation-csc-binding"], options["--evaluation-csc-binding-sha256"],
@@ -173,7 +185,7 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                         ? "Observer signature, invocation scope and interval correlated. Authority not established. "
                         : execution ? "Observer signature and interval correlated. Authority not established. " : "") +
                         "DiagnosticOnly sdkClosureComplete=false. Missing " +
-                        string.Join(", ", closure.RemainingEvidence));
+                        string.Join(", ", gaps));
             }
             if (reportedComplete && !closurePathSupplied)
                 throw new InvalidDataException("A sidecar cannot establish SDK completeness without an independently pinned import graph.");

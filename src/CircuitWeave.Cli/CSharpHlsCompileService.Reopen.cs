@@ -116,13 +116,15 @@ public sealed partial class CSharpHlsCompileService
             if (transition is not null) return RefuseReuse("Incompatible");
 #endif
             var selection = transition is null ? ScalarResumeInputV1.ReadPinned(scalarInput.Span, scalarInputSha256!) : null;
+            if (selection is not null && selection.RequestSha256 != approved.RequestSha256)
+                return RefuseReuse("Incompatible");
             HardwareBridgeStageRetention.VerifyCaptureAssembly(token);
             using var inputs = CoreHlsCaptureEngineV1.AcquireApprovedInputLease(challenge, statement,
                 statementSha256, governanceKeySha256, governanceSpki.Span, signature.Span, bridgeCommit,
                 coreCommit, manifest, approved.ManifestSha256, executorPath, probePath, compilerPath, token);
             var result = await ReopenCoreAsync(engine, challenge.Deployment, revision, approved,
                 currentSelectionSha256, inputs, context, workspace, hostOptions, transition, transitionSha256,
-                token, selection).ConfigureAwait(false);
+                token, selection, allowScalarMapping: true).ConfigureAwait(false);
             if (result.ReopenedStage is not null) inputs.CheckLive();
             return result;
         }
@@ -189,7 +191,8 @@ public sealed partial class CSharpHlsCompileService
         CoreHlsProjectPinV1 approvedRevision, CoreHlsProjectReusePinsV1 approved,
         string currentSelectionSha256, CoreHlsCaptureEngineV1.InputLease inputs,
         CoreHlsRequestInputV2 context, string workspace, IReadOnlyDictionary<string, string> options,
-        CoreHlsTransitionV1? transition, string? transitionPin, CancellationToken token, ScalarResumeInputV1? resume = null)
+        CoreHlsTransitionV1? transition, string? transitionPin, CancellationToken token, ScalarResumeInputV1? resume = null,
+        bool allowScalarMapping = false)
     {
         static CSharpHlsCompileResponse Refuse(string reason) => RefuseReuse(reason);
         try
@@ -203,18 +206,19 @@ public sealed partial class CSharpHlsCompileService
             if (resume is not null)
             {
                 if (!resume.Compatible || approved.RequestSha256 != resume.RequestSha256 ||
+                    frozen.ContainsKey("--result-format") && frozen["--result-format"] != "scalar-mapping-v3" ||
                     frozen.Keys.Any(k => k is not ("--stage-store" or "--producer-image-sha256" or
                         "--producer-source-snapshot-sha256" or "--source-display-root" or
                         "--generator-attestation-public-key" or "--generator-attestation-public-key-sha256" or
                         "--generator-attestation-key-id" or "--generator-request-pins" or "--generator-request-pins-sha256" or
-                        "--root-sandbox-request" or "--root-sandbox-request-sha256")))
+                        "--root-sandbox-request" or "--root-sandbox-request-sha256" or "--result-format")))
                     return Refuse("Incompatible");
                 schedule = resume.Schedule.ToArray();
                 if (Convert.ToHexStringLower(SHA256.HashData(schedule)) != resume.ScheduleSha256)
                     return Refuse("Untrusted");
                 frozen.Add("--schedule-sha256", resume.ScheduleSha256);
                 frozen.Add("--resume-compatible", resume.SemanticStageSha256 + "," + resume.BirStageSha256);
-                frozen.Add("--result-format", "scalar-stage-v2");
+                frozen.TryAdd("--result-format", "scalar-stage-v2");
                 frozen.Add("--stop-after", resume.Stop.ToString().ToLowerInvariant());
                 if (resume.Stop == CompilerStep.Rtl) frozen.Add("--clocked-rtl", "CandidateOnly");
             }
@@ -225,12 +229,14 @@ public sealed partial class CSharpHlsCompileService
                     k.StartsWith("--run-policy-", StringComparison.Ordinal) ||
                     k.StartsWith("--capture-receipt", StringComparison.Ordinal) ||
                     k is "--snapshot-input" or "--validation-mode" or "--schedule-circt") ||
+                !allowScalarMapping && frozen.GetValueOrDefault("--result-format") == "scalar-mapping-v3" ||
                 (transition is not null
                 ? !ScalarResumeInputV1.Pin(transitionPin) || transitionPin == approved.RequestSha256 ||
                   frozen.GetValueOrDefault("--result-format") != "transition-stage-v1" ||
                   frozen.GetValueOrDefault("--stop-after") is not ("hwir" or "rtl")
-                : frozen.GetValueOrDefault("--result-format") is not ("scalar-stage-v2" or "elastic-v2") ||
+                : frozen.GetValueOrDefault("--result-format") is not ("scalar-stage-v2" or "elastic-v2" or "scalar-mapping-v3") ||
                 frozen.GetValueOrDefault("--stop-after") is not ("bir" or "architecture" or "schedule" or "hwir" or "rtl") ||
+                frozen["--result-format"] == "scalar-mapping-v3" && frozen["--stop-after"] is not ("schedule" or "hwir" or "rtl") ||
                 frozen["--result-format"] == "elastic-v2" && frozen["--stop-after"] != "rtl" ||
                 !frozen.ContainsKey("--stage-store")))
                 return Refuse("Incompatible");
@@ -304,11 +310,18 @@ public sealed partial class CSharpHlsCompileService
                 finally
                 {
                     lifetime.Cancel();
-                    await renewal.ConfigureAwait(false);
-                }
 #if BRIDGE_PROTECTED_DEPLOYMENT_V1
-                if (retained.Unconfirmed is { } uncertain) throw uncertain;
+                    try { await renewal.ConfigureAwait(false); }
+                    finally
+                    {
+                        // Renewal or cancellation can fail after the ledger has accepted a write.
+                        // Keep the original capability for authoritative reconciliation.
+                        if (retained.Unconfirmed is { } uncertain) throw uncertain;
+                    }
+#else
+                    await renewal.ConfigureAwait(false);
 #endif
+                }
                 token.ThrowIfCancellationRequested();
                 if (result.Outcome is CompilerOutcome.CandidateOnly or CompilerOutcome.BackendFailed)
                 {
@@ -335,7 +348,10 @@ public sealed partial class CSharpHlsCompileService
         catch (CoreHlsAdvanceUncertainException uncertain)
         {
             CoreHlsProjectPinV1? current = null;
-            try { current = engine.ReconcileProjectPin(approvedRevision.ProjectId, uncertain, token); }
+            // The caller can cancel execution, but an observed loss of commit acknowledgement
+            // still requires one bounded read through the same authority.
+            using var reconciliation = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            try { current = engine.ReconcileProjectPin(approvedRevision.ProjectId, uncertain, reconciliation.Token); }
             catch (CoreHlsPinConflictException conflict) { current = conflict.Current; }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException
                 or InvalidOperationException or OperationCanceledException or CryptographicException) { }
@@ -371,7 +387,7 @@ public sealed partial class CSharpHlsCompileService
         bool failed = response.Outcome == CompilerOutcome.BackendFailed;
         var (invocation, snapshot, hwir, rtl) = (response.StageResult, response.TransitionStage, response.ElasticResult) switch
         {
-            ({ } s, null, null) when (format == "scalar-stage-v2" || format == "elastic-v2" && failed) &&
+            ({ } s, null, null) when (format == "scalar-stage-v2" || format == "scalar-mapping-v3" || format == "elastic-v2" && failed) &&
                 transition is null && s.RequestSha256 == request && s.Outcome == response.Outcome &&
                 s.RequestedStage.ToString().ToLowerInvariant() == stop && s.PartialHwir == failed =>
                 (s.Invocation, s.SnapshotSha256, s.HwirSha256, s.RtlSha256),
@@ -389,7 +405,9 @@ public sealed partial class CSharpHlsCompileService
             (stop == "rtl" && !failed) != (rtl is not null) || rtl is not null && !Digest(rtl))
             throw new InvalidDataException("Inconsistent reopened artifact lineage.");
         var bytes = Encoding.UTF8.GetBytes(payload);
-        var composition = response.StageResult?.PhysicalBindings?.EncodeComposition();
+        var composition = format == "scalar-mapping-v3"
+            ? ReadReopenedMapping(payload, request, snapshot, response.StageResult?.PhysicalBindings is not null)
+            : response.StageResult?.PhysicalBindings?.EncodeComposition();
         return new ReopenedStageReceiptV1(identity.RunId, identity.ApprovedRevision, identity.Inputs, request, transition,
             format, stop, invocation, snapshot, response.Outcome.ToString(), hwir, rtl, failed,
             Sha(bytes), Convert.ToBase64String(bytes))
@@ -398,6 +416,40 @@ public sealed partial class CSharpHlsCompileService
             CompositionBytes = composition?.Length,
             CompositionBase64 = composition is { Length: <= 96 * 1024 } ? Convert.ToBase64String(composition) : null
         };
+    }
+
+    private static byte[]? ReadReopenedMapping(string payload, string request, string snapshot, bool hasBindings)
+    {
+        using var document = JsonDocument.Parse(payload);
+        var envelope = document.RootElement;
+        if (envelope.GetProperty("schema").GetString() != ScalarStageSchema)
+            throw new InvalidDataException("Unexpected scalar stage schema.");
+        var result = envelope.GetProperty("result");
+        if (Sha(Encoding.UTF8.GetBytes(result.GetRawText())) != envelope.GetProperty("resultSha256").GetString() ||
+            result.GetProperty("requestSha256").GetString() != request ||
+            result.GetProperty("snapshotSha256").GetString() != snapshot)
+            throw new InvalidDataException("Scalar stage identity differs from its envelope.");
+        var encoded = result.GetProperty("bindingsBase64");
+        if (!hasBindings)
+        {
+            if (encoded.ValueKind != JsonValueKind.Null || result.GetProperty("bindingsSha256").ValueKind != JsonValueKind.Null ||
+                result.GetProperty("bindingsBytes").ValueKind != JsonValueKind.Null)
+                throw new InvalidDataException("Unexpected scalar mapping evidence.");
+            return null;
+        }
+        if (encoded.ValueKind != JsonValueKind.String)
+            throw new InvalidDataException("Missing inline scalar mapping.");
+        var bytes = encoded.GetBytesFromBase64();
+        if (bytes.Length is < 1 or > 96 * 1024 || result.GetProperty("bindingsBytes").GetInt32() != bytes.Length ||
+            Sha(bytes) != result.GetProperty("bindingsSha256").GetString())
+            throw new InvalidDataException("Scalar mapping differs from the stage pin.");
+        using var mapping = JsonDocument.Parse(bytes);
+        var root = mapping.RootElement;
+        if (root.GetProperty("schema").GetString() != "circuitweave.fixed-bindings/v3" ||
+            root.GetProperty("requestSha256").GetString() != request || root.GetProperty("snapshotSha256").GetString() != snapshot ||
+            root.GetProperty("birSha256").GetString() != result.GetProperty("birId").GetString())
+            throw new InvalidDataException("Scalar mapping identity differs from the stage.");
+        return bytes;
     }
 }
 #endif

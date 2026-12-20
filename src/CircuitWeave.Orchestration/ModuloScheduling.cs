@@ -11,6 +11,9 @@ public sealed record ModuloScheduleResult(ScheduleCertificate? Certificate, int 
     public ModuloScheduleOutcome Outcome { get; internal init; } =
         Certificate is null ? ModuloScheduleOutcome.SearchExhausted : ModuloScheduleOutcome.Scheduled;
     public int ResourceMinimumII { get; internal init; }
+    /// <summary>Minimum positive integer II permitted by dependence cycles alone.
+    /// Null means a positive separation cycle has zero iteration distance.</summary>
+    public long? RecurrenceMinimumII { get; internal init; }
 }
 
 public sealed record ModuloTrial(int InitiationInterval, ModuloScheduleResult Result);
@@ -28,6 +31,159 @@ public sealed record ModuloExploration(ImmutableArray<ModuloTrial> Trials, int M
 
 public static class ModuloScheduling
 {
+    /// <summary>Reserve the exact enabled-cycle placements imposed by the lowered
+    /// FSM. Each operation has one legal start and lane. A failed reservation
+    /// cannot be repaired by moving an operation outside that legal window.</summary>
+    internal static ModuloScheduleResult ScheduleEnabledModulo(ScheduleProblemInput problem,
+        IReadOnlyDictionary<string, ResourceDescriptor> descriptors,
+        ImmutableArray<ScheduleAssignment> physicalConstraints, CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(problem);
+        ArgumentNullException.ThrowIfNull(descriptors);
+        token.ThrowIfCancellationRequested();
+        if (problem.ClockPeriodPicoseconds != 0 || problem.InitiationInterval is not (>= 1 and <= 1024) ||
+            problem.Operations.IsDefault || problem.Operations.Length is < 1 or > 1024 ||
+            problem.Dependences.IsDefault || problem.Dependences.Length > 16384 ||
+            problem.Resources.IsDefault || problem.Resources.Length > 128 || descriptors.Count != problem.Resources.Length ||
+            physicalConstraints.IsDefault || physicalConstraints.Length != problem.Operations.Length)
+            throw new InvalidDataException("Invalid enabled-cycle scheduling bounds.");
+        int ii = problem.InitiationInterval.Value;
+        var resources = new Dictionary<string, ScheduleResourceCapacity>(StringComparer.Ordinal);
+        foreach (var resource in problem.Resources)
+        {
+            token.ThrowIfCancellationRequested();
+            if (resource is null || string.IsNullOrEmpty(resource.Id) || resource.Capacity < 1 ||
+                resource.IssueIntervalCycles is < 1 or > 32 || !resources.TryAdd(resource.Id, resource) ||
+                !descriptors.TryGetValue(resource.Id, out var descriptor) ||
+                descriptor is not { IsValid: true, TimeDomain: ResourceTimeDomain.EnabledCycles } ||
+                descriptor.ResourceId != resource.Id || descriptor.Capacity != resource.Capacity || descriptor.BackingId.Length > 4096)
+                throw new InvalidDataException("Invalid enabled-cycle resource descriptor.");
+        }
+        var operations = new Dictionary<string, ScheduleOperationProfile>(StringComparer.Ordinal);
+        var demand = new Dictionary<string, long>(StringComparer.Ordinal);
+        int resourceMinimumII = 1;
+        foreach (var operation in problem.Operations)
+        {
+            token.ThrowIfCancellationRequested();
+            if (operation is null || string.IsNullOrEmpty(operation.Id) || !operations.TryAdd(operation.Id, operation) ||
+                operation.ResultLatencyCycles is null or < 0 || operation.CombinationalDelayPicoseconds is not null ||
+                !operation.ResourceModelKnown || (operation.RequiredResourceId is null ? operation.ResourceOccupancyCycles != 0 :
+                    !resources.ContainsKey(operation.RequiredResourceId) || operation.ResourceOccupancyCycles is < 1 or > 32))
+                throw new InvalidDataException("Invalid enabled-cycle operation.");
+            if (operation.RequiredResourceId is not { } id) continue;
+            var resource = resources[id];
+            int duration = Math.Max(operation.ResourceOccupancyCycles, resource.IssueIntervalCycles);
+            long total = demand[id] = demand.GetValueOrDefault(id) + duration;
+            resourceMinimumII = Math.Max(resourceMinimumII, Math.Max(duration,
+                checked((int)((total + resource.Capacity - 1) / resource.Capacity))));
+        }
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var assignment in physicalConstraints)
+        {
+            token.ThrowIfCancellationRequested();
+            if (assignment is null || assignment.OperationId is null || !seen.Add(assignment.OperationId) ||
+                !operations.TryGetValue(assignment.OperationId, out var operation) || assignment.StartCycle is < 0 or > 1_000_000 ||
+                assignment.ResourceId != operation.RequiredResourceId ||
+                (assignment.ResourceId is null ? assignment.ResourceInstance is not null :
+                    assignment.ResourceInstance is not { } lane || lane < 0 || lane >= resources[assignment.ResourceId].Capacity))
+                throw new InvalidDataException("Invalid physical enabled-cycle constraint.");
+        }
+        long? recurrenceMinimumII = RecurrenceMinimumII(problem, token);
+        ModuloScheduleResult Result(ScheduleCertificate? certificate, int attempts, ModuloScheduleOutcome outcome) =>
+            new(certificate, attempts, 1_000_000)
+            { Outcome = outcome, ResourceMinimumII = resourceMinimumII, RecurrenceMinimumII = recurrenceMinimumII };
+        if (recurrenceMinimumII is null || recurrenceMinimumII > ii)
+            return Result(null, 0, ModuloScheduleOutcome.RecurrenceBound);
+        if (resourceMinimumII > ii) return Result(null, 0, ModuloScheduleOutcome.ResourceBound);
+
+        // A singleton placement is still reserved in the same typed periodic
+        // calendar used by the general search. Discard the whole calendar if
+        // any fixed placement fails.
+        var calendar = new FunctionalUnitReservation.Calendar(ii);
+        int attempts = 0;
+        foreach (var assignment in physicalConstraints)
+        {
+            token.ThrowIfCancellationRequested();
+            attempts++;
+            if (assignment.ResourceId is not { } id) continue;
+            var operation = operations[assignment.OperationId];
+            var resource = resources[id];
+            var binding = new FunctionalUnitReservation(id, resource.Capacity, assignment.ResourceInstance!.Value,
+                operation.ResultLatencyCycles!.Value, operation.ResourceOccupancyCycles, resource.IssueIntervalCycles, ii);
+            if (!calendar.TryReserve(binding, descriptors[id], assignment.StartCycle, out _, token))
+                return Result(null, attempts, ModuloScheduleOutcome.SearchExhausted);
+        }
+        var certificate = new ScheduleCertificate(ScheduleCertificateVerifier.ComputeEnabledCyclesDigest(problem, descriptors),
+            physicalConstraints);
+        var check = ScheduleCertificateVerifier.VerifyEnabledModuloCycles(problem, certificate, descriptors, token);
+        return check.Feasible ? Result(certificate, attempts, ModuloScheduleOutcome.Scheduled) :
+            Result(null, attempts, ModuloScheduleOutcome.SearchExhausted);
+    }
+
+    /// <summary>Dependence-cycle lower bound, independent of resource and clock limits.
+    /// Null means no finite II satisfies the graph. The graph may contain up to
+    /// 1024 operations and 16384 dependencies for enabled-cycle analysis.</summary>
+    internal static long? RecurrenceMinimumII(ScheduleProblemInput problem, CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(problem);
+        token.ThrowIfCancellationRequested();
+        if (problem.Operations.IsDefault || problem.Operations.Length is < 1 or > 1024 ||
+            problem.Dependences.IsDefault || problem.Dependences.Length > 16384)
+            throw new InvalidDataException("Invalid recurrence graph size.");
+        var indices = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (int i = 0; i < problem.Operations.Length; i++)
+            if (problem.Operations[i] is not { Id: { Length: > 0 and <= 128 } id } || !indices.TryAdd(id, i))
+                throw new InvalidDataException("Invalid recurrence operation identity.");
+        var edges = new (int From, int To, int Separation, int Distance)[problem.Dependences.Length];
+        int maximumSeparation = 0;
+        for (int i = 0; i < edges.Length; i++)
+        {
+            var edge = problem.Dependences[i];
+            if (edge is null || edge.ProducerId is null || edge.ConsumerId is null ||
+                !indices.TryGetValue(edge.ProducerId, out int from) ||
+                !indices.TryGetValue(edge.ConsumerId, out int to) || edge.MinimumSeparationCycles < 0 || edge.IterationDistance < 0)
+                throw new InvalidDataException("Invalid recurrence dependence.");
+            edges[i] = (from, to, edge.MinimumSeparationCycles, edge.IterationDistance);
+            maximumSeparation = Math.Max(maximumSeparation, edge.MinimumSeparationCycles);
+        }
+        bool HasPositiveCycle(long candidateII)
+        {
+            var bounds = new Int128[indices.Count];
+            var weights = edges.Select(edge => edge.Separation - (Int128)edge.Distance * candidateII).ToArray();
+            for (int pass = 0; pass < bounds.Length; pass++)
+            {
+                token.ThrowIfCancellationRequested();
+                bool changed = false;
+                for (int i = 0; i < edges.Length; i++)
+                {
+                    var (from, to, _, _) = edges[i];
+                    Int128 bound = bounds[from] + weights[i];
+                    if (bound <= bounds[to]) continue;
+                    bounds[to] = bound;
+                    changed = true;
+                }
+                if (!changed) return false;
+            }
+            // A strict update on the |V|th sweep proves a positive cycle.
+            return true;
+        }
+        // A simple cycle contains at most |V| edges. With nonnegative
+        // distances this upper bound satisfies every positive-distance cycle.
+        if (!HasPositiveCycle(1)) return 1;
+        if (!HasPositiveCycle(2)) return 2;
+        long low = 3, high = (long)indices.Count * maximumSeparation;
+        if (high < low) return null;
+        if (HasPositiveCycle(high)) return null;
+        while (low < high)
+        {
+            token.ThrowIfCancellationRequested();
+            long middle = low + (high - low) / 2;
+            if (HasPositiveCycle(middle)) low = middle + 1;
+            else high = middle;
+        }
+        return low;
+    }
+
     /// <summary>Search increasing II until the first verified schedule certificate.
     /// Reserve a share of the total placement budget for later intervals, carrying
     /// unused attempts forward. A bounded miss never rules out a smaller II.</summary>
@@ -106,18 +262,6 @@ public static class ModuloScheduling
             edges.Add((from, to, edge.MinimumSeparationCycles - (long)edge.IterationDistance * ii));
             if (edge.IterationDistance == 0) { successors[from].Add(to); indegree[to]++; }
         }
-        var ready = new SortedSet<int>(Enumerable.Range(0, indices.Count).Where(i => indegree[i] == 0));
-        var order = new List<int>();
-        while (ready.Count > 0)
-        {
-            int i = ready.Min;
-            ready.Remove(i);
-            order.Add(i);
-            foreach (int next in successors[i]) if (--indegree[next] == 0) ready.Add(next);
-        }
-        if (order.Count != indices.Count)
-            throw new InvalidDataException("Zero distance cycles are unsupported.");
-
         // A lane must fit its own repetition. The pool must also accommodate
         // all occupied residues of one iteration, even with unlimited start times.
         int minimumII = 1;
@@ -130,13 +274,53 @@ public static class ModuloScheduling
             int total = demand[pool] = demand.GetValueOrDefault(pool) + duration;
             minimumII = Math.Max(minimumII, Math.Max(duration, (total + resource.Capacity - 1) / resource.Capacity));
         }
+        var ready = new SortedSet<int>(Enumerable.Range(0, indices.Count).Where(i => indegree[i] == 0));
+        var order = new List<int>();
+        while (ready.Count > 0)
+        {
+            int i = ready.Min;
+            ready.Remove(i);
+            order.Add(i);
+            foreach (int next in successors[i]) if (--indegree[next] == 0) ready.Add(next);
+        }
+        if (order.Count != indices.Count)
+        {
+            // A positive separation on a zero-distance cycle contradicts the
+            // start constraints for every II. A zero-sum cycle still needs a
+            // separate combinational acyclicity proof, which this model lacks.
+            var zeroBounds = new long[indices.Count];
+            for (int pass = 0; pass < zeroBounds.Length; pass++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                bool changed = false;
+                foreach (var edge in problem.Dependences)
+                {
+                    if (edge.IterationDistance != 0) continue;
+                    int from = indices[edge.ProducerId], to = indices[edge.ConsumerId];
+                    long bound = zeroBounds[from] + edge.MinimumSeparationCycles;
+                    if (bound <= zeroBounds[to]) continue;
+                    zeroBounds[to] = bound;
+                    changed = true;
+                }
+                if (!changed) break;
+                if (pass == zeroBounds.Length - 1)
+                    return new(null, 0, maximumStartCycle)
+                    { Outcome = ModuloScheduleOutcome.RecurrenceBound, ResourceMinimumII = minimumII, RecurrenceMinimumII = null };
+            }
+            throw new InvalidDataException("Zero-distance cycles require a separate combinational acyclicity proof.");
+        }
+
+        long? recurrenceMinimumII = RecurrenceMinimumII(problem, cancellationToken);
         if (minimumII > ii)
             return new(null, 0, maximumStartCycle)
-                { Outcome = ModuloScheduleOutcome.ResourceBound, ResourceMinimumII = minimumII };
+                { Outcome = ModuloScheduleOutcome.ResourceBound, ResourceMinimumII = minimumII, RecurrenceMinimumII = recurrenceMinimumII };
         // Even an isolated operation must fit the explicit clock period.
         if (problem.Operations.Any(op => op.CombinationalDelayPicoseconds > problem.ClockPeriodPicoseconds))
             return new(null, 0, maximumStartCycle)
-                { Outcome = ModuloScheduleOutcome.TimingBound, ResourceMinimumII = minimumII };
+                { Outcome = ModuloScheduleOutcome.TimingBound, ResourceMinimumII = minimumII, RecurrenceMinimumII = recurrenceMinimumII };
+        if (recurrenceMinimumII is null || recurrenceMinimumII > ii)
+            return new(null, 0, maximumStartCycle)
+                { Outcome = ModuloScheduleOutcome.RecurrenceBound, ResourceMinimumII = minimumII, RecurrenceMinimumII = recurrenceMinimumII };
 
         // Difference constraints start[v] >= start[u] + latency - distance * II.
         // A strict update on pass |V| proves a positive cycle at this II only.
@@ -155,7 +339,7 @@ public static class ModuloScheduling
             if (!changed) break;
             if (pass == lower.Length - 1)
                 return new(null, 0, maximumStartCycle)
-                    { Outcome = ModuloScheduleOutcome.RecurrenceBound, ResourceMinimumII = minimumII };
+                    { Outcome = ModuloScheduleOutcome.RecurrenceBound, ResourceMinimumII = minimumII, RecurrenceMinimumII = recurrenceMinimumII };
         }
 
         // Close only after ruling out positive cycles. A path through an
@@ -229,22 +413,24 @@ public static class ModuloScheduling
                 var resource = resources[resourceId];
                 var pool = new FunctionalUnitReservation(resourceId, resource.Capacity, 0,
                     op.ResultLatencyCycles!.Value, op.ResourceOccupancyCycles, resource.IssueIntervalCycles, ii);
+                var descriptor = new ResourceDescriptor(resourceId, ResourceKind.FunctionalUnit,
+                    ResourceTimeDomain.ClockCycles, resourceId, resource.Capacity);
                 for (int lane = 0; lane <= nextLane && lane < resource.Capacity && attempts < searchBudget; lane++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     attempts++;
-                    if (calendar.TryBranch(pool with { Instance = lane }, (int)cycle, () =>
+                    if (calendar.TryBranch(pool with { Instance = lane }, descriptor, (int)cycle, () =>
                     {
                         assignments[index] = new(op.Id, (int)cycle, resourceId, lane);
                         if (Search(depth + 1)) return true;
                         assignments[index] = null;
                         return false;
-                    })) return true;
+                    }, cancellationToken)) return true;
                 }
             }
             return false;
         }
         _ = Search(0);
-        return new(found, attempts, maximumStartCycle) { ResourceMinimumII = minimumII };
+        return new(found, attempts, maximumStartCycle) { ResourceMinimumII = minimumII, RecurrenceMinimumII = recurrenceMinimumII };
     }
 }

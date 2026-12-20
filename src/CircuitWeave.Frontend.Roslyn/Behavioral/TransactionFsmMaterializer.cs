@@ -58,7 +58,7 @@ internal static partial class TransactionFsmMaterializer
         // Direct materialization may not have opened a reference interpreter.
         var loop = program?.Bound ?? TransactionLoopBound.Derive(boundary, allocation?.BirSha256 ?? string.Empty, maximumEnabledEdges);
         var layouts = program?.Layouts ?? BehavioralStateSnapshotTransitionInterpreter.BankLayouts(boundary, loop.Phases, orders, token);
-        var physical = PhysicalPlan.Bind(boundary, loop, layouts, allocation, [.. ports], clock, token);
+        var physical = PhysicalPlan.Bind(boundary, orders, loop, layouts, allocation, [.. ports], clock, token);
         var reservations = physical.Reservations;
         var nodes = new List<HwNode>();
         var globalDefinitions = new HashSet<string>(StringComparer.Ordinal);

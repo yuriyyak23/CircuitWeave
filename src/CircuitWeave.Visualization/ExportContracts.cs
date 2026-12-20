@@ -1,6 +1,11 @@
 namespace CircuitWeave.Visualization;
 
-public sealed record StudioExportOptions(string ProjectId, string Title);
+public sealed record StudioExportOptions(string ProjectId, string Title)
+{
+    public bool IncludeStructuralGraph { get; init; }
+    public string StructuralGraphFormat { get; init; } = StudioVisualizationSchemas.Graph;
+    public string? StructuralGraphCanonicalHwirSha256 { get; init; }
+}
 
 /// <summary>
 /// Files are relative, immutable payloads. The export is candidate-only,

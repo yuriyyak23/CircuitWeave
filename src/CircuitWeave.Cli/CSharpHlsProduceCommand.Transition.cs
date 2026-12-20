@@ -138,6 +138,7 @@ public sealed partial class CSharpHlsCompileService
     {
         using var commitLock = StudioSnapshotPublisher.AcquireCommitLock(Path.GetDirectoryName(path)!);
         CSharpHlsOpenRamVariantsCommand.ValidatePending(path, manifest, token);
+        string proposed = Sha(manifest);
         string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         bool owned = false;
         try
@@ -152,8 +153,16 @@ public sealed partial class CSharpHlsCompileService
             if (previousSet is not null)
                 _ = CSharpHlsOpenRamVariantsCommand.ReadPinned(path, previousSet, 8 * 1024 * 1024);
             token.ThrowIfCancellationRequested();
-            File.Move(temporary, path, overwrite: previousSet is not null);
-            owned = false;
+            try
+            {
+                File.Move(temporary, path, overwrite: previousSet is not null);
+                owned = false;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                if (!ConfirmVariantSetAfterMoveError(path, manifest, proposed, previousSet, error))
+                    throw;
+            }
         }
         finally
         {
@@ -161,6 +170,34 @@ public sealed partial class CSharpHlsCompileService
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }
+    }
+
+    private static bool ConfirmVariantSetAfterMoveError(string path, byte[] manifest, string proposed,
+        string? previous, Exception moveError)
+    {
+        using var reconciliation = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        string? observed = null;
+        try
+        {
+            byte[] current = CSharpHlsOpenRamVariantsCommand.ReadSetBytes(path, 8 * 1024 * 1024);
+            observed = Sha(current);
+            if (current.AsSpan().SequenceEqual(manifest))
+            {
+                // The pointer is only authoritative together with its complete pinned generation.
+                CSharpHlsOpenRamVariantsCommand.ValidatePending(path, current, reconciliation.Token);
+                byte[] confirmed = CSharpHlsOpenRamVariantsCommand.ReadSetBytes(path, 8 * 1024 * 1024);
+                observed = Sha(confirmed);
+                if (confirmed.AsSpan().SequenceEqual(manifest)) return true;
+            }
+            else if (previous is not null && observed == previous) return false;
+        }
+        catch (FileNotFoundException) when (previous is null && observed is null) { return false; }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
+            JsonException or OperationCanceledException or KeyNotFoundException or InvalidOperationException or FormatException or ArgumentException)
+        {
+            throw new CompilerPublicationUnconfirmedException(proposed, observed, new AggregateException(moveError, error));
+        }
+        throw new CompilerPublicationUnconfirmedException(proposed, observed, moveError);
     }
 
     private async Task<CSharpHlsCompileResponse> PublishTransitionAsync<TProfile>(CompilationResult<TProfile> compilation,

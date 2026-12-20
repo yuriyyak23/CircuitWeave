@@ -9,14 +9,16 @@ namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 internal sealed class TransactionBoundaryMemoryProjection
 {
     private readonly TransactionFsmBir bir;
+    private readonly SortedDictionary<string, string> pinnedSources;
     private readonly Dictionary<IParameterSymbol, Region> regions = new(SymbolEqualityComparer.Default);
     private readonly List<BehavioralMemoryOperation> operations = [];
     private string? blockId;
     internal TransactionInvocationPath Invocation { get; } = new();
 
-    internal TransactionBoundaryMemoryProjection(TransactionFsmBir bir)
+    internal TransactionBoundaryMemoryProjection(TransactionFsmBir bir, SortedDictionary<string, string> pinnedSources)
     {
         this.bir = bir;
+        this.pinnedSources = pinnedSources;
         foreach (var region in bir.Regions.OrderBy(r => r.Parameter.Ordinal))
         {
             if (region.Report.Blocks.Any(b => b.Id == $"b{bir.Entry}") ||
@@ -45,7 +47,7 @@ internal sealed class TransactionBoundaryMemoryProjection
     {
         var (region, row) = Consume(element, HwMemoryAccessKind.Read, backing);
         operations.Add(new BehavioralMemoryReadOperation(order, blockId!, region.Id, index,
-            region.Numbers[row.VersionBefore], result) { GuardValueId = guard, HoldValueId = hold });
+            region.Numbers[row.VersionBefore], result) { GuardValueId = guard, HoldValueId = hold, Origin = SourceOrigin(element) });
     }
 
     internal void Write(IOperation element, string index, string value, int order,
@@ -53,7 +55,19 @@ internal sealed class TransactionBoundaryMemoryProjection
     {
         var (region, row) = Consume(element, HwMemoryAccessKind.Write, backing);
         operations.Add(new BehavioralMemoryWriteOperation(order, blockId!, region.Id, index,
-            region.Numbers[row.VersionBefore], region.Numbers[row.VersionAfter], value) { GuardValueId = guard });
+            region.Numbers[row.VersionBefore], region.Numbers[row.VersionAfter], value) { GuardValueId = guard, Origin = SourceOrigin(element) });
+    }
+
+    private BehavioralMemoryOrigin SourceOrigin(IOperation element)
+    {
+        var syntax = element.Syntax;
+        string path = syntax.SyntaxTree.FilePath.Replace('\\', '/');
+        if (string.IsNullOrWhiteSpace(path) || syntax.SpanStart < 0 || syntax.Span.Length <= 0 ||
+            (long)syntax.SpanStart + syntax.Span.Length > int.MaxValue ||
+            !pinnedSources.TryGetValue(path, out string? digest) || digest.Length != 64 ||
+            digest.Any(c => c is not (>= '0' and <= '9' or >= 'a' and <= 'f')))
+            throw new InvalidDataException("Memory operation has an invalid source span.");
+        return new BehavioralMemoryOrigin(path, syntax.SpanStart, syntax.Span.Length, digest);
     }
 
     private (Region Region, HwMemorySsaAccessV1 Row) Consume(IOperation element, HwMemoryAccessKind kind, IParameterSymbol? backing)
