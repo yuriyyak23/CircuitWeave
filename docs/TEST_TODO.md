@@ -766,3 +766,19 @@ A2 границы 1024/1025 и 16384/16385 остаются NotRun, необхо
 **A3 · QA NotRun.** Сопоставить Core Graph v2 export и Studio reader для внутренних instance ports с совпадающими и различными width/signedness/four-state. Для channel проверить один бит unsigned two-state, valid/ready alias, ссылку на сам канал, clock/reset и одинаковые направления обоих портов. Проверить чтение прежнего корректного Graph v2.
 
 **SEM2 · QA NotRun.** Проверить ранний отказ для коллекции с 250001 непосредственным элементом, вложенные массивы в пределах лимита, отмену при сканировании, прежний InvalidDataException для malformed JSON и чтение канонических v1/v2/v3 на исходном snapshot.
+
+**R2 · QA NotRun.** Завершить Release после последнего срока RenewLease при подготовленном reopened stage receipt. Ожидать AuthorityUnavailable без receipt, при одновременной отмене Cancelled. Отдельно проверить сохранение исходного неопределённого Advance.
+
+**V1 · QA NotRun.** Проверить отмену compare-ram-variants при чтении дочернего инвентаря и при расчёте фронта Парето, exit 130 без отчёта. Сверить неизменный порядок фронта без отмены.
+
+## QA · A2 и SEM1, дополнительная проверка fixtures
+
+Core HEAD при старте `8b89e5523c0856e99deba1017abd485052538820`, в ходе работы репозиторий менялся параллельно. Пользовательские изменения сохранены.
+
+| Критерий | Проверка и результат | Остаток |
+|---|---|---|
+| A2 | В `tests/CircuitWeave.CWINT06.PublicFrontend.Tests/RamVariantPipelineChecks.cs` существующая synthetic fixture `Step` теперь вызывает `IPersistentHardwareMemoryFrontend.ExtractMemoryBir`, `OpenTransactionPlan` и `Allocate`, проверяя совпадение BIR pins для state и allocation. `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore --no-build -- --ram-bir-replay` — PASS, exit 0 после сборки командой SEM1 ниже. | Доступные state и allocation подготовлены, но полная проекция `AnalyzeHeaderFusion`, границы 1024/1025 и 16384/16385 и replay не проверены. A2 остаётся NotRun для этих критериев, владелец Core architecture QA. |
+| SEM1 | В `tests/CircuitWeave.CWINT06.BehavioralMultiResultPrototype/RoslynMemoryAccessAnalysisChecks.cs` создан synthetic Roslyn CFG с `for (int i = 0; i < 4; i++)` и `memory[i]`. Через reflection вызван `TryInductionExtent`, проверен успех с extent 4. `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --memory-access-analysis` — PASS, exit 0. | Проверка на внутренней границе не доказывает helper for/while, отрицательные BranchValue, interpreter и lowering. Эти сценарии NotRun, владелец Core frontend QA. |
+| RamWiring | Диагностика `RamWiringChecks` уточнена: первый отказ относится к width=32 signed=true, тогда как текущий `RamArchitectureMetrics.MatchesMul3` ожидает unsigned bitcast. | Причина несоответствия production-контракта и теста не установлена. Нельзя считать это подтверждённым production-дефектом. Полный smoke остаётся FAIL до отдельной проверки. |
+
+Первые сборки во время параллельных изменений завершились CS1061 и CS0246 во временных тестовых правках. Ошибки исправлены до успешных команд выше. WinUI не читался, не собирался и не запускался.

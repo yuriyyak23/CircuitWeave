@@ -9,13 +9,19 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
     int Operations, int SharedUnits, int OperandMuxes, int Registers)
 {
     /// <summary>Returns the non-dominated selections for component and declared timing costs.</summary>
-    public static IReadOnlyList<string> ParetoSelections(IEnumerable<(string Selection, IReadOnlyList<int> Costs)> candidates)
+    public static IReadOnlyList<string> ParetoSelections(IEnumerable<(string Selection, IReadOnlyList<int> Costs)> candidates) =>
+        ParetoSelections(candidates, CancellationToken.None);
+
+    internal static IReadOnlyList<string> ParetoSelections(IEnumerable<(string Selection, IReadOnlyList<int> Costs)> candidates,
+        CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(candidates);
         // Freeze costs before comparing: callers may supply mutable lists.
         List<(string Selection, IReadOnlyList<int> Costs)> inventory = new List<(string Selection, IReadOnlyList<int> Costs)>();
         foreach ((string Selection, IReadOnlyList<int> Costs) row in candidates)
         {
+            token.ThrowIfCancellationRequested();
             if (inventory.Count >= RamCapacitySearch.MaximumPairs + RamExplorationCapabilities.Current.BaseSelections.Length || row.Costs is null ||
                 row.Costs.Count is < 1 or > 32)
                 throw new ArgumentException("Pareto inventory exceeds its bounds or has no costs.", nameof(candidates));
@@ -43,7 +49,7 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
             return strictlyBetter;
         }
 
-        return Frontier(rows, (a, b) => Dominates(a.Costs, b.Costs), CancellationToken.None)
+        return Frontier(rows, (a, b) => Dominates(a.Costs, b.Costs), token)
             .Select(row => row.Selection).ToArray();
     }
 

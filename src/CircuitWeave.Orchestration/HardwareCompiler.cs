@@ -584,7 +584,7 @@ public sealed partial class HardwareCompiler
         ImmutableArray<RamStructuralRow> measurements = structural.ToImmutable();
         RamExplorationReport report = new RamExplorationReport(request, snapshot, birCheckpoint, bir, search, selections,
             budget, common.ReferenceState.LoopBound, common.ReferenceState.BankLayouts, common.ReferenceState.FieldLayouts,
-            feasible, measurements, infeasible, RamStructuralComparison.Pareto(measurements))
+            feasible, measurements, infeasible, RamStructuralComparison.Pareto(measurements, token))
             { Intent = intent, MemorySsa = common.ReferenceState.MemorySsa };
         token.ThrowIfCancellationRequested();
         return new(feasible, infeasible, budget)

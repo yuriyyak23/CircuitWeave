@@ -1,11 +1,16 @@
 using System.Collections.Immutable;
 using System.Text;
 using System.Security.Cryptography;
+using System.Reflection;
 using CircuitWeave.Bindings;
 using CircuitWeave.Contracts;
 using CircuitWeave.Frontend.Roslyn;
 using CircuitWeave.Frontend.Roslyn.Behavioral;
 using CircuitWeave.HWIR;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.FlowAnalysis;
+using Microsoft.CodeAnalysis.Operations;
 
 namespace CircuitWeave.CWINT06.BehavioralMultiResultPrototype;
 
@@ -17,6 +22,7 @@ internal static class RoslynMemoryAccessAnalysisChecks
 
     public static void Run()
     {
+        CheckTryInductionExtentBoundary();
         CheckInductionHelperRefusals();
         CheckBoundedRamReadPolarity();
         CheckSparseAddressMasks();
@@ -111,6 +117,38 @@ internal static class RoslynMemoryAccessAnalysisChecks
             var report = frontend.AnalyzeMemorySsa(binding, 0, region, view);
             Require(!report.Analysis.Accepted && report.Analysis.Diagnostics.Any(d => d.Code == "HWMEM0002"),
                 "Unproven helper induction must refuse: " + loop);
+        }
+    }
+
+    private static void CheckTryInductionExtentBoundary()
+    {
+        const string source = "class C { static void M(byte[] memory) { for (int i = 0; i < 4; i++) { var x = memory[i]; } } }";
+        SyntaxTree tree = CSharpSyntaxTree.ParseText(source);
+        string[] paths = ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") ?? "")
+            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries);
+        MetadataReference[] references = paths.Select(path => MetadataReference.CreateFromFile(path)).ToArray();
+        CSharpCompilation compilation = CSharpCompilation.Create("InductionExtentFixture", [tree], references,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        Require(!compilation.GetDiagnostics().Any(d => d.Severity == DiagnosticSeverity.Error), "Induction fixture failed to compile.");
+        IMethodSymbol method = compilation.GetTypeByMetadataName("C")!.GetMembers("M").OfType<IMethodSymbol>().Single();
+        IMethodBodyOperation body = (IMethodBodyOperation)compilation.GetSemanticModel(tree).GetOperation(
+            method.DeclaringSyntaxReferences.Single().GetSyntax())!;
+        ControlFlowGraph cfg = ControlFlowGraph.Create(body)!;
+        ILocalReferenceOperation address = cfg.Blocks.SelectMany(block => block.Operations)
+            .SelectMany(Walk).OfType<IArrayElementReferenceOperation>().SelectMany(element => Walk(element.Indices[0]))
+            .OfType<ILocalReferenceOperation>().Single();
+        MethodInfo probe = typeof(BoundedRoslynHardwareFrontend).GetMethod("TryInductionExtent",
+            BindingFlags.NonPublic | BindingFlags.Static)!;
+        object?[] arguments = [compilation, cfg.Blocks.ToArray(), address, CancellationToken.None, 0, null];
+        bool positive = (bool)probe.Invoke(null, arguments)!;
+        Require(positive && Equals(arguments[4], 4),
+            "Bounded for-loop induction local was not recognized.");
+
+        static IEnumerable<IOperation> Walk(IOperation operation)
+        {
+            yield return operation;
+            foreach (IOperation child in operation.ChildOperations)
+                foreach (IOperation nested in Walk(child)) yield return nested;
         }
     }
 

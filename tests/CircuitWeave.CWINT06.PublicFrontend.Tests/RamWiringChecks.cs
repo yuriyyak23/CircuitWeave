@@ -35,7 +35,10 @@ internal static class RamWiringChecks
             RamFsmTemporalAllocation.VerifyBindings(original, nodes, plan, default);
             bool Matches(IEnumerable<HwNode> graph) =>
                 RamArchitectureMetrics.MatchesPlan(new("m", "m", [], graph.ToArray(), []), plan);
-            if (!Matches(nodes)) throw new Exception("Valid split product rejected.");
+            if (!Matches(nodes)) throw new Exception("Valid split product rejected for width=" + width +
+                ", signed=" + signed + ", phases=" + plan.PhysicalPhaseCount() +
+                ", units=" + plan.Units.Length +
+                ", nodes=" + string.Join(";", nodes.Select(n => n.Id + ":" + n.GetType().Name)));
             foreach (var node in nodes)
             {
                 HwNode? mutant = node switch

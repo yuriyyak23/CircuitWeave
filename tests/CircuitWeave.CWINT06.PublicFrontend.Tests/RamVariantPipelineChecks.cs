@@ -63,6 +63,16 @@ internal static class RamVariantPipelineChecks
         var request = new HardwareMemoryBirRequest(binding, "ram", "ram-step", "clk", "read_data", state,
             new Dictionary<int, ReadOnlyMemory<byte>> { [1] = data }, HardwareMemoryAliasing.Disjoint,
             new("11.0.101", "15.0", HwClockedProfiles.BoundedRam1R1W, "fixture", "1.0"));
+        IPersistentHardwareMemoryFrontend frontend = new BoundedRoslynHardwareFrontend(inputs);
+        HardwareMemoryBirResult extracted = frontend.ExtractMemoryBir(request, CancellationToken.None);
+        if (!extracted.Validation.Accepted || extracted.Bir is null)
+            throw new InvalidOperationException("Synthetic RAM BIR extraction failed.");
+        HardwareRamFsmPlan transaction = frontend.OpenTransactionPlan(request, extracted.Bir, CancellationToken.None)
+            ?? throw new InvalidOperationException("Synthetic RAM transaction plan is missing.");
+        var allocated = transaction.Allocate(null, null, false, CancellationToken.None);
+        if (transaction.ReferenceState is null || transaction.ReferenceState.BirSha256 != extracted.BirSha256 ||
+            allocated.BirSha256 != extracted.BirSha256)
+            throw new InvalidOperationException("RAM transaction and allocation do not bind the exact BIR.");
         using var work = new BoundedManagedWorkScheduler(1);
         var compiler = new HardwareCompiler(Pin(bytes), Pin(bytes), new BoundedRoslynHardwareFrontend(inputs),
             work, new CircuitWeave.Backend.Circt.ClockedRegisterSystemVerilogEmitter().Emit);

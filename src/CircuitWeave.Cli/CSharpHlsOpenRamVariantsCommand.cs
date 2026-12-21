@@ -17,14 +17,24 @@ internal static class CSharpHlsOpenRamVariantsCommand
             return 2;
         }
 
+        using var cancellation = new CancellationTokenSource();
+        void Cancel(object? sender, ConsoleCancelEventArgs args)
+        {
+            args.Cancel = true;
+            cancellation.Cancel();
+        }
+
+        Console.CancelKeyPress += Cancel;
+        CancellationToken token = cancellation.Token;
         try
         {
             path = Path.GetFullPath(path);
             string workspace = Path.GetDirectoryName(path)!;
-            byte[] manifest = ReadPinned(path, pin, 8 * 1024 * 1024);
+            byte[] manifest = ReadPinned(path, pin, 8 * 1024 * 1024, token);
             using JsonDocument document = Parse(manifest);
             JsonElement set = document.RootElement;
-            (string? request, string? snapshot, string? bir, string? checkpoint, List<ComparisonRow>? comparisons) = Validate(workspace, set, compare, default);
+            (string? request, string? snapshot, string? bir, string? checkpoint, List<ComparisonRow>? comparisons) = Validate(workspace, set, compare, token);
+            token.ThrowIfCancellationRequested();
             if (compare)
             {
                 Console.WriteLine(JsonSerializer.Serialize(new
@@ -33,7 +43,7 @@ internal static class CSharpHlsOpenRamVariantsCommand
                     manifest = path, manifestSha256 = pin, requestSha256 = request, snapshotSha256 = snapshot,
                     birSha256 = bir, birCheckpointSha256 = checkpoint,
                     variants = comparisons.Select(row => row.Report).ToArray(),
-                    pareto = RamStructuralComparison.Pareto(comparisons.Select(row => row.Structural))
+                    pareto = RamStructuralComparison.Pareto(comparisons.Select(row => row.Structural), token)
                 }, Wire));
                 return 0;
             }
@@ -43,12 +53,17 @@ internal static class CSharpHlsOpenRamVariantsCommand
             }));
             return 0;
         }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return 130;
+        }
         catch (Exception error) when (error is InvalidDataException or IOException or UnauthorizedAccessException or JsonException or
             OverflowException or ArgumentException or KeyNotFoundException or InvalidOperationException or FormatException)
         {
             Console.Error.WriteLine(JsonSerializer.Serialize(new { status = "Refused", message = error.Message }));
             return 1;
         }
+        finally { Console.CancelKeyPress -= Cancel; }
     }
 
     internal const string CurrentSchema = "circuitweave.ram-variant-set/v5";

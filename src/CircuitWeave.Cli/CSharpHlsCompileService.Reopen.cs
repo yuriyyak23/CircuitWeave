@@ -270,7 +270,8 @@ public sealed partial class CSharpHlsCompileService
                     context, requireFreshCscEvidence: false, token);
                 issued = (scalar.Run, scalar.RequestBytes, scalar.RequestSha256, scalar.RequestSha256);
             }
-            bool deliveringStage = false;
+            DateTimeOffset? deliveryDeadline = null;
+            CSharpHlsCompileResponse stageResponse;
 #if BRIDGE_PROTECTED_DEPLOYMENT_V1
             bool observedUnconfirmed = false;
 #endif
@@ -349,10 +350,10 @@ public sealed partial class CSharpHlsCompileService
                     token.ThrowIfCancellationRequested();
                     if (DateTimeOffset.UtcNow >= expires)
                         return Refuse("AuthorityUnavailable");
-                    deliveringStage = true;
-                    return result with { ReopenedProject = identity, ReopenedStage = receipt };
+                    deliveryDeadline = expires;
+                    stageResponse = result with { ReopenedProject = identity, ReopenedStage = receipt };
                 }
-                return result;
+                else stageResponse = result;
             }
 #if BRIDGE_PROTECTED_DEPLOYMENT_V1
             catch (CoreHlsAdvanceUncertainException uncertain)
@@ -376,8 +377,13 @@ public sealed partial class CSharpHlsCompileService
 #else
                 engine.Release(issued.Run);
 #endif
-                if (deliveringStage) token.ThrowIfCancellationRequested();
             }
+            if (deliveryDeadline is { } deadline)
+            {
+                token.ThrowIfCancellationRequested();
+                if (DateTimeOffset.UtcNow >= deadline) return Refuse("AuthorityUnavailable");
+            }
+            return stageResponse;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {

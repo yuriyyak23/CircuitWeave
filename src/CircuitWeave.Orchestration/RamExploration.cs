@@ -139,11 +139,19 @@ public static class RamStructuralComparison
          new("muxes", "muxes"), new("maximumEnabledEdges", "enabledEdges"),
          new("declaredInitiationIntervalCeilingEnabledEdges", "enabledEdges")];
 
-    public static RamStructuralPareto Pareto(IEnumerable<RamStructuralRow> rows)
+    public static RamStructuralPareto Pareto(IEnumerable<RamStructuralRow> rows) =>
+        Pareto(rows, CancellationToken.None);
+
+    public static RamStructuralPareto Pareto(IEnumerable<RamStructuralRow> rows, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(rows);
         int maximumRows = RamCapacitySearch.MaximumPairs + RamExplorationCapabilities.Current.BaseSelections.Length;
-        RamStructuralRow[] bounded = rows.Take(maximumRows + 1).ToArray();
+        RamStructuralRow[] bounded = rows.Take(maximumRows + 1).Select(row =>
+        {
+            token.ThrowIfCancellationRequested();
+            return row;
+        }).ToArray();
         if (bounded.Length > maximumRows || bounded.Any(r => r is null ||
                 string.IsNullOrWhiteSpace(r.Selection) || r.Metrics is null || r.Timing is null ||
                 r.Selection != (r.Metrics.SharedOpcode ?? "dedicated") ||
@@ -153,7 +161,7 @@ public static class RamStructuralComparison
             bounded.Select(r => r.Metrics.BirSha256).Distinct(StringComparer.Ordinal).Skip(1).Any())
             throw new InvalidDataException("Expected a bounded comparison of one RAM BIR.");
         return new([.. Objectives.Select(m => m.Name)], "Minimize",
-            [.. RamArchitectureMetrics.ParetoSelections(bounded.Select(r => (r.Selection, r.Costs)))]);
+            [.. RamArchitectureMetrics.ParetoSelections(bounded.Select(r => (r.Selection, r.Costs)), token)]);
     }
 
     /// <summary>Rank feasible, non-dominated physical implementations in the caller's
