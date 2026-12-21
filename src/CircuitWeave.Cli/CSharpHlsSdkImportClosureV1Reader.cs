@@ -129,9 +129,21 @@ internal static class CSharpHlsSdkImportClosureV1Reader
         ValidateRequiredNegativeProbes(root.GetProperty("ancestorProbes"), nodes, root.GetProperty("globalProperties"));
         Dictionary<string, JsonElement> nodeByPath = new(PathComparer);
         int packageCount = 0;
+        bool? hasObservations = null;
+        int observationRows = 0;
         foreach (JsonElement node in nodes.EnumerateArray())
         {
+            bool observed = node.TryGetProperty("observations", out _);
+            if (hasObservations.HasValue && hasObservations.Value != observed)
+                throw new InvalidDataException("Mixed observation coverage in SDK graph.");
+            hasObservations = observed;
             ValidateNode(node, pins, out int packages);
+            if (observed)
+            {
+                observationRows = checked(observationRows + packages +
+                    node.GetProperty("observations").GetProperty("updateEffects").GetArrayLength());
+                if (observationRows > 65_536) throw new InvalidDataException("Too many graph observations.");
+            }
             string path = CanonicalPath(Text(node, "path"));
             if (!nodeByPath.TryAdd(path, node)) throw new InvalidDataException("Duplicate evaluated graph node.");
             packageCount = checked(packageCount + packages);
@@ -408,12 +420,72 @@ internal static class CSharpHlsSdkImportClosureV1Reader
             throw new InvalidDataException("Csc launch coverage does not match the evaluated project graph.");
     }
 
+    private static void ValidateObservations(JsonElement observations, JsonElement node,
+        IReadOnlyDictionary<string, (long Length, string Sha)> pins)
+    {
+        RequireObject(observations, "schema", "packages", "updateEffects");
+        if (Text(observations, "schema") != "hardwarebridge.item-observations/v1")
+            throw new InvalidDataException("Unsupported item observation schema.");
+
+        JsonElement packages = observations.GetProperty("packages");
+        JsonElement expected = node.GetProperty("packages");
+        JsonElement assets = node.GetProperty("projectAssets");
+        if (packages.ValueKind != JsonValueKind.Array || packages.GetArrayLength() != expected.GetArrayLength())
+            throw new InvalidDataException("Observed package coverage differs from the SDK closure.");
+        for (int i = 0; i < packages.GetArrayLength(); i++)
+        {
+            JsonElement row = packages[i];
+            JsonElement package = expected[i];
+            RequireObject(row, "id", "version", "target", "archivePath", "contentSha256", "assetsSha256");
+            string id = Text(row, "id");
+            string version = Text(row, "version");
+            string archive = CanonicalPath(Text(row, "archivePath"));
+            if (id.Length > 4096 || version.Length > 4096 || archive.Length > 4096 ||
+                Text(row, "target").Length > 4096 || id != Text(package, "id") || version != Text(package, "version") ||
+                Text(row, "target") != Text(package, "target") ||
+                !string.Equals(Path.GetFileName(archive), id + "." + version + ".nupkg", StringComparison.OrdinalIgnoreCase) ||
+                !pins.TryGetValue(archive, out (long Length, string Sha) pin) || pin.Sha != Text(row, "contentSha256") ||
+                assets.ValueKind != JsonValueKind.Object || Text(assets, "sha256") != Text(row, "assetsSha256"))
+                throw new InvalidDataException("Observed package archive or assets identity differs from the SDK closure.");
+        }
+
+        HashSet<string> sources = new(StringComparer.Ordinal) { Text(node, "path") };
+        foreach (JsonElement import in node.GetProperty("imports").EnumerateArray())
+            sources.Add(Text(import, "path"));
+        JsonElement effects = observations.GetProperty("updateEffects");
+        if (effects.ValueKind != JsonValueKind.Array || effects.GetArrayLength() > 65_536)
+            throw new InvalidDataException("Invalid ordered item observation inventory.");
+        int sequence = 0;
+        foreach (JsonElement effect in effects.EnumerateArray())
+        {
+            RequireObject(effect, "sequence", "operation", "kind", "source", "line", "column", "expression",
+                "beforeCount", "afterCount", "beforeSha256", "afterSha256");
+            string operation = Text(effect, "operation");
+            string kind = Text(effect, "kind");
+            string expression = Text(effect, "expression");
+            long before = effect.GetProperty("beforeCount").GetInt64();
+            long after = effect.GetProperty("afterCount").GetInt64();
+            string beforeSha = Text(effect, "beforeSha256");
+            string afterSha = Text(effect, "afterSha256");
+            if (effect.GetProperty("sequence").GetInt32() != sequence++ || operation is not ("Update" or "Remove") ||
+                string.IsNullOrWhiteSpace(kind) || kind.Length > 4096 || string.IsNullOrWhiteSpace(expression) || expression.Length > 4096 ||
+                Text(effect, "source").Length > 4096 || !sources.Contains(CanonicalPath(Text(effect, "source"))) ||
+                effect.GetProperty("line").GetInt32() <= 0 ||
+                effect.GetProperty("column").GetInt32() <= 0 || !IsDigest(beforeSha) || !IsDigest(afterSha) ||
+                before < 0 || after < 0 || operation == "Update" && after != before ||
+                operation == "Remove" && (after > before || after == before && beforeSha != afterSha))
+                throw new InvalidDataException("Invalid ordered item observation.");
+        }
+    }
+
     private static void ValidateNode(JsonElement node, IReadOnlyDictionary<string, (long Length, string Sha)> pins,
         out int packageCount)
     {
-        RequireObject(node, "path", "projectSha256", "globalProperties", "targetFramework", "configuration",
+        string[] fields = ["path", "projectSha256", "globalProperties", "targetFramework", "configuration",
             "sdkVersion", "msbuildVersion", "references", "items", "imports", "projectAssets", "packageLock",
-            "packages", "projectTargets");
+            "packages", "projectTargets"];
+        if (node.TryGetProperty("observations", out _)) fields = [.. fields, "observations"];
+        RequireObject(node, fields);
         string path = CanonicalPath(Text(node, "path"));
         if (!pins.TryGetValue(path, out (long Length, string Sha) projectPin) || projectPin.Sha != Text(node, "projectSha256"))
             throw new InvalidDataException("Project node bytes are not pinned.");
@@ -466,6 +538,8 @@ internal static class CSharpHlsSdkImportClosureV1Reader
         }
         ValidateAssetPin(node.GetProperty("projectAssets"), pins);
         ValidateAssetPin(node.GetProperty("packageLock"), pins);
+        if (node.TryGetProperty("observations", out JsonElement observations))
+            ValidateObservations(observations, node, pins);
         foreach (JsonElement project in node.GetProperty("projectTargets").EnumerateArray())
         {
             RequireObject(project, "identity", "target", "path", "sha256");

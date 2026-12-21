@@ -8,6 +8,12 @@
 <a id="x2"></a>
 ## X2 · Штатный resumed stage
 
-После H3, R1, X1 и G3 подключить вызов `ResumeApprovedAsync` из ToolProviders. Запрос несёт exact request, pins, selection и живую authority. Ответ закрепляет входы, stage identity, diagnostics и disposition. Неподдерживаемая версия, нарушение лимита, отмена и stale завершают вызов отказом с освобождением аренды. U2 принимает typed stage, R2 подключает его к публикации. Защищённый сквозной вызов остаётся Blocked.
+**Implemented** для локального Core API. `ReopenCoreAsync` проверяет полный закодированный envelope через `ReopenedStageReceiptV1.Encode` до освобождения retained run. `ResumeApprovedAsync` повторно проверяет отмену после последней проверки живых входов. При отказе retained run сохраняет ответственность за cleanup.
 
-Владельцы Core CLI/host, HB authority и Studio ToolProviders. [Поставка и команды](README.md#build).
+**ProductionConnected** до Core host API. `AttachReopenedCatalog` в Studio потребляет capability. Для исторического receipt `HardwareSourceExportDialog.InspectCoreRecordAsync` вызывает `CSharpHlsReopenedStage.Inspect` с independently pinned bytes, статус `ReaderReady` по X2/v1. Живой transport для `ResumeApprovedAsync` остаётся открытым.
+
+**CrossProjectIntegrated** — `Blocked` до G1/G2/G3 и R1. Владельцы Core host/HB authority предоставляют утверждённые launcher/runtime, challenge issuer, peer identity и живую доставку stage. Studio подключает U2 после получения совместимого комплекта, R2 принимает resumed result.
+
+**BuildConfirmed** только для CLI Release net11.0, SDK 11.0.101, `--no-restore`, без bridge flags. Сборка прошла; защищённая ветвь X2 исключена из конфигурации. Для неё требуются approved HB DLL/SHA и `BridgeProjectPinV1=true`, `BridgeProtectedDeploymentV1=true`, для переходов `BridgeTransitionReuseV1=true`. Native/Race — `NotRun`, независимые evidence — `EvidenceUnavailable`.
+
+Передача и ограничения зафиксированы в [журнале Core/HB](handoff-core-hb.md).

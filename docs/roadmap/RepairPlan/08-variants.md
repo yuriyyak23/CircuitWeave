@@ -5,6 +5,10 @@
 
 Согласованный intent и bounded budget передаются из Host в Core CLI. В Core `SynthesizeRamAsync` удерживает проверенный префикс через awaited callback. При отмене или исчерпании бюджета CLI возвращает pinned prefix, Studio проверяет BIR, architecture и HWIR lineage перед `PartialRamSearch`. Folded replay сохраняет exact certificate и mapping. Пределы structural report — 8 МиБ, exploration — до 300 с; число вариантов и портов ограничивают профили Core. Race/replay acceptance остаётся открытой.
 
+Studio читает prefix через `StudioRamSearchPrefixV1.Read` из `CSharpHlsProducerHost`. При повторном открытии `SavedRamVariants.RevalidateAsync` сверяет полную identity pinned comparison, порядок строк и structural metrics. Статическая сверка сохраняет ограничения replay и `CandidateOnly`; native/race acceptance остаётся открытой.
+
+Core статически сверил `RamTargetComparison.Rank` и `RamEvidenceImport.OpenBound*`: issued candidate, BIR, target, tool и общий measurement context связываются до ranking. CLI Release net11.0 без bridge flags, `--no-restore`, SDK 11.0.101 — 5911 предупреждений и 0 ошибок. V2 ожидает утверждённые EDA provenance, digest, лицензии, SBOM и runtime lock от владельца EDA. V3 ожидает независимое G5 для точных реализаций и сохраняет `CandidateOnly`.
+
 <a id="v2"></a>
 ## V2 · Поставка EDA
 
@@ -14,3 +18,5 @@
 ## V3 · Независимое решение
 
 Входы — V1, V2, A2, U3, применимая P2 и независимые G5 по точным реализациям на одинаковых входах, target, toolchain и constraints. Владелец квалификации хранит отдельные correctness и physical verdict. Structural и estimated metrics отделены от measured. До отдельного решения результат остаётся `CandidateOnly`.
+
+Studio сохраняет `CandidateOnly` и `EvidenceUnavailable` в pinned comparison. Независимые correctness и physical verdict ожидают G5 и входов защищённого U3/P2.

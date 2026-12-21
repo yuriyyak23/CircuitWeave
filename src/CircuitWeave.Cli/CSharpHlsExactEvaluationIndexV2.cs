@@ -27,10 +27,10 @@ internal static class CSharpHlsExactEvaluationIndexV2
         if (bytes.Length is < 1 or > MaximumBytes)
             throw new InvalidDataException("Invalid exact evaluation index size.");
         Index? index = JsonSerializer.Deserialize<Index>(bytes, Wire);
-        if (index is not { Schema: "hardwarebridge.exact-evaluation/v2", ClosureStatus: "Incomplete",
-            Packages.Length: 0, UpdateEffects.Length: 0 } ||
+        if (index is not { ClosureStatus: "Incomplete" } ||
             index.BuildRunId != buildRunId || index.SdkImportManifestSha256 != manifestSha256 ||
-            (long)index.Imports.Length + index.Items.Length + index.EvidenceGaps.Length > MaximumRows ||
+            (long)index.Imports.Length + index.Items.Length + index.EvidenceGaps.Length +
+                index.Packages.Length + index.UpdateEffects.Length > MaximumRows ||
             index.EvidenceGaps.Any(gap => !TextWithinLimit(gap)) ||
             !TextWithinLimit(index.ProjectInstanceId) ||
             index.Imports.Any(row => row is null || !TextWithinLimit(row.Path) ||
@@ -73,13 +73,37 @@ internal static class CSharpHlsExactEvaluationIndexV2
         IEnumerable<Item> items = proof.GetProperty("items").EnumerateArray().Select(item => new Item(
             Text(item, "kind"), Text(item, "include"), Text(item, "definingProject"), item.GetProperty("order").GetInt32()));
         List<string> gaps = closure.GetProperty("remainingEvidence").EnumerateArray().Select(gap => gap.GetString()!).ToList();
-        gaps.Add("ordered-update-effects-not-fully-observed");
-        gaps.Add("removed-items-not-observed");
-        if (proof.GetProperty("packages").GetArrayLength() > 0) gaps.Add("package-content-sha256-unavailable");
+        if (proof.TryGetProperty("observations", out JsonElement observations))
+        {
+            if (index.Schema != "hardwarebridge.exact-evaluation/v3" ||
+                Text(observations, "schema") != "hardwarebridge.item-observations/v1" ||
+                !Matches(index.Packages, observations.GetProperty("packages")) ||
+                !Matches(index.UpdateEffects, observations.GetProperty("updateEffects")))
+                throw new InvalidDataException("Exact observations differ from the authenticated root.");
+            gaps.Add("instrumented-evaluation-requires-independent-verification");
+        }
+        else
+        {
+            if (index.Schema != "hardwarebridge.exact-evaluation/v2" ||
+                index.Packages.Length != 0 || index.UpdateEffects.Length != 0)
+                throw new InvalidDataException("Legacy evaluation has no item or package observations.");
+            gaps.Add("ordered-update-effects-not-fully-observed");
+            gaps.Add("removed-items-not-observed");
+            if (proof.GetProperty("packages").GetArrayLength() > 0) gaps.Add("package-content-sha256-unavailable");
+        }
         if (index.ProjectInstanceId != Text(instance, "id") || !index.Imports.SequenceEqual(imports) ||
             !index.Items.SequenceEqual(items) || !index.EvidenceGaps.SequenceEqual(gaps, StringComparer.Ordinal))
             throw new InvalidDataException("Exact evaluation index differs from the pinned SDK graph.");
         return index.EvidenceGaps;
+    }
+
+    private static bool Matches(JsonElement[] rows, JsonElement validated)
+    {
+        if (rows.Length != validated.GetArrayLength()) return false;
+        int position = 0;
+        foreach (JsonElement row in validated.EnumerateArray())
+            if (!JsonElement.DeepEquals(rows[position++], row)) return false;
+        return true;
     }
 
     private static bool TextWithinLimit(string? value) => value is { Length: <= 4096 };

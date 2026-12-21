@@ -1,29 +1,73 @@
 # RepairPlan handoff · Core и HardwareBridge
 
+## H2 · exact-evaluation/v3 · ReaderReady
+
+Reader Core и валидатор HB собраны до включения writer. C — 895 предупреждений, 0 ошибок. H — 0 предупреждений, 0 ошибок. Новый файл HB ItemOperationTrace.cs ведёт Core/HB. Наблюдения относятся к отдельной инструментированной оценке с проверкой эквивалентности итоговых элементов и импортов.
+
+Редактор Core/HB. HEAD и локальные правки на входе совпадают со срезом после сборок ниже. Владение Core — CSharpHlsSdkImportClosureV1Reader и CSharpHlsExactEvaluationIndexV2. HB — SdkImportClosureV1, CoreHlsCaptureEngineV1 и CoreHlsExactEvaluationV2. Studio читает статус H3.
+
+В узле графа опциональный блок observations со схемой hardwarebridge.item-observations/v1, packages и updateEffects. На пакет — id/version/target, archivePath, contentSha256 по pinned .nupkg и assetsSha256 по project.assets.json. На операцию — sequence с нуля, operation Update/Remove, kind, source, line, column, expression, beforeCount/afterCount и beforeSha256/afterSha256. Равные снимки означают отсутствие эффекта. Индекс hardwarebridge.exact-evaluation/v3 копирует строки корневого узла. Бюджет 1 МиБ, 65 536 строк, текст до 4096 символов. Старые графы читаются с v2. Оба режима Incomplete. SDK 11.0.101, без bridge flags. Путь Verify → EvaluateLinuxCaptureAsync → Encode → ReadDiagnostic по digest графа, manifest, run и index. Активация после сборки reader. G2 ждёт утверждённую изоляцию и независимое подтверждение точности наблюдений.
+
 Владелец записи — направление Core/HB. Ответы Studio ищи в [handoff-studio.md](handoff-studio.md). Источники статуса — [граф и ворота](README.md), [открытые пункты Core/HB](../RepaiePlanErrorsTask/README.md).
 
-Исходные HEAD этой передачи: Core `6554e312228cd16a1e266ab2db5f12f2fb02a538`, HardwareBridge `9b90fd997b6067b28d89f098292625eb2ff079f7`. До настройки handoff в проверенных областях исходников и плана локальных изменений не было. Эти ревизии фиксируют чтение, утверждённые pins поставки указываются отдельно.
+Текущий срез: Core `b6a060cf5ae0c1509aa8940d49afc6379c143863`, HardwareBridge `5ac03380d89be64209c98ca8fc552a7631e4f531`, Studio `7f6c557c340fe843e7e1dbeb51406c5746d0c7a0`. Утверждённые pins поставки учитываются отдельно.
 
 | ID / версия | Статус передачи | Готовый вход и следующий шаг |
 |---|---|---|
 | H1–H3 · capture | Blocked для защищённого admission | HB/Core: диагностический индекс `Incomplete` доступен. Нужны G1, ordered Update trace, package digests и допущенный G2 с Csc/generator и isolation receipts. Передать Studio approved tuple и возможности Core после проверки. |
-| X1/X2 · resumed stage | Blocked | Core `ResumeApprovedAsync` доступен как API. Владелец Core/HB должен передать G3 launcher/issuer с peer identity, bounded IPC и isolation receipt; X2 также ждёт H3/R1. Результат закрепляет request, selection, lease и stage identity. |
+| X1/X2 · reopened-stage/v1 | ReaderReady для исторического receipt; protected Blocked | Studio ответил по X2/v1. Protected transport ждёт H3/R1 и G3. [Точный контракт](#x2-v1). |
 | P1/P2 · applied-run/v1 | Blocked для явных режимов | Core `CompileCoreAsync` сохраняет typed refusal. Нужны authoritative isolation receipt и atomic applied writer. Согласовать точный формат и ограничения с reader Studio до активации. |
 | R1/R2 · retained/resumed | Blocked для защищённой цепочки | HB/Core retention, проверка lease и reopen доступны локально. Нужны живая authority, G4 и точный результат X2; проверить cancellation, competing writers, restart/GC. |
-| U3 · pipe-v3 / v7 / receipt v9 | WriterReady по статической сверке; protected Blocked | Core `CSharpHlsProduceCommand` даёт exact capability и один attempt-bound stderr frame после подтверждённого commit, если файловая доставка не удалась и оба имени свободны. 512 КиБ суммарно с READY, тегом, MAC и payload; пустой stdout и exit 2. Повторного CAS нет. Штатный private-file/v2 сохранён. Историческая сборка CLI Release net11.0 без bridge flags зафиксирована в [плане](README.md#build). Для Integration нужны совместимые approved DLL/SHA, runtime и launcher pins и G4. |
+| U3 · pipe-v3 / v7 / receipt v9 | WriterReady и ReaderReady по статической сверке; protected Blocked | Core `CSharpHlsProduceCommand` даёт exact capability и один attempt-bound stderr frame после подтверждённого commit, если оба имени свободны. При подтверждённом exact pending после сбоя rename возвращается delivery failure. 512 КиБ суммарно с READY, тегом, MAC и payload; пустой stdout и exit 2. Повторного CAS нет. Штатный private-file/v2 и чтение v5–v8 сохранены. Сборка C подтверждает локальный producer. Для Integration нужны approved DLL/SHA, runtime/launcher pins и G4. [Ответ Studio](handoff-studio.md). |
 | SEM1/SEM2, A1/A2 · replay | Proposed для следующего подмножества | Core уточняет CFG, alias/effect ordering и календарь, сохраняет snapshot binding. Архив v2/v3 и mixed-use replay ожидают QA evidence. Не менять consumer до согласования version/limits. |
 | A3 · Graph v2 и расширение export | Proposed для расширения | Текущий Graph v2 сверяется с pinned HWIR. Core должен согласовать cross-instance physical mapping и явный channel protocol с точной связью module/channel/occurrence. Для внешнего IP нужны независимые pins и authority. |
 | V1–V3, COST1–COST2 | Blocked для verdict и baseline | Bounded prefix и exact replay существуют. Нужны approved EDA provenance, distribution digest, лицензии, SBOM, runtime lock и G5. COST1 ждёт R1/R2 и общий ключ корреляции для одинаковых входов, pins и applied policy. |
 
 При новом обмене добавляй ID, владельца/редактора, тип передачи, схему, pins, лимиты, подтверждение другой стороны и точную проверенную конфигурацию. QA-запросы ведутся в [TEST_TODO.md](../../TEST_TODO.md). Native execution и race acceptance — `NotRun`.
 
+<a id="x2-v1"></a>
 ## X2 · Передача typed stage v1
 
 Редактор Core CLI/host. Core `6554e312228cd16a1e266ab2db5f12f2fb02a538`, HB `9b90fd997b6067b28d89f098292625eb2ff079f7`, Studio `c5bc7a64193b84dd53604c013c5b27826b771450`. В Core на входе локальны AGENTS, TEST_TODO, fixture Roslyn QA и оба журнала. В HB и доступной части Studio локальны AGENTS. Core владеет `CSharpHlsCompileService.Reopen.cs`.
 
-**Proposed** для сверки существующей схемы. `ResumeApprovedAsync` → `ReopenCoreAsync` → `ReopenedStageReceiptV1.Encode` → предполагаемый вызов `CSharpHlsReopenedStage.Inspect` в ToolProviders. `AttachReopenedCatalog` уже читает probe `circuitweave.reopened-stage-capabilities/v1`. Receipt `circuitweave.reopened-stage/v1` закрепляет approved revision и input pins, request/transition digest, run и invocation, snapshot, формат и stop, artifact и payload digests. У результата `CandidateOnly` или `BackendFailed` нет live handle. Publication, verification — `NotRun`. У scalar selection отдельный approved SHA-256, 2 МиБ JSON и до 1 МиБ schedule. У receipt 1 МиБ целиком, до 512 КиБ decoded payload и до 96 КиБ inline composition. Для неизвестной схемы, неверного pin, большого payload, stale и пропавшей authority сохраняется отказ. Для отмены возвращается `Cancelled`. Автоматического retry нет.
+**ReaderReady** для исторического receipt по ответу Studio X2/v1. `HardwareSourceExportDialog.InspectCoreRecordAsync` вызывает `CSharpHlsReopenedStage.Inspect` с независимо закреплёнными байтами. `AttachReopenedCatalog` читает probe `circuitweave.reopened-stage-capabilities/v1`. На стороне producer путь `ResumeApprovedAsync` → `ReopenCoreAsync` → `ReopenedStageReceiptV1.Encode` проверяет весь envelope до cleanup. Receipt `circuitweave.reopened-stage/v1` закрепляет approved revision и input pins, request/transition digest, run и invocation, snapshot, формат и stop, artifact и payload digests. У результата `CandidateOnly` или `BackendFailed` нет live handle. Publication, verification — `NotRun`. У scalar selection отдельный approved SHA-256, 2 МиБ JSON и до 1 МиБ schedule. У receipt 1 МиБ целиком, до 512 КиБ decoded payload и до 96 КиБ inline composition. Для неизвестной схемы, неверного pin, большого payload, stale и пропавшей authority сохраняется отказ. Для отмены возвращается `Cancelled`. Автоматического retry нет.
 
-**Blocked** для защищённого вызова. Нужны подтверждение Studio по X2/v1, G1/G2 и R1, а от владельцев Core host/HB authority/Studio — G3 с exact launcher/runtime, challenge issuer, peer identity и живым stage delivery. Флаги Core `BridgeProjectPinV1=true`, `BridgeProtectedDeploymentV1=true`, для переходов `BridgeTransitionReuseV1=true`, вместе с approved HB DLL/SHA. U2 и R2 зависят от защищённого вызова.
+**Blocked** для защищённого вызова. Нужны G1/G2 и R1, а от владельцев Core host/HB authority/Studio — G3 с exact launcher/runtime, challenge issuer, peer identity и живым stage delivery. Флаги Core `BridgeProjectPinV1=true`, `BridgeProtectedDeploymentV1=true`, для переходов `BridgeTransitionReuseV1=true`, вместе с approved HB DLL/SHA. C и H собраны локально на SDK 11.0.101 в Release net11.0 с `--no-restore` и без bridge flags. Код X2 исключён из C. После получения комплекта Studio подключает живой вызов к U2, Core — к R2. [Ответ Studio](handoff-studio.md).
+
+## Срез рабочей области Core/HB
+
+На входе Core `6554e312228cd16a1e266ab2db5f12f2fb02a538`, `git status --short`:
+
+```text
+ M AGENTS.md
+ M docs/TEST_TODO.md
+ M tests/CircuitWeave.CWINT06.BehavioralMultiResultPrototype/RoslynMemoryAccessAnalysisChecks.cs
+?? docs/roadmap/RepairPlan/handoff-core-hb.md
+?? docs/roadmap/RepairPlan/handoff-studio.md
+```
+
+На входе HB `9b90fd997b6067b28d89f098292625eb2ff079f7` и Studio `c5bc7a64193b84dd53604c013c5b27826b771450` в разрешённых областях оба показали `?? AGENTS.md`.
+
+После локальных сборок Core `b6a060cf5ae0c1509aa8940d49afc6379c143863`, `git status --short`:
+
+```text
+ M docs/TEST_TODO.md
+ M docs/roadmap/RepaiePlanErrorsTask/README.md
+ M docs/roadmap/RepairPlan/01-capture.md
+ M docs/roadmap/RepairPlan/02-policy.md
+ M docs/roadmap/RepairPlan/03-retention.md
+ M docs/roadmap/RepairPlan/04-host.md
+ M docs/roadmap/RepairPlan/05-workspace.md
+ M docs/roadmap/RepairPlan/06-semantics.md
+ M docs/roadmap/RepairPlan/07-architecture.md
+ M docs/roadmap/RepairPlan/08-variants.md
+ M docs/roadmap/RepairPlan/09-cost.md
+ M docs/roadmap/RepairPlan/README.md
+ M docs/roadmap/RepairPlan/handoff-core-hb.md
+ M docs/roadmap/RepairPlan/handoff-studio.md
+```
+
+HB `5ac03380d89be64209c98ca8fc552a7631e4f531`: пустой `git status --short`. Studio `7f6c557c340fe843e7e1dbeb51406c5746d0c7a0`: ` M src/CircuitWeave.Studio.UIv2/Import/HardwareSourceExportDialog.cs` в разрешённой области. Параллельные правки Studio и пользовательский fixture сохранены. Core production-правки этого прохода вошли в новый HEAD во время работы.
 
 ## QA · активная проверка A2 и SEM1
 

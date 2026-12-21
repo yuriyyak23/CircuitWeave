@@ -4,9 +4,9 @@
 
 | Репозиторий | HEAD на момент сверки | Значимые локальные изменения |
 |---|---|---|
-| Core | `16d4c4823161ec8d069cf9e1c05824bc832a4cb4` | RepairPlan и перечень открытых пунктов |
-| Studio | `40834a65f1c2de0add715a1de7851187a8f87277` | Проверка разрешённого claim в `CSharpHlsProducerHost` |
-| HB | `9b90fd997b6067b28d89f098292625eb2ff079f7` | В каталоге HardwareBridge локальных изменений не было |
+| Core | `b6a060cf5ae0c1509aa8940d49afc6379c143863` | RepairPlan, handoff и очередь QA; production изменения X2/U3/SEM2/A3 вошли в этот HEAD во время прохода |
+| Studio | `7f6c557c340fe843e7e1dbeb51406c5746d0c7a0` | Параллельная локальная правка Studio в `HardwareSourceExportDialog.cs` |
+| HB | `5ac03380d89be64209c98ca8fc552a7631e4f531` | Рабочая область HardwareBridge чистая |
 
 HEAD фиксируют координаты чтения. Утверждённая поставка закрепляет отдельно проверенные DLL, CLI и launcher.
 
@@ -39,26 +39,26 @@ HEAD фиксируют координаты чтения. Утверждённ�
 | Узел | Implemented | ProductionConnected | CrossProjectIntegrated | BuildConfirmed | Следующий вход |
 |---|---|---|---|---|---|
 | H1 | Проверки pins | HB deployment | Blocked | H | G1 → H3, R1, X2 |
-| H2 | Diagnostic codec | Проверки SDK/imports | Diagnostic | H, C | HB: ordered Update и package digests → H3 |
+| H2 | Diagnostic codec | Проверки SDK/imports | Статически для diagnostic `Incomplete` | H, C | HB: ordered Update/remove/no-op и SHA-256 исходных пакетов → H3 |
 | H3 | Проверки Csc/generator evidence | Admission при точных входах | Blocked | H, C | HB/Core: G1/G2 → X2 |
 | P1 | Typed refusal | Core refusal | Applied writer открыт | C | Core: isolation receipt и atomic applied-run → P2 |
-| P2 | Bounded reader | LegacyStrict и отказ explicit | Explicit Blocked | S | Studio/Core: P1, lock и независимое решение → U3, V3 |
+| P2 | Bounded reader | LegacyStrict и отказ explicit | Explicit Blocked | S, UI | Studio/Core: P1, lock и независимое решение → U3, V3 |
 | R1 | Retention и lease | Core/HB SDK route | Protected Blocked | H, O | Core/HB: live authority, restart/GC → X2, COST1 |
 | R2 | Reopen и проверка receipt | Core API и обычная публикация | Resumed publication открыта | C | Core/HB: X2, G4 → U3, COST1 |
 | X1 | Runtime и staged input checks | ToolProviders | Protected Blocked | C, S | Host/HB: доверенный issuer и G3 → X2 |
-| X2 | API Core | Сквозной вызов открыт | Blocked | Защищённая ветвь Blocked | Core/Studio: H3, R1, X1, G3 → U2/R2 |
+| X2 | Bounded typed stage v1 | Core host API и исторический inspector UIv2 | Live Blocked | S, UI для исторического reader; защищённая сборка Blocked | Core/HB/Studio: H3, R1, X1, G3 и live транспорт → U2/R2 |
 | U1 | Open и last-good | Loader/StudioRoot | Статически для Graph v2 | S, UI | Studio: приёмка G4 |
 | U2 | Обычная доставка | Host/UIv2 | Resumed result открыт | S, UI | Studio: X2 → U3 |
-| U3 | Одноразовая сверка и pipe-v3 | Core/HB/Host и UI v7 | Статически для pipe-v3/v9; protected Blocked | C, H, S, UI | Core/HB/Studio: approved pins, U2/R2/P2 и G4 → V3 |
+| U3 | Одноразовая сверка, общий лимит pipe-v3 и pending/ready outcome | Core/HB/Host и UI v7 | Статически для pipe-v3/v9; protected Blocked | C, H, S, UI | Core/HB/Studio: approved pins, U2/R2/P2 и G4 → V3 |
 | SEM1 | Ограниченный CFG/BIR | Interpreter и materializer | Core | F | Core: equivalence расширяемых переходов → SEM2 |
-| SEM2 | BIR persist и snapshot binding | Replay/materialization | Статически для BIR envelope | F, S | Core: архив v2/v3 и общий state/effect contract → A1/A3 |
+| SEM2 | BIR persist, snapshot binding и отмена при сравнении RAM image | Replay/materialization | Статически для BIR envelope | C транзитивно F; S исторически | Core: архив v2/v3 и общий state/effect contract → A1/A3 |
 | A1 | Bounded calendar | Core scheduling | Core | O | Core: legality новых форм → A2 |
 | A2 | Ограниченный lowering/replay | Verify и materialize | Статически для текущего профиля | C, O, S | Core: mixed-use, границы и controlled overlap → A3/V3 |
-| A3 | Graph v2 и fixed-bindings | Core export и Studio validation | Статически для Graph v2 | E, S | Core: physical mapping, protocol и IP provenance |
-| V1 | Bounded comparison/prefix | Core CLI и Studio | Статически для opt-in | C, S | Core/Studio: exact replay acceptance → V3 |
+| A3 | Graph v2, fixed-bindings и typed external parent signals | Core export и Studio validation | Статически для Graph v2 | C транзитивно E; S исторически | Core: physical mapping, protocol и IP provenance |
+| V1 | Bounded comparison/prefix и полная сверка при reopen | Core CLI и Studio | Статически для opt-in | C, S, UI | Core/Studio: exact replay acceptance → V3 |
 | V2 | Pinned runtime и candidate identity | Structural EDA route | Поставка Blocked | S | EDA: provenance, digest, лицензии, SBOM, runtime lock → V3 |
 | V3 | CandidateOnly | Candidate delivery | Verdict Blocked | Не применимо | Независимый G5 и входы графа |
-| COST1 | Локальные измерения | Core/HB/Studio | Baseline открыт | O, H, S, UI | Владельцы R1/R2: одинаковые входы, pins, applied policy → COST2 |
+| COST1 | Локальные измерения, включая Retain/Replace | Core/HB/Studio | Baseline Blocked | O, H, S, UI без protected ветви Studio | Владельцы R1/R2: correlation ID, одинаковые входы, pins, applied policy → COST2 |
 | COST2 | Открыт | Открыт | Blocked | NotRun | Владелец операции: measured baseline |
 
 <a id="baseline"></a>
@@ -77,6 +77,7 @@ SDK Core/Studio — 11.0.101. Последние локальные резуль
 |---|---|
 | C | `src/CircuitWeave.Cli/CircuitWeave.Cli.csproj`, net11.0 без bridge flags |
 | H | `Compilers/HybridCPU_Compiler/HardwareBridge/CSharpCapture/HardwareBridge.CSharpCapture.csproj` от корня HB |
+| HG | `Compilers/HybridCPU_Compiler/HardwareBridge/HWIR/EvaluatedProjectGraph/EvaluatedProjectGraph.csproj` от корня HB, production-производитель SDK closure для H2 |
 | O | `src/CircuitWeave.Orchestration/CircuitWeave.Orchestration.csproj`, net11.0 |
 | F | `src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj`, net11.0 |
 | E | `src/CircuitWeave.Visualization.Export/CircuitWeave.Visualization.Export.csproj`, net11.0 |
@@ -85,4 +86,8 @@ SDK Core/Studio — 11.0.101. Последние локальные резуль
 
 Для каждой строки команда — `dotnet build <проект> -c Release --no-restore`. Для выборочного net11.0 добавляется `-p:TargetFramework=net11.0`. Перед сборкой проверить transitive project references и имеющиеся assets. Для защищённого комплекта использовать `-p:BridgeCaptureAssembly=$dll` и `-p:BridgeCaptureAssemblySha256=$sha` с независимо утверждённой DLL. Для Core CLI дополнительно `-p:BridgeProjectPinV1=true -p:BridgeTransitionReuseV1=true -p:BridgeProtectedDeploymentV1=true`.
 
+Свежая локальная сверка под SDK 11.0.101: C в Release net11.0 без bridge flags прошла с 5911 предупреждениями и 0 ошибок, включая F, O и E транзитивно. В конфигурации C 19 production projects с net11.0 assets. H в Release net11.0 прошла с 0 предупреждений и 0 ошибок; project references отсутствуют, assets найдены в `artifacts/HardwareBridge/BuildCache/obj/HardwareBridge.CSharpCapture/project.assets.json`. Для защищённого Core/X2 и совместной сборки требуется утверждённая HB DLL/SHA и exact deployment tuple. Native/Race — `NotRun`; независимые свидетельства G1–G5 — `EvidenceUnavailable` в отмеченных строках.
+
 На wire/API границе сначала согласовать версию, лимиты и правила отказа, затем подключить reader и активировать writer. Сохранять поддерживаемое чтение архивов и отказ для неизвестной схемы. HB/Core/Studio закрепляют точные совместимые ревизии, capabilities и runtime pins.
+
+Срез Studio `c5bc7a64193b84dd53604c013c5b27826b771450` с локальными правками U3, V1 и COST1 собран SDK 11.0.101. ToolProviders и Integration в Release net11.0 с `--no-restore -p:TargetFramework=net11.0` завершились с 0 предупреждений и 0 ошибок. UIv2 в Release с `--no-restore -p:Platform=x64 -r win-x64` завершился со 154 предупреждениями и 0 ошибок. Все три сборки без bridge flags. Условное тело COST1 под HB SDK сверено статически. [Срез и условия передачи Studio](handoff-studio.md).
