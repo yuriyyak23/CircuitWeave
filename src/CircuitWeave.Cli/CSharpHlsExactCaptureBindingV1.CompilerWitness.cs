@@ -119,17 +119,21 @@ internal sealed class CompilerWitnessReader
     internal void CheckAnalyzerReads(ulong key, string workingDirectory,
         Func<string, long, DateTimeOffset, bool> covered)
     {
-        if (matched?.Actions is not { } actions) return;
-        if (matched.ChildProcessKey != key || !Path.IsPathFullyQualified(workingDirectory))
+        if (matched?.Actions is null || matched.ChildProcessKey != key || !Path.IsPathFullyQualified(workingDirectory))
             throw Invalid("analyzer read scope");
+        var analyzers = matched.Inputs.Where(x => x.Kind == "analyzer").ToLookup(x => x.Sha256, StringComparer.Ordinal);
+        var verified = new HashSet<string>(StringComparer.Ordinal);
         for (int i = 0; i < matched.Callbacks.Length; i++)
         {
-            var callback = matched.Callbacks[i];
-            var input = matched.Inputs.FirstOrDefault(x => x.Kind == "analyzer" && x.Sha256 == callback.AnalyzerSha256);
-            // Multiple paths with identical bytes cannot identify the loaded assembly uniquely.
-            if (input is null || matched.Inputs.Count(x => x.Kind == "analyzer" && x.Sha256 == callback.AnalyzerSha256) != 1 ||
-                !initializeTimes.TryGetValue((matched.ChildPid, i), out var time) ||
-                !covered(Path.GetFullPath(input.RelativePath, workingDirectory), input.ByteLength, time))
+            string digest = matched.Callbacks[i].AnalyzerSha256;
+            if (!initializeTimes.Remove((matched.ChildPid, i), out var time)) throw Invalid("missing initialization");
+            // Initialization events are ordered by generator index. Only the earliest
+            // deadline is needed for generators sharing a single assembly.
+            if (!verified.Add(digest)) continue;
+            var inputs = analyzers[digest];
+            if (inputs.Count() != 1) throw Invalid("ambiguous analyzer input");
+            var input = inputs.First();
+            if (input.ByteLength <= 0 || !covered(Path.GetFullPath(input.RelativePath, workingDirectory), input.ByteLength, time))
                 throw Invalid("missing complete analyzer read before initialization");
         }
     }
@@ -169,7 +173,7 @@ internal sealed class CompilerWitnessReader
                 throw Invalid("event sequence or lifetime");
             if (text.EndsWith(":Initialize:Enter", StringComparison.Ordinal))
             {
-                string ordinal = text[..^17];
+                string ordinal = text.Split(':')[0];
                 if (!int.TryParse(ordinal, out int generator) || !initializeTimes.TryAdd((pid, generator), time))
                     throw Invalid("initialization event identity");
             }
@@ -291,6 +295,6 @@ internal sealed class CompilerWitnessReader
 
     internal void Finish()
     {
-        if (nodes.Count != 0 || eventDigests.Count != 0) throw Invalid("unassigned nodes or events");
+        if (nodes.Count != 0 || eventDigests.Count != 0 || initializeTimes.Count != 0) throw Invalid("unassigned nodes or events");
     }
 }

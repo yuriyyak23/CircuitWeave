@@ -3,9 +3,14 @@
 <a id="h1"></a>
 ## H1 · Утверждённая поставка
 
-G1 `Blocked`. ExecutionV2 подготовлен для первоначальной установки через `provision-execution-v2.ps1`: проверяются principals/signers, подпись governance, защищённый ref, Core/HB commits и deployment pins manifest, selection, SDK directories и invocation. Установщик записывает deployment и signer pins в HKLM64 и не выдаёт admission. На текущей машине ключ ExecutionV2 доступен, значения политики не обнаружены. Установка `NotRun`.
+G1 `Blocked`. ExecutionV2 подготовлен для первоначальной установки через `provision-execution-v2.ps1`: проверяются principals/signers, подпись governance, защищённый ref, Core/HB commits и deployment pins manifest, selection, SDK directories и invocation. Установщик записывает deployment и signer pins в HKLM64 и не выдаёт admission. Повторная сверка HKLM64 ExecutionV2 не обнаружила значений политики. Утверждённые inputs для новой попытки не предоставлены. Установка `NotRun`.
 
 Новый локальный комплект `CW-HC-callbacks-v2-9d79fd6/SHA256SUMS` и `Tools/RoslynWitness/CallbacksV2.sha256` содержит шесть pins. По сравнению с `Tools/RoslynWitness/LocalBuild.sha256` изменены `HardwareBridge.CSharpCapture.dll` и `Microsoft.CodeAnalysis.dll`; четыре остальных файла совпадают. Для G1 требуется независимо утвердить весь новый комплект HC, Core/HB и runtime/manifest/selection/invocation pins, подписанный protected deployment, principals, signer pins и ACL. Для G2 отдельно требуется подтверждение callbacks в фактической попытке. Локальный manifest остаётся идентификатором сборки.
+
+Для новой попытки JobV2.sha256 закрепляет локальный HC CW-HC-job-v2-52d98c3. G1 ждёт утверждённые PrincipalsPath, GovernancePath, SignersPath, независимые GovernanceKeySha256 и CompilerWitnessKeySha256, новый AttemptId от issuer. Governance должен связывать точные commits и pins manifest/selection/SDK directories/invocation с protected refs/heads/master. Администратор проверяет выделенные NTFS-каталоги и ACL inbox/nonceRoot/controlRoot/witnessRoot. Установщик требует PowerShell 7.6 и повышенных прав. Локальный manifest остаётся идентификатором сборки. G2 отдельно подтверждает исходную попытку Actual8080; новая попытка не восстанавливает историческое свидетельство.
+
+Повторная проверка для предложенной попытки подтверждает отсутствие значений и подразделов HKLM64 ExecutionV2. G1 Blocked. ID остаются Proposed, выдачи и резервации нет.
+
 <a id="h2"></a>
 ## H2 · SDK/import closure
 
@@ -16,6 +21,16 @@ Core exact-evaluation reader принимает v2 и v3. v2 сохраняет 
 HB `ItemOperationTrace.Observe` охватывает Update/Remove в item groups проекта и imports, включая активные Choose/conditions. Snapshot markers сохраняют пустые состояния, `VerifyReplay` сверяет imports и итоговые items. Пределы HB — 4096 операций и 65 536 элементов снимков. Операции внутри targets остаются за границей evaluation. Прямой путь `Verify → EvaluateLinuxCaptureAsync → Encode → ReadDiagnostic` статически проверен по graph, manifest, run и index digest. Оба формата сохраняют `Incomplete`.
 
 **H2** Core reader и HB writer статически согласованы. Локальные выборочные результаты на SDK 11.0.101, Release, `--no-restore` без bridge flags: C net11.0 до последнего writer 5911 warnings/0 errors, H 0/0, HG 2/0 (`NU1902`, `NU1903`, Pkcs 8.0.1), HP 0/0. Эти сборки не подтверждают утверждённые SDK/deployment pins. G2 требует независимой проверки точности replay, полноты OS observations и изоляции. Native/race `NotRun`.
+
+### G2 · binding proposal для standalone Actual8080
+
+Предложенные AttemptId 8ad27d92-bdc4-480f-b0fd-2e4c52f7e41d и BuildRunId d2e10ce6b7b3474a1de273158d384ad1 связаны с standalone SDK 11.0.101 и pack 11.0.1 только в плане. Артефакт CW-HC-job-v2-52d98c3/Actual8080-8ad27d92-bdc4-480f-b0fd-2e4c52f7e41d.binding-proposal.json, SHA-256 e9fb0f908528408a1269b0e114089e352ad7bee4f16eda78c7cc6a3650793b29.
+
+Проекция MSBuild Compile с SkipCompilerExecution=true содержит 220 аргументов, 176 refs, 10 analyzers и 9 sources, включая 2 generated. Из 33 локальных кандидатов probes 31 отсутствует. Live evidence для этой проекции отсутствует. Требуются подписанный execution plan, утверждённая машинная политика, новый nonce и live lease. Независимый observer должен подтвердить фактическую closure в исходной попытке.
+
+Финальная standalone proposed опись рядом с binding содержит 4462 pins, 669020304 байта входов и 1012634 байта JSON. SHA-256 JSON 46d349c895d7a318ed03f4c8f1313eb269e28c4d0a19e490f6f3fc9cb74fc378. SHA-256 draft 84af60f6a53c1ca3aac968efba9e50357c04c7a9b634fe55fb9231cdf60e4444. exact-evaluation-v1.schema.json выбран как кандидат нормативного контракта.
+
+G1 остаётся Blocked с пустой машинной политикой. Подписанный план и live lease отсутствуют. Actual evidence остаётся EvidenceUnavailable. Опись и draft сохраняют Proposed статус.
 
 <a id="h3"></a>
 ## H3 · Csc и генераторы
@@ -49,3 +64,19 @@ G1 остаётся Blocked. В HKLM64 ExecutionV2 нет значений по�
 Исторический appcontainer-8080-build-receipt.json имеет CandidateOnly и Execution NotEstablished. SHA-256 журнала 945c383590070fc06cc69dedb0b9f66a5259fd83e11c39f0560a6408eecb195a. Raw ETW, identity и actions исходной попытки отсутствуют. Новая попытка не заменяет исходную. Фактические callback-вызовы и reuse на unchanged Actual8080 остаются неподтверждёнными.
 
 Implemented и ProductionConnected для live diagnostic проверок. CrossProjectIntegrated статически для Core/HP. BuildConfirmed для Core CLI и HP, Release net11.0 --no-restore без bridge flags, предупреждения/ошибки 895/0 и 0/0. Protected H3 и X2 Blocked до G1 и G2. Native/Race NotRun. Владелец G2 independent observer должен предоставить свидетельства исходной попытки с полной трассой, identity, isolation и действиями.
+
+### H1/H3 · новая попытка G2 · Job v2
+
+Core HEAD 4e6a32c9ca4d949e70b73655143a3c668ab4401d, HB HEAD 52d98c36af839df07be8c80cdb97e5ab50f52a86. Локально Core CompilerWitness/KernelTrace, HB CscCaptureHost, ScopedExecutionHost, Build и JobV2.sha256. Original нашёл совпадающий проект и 7 исходников. Timing подключил проверку времени чтения analyzer в Core. Редактор этого раздела сверил G1 и обновил H1/H3.
+
+hc-process-key/v2 связывает выдачу ключа с независимым открытием Job только для QUERY по worker binding и parent. Проверяются ограничения 0x2208, 32 и 4 ГиБ x64, accounting 1/1 до выдачи ключа. Core сверяет чтение байтов одного analyzer по SHA и пути между start и первым Initialize:Enter для каждой assembly. Полный срок жизни Job этим наблюдением не подтверждён.
+
+Новый HC CW-HC-job-v2-52d98c3 закреплён в JobV2.sha256. Изменился только H. BuildConfirmed для C/H/HP/HC, Release net11.0 --no-restore, предупреждения/ошибки 895/0, 0/0, 0/0, 0/0. Implemented и ProductionConnected для диагностического пути. CrossProjectIntegrated статически для Core/HB/HC.
+
+G1 Blocked. В ExecutionV2 нет политики. Для новой попытки нужны утверждённые principals, подписанный deployment, signers, независимые pins ключей, ACL и новый AttemptId. G2 EvidenceUnavailable. Нужны AttemptId, nonce, build run, live lease, approved observer и подписанный aggregate на unchanged Actual8080. Live Job/TID отсутствуют в архиве. Историческая попытка остаётся Execution NotEstablished. Новая попытка не заменяет её. Protected H3 и X2 Blocked. Native/Race NotRun.
+
+### H2 · Actual8080 SDK closure · диагностическая проверка
+
+MSBuild 18.12.4 из SDK 11.0.101 вычислил 7 Compile, 2 Analyzer и 0 AdditionalFiles в исходной папке. Импортируются Core Directory.Build.props и Directory.Packages.props. Изолированный offline restore с отдельным obj завершился NU1008 из-за явной версии Microsoft.Extensions.Logging.Abstractions при включённом CPM. При прежнем расположении ResolveTargetingPackAssets также отказал NETSDK1004 из-за отсутствия assets.
+
+Побайтовая копия проекта и исходников вне дерева Core разрешила зависимости из локального NuGet-кэша. ResolveReferences дал 176 ReferencePath, 10 Analyzer и 7 Compile. Диагностический снимок фиксирует SHA-256 135 файлов из preprocessing, assets, MSBuild и разрешённых входов. Все 7 исходников совпали с историческими pins. Все 186 бинарных зависимостей отличаются. Два analyzer принадлежат SDK, остальные восемь и все 176 references относятся к ref pack. Старый ref pack 11.0.0 отсутствует в проверенных расположениях. Для отдельной попытки требуется утвердить standalone source root, 11.0.101/11.0.1 и сверить closure в той же попытке через SdkImportClosureV1.Verify → ValidateGraphClosure → CSharpHlsSdkImportClosureV1Reader.Read. G2 EvidenceUnavailable для OS probes и target-time Csc. G1/H3/X2 Blocked, Native/Race NotRun.

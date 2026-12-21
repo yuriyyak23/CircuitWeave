@@ -382,7 +382,7 @@ internal static class RamVariantPipelineChecks
                     }
                 }
                 """;
-            (int operations, int transfers, bool projectionAccepted) = Probe(generatedSource);
+            (int operations, int transfers, bool projectionAccepted) = Probe(generatedSource, statements == 4);
             if (statements <= 125 && (operations <= 0 || !projectionAccepted) ||
                 statements == 126 && (operations != 1023 || projectionAccepted) ||
                 statements >= 127 && (operations != -1 || projectionAccepted))
@@ -477,7 +477,7 @@ internal static class RamVariantPipelineChecks
         Console.WriteLine($"A2 latch-write projection checked phase operations={checkedPhaseOperations.Length}, " +
             $"transfers={checkedPhaseTransfers.Length}; 1025-operation/16385-transfer refusals PASS");
 
-        static (int Operations, int Transfers, bool Projected) Probe(string source)
+        static (int Operations, int Transfers, bool Projected) Probe(string source, bool checkMaterializer)
         {
             static string Pin(byte[] value) => Convert.ToHexStringLower(SHA256.HashData(value));
             byte[] bytes = Encoding.UTF8.GetBytes(source);
@@ -522,8 +522,24 @@ internal static class RamVariantPipelineChecks
                 var certificate = (RamWritebackScheduleCertificate)project.Invoke(null,
                     [plan, state, allocation, interval, CancellationToken.None, true, true])!;
                 MethodInfo verify = schedule.GetMethods(BindingFlags.Static | BindingFlags.NonPublic)
-                    .Single(method => method.Name == "Verify" && method.GetParameters().Length == 6);
+                    .Single(method => method.Name == "Verify" && method.GetParameters().Length == 7);
                 verify.Invoke(null, [plan, state, allocation, interval, certificate, CancellationToken.None, true]);
+                MethodInfo pending = schedule.GetMethod("RequirePendingImagePlacement", BindingFlags.Static | BindingFlags.NonPublic)!;
+                var writtenBanks = state.BankLayouts.Where(bank => bank.Accesses.Any(access => access.IsWrite))
+                    .Select(bank => bank.Ordinal).ToHashSet();
+                pending.Invoke(null, [certificate, writtenBanks, CancellationToken.None]);
+                int captureIndex = Array.FindIndex(certificate.Schedule.Assignments.ToArray(), assignment => assignment.OperationId.StartsWith("capture:", StringComparison.Ordinal));
+                if (captureIndex < 0) throw new InvalidOperationException("A2 capture assignment missing.");
+                var changedAssignments = certificate.Schedule.Assignments.SetItem(captureIndex,
+                    certificate.Schedule.Assignments[captureIndex] with { StartCycle = interval });
+                var changedPlacement = certificate with { Schedule = certificate.Schedule with { Assignments = changedAssignments } };
+                try
+                {
+                    pending.Invoke(null, [changedPlacement, writtenBanks, CancellationToken.None]);
+                    throw new InvalidOperationException("A2 accepted a changed pending-image placement.");
+                }
+                catch (TargetInvocationException error) when (error.InnerException is InvalidDataException refusal &&
+                    refusal.Message == "Pending-image placement differs from the physical bank binding.") { }
                 try
                 {
                     verify.Invoke(null, [plan, state, allocation, interval,
@@ -531,13 +547,75 @@ internal static class RamVariantPipelineChecks
                     throw new InvalidOperationException("A2 accepted a changed certificate pin.");
                 }
                 catch (TargetInvocationException error) when (error.InnerException is InvalidDataException refusal &&
-                    refusal.Message == "Writeback certificate differs from the BIR phase placement.") { }
+                        refusal.Message == "Writeback certificate differs from the selected BIR allocation and placement.") { }
+                if (checkMaterializer)
+                    CheckPublicWriteback(request, inputs, bytes);
             }
             catch (TargetInvocationException error) when (error.InnerException?.GetType().Name == "RamWritebackProfileLimitException" &&
                 error.InnerException.Message == "Full BIR writeback exceeds the periodic operation bound.")
             { accepted = false; }
             return (operations.Length, transfers.Length, accepted);
         }
+    }
+
+    private static void CheckPublicWriteback(HardwareMemoryBirRequest request, PinnedRoslynCandidateInputs inputs, byte[] bytes)
+    {
+        string pin = Convert.ToHexStringLower(SHA256.HashData(bytes));
+        using var work = new BoundedManagedWorkScheduler(1);
+        var compiler = new HardwareCompiler(pin, pin, new BoundedRoslynHardwareFrontend(inputs), work,
+            new CircuitWeave.Backend.Circt.ClockedRegisterSystemVerilogEmitter().Emit);
+        var dir = Directory.CreateTempSubdirectory("cw-writeback-placement-");
+        try
+        {
+            var store = new CompilerStageStore(dir.FullName);
+            var parent = compiler.CompileMemoryBirAsync(request, store, stopAfter: CompilerStep.Hwir).GetAwaiter().GetResult();
+            string parentPin = parent.CheckpointSha256 ?? throw new InvalidOperationException("Missing writeback parent.");
+            var candidate = compiler.PipelineFullBirRamWritebackAsync(request, store, parentPin, "dedicated", false).GetAwaiter().GetResult();
+            if (candidate.Certificate is not { } certificate || candidate.CertificateSha256 is not { } certificatePin ||
+                candidate.Result.Candidate is not { } lowered)
+                throw new InvalidOperationException("Full BIR writeback did not produce validated HWIR and certificate.");
+            var replay = compiler.ReplayFullBirRamWritebackAsync(request, store, parentPin, "dedicated", certificatePin,
+                lowered.HwirSha256, false).GetAwaiter().GetResult();
+            if (replay.CertificateSha256 != certificatePin || replay.Certificate?.PlanSha256 != certificate.PlanSha256 ||
+                replay.Result.Candidate?.HwirSha256 != lowered.HwirSha256)
+                throw new InvalidOperationException("Full BIR writeback replay changed its certificate or HWIR.");
+            long writes = store.Metrics.LocalWrites;
+            try
+            {
+                compiler.ReplayFullBirRamWritebackAsync(request, store, parentPin, "dedicated", new string('0', 64),
+                    null, false).GetAwaiter().GetResult();
+                throw new InvalidOperationException("Full BIR writeback accepted a changed certificate pin.");
+            }
+            catch (InvalidDataException error) when (error.Message == "Writeback certificate does not match the retained replay pin.") { }
+            if (store.Metrics.LocalWrites != writes) throw new InvalidOperationException("Refused writeback replay published a checkpoint.");
+            var report = compiler.ExploreRamStructureAsync(request, store, parent.BirCheckpointSha256,
+                search: new(1, 2, 1, 2)).GetAwaiter().GetResult();
+            using (var cancellation = new CancellationTokenSource())
+            {
+                cancellation.Cancel();
+                var cancelled = compiler.ExploreFoldedRamAlternativesWithPrefixAsync(request, store, report,
+                    TimeSpan.FromSeconds(30), cancellation.Token).GetAwaiter().GetResult();
+                if (!cancelled.Cancelled || cancelled.IsComplete || !cancelled.Rows.IsEmpty)
+                    throw new InvalidOperationException("Cancelled folded search returned completed rows.");
+            }
+            var folded = compiler.ExploreFoldedRamAlternativesWithPrefixAsync(request, store, report,
+                TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
+            if (!folded.IsComplete || folded.Cancelled || folded.Rows.IsEmpty ||
+                !folded.Rows.Select(row => row.Selection).SequenceEqual(report.Variants.Select(row => row.Selection)))
+                throw new InvalidOperationException("Folded search did not return the ordered admitted parents.");
+            try
+            {
+                compiler.ExploreFoldedRamAlternativesWithPrefixAsync(request, store,
+                    report with { RequestSha256 = new string('0', 64) }, TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
+                throw new InvalidOperationException("Folded search accepted a changed request pin.");
+            }
+            catch (InvalidDataException error) when (error.Message == "Folded search requires one bounded admitted RAM report.") { }
+            if (folded.Rows.Any(row => row.Disposition != RamFoldedDisposition.UnsupportedLoop || row.ScheduleRefusal is not null))
+                throw new InvalidOperationException("Ineligible header was not rejected by folded search.");
+            Console.WriteLine("A2 folded search rejects ineligible header and preserves cancellation/provenance PASS");
+            Console.WriteLine("A2 public full-BIR writeback materialization and pinned replay PASS");
+        }
+        finally { dir.Delete(true); }
     }
 
     private sealed class PhaseTransferOverlay(IRamTransactionState inner,

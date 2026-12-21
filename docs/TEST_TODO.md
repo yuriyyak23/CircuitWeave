@@ -1157,3 +1157,61 @@ Core HEAD `8c67871e7fb2511f8c65b8dbfee378be3fda8d47`. В `RamVariantPipelineChec
 | 127 / 128 | недоступны | недоступны | Extractor отклонил phase dataflow по operation bound |
 
 `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --ram-straight-projection` — PASS, exit 0 после исправления классификации отказа. Первый запуск расширенного probe завершился FAIL на ожидаемом исключении extractor, промежуточный compile получил CS0136, исправлен. Проверяются точный тип и причина отказа Project. Порог periodic operations включает служебные фазовые строки. Число transfers в этой серии остаётся 18. Связная граница 16384 transfers и передача verified plan в materializer остаются NotRun, владелец Core Architecture QA. Production не изменён.
+
+## U1/G4 · Workspace и root admission · NotRun
+
+UIv2 Release x64 win-x64, два root под одним pinned Graph v2/HWIR manifest, с сохранёнными tabs, source и bindings. Проверить отмену чтения lease до наблюдения, конфликт digest lease и позднюю отмену при доставке отказа, затем тот же отказ после superseding ticket. Last-good сохраняет Session, bindings и документы. Только владелец текущего ticket помечает состояние stale по наблюдённому отказу, superseded не меняет новую публикацию. Проверить также отмену и конфликт при ordinary OpenAsync и переключении root.
+
+## R2 · RAM reopen · exact record и request · NotRun
+
+UIv2 Release x64 win-x64, утверждённые SDK/runtime pins, живая HB authority, pinned receipt v5–v9 и BIR. Подменить request.json или variant.cw-ram после выбора и до reopen. Ожидается отказ до HB reacquire. Подменить record при задержке HB. Ожидается отказ после reacquire, без передачи BIR для запуска. Сверить отмену и успешный reopen с точными record/request/capture/snapshot/retention/checkpoint pins и сохранением last-good при отказе. Protected ResumeApprovedAsync вне этого сценария.
+
+## QA · A2 проверка передачи placement · 22.12.2026
+
+Core HEAD `4e6a32c9ca4d949e70b73655143a3c668ab4401d`. В `RamVariantPipelineChecks.cs` для каждой принятой связной BIR-проекции выполняются allocation-aware Verify и RequirePendingImagePlacement с набором записываемых банков. Изменённый PlanSha256 и сдвинутый capture отвергаются с точными причинами. На 1015 phase operations проверка проходит, на 1023 срабатывает periodic operation bound, на 127/128 statements extractor отказывает раньше. Transfers в этих fixtures равны 18.
+
+`dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --ram-straight-projection` — PASS, exit 0. Отдельные verifier limits и SearchExhausted также PASS. Первый вариант проверки изменённого pin ожидал сообщение другой перегрузки, ожидание исправлено.
+
+Полный materializer и связная граница 16384 transfers остаются NotRun. Для первого Core Architecture QA требуется поддерживаемый маршрут до HWIR с verified placement, для второго Core Architecture QA требуется исходник, дающий соответствующий связный inventory через extractor. SEM1 полный alias/effect interpreter↔HWIR replay остаётся NotRun, владелец Core Frontend/Semantics QA. Независимое G5 — EvidenceUnavailable. Production не изменён в этой QA правке, WinUI исключён.
+
+### H2/H3 G2 · Job v2 и analyzer reads · NotRun
+
+Windows x64, SDK 11.0.101, Release net11.0, утверждённые G1 principals, LPAC, ETW и независимый signer. Отдельная попытка unchanged Actual8080, pins и proposed identity по [hc-job](roadmap/RepairPlan/handoff-core-hb.md#hc-job). До запуска утвердить фактические SDK/import, analyzer, reference и generated pins. Проверить именованный Job с query-only observer, флагами 0x2208, 32 процессами, 4 GiB, accounting 1/1/0. При чужом Job, уже существующем имени, недоступном QUERY, подмене reservation, PID/FILETIME, breakaway, иных limits, лишнем процессе или отмене ожидается отказ до выдачи ключа. Закрытие worker после выдачи не должно оставлять Job открытым наблюдателем. При чтениях analyzer до start, после Initialize, с разрывом, чужим process key или неоднозначным путём исключить подтверждение. Несколько генераторов одной assembly требуют покрытия до первого Initialize. Сопоставить вызовы без файлов и reuse по TID, подтвердить неизменность источников и отсутствие admission без подписанного полного комплекта. Native/Race NotRun.
+
+## QA · SEM1 aliased helper receivers · 22.12.2026
+
+Core HEAD `4e6a32c9ca4d949e70b73655143a3c668ab4401d`. `Sem1ConditionalHelperChecks.cs` проверяет одинаковый и раздельные receiver objects двух ветвей. Для for/while и count 0,1,2,5,10 oracle учитывает общий accumulator при alias. Штатные extraction, interpreter и compiled HWIR сверяются с oracle по результату и банкам, с stalls, reset/replay и проверкой неизменности входов.
+
+`dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --sem1-conditional-helpers` — PASS, exit 0. Перед запуском проверены 12 транзитивных project references, WinUI отсутствует. Это покрытие alias receiver при disjoint RAM inputs. Alias входных RAM-банков и полный набор effect-ordering сценариев не подтверждены. Packed source-order проверки описаны выше. Core Frontend/Semantics QA владеет оставшейся матрицей, независимый qualifier владеет G5 EvidenceUnavailable.
+
+## COST1 · UUID исходного Retain/Replace · NotRun
+
+UIv2 Release x64 win-x64 с утверждёнными HB DLL/SHA, runtime pins и live authority. Сделать два вызова с одинаковым request, проверить разные UUID. При повторном чтении измерения исходного lease проверить тот же UUID, reviewed/confirmed project/snapshot/capture/graph и generation/ledger, request, runtime и исход операции. Проверить stale authority, отмену, конфликт и неподтверждённый commit. UI показывает длительность и UUID только при подтверждённом совпадении pins и доставке lease. Сквозная серия требует selection/stage и applied policy после R1/R2.
+
+### QA · A2 public materializer и pinned replay
+
+Core HEAD `4e6a32c9ca4d949e70b73655143a3c668ab4401d`. Дополнен `RamVariantPipelineChecks.cs`. На связном latch fixture штатная компиляция создаёт parent HWIR, PipelineFullBirRamWritebackAsync материализует validated HWIR и certificate, ReplayFullBirRamWritebackAsync проверяет точные certificate/HWIR pins. Подмена certificate отклоняется без записи checkpoint.
+
+`dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --ram-straight-projection` — PASS, exit 0. Public materializer подтверждён для dedicated, 47 phase operations и 18 transfers. Связная граница 16384 transfers и публичное распространение ProfileLimitRefused/SearchExhausted остаются NotRun. Core Architecture QA владеет граничным исходником и поисковыми fixtures. Полный suite не запускался.
+
+## P2 · applied-run/v1 и typed preflight · NotRun
+
+UIv2 Release x64 win-x64 и подготовленные Core sidecars с независимыми pins. Проверить границы 65536/65537 байт для envelope/session/result, duplicate fields, неверные request/session/result/decision/isolation/inventory pins и отсутствие обязательных lock/qualification pins. Все расхождения дают refusal. Проверить LegacyStrict и отказ explicit Prototype/Engineering/Qualification в StudioRoot и HardwareSourceExportDialog. Ожидается local preflight с effectiveMode=null, publication/verification NotRun, без запуска producer. Устаревший RAM ticket не заменяет сообщение текущего. Позитивный production applied-run ждёт P1.
+
+### QA · A2 folded search negative path
+
+На том же Core HEAD `4e6a32c9ca4d949e70b73655143a3c668ab4401d` публичный ExploreFoldedRamAlternativesWithPrefixAsync возвращает ordered UnsupportedLoop для fixture с неeligible header. Отмена до старта возвращает пустой cancelled prefix, изменённый request pin отклоняется. Положительный folded route и ProfileLimitRefused/SearchExhausted на нём остаются NotRun. Владелец Core Architecture QA. Повторный адресный запуск --ram-straight-projection с командой выше PASS, exit 0.
+
+### H2/H3 G2 · Actual8080 standalone в одном интервале · NotRun
+
+Windows x64, MSBuild 18.12.4, SDK 11.0.101, ref pack 11.0.1, Release net11.0, HC/HP/H/C по hc-job и входы по [binding proposal](roadmap/RepairPlan/handoff-core-hb.md#actual8080-binding-proposal). После утверждения сопоставить resolution и pinned runtime images, отрицательные пробы Open с kernel status и Csc target-time input inventory в том же issued attempt, nonce и lease. Проверить отказ при недостающей или противоречивой OS-пробе, другом resolver image, смене pack, несовпадении generated input или evidence от другой попытки. Ровно 176 references, 10 analyzers и 9 sources относятся к диагностической проекции. Сверить любые дополнительные inputs из утверждённых targets по manifest, receipt и успешным OS reads. Native/Race NotRun.
+
+## U2 · scalar Host result → UIv2 admission · NotRun
+
+UIv2 Release x64 win-x64, обычный Core CompilationResult/v1, pinned request/producer/response/manifest и atomic receipt. Проверить совпадающий Host inventory и по одному изменить относительный путь, длину или SHA артефакта при том же manifest pin в typed handoff. Для recovered receipt проверить конфликт authenticated commit request/manifest/response. Ожидается отказ до выдачи PreparedScalarPublication, с сохранением last-good. Для согласованных pins проверить одноразовый Consume, отмену и конфликт lease до PublishAccepted. Protected ResumeApprovedAsync вне сценария.
+
+### QA · SEM1 shared RAM read/write replay
+
+Core HEAD `4e6a32c9ca4d949e70b73655143a3c668ab4401d`. `Sem1ConditionalHelperChecks.cs` дополнен записью state после helper и режимами AllSameStorage/Disjoint. Oracle читает актуальное значение общей памяти на каждой итерации. Проверяются один/два физических банка, результат и содержимое после interpreter/HWIR, stalls и reset. Отдельно варьируется alias receiver objects и for/while.
+
+`dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --sem1-conditional-helpers` — PASS, exit 0. Прежняя отметка о неподтверждённом RAM alias уточнена этим прогоном. Полная матрица порядка эффектов и частичных ExplicitGroups остаётся NotRun, Core Frontend/Semantics QA. Независимое G5 — EvidenceUnavailable.

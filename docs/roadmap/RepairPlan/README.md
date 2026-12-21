@@ -4,9 +4,9 @@
 
 | Репозиторий | HEAD на момент сверки | Значимые локальные изменения |
 |---|---|---|
-| Core | 8c67871e7fb2511f8c65b8dbfee378be3fda8d47 | Локально KernelTrace, план, журналы и TEST_TODO |
-| Studio | 6f5b8d9fc26da9a686cdfec1b299848a6c8acde0 | Параллельная правка ToolProviders/CSharpHlsReopenedStage.cs |
-| HB | 9d79fd6311023cb027579dee3f42ffd051d374ed | Локально ScopedExecutionEtw/Sources/CompilerKey, Build.ps1, README и CallbacksV2.sha256 |
+| Core | 4e6a32c9ca4d949e70b73655143a3c668ab4401d | Локально CompilerWitness, KernelTrace, план, журналы и TEST_TODO, параллельный QA |
+| Studio | 577d68a8e3878f578f328fce99f96ddce4bccf54 | Параллельная правка UIv2 |
+| HB | 52d98c36af839df07be8c80cdb97e5ab50f52a86 | Локально CscCaptureHost, ScopedExecutionHost, Build.ps1, README и JobV2.sha256 |
 
 HEAD фиксируют координаты чтения. Утверждённая поставка закрепляет отдельно проверенные DLL, CLI и launcher.
 
@@ -40,7 +40,7 @@ HEAD фиксируют координаты чтения. Утверждённ�
 |---|---|---|---|---|---|
 | H1 | Проверки pins | HB deployment | Blocked | H | G1 → H3, R1, X2 |
 | H2 | SDK resolution, negative probes, runtime и повторная сверка ETW files/images | Verify → ScopedExecutionEtw.Project → CheckIntervalIndex → ReviewKernelTraces | ReaderReady и WriterReady, совместимость прежних графов | C, H, HG, HP | Независимый observer подтверждает покрытие resolver и OS на approved SDK → G2/H3 |
-| H3 | Ключ ETW для приостановленного HC, actions v2, runtime v3 и подпись v4 | RunCompiler → RunWitnessed, MatchSamples и Core ReviewExecution | ReaderReady и WriterReady для diagnostic, protected Blocked | H, HP, C, HC callbacks v2 | G1 deployment, G2 независимый observer, подписанная попытка unchanged Actual8080 → X2 |
+| H3 | Ключ ETW после проверки Job, чтения analyzer до Initialize, actions v2, runtime v3 и подпись v4 | RunCompiler → RunWitnessed, MatchSamples и Core ReviewExecution | ReaderReady и WriterReady для diagnostic, protected Blocked | H, HP, C, HC callbacks v2 | G1 deployment, G2 независимый observer, подписанная попытка unchanged Actual8080 → X2 |
 | P1 | Typed refusal | Core refusal | Applied writer открыт | C | Core: isolation receipt и atomic applied-run → P2 |
 | P2 | Bounded reader | LegacyStrict и отказ explicit | Explicit Blocked | S, UI | Studio/Core: P1, lock и независимое решение → U3, V3 |
 | R1 | Retention и lease | Core/HB SDK route | Protected Blocked | H, O | Core/HB: live authority, restart/GC → X2, COST1 |
@@ -73,7 +73,7 @@ HEAD фиксируют координаты чтения. Утверждённ�
 <a id="build"></a>
 ## Выборочные сборки и границы
 
-H2/H3 на указанных HEAD с локальными изменениями. SDK 11.0.101, Release net11.0, --no-restore без bridge flags. Проверены транзитивные ссылки и assets C/H/HP. Последняя выборочная сборка C 895 предупреждений и 0 ошибок, HP 0/0. Предыдущие H 0/0 и HC 0/0 сохранены. HC win-x64 использует локальные reference assemblies и H, подавлен RSEXPERIMENTAL006. Все шесть файлов совпали с CallbacksV2.sha256. Предыдущий HC сохранён с LocalBuild.sha256. G1/G2 и live X2 Blocked. [Передача G2](handoff-core-hb.md#hc-threads).
+H2/H3 на указанных HEAD с локальными изменениями. SDK 11.0.101, Release net11.0, --no-restore без bridge flags. Проверены транзитивные ссылки и assets C/H/HP. Последняя выборочная сборка C 895 предупреждений и 0 ошибок, HP 0/0, H 0/0 и HC 0/0. HC win-x64 использует локальные reference assemblies и H, подавлен RSEXPERIMENTAL006. Все шесть файлов совпали с JobV2.sha256. Предыдущие комплекты сохранены с LocalBuild.sha256 и CallbacksV2.sha256. G1/G2 и live X2 Blocked. [Передача G2](handoff-core-hb.md#hc-job).
 
 HC собран дважды в разных каталогах с одинаковыми SHA-256 шести файлов по HB Tools/RoslynWitness/LocalBuild.sha256. Release net11.0 win-x64, 0 предупреждений и 0 ошибок с подавлением RSEXPERIMENTAL006. Локальный unsigned witness не даёт admission.
 
@@ -83,7 +83,7 @@ SDK Core/Studio — 11.0.101. Последние локальные резуль
 |---|---|
 | C | `src/CircuitWeave.Cli/CircuitWeave.Cli.csproj`, net11.0 без bridge flags |
 | H | `Compilers/HybridCPU_Compiler/HardwareBridge/CSharpCapture/HardwareBridge.CSharpCapture.csproj` от корня репозитория HybridCPU Compilers |
-| HC | `C:/Users/Yuriy/Desktop/CW-HC-callbacks-v2-9d79fd6/Witness.proj`, Release net11.0 --no-restore, локальные reference assemblies 11.0.1, Roslyn a8dd230136b9707f97901fe1ace580a8f8e5eaa5 и H |
+| HC | `C:/Users/Yuriy/Desktop/CW-HC-job-v2-52d98c3/Witness.proj`, Release net11.0 --no-restore, локальные reference assemblies 11.0.1, Roslyn a8dd230136b9707f97901fe1ace580a8f8e5eaa5 и H |
 | HG | `Compilers/HybridCPU_Compiler/HardwareBridge/HWIR/EvaluatedProjectGraph/EvaluatedProjectGraph.csproj` от корня репозитория HybridCPU Compilers, production-производитель SDK closure для H2 |
 | HP | `Compilers/HybridCPU_Compiler/HardwareBridge/HWIR/EvaluatedProjectGraph/TaskTimeObserver/CscLaunchProbe/CscLaunchProbe.csproj` от корня репозитория HybridCPU Compilers, production observer H2/H3, net11.0, ссылка только на H, TraceEvent 3.0.2 |
 | O | `src/CircuitWeave.Orchestration/CircuitWeave.Orchestration.csproj`, net11.0 |

@@ -11,3 +11,5 @@
 `ResumeApprovedAsync` → `ReopenCoreAsync` проверяет input identity, retention и живой lease. Core сверяет неизвестный Advance до Release, который сам может продвинуть ledger. Перед выдачей receipt проверяются отмена и срок последней аренды после Release. Подключение к штатной публикации resumed result ждёт точный typed результат X2 и G4. Неизвестный исход удерживает исходную попытку для сверки в текущей сессии, без повторного CAS. Для допуска нужны точный receipt, live lease и одноразовый claim. Удержание исходной физической попытки и допуск UI описаны в [U3](05-workspace.md#u3).
 
 Владельцы Core Orchestration/CLI и HB Capture. Активная защищённая цепочка требует [G1–G3](README.md#gates).
+
+Studio `TryReadRetainedRamResumeInputsAsync` сверяет SHA-256 запроса и pin записи до обращения к HB за authoritative checkpoint, затем повторно сверяет запись. Сохраняет request/snapshot origin для exact replay. При изменении записи или запроса возвращает отказ. Защищённый resume остаётся заблокирован до X2, live authority/lease и G4.

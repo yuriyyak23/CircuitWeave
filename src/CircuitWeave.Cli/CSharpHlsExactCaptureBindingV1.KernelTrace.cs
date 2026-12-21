@@ -54,15 +54,17 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                 outputRead = true;
         }
         if (!requestRead || !outputRead) throw new InvalidDataException("Missing HC request or output read.");
-        if (kernel.WitnessStarts is { } starts && starts.TryGetValue(child.Pid, out var witnessStart))
+        if (kernel.WitnessStarts is { } timeline)
         {
+            var witnessStart = timeline[child.Pid];
+            var reads = kernel.Files.Where(f => f.Status == 0 && f.Request.Key == child.Key &&
+                f.Request.Operation == "Read" && f.Information > 0 && f.Request.Time >= witnessStart)
+                .ToLookup(f => f.Request.Path, StringComparer.OrdinalIgnoreCase);
             witness.CheckAnalyzerReads(child.Key, start.GetProperty("workingDirectory").GetString()!,
                 (path, length, deadline) =>
                 {
                     long prefix = 0;
-                    foreach (var file in kernel.Files.Where(f => f.Status == 0 && f.Request.Key == child.Key &&
-                        f.Request.Operation == "Read" && f.Request.Time >= witnessStart && f.Time <= deadline &&
-                        string.Equals(f.Request.Path, path, StringComparison.OrdinalIgnoreCase)).OrderBy(f => f.Request.Offset))
+                    foreach (var file in reads[path].Where(f => f.Time <= deadline).OrderBy(f => f.Request.Offset))
                     {
                         long offset = file.Request.Offset;
                         if (offset < 0 || offset > prefix || offset > length || file.Information > (ulong)(length - offset))

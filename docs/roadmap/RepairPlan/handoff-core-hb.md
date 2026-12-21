@@ -195,3 +195,71 @@ Core `8c67871e7fb2511f8c65b8dbfee378be3fda8d47`. Генератор latch fixtur
 
 ### H3 · hc-process-key/v2 · ReaderReady
 HP RequireCompilerJob и KeyFrame собраны до подключения named Job. HP 0/0 Release net11.0 --no-restore. Только query handle до выдачи ключа. Отказ при отсутствии объекта, неверном составе или лимитах. Новый launcher требует согласованные H/HP.
+
+### QA · A2 placement handoff · 22.12.2026
+
+Core `4e6a32c9ca4d949e70b73655143a3c668ab4401d`. Связные extracted BIR/CFG/SSA/allocation fixtures проходят Create → Verify → RequirePendingImagePlacement; изменённые pin и capture отклонены. Адресный `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --ram-straight-projection` — PASS, exit 0. При 1015 phase operations Project принят, при 1023 отказ по periodic operation bound. Transfers равны 18. Передача в фактический materializer и связная граница 16384 transfers — NotRun, Core Architecture QA. Полный SEM1 alias/effect runtime replay — NotRun, Core Frontend/Semantics QA. Подробности в TEST_TODO.md.
+
+<a id="hc-job"></a>
+### G2 H2/H3 · hc-process-key/v2 · WriterReady
+
+Редактор Core/HB. Во время работы HEAD изменились. Сборочный срез Core 4e6a32c9ca4d949e70b73655143a3c668ab4401d, локально ExactCaptureBindingV1.CompilerWitness/KernelTrace и документы, параллельные QA и Studio. HB 52d98c36af839df07be8c80cdb97e5ab50f52a86, локально CscCaptureHost.cs, ScopedExecutionHost.cs, Tools/RoslynWitness/{Build.ps1,README.md,JobV2.sha256}. В этом HEAD уже находятся ScopedExecutionJob, изменения CompilerKey и csproj. Studio 577d68a8e3878f578f328fce99f96ddce4bccf54 с параллельными UIv2/ToolProviders. original сверил исторические входы, timing подключил проверку analyzer в Core, g1check проверил G1 и обновил фазу.
+
+**Implemented и ProductionConnected** в диагностическом профиле. RunCompiler → BoundLaunch → RunWitnessed → CompilerJob.CreateObserved. Имя нового Job вычисляется обеими сторонами по issued/governance/worker binding и PID/FILETIME родителя. Отказ при существующем объекте. WitnessSourceSid получает JOB_OBJECT_QUERY. OfferCompilerKey → RequireCompilerJob независимо сверяет членство того же PID/FILETIME, flags 0x2208, 32 процесса, 4 GiB x64, accounting total=active=1 и terminated=0. Query handle закрывается до выдачи ключа. Канал v2 сохраняет 40 байт и deadline до 30 секунд. Live Job/TID не восстанавливаются по runtime/v3.
+
+Core ReviewExecution → ReviewEvents → CheckWitnessAccess → CheckAnalyzerReads связывает SHA и единственный путь analyzer с полным диапазоном успешных чтений HC в промежутке от start до первого Initialize:Enter для этой assembly. Неоднозначный путь или неполный диапазон исключают подтверждение. События HC по-прежнему зависят от инструментированного компилятора. Проверка не гарантирует полноту всех OS events и произвольных transforms. Схемы архива прежние.
+
+**CrossProjectIntegrated** статически для Core/HB/HC. **BuildConfirmed** SDK 11.0.101 Release net11.0 --no-restore без bridge flags после повторной сверки references и assets. C 895/0 DLL 013750e04d68e70c1d2c2b8efa775727993b5ed9ea5ccbfd32a910c54ec4393b. H 0/0 DLL 391700ca70752cb7dbd874b5bde7c41cf9ac66c74e1c0f6ebcb5f6eec41bc367. HP 0/0 DLL ba0fd8ad1d4d1796caf26d963344f07826431f6a3f10f2eccfa51f2f45ea1189, exe 9597afa8879aba1e0cf6572f07c0fdaf91f361396f795cdae748950812bb79b5. HC 0/0 win-x64, 6/6 JobV2.sha256, предыдущие комплекты сохранены.
+
+### G2 · новая попытка Actual8080 · Proposed
+
+AttemptId 8ad27d92-bdc4-480f-b0fd-2e4c52f7e41d и BuildRunId d2e10ce6b7b3474a1de273158d384ad1 предложены для плана. Выдачи, резервации, nonce и запуска не было. Локальная опись C:/Users/Yuriy/Desktop/CW-HC-job-v2-52d98c3/Actual8080-8ad27d92-bdc4-480f-b0fd-2e4c52f7e41d.inventory.json SHA-256 7aaf1cf548e032af1ffffd04c29b2c0a2bf5c272e6f8a983ca188626afdb5ee3. Не передавать её как signed plan или evaluated manifest. В TempEnv/ci-status-verify-20261214/actual8080-fixture совпали проект и семь исходников. На диске также Cpu.cwtemplate.json. Влияние на evaluation и два generated-msbuild файла требуют наблюдения. При сравнении с appcontainer-8080-csc-inputs.json отличаются 10/10 analyzer и 176/176 reference pins для путей SDK 11.0.101 / ref 11.0.1 вместо 11.0.100 / 11.0.0. Это сравнение кандидатов до evaluation.
+
+**Blocked**. G1 deployment owner должен утвердить точные production pins с защищёнными refs, principals, signer keys и ACL. HKLM64 ExecutionV2 без политики. G2 controller и issuer должны утвердить фактический closure, подписать execution-plan/v1 и выдать отдельную попытку с новым nonce. Далее broker резервирует попытку, независимый observer собирает события под lease и предоставляет подписанный aggregate. Protected H3 → X2 Blocked. Native/Race NotRun. EvidenceUnavailable.
+
+### QA · SEM1 receiver alias replay · 22.12.2026
+
+Core `4e6a32c9ca4d949e70b73655143a3c668ab4401d`. `Sem1ConditionalHelperChecks.cs` расширен общим receiver для двух ветвей. Interpreter/HWIR и oracle согласованы для for/while, count 0/1/2/5/10, stalls и reset. Адресный `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --sem1-conditional-helpers` — PASS, exit 0. RAM inputs disjoint. Полная alias/effect матрица остаётся у Core Frontend/Semantics QA, независимое G5 ожидает отдельные свидетельства.
+
+### QA · A2 public materializer
+
+Core `4e6a32c9ca4d949e70b73655143a3c668ab4401d`. Dedicated full-BIR pipeline и pinned HWIR/certificate replay прошли, подмена certificate отказала без checkpoint write. Адресный `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --ram-straight-projection` — PASS, exit 0. Граница 16384 связных transfers и public typed search refusals — NotRun, Core Architecture QA.
+
+<a id="actual8080-sdk-closure"></a>
+### G2 H2 · Actual8080 SDK closure · Proposed
+
+Core 4e6a32c9ca4d949e70b73655143a3c668ab4401d, HB 52d98c36af839df07be8c80cdb97e5ab50f52a86. Локально фаза и журнал. Production-ветка SdkImportClosureV1.Verify → ValidateGraphClosure → CSharpHlsSdkImportClosureV1Reader.Read. Форматы без изменений. Диагностический Actual8080-standalone-closure.json в CW-HC-job-v2-52d98c3, SHA-256 9d637885ab94cc28ea39ab3c2090b16c0a803fad609dac761cc29c0d6e4a127a. AttemptId из hc-job остаётся Proposed. MSBuild 18.12.4, SDK 11.0.101, ref pack 11.0.1, Release net11.0. Оригинальный путь fixture наследует CPM и получает NU1008. Standalone copy с тем же SHA проекта и семи исходников дала 135 imports включая проект, 10 analyzer, 176 reference, 0 AdditionalFiles. Хеши всех 186 бинарных входов отличаются от прежнего SDK/ref pack. Cpu.cwtemplate.json не попал в AdditionalFiles. Отдельно нужны generated MSBuild inputs, SDK resolver и OS negative probes той же попытки. original сверил исторические пути и кэши, g1check проверил G1 и обновил H1.
+
+BuildConfirmed относится к ранее собранному срезу hc-job. Production код в этом проходе не менялся. Выполнены MSBuild evaluation, preprocessing, GenerateRestoreGraphFile и ResolveReferences без компиляции, а также offline restore в диагностической области. G1 Blocked без подписанного deployment, G2 EvidenceUnavailable без approved evaluation и live closure evidence. Владелец G1 утверждает deployment tuple и фактический source root. Independent observer H2 собирает closure, включая resolver и отрицательные пробы, связывает с Csc inputs по identity новой попытки. H3 и X2 зависят от результата. Native/Race NotRun.
+
+### QA · A2 folded search negative path
+
+На том же Core HEAD `4e6a32c9ca4d949e70b73655143a3c668ab4401d` публичный ExploreFoldedRamAlternativesWithPrefixAsync возвращает ordered UnsupportedLoop для fixture с неeligible header. Отмена до старта возвращает пустой cancelled prefix, изменённый request pin отклоняется. Положительный folded route и ProfileLimitRefused/SearchExhausted на нём остаются NotRun. Владелец Core Architecture QA. Повторный адресный запуск --ram-straight-projection с командой выше PASS, exit 0.
+
+<a id="actual8080-binding-proposal"></a>
+### G2 H2/H3 · Actual8080 · Proposed
+
+Core 4e6a32c9ca4d949e70b73655143a3c668ab4401d, HB 52d98c36af839df07be8c80cdb97e5ab50f52a86. Локально фаза, журнал и TEST_TODO поверх ранее зафиксированных правок. original сверил цепочку выдачи и чтения evidence. g1check проверил G1 и обновил фазу. Схемы и production-код сохранены.
+
+AttemptId 8ad27d92-bdc4-480f-b0fd-2e4c52f7e41d и BuildRunId d2e10ce6b7b3474a1de273158d384ad1 связаны с standalone source root и диагностическим closure в Actual8080-8ad27d92-bdc4-480f-b0fd-2e4c52f7e41d.binding-proposal.json, SHA-256 e9fb0f908528408a1269b0e114089e352ad7bee4f16eda78c7cc6a3650793b29. Артефакт в C:/Users/Yuriy/Desktop/CW-HC-job-v2-52d98c3. Повторно сверены 135 файлов preprocessing, assets и все 193 прежних входа. MSBuild 18.12.4, SDK 11.0.101, ref pack 11.0.1, Release net11.0. Compile с SkipCompilerExecution=true, ProvideCommandLineArgs=true, UseSharedCompilation=false дал проекцию 220 аргументов и точное покрытие 176 references, 10 analyzers, 9 Compile, включая два generated MSBuild files. AdditionalFiles и AnalyzerConfigFiles пусты в данном проходе. Фактический target-time input capture может добавить материалы через утверждённые targets, его сверяют отдельно.
+
+В описи четыре pin resolver/pack candidates и 33 локальных кандидата на файловые пробы, из них 31 путь отсутствует. Локальная доступность не выражает результат OS-пробы во время evaluation. Production SdkImportClosureV1.Verify → ScopedExecutionEtw.Project → CheckObserverInventory/ReviewKernelTraces требует наблюдённый evaluator key, интервал, resolver/runtime images и завершённые Open/Enumerate с результатами и inventory pins. В том же observer interval RunCompiler → RunWitnessed → MatchSamples → RequireInputReads → Core ReviewExecution связывает Csc response и consumed inputs с ChildProcessKey и capture receipt. Лимиты production 65536 probe rows и 16 МиБ observer index. Closure, проекция и proposal не подписаны, nonce не выдан.
+
+G1 Blocked. В HKLM64 ExecutionV2 отсутствуют значения и subkeys. Governance должен предоставить утверждённый deployment tuple, signer pins, ACL и independent manifest pins. Controller/issuer должны выдать подписанную попытку с точным standalone root и новым nonce. Broker и independent observer связывают lease, resolver, OS traces и Csc evidence в одном запуске. G2 EvidenceUnavailable для live resolver, negative probes и Csc. H3/X2 Blocked, Native/Race NotRun. BuildConfirmed и статически CrossProjectIntegrated относятся к предыдущему диагностическому комплекту hc-job.
+
+### QA · SEM1 shared RAM read/write replay
+
+Core HEAD `4e6a32c9ca4d949e70b73655143a3c668ab4401d`. `Sem1ConditionalHelperChecks.cs` дополнен записью state после helper и режимами AllSameStorage/Disjoint. Oracle читает актуальное значение общей памяти на каждой итерации. Проверяются один/два физических банка, результат и содержимое после interpreter/HWIR, stalls и reset. Отдельно варьируется alias receiver objects и for/while.
+
+`dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --sem1-conditional-helpers` — PASS, exit 0. Прежняя отметка о неподтверждённом RAM alias уточнена этим прогоном. Полная матрица порядка эффектов и частичных ExplicitGroups остаётся NotRun, Core Frontend/Semantics QA. Независимое G5 — EvidenceUnavailable.
+
+<a id="actual8080-manifest-plan"></a>
+### G2 H2 · Actual8080 manifest и issuance · Proposed
+
+Core 4e6a32c9ca4d949e70b73655143a3c668ab4401d, HB 52d98c36af839df07be8c80cdb97e5ab50f52a86. Локально фаза и handoff поверх текущих правок. g1check проверил G1 и обновил фазу. Production-код и схемы сохранены.
+
+Для 8ad27d92-bdc4-480f-b0fd-2e4c52f7e41d / d2e10ce6b7b3474a1de273158d384ad1 в CW-HC-job-v2-52d98c3 подготовлены manifest-candidate.json и plan-draft.json с префиксом Actual8080-<AttemptId>. Manifest SHA-256 46d349c895d7a318ed03f4c8f1313eb269e28c4d0a19e490f6f3fc9cb74fc378, 4462 уникальных путей, 669020304 байта входов и 1012634 байта JSON. Полное файловое перечисление SDK 11.0.101 повторно сверено с manifest по пути и размеру. SHA standalone closure и известных входов проверены при построении. Включены 11.0.1 ref/runtime, локальный HG, HC и probe, NuGet package files с архивом и sidecar. Кандидат contractPath — exact-evaluation-v1.schema.json. Результат Open/Verify и точный перечень загруженных модулей ждут исполнения под утверждёнными pins. Globals Release, net11.0, EnableInternalTestHooks=false.
+
+Draft SHA-256 84af60f6a53c1ca3aac968efba9e50357c04c7a9b634fe55fb9231cdf60e4444. ManifestSha256, identity и локальные HC/probe pins закреплены. Пусты UTC окно, ExecutorPath/SHA, EnvironmentSha256, BaselineSha256, Owner, SessionSha256, SelectionSha256, AppContainerSid, RawRoot и EvidenceRoot. Controller заполняет по approved deployment, подписывает exact UTF-8 plan, issuer через --issue-scoped-hls выдаёт случайный nonce. Broker резервирует nonce, независимый collector через --telemetry-index-v1 начинает observation до evaluator и Csc. После этого Scope/Interval и Core ReviewExecution сверяют raw ETW, resolver, отрицательные пробы, target-time Csc и HC witness одной попытки. Подписанный inbox ограничен 96 КиБ, payload до 64 КиБ.
+
+G1 Blocked, HKLM64 ExecutionV2 без значений и подразделов. Владелец G1 утверждает deployment, manifest/selection/invocation и независимые pins ключей. Controller и issuer предоставляют подписанный план и issued receipt. Без них resolver, отрицательные OS-пробы и фактические Csc inputs остаются EvidenceUnavailable для H2/H3/X2. BuildConfirmed и CrossProjectIntegrated относятся к предыдущему диагностическому комплекту. Native/Race NotRun.

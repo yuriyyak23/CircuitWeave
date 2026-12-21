@@ -5,10 +5,12 @@
 
 `StudioWorkspaceLoader.OpenCoreAsync` проверяет artifact/Graph и pinned HWIR. `WorkspaceLoadCoordinator.PrepareAsync` готовит bindings и выбранный root. `PublicationCommitLease.AcquireAsync` удерживает проверенные manifest и артефакты через `StudioPublicationFiles.HoldAsync`. Затем `StudioRoot` вызывает `AcceptedWorkspaceState.TryAccept` и публикует состояние после claim. Проверяются ticket, identity, revision и отмена. Stale, отмена или отказ сохраняют last-good. Для G4 нужны обычное открытие и гонки в утверждённой конфигурации.
 
+При смене root отказ повторной проверки lease проходит через `TryRetainAfterUnprepared`. Если операция сохраняет владение ticket и документами, наблюдённый отказ помечает last-good как stale даже при поздней отмене. Отменённое чтение без наблюдённого отказа и операция, потерявшая владение, сохраняют текущее состояние.
+
 <a id="u2"></a>
 ## U2 · Typed host result
 
-Штатная доставка обычных результатов подключена через `CSharpHlsProducerHost` и workspace coordinator. Resumed result требует X2 и точный stage response. Core/HB передают approved G1–G3, R1 и живую authority до подключения U2/R2. Stage, подтверждение публикации и решение о допуске остаются отдельными.
+Штатная доставка обычных результатов подключена через `CSharpHlsProducerHost` и workspace coordinator. `PreparedScalarPublication` сверяет manifest и фактически загруженные артефакты с путями, размерами и SHA-256 Host inventory. При наличии authenticated commit дополнительно сверяются request, manifest и response digests с Host result. Отсутствие такого commit само по себе не подтверждает полномочия публикации. Resumed result требует X2 и точный stage response. Core/HB передают approved G1–G3, R1 и живую authority до подключения U2/R2. Stage, подтверждение публикации и решение о допуске остаются отдельными.
 
 <a id="u3"></a>
 ## U3 · Сверка исходной попытки в текущей сессии

@@ -12,7 +12,11 @@ internal static class Sem1ConditionalHelperChecks
     public static void Run()
     {
         foreach (bool useWhile in new[] { false, true })
+        foreach (bool alias in new[] { false, true })
+        foreach (int memoryMode in new[] { 0, 1, 2 })
         {
+            bool memoryAlias = memoryMode != 0;
+            bool grouped = memoryMode == 2;
             const string body = """
                 if ((i & 1) == 0) {
                     first.Update(state[address], 3, data[address]);
@@ -21,6 +25,7 @@ internal static class Sem1ConditionalHelperChecks
                     second.Update(data[address], 5, state[address]);
                     result = second.Value;
                 }
+                state[address] = result;
                 """;
             string loop = useWhile
                 ? "int i = 0; while (i < count) { int address = (i & 6) | (i & 1); " + body + " i++; }"
@@ -35,28 +40,37 @@ internal static class Sem1ConditionalHelperChecks
                     }
                     public static byte Step(byte[] state, byte[] data, byte count) {
                         var first = new Accumulator();
-                        var second = new Accumulator();
+                        var second =
+                """ + (alias ? " first; " : " new Accumulator(); ") + """
                         byte result = 0;
                 """ + loop + " return result; } }";
+            if (grouped)
+                source = source.Replace("byte[] data, byte count", "byte[] data, byte[] other, byte count", StringComparison.Ordinal)
+                    .Replace("second.Update(data[address]", "second.Update(other[address]", StringComparison.Ordinal);
             byte[] bytes = Encoding.UTF8.GetBytes(source);
             static string Pin(byte[] data) => Convert.ToHexStringLower(SHA256.HashData(data));
             byte[] reference = File.ReadAllBytes(typeof(object).Assembly.Location);
             var inputs = new PinnedRoslynCandidateInputs("MemoryFixture.cs", "MemoryFixture",
                 [("MemoryFixture.cs", bytes, Pin(bytes))], [("refs/core.dll", reference, Pin(reference))]);
             var binding = inputs.DescribeSource("diagnostic-fixture", "0123456789abcdef0123456789abcdef01234567",
-                "MemoryFixture", "Step", ["byte[]", "byte[]", "System.Byte"], "System.Byte");
+                "MemoryFixture", "Step", grouped ? ["byte[]", "byte[]", "byte[]", "System.Byte"] : ["byte[]", "byte[]", "System.Byte"], "System.Byte");
             byte[] state = [255, 2, 3, 4, 5, 6, 7, 8], data = [2, 4, 6, 8, 10, 12, 14, 16];
             byte[] originalState = state.ToArray(), originalData = data.ToArray();
             var request = new HardwareMemoryBirRequest(binding, "ram", "ram-step", "clk", "read_data", state,
-                new Dictionary<int, ReadOnlyMemory<byte>> { [1] = data }, HardwareMemoryAliasing.Disjoint,
-                new("11.0.101", "15.0", HwClockedProfiles.BoundedRam1R1W, "fixture", "1.0"));
+                grouped ? new Dictionary<int, ReadOnlyMemory<byte>> { [2] = data } :
+                    memoryAlias ? new Dictionary<int, ReadOnlyMemory<byte>>() : new Dictionary<int, ReadOnlyMemory<byte>> { [1] = data },
+                grouped ? HardwareMemoryAliasing.ExplicitGroups : memoryAlias ? HardwareMemoryAliasing.AllSameStorage : HardwareMemoryAliasing.Disjoint,
+                new("11.0.101", "15.0", HwClockedProfiles.BoundedRam1R1W, "fixture", "1.0"))
+            { MemoryBackings = grouped ? ImmutableSortedDictionary<int, int>.Empty.Add(0, 0).Add(1, 0).Add(2, 2) : null };
             IPersistentHardwareMemoryFrontend frontend = new BoundedRoslynHardwareFrontend(inputs);
             var extracted = frontend.ExtractMemoryBir(request, CancellationToken.None);
             if (!extracted.Validation.Accepted || extracted.Bir is null)
-                throw new InvalidOperationException($"SEM1 {(useWhile ? "while" : "for")} helper extraction: " +
+                throw new InvalidOperationException($"SEM1 {(useWhile ? "while" : "for")} alias={alias} helper extraction: " +
                     string.Join(" | ", extracted.Validation.Diagnostics.Select(d => d.Message)));
             var plan = frontend.OpenTransactionPlan(request, extracted.Bir, CancellationToken.None)
                 ?? throw new InvalidOperationException("Missing SEM1 transaction plan.");
+            if (plan.ReferenceState?.BankLayouts.Length != (memoryMode == 1 ? 1 : 2))
+                throw new InvalidOperationException($"SEM1 memory alias={memoryAlias} did not retain the expected physical banks.");
             using var work = new BoundedManagedWorkScheduler(1);
             var compiler = new HardwareCompiler(Pin(bytes), Pin(bytes), new BoundedRoslynHardwareFrontend(inputs),
                 work, new CircuitWeave.Backend.Circt.ClockedRegisterSystemVerilogEmitter().Emit);
@@ -69,8 +83,11 @@ internal static class Sem1ConditionalHelperChecks
                 for (int i = 0; i < count; i++)
                 {
                     int address = (i & 6) | (i & 1);
-                    int term = (i & 1) == 0 ? expected[address] * 3 + data[address] : data[address] * 5 + expected[address];
-                    result = sums[i & 1] = unchecked((byte)(sums[i & 1] + term));
+                    byte datum = memoryAlias ? expected[address] : data[address];
+                    int term = (i & 1) == 0 ? expected[address] * 3 + datum : (grouped ? data[address] : datum) * 5 + expected[address];
+                    int slot = alias ? 0 : i & 1;
+                    result = sums[slot] = unchecked((byte)(sums[slot] + term));
+                    expected[address] = result;
                 }
                 var execution = plan.ReferenceState!.RisingEdge(true, false, [count]);
                 execution = execution.RisingEdge(false, true, [count]);
@@ -82,8 +99,8 @@ internal static class Sem1ConditionalHelperChecks
                 }
                 if (!execution.OutValid || execution.Result != result ||
                     !execution.Banks.Values.Any(bank => bank.Elements.SequenceEqual(expected)) ||
-                    !execution.Banks.Values.Any(bank => bank.Elements.SequenceEqual(data)))
-                    throw new InvalidOperationException($"SEM1 {(useWhile ? "while" : "for")} helper mismatch for count={count}; " +
+                    memoryMode != 1 && !execution.Banks.Values.Any(bank => bank.Elements.SequenceEqual(data)))
+                    throw new InvalidOperationException($"SEM1 {(useWhile ? "while" : "for")} alias={alias} helper mismatch for count={count}; " +
                         $"valid={execution.OutValid}, result={execution.Result}/{result}, expected=[{string.Join(',', expected)}], " +
                         $"banks=[{string.Join(";", execution.Banks.Values.Select(b => string.Join(',', b.Elements)))}].");
                 var trace = new RamHwirTrace(compiled);
@@ -99,8 +116,8 @@ internal static class Sem1ConditionalHelperChecks
                 var logical = trace.Reference.Logical;
                 if (!logical.OutValid || logical.Result != result ||
                     !logical.Banks.Values.Any(bank => bank.Elements.SequenceEqual(expected)) ||
-                    !logical.Banks.Values.Any(bank => bank.Elements.SequenceEqual(data)))
-                    throw new InvalidOperationException($"SEM1 {(useWhile ? "while" : "for")} HWIR mismatch for count={count}.");
+                    memoryMode != 1 && !logical.Banks.Values.Any(bank => bank.Elements.SequenceEqual(data)))
+                    throw new InvalidOperationException($"SEM1 {(useWhile ? "while" : "for")} alias={alias} HWIR mismatch for count={count}.");
 
                 var replay = execution.RisingEdge(true, false, []);
                 replay = replay.RisingEdge(false, true, [count]);
@@ -108,12 +125,12 @@ internal static class Sem1ConditionalHelperChecks
                     replay = replay.RisingEdge(false, true, [count]);
                 if (!replay.OutValid || replay.Result != result ||
                     !replay.Banks.Values.Any(bank => bank.Elements.SequenceEqual(expected)) ||
-                    !replay.Banks.Values.Any(bank => bank.Elements.SequenceEqual(data)))
-                    throw new InvalidOperationException($"SEM1 {(useWhile ? "while" : "for")} reset replay mismatch for count={count}.");
+                    memoryMode != 1 && !replay.Banks.Values.Any(bank => bank.Elements.SequenceEqual(data)))
+                    throw new InvalidOperationException($"SEM1 {(useWhile ? "while" : "for")} alias={alias} reset replay mismatch for count={count}.");
                 if (!state.SequenceEqual(originalState) || !data.SequenceEqual(originalData))
                     throw new InvalidOperationException("SEM1 execution mutated caller-owned input arrays.");
             }
         }
-        Console.WriteLine("SEM1 conditional receiver helper for/while and count boundaries PASS");
+        Console.WriteLine("SEM1 conditional receiver and RAM alias/disjoint for/while and count boundaries PASS");
     }
 }
