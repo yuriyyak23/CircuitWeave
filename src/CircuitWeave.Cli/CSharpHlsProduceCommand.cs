@@ -48,7 +48,7 @@ internal static class CSharpHlsProduceCommand
         await Console.Error.WriteLineAsync("CW-CLAIM-READY/1" + suffix).WaitAsync(token).ConfigureAwait(false);
         await Console.Error.FlushAsync(token).ConfigureAwait(false);
         byte[] decision = new byte[expected.Length + 1];
-        int length = await input.ReadAtLeastAsync(decision, decision.Length, throwIfEndOfStream: false, token)
+        int length = await input.ReadAtLeastAsync(decision.AsMemory(), decision.Length, false, token)
             .AsTask().WaitAsync(token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
         return length == expected.Length && decision.AsSpan(0, length).SequenceEqual(expected);
@@ -127,7 +127,8 @@ internal static class CSharpHlsProduceCommand
     {
         if (args is ["csharp-hls", "produce", "--committed-claim-capability"])
         {
-            if (!OperatingSystem.IsLinux() || !Console.IsInputRedirected || Console.Error.NewLine != "\n")
+            if (!OperatingSystem.IsLinux() || !Console.IsInputRedirected ||
+                Console.OutputEncoding.CodePage != 65001 || Console.Out.NewLine != "\n" || Console.Error.NewLine != "\n")
                 return 2;
             Console.Out.WriteLine("CW-CLAIM/1 pipe-v2 32 private-file/v2 524288");
             return 0;
