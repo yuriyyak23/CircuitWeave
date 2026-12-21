@@ -4,9 +4,9 @@
 
 | Репозиторий | HEAD на момент сверки | Значимые локальные изменения |
 |---|---|---|
-| Core | `9098c1719438cec825f9c0d08298ad03a6987bb7` | Reader v4 в HEAD. Локально план и handoff |
+| Core | `85a54ad528bc5fae6382657f6ed16531a0223972` | Reader v4 в HEAD. Локально план и handoff |
 | Studio | `58d3b4f8d4248c0fe8cc3c6a784f262da8901030` | В разрешённой области чисто |
-| HB | `268be107df9be1609ef531d71ab64b3b2451563c` | Writer v4, compiler witness и сбор RawRoot вошли в HEAD. Рабочее дерево чисто |
+| HB | `37829c71353362b0a3b6da423554883a21495c01` | Проверка происхождения generated outputs v4 вошла в HEAD. Рабочее дерево чисто |
 
 HEAD фиксируют координаты чтения. Утверждённая поставка закрепляет отдельно проверенные DLL, CLI и launcher.
 
@@ -79,6 +79,7 @@ SDK Core/Studio — 11.0.101. Последние локальные резуль
 |---|---|
 | C | `src/CircuitWeave.Cli/CircuitWeave.Cli.csproj`, net11.0 без bridge flags |
 | H | `Compilers/HybridCPU_Compiler/HardwareBridge/CSharpCapture/HardwareBridge.CSharpCapture.csproj` от корня HB |
+| HC | `C:/Users/Yuriy/Desktop/CW-Roslyn-a8dd2301/Witness.proj`, Release net11.0 --no-restore, локальные reference assemblies 11.0.1, Roslyn a8dd230136b9707f97901fe1ace580a8f8e5eaa5 и H |
 | HG | `Compilers/HybridCPU_Compiler/HardwareBridge/HWIR/EvaluatedProjectGraph/EvaluatedProjectGraph.csproj` от корня HB, production-производитель SDK closure для H2 |
 | HP | `Compilers/HybridCPU_Compiler/HardwareBridge/HWIR/EvaluatedProjectGraph/TaskTimeObserver/CscLaunchProbe/CscLaunchProbe.csproj` от корня HB, production observer H2/H3, net11.0, ссылка только на H, TraceEvent 3.0.2 |
 | O | `src/CircuitWeave.Orchestration/CircuitWeave.Orchestration.csproj`, net11.0 |

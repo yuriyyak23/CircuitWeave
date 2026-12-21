@@ -828,6 +828,11 @@ Core HEAD при начале `6d669bab84993c283474cd5a6f3b6bbaa16b0bec`. Пол
 
 ## Core/HB · Проверки после локального прохода RepairPlan
 
+| ID | Сценарий и pins | Ожидаемый результат | Статус |
+|---|---|---|---|
+| H3 · HB G2 | Windows x64, SDK 11.0.101 H/HP Release net11.0, HB 37829c71353362b0a3b6da423554883a21495c01, approved attempt и witness SPKI. Для двух analyzer сборок поменять местами SHA при одинаковых type, hint и байтах выхода, затем заменить projectId или projectSha256. | Отказ до RawRootReady. Корректная попытка сопоставляет все проекты и выходы. | NotRun |
+| H2 · Studio Actual8080 | UIv2, cwstudio.solution/v1, SHA-256 studio.project.json 77bfaf7d85b0a8e64e5a8adcbf2ee4fe9a2948affd622613bb69de684d170b62. Открыть Sources, проверить три проекта и обе записи Program.cs. | Доступны 10 файлов, условный код Game1.cs сохранён, статус черновика. | NotRun |
+
 ### H2/G2 → H3 · RawRoot и execution-evidence/v4
 
 Windows x64, NTFS, SDK 11.0.101, C/H/HP Release net11.0, Core `e809ebabdea819ae2a844be4eb674a0d02989cac`, HB `c6259268f43e6cbe61e82ca89b6d85f4fa5682e2` с локальным v4. Нужны утверждённые G1/G2, unchanged Actual8080, SDK manifest, attempt, nonce, issued SHA, baseline, compiler image, observation и отдельный SPKI SHA-256 compiler witness. Для всех строк включить проверку отсутствия публикации при отказе.
@@ -906,3 +911,14 @@ Core `b6a060cf5ae0c1509aa8940d49afc6379c143863`, HB `5ac03380d89be64209c98ca8fc5
 | A2 | В `RamVariantPipelineChecks.cs` добавлен вызов full-BIR `RamWritebackSchedule.Create` через reflection на synthetic straight-line state/allocation с записью вне latch. Ожидается InvalidDataException. `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --ram-straight-projection` — PASS, exit 0. | Положительная full projection и численные пределы 1024/1025 и 16384/16385 NotRun. Перенос записи в for-iterator не создал физическую запись в latch. Требуется валидный latch-write fixture, Core architecture QA. |
 
 Первый SEM1 compile получил CS0103 из-за отсутствующего using, исправлено перед финальным запуском. Межпроектный контракт и production не изменялись. WinUI не читался, не собирался и не запускался.
+
+## QA · продолжение A2 и SEM1
+
+Редактор QA. Core HEAD при начале `9098c1719438cec825f9c0d08298ad03a6987bb7`. В сессии проверены действующие локальные fixtures, пользовательские изменения сохранены.
+
+| Критерий | Фактический результат | Остаток |
+|---|---|---|
+| SEM1 | Текущая `tests/CircuitWeave.CWINT06.PublicFrontend.Tests/Sem1ConditionalHelperChecks.cs` дополнительно сравнивает reference interpreter и materialized HWIR для receiver helper for/while, count 0,1,2,5,10, bank images и stalls. `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --sem1-conditional-helpers` — PASS, exit 0. Новых тестовых изменений в этом ходе нет. | Конкретные оставшиеся отрицательные BranchValue/ref и запись счётчика требуют отдельного охвата. Данная synthetic fixture не является независимым G5 evidence. |
+| A2 | `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --ram-straight-projection` — PASS, exit 0. В существующей проверке legacy interval 2 и 1024 допустимы, 1 и 1025 отвергаются, non-latch write отказывает с сохранением checkpoint. Попытка заменить исходный for на while не прошла проверку LoopBound и отменена. | Это границы интервала, а не количества операций 1024/1025. Положительная full projection и границы количества операций/рёбер остаются NotRun. Нужен валидный извлечённый latch-write BIR, владелец Core architecture QA. |
+
+Во время параллельной сборки наблюдался временный lock apphost; финальные адресные прогоны завершились успешно. Production и межпроектный контракт не менялись, WinUI не читался, не собирался и не запускался.

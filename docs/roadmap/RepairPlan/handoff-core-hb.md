@@ -1,5 +1,23 @@
 # RepairPlan handoff · Core и HardwareBridge
 
+## H3 · compiler-witness/v1 · проверка происхождения выходов
+
+Владелец Core/HB. WriterReady для прежнего execution-evidence/v4. Integrated Blocked. Core `85a54ad528bc5fae6382657f6ed16531a0223972`, HB `37829c71353362b0a3b6da423554883a21495c01`, Studio `58d3b4f8d4248c0fe8cc3c6a784f262da8901030`. HB PrepareEvidenceCore → CompilerWitnessReader.Match проверяет projectId, projectSha256 и соответствие analyzerSha256, type, hint и SHA каждого выхода замороженному запросу до RawRootReady. Лимиты и формат v4 прежние. SDK 11.0.101 H/HP Release net11.0 --no-restore без bridge flags 0/0. Native/Race NotRun, G1/G2 EvidenceUnavailable.
+
+Фактические SHA-256 SDK 11.0.101 для идентификации локальной установки. csc.exe `66a4b08bb735117af8009749b55c9f00ece75529249d8ce1e63247c276c72433`, csc.dll `92fb38c7fb870452872733c4a52e99bc8541a31645db47966b3f7d3533c78cb5`. G2 требует исходники и утверждённую сборку Csc с событиями из мест потребления. Создание HKLM ExecutionV2 вернуло AccessDenied. Владелец G1 отвечает за deployment, независимые principals и ключи.
+
+Actual8080 Studio solution.cwsolution указывает на локальный черновик `77bfaf7d85b0a8e64e5a8adcbf2ee4fe9a2948affd622613bb69de684d170b62`. Включены 10 исходников Core, Game, CpuTester. Содержимое Game1.cs сохранено с #if DEBUG. Профиль условной компиляции ожидает G2. Изменён файл решения в корне эмулятора, для запуска требуется актуальная baseline этого корня.
+
+Стартовые HEAD Core `9098c1719438cec825f9c0d08298ad03a6987bb7`, HB `268be107df9be1609ef531d71ab64b3b2451563c`, Studio как выше. HB и разрешённая область Studio чисты. Core git status --short на входе
+
+```text
+ M docs/roadmap/RepaiePlanErrorsTask/README.md
+ M docs/roadmap/RepairPlan/README.md
+ M docs/roadmap/RepairPlan/handoff-core-hb.md
+ M tests/CircuitWeave.CWINT06.PublicFrontend.Tests/RamVariantPipelineChecks.cs
+ M tests/CircuitWeave.CWINT06.PublicFrontend.Tests/Sem1ConditionalHelperChecks.cs
+```
+
 ## H2/G2 → H3 · execution-evidence/v4 · WriterReady
 
 После ReaderReady подключён writer HB. Срез Core `9098c1719438cec825f9c0d08298ad03a6987bb7`, HB `268be107df9be1609ef531d71ab64b3b2451563c`, Studio `58d3b4f8d4248c0fe8cc3c6a784f262da8901030`. Для C/H/HP подтверждены Release net11.0 SDK 11.0.101 `--no-restore -p:TargetFramework=net11.0` без bridge flags. Предупреждения/ошибки C 5911/0, H 0/0, HP 0/0. Статическая связка диагностического маршрута. Native/Race `NotRun`, G1/G2 `EvidenceUnavailable`.
@@ -233,3 +251,14 @@ HB `5ac03380d89be64209c98ca8fc552a7631e4f531`: пустой `git status --short`
 ## QA · активная проверка A2 и SEM1
 
 Редактор QA. Заняты тестовые fixtures latch write и helper interpreter/HWIR. Межпроектный контракт не меняется, пользовательские изменения сохраняются. Тесты разрешены явным запросом.
+
+## QA · продолжение A2 и SEM1
+
+Редактор QA. Core HEAD при начале `9098c1719438cec825f9c0d08298ad03a6987bb7`. В сессии проверены действующие локальные fixtures, пользовательские изменения сохранены.
+
+| Критерий | Фактический результат | Остаток |
+|---|---|---|
+| SEM1 | Текущая `tests/CircuitWeave.CWINT06.PublicFrontend.Tests/Sem1ConditionalHelperChecks.cs` дополнительно сравнивает reference interpreter и materialized HWIR для receiver helper for/while, count 0,1,2,5,10, bank images и stalls. `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --sem1-conditional-helpers` — PASS, exit 0. Новых тестовых изменений в этом ходе нет. | Конкретные оставшиеся отрицательные BranchValue/ref и запись счётчика требуют отдельного охвата. Данная synthetic fixture не является независимым G5 evidence. |
+| A2 | `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --ram-straight-projection` — PASS, exit 0. В существующей проверке legacy interval 2 и 1024 допустимы, 1 и 1025 отвергаются, non-latch write отказывает с сохранением checkpoint. Попытка заменить исходный for на while не прошла проверку LoopBound и отменена. | Это границы интервала, а не количества операций 1024/1025. Положительная full projection и границы количества операций/рёбер остаются NotRun. Нужен валидный извлечённый latch-write BIR, владелец Core architecture QA. |
+
+Во время параллельной сборки наблюдался временный lock apphost; финальные адресные прогоны завершились успешно. Production и межпроектный контракт не менялись, WinUI не читался, не собирался и не запускался.

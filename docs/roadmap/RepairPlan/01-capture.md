@@ -37,6 +37,8 @@ HB `CollectRawRoot` принимает pinned manifest из выделенног
 
 `CompilerWitnessCaptureV1.FinishSigned` предоставляет API завершения подписи. Утверждённый in-process Csc hook отсутствует. Возвращённые Csc байты и фактические generated callbacks остаются `NotEstablished` без независимого witness. Неизменённый Actual8080 не запускался. Для защищённого H3 → X2 нужны утверждённые G1/G2, ключ, доверенный источник событий, isolation и generator callback receipts. Native/race и QA — `NotRun`.
 
+HB `CompilerWitnessReader.Match` также связывает frozen project SHA и projectId, а для `generatedSources` сверяет analyzer SHA, generator type, hint и output pins до `RawRootReady`. Сборки H и HP для SDK 11.0.101 Release net11.0 `--no-restore` дали 0 предупреждений и 0 ошибок. Stock Csc 5.12.0 не предоставляет утверждённого in-process hook. Внешний ключ отсутствует, создание `HKLM\SOFTWARE\CircuitWeave\HardwareBridge\ExecutionV2` запрещено локальными правами. Поставка ключа и machine policy зависит от владельца deployment. Независимая подпись и запуск остаются недоступны.
+
 Выборочные C 5911/0, H 0/0 и HP 0/0 подтверждены для SDK 11.0.101 Release net11.0 `--no-restore` без bridge flags. Независимые evidence — `EvidenceUnavailable`.
 
 Проверки и ворота — [индекс](README.md#gates).
