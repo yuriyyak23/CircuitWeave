@@ -98,11 +98,19 @@ public sealed partial class CSharpHlsCompileService
             result.InterruptedPrefix.IsDefault || result.InterruptedPrefix.Length > completed ||
             identity.ParentIntentSha256 != intent.IntentSha256())
             throw new InvalidDataException("Interrupted RAM search differs from the admitted intent.");
+        static bool Pin(string? value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigitLower);
+        if (!Pin(identity.RequestSha256) || !Pin(identity.SnapshotSha256) ||
+            !Pin(identity.BirCheckpointSha256) || !Pin(identity.BirSha256))
+            throw new InvalidDataException("Interrupted RAM search has invalid input pins.");
         int previous = -1;
         foreach (RamVariantCheckpoint row in result.InterruptedPrefix)
         {
             int index = requested.IndexOf(row.Selection);
-            if (index <= previous || index >= completed || row.BirSha256 != identity.BirSha256 ||
+            bool scheduleRequired = includeScheduleIdentity && RamStagedPolicy.Parse(row.Selection)?.Ports is not null;
+            if (!Pin(row.ArchitectureCheckpointSha256) || !Pin(row.HwirCheckpointSha256) || !Pin(row.HwirSha256) ||
+                row.ArchitectureCheckpointSha256 == row.HwirCheckpointSha256 ||
+                (includeScheduleIdentity && (scheduleRequired ? !Pin(row.ScheduleSha256) : row.ScheduleSha256 is not null)) ||
+                index <= previous || index >= completed || row.BirSha256 != identity.BirSha256 ||
                 row.BirCheckpointSha256 != identity.BirCheckpointSha256 || row.Candidate is not null || row.RtlSha256 is not null)
                 throw new InvalidDataException("Interrupted RAM search contains a foreign or incomplete checkpoint.");
             previous = index;
