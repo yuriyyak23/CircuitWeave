@@ -41,4 +41,10 @@ HB `CompilerWitnessReader.Match` также связывает frozen project SH
 
 Выборочные C 5911/0, H 0/0 и HP 0/0 подтверждены для SDK 11.0.101 Release net11.0 `--no-restore` без bridge flags. Независимые evidence — `EvidenceUnavailable`.
 
+## H3 · Roslyn compiler hook · HC pending
+
+В распакованном checkout `CW-Roslyn-a8dd2301` добавлены вызовы `CwWitness.BeginGenerator(ISourceGenerator)` для свежего driver перед инициализацией и `CwWitness.EndGenerator(string?, ImmutableArray<GeneratedSourceResult>)` после успешного pre-compilation и standard pass. Выходы передаются в порядке post-init, pre-compilation, standard. Успешный генератор с нулём output передаётся с пустым массивом. При включённом witness режиме и уже инициализированном driver, пропущенном generator token или ошибке pass выполнение завершается отказом.
+
+Hook не доказывает повторное исполнение каждого incremental action. Внутри свежего driver source output nodes могут использовать сохранённые результаты. Это также не является независимым источником доверия само по себе. Для HC нужна выборочная сборка Roslyn Core `--no-restore` в утверждённой конфигурации с приложенным hook API. Сборка ожидает подтверждения владельца Core Roslyn. Actual8080 не запускался. G1/G2 и независимый подписант остаются обязательными для защищённого admission.
+
 Проверки и ворота — [индекс](README.md#gates).
