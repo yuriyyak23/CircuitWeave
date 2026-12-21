@@ -445,3 +445,15 @@ A2 границы 1024/1025 и 16384/16385 остаются NotRun, необхо
 ## QA · активная работа A2 и SEM1
 
 Заняты тестовые границы полной проекции RAM и Roslyn induction helper. Рабочие деревья содержат локальные изменения, они сохраняются.
+
+## QA · A2 и SEM1 · 21.12.2026
+
+Срез начал работу на Core `95ef145460aabce59ad6a849254ca8223155050f`, во время проверок HEAD изменился на `1975136badc252894b25483e5b0673e5c36f19cf`. Пользовательские изменения сохранены.
+
+| Критерий | Фактический результат | Оставшееся |
+|---|---|---|
+| A2 | В `tests/CircuitWeave.CWINT06.PublicFrontend.Tests/RamVariantPipelineChecks.cs` добавлена предварительная отмена `ExploreRamStructureAsync` с валидным synthetic RAM checkpoint и проверкой отсутствия LocalWrites. `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --ram-bir-replay` — PASS, exit 0. | Границы полной проекции 1024/1025 и 16384/16385, ProfileLimitRefused и replay остаются NotRun. Нужен валидный transaction state/allocation и проверка полной проекции. Владелец Core architecture QA. |
+| SEM1 | В `tests/CircuitWeave.CWINT06.BehavioralMultiResultPrototype/RoslynMemoryAccessAnalysisChecks.cs` добавлены три synthetic helper loops с записью induction в условии, аргументе и ветви. Для отдельного запуска добавлен selector `--memory-access-analysis` в PublicFrontend Program. `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --memory-access-analysis` — PASS, exit 0. Все три дают общий HWMEM0002. | Static helper может отказывать до TryInductionExtent, поэтому данные тесты не доказывают induction анализ. Позитивные helper for/while, oracle/lowering и точный отказ записи счётчика остаются NotRun. Владелец Core frontend QA. |
+| PublicFrontend полный smoke | `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -m:1` — FAIL, assertion `RamWiringChecks.cs:38`, `Valid split product rejected`, после выполнения новых отказных проверок. Первый параллельный build получил CS2012 из-за занятого Orchestration.dll, последовательный retry собрался. | Причина split product отдельно не установлена, владелец Core RAM QA. Адресный прогон выше прошёл. |
+
+Субагенты реализовали тесты A2 и SEM1. Позитивные admission и независимое покрытие production-контракта этими тестами не подтверждены. WinUI не читался, не собирался и не запускался.

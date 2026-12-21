@@ -25,14 +25,13 @@ internal static class CSharpHlsProduceCommand
         return [.. System.Text.Encoding.ASCII.GetBytes(header), .. bytes];
     }
 
-    private static byte[] ConsumeDeliveryKey()
+    private static byte[] ConsumeDeliveryKey(Stream input, bool requireEof)
     {
-        using Stream input = Console.OpenStandardInput();
         byte[] key = new byte[32];
         try
         {
             input.ReadExactly(key);
-            if (input.ReadByte() != -1) throw new InvalidDataException("Unexpected delivery key suffix.");
+            if (requireEof && input.ReadByte() != -1) throw new InvalidDataException("Unexpected delivery key suffix.");
             return key;
         }
         catch
@@ -40,6 +39,19 @@ internal static class CSharpHlsProduceCommand
             CryptographicOperations.ZeroMemory(key);
             throw;
         }
+    }
+
+    private static async Task<bool> ReadClaimDecisionAsync(Stream input, string challenge, Guid attempt, CancellationToken token)
+    {
+        string suffix = $" {challenge} {attempt:N}";
+        byte[] expected = System.Text.Encoding.ASCII.GetBytes("CW-CLAIM/1" + suffix + "\n");
+        await Console.Error.WriteLineAsync("CW-CLAIM-READY/1" + suffix).WaitAsync(token).ConfigureAwait(false);
+        await Console.Error.FlushAsync(token).ConfigureAwait(false);
+        byte[] decision = new byte[expected.Length + 1];
+        int length = await input.ReadAtLeastAsync(decision, decision.Length, throwIfEndOfStream: false, token)
+            .AsTask().WaitAsync(token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        return length == expected.Length && decision.AsSpan(0, length).SequenceEqual(expected);
     }
 
     private static bool StoreCommittedFrame(byte[] secret, byte[] frame)
@@ -113,6 +125,13 @@ internal static class CSharpHlsProduceCommand
 
     public static async Task<int> RunAsync(string[] args)
     {
+        if (args is ["csharp-hls", "produce", "--committed-claim-capability"])
+        {
+            if (!OperatingSystem.IsLinux() || !Console.IsInputRedirected || Console.Error.NewLine != "\n")
+                return 2;
+            Console.Out.WriteLine("CW-CLAIM/1 pipe-v2 32 private-file/v2 524288");
+            return 0;
+        }
         if (args is ["csharp-hls", "produce", "--committed-response-capability"])
         {
             if (!OperatingSystem.IsLinux() || !Console.IsInputRedirected ||
@@ -155,13 +174,15 @@ internal static class CSharpHlsProduceCommand
                 Environment.SetEnvironmentVariable("CW_COMMITTED_RESPONSE_V2", null);
             if (challenge is not null)
                 Environment.SetEnvironmentVariable("CW_COMMITTED_RESPONSE_V1", null);
-            if (deliveryKey is not null)
+            bool liveClaim = deliveryKey == "pipe-v2";
+            using Stream? deliveryInput = deliveryKey is null ? null : Console.OpenStandardInput();
+            if (deliveryInput is not null)
             {
-                if (deliveryKey != "pipe-v1" || challenge is not { Length: 64 } ||
+                if (deliveryKey is not ("pipe-v1" or "pipe-v2") || challenge is not { Length: 64 } ||
                     !challenge.All(char.IsAsciiHexDigitLower) || args[7] != "/output/workspace" ||
                     !OperatingSystem.IsLinux() || !Console.IsInputRedirected)
                     return 2;
-                try { secret = ConsumeDeliveryKey(); }
+                try { secret = ConsumeDeliveryKey(deliveryInput, requireEof: !liveClaim); }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
                 {
                     Console.Error.WriteLine("Core recovery setup refused before compilation.");
@@ -169,7 +190,12 @@ internal static class CSharpHlsProduceCommand
                 }
             }
             CSharpHlsCompileResponse response = await CSharpHlsCompileService.CompileAsync(
-                new(args[3], args[5], args[7], optional), cancellation.Token).ConfigureAwait(false);
+                new(args[3], args[5], args[7], optional)
+                {
+                    AuthorizePublicationClaim = liveClaim
+                        ? (attempt, token) => ReadClaimDecisionAsync(deliveryInput!, challenge!, attempt, token)
+                        : null
+                }, cancellation.Token).ConfigureAwait(false);
             // Keep the six-field refusal for older hosts. The opt-in diagnostic
             // binds the private attempt to this delivery, never to admission.
             if (attemptMode == "1" && secret is not null && response.StandardError &&

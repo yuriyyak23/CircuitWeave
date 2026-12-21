@@ -22,6 +22,7 @@ public sealed record CSharpHlsCompileInput(string RequestPath, string RequestSha
     IReadOnlyDictionary<string, string> Options)
 {
     internal byte[]? OwnedSchedule { get; init; }
+    internal Func<Guid, CancellationToken, Task<bool>>? AuthorizePublicationClaim { get; init; }
 }
 
 public sealed record CSharpHlsCompileResponse(CompilerOutcome Outcome, string? Payload, bool StandardError = false,
@@ -66,7 +67,13 @@ public sealed partial class CSharpHlsCompileService
     internal const string RamCandidatePinArtifact = "ram-candidate-review-pin";
     private bool _ramCandidatePin;
 
-    private CSharpHlsCompileService(CancellationToken token) => _token = token;
+    private readonly Func<Guid, CancellationToken, Task<bool>>? _authorizePublicationClaim;
+
+    private CSharpHlsCompileService(CancellationToken token, Func<Guid, CancellationToken, Task<bool>>? authorizePublicationClaim)
+    {
+        _token = token;
+        _authorizePublicationClaim = authorizePublicationClaim;
+    }
     private sealed record CapturedSourceEntry(string Path, string DisplayPath, string AssemblyName,
         CSharpHlsSnapshotFileV1 File);
     private sealed record CapturedGeneratedSourceEntry(string Path, CSharpHlsGeneratedSourceV1 Source);
@@ -176,7 +183,7 @@ public sealed partial class CSharpHlsCompileService
             return new(CompilerOutcome.Refused, null, true);
         try
         {
-            CSharpHlsCompileResponse response = await new CSharpHlsCompileService(token).ExecuteAsync(input, optional, reopenedBytes, borrowed).ConfigureAwait(false);
+            CSharpHlsCompileResponse response = await new CSharpHlsCompileService(token, input.AuthorizePublicationClaim).ExecuteAsync(input, optional, reopenedBytes, borrowed).ConfigureAwait(false);
             if (response.Outcome == CompilerOutcome.CandidateOnly &&
                 response.Publication != (optional.ContainsKey("--stop-after") ? PublicationOutcome.NotRun : PublicationOutcome.Committed))
                 return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new
@@ -1762,7 +1769,7 @@ public sealed partial class CSharpHlsCompileService
                 rtlEmitted = anyRtlCandidate || rtlAttempt.IsolationCandidateStatus == "CandidateOnly" });
             }
             return await CSharpHlsPublicationService.PublishAsync(publication, inputSpec.Workspace, requestSha256, request.Companion.Sha256,
-                selectedEvidenceRoot.DesignArtifactId!, primaryDigest, new ScalarProfileResult(request.ProfileId), primary.Invocation, PrepareResponse, _token).ConfigureAwait(false);
+                selectedEvidenceRoot.DesignArtifactId!, primaryDigest, new ScalarProfileResult(request.ProfileId), primary.Invocation, PrepareResponse, _token, _authorizePublicationClaim).ConfigureAwait(false);
         }
         catch (GeneratorAdmissionException ex)
         {

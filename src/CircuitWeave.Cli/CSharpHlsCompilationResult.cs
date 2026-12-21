@@ -131,11 +131,12 @@ internal static class CSharpHlsPublicationService
 {
     internal static async Task<CSharpHlsCompileResponse> PublishAsync(StudioCompilerPublicationRequest publication,
         string workspace, string requestSha256, string companionSha256, string hwirArtifactId, string hwirSha256,
-        HlsProfileResult profile, Guid invocation, Func<CSharpHlsCompilationResult, string> prepare, CancellationToken token)
+        HlsProfileResult profile, Guid invocation, Func<CSharpHlsCompilationResult, string> prepare, CancellationToken token,
+        Func<Guid, CancellationToken, Task<bool>>? authorizeClaim = null)
     {
         CompilerPublication<(string Payload, string Manifest)> publicationResult = await CompilerPublication<(string Payload, string Manifest)>.CommitAsync(ct =>
             PrepareAndCommitAsync(publication, workspace, requestSha256, companionSha256, hwirArtifactId,
-                hwirSha256, profile, invocation, result => (prepare(result), result.Publication.ManifestSha256), ct),
+                hwirSha256, profile, invocation, result => (prepare(result), result.Publication.ManifestSha256), ct, authorizeClaim),
             token).ConfigureAwait(false);
         return publicationResult.Outcome switch
         {
@@ -166,7 +167,8 @@ internal static class CSharpHlsPublicationService
 
     private static Task<TResult> PrepareAndCommitAsync<TResult>(StudioCompilerPublicationRequest publication,
         string workspace, string requestSha256, string companionSha256, string hwirArtifactId, string hwirSha256,
-        HlsProfileResult profile, Guid invocation, Func<CSharpHlsCompilationResult, TResult> prepare, CancellationToken token = default)
+        HlsProfileResult profile, Guid invocation, Func<CSharpHlsCompilationResult, TResult> prepare, CancellationToken token,
+        Func<Guid, CancellationToken, Task<bool>>? authorizeClaim)
     {
         if (publication.SourceDigest is not { } snapshot || !CSharpHlsCompileService.Digest(snapshot) ||
             !CSharpHlsCompileService.Digest(requestSha256) || !CSharpHlsCompileService.Digest(hwirSha256) ||
@@ -176,24 +178,29 @@ internal static class CSharpHlsPublicationService
         byte[]? indexBytes = indexArtifact?.Bytes.ToArray();
         CSharpHlsDesignIndexV1? index = indexBytes is null ? null : CSharpHlsDesignIndexCodecV1.Parse(indexBytes);
         string? indexSha256 = indexBytes is null ? null : CSharpHlsDesignIndexCodecV1.Sha256(indexBytes);
-        return new StudioSnapshotPublisher().PublishWithResultAsync(publication, Path.GetFullPath(workspace),
-            (receipt, artifacts) =>
-            {
-                CompilationResult<HlsProfileResult> domain = new CompilationResult<HlsProfileResult>(
-                    invocation, requestSha256, snapshot, hwirSha256,
-                    CompilerOutcome.CandidateOnly, [.. publication.ValidatedDesign.Diagnostics],
-                    [.. publication.Stages], [.. artifacts.Select(a => new CompilerArtifact(a.Id, a.Kind.ToString(),
-                        a.RelativePath, a.ByteLength ?? throw new InvalidDataException("Missing artifact length."),
-                        a.Sha256 ?? throw new InvalidDataException("Missing artifact digest.")))],
-                    receipt.ManifestSha256, profile);
-                CSharpHlsCompilationResult result = new CSharpHlsCompilationResult(domain, receipt, index);
-                if (!string.Equals(result.ArtifactSha(hwirArtifactId), hwirSha256, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException("Selected HWIR differs from the publication artifact.");
-                if (index is not null && indexSha256 is not null)
-                    VerifyIndex(result, index, indexSha256,
-                        companionSha256, hwirArtifactId, publication.ValidatedDesign.CanonicalDigest);
-                return prepare(result);
-            }, token);
+        var publisher = new StudioSnapshotPublisher();
+        string root = Path.GetFullPath(workspace);
+        return authorizeClaim is null
+            ? publisher.PublishWithResultAsync(publication, root, PrepareResult, token)
+            : publisher.PublishWithResultAsync(publication, root, PrepareResult, token, authorizeClaim);
+
+        TResult PrepareResult(StudioPublicationReceipt receipt, IReadOnlyList<StudioArtifactReference> artifacts)
+        {
+            CompilationResult<HlsProfileResult> domain = new CompilationResult<HlsProfileResult>(
+                invocation, requestSha256, snapshot, hwirSha256,
+                CompilerOutcome.CandidateOnly, [.. publication.ValidatedDesign.Diagnostics],
+                [.. publication.Stages], [.. artifacts.Select(a => new CompilerArtifact(a.Id, a.Kind.ToString(),
+                    a.RelativePath, a.ByteLength ?? throw new InvalidDataException("Missing artifact length."),
+                    a.Sha256 ?? throw new InvalidDataException("Missing artifact digest.")))],
+                receipt.ManifestSha256, profile);
+            CSharpHlsCompilationResult result = new CSharpHlsCompilationResult(domain, receipt, index);
+            if (!string.Equals(result.ArtifactSha(hwirArtifactId), hwirSha256, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Selected HWIR differs from the publication artifact.");
+            if (index is not null && indexSha256 is not null)
+                VerifyIndex(result, index, indexSha256,
+                    companionSha256, hwirArtifactId, publication.ValidatedDesign.CanonicalDigest);
+            return prepare(result);
+        }
     }
 
     private static void VerifyIndex(CSharpHlsCompilationResult result, CSharpHlsDesignIndexV1 index,

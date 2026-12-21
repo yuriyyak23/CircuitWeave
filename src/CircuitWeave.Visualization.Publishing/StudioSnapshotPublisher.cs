@@ -67,6 +67,19 @@ public sealed class StudioSnapshotPublisher(
         CancellationToken cancellationToken = default) =>
         PublishCoreAsync(request, workspaceRoot, prepareResult, cancellationToken, syntheticDemo: false);
 
+    /// <summary>Allow a live caller to authorize one read-only claim of the original attempt.
+    /// The callback receives diagnostic identity only and must honor its deadline token.</summary>
+    public Task<TResult> PublishWithResultAsync<TResult>(
+        StudioCompilerPublicationRequest request, string workspaceRoot,
+        Func<StudioPublicationReceipt, IReadOnlyList<StudioArtifactReference>, TResult> prepareResult,
+        CancellationToken cancellationToken,
+        Func<Guid, CancellationToken, Task<bool>> authorizeClaim)
+    {
+        ArgumentNullException.ThrowIfNull(authorizeClaim);
+        return PublishCoreAsync(request, workspaceRoot, prepareResult, cancellationToken, syntheticDemo: false,
+            authorizeClaim);
+    }
+
     /// <summary>Fixed, source-free Studio interchange example. No caller-supplied design,
     /// journal, backend evidence or promotion can enter this path.</summary>
     public Task<StudioPublicationReceipt> PublishDemoAsync(string workspaceRoot, CancellationToken token = default)
@@ -85,7 +98,8 @@ public sealed class StudioSnapshotPublisher(
 
     private async Task<TResult> PublishCoreAsync<TResult>(StudioCompilerPublicationRequest request,
         string workspaceRoot, Func<StudioPublicationReceipt, IReadOnlyList<StudioArtifactReference>, TResult> prepareResult,
-        CancellationToken cancellationToken, bool syntheticDemo)
+        CancellationToken cancellationToken, bool syntheticDemo,
+        Func<Guid, CancellationToken, Task<bool>>? authorizeClaim = null)
     {
         using var attempt = new PublicationAttempt<TResult>();
         try
@@ -95,7 +109,7 @@ public sealed class StudioSnapshotPublisher(
         }
         catch (CompilerPublicationUnconfirmedException unknown) when (attempt.Owns(unknown))
         {
-            return await attempt.ClaimAsync(unknown, cancellationToken).ConfigureAwait(false);
+            return await attempt.ClaimAsync(unknown, cancellationToken, authorizeClaim).ConfigureAwait(false);
         }
     }
 
@@ -680,20 +694,36 @@ public sealed class StudioSnapshotPublisher(
         internal bool Owns(CompilerPublicationUnconfirmedException failure) =>
             ReferenceEquals(_pending?.Failure, failure);
 
-        internal async Task<TResult> ClaimAsync(CompilerPublicationUnconfirmedException failure, CancellationToken caller)
+        internal async Task<TResult> ClaimAsync(CompilerPublicationUnconfirmedException failure, CancellationToken caller,
+            Func<Guid, CancellationToken, Task<bool>>? authorizeClaim)
         {
             var pending = Interlocked.Exchange(ref _pending, null);
             if (pending is null || !ReferenceEquals(pending.Failure, failure) || Witness is null || CommitLock is null)
                 throw failure;
             TimeSpan remaining = RemainingPublicationTime(pending.Started);
-            if (remaining <= TimeSpan.FromMilliseconds(1350) || caller.IsCancellationRequested) throw failure;
+            TimeSpan minimum = authorizeClaim is null ? TimeSpan.FromMilliseconds(1350) : TimeSpan.Zero;
+            if (remaining <= minimum || caller.IsCancellationRequested) throw failure;
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(caller);
             deadline.CancelAfter(remaining);
             var token = deadline.Token;
             string? observed = failure.ObservedManifestSha256;
             try
             {
-                await Task.Delay(1350, token).ConfigureAwait(false);
+                if (authorizeClaim is null)
+                    await Task.Delay(minimum, token).ConfigureAwait(false);
+                else
+                {
+                    if (failure.PublicationAttemptId is not { } id || id == Guid.Empty)
+                        throw failure;
+                    bool authorized;
+                    try { authorized = await authorizeClaim(id, token).WaitAsync(token).ConfigureAwait(false); }
+                    catch (Exception error) when (error is not OutOfMemoryException)
+                    {
+                        authorized = false;
+                    }
+                    if (!authorized) throw failure;
+                }
+                token.ThrowIfCancellationRequested();
                 byte[] current = await StudioCurrentSnapshotIntegrity.ReadManifestAsync(pending.Pointer, token)
                     .ConfigureAwait(false);
                 observed = Sha(current);
@@ -707,8 +737,9 @@ public sealed class StudioSnapshotPublisher(
                 token.ThrowIfCancellationRequested();
                 return pending.Result;
             }
-            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
-                JsonException or OperationCanceledException or ArgumentException or InvalidOperationException)
+            catch (Exception error) when (!ReferenceEquals(error, failure) && error is
+                (IOException or InvalidDataException or UnauthorizedAccessException or JsonException or
+                    OperationCanceledException or ArgumentException or InvalidOperationException))
             {
                 throw new CompilerPublicationUnconfirmedException(failure.ProposedManifestSha256, observed,
                     new AggregateException(failure, error))

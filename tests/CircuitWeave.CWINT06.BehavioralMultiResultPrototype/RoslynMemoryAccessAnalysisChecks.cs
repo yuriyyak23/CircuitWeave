@@ -109,7 +109,6 @@ internal static class RoslynMemoryAccessAnalysisChecks
                 "public static byte Step(byte[] memory, int limit) { byte result = 0; " + loop + " return result; } }";
             var (frontend, binding) = Build(source, "Step", ["byte[]", "System.Int32"]);
             var report = frontend.AnalyzeMemorySsa(binding, 0, region, view);
-            Console.WriteLine("SEM1 refusal " + loop + ": " + string.Join(" | ", report.Analysis.Diagnostics.Select(d => d.Code + ": " + d.Message)));
             Require(!report.Analysis.Accepted && report.Analysis.Diagnostics.Any(d => d.Code == "HWMEM0002"),
                 "Unproven helper induction must refuse: " + loop);
         }
