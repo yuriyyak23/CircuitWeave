@@ -51,12 +51,17 @@ public static class HwirStudioHierarchyProjection
             if (occurrence.Ip is not null) continue;
             if (!modules.TryGetValue(occurrence.Module, out var module)) throw Invalid("Missing instance module.");
             var signals = new Dictionary<string, string>(StringComparer.Ordinal);
+            var clockAndResetPorts = new HashSet<string>(StringComparer.Ordinal);
             var instanceOutputTargets = new HashSet<string>(StringComparer.Ordinal);
             var driven = new HashSet<string>(StringComparer.Ordinal);
             foreach (var port in module.Ports)
             {
                 token.ThrowIfCancellationRequested();
+                if (port.Direction is not (HwPortDirection.Input or HwPortDirection.Output))
+                    throw Invalid("Hierarchy requires an input or output port.");
                 if (!signals.TryAdd(port.Name, $"port:{module.Id}:{port.Name}")) throw Invalid("Duplicate port.");
+                if (port.Kind is HwSignalKind.Clock or HwSignalKind.Reset)
+                    clockAndResetPorts.Add(port.Name);
                 if (port.Direction == HwPortDirection.Output && port.Kind is not (HwSignalKind.Clock or HwSignalKind.Reset))
                     instanceOutputTargets.Add(port.Name);
             }
@@ -113,6 +118,8 @@ public static class HwirStudioHierarchyProjection
                         token.ThrowIfCancellationRequested();
                         if (!child.PortConnections.TryGetValue(port.Name, out string? local))
                             throw Invalid("Missing instance port connection.");
+                        if (port.Kind is not (HwSignalKind.Clock or HwSignalKind.Reset) && clockAndResetPorts.Contains(local))
+                            throw Invalid("A parent clock or reset cannot bind to a non-clock/reset instance port.");
                         if (port.Direction == HwPortDirection.Output &&
                             (!instanceOutputTargets.Contains(local) || !driven.Add(local)))
                             throw Invalid("Instance output requires an undriven parent output or explicit wire.");
