@@ -197,49 +197,11 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
             throw new InvalidDataException("Folded measurement context, candidate or constraints differ from independent binding.");
         VerifyTool(toolImage, link.ToolSha256, token);
 
-        if (manifest.Length is < 1 or > 65536 || invocation.Length is < 1 or > 1048576 ||
-            artifacts.Count is < 1 or > 64 || !HardwareBuildSession.IsSha256(link.ManifestSha256))
-            throw new InvalidDataException("Invalid folded independent evidence inventory bounds.");
-        byte[] manifestBytes = manifest.ToArray();
-        if (Hash(manifestBytes) != link.ManifestSha256)
-            throw new InvalidDataException("Folded evidence manifest pin mismatch.");
-        var report = JsonSerializer.Deserialize<Manifest>(manifestBytes, Strict)
-            ?? throw new InvalidDataException("Missing folded evidence manifest.");
-        if (report.Schema != "circuitweave.ram-external-evidence/v2" || report.Scope != "Target" ||
-            report.RunId != expectedRunId || !Label(report.Producer) || !Label(report.Target) ||
-            !HardwareBuildSession.IsSha256(report.ToolSha256) ||
-            report.InvocationSha256 != Hash(invocation) || report.ConstraintsSha256 != Hash(constraints) ||
-            report.RequestSha256 != identity.RequestSha256 || report.SnapshotSha256 != identity.SnapshotSha256 ||
-            report.BirSha256 != identity.BirSha256 || report.Selection != identity.Selection ||
-            report.HwirSha256 != identity.LoweredHwirSha256 || report.RtlSha256 != identity.RtlSha256 ||
-            report.ToolSha256 != link.ToolSha256 || report.Artifacts.Length != artifacts.Count ||
-            report.Artifacts.Distinct(StringComparer.Ordinal).Count() != artifacts.Count ||
-            !report.Measurements.ContainsKey("latencyCycles") ||
-            !report.Measurements.ContainsKey("initiationIntervalCycles") ||
-            report.Measurements.Any(pair => pair.Value < 0 || pair.Key switch
-            {
-                "latencyCycles" or "initiationIntervalCycles" =>
-                    pair.Value is < 1 or > int.MaxValue || decimal.Truncate(pair.Value) != pair.Value,
-                "lut" or "dsp" or "bram" => decimal.Truncate(pair.Value) != pair.Value,
-                "fmaxHz" or "areaUm2" => pair.Value == 0,
-                "powerW" => false,
-                _ => true
-            }))
-            throw new InvalidDataException("Folded target evidence differs from the exact replay or has invalid measurements.");
-        long total = 0;
-        for (int i = 0; i < report.Artifacts.Length; i++)
-        {
-            token.ThrowIfCancellationRequested();
-            var bytes = artifacts[i].Span;
-            if (bytes.Length is < 1 or > 64 * 1024 * 1024 || (total += bytes.Length) > 256 * 1024 * 1024 ||
-                Hash(bytes) != report.Artifacts[i])
-                throw new InvalidDataException("Folded external artifact digest or byte budget mismatch.");
-        }
-        var result = new RamEvidenceImport(
-            new(report.Producer, report.InvocationSha256, report.SnapshotSha256, report.HwirSha256,
-                report.RtlSha256, report.Artifacts.ToImmutableArray(), report.Scope),
-            link.ManifestSha256, expectedRunId, report.Target, report.ToolSha256,
-            report.ConstraintsSha256, report.Measurements.ToImmutableDictionary(StringComparer.Ordinal))
+        var result = OpenManifestCore(new(identity.RequestSha256, identity.SnapshotSha256, identity.BirSha256,
+                identity.Selection, identity.LoweredHwirSha256, identity.RtlSha256),
+            expectedRunId, link.ManifestSha256, manifest, invocation, constraints, artifacts, token, timedTarget: true,
+            expectedToolSha256: link.ToolSha256);
+        result = result with
         {
             CompilerInvocation = identity.Invocation,
             BindingSha256 = expectedBindingSha256,
@@ -254,9 +216,6 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
             { MeasurementContextSha256 = expectedContextSha256 }
         };
     }
-
-    private static bool Label(string? value) => !string.IsNullOrWhiteSpace(value) && value.Length <= 256 &&
-        !value.Any(char.IsControl);
 
     /// <summary>Bounded review export. Pins refer to the original independently reviewed bytes.</summary>
     public byte[] EncodeReview()
@@ -367,6 +326,8 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
         string HwirSha256, string RtlSha256, string Target, string ToolSha256,
         string ConstraintsSha256, string InvocationSha256, string[] Artifacts,
         Dictionary<string, decimal> Measurements);
+    private sealed record EvidenceSubject(string RequestSha256, string SnapshotSha256, string BirSha256,
+        string Selection, string HwirSha256, string RtlSha256);
 
     /// <summary>Expected digest and run come from the independent reviewer, never the report.
     /// Units are part of the metric names. Structural objectives are deliberately separate.</summary>
@@ -386,6 +347,22 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
         ReadOnlySpan<byte> invocation, ReadOnlySpan<byte> constraints,
         IReadOnlyList<ReadOnlyMemory<byte>> artifacts, CancellationToken token, bool timedTarget = false)
     {
+        if (compilation.Profile is not { LoopBound: { } witness, Allocation: { } plan } ||
+            compilation.RequestSha256 != witness.RequestSha256 || compilation.SnapshotSha256 != witness.SnapshotSha256 ||
+            plan.BirSha256 != witness.Loop.BirSha256 ||
+            witness.HwirSha256 != candidate.HwirSha256 || candidate.RtlSha256 is null ||
+            witness.RtlSha256 != candidate.RtlSha256)
+            throw new InvalidDataException("Legacy RAM evidence differs from its retained allocation and loop witness.");
+        return OpenManifestCore(new(compilation.RequestSha256, compilation.SnapshotSha256, plan.BirSha256,
+                plan.Opcode ?? "dedicated", candidate.HwirSha256, candidate.RtlSha256),
+            expectedRunId, expectedManifestSha256, manifest, invocation, constraints, artifacts, token, timedTarget);
+    }
+
+    private static RamEvidenceImport OpenManifestCore(EvidenceSubject subject, string expectedRunId,
+        string expectedManifestSha256, ReadOnlySpan<byte> manifest, ReadOnlySpan<byte> invocation,
+        ReadOnlySpan<byte> constraints, IReadOnlyList<ReadOnlyMemory<byte>> artifacts,
+        CancellationToken token, bool timedTarget, string? expectedToolSha256 = null)
+    {
         token.ThrowIfCancellationRequested();
         static string Hash(ReadOnlySpan<byte> bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
         static bool Label(string? value) => !string.IsNullOrWhiteSpace(value) && value.Length <= 256 &&
@@ -403,14 +380,11 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
                 !report.Measurements.ContainsKey("initiationIntervalCycles")) ||
             report.Scope is not ("IndependentCSharp" or "RtlSimulation" or "Formal" or "Target") ||
             !Label(report.Producer) || !Label(report.Target) || !HardwareBuildSession.IsSha256(report.ToolSha256) ||
+            expectedToolSha256 is not null && report.ToolSha256 != expectedToolSha256 ||
             report.InvocationSha256 != Hash(invocation) || report.ConstraintsSha256 != Hash(constraints) ||
-            compilation.Profile is not { LoopBound: { } witness, Allocation: { } plan } ||
-            report.RequestSha256 != compilation.RequestSha256 || report.SnapshotSha256 != compilation.SnapshotSha256 ||
-            report.RequestSha256 != witness.RequestSha256 || report.SnapshotSha256 != witness.SnapshotSha256 ||
-            report.Selection != (plan.Opcode ?? "dedicated") || report.BirSha256 != plan.BirSha256 ||
-            report.BirSha256 != witness.Loop.BirSha256 || report.HwirSha256 != candidate.HwirSha256 ||
-            report.HwirSha256 != witness.HwirSha256 || candidate.RtlSha256 is null ||
-            report.RtlSha256 != candidate.RtlSha256 || report.RtlSha256 != witness.RtlSha256 ||
+            report.RequestSha256 != subject.RequestSha256 || report.SnapshotSha256 != subject.SnapshotSha256 ||
+            report.Selection != subject.Selection || report.BirSha256 != subject.BirSha256 ||
+            report.HwirSha256 != subject.HwirSha256 || report.RtlSha256 != subject.RtlSha256 ||
             report.Artifacts.Length != artifacts.Count || report.Artifacts.Distinct(StringComparer.Ordinal).Count() != artifacts.Count)
             throw new InvalidDataException("Independent evidence differs from the exact RAM candidate or invocation.");
         if ((report.Scope == "Target") != (report.Measurements.Count > 0) ||
