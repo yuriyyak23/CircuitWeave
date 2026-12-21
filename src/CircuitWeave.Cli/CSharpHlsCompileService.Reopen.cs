@@ -270,6 +270,9 @@ public sealed partial class CSharpHlsCompileService
                     context, requireFreshCscEvidence: false, token);
                 issued = (scalar.Run, scalar.RequestBytes, scalar.RequestSha256, scalar.RequestSha256);
             }
+#if BRIDGE_PROTECTED_DEPLOYMENT_V1
+            bool observedUnconfirmed = false;
+#endif
             try
             {
                 if (issued.Run.Evidence is not null || issued.Run.FileObservation is not null ||
@@ -347,7 +350,29 @@ public sealed partial class CSharpHlsCompileService
                 }
                 return result;
             }
-            finally { engine.Release(issued.Run); }
+#if BRIDGE_PROTECTED_DEPLOYMENT_V1
+            catch (CoreHlsAdvanceUncertainException uncertain)
+            {
+                // Release may advance the same authority and hide the original head.
+                CSharpHlsCompileResponse response = ObserveUnconfirmedAdvance(uncertain);
+                observedUnconfirmed = true;
+                return response;
+            }
+#endif
+            finally
+            {
+#if BRIDGE_PROTECTED_DEPLOYMENT_V1
+                try { engine.Release(issued.Run); }
+                catch (Exception error) when (observedUnconfirmed && error is
+                    (IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or
+                        OperationCanceledException or CryptographicException))
+                {
+                    // Cleanup was attempted. Preserve the earlier authoritative observation.
+                }
+#else
+                engine.Release(issued.Run);
+#endif
+            }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -356,6 +381,25 @@ public sealed partial class CSharpHlsCompileService
         }
 #if BRIDGE_PROTECTED_DEPLOYMENT_V1
         catch (CoreHlsAdvanceUncertainException uncertain)
+        {
+            return ObserveUnconfirmedAdvance(uncertain);
+        }
+#endif
+        catch (CoreHlsPinConflictException conflict)
+        {
+            // Only the owner may approve a new revision. Preserve the strict Studio v1 envelope.
+            return Refuse("Stale") with { ConflictingProjectPin = conflict.Current };
+        }
+        catch (CoreHlsReuseException ex) { return Refuse(ex.Reason.ToString()); }
+        catch (InvalidDataException) { return Refuse("Untrusted"); }
+        catch (NotSupportedException) { return Refuse("Incompatible"); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        { return Refuse("AuthorityUnavailable"); }
+        catch (Exception ex) when (ex is ArgumentException or JsonException or CryptographicException)
+        { return Refuse("Untrusted"); }
+#if BRIDGE_PROTECTED_DEPLOYMENT_V1
+
+        CSharpHlsCompileResponse ObserveUnconfirmedAdvance(CoreHlsAdvanceUncertainException uncertain)
         {
             CoreHlsProjectPinV1? current = null;
             // The caller can cancel execution, but an observed loss of commit acknowledgement
@@ -390,18 +434,6 @@ public sealed partial class CSharpHlsCompileService
             };
         }
 #endif
-        catch (CoreHlsPinConflictException conflict)
-        {
-            // Only the owner may approve a new revision. Preserve the strict Studio v1 envelope.
-            return Refuse("Stale") with { ConflictingProjectPin = conflict.Current };
-        }
-        catch (CoreHlsReuseException ex) { return Refuse(ex.Reason.ToString()); }
-        catch (InvalidDataException) { return Refuse("Untrusted"); }
-        catch (NotSupportedException) { return Refuse("Incompatible"); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
-        { return Refuse("AuthorityUnavailable"); }
-        catch (Exception ex) when (ex is ArgumentException or JsonException or CryptographicException)
-        { return Refuse("Untrusted"); }
     }
 
     private static ReopenedStageReceiptV1 FreezeReopenedStage(CSharpHlsCompileResponse response,

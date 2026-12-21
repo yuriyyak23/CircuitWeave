@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Reflection;
 using CircuitWeave.Orchestration;
 
 internal static class CompilerStageCollectionMetricsChecks
@@ -80,6 +81,49 @@ internal static class CompilerStageCollectionMetricsChecks
             directory.Delete();
         }
         Console.WriteLine("COST1 stage collection metrics PASS");
+    }
+
+    public static void DiscoveryCancellation()
+    {
+        foreach (bool returnEntry in new[] { true, false })
+        {
+            using var cancel = new CancellationTokenSource();
+            bool disposed = false;
+            IEnumerable<string> Pins()
+            {
+                try
+                {
+                    cancel.Cancel();
+                    yield return "0000000000000000000000000000000000000000000000000000000000000000";
+                }
+                finally { disposed = true; }
+            }
+            IEnumerable<string> Empty()
+            {
+                try { cancel.Cancel(); yield break; }
+                finally { disposed = true; }
+            }
+            var store = new CompilerStageStore(Path.GetFullPath(Path.GetTempPath()))
+            { WorkspaceCheckpoints = _ => returnEntry ? Pins() : Empty() };
+            var graph = new CompilerStageGraph(System.Collections.Immutable.ImmutableArray.Create(
+                new CompilerStageKey(CompilerStep.Semantic, new string('a', 64),
+                    System.Collections.Immutable.ImmutableArray<string>.Empty)));
+            MethodInfo discover = typeof(CompilerStageStore).GetMethod("Discover", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var sequence = (System.Collections.IEnumerable)discover.Invoke(store, new object?[] { graph, CompilerStep.Bir, cancel.Token, null })!;
+            System.Collections.IEnumerator iterator = sequence.GetEnumerator();
+            try
+            {
+                try
+                {
+                    iterator.MoveNext();
+                    throw new Exception("Discovery ignored cancellation from MoveNext.");
+                }
+                catch (OperationCanceledException) { }
+            }
+            catch (TargetInvocationException error) when (error.InnerException is OperationCanceledException) { }
+            finally { (iterator as IDisposable)?.Dispose(); }
+            Check(disposed, "discovery disposed canceled checkpoint enumerator");
+        }
     }
 
     private static CompilerStageCollectionMeasurement Expect(CompilerStageStore store,

@@ -93,7 +93,7 @@ dotnet build src/CircuitWeave.Studio.ToolProviders/CircuitWeave.Studio.ToolProvi
 dotnet build src/CircuitWeave.Studio.UIv2/CircuitWeave.Studio.UIv2.csproj -c Release --no-restore -p:Platform=x64 -r win-x64
 ~~~
 
-В текущей сессии выполняются статическая сверка и выборочные production-сборки с `--no-restore`. Тесты, smoke checks и симуляции ведёт отдельная QA-сессия. Запросы для неё фиксируются в [TEST_TODO.md](../../TEST_TODO.md). Внешние receipts остаются самостоятельными условиями приёмки. Проект CircuitWeave.Studio.WinUI полностью исключён. В HybridCPU разрешена область HardwareBridge, зависимости Companion перечислены в [H2](01-capture.md#h2).
+В текущей сессии выполняются статическая сверка и выборочные production-сборки с `--no-restore`. Тесты для Core и HardwareBridge по [TEST_TODO.md](../../TEST_TODO.md) создают и запускают только субагенты. Основной исполнитель ведёт production-изменения и статическую сверку. Внешние receipts остаются самостоятельными условиями приёмки. Проект CircuitWeave.Studio.WinUI полностью исключён. В HybridCPU разрешена область HardwareBridge, зависимости Companion перечислены в [H2](01-capture.md#h2).
 
 ### Повторная сверка V2
 

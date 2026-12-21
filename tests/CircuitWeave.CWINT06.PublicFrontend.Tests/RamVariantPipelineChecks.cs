@@ -88,6 +88,22 @@ internal static class RamVariantPipelineChecks
             if (replayed.BirCheckpointSha256 != pin)
                 throw new Exception("BIR replay changed the checkpoint address.");
 
+            // A canceled variant search must not publish additional stage checkpoints.
+            using (var cancellation = new CancellationTokenSource())
+            {
+                long writes = replayStore.Metrics.LocalWrites;
+                cancellation.Cancel();
+                try
+                {
+                    await compiler.ExploreRamStructureAsync(request, replayStore, pin,
+                        token: cancellation.Token, search: new(1, 2, 1, 2));
+                    throw new Exception("Canceled RAM structural search completed.");
+                }
+                catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+                if (replayStore.Metrics.LocalWrites != writes)
+                    throw new Exception("Canceled RAM structural search wrote a checkpoint.");
+            }
+
             var movedSnapshot = new HardwareCompiler(Pin(bytes), Pin([0]), new BoundedRoslynHardwareFrontend(inputs),
                 work, _ => throw new InvalidOperationException("Replay unexpectedly reached the backend."));
             long writesBeforeStaleReplay = replayStore.Metrics.LocalWrites;

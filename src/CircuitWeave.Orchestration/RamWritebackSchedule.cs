@@ -248,7 +248,7 @@ internal static class RamWritebackSchedule
     {
         if (certificate is null || certificate.PlanSha256 != projection.PlanPin ||
             certificate.InitiationInterval != initiationInterval ||
-            certificate.ResourceMinimumII != SharedResourceMinimumII(projection.Problem) ||
+            certificate.ResourceMinimumII != SharedResourceMinimumII(projection.Problem, token) ||
             certificate.RecurrenceMinimumII != RecurrenceMinimumII(projection.Problem, token, fullBirSchedule) ||
             certificate.Schedule is null || certificate.Schedule.Assignments.IsDefault ||
             !certificate.Schedule.Assignments.SequenceEqual(projection.Assignments))
@@ -282,6 +282,7 @@ internal static class RamWritebackSchedule
             string type = FormattableString.Invariant($"{(unit.Signed ? 's' : 'u')}{unit.Width}");
             foreach (var use in unit.Uses)
             {
+                token.ThrowIfCancellationRequested();
                 if (!results.Remove(use.Result, out var op) || op.Phase != use.Phase || op.Order < 0 ||
                     op.Bank is not null || op.IsWrite || op.Opcode != opcode ||
                     op.TypeIdentity != type && !(op.TypeIdentity == "bool" && unit.Width == 1 && !unit.Signed) ||
@@ -293,18 +294,26 @@ internal static class RamWritebackSchedule
         }
     }
 
-    private static int SharedResourceMinimumII(ScheduleProblemInput problem)
+    private static int SharedResourceMinimumII(ScheduleProblemInput problem, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
+        var resources = problem.Resources.ToDictionary(resource => resource.Id, StringComparer.Ordinal);
+        Dictionary<string, long> occupancy = new(StringComparer.Ordinal);
         int minimum = 1;
-        foreach (IGrouping<string?, ScheduleOperationProfile> group in problem.Operations.Where(operation => operation.RequiredResourceId is not null)
-            .GroupBy(operation => operation.RequiredResourceId, StringComparer.Ordinal))
+        foreach (ScheduleOperationProfile operation in problem.Operations)
         {
-            ScheduleResourceCapacity resource = problem.Resources.Single(resource => resource.Id == group.Key);
-            long occupancy = group.Sum(operation => (long)Math.Max(operation.ResourceOccupancyCycles,
-                resource.IssueIntervalCycles));
-            int longest = group.Max(operation => Math.Max(operation.ResourceOccupancyCycles, resource.IssueIntervalCycles));
-            minimum = Math.Max(minimum, Math.Max(longest,
-                checked((int)((occupancy + resource.Capacity - 1) / resource.Capacity))));
+            token.ThrowIfCancellationRequested();
+            if (operation.RequiredResourceId is not { } id) continue;
+            ScheduleResourceCapacity resource = resources[id];
+            int duration = Math.Max(operation.ResourceOccupancyCycles, resource.IssueIntervalCycles);
+            occupancy[id] = occupancy.GetValueOrDefault(id) + duration;
+            minimum = Math.Max(minimum, duration);
+        }
+        foreach ((string id, long cycles) in occupancy)
+        {
+            token.ThrowIfCancellationRequested();
+            int capacity = resources[id].Capacity;
+            minimum = Math.Max(minimum, checked((int)((cycles + capacity - 1) / capacity)));
         }
         return minimum;
     }

@@ -165,19 +165,24 @@ public sealed class CompilerStageStore
             finally { lockTicks = System.Diagnostics.Stopwatch.GetTimestamp() - phase; }
             using FileStream heldGate = gate;
             token.ThrowIfCancellationRequested();
-            if (File.Exists(path))
+            byte[]? existing = null;
+            try { existing = Read(path, token); }
+            catch (FileNotFoundException)
             {
-                byte[] existing = Read(path, token);
+                token.ThrowIfCancellationRequested();
+            }
+            if (existing is not null)
+            {
                 if (!bytes.AsSpan().SequenceEqual(existing))
                 {
                     // A failed cache read may already have been recovered by Open. Only
                     // reuse the address when the authority still owns these exact bytes.
                     token.ThrowIfCancellationRequested();
-                    if (openRetained?.Invoke(digest, token) is not { } retained ||
-                        !bytes.AsSpan().SequenceEqual(retained))
+                    byte[]? retained = openRetained?.Invoke(digest, token);
+                    token.ThrowIfCancellationRequested();
+                    if (retained is null || !bytes.AsSpan().SequenceEqual(retained))
                         throw new InvalidDataException("Conflicting immutable compiler stage entry.");
                     Interlocked.Increment(ref retainedReads);
-                    token.ThrowIfCancellationRequested();
                 }
                 phase = System.Diagnostics.Stopwatch.GetTimestamp();
                 try { PublishRetained(graph, bytes, digest, token); }
@@ -198,6 +203,7 @@ public sealed class CompilerStageStore
             }
             string pending = Path.Combine(directory, ".cw-stage.pending");
             bool owned = false;
+            bool failed = false;
             try
             {
                 if (File.Exists(pending))
@@ -226,18 +232,42 @@ public sealed class CompilerStageStore
                 phase = System.Diagnostics.Stopwatch.GetTimestamp();
                 try { PublishRetained(graph, bytes, digest, token); }
                 finally { if (commitRetained is not null) retainedTicks = System.Diagnostics.Stopwatch.GetTimestamp() - phase; }
-                File.Move(pending, path, overwrite: false);
-                owned = false;
-                Interlocked.Increment(ref writes);
-                Interlocked.Add(ref writtenBytes, bytes.Length);
+                try
+                {
+                    File.Move(pending, path, overwrite: false);
+                    owned = false;
+                    Interlocked.Increment(ref writes);
+                    Interlocked.Add(ref writtenBytes, bytes.Length);
+                }
+                catch (IOException) when (RequireRetainedOwnership)
+                {
+                    // The authority already read back these bytes. A local rename
+                    // error can be resolved by the immutable address, without
+                    // repeating either the authority write or the rename.
+                    if (!bytes.AsSpan().SequenceEqual(Read(path, token)))
+                        throw;
+                }
+            }
+            catch
+            {
+                failed = true;
+                throw;
             }
             finally
             {
-                if (owned && File.Exists(pending))
+                try
                 {
-                    if (File.GetAttributes(pending).HasFlag(FileAttributes.ReparsePoint))
-                        throw new InvalidDataException("Linked compiler stage pending entry.");
-                    File.Delete(pending);
+                    if (owned && File.Exists(pending))
+                    {
+                        if (File.GetAttributes(pending).HasFlag(FileAttributes.ReparsePoint))
+                            throw new InvalidDataException("Linked compiler stage pending entry.");
+                        File.Delete(pending);
+                    }
+                }
+                catch (Exception error) when (failed && error is
+                    (IOException or UnauthorizedAccessException or InvalidDataException))
+                {
+                    // Cleanup must not replace the authority's original outcome.
                 }
             }
             outcome = CompilerStageOperationOutcome.Completed;

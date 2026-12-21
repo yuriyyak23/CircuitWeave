@@ -427,3 +427,21 @@ A2 границы 1024/1025 и 16384/16385 остаются NotRun, необхо
 | U3 | Новых тестов и запусков нет. | Move identity, late claim и v8 остаются NotRun. Нужны управляемые сбои на границе публикации и pinned generation fixture. Владелец Core/Studio publication QA. |
 
 Три субагента исследовали A2/SEM1/U3, новых тестов не представили. SEM2 расширен основным агентом. Работа остаётся частичной, пользовательские изменения сохранены, WinUI не читался, не собирался и не запускался.
+
+## QA · активная обработка A2, SEM1 и U3
+
+Актуальная очередь сверена, независимые тестовые области назначены. Существующие пользовательские изменения сохраняются. Результаты и ограничения будут внесены после проверок.
+
+## QA · продолжение A2, SEM1 и U3
+
+| Критерий | Фактические изменения и результат | Остаток |
+|---|---|---|
+| U3 | `CommittedResponseSmoke.cs` обновлён под текущую сигнатуру `ReadCommittedFileAsync(directory, entry, ...)`. В `StageDeletionSmoke.cs` добавлена проверка, что `RequireCatalogDestination` принимает два handle одной директории и отказывает для чужой директории. Из Studio выполнены `dotnet build tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke.csproj -c Release --no-restore -p:UseSharedCompilation=false -p:EnableSourceLink=false -m:1` и `dotnet run --project tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke.csproj -c Release --no-restore --no-build` — PASS, exit 0, 145 checks. Сборка включает project references. Первое выполнение fixture отказало из-за абсолютного пути entry, fixture исправлен на относительное имя. | Это тест сравнения handle identity, а не воспроизведение потерянного ответа Move, v8, RAM-set late claim или HB claim. Они остаются NotRun и требуют fixtures исходной попытки и управляемых сбоев. |
+| A2 | Новых тестов и запусков нет. Найдена RAM fixture Step, путь к полной проверке проходит через `IPersistentHardwareMemoryFrontend.OpenTransactionPlan`, reference и allocation, затем `AnalyzeHeaderFusion`. | Соединить сохранённый BIR, transaction state и allocation с полной проекцией не удалось. 1024/1025 и 16384/16385 остаются NotRun. Владелец Core architecture QA. |
+| SEM1 | Новых тестов и запусков нет. | Для `TryInductionExtent` нужен Roslyn helper CFG fixture с addressable memory и проверкой interpreter/lowering. Запрошенные positive и refusal случаи остаются NotRun. Владелец Core frontend QA. |
+
+Субагенты выполняли независимые подзадачи. U3 тесты добавлены и запущены, A2/SEM1 остаются открытыми. Существующие пользовательские изменения сохранены, WinUI не читался, не собирался и не запускался.
+
+## QA · активная работа A2 и SEM1
+
+Заняты тестовые границы полной проекции RAM и Roslyn induction helper. Рабочие деревья содержат локальные изменения, они сохраняются.

@@ -1,5 +1,11 @@
 using CircuitWeave.CWINT06.BehavioralMultiResultPrototype;
 
+if (args is ["--memory-access-analysis"])
+{
+    RoslynMemoryAccessAnalysisChecks.Run();
+    return;
+}
+
 if (args is ["--checkpoint-invalid-json"])
 {
     CheckpointInvalidJsonChecks.Run();

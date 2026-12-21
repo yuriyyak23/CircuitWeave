@@ -480,6 +480,7 @@ public sealed class StudioSnapshotPublisher(
                     throw Refuse("CWSP1307: Project pointer changed during publication.");
             }
             PublicationFileIdentity.RequireProposal(witness, temporaryManifest, currentManifestBytes, cancellationToken);
+            long started = System.Diagnostics.Stopwatch.GetTimestamp();
             try
             {
                 File.Move(temporaryManifest, current, overwrite: previousPointer is not null);
@@ -488,12 +489,11 @@ public sealed class StudioSnapshotPublisher(
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
                 bool confirmed;
-                long started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
                     confirmed = await ConfirmPointerAfterMoveErrorAsync(root.FullName, current, proposalPath, previousPointer,
                         currentManifest, currentManifestBytes, receipt.ManifestSha256, error,
-                        witness).ConfigureAwait(false);
+                        witness, started).ConfigureAwait(false);
                 }
                 catch (CompilerPublicationUnconfirmedException unknown)
                 {
@@ -518,10 +518,13 @@ public sealed class StudioSnapshotPublisher(
             }
             if (witness is not null)
             {
-                long started = System.Diagnostics.Stopwatch.GetTimestamp();
+                using var verification = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                verification.CancelAfter(RemainingPublicationTime(started));
                 try
                 {
-                    PublicationFileIdentity.RequireProposal(witness, current, currentManifestBytes, cancellationToken);
+                    if (RemainingPublicationTime(started) == TimeSpan.Zero)
+                        verification.Cancel();
+                    PublicationFileIdentity.RequireProposal(witness, current, currentManifestBytes, verification.Token);
                 }
                 catch (Exception error) when (error is IOException or InvalidDataException or
                     UnauthorizedAccessException or OperationCanceledException)
@@ -558,9 +561,9 @@ public sealed class StudioSnapshotPublisher(
 
     private static async Task<bool> ConfirmPointerAfterMoveErrorAsync(string workspace, string pointer,
         string proposalPath, byte[]? previous, StudioProjectManifest proposed, byte[] proposedBytes, string proposedSha256, Exception moveError,
-        FileStream? proposal)
+        FileStream? proposal, long started)
     {
-        using CancellationTokenSource reconciliation = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using CancellationTokenSource reconciliation = new CancellationTokenSource(RemainingPublicationTime(started));
         string? observedSha256 = null;
         try
         {
@@ -568,7 +571,13 @@ public sealed class StudioSnapshotPublisher(
             // live, and all scans share one deadline and one observation history.
             for (int delayMs = 50; ; delayMs *= 3)
             {
-                try { return await VerifyAttemptAsync().ConfigureAwait(false); }
+                try
+                {
+                    if (RemainingPublicationTime(started) == TimeSpan.Zero)
+                        reconciliation.Cancel();
+                    reconciliation.Token.ThrowIfCancellationRequested();
+                    return await VerifyAttemptAsync().ConfigureAwait(false);
+                }
                 catch (IOException unavailable) when (delayMs <= 450 && RetryableRead(unavailable))
                 {
                     await Task.Delay(delayMs, reconciliation.Token).ConfigureAwait(false);
@@ -625,6 +634,14 @@ public sealed class StudioSnapshotPublisher(
         }
     }
 
+    private static readonly TimeSpan PublicationAttemptTimeout = TimeSpan.FromSeconds(15);
+
+    private static TimeSpan RemainingPublicationTime(long started)
+    {
+        TimeSpan remaining = PublicationAttemptTimeout - System.Diagnostics.Stopwatch.GetElapsedTime(started);
+        return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
+    }
+
     private sealed class UnavailablePublicationRead(Exception moveError, IOException readError)
         : AggregateException(moveError, readError);
 
@@ -640,7 +657,7 @@ public sealed class StudioSnapshotPublisher(
         byte[] confirmed = await StudioCurrentSnapshotIntegrity.ReadManifestAsync(pointer, token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
         if (confirmed.AsSpan().SequenceEqual(proposedBytes))
-            PublicationFileIdentity.HoldInstalled(witness, pointer, proposedBytes.Length)?.Dispose();
+            PublicationFileIdentity.RequireProposal(witness, pointer, proposedBytes, token);
         token.ThrowIfCancellationRequested();
         return confirmed;
     }
@@ -668,7 +685,7 @@ public sealed class StudioSnapshotPublisher(
             var pending = Interlocked.Exchange(ref _pending, null);
             if (pending is null || !ReferenceEquals(pending.Failure, failure) || Witness is null || CommitLock is null)
                 throw failure;
-            TimeSpan remaining = TimeSpan.FromSeconds(15) - System.Diagnostics.Stopwatch.GetElapsedTime(pending.Started);
+            TimeSpan remaining = RemainingPublicationTime(pending.Started);
             if (remaining <= TimeSpan.FromMilliseconds(1350) || caller.IsCancellationRequested) throw failure;
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(caller);
             deadline.CancelAfter(remaining);

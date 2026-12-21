@@ -62,8 +62,19 @@ internal static class CSharpHlsProduceCommand
             try { File.Move(pending, ready, overwrite: false); }
             catch (Exception moveError) when (moveError is IOException or UnauthorizedAccessException)
             {
-                // A lost acknowledgement permits only checking the original
-                // proposal at the destination, never a second Move.
+                // A lost acknowledgement permits checking either name for the
+                // original file. Never rename it again.
+                try
+                {
+                    PublicationFileIdentity.RequireProposal(witness, ready, encoded, CancellationToken.None);
+                    return true;
+                }
+                catch (Exception readError) when (readError is IOException or UnauthorizedAccessException or InvalidDataException)
+                {
+                    if (!DeliveryEntryAbsent(ready)) return false;
+                    PublicationFileIdentity.RequireProposal(witness, pending, encoded, CancellationToken.None);
+                    return DeliveryEntryAbsent(ready);
+                }
             }
             PublicationFileIdentity.RequireProposal(witness, ready, encoded, CancellationToken.None);
             return true;
@@ -73,6 +84,19 @@ internal static class CSharpHlsProduceCommand
             // The original publication is already committed. Leave private cleanup
             // to the owner of the run and preserve normal stdout delivery.
             return false;
+        }
+    }
+
+    private static bool DeliveryEntryAbsent(string path)
+    {
+        try
+        {
+            _ = File.GetAttributes(path);
+            return false;
+        }
+        catch (FileNotFoundException)
+        {
+            return true;
         }
     }
 

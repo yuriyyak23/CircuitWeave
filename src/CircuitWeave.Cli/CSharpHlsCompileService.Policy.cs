@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using CircuitWeave.Orchestration;
+using CircuitWeave.Visualization.Publishing;
 using Policy = CircuitWeave.Cli.CSharpHlsRunPolicyReaderV1;
 
 namespace CircuitWeave.Cli;
@@ -156,20 +157,29 @@ public sealed partial class CSharpHlsCompileService
             if (result.Length > 64 * 1024)
                 return PolicyRefusal(mode, "InvalidPolicyRequest", "Policy refusal exceeds the wire budget.");
             string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            bool owned = false;
+            using var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.ReadWrite,
+                PublicationFileIdentity.WriterShare);
+            FileStream? witness = null;
+            bool owned = true;
             try
             {
-                await using (FileStream stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                await stream.WriteAsync(result, _token).ConfigureAwait(false);
+                stream.Flush(true);
+                witness = PublicationFileIdentity.RetainForMove(stream);
+                PublicationFileIdentity.RequireProposal(witness, temporary, result, _token);
+                try { File.Move(temporary, path, overwrite: false); }
+                catch (IOException) when (witness is not null)
                 {
-                    owned = true;
-                    await stream.WriteAsync(result, _token).ConfigureAwait(false);
-                    stream.Flush(true);
+                    // Only the original file at the destination can confirm a lost acknowledgement.
                 }
-                _token.ThrowIfCancellationRequested();
-                File.Move(temporary, path, overwrite: false);
+                PublicationFileIdentity.RequireProposal(witness, path, result, _token);
                 owned = false;
             }
-            finally { if (owned) File.Delete(temporary); }
+            finally
+            {
+                try { if (owned) PublicationFileIdentity.TryRemoveProposal(stream, witness, temporary); }
+                finally { witness?.Dispose(); }
+            }
             return new(CompilerOutcome.Refused, System.Text.Encoding.UTF8.GetString(result), true);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or

@@ -724,3 +724,27 @@ A2 границы 1024/1025 и 16384/16385 остаются NotRun, необхо
 **U3 · RAM set after acknowledged Move, QA NotRun.** Подтвердить точное чтение и inventory после успешного Move. При подмене байтов или дескриптора, пропавшем указателе, смене на predecessor, отмене или повреждении поколения ожидать CommitUnknown, сохранённое поколение и отсутствие повторного Move. Временный сбой может разрешиться поздним чтением под исходным witness.
 
 **U3 · QA NotRun.** После подтверждённого workspace commit оставить полный committed.pending и потерять stdout. Проверить одноразовый claim при подтверждённом cleanup и обычную проверку инвентаря. Усечённый файл, ошибочный HMAC, другой challenge, конфликт stdout, оба имени, отсутствие cleanup и отмена должны исключать допуск. Сравнить receipt private-file/v2 с обычным committed.v2.
+
+**U3 · HB physical variant claim, QA NotRun.** При потере подтверждения BindPhysicalVariant проверить точный оригинальный receipt, один claim, отказ чужого engine scope без расходования и повторного Advance, отмену до claim и конфликт authoritative head после claim. Сверить точные roots, retention ID и генерацию.
+
+**R1 · QA Passed, Core P08 targeted.** Субагент core_qa выполнил отдельный сценарий discovery cancellation для MoveNext, возвращающего true и false. Ожидались отмена и освобождение перечислителя. Команда из Core: dotnet run --project tests/CircuitWeave.P08.Orchestration/CircuitWeave.P08.Orchestration.csproj -c Release --no-restore -- --discovery-cancellation. Exit 0, R1 discovery cancellation PASS. Приёмка live lease/authority race не покрыта.
+
+**U3 · HB replacement claim, QA NotRun.** Потерять ответ Advance при ReplaceProjectPin. Проверить атомарную одноразовую сверку, отказ чужого scope и другого Run без расходования, отмену до claim, отказ при изменении authority head и побайтовое совпадение исходного запроса. Advance должен быть вызван один раз.
+
+**U3/R1 · HB stage graph, QA NotRun.** Потерять ответ Advance при PublishCompilerStageGraph. Проверить подтверждение только для точной предложенной generation/digest, project retention, обновлённого списка roots и валидной closure. Изменение head, отсутствие root, повреждённый child и истечение дедлайна сохраняют исходный CommitUnknown. Проверить один Advance и штатный Core retained readback.
+
+**R2/U3 · QA NotRun.** Отложить подтверждение Acquire/Renew HB за expiry и проверить недоставленную аренду при подтверждённом ledger commit. В Core protected reopen симулировать исходный неизвестный stage Advance и Release, продвигающий head либо выбрасывающий ошибку. Наблюдение должно относиться к исходному Advance и выполняться до Release, release должен быть вызван, новый Advance для сверки запрещён.
+
+## QA · продолжение A2, SEM1 и U3
+
+| Критерий | Фактические изменения и результат | Остаток |
+|---|---|---|
+| U3 | `CommittedResponseSmoke.cs` обновлён под текущую сигнатуру `ReadCommittedFileAsync(directory, entry, ...)`. В `StageDeletionSmoke.cs` добавлена проверка, что `RequireCatalogDestination` принимает два handle одной директории и отказывает для чужой директории. Из Studio выполнены `dotnet build tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke.csproj -c Release --no-restore -p:UseSharedCompilation=false -p:EnableSourceLink=false -m:1` и `dotnet run --project tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke.csproj -c Release --no-restore --no-build` — PASS, exit 0, 145 checks. Сборка включает project references. Первое выполнение fixture отказало из-за абсолютного пути entry, fixture исправлен на относительное имя. | Это тест сравнения handle identity, а не воспроизведение потерянного ответа Move, v8, RAM-set late claim или HB claim. Они остаются NotRun и требуют fixtures исходной попытки и управляемых сбоев. |
+| A2 | Новых тестов и запусков нет. Найдена RAM fixture Step, путь к полной проверке проходит через `IPersistentHardwareMemoryFrontend.OpenTransactionPlan`, reference и allocation, затем `AnalyzeHeaderFusion`. | Соединить сохранённый BIR, transaction state и allocation с полной проекцией не удалось. 1024/1025 и 16384/16385 остаются NotRun. Владелец Core architecture QA. |
+| SEM1 | Новых тестов и запусков нет. | Для `TryInductionExtent` нужен Roslyn helper CFG fixture с addressable memory и проверкой interpreter/lowering. Запрошенные positive и refusal случаи остаются NotRun. Владелец Core frontend QA. |
+
+Субагенты выполняли независимые подзадачи. U3 тесты добавлены и запущены, A2/SEM1 остаются открытыми. Существующие пользовательские изменения сохранены, WinUI не читался, не собирался и не запускался.
+
+**U3 · Core pending delivery, QA NotRun.** После подтверждённого commit сорвать Move delivery и запись stdout. Проверить exit 0 только если сохранён точный исходный witness под ready или под pending при отсутствии ready. Повторный Move запрещён. Проверить отказ при конфликтующем ready и подмене pending.
+
+**R1/U3 · QA NotRun.** При CommitUnknown от commitRetained или отмене сорвать cleanup предварительно созданного .cw-stage.pending. Проверить сохранение исходного исключения и статуса, отсутствие повторной записи и отсутствие удаления reparse-point.

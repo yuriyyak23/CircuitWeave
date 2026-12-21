@@ -156,6 +156,7 @@ public sealed partial class CSharpHlsCompileService
             if (previousSet is not null)
                 _ = CSharpHlsOpenRamVariantsCommand.ReadPinned(path, previousSet, 8 * 1024 * 1024, token);
             PublicationFileIdentity.RequireProposal(witness, temporary, manifest, token);
+            long started = System.Diagnostics.Stopwatch.GetTimestamp();
             try
             {
                 File.Move(temporary, path, overwrite: previousSet is not null);
@@ -164,14 +165,14 @@ public sealed partial class CSharpHlsCompileService
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
                 if (!ConfirmVariantSetInstallation(path, temporary, manifest, proposed, previousSet, attemptId, error,
-                    witness, token))
+                    witness, started, token))
                     throw;
                 owned = false;
                 return;
             }
             if (witness is not null)
                 _ = ConfirmVariantSetInstallation(path, temporary, manifest, proposed, previousSet, attemptId, null,
-                    witness, token);
+                    witness, started, token);
         }
         finally
         {
@@ -181,12 +182,16 @@ public sealed partial class CSharpHlsCompileService
     }
 
     private static bool ConfirmVariantSetInstallation(string path, string temporary, byte[] manifest, string proposed,
-        string? previous, Guid attemptId, Exception? moveError, FileStream? witness, CancellationToken caller)
+        string? previous, Guid attemptId, Exception? moveError, FileStream? witness, long started, CancellationToken caller)
     {
         bool moveAcknowledged = moveError is null;
         using var reconciliation = CancellationTokenSource.CreateLinkedTokenSource(
             moveAcknowledged ? caller : CancellationToken.None);
-        reconciliation.CancelAfter(TimeSpan.FromSeconds(15));
+        TimeSpan remaining = TimeSpan.FromSeconds(15) - System.Diagnostics.Stopwatch.GetElapsedTime(started);
+        if (remaining <= TimeSpan.Zero)
+            reconciliation.Cancel();
+        else
+            reconciliation.CancelAfter(remaining);
         string? observed = null;
         bool claiming = false;
         try
@@ -231,6 +236,7 @@ public sealed partial class CSharpHlsCompileService
 
         bool CheckInstalled(CancellationToken token)
         {
+            token.ThrowIfCancellationRequested();
             byte[] current;
             try
             {
@@ -254,7 +260,7 @@ public sealed partial class CSharpHlsCompileService
                 token.ThrowIfCancellationRequested();
                 if (confirmed.AsSpan().SequenceEqual(manifest))
                 {
-                    PublicationFileIdentity.HoldInstalled(witness, path, manifest.Length)?.Dispose();
+                    PublicationFileIdentity.RequireProposal(witness, path, manifest, token);
                     token.ThrowIfCancellationRequested();
                     return true;
                 }

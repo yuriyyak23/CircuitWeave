@@ -39,6 +39,12 @@ static string Hash(string text) =>
 static VerificationEvidence Reseal(VerificationEvidence e) =>
     e with { EvidenceId = ImmutableVerificationEvidence.ComputeId(e) };
 
+if (args.Length > 0 && args[0] == "--discovery-cancellation")
+{
+    CompilerStageCollectionMetricsChecks.DiscoveryCancellation();
+    Console.WriteLine("R1 discovery cancellation PASS");
+    return;
+}
 if (args is ["--modulo-search"])
 {
     CheckModuloSearch();
