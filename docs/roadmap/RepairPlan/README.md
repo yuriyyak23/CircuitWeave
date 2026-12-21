@@ -4,9 +4,9 @@
 
 | Репозиторий | HEAD на момент сверки | Значимые локальные изменения |
 |---|---|---|
-| Core | `df58b9c4b52e79a07074d2e23bd4d42d7d534061` | Reader v3 и replay вошли в HEAD, локально план, handoff и очередь QA. Параллельные правки тестов вне прохода |
+| Core | `e809ebabdea819ae2a844be4eb674a0d02989cac` | Reader v4 в HEAD. Локально план, handoff и очередь QA |
 | Studio | `58d3b4f8d4248c0fe8cc3c6a784f262da8901030` | В разрешённой области чисто |
-| HB | `7c48d14b224359b2e81e4039e51665707f9e71e4` | Writer v3 в HEAD, локально сверка каталогов, live file object и порядка Csc inputs |
+| HB | `c6259268f43e6cbe61e82ca89b6d85f4fa5682e2` | Локально writer v4, проверка compiler witness, сбор RawRoot в H и HP |
 
 HEAD фиксируют координаты чтения. Утверждённая поставка закрепляет отдельно проверенные DLL, CLI и launcher.
 
@@ -40,7 +40,7 @@ HEAD фиксируют координаты чтения. Утверждённ�
 |---|---|---|---|---|---|
 | H1 | Проверки pins | HB deployment | Blocked | H | G1 → H3, R1, X2 |
 | H2 | SDK resolution, negative probes, runtime и повторная сверка ETW files/images | Verify → ScopedExecutionEtw.Project → CheckIntervalIndex → ReviewKernelTraces | ReaderReady и WriterReady, совместимость прежних графов | C, H, HG, HP | Независимый observer подтверждает покрытие resolver и OS на approved SDK → G2/H3 |
-| H3 | Подписываемый inventory v3, Csc reads и generated outputs по проверенному запросу | PrepareEvidenceCore → CheckStatement → ReviewExecution | ReaderReady и WriterReady для diagnostic, protected Blocked | H, HP, C | HB governance и G2 observer подтверждают запуск, callbacks и фактическое потребление байтов → X2 |
+| H3 | RawRoot и проверка независимой подписи v4, API сбора событий | ProjectIndex → PrepareEvidenceCore → CheckStatement → ReviewExecution | ReaderReady и WriterReady для diagnostic. Подключение hook и protected Blocked | H, HP, C | G1 deployment, G2 collector в Csc, ключ и подписанная попытка unchanged Actual8080 → X2 |
 | P1 | Typed refusal | Core refusal | Applied writer открыт | C | Core: isolation receipt и atomic applied-run → P2 |
 | P2 | Bounded reader | LegacyStrict и отказ explicit | Explicit Blocked | S, UI | Studio/Core: P1, lock и независимое решение → U3, V3 |
 | R1 | Retention и lease | Core/HB SDK route | Protected Blocked | H, O | Core/HB: live authority, restart/GC → X2, COST1 |

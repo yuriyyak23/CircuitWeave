@@ -17,6 +17,14 @@
 Последняя зафиксированная сборка Studio относится к изменениям в `BoundedProcessRunner.cs`, `CSharpHlsProducerHost.cs`, `CSharpHlsBridgeWorkspace.cs`, `SavedRamVariants.cs`, `HardwareSourceExportDialog.cs`. SDK 11.0.101, Release `--no-restore`, без bridge flags. ToolProviders и Integration net11.0 собраны с 0 предупреждений и 0 ошибок, UIv2 x64/win-x64 с 154 предупреждениями и 0 ошибок. Protected HB ветвь измерений требует утверждённую SDK DLL/SHA. Core/HB подтвердил ReaderReady исторического X2/v1 и статическую совместимость U3. [Конфигурации](README.md#build).
 
 <a id="studio-recheck"></a>
+## H3/X2 · Сверка execution-evidence/v4
+
+Редактор Studio. Core `e809ebabdea819ae2a844be4eb674a0d02989cac`, HB `c6259268f43e6cbe61e82ca89b6d85f4fa5682e2`, Studio `58d3b4f8d4248c0fe8cc3c6a784f262da8901030`. Studio в разрешённой области чиста. Core handoff и HB writer/observer имеют локальные изменения владельца Core/HB. По свежей передаче Core reader `hardwarebridge/execution-evidence/v4` имеет статус `ReaderReady`, writer HB следует подтвердить отдельно. V4 добавляет compiler witness до 16 МиБ с отдельным внешним pin ключа, attempt/nonce/run, compiler и consumed inputs/callbacks. Покрытие — до 65 узлов, 256 входов и 4096 callbacks на узел; ранее согласованные v1–v3 сохраняются. Studio wire не меняется.
+
+Защищённые X2/U2/R2 остаются `Blocked`. HB deployment/governance должны утвердить G1 и совместимый DLL/SHA/runtime/launcher tuple. Для G2 независимый владелец выполнения и generator host должны предоставить доверенный источник событий Csc, внешний pin witness-ключа, полное покрытие узлов, isolation и callback evidence для unchanged Actual8080. R1 ждёт от HB/Core живую workspace authority и lease с approved revision и input pins. G3 ждёт от Core host/HB authority утверждённые launcher, challenge issuer, peer identity, IPC/containment и живой stage receipt. `AttachReopenedCatalog` и исторический `CSharpHlsReopenedStage.Inspect` сохраняют свой текущий маршрут. Конфигурация Core CLI без bridge flags не включает защищённый `ResumeApprovedAsync`. После получения входов подключить ToolProviders и typed U2/R2, сверив версии и pins по журналам.
+
+Production-код в этой сверке не менялся. Тесты и сборки не запускались, Native/Race и независимые evidence защищённой цепочки остаются открытыми.
+
 ## Повторная сверка всех открытых узлов Studio
 
 По свежему handoff Core/HB согласованные production-маршруты Studio сохраняются. Новых входов с полномочиями для защищённой интеграции нет. Текущие блокеры (предыдущие разделы ниже относятся к историческим сверкам):

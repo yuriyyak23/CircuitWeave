@@ -828,6 +828,16 @@ Core HEAD при начале `6d669bab84993c283474cd5a6f3b6bbaa16b0bec`. Пол
 
 ## Core/HB · Проверки после локального прохода RepairPlan
 
+### H2/G2 → H3 · RawRoot и execution-evidence/v4
+
+Windows x64, NTFS, SDK 11.0.101, C/H/HP Release net11.0, Core `e809ebabdea819ae2a844be4eb674a0d02989cac`, HB `c6259268f43e6cbe61e82ca89b6d85f4fa5682e2` с локальным v4. Нужны утверждённые G1/G2, unchanged Actual8080, SDK manifest, attempt, nonce, issued SHA, baseline, compiler image, observation и отдельный SPKI SHA-256 compiler witness. Для всех строк включить проверку отсутствия публикации при отказе.
+
+| ID и владелец | Сценарий | Ожидаемый результат | Статус |
+|---|---|---|---|
+| H2/G2 · HB observer | Пакет incoming, root и ссылки, leased images, повторяющиеся digest, подмена SHA, hardlink, reparse, лишний файл manifest, границы 2 МиБ/4096/1 ГиБ. Отмена и отзыв lease между файлами. | Только привязанные роли, повторное чтение с проверкой SHA. Конфликт не перезаписывает файл. Частичный набор не получает RawRootReady. | NotRun |
+| H3 · G2 collector | В точке потребления изменить один байт при прежних ETW ranges, пропустить зависимость, переставить process key, PID, creation, response и node. Сравнить завершённый callback без выходов с незавершённым, подменить тип, analyzer и hint. | V4 отклоняет расхождение. Подтверждение нулевого выхода требует завершения callback. Хеш staged файла и ETW сами по себе не подтверждают потребление. | NotRun |
+| H3 → X2 · Core/HB | Подменить nonce, attempt, подпись, SPKI, отозвать machine pin. Проверить использование ключа observer, лишний witness, downgrade v4 → v3 и чтение v1–v3 без нового pin. | Отказ при конфликте, старые профили доступны в диагностике. Даже согласованный v4 без G1/G2 остаётся NotAdmitted. | NotRun |
+
 ### H2/G2 → H3 · execution-evidence/v3
 
 Windows x64, SDK 11.0.101, C/H/HG/HP Release net11.0, TraceEvent 3.0.2. Core `df58b9c4b52e79a07074d2e23bd4d42d7d534061`, HB `7c48d14b224359b2e81e4039e51665707f9e71e4` с изменениями CoreHlsExecutionEvidenceV1 и ScopedExecutionHost/Etw. Для независимого прогона нужны unchanged Actual8080, approved SDK manifest, G1 DLL/MVID, G2 observer key, isolation receipt, challenge, attempt и nonce, pins графа, request, Csc, generator host и raw inventory.

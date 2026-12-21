@@ -1,6 +1,8 @@
 # RepairPlan handoff · Core и HardwareBridge
 
-## H2/G2 → H3 · execution-evidence/v4 · Proposed
+## H2/G2 → H3 · execution-evidence/v4 · ReaderReady
+
+Reader Core собран до writer HB. C Release net11.0 SDK 11.0.101 без bridge flags, 5911 предупреждений и 0 ошибок. V4 требует отдельный внешний pin ключа и полное покрытие узлов. Без подтверждения независимой стороны admission закрыт.
 
 Редактор Core/HB. Старт Core `df58b9c4b52e79a07074d2e23bd4d42d7d534061`, HB `7c48d14b224359b2e81e4039e51665707f9e71e4`, Studio `58d3b4f8d4248c0fe8cc3c6a784f262da8901030` чиста в разрешённой области. Сохраняются правки прошлого прохода и параллельные изменения. Стартовый `git status --short`
 
