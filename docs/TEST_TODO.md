@@ -760,3 +760,9 @@ A2 границы 1024/1025 и 16384/16385 остаются NotRun, необхо
 | PublicFrontend полный smoke | `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -m:1` — FAIL, assertion `RamWiringChecks.cs:38`, `Valid split product rejected`, после выполнения новых отказных проверок. Первый параллельный build получил CS2012 из-за занятого Orchestration.dll, последовательный retry собрался. | Причина split product отдельно не установлена, владелец Core RAM QA. Адресный прогон выше прошёл. |
 
 Субагенты реализовали тесты A2 и SEM1. Позитивные admission и независимое покрытие production-контракта этими тестами не подтверждены. WinUI не читался, не собирался и не запускался.
+
+**U3 · pipe-v2 / профиль v6, QA NotRun.** После потери result envelope проверить одноразовый claim в исходном процессе с тем же lock/witness и одним Move. Проверить malformed READY, duplicate, другой challenge и ID, закрытие/отзыв сессии после READY, отмену, EOF и deadline. Receipt после claim должен отклоняться при другом ID, request, MAC или инвентаре, без fallback на MAC обычной доставки. Отдельно проверить v5/pipe-v1, отсутствие файла, полный pending и конфликт stdout. Для native нужны утверждённые Core/launcher и соответствующий профиль.
+
+**A3 · QA NotRun.** Сопоставить Core Graph v2 export и Studio reader для внутренних instance ports с совпадающими и различными width/signedness/four-state. Для channel проверить один бит unsigned two-state, valid/ready alias, ссылку на сам канал, clock/reset и одинаковые направления обоих портов. Проверить чтение прежнего корректного Graph v2.
+
+**SEM2 · QA NotRun.** Проверить ранний отказ для коллекции с 250001 непосредственным элементом, вложенные массивы в пределах лимита, отмену при сканировании, прежний InvalidDataException для malformed JSON и чтение канонических v1/v2/v3 на исходном snapshot.

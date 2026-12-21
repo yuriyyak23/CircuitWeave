@@ -587,7 +587,7 @@ public sealed partial class CSharpHlsCompileService
                     schema = "circuitweave.project-reuse-refusal/v1", status = "Refused", code = "CWHLS3001",
                     reasonCode = "Stale", hasFreshCscEvidence = false, publication = "NotRun", verification = "NotRun"
                 }), true);
-            StudioSupplementArtifact[] captureSupplements = ReadCaptureReceipt(optional, requestSha256, request, bridgeIdentity);
+            StudioSupplementArtifact[] captureSupplements = ReadCaptureReceipt(optional, requestSha256, request, bridgeIdentity, _token);
             bool hasGeneratorAttestations = request.Snapshot.GeneratorAttestation is not null ||
                 ContainsProjectAttestations(request.Snapshot.ProjectReferences);
             if (sandboxPath is not null && request.Snapshot.GeneratorAttestation is null)
@@ -997,7 +997,7 @@ public sealed partial class CSharpHlsCompileService
                     string payload = JsonSerializer.Serialize(new { setManifest, setManifestSha256, report }, wire);
                     try
                     {
-                        CommitVariantSet(setManifest, manifest, previousSet, _token);
+                        await CommitVariantSetAsync(setManifest, manifest, previousSet, _token).ConfigureAwait(false);
                     }
                     catch (CompilerPublicationUnconfirmedException error)
                     {
@@ -1006,7 +1006,10 @@ public sealed partial class CSharpHlsCompileService
                         return CSharpHlsPublicationService.UnconfirmedResponse(error);
                     }
                     pending.Complete();
-                    return new(CompilerOutcome.CandidateOnly, payload, Publication: PublicationOutcome.Committed);
+                    return new(CompilerOutcome.CandidateOnly, payload, Publication: PublicationOutcome.Committed)
+                    {
+                        CommittedManifestSha256 = _authorizePublicationClaim is null ? null : setManifestSha256
+                    };
                 }
                 if (exactPublication)
                 {

@@ -270,6 +270,7 @@ public sealed partial class CSharpHlsCompileService
                     context, requireFreshCscEvidence: false, token);
                 issued = (scalar.Run, scalar.RequestBytes, scalar.RequestSha256, scalar.RequestSha256);
             }
+            bool deliveringStage = false;
 #if BRIDGE_PROTECTED_DEPLOYMENT_V1
             bool observedUnconfirmed = false;
 #endif
@@ -341,11 +342,14 @@ public sealed partial class CSharpHlsCompileService
                     var identity = new ReopenedProjectIdentity(issued.Run.RunId, approvedRevision, approved);
                     var receipt = FreezeReopenedStage(result, identity, issued.RequestSha256, transitionPin,
                         frozen["--result-format"], frozen["--stop-after"]);
-                    engine.RenewLease(issued.Run, token);
+                    retained.CheckInputs?.Invoke();
+                    DateTimeOffset expires = engine.RenewLease(issued.Run, token);
                     if (engine.ReadProjectPin(approved.Project.ProjectId, token).Retention != approved.Project)
                         return Refuse("Stale");
                     token.ThrowIfCancellationRequested();
-                    retained.CheckInputs?.Invoke();
+                    if (DateTimeOffset.UtcNow >= expires)
+                        return Refuse("AuthorityUnavailable");
+                    deliveringStage = true;
                     return result with { ReopenedProject = identity, ReopenedStage = receipt };
                 }
                 return result;
@@ -372,6 +376,7 @@ public sealed partial class CSharpHlsCompileService
 #else
                 engine.Release(issued.Run);
 #endif
+                if (deliveringStage) token.ThrowIfCancellationRequested();
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)

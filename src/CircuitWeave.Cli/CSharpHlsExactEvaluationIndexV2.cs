@@ -30,7 +30,8 @@ internal static class CSharpHlsExactEvaluationIndexV2
         if (index is not { Schema: "hardwarebridge.exact-evaluation/v2", ClosureStatus: "Incomplete",
             Packages.Length: 0, UpdateEffects.Length: 0 } ||
             index.BuildRunId != buildRunId || index.SdkImportManifestSha256 != manifestSha256 ||
-            (long)index.Imports.Length + index.Items.Length > MaximumRows ||
+            (long)index.Imports.Length + index.Items.Length + index.EvidenceGaps.Length > MaximumRows ||
+            index.EvidenceGaps.Any(gap => !TextWithinLimit(gap)) ||
             !TextWithinLimit(index.ProjectInstanceId) ||
             index.Imports.Any(row => row is null || !TextWithinLimit(row.Path) ||
                 row.Sha256 is not { Length: 64 } || !row.Sha256.All(char.IsAsciiHexDigitLower)) ||
@@ -43,15 +44,31 @@ internal static class CSharpHlsExactEvaluationIndexV2
         JsonElement graph = document.RootElement;
         JsonElement closure = graph.GetProperty("sdkImportClosure");
         string project = Text(graph, "root");
-        JsonElement instance = graph.GetProperty("nodes").EnumerateArray().Single(node => Text(node, "project") == project);
-        JsonElement proof = closure.GetProperty("nodes").EnumerateArray().Single(node => Text(node, "path") == project);
-        Dictionary<string, string> files = closure.GetProperty("files").EnumerateArray()
-            .ToDictionary(file => Text(file, "path"), file => Text(file, "sha256"), StringComparer.Ordinal);
+        JsonElement instance = FindRoot(graph.GetProperty("nodes"), "project");
+        JsonElement proof = FindRoot(closure.GetProperty("nodes"), "path");
+        Dictionary<string, string> files = new(StringComparer.Ordinal);
+        foreach (JsonElement file in closure.GetProperty("files").EnumerateArray())
+            if (!files.TryAdd(Text(file, "path"), Text(file, "sha256")))
+                throw new InvalidDataException("Duplicate exact evaluation input path.");
+
+        JsonElement FindRoot(JsonElement nodes, string field)
+        {
+            JsonElement? root = null;
+            foreach (JsonElement node in nodes.EnumerateArray())
+            {
+                if (Text(node, field) != project) continue;
+                if (root is not null) throw new InvalidDataException("Ambiguous exact evaluation root.");
+                root = node;
+            }
+            return root ?? throw new InvalidDataException("Missing exact evaluation root.");
+        }
         IEnumerable<Import> imports = proof.GetProperty("imports").EnumerateArray().Select(import =>
         {
             string path = Text(import, "path");
             string role = string.IsNullOrEmpty(import.GetProperty("sdk").GetString()) ? "EvaluatedImport" : "SdkImport";
-            return new Import(import.GetProperty("order").GetInt32(), path, files[path], role);
+            if (!files.TryGetValue(path, out string? digest))
+                throw new InvalidDataException("Exact evaluation import is missing from the pinned inventory.");
+            return new Import(import.GetProperty("order").GetInt32(), path, digest, role);
         });
         IEnumerable<Item> items = proof.GetProperty("items").EnumerateArray().Select(item => new Item(
             Text(item, "kind"), Text(item, "include"), Text(item, "definingProject"), item.GetProperty("order").GetInt32()));

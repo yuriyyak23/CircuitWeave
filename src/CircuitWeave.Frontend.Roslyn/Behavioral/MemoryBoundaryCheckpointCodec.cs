@@ -33,6 +33,7 @@ internal static class MemoryBoundaryCheckpointCodec
         BoundaryDto dto;
         try
         {
+            ValidateEncodedCounts(bytes, token);
             dto = JsonSerializer.Deserialize<BoundaryDto>(bytes, JsonOptions)
                 ?? throw new InvalidDataException("Behavioral checkpoint is empty.");
         }
@@ -60,6 +61,26 @@ internal static class MemoryBoundaryCheckpointCodec
         {
             throw new InvalidDataException("Behavioral checkpoint contains an invalid typed field.", exception);
         }
+    }
+
+    private static void ValidateEncodedCounts(ReadOnlySpan<byte> bytes, CancellationToken token)
+    {
+        Span<int> arrayCounts = stackalloc int[JsonOptions.MaxDepth + 1];
+        arrayCounts.Fill(-1);
+        var reader = new Utf8JsonReader(bytes, new JsonReaderOptions { MaxDepth = JsonOptions.MaxDepth });
+        int tokens = 0;
+        while (reader.Read())
+        {
+            if ((++tokens & 1023) == 0) token.ThrowIfCancellationRequested();
+            int depth = reader.CurrentDepth;
+            if (depth != 0 && reader.TokenType is not (JsonTokenType.PropertyName or JsonTokenType.EndArray or JsonTokenType.EndObject) &&
+                arrayCounts[depth - 1] >= 0 && ++arrayCounts[depth - 1] > MaximumCollectionItems)
+                throw new InvalidDataException("Behavioral checkpoint collection exceeds its bound.");
+
+            if (reader.TokenType is JsonTokenType.StartArray or JsonTokenType.StartObject)
+                arrayCounts[depth] = reader.TokenType == JsonTokenType.StartArray ? 0 : -1;
+        }
+        token.ThrowIfCancellationRequested();
     }
 
     private static JsonSerializerOptions CreateOptions()
@@ -94,6 +115,8 @@ internal static class MemoryBoundaryCheckpointCodec
         foreach (OperationDto operation in dto.MemoryOperations)
         {
             token.ThrowIfCancellationRequested();
+            if (operation.Kind is not ("read" or "write"))
+                throw new InvalidDataException("Behavioral checkpoint operation type is not whitelisted.");
             if (dto.SchemaVersion == 3 && operation.Origin is null ||
                 dto.SchemaVersion != 3 && operation.Origin is not null)
                 throw new InvalidDataException("Behavioral memory origin does not match the checkpoint version.");
@@ -106,6 +129,7 @@ internal static class MemoryBoundaryCheckpointCodec
         Defined(dto.Body.EffectStatus);
         foreach (BodyBlockDto block in dto.Body.Blocks)
         {
+            token.ThrowIfCancellationRequested();
             Bound(block.Instructions.Length); Bound(block.ReturnValues.Length); Defined(block.TerminatorKind);
             foreach (InstructionDto instruction in block.Instructions)
             {
@@ -115,16 +139,33 @@ internal static class MemoryBoundaryCheckpointCodec
                 if (instruction.ConversionKind.HasValue) Defined(instruction.ConversionKind.Value);
             }
         }
-        foreach (MemoryTargetDto target in dto.MemoryTargets) Bound(target.InitialElements.Length);
-        foreach (MemoryTargetDto target in dto.MemoryTargets) Defined(target.ReadDuringWrite);
-        foreach (AliasProofDto proof in dto.MemoryAliasProofs) Defined(proof.Disposition);
-        foreach (OperationDto operation in dto.MemoryOperations)
-            if (operation.Kind is not ("read" or "write"))
-                throw new InvalidDataException("Behavioral checkpoint operation type is not whitelisted.");
-        foreach (StateEffectsDto commit in dto.StateCommits) Bound(commit.Reads.Length);
-        foreach (StateEffectsDto write in dto.StateCommits) Bound(write.Write.Incoming.Length);
-        foreach (BlockArgumentDto arg in dto.Body.BlockArguments) Bound(arg.IncomingByPredecessor.Length);
-        foreach (MemoryPhiDto phi in dto.MemoryPhis) Bound(phi.IncomingByPredecessor.Length);
+        foreach (MemoryTargetDto target in dto.MemoryTargets)
+        {
+            token.ThrowIfCancellationRequested();
+            Bound(target.InitialElements.Length);
+            Defined(target.ReadDuringWrite);
+        }
+        foreach (AliasProofDto proof in dto.MemoryAliasProofs)
+        {
+            token.ThrowIfCancellationRequested();
+            Defined(proof.Disposition);
+        }
+        foreach (StateEffectsDto commit in dto.StateCommits)
+        {
+            token.ThrowIfCancellationRequested();
+            Bound(commit.Reads.Length);
+            Bound(commit.Write.Incoming.Length);
+        }
+        foreach (BlockArgumentDto arg in dto.Body.BlockArguments)
+        {
+            token.ThrowIfCancellationRequested();
+            Bound(arg.IncomingByPredecessor.Length);
+        }
+        foreach (MemoryPhiDto phi in dto.MemoryPhis)
+        {
+            token.ThrowIfCancellationRequested();
+            Bound(phi.IncomingByPredecessor.Length);
+        }
 
         static void Defined<TEnum>(TEnum value) where TEnum : struct, Enum
         {

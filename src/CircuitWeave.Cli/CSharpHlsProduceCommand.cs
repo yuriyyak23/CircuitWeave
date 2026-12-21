@@ -41,6 +41,10 @@ internal static class CSharpHlsProduceCommand
         }
     }
 
+    private static bool SupportsLiveClaimStreams() =>
+        OperatingSystem.IsLinux() && Console.IsInputRedirected &&
+        Console.OutputEncoding.CodePage == 65001 && Console.Out.NewLine == "\n" && Console.Error.NewLine == "\n";
+
     private static async Task<bool> ReadClaimDecisionAsync(Stream input, string challenge, Guid attempt, CancellationToken token)
     {
         string suffix = $" {challenge} {attempt:N}";
@@ -54,7 +58,7 @@ internal static class CSharpHlsProduceCommand
         return length == expected.Length && decision.AsSpan(0, length).SequenceEqual(expected);
     }
 
-    private static bool StoreCommittedFrame(byte[] secret, byte[] frame)
+    private static bool StoreCommittedFrame(byte[] secret, byte[] frame, Guid? claimedAttempt)
     {
         const string pending = "/output/recovery/committed.pending";
         const string ready = "/output/recovery/committed.v2";
@@ -62,7 +66,14 @@ internal static class CSharpHlsProduceCommand
         {
             using var file = new FileStream(pending, FileMode.CreateNew, FileAccess.ReadWrite,
                 PublicationFileIdentity.WriterShare);
-            byte[] mac = HMACSHA256.HashData(secret, frame);
+            using var authentication = IncrementalHash.CreateHMAC(HashAlgorithmName.SHA256, secret);
+            if (claimedAttempt is { } id)
+            {
+                authentication.AppendData("CW-CLAIM-RECEIPT/1"u8);
+                authentication.AppendData(id.ToByteArray());
+            }
+            authentication.AppendData(frame);
+            byte[] mac = authentication.GetHashAndReset();
             byte[] encoded = new byte[checked(mac.Length + frame.Length)];
             mac.CopyTo(encoded, 0);
             frame.CopyTo(encoded, mac.Length);
@@ -127,10 +138,8 @@ internal static class CSharpHlsProduceCommand
     {
         if (args is ["csharp-hls", "produce", "--committed-claim-capability"])
         {
-            if (!OperatingSystem.IsLinux() || !Console.IsInputRedirected ||
-                Console.OutputEncoding.CodePage != 65001 || Console.Out.NewLine != "\n" || Console.Error.NewLine != "\n")
-                return 2;
-            Console.Out.WriteLine("CW-CLAIM/1 pipe-v2 32 private-file/v2 524288");
+            if (!SupportsLiveClaimStreams()) return 2;
+            Console.Out.WriteLine("CW-CLAIM/1 pipe-v2 32 private-file/v2 524288 attempt-mac-v1");
             return 0;
         }
         if (args is ["csharp-hls", "produce", "--committed-response-capability"])
@@ -176,6 +185,9 @@ internal static class CSharpHlsProduceCommand
             if (challenge is not null)
                 Environment.SetEnvironmentVariable("CW_COMMITTED_RESPONSE_V1", null);
             bool liveClaim = deliveryKey == "pipe-v2";
+            if (liveClaim && (!SupportsLiveClaimStreams() || attemptMode != "1" ||
+                args[5].Length != 64 || !args[5].All(char.IsAsciiHexDigit)))
+                return 2;
             using Stream? deliveryInput = deliveryKey is null ? null : Console.OpenStandardInput();
             if (deliveryInput is not null)
             {
@@ -190,12 +202,22 @@ internal static class CSharpHlsProduceCommand
                     return 2;
                 }
             }
+            if (!liveClaim) deliveryInput?.Dispose();
+
+            Guid? claimedAttempt = null;
+            async Task<bool> AuthorizeClaimAsync(Guid attempt, CancellationToken token)
+            {
+                if (!await ReadClaimDecisionAsync(deliveryInput!, challenge!, attempt, token).ConfigureAwait(false))
+                    return false;
+                token.ThrowIfCancellationRequested();
+                claimedAttempt = attempt;
+                return true;
+            }
+
             CSharpHlsCompileResponse response = await CSharpHlsCompileService.CompileAsync(
                 new(args[3], args[5], args[7], optional)
                 {
-                    AuthorizePublicationClaim = liveClaim
-                        ? (attempt, token) => ReadClaimDecisionAsync(deliveryInput!, challenge!, attempt, token)
-                        : null
+                    AuthorizePublicationClaim = liveClaim ? AuthorizeClaimAsync : null
                 }, cancellation.Token).ConfigureAwait(false);
             // Keep the six-field refusal for older hosts. The opt-in diagnostic
             // binds the private attempt to this delivery, never to admission.
@@ -220,7 +242,18 @@ internal static class CSharpHlsProduceCommand
             {
                 frame = CommittedFrame(challenge, args[5], manifest, payload);
             }
-            bool stored = frame is not null && secret is not null && StoreCommittedFrame(secret, frame);
+            bool stored = frame is not null && secret is not null && StoreCommittedFrame(secret, frame, claimedAttempt);
+            if (claimedAttempt is { } confirmedClaim &&
+                response.Publication == Orchestration.PublicationOutcome.Committed && !stored)
+            {
+                Console.Error.WriteLine(JsonSerializer.Serialize(new
+                {
+                    status = "Refused", code = "CWHLS2004", delivery = "Unconfirmed",
+                    attemptId = confirmedClaim.ToString("N"),
+                    message = "Core confirmed publication, but could not deliver its private claim receipt."
+                }));
+                return 2;
+            }
             try
             {
                 TextWriter output = response.StandardError ? Console.Error : Console.Out;

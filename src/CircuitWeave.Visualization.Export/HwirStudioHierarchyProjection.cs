@@ -51,6 +51,7 @@ public static class HwirStudioHierarchyProjection
             if (occurrence.Ip is not null) continue;
             if (!modules.TryGetValue(occurrence.Module, out HwModule? module)) throw Invalid("Missing instance module.");
             Dictionary<string, string> signals = new Dictionary<string, string>(StringComparer.Ordinal);
+            Dictionary<string, HwBitVectorType> types = new(StringComparer.Ordinal);
             Dictionary<string, HwPortContract> parentPorts = new Dictionary<string, HwPortContract>(StringComparer.Ordinal);
             HashSet<string> clockAndResetPorts = new HashSet<string>(StringComparer.Ordinal);
             HashSet<string> instanceOutputTargets = new HashSet<string>(StringComparer.Ordinal);
@@ -58,10 +59,13 @@ public static class HwirStudioHierarchyProjection
             foreach (HwPortContract port in module.Ports)
             {
                 token.ThrowIfCancellationRequested();
-                if (port.Direction is not (HwPortDirection.Input or HwPortDirection.Output))
-                    throw Invalid("Hierarchy requires an input or output port.");
+                if (port.Direction is not (HwPortDirection.Input or HwPortDirection.Output) ||
+                    !Enum.IsDefined(port.Kind))
+                    throw Invalid("Hierarchy requires a supported input or output port contract.");
+                RequireType(port.Type);
                 if (!signals.TryAdd(port.Name, $"port:{module.Id}:{port.Name}")) throw Invalid("Duplicate port.");
                 parentPorts.Add(port.Name, port);
+                types.Add(port.Name, port.Type);
                 if (port.Kind is HwSignalKind.Clock or HwSignalKind.Reset)
                     clockAndResetPorts.Add(port.Name);
                 if (port.Direction == HwPortDirection.Output && port.Kind is not (HwSignalKind.Clock or HwSignalKind.Reset))
@@ -71,6 +75,23 @@ public static class HwirStudioHierarchyProjection
             {
                 token.ThrowIfCancellationRequested();
                 if (!signals.TryAdd(node.Id, $"hwir:{module.Id}:{node.Id}")) throw Invalid("Duplicate signal.");
+                HwBitVectorType? type = node switch
+                {
+                    HwConstantNode constant => constant.Type,
+                    HwOperationNode operation => operation.ResultType,
+                    HwMuxNode mux => mux.ResultType,
+                    HwRomReadNode rom => rom.ResultType,
+                    HwWireNode wire => wire.WireType,
+                    HwRegisterNode register => register.Type,
+                    HwRam1R1WNode => new HwBitVectorType(8),
+                    HwChannelNode channel => channel.PayloadType,
+                    _ => null
+                };
+                if (type is not null)
+                {
+                    RequireType(type);
+                    types.Add(node.Id, type);
+                }
                 if (node is HwWireNode) instanceOutputTargets.Add(node.Id);
                 if (node is HwOutputDriveNode drive) driven.Add(drive.OutputPort);
             }
@@ -82,8 +103,13 @@ public static class HwirStudioHierarchyProjection
                 token.ThrowIfCancellationRequested();
                 if (string.IsNullOrWhiteSpace(channel.ClockDomain) || channel.PayloadType.Width <= 0)
                     throw Invalid("Invalid channel contract.");
-                if (clockAndResetPorts.Contains(channel.Valid) || clockAndResetPorts.Contains(channel.Ready))
-                    throw Invalid("A channel control cannot be a clock or reset port.");
+                HwBitVectorType controlType = new(1);
+                if (channel.Valid == channel.Ready || channel.Valid == channel.Id || channel.Ready == channel.Id ||
+                    types.GetValueOrDefault(channel.Valid) != controlType || types.GetValueOrDefault(channel.Ready) != controlType ||
+                    clockAndResetPorts.Contains(channel.Valid) || clockAndResetPorts.Contains(channel.Ready) ||
+                    parentPorts.TryGetValue(channel.Valid, out var validPort) &&
+                    parentPorts.TryGetValue(channel.Ready, out var readyPort) && validPort.Direction == readyPort.Direction)
+                    throw Invalid("Invalid channel control signals.");
                 channels.Add(new(path, Signal(channel.Id), Signal(channel.Valid), Signal(channel.Ready),
                     channel.ClockDomain, channel.PayloadType.Width, channel.PayloadType.Signedness.ToString(),
                     channel.PayloadType.FourState));
@@ -122,11 +148,15 @@ public static class HwirStudioHierarchyProjection
                         token.ThrowIfCancellationRequested();
                         if (!child.PortConnections.TryGetValue(port.Name, out string? local))
                             throw Invalid("Missing instance port connection.");
+                        if (port.Direction is not (HwPortDirection.Input or HwPortDirection.Output) ||
+                            !Enum.IsDefined(port.Kind))
+                            throw Invalid("Unsupported instance port contract.");
+                        if (types.GetValueOrDefault(local) != port.Type)
+                            throw Invalid("Instance port type differs from its parent connection.");
                         if (port.Kind is HwSignalKind.Clock or HwSignalKind.Reset &&
                             (port.Direction != HwPortDirection.Input ||
                              !parentPorts.TryGetValue(local, out HwPortContract? parentPort) ||
-                             parentPort.Direction != HwPortDirection.Input || parentPort.Kind != port.Kind ||
-                             parentPort.Type != port.Type))
+                             parentPort.Direction != HwPortDirection.Input || parentPort.Kind != port.Kind))
                             throw Invalid("Instance clock/reset requires a matching parent clock/reset input.");
                         if (port.Kind is not (HwSignalKind.Clock or HwSignalKind.Reset) && clockAndResetPorts.Contains(local))
                             throw Invalid("A parent clock or reset cannot bind to a non-clock/reset instance port.");
@@ -155,6 +185,12 @@ public static class HwirStudioHierarchyProjection
         {
             if ((long)ports.Count + channels.Count > MaximumRows) throw Invalid("Hierarchy row count exceeds the limit.");
         }
+    }
+
+    private static void RequireType(HwBitVectorType type)
+    {
+        if (type.Width is < 1 or > 1_000_000 || !Enum.IsDefined(type.Signedness))
+            throw Invalid("Unsupported hierarchy signal type.");
     }
 
     private static string PathId(string[] segments)

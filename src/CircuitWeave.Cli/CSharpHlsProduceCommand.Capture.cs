@@ -53,8 +53,10 @@ public sealed partial class CSharpHlsCompileService
 
     // Independent wire reader. The external pin binds content, it does not authorize the compiler.
     private static StudioSupplementArtifact[] ReadCaptureReceipt(Dictionary<string, string> options,
-        string requestSha256, CSharpHlsRequestV2 request, (string Snapshot, string? Graph, string? Scalar)? identity)
+        string requestSha256, CSharpHlsRequestV2 request, (string Snapshot, string? Graph, string? Scalar)? identity,
+        CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         bool supplied = options.TryGetValue("--capture-receipt", out string? path);
         if (!options.TryGetValue("--capture-receipt-sha256", out string? pin) && !supplied) return [];
         if (path is null || !Path.IsPathFullyQualified(path) || !Digest(pin))
@@ -66,11 +68,13 @@ public sealed partial class CSharpHlsCompileService
             if (parent.Attributes.HasFlag(FileAttributes.ReparsePoint))
                 throw new InvalidDataException("Linked capture receipt directory.");
         using FileStream stream = receiptFile.OpenRead();
-        if (stream.Length is < 1 or > 32768) throw new InvalidDataException("Invalid capture receipt size.");
-        byte[] payload = new byte[(int)stream.Length];
+        long length = stream.Length;
+        if (length is < 1 or > 32768) throw new InvalidDataException("Invalid capture receipt size.");
+        byte[] payload = new byte[(int)length];
         stream.ReadExactly(payload);
+        token.ThrowIfCancellationRequested();
         string hash = Sha(payload);
-        if (stream.ReadByte() != -1 || !StringComparer.OrdinalIgnoreCase.Equals(hash, pin))
+        if (stream.ReadByte() != -1 || stream.Length != length || !StringComparer.OrdinalIgnoreCase.Equals(hash, pin))
             throw new InvalidDataException("Capture receipt pin mismatch.");
         CaptureReceipt r = JsonSerializer.Deserialize<CaptureReceipt>(payload, new JsonSerializerOptions
         {

@@ -1178,11 +1178,13 @@ internal static partial class CSharpHlsExactCaptureBindingV1
     {
         if (!Path.IsPathFullyQualified(path)) throw new InvalidDataException("The " + label + " path must be absolute.");
         using FileStream stream = new(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        if (stream.Length < (allowEmpty ? 0 : 1) || stream.Length > maximumBytes)
+        long length = stream.Length;
+        if (length < (allowEmpty ? 0 : 1) || length > maximumBytes)
             throw new InvalidDataException("The " + label + " is outside its byte bound.");
-        byte[] bytes = new byte[checked((int)stream.Length)];
+        byte[] bytes = new byte[checked((int)length)];
         stream.ReadExactly(bytes);
-        if (stream.ReadByte() != -1) throw new InvalidDataException("The " + label + " changed while being read.");
+        if (stream.ReadByte() != -1 || stream.Length != length)
+            throw new InvalidDataException("The " + label + " changed while being read.");
         return bytes;
     }
 

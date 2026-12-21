@@ -68,3 +68,21 @@
 - Результаты отдельной QA-сессии и ограничения: [журнал передачи](../../current/REPAIRPLAN_QA_HANDOFF_20261221.md) и [очередь QA](../../TEST_TODO.md).
 
 Команды выборочных build для следующего подтверждения берутся из раздела Build индекса RepairPlan. Тесты в этой актуализации не создавались и не запускались. Studio и все её проекты исключены из проверки и оценки.
+
+## Текущая сверка Core/HB
+
+Core HEAD `dc87c453b262c157e8e70cf7a7196cc5419e7116`, HB HEAD `b222b5caa05a12d229f0796496ca765987126793`. Поддерево HardwareBridge чистое. В Core на момент сверки изменён `docs/roadmap/RepairPlan/05-workspace.md`. HEAD и локальные изменения относятся к моменту сверки.
+
+- **HBINT0103.** Проверка в [HardwareBridge.Hwir.csproj](../../../../HybridCPU%20Compilers/Compilers/HybridCPU_Compiler/HardwareBridge/HWIR/HardwareBridge.Hwir.csproj) требует reviewed SHA и чистый Core checkout. По [фазе 01](../RepairPlan/01-capture.md#L129) локальная legacy-конфигурация использует отдельный detached worktree `TempEnv/HB-Core-87d4a39` с pin `87d4a39b2b7f95d2e0b284e048f8724129c2449195`. ValidatePinnedBridgeHwirFixtures и HardwareBridge.Hwir Release `--no-restore` с `EnableBridgeHwirLegacyFixtures=true` и `AllowDirtyCircuitWeaveCore=false` прошли на SDK 11.0.101 по записи фазы. G1/G2 требуют отдельных утверждённых поставок.
+- **U3.** [Фаза 05](../RepairPlan/05-workspace.md#L233) фиксирует Core reader opt-in pipe-v2 и capability `--committed-claim-capability`. Reader сохраняет stdin после ключа, принимает одно управляющее сообщение с challenge и attempt ID в пределах дедлайна. Core CLI Release net11.0 `--no-restore` без bridge flags прошёл с 0 ошибок по записи фазы. Активация требует согласованного двустороннего транспорта и pinned launcher; прежний pipe-v1 остаётся штатным. Native/race NotRun, G4 EvidenceUnavailable.
+- **R1/R2.** [Фаза 03](../RepairPlan/03-retention.md#L115) фиксирует удержание исходной HB публикации и readback под исходным AuthorityLock без повторного CAS. Локальные исправления отмены и cleanup Core подключены к CompilerStageStore; подтверждения живой аренды, restart/GC и конкурирующих writers остаются открытыми. Для R2 требуется resumed result из X2 и независимая проверка публикации. Native/race NotRun.
+
+## Последняя сверка Core/HB
+
+HEAD Core `dc87c453b262c157e8e70cf7a7196cc5419e7116`, HB `b222b5caa05a12d229f0796496ca765987126793`. Core имеет локальные изменения CLI capture/compile, Frontend checkpoint codec, Visualization.Export, фаз 01/03/05/06/07/08, отчёта и TEST_TODO. HB изменены `CSharpCapture/CoreHlsExactEvaluationV2.cs`, `CSharpCapture/CoreHlsExecutionEvidenceV1.cs`, `SourceSnapshot/CoreHlsSdkProjectCaptureAdapterV1.cs`. Срез рабочего дерева меняется в ходе параллельной работы.
+
+- **U3:** [фаза 05](../RepairPlan/05-workspace.md) описывает pipe-v2, live claim для исходной попытки и attempt-MAC. Авторизация привязана к удерживаемому witness и исходному бюджету. Native launcher в `artifacts/RepairPlan/U3/cw-bind-data-launcher` остаётся кандидатом с SHA-256 `d5b990e43359c18a58499d965fd518938fbf45d2cf485bf36759d8a6a9e057a9`. Требуются независимое утверждение, pin, установка и согласованный двусторонний transport. Активация и G4 остаются открытыми. Native/race NotRun.
+- **H2:** [фаза 01](../RepairPlan/01-capture.md) описывает bounded чтение проверенных байтов exact evaluation в HB и соответствующий Core reader. Для codec parity необходимы совместимые утверждённые версии SDK и DLL, точные pins и независимый допуск G1/G2. Локальная сборка подтверждает только указанную конфигурацию.
+- **SEM2:** [фаза 06](../RepairPlan/06-semantics.md) фиксирует preflight лимита коллекций, отмену проверки DTO и историческую семантику v2/v3. Чтение архивных fixtures и parity остаются NotRun. Нужны исходные writer fixtures с source/metadata pins.
+- **A3:** [фаза 07](../RepairPlan/07-architecture.md) фиксирует проверку типов и clock/reset в Core export. Для полного контракта нужны связь HwSequentialChannelIntent с canonical HWIR, явный channel protocol и независимые pins происхождения внешнего IP. Native/replay NotRun.
+- **R1/R2:** [фаза 03](../RepairPlan/03-retention.md) сохраняет исходный authority lock и проверку результата без повторного CAS. Для сквозного R2 нужны X2, утверждённая поставка и независимая приёмка resumed result. Race/native NotRun.

@@ -136,7 +136,7 @@ public sealed partial class CSharpHlsCompileService
         return root.Clone();
     }
 
-    private static void CommitVariantSet(string path, byte[] manifest, string? previousSet, CancellationToken token)
+    private async Task CommitVariantSetAsync(string path, byte[] manifest, string? previousSet, CancellationToken token)
     {
         using IDisposable commitLock = StudioSnapshotPublisher.AcquireCommitLock(Path.GetDirectoryName(path)!);
         CSharpHlsOpenRamVariantsCommand.ValidatePending(path, manifest, token);
@@ -164,15 +164,15 @@ public sealed partial class CSharpHlsCompileService
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
-                if (!ConfirmVariantSetInstallation(path, temporary, manifest, proposed, previousSet, attemptId, error,
-                    witness, started, token))
+                if (!await ConfirmVariantSetInstallationAsync(path, temporary, manifest, proposed, previousSet, attemptId,
+                    error, witness, started, token).ConfigureAwait(false))
                     throw;
                 owned = false;
                 return;
             }
             if (witness is not null)
-                _ = ConfirmVariantSetInstallation(path, temporary, manifest, proposed, previousSet, attemptId, null,
-                    witness, started, token);
+                _ = await ConfirmVariantSetInstallationAsync(path, temporary, manifest, proposed, previousSet, attemptId,
+                    null, witness, started, token).ConfigureAwait(false);
         }
         finally
         {
@@ -181,7 +181,7 @@ public sealed partial class CSharpHlsCompileService
         }
     }
 
-    private static bool ConfirmVariantSetInstallation(string path, string temporary, byte[] manifest, string proposed,
+    private async Task<bool> ConfirmVariantSetInstallationAsync(string path, string temporary, byte[] manifest, string proposed,
         string? previous, Guid attemptId, Exception? moveError, FileStream? witness, long started, CancellationToken caller)
     {
         bool moveAcknowledged = moveError is null;
@@ -209,14 +209,28 @@ public sealed partial class CSharpHlsCompileService
                         // caller still holds both the commit lock and the move witness.
                         claiming = true;
                         using var claim = CancellationTokenSource.CreateLinkedTokenSource(reconciliation.Token, caller);
-                        if (claim.Token.WaitHandle.WaitOne(1350))
-                            claim.Token.ThrowIfCancellationRequested();
+                        if (_authorizePublicationClaim is null)
+                            await Task.Delay(1350, claim.Token).ConfigureAwait(false);
+                        else
+                        {
+                            bool authorized;
+                            try
+                            {
+                                authorized = await _authorizePublicationClaim(attemptId, claim.Token)
+                                    .WaitAsync(claim.Token).ConfigureAwait(false);
+                            }
+                            catch (Exception authorizationError) when (authorizationError is not OutOfMemoryException)
+                            {
+                                throw new InvalidDataException("The original RAM set claim was not authorized.", authorizationError);
+                            }
+                            if (!authorized)
+                                throw new InvalidDataException("The original RAM set claim was not authorized.");
+                        }
                         if (!CheckInstalled(claim.Token))
                             throw new InvalidDataException("The original RAM set proposal is not installed.", error);
                         return true;
                     }
-                    if (reconciliation.Token.WaitHandle.WaitOne(delay))
-                        reconciliation.Token.ThrowIfCancellationRequested();
+                    await Task.Delay(delay, reconciliation.Token).ConfigureAwait(false);
                 }
             }
         }
