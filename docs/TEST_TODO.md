@@ -425,3 +425,11 @@ SEM1 · сравнить helper while (i < n) и (n > i), (n >= i), (0 < i), (0 
 SEM1 · QA · NotRun. Для for и while сопоставить i += -2, i -= -2, i = -2 + i, i = i - -2, шаг больше 65534 при малом числе итераций, нулевой шаг, Int32.MinValue, checked, переполнение последнего шага и непредставимую верхнюю границу. Проверить совпадение диапазона Memory SSA и исполняемого helper.
 
 A2 · QA · NotRun. Для ScheduleEnabledModulo и RecurrenceMinimumII проверить invalid kind, EffectOrder с нулевым разделением, Value с задержкой, отличной от результата производителя, и некорректный ID на графе, который иначе дал бы RecurrenceBound. Сверить отказ с verifier, отмену внутри прохода 16384 рёбер и прежние writeback/header fusion certificates.
+
+## QA replay · запросы после последней передачи · 21.12.2026
+
+Проверены запросы A3 (GraphV2 pins и occurrence), P15 (изолированный Core), SEM1 (BranchValue/induction, for/while, отрицательные шаги) и последняя добавленная строка A2 (ScheduleEnabledModulo/RecurrenceMinimumII). Отчёт и фактические команды: [журнал передачи](current/REPAIRPLAN_QA_HANDOFF_20261221.md).
+
+P15 выполнен на чистом detached worktree текущего Core HEAD `c1a77a3e69e5871b8b0c42eb4deb4e727ea6ea37`: live audit PASS, unit tests 2/2 PASS. SEM1 harness был вызван, но preflight завершился Blocked до выполнения сценариев из-за отсутствующих утверждённых `HybridCPU_ISE.dll`, `golden-vectors.txt` и `oracle.json`; SEM1 остаётся NotRun. A3 существующий CandidatePublicationBoundary smoke PASS (118 checks), но новые проверки 1024/1025 pins, duplicate/externalPort, multiple occurrences и focus/page state не выполнялись; ObjectInspector smoke Blocked при `--no-restore` из-за отсутствующего `project.assets.json`. A2 новая строка не запускалась и остаётся NotRun. Эти строки открыты и требуют входов/адресных тестов, указанных в журнале.
+
+A1 · QA · NotRun. Проверить начальный RAM placement при одинаковом opcode и разной ширине/знаковости, точное воспроизведение прежних pool ID и lane после replay, одновременные выдачи на разные lanes, отмену TemporalAllocation и отказ SSP при непредставимом ready cycle. Проверить независимость EnabledCycles и ClockCycles.

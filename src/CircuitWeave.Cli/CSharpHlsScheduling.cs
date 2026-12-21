@@ -104,7 +104,9 @@ public static partial class CSharpHlsScheduling
             var binding = new FunctionalUnitReservation(resource, pool.Capacity, 0,
                 operations[i].ResultLatencyCycles!.Value, operations[i].ResourceOccupancyCycles,
                 pool.IssueIntervalCycles, dedicatedPipeline ? 1 : problem.InitiationInterval);
-            if (!calendar.TryPlace(binding, start[i], start[i], cancellationToken, out _, out int instance))
+            var descriptor = new ResourceDescriptor(resource, ResourceKind.FunctionalUnit,
+                ResourceTimeDomain.ClockCycles, resource, pool.Capacity);
+            if (!calendar.TryPlace(binding, descriptor, start[i], start[i], cancellationToken, out _, out int instance))
                 throw new InvalidDataException("No free physical instance for the returned SSP assignment.");
             assignments.Add(new(operations[i].Id, start[i], resource, instance));
         }

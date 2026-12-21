@@ -115,6 +115,8 @@ internal static class TemporalAllocation
         var remaining = selected.Select(node => node.Id).ToHashSet(StringComparer.Ordinal);
         int period = selected.Length + 2;
         var calendar = new FunctionalUnitReservation.Calendar(period);
+        var slot = new ResourceDescriptor(SlotUnit.ResourceId, ResourceKind.FunctionalUnit,
+            ResourceTimeDomain.EnabledCycles, SlotUnit.ResourceId, SlotUnit.Capacity);
         var ready = new Dictionary<string, int>(StringComparer.Ordinal);
         var ordered = ImmutableArray.CreateBuilder<HwOperationNode>(selected.Length);
         while (remaining.Count != 0)
@@ -126,7 +128,7 @@ internal static class TemporalAllocation
                 .OrderBy(id => id, StringComparer.Ordinal).FirstOrDefault();
             if (next is null) throw new InvalidDataException("Temporal allocation found a dependency cycle between selected operations.");
             ordered.Add((HwOperationNode)nodes[next]);
-            if (!calendar.TryReserve(SlotUnit, launch, out _) || SlotUnit.ReadyCycle(launch) > period - 1)
+            if (!calendar.TryReserve(SlotUnit, slot, launch, out _, token) || SlotUnit.ReadyCycle(launch) > period - 1)
                 throw new InvalidDataException("Temporal unit cannot supply its result before commit.");
             ready.Add(next, SlotUnit.ReadyCycle(launch));
             remaining.Remove(next);

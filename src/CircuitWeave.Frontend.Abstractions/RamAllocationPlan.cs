@@ -410,7 +410,12 @@ public sealed record RamUnitReservation(string UnitId, int Capacity, RamUnitTimi
 public sealed record RamChannelPool(string? Opcode, int Width, bool Signed, int Capacity,
     int PeakConcurrentIssues, ImmutableArray<string> ChannelIds)
 {
-    public string ResourceId() => FormattableString.Invariant($"{Opcode}/{Width}/{(Signed ? "s" : "u")}");
+    /// <summary>Returns the canonical resource ID of this channel pool.</summary>
+    public string ResourceId() => FormatResourceId(Opcode, Width, Signed);
+
+    /// <summary>Canonical pool key shared by initial lane placement and retained plan replay.</summary>
+    public static string FormatResourceId(string? opcode, int width, bool signed) =>
+        FormattableString.Invariant($"{opcode}/{width}/{(signed ? "s" : "u")}");
 }
 
 /// <summary>Parallel lanes required by the existing ordered atomic commit contract.</summary>

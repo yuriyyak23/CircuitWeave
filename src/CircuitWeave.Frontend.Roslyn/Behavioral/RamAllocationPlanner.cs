@@ -303,23 +303,26 @@ internal static class RamAllocationPlanner
         {
             // First try one lane per simultaneous issue, without assuming an
             // opcode ordering. Keep canonical pool and operand steering order.
+            var calendar = new FunctionalUnitReservation.Calendar();
             foreach (var pool in resources)
             {
+                token.ThrowIfCancellationRequested();
                 var rows = pool.Rows;
                 int peak = rows.Max(row => row.Length);
                 int capacity = !sized ? peak : pool.Key.Opcode == "add" ? addCount : mulCount;
                 if (capacity > peak) { groups.Clear(); break; }
                 int start = groups.Count;
-                // Each typed pool has its own calendar. In this combinational
-                // route an enabled phase consumes one issue slot per instance.
-                var calendar = new FunctionalUnitReservation.Calendar();
-                var resource = new FunctionalUnitReservation(pool.Key.Opcode, capacity, 0, 0, 1, 1, null);
+                // Use the same typed pool identity as retained allocation replay.
+                string poolId = RamChannelPool.FormatResourceId(pool.Key.Opcode, pool.Key.Width, pool.Key.IsSigned);
+                var descriptor = new ResourceDescriptor(poolId, ResourceKind.FunctionalUnit,
+                    ResourceTimeDomain.EnabledCycles, poolId, capacity);
+                var resource = new FunctionalUnitReservation(poolId, capacity, 0, 0, 1, 1, null);
                 var lanes = Enumerable.Range(0, capacity).Select(_ => new List<Candidate>()).ToArray();
                 foreach (var row in rows)
                 foreach (var operation in row.Take(capacity))
                 {
                     int phase = operation.Use.Phase;
-                    if (!calendar.TryPlace(resource, phase, phase, token, out _, out int lane))
+                    if (!calendar.TryPlace(resource, descriptor, phase, phase, token, out _, out int lane))
                         throw Invalid();
                     lanes[lane].Add(operation);
                 }
