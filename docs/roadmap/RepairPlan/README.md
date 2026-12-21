@@ -78,6 +78,7 @@ SDK Core/Studio — 11.0.101. Последние локальные резуль
 | C | `src/CircuitWeave.Cli/CircuitWeave.Cli.csproj`, net11.0 без bridge flags |
 | H | `Compilers/HybridCPU_Compiler/HardwareBridge/CSharpCapture/HardwareBridge.CSharpCapture.csproj` от корня HB |
 | HG | `Compilers/HybridCPU_Compiler/HardwareBridge/HWIR/EvaluatedProjectGraph/EvaluatedProjectGraph.csproj` от корня HB, production-производитель SDK closure для H2 |
+| HP | `Compilers/HybridCPU_Compiler/HardwareBridge/HWIR/EvaluatedProjectGraph/TaskTimeObserver/CscLaunchProbe/CscLaunchProbe.csproj` от корня HB, production observer H2/H3, net11.0, ссылка только на H, TraceEvent 3.0.2 |
 | O | `src/CircuitWeave.Orchestration/CircuitWeave.Orchestration.csproj`, net11.0 |
 | F | `src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj`, net11.0 |
 | E | `src/CircuitWeave.Visualization.Export/CircuitWeave.Visualization.Export.csproj`, net11.0 |

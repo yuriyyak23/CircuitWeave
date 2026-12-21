@@ -12,7 +12,7 @@
 | U3 · pipe-v3 / v7 / receipt v9 | ReaderReady по статической сверке; protected Blocked | Повторная сверка подтверждает WriterReady Core/HB и ReaderReady Studio для capability pipe-v3. UIv2 читает профиль v7, RAM catalog читает receipt v9 и v5–v8. [Недостающие pins, live authority и приёмка G4](#u3-g4). |
 | SEM2/A3 · BIR и hierarchy export | ReaderReady для текущих схем; расширение Proposed и Blocked для подключения | `InspectRamBir` проверяет snapshot binding. `StudioHierarchyValidator` сверяет Graph v2 с pinned HWIR. [Недостающий контракт Core и свидетельства по IP](#a3-export). |
 | V1–V3 · comparison/v1 и evidence | ReaderReady для bounded comparison, verdict Blocked | `SavedRamVariants.RevalidateAsync` сверяет ordered rows, identity, structural metrics и статус evidence при повторном открытии. Studio читает bounded prefix и сохраняет `CandidateOnly`. [Повторная сверка V1/V2/G5 и недостающие входы](#v1-v3-verdict). |
-| COST1 · per-call retention | Implemented, baseline Blocked | `CSharpHlsBridgeWorkspace.CommitObserved` закрепляет Retain/Replace в `StudioBridgeCommitMeasurement`. UIv2 показывает длительность подтверждённой операции и доставки lease при совпадении generation/ledger. Baseline ждёт R1/R2 и ключ корреляции Core/HB/Studio с одинаковыми pins и applied policy. |
+| COST1 · per-call retention | Implemented, baseline Blocked | `CSharpHlsBridgeWorkspace.CommitObserved` закрепляет Retain/Replace в `StudioBridgeCommitMeasurement`. UIv2 показывает длительность подтверждённой операции и доставки lease при совпадении generation/ledger. [Повторная сверка baseline и недостающие входы](#cost1-baseline). |
 
 Правки среза Studio находятся в `BoundedProcessRunner.cs`, `CSharpHlsProducerHost.cs`, `CSharpHlsBridgeWorkspace.cs`, `SavedRamVariants.cs`, `HardwareSourceExportDialog.cs`. SDK 11.0.101, Release `--no-restore`, без bridge flags. ToolProviders и Integration net11.0 собраны с 0 предупреждений и 0 ошибок, UIv2 x64/win-x64 с 154 предупреждениями и 0 ошибок. Protected HB ветвь измерений условна и требует отдельно утверждённую SDK DLL/SHA. Core/HB подтвердил в своём журнале статус ReaderReady для исторического X2/v1 и совместимость reader/writer U3 при статической сверке. [Конфигурации](README.md#build).
 
@@ -70,5 +70,19 @@
 | V3 / G5 | Независимые владельцы семантики, RTL и physical evidence. Нужны отдельные correctness и physical verdict для exact candidate identities, на одинаковых входах, target, toolchain и constraints, с закреплёнными measurement context и evidence digests. Также требуются A2, защищённый U3 и применимая P2. До активации согласовать версию, bounded schema, authority и отказ для отсутствующих или несовпадающих pins. |
 
 Штатный путь Studio `CSharpHlsProducerHost` → `StudioRamSearchPrefixV1.Read` и `SavedRamVariants.RevalidateAsync` сохраняет проверенный bounded prefix и replay identity. `StudioRamVariantComparisonReaderV1` допускает `CandidateOnly`/`Partial` с `TargetMeasurements=EvidenceUnavailable`, `RamCatalogPage` отображает этот статус и structural comparison. Независимые correctness и physical verdict в UIv2 остаются закрытыми. Production-файлы, сборки и QA-очередь в этой сверке не менялись.
+
+<a id="cost1-baseline"></a>
+## COST1 · Повторная сверка сквозного baseline
+
+Редактор Studio. Сверены Core `5f22877c2ff64d8fe0743053c38451ac12e37c40`, HB `b98eea724df5cb709791501380fc39bde03c2aaa` и Studio `58d3b4f8d4248c0fe8cc3c6a784f262da8901030`. Разрешённая область Studio чиста. В Core локальна запись handoff, в HB — `ScopedExecutionHost.cs` области CscLaunchProbe. Свежий handoff сохраняет `Blocked` для baseline.
+
+| Вход | Владелец и недостающий артефакт |
+|---|---|
+| R1/R2 | Core Orchestration/CLI и HB Capture/Workspace Authority. Нужны утверждённые SDK/runtime pins, живая workspace authority, точный lease и retained input identity, подключённая публикация typed resumed result X2, приёмка G4 для cancellation, competing writers, restart/GC. |
+| Correlation ID | Core Orchestration, HB и Studio. Требуется согласованный ключ одной повторяемой production-операции, передаваемый по всем трём границам, с привязкой к исходным run/attempt, outcome и измеряемому интервалу. Схема, лимиты и правила отказа при несовпадении ещё не переданы. |
+| Одинаковые входы и pins | Владельцы R1/R2 и deployment Core/HB/Studio. Для серии требуется один вид операции и закреплённый набор request/project/capture/snapshot, исходной revision/ledger и selection/stage identity, утверждённые версии SDK/runtime/launcher. Отсутствует согласованный комплект с общей корреляцией. |
+| Applied policy | Core Policy/Publishing и Studio P2. Требуется полномочно закреплённая фактически применённая policy для той же операции. Явные режимы P1 возвращают `AppliedRunAuthorityUnavailable`; для применимого applied-run/v1 ещё нужны atomic writer, isolation receipt и независимо закреплённые pins. LegacyStrict сохраняет текущий маршрут. |
+
+`RetainObserved`/`ReplaceObserved` → `CommitObserved` → `StudioBridgeCommitMeasurement` → `CSharpHlsBuildCoordinator.PendingCommitMeasurement` → `HardwareSourceExportDialog` остаётся локальной цепочкой измерения. UI показывает операцию и длительность при подтверждённом commit, доставленном lease и совпадении generation/ledger; latest/cumulative counters не формируют сопоставимую серию. После передачи входов COST1 подключается к общей корреляции. COST2 ждёт measured baseline. Production-файлы, сборки и QA-очередь в этой сверке не менялись.
 
 Сверяй версию, limits, полномочия, совместимый комплект и правила отказа перед подтверждением передачи. QA-запросы ведутся в [TEST_TODO.md](../../TEST_TODO.md). Native execution, race acceptance и воспроизведение архивных fixtures остаются `NotRun`.

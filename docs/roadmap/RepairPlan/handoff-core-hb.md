@@ -1,6 +1,8 @@
 # RepairPlan handoff · Core и HardwareBridge
 
-## H2/G2 → H3 · execution-evidence/v3 · Proposed
+## H2/G2 → H3 · execution-evidence/v3 · ReaderReady
+
+Core reader собран до подключения writer. SDK 11.0.101, C Release net11.0 без bridge flags, 5911 предупреждений и 0 ошибок. Добавлен совместимый reader ScopedExecutionHost. После новых ролей сохраняются compilerOutput0 и опциональный compilerOutput1.
 
 Редактор Core/HB. Core `bb78fcfb106964cf708f0492c8ee48bcc64f6710`, HB `8632fe449e059bcda87890e9653f412bdce84287`, Studio `58d3b4f8d4248c0fe8cc3c6a784f262da8901030`. HB и разрешённая область Studio чисты на входе. Стартовый Core `git status --short`
 
