@@ -21,10 +21,11 @@ internal static partial class CSharpHlsExactCaptureBindingV1
     private sealed record KernelFiles(string Schema, KernelHeader Header, int DroppedEvents, KernelCompletion[] Files);
 
     private sealed record KernelReplay(KernelCompletion[] Files, Dictionary<ulong, KernelSample> Samples,
-        Dictionary<ulong, KernelProcess> Processes, ILookup<ulong, KernelImage> Images);
+        Dictionary<ulong, KernelProcess> Processes, ILookup<ulong, KernelImage> Images,
+        Dictionary<int, DateTimeOffset>? WitnessStarts);
 
     private static void CheckWitnessAccess(KernelReplay kernel, Launch launch, JsonElement start,
-        string compiler, Dictionary<string, JsonElement> inventory)
+        string compiler, Dictionary<string, JsonElement> inventory, CompilerWitnessReader witness)
     {
         string? temp = start.GetProperty("childTempDirectory").GetString();
         if (temp is null || !Path.IsPathFullyQualified(temp) || Path.GetFullPath(temp) != temp ||
@@ -42,12 +43,35 @@ internal static partial class CSharpHlsExactCaptureBindingV1
             if (io.Key == child.Key && io.Operation == "Open") loaded.Add(io.Path);
             if (io.Operation != "Read" || file.Information == 0) continue;
             if (io.Key == child.Key && string.Equals(io.Path, request, StringComparison.OrdinalIgnoreCase))
+            {
+                if (kernel.WitnessStarts is { } starts &&
+                    (io.Time < kernel.Samples[child.Key].SeenUtc || !starts.TryGetValue(child.Pid, out var first) ||
+                     file.Time > first)) throw new InvalidDataException("HC request read outside the pre-start interval.");
                 requestRead = true;
+            }
             if (io.Key == launch.ParentProcessKey && io.Time >= child.End &&
                 string.Equals(io.Path, request + ".unsigned.json", StringComparison.OrdinalIgnoreCase))
                 outputRead = true;
         }
         if (!requestRead || !outputRead) throw new InvalidDataException("Missing HC request or output read.");
+        if (kernel.WitnessStarts is { } starts && starts.TryGetValue(child.Pid, out var witnessStart))
+        {
+            witness.CheckAnalyzerReads(child.Key, start.GetProperty("workingDirectory").GetString()!,
+                (path, length, deadline) =>
+                {
+                    long prefix = 0;
+                    foreach (var file in kernel.Files.Where(f => f.Status == 0 && f.Request.Key == child.Key &&
+                        f.Request.Operation == "Read" && f.Request.Time >= witnessStart && f.Time <= deadline &&
+                        string.Equals(f.Request.Path, path, StringComparison.OrdinalIgnoreCase)).OrderBy(f => f.Request.Offset))
+                    {
+                        long offset = file.Request.Offset;
+                        if (offset < 0 || offset > prefix || offset > length || file.Information > (ulong)(length - offset))
+                            return false;
+                        prefix = Math.Max(prefix, offset + (long)file.Information);
+                    }
+                    return prefix == length;
+                });
+        }
         foreach (string name in new[] { "csc.dll", "csc.runtimeconfig.json", "HardwareBridge.CSharpCapture.dll",
                      "Microsoft.CodeAnalysis.dll", "Microsoft.CodeAnalysis.CSharp.dll" })
         {
@@ -182,6 +206,19 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                     string.Equals(image.Path, sample.Image, StringComparison.OrdinalIgnoreCase))) throw Invalid();
         }
         if (samples.Count != 0 || compilerKeys.Count != 0) throw Invalid();
-        return new(files.Files, runtime.Samples.ToDictionary(s => byPid[s.ChildPid].Key), processes, imagesByKey);
+        Dictionary<int, DateTimeOffset>? starts = null;
+        if (runtime.GeneratorEvents.ValueKind != JsonValueKind.Undefined)
+        {
+            if (runtime.GeneratorEvents.GetArrayLength() is < 2 or > 131072) throw Invalid();
+            starts = new();
+            foreach (var row in runtime.GeneratorEvents.EnumerateArray())
+                if (row.GetProperty("sequence").GetInt32() == 0 &&
+                    (row.GetProperty("text").GetString() != "start" || starts.Count >= runtime.Samples.Length ||
+                     !starts.TryAdd(row.GetProperty("pid").GetInt32(), row.GetProperty("time").GetDateTimeOffset())))
+                    throw Invalid();
+            foreach (var sample in runtime.Samples)
+                if (!starts.TryGetValue(sample.ChildPid, out var first) || first < sample.SeenUtc) throw Invalid();
+        }
+        return new(files.Files, runtime.Samples.ToDictionary(s => byPid[s.ChildPid].Key), processes, imagesByKey, starts);
     }
 }

@@ -363,7 +363,7 @@ internal static class RamVariantPipelineChecks
 
     private static void CheckLatchWriteProjection()
     {
-        foreach (int statements in new[] { 4, 16, 64, 96, 128 })
+        foreach (int statements in new[] { 4, 16, 64, 96, 123, 124, 125, 126, 127, 128 })
         {
             string body = string.Concat(Enumerable.Repeat(
                 "result = unchecked((byte)(result + state[address] + data[address]));\n                        ", statements));
@@ -383,6 +383,10 @@ internal static class RamVariantPipelineChecks
                 }
                 """;
             (int operations, int transfers, bool projectionAccepted) = Probe(generatedSource);
+            if (statements <= 125 && (operations <= 0 || !projectionAccepted) ||
+                statements == 126 && (operations != 1023 || projectionAccepted) ||
+                statements >= 127 && (operations != -1 || projectionAccepted))
+                throw new InvalidOperationException($"Unexpected generated projection outcome for {statements} statements.");
             Console.WriteLine($"A2 extracted generated statements={statements}; operations={operations}; transfers={transfers}; Project={projectionAccepted}");
         }
         const string source = """
@@ -495,7 +499,10 @@ internal static class RamVariantPipelineChecks
             IRamTransactionState state = transaction.ReferenceState
                 ?? throw new InvalidOperationException("Generated latch probe reference state is missing.");
             RamAllocationPlan allocation = transaction.Allocate(null, null, false, CancellationToken.None);
-            ImmutableArray<RamPhaseOperation> operations = state.GetPhaseOperations();
+            ImmutableArray<RamPhaseOperation> operations;
+            try { operations = state.GetPhaseOperations(); }
+            catch (InvalidDataException error) when (error.Message == "Phase dataflow exceeds the supported operation bound.")
+            { return (-1, -1, false); }
             ImmutableArray<RamPhaseTransfer> transfers = state.GetPhaseTransfers();
             int latchPhase = state.LoopBound.Phases.Single(p => p.Block == state.LoopBound.Latch).Phase;
             int headerPhase = state.LoopBound.Phases.Single(p => p.Block == state.LoopBound.Header).Phase;
@@ -510,8 +517,24 @@ internal static class RamVariantPipelineChecks
             MethodInfo project = schedule.GetMethods(BindingFlags.Static | BindingFlags.NonPublic)
                 .Single(method => method.Name == "Create" && method.GetParameters().Length == 7);
             bool accepted = true;
-            try { _ = project.Invoke(null, [plan, state, allocation, interval, CancellationToken.None, true, false]); }
-            catch (TargetInvocationException error) when (error.InnerException is InvalidDataException or InvalidOperationException)
+            try
+            {
+                var certificate = (RamWritebackScheduleCertificate)project.Invoke(null,
+                    [plan, state, allocation, interval, CancellationToken.None, true, true])!;
+                MethodInfo verify = schedule.GetMethods(BindingFlags.Static | BindingFlags.NonPublic)
+                    .Single(method => method.Name == "Verify" && method.GetParameters().Length == 6);
+                verify.Invoke(null, [plan, state, allocation, interval, certificate, CancellationToken.None, true]);
+                try
+                {
+                    verify.Invoke(null, [plan, state, allocation, interval,
+                        certificate with { PlanSha256 = new string('0', 64) }, CancellationToken.None, true]);
+                    throw new InvalidOperationException("A2 accepted a changed certificate pin.");
+                }
+                catch (TargetInvocationException error) when (error.InnerException is InvalidDataException refusal &&
+                    refusal.Message == "Writeback certificate differs from the BIR phase placement.") { }
+            }
+            catch (TargetInvocationException error) when (error.InnerException?.GetType().Name == "RamWritebackProfileLimitException" &&
+                error.InnerException.Message == "Full BIR writeback exceeds the periodic operation bound.")
             { accepted = false; }
             return (operations.Length, transfers.Length, accepted);
         }

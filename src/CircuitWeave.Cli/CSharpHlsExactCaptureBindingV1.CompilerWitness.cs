@@ -114,6 +114,26 @@ internal sealed class CompilerWitnessReader
     }
 
     private readonly Dictionary<int, string> eventDigests = new();
+    private readonly Dictionary<(int Pid, int Generator), DateTimeOffset> initializeTimes = new();
+
+    internal void CheckAnalyzerReads(ulong key, string workingDirectory,
+        Func<string, long, DateTimeOffset, bool> covered)
+    {
+        if (matched?.Actions is not { } actions) return;
+        if (matched.ChildProcessKey != key || !Path.IsPathFullyQualified(workingDirectory))
+            throw Invalid("analyzer read scope");
+        for (int i = 0; i < matched.Callbacks.Length; i++)
+        {
+            var callback = matched.Callbacks[i];
+            var input = matched.Inputs.FirstOrDefault(x => x.Kind == "analyzer" && x.Sha256 == callback.AnalyzerSha256);
+            // Multiple paths with identical bytes cannot identify the loaded assembly uniquely.
+            if (input is null || matched.Inputs.Count(x => x.Kind == "analyzer" && x.Sha256 == callback.AnalyzerSha256) != 1 ||
+                !initializeTimes.TryGetValue((matched.ChildPid, i), out var time) ||
+                !covered(Path.GetFullPath(input.RelativePath, workingDirectory), input.ByteLength, time))
+                throw Invalid("missing complete analyzer read before initialization");
+        }
+    }
+
     internal void ReviewEvents(byte[] runtime, CancellationToken token = default)
     {
         using var doc = JsonDocument.Parse(runtime, new JsonDocumentOptions { AllowDuplicateProperties = false, MaxDepth = 8 });
@@ -147,6 +167,12 @@ internal sealed class CompilerWitnessReader
                 time < previous[pid] || time > processes[pid].GetProperty("end").GetDateTimeOffset() ||
                 row.GetProperty("text").GetString() is not { Length: > 0 and <= 96 } text)
                 throw Invalid("event sequence or lifetime");
+            if (text.EndsWith(":Initialize:Enter", StringComparison.Ordinal))
+            {
+                string ordinal = text[..^17];
+                if (!int.TryParse(ordinal, out int generator) || !initializeTimes.TryAdd((pid, generator), time))
+                    throw Invalid("initialization event identity");
+            }
             previous[pid] = time;
             positions[pid] = seq + 1;
             if (seq == node.Actions!.Length + 1)

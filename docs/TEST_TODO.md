@@ -1130,3 +1130,30 @@ UIv2 Release x64 win-x64, pinned Core, WSL runtime, request/snapshot/intent/BIR 
 ## A3 · Graph v2 и canonical clock/reset · NotRun
 
 UIv2 Release x64 win-x64, pinned project manifest, Graph v2 и canonical HWIR/v1. Проверить допустимые Rising/Falling, Synchronous/Asynchronous и ActiveHigh/ActiveLow. Подставить неизвестный edge в девятом домене и некорректные reset signal/kind/polarity при пересчитанных pins. Ожидается отказ до workspace admission с сохранением last-good. Проверить обычный Graph v1 и Graph v2 с внутренним port binding, channel payload и valid/ready. Для внешнего IP ожидается ExternalContractUnavailable до поставки authority и точных provenance pins.
+
+### G2/H3 · Actual8080 · callbacks v2 / ETW v3 · NotRun
+
+Windows x64, SDK 11.0.101, Release net11.0, утверждённые G1 principals, LPAC/Job, независимый ETW и signer. Комплект HC по Tools/RoslynWitness/CallbacksV2.sha256, C/H/HP по [handoff](roadmap/RepairPlan/handoff-core-hb.md#hc-actions). Неизменённый проект SHA-256 88ca3e5ac5d4b53b55305e3d1a368e32b5a0f55a0aa42be834419351470b31e6. Исторический appcontainer-8080-csc-inputs.json cacbf0eb1640eeb6617aa7076064f6f93dcfcc5ac41e643168974c0a35e959c3.
+
+Сопоставить вызовы Initialize и output actions по generator/slot с независимым наблюдением той же попытки, kernel key, interval, response, consumed inputs и SHA узла. Проверить отдельно реальный возврат без файлов, пустой вход, Disabled, Removed и CachedNode/Table/Entry. Ожидается учёт только пар Enter/Return. Повторно инициализированный driver отклоняется. Для границ 65536 действий/узел и 131072 событий/попытку проверить лимит и превышение. Потеря, дубликат, перестановка, незакрытый вход, смешение полного reuse с вызовом, подмена PID/key/nonce/digest, нарушение isolation и отмена исключают admission. Архив v1/v2 читается отдельно. Native/Race NotRun.
+
+## X2 · Studio · reopened-stage/v1 composition · NotRun
+
+UIv2 Release x64 win-x64, исторический receipt из FreezeReopenedStage и независимо закреплённый SHA-256. Сверить scalar-stage-v2 с корректным inline и не inline composition по обе стороны 96 КиБ, проверить scalar-mapping-v3/v4. В отрицательных сценариях убрать composition при наличии PhysicalBindings или добавить дайджест не inline при отсутствии PhysicalBindings. Ожидается отказ исторического reader, без admission или выдачи replay authority.
+
+### G2 H2/H3 · Потоки HC и границы изоляции · NotRun
+
+Windows x64, SDK 11.0.101 Release net11.0, LPAC/Job и независимые ETW sessions, pins C/HP/H/HC по [hc-threads](roadmap/RepairPlan/handoff-core-hb.md#hc-threads), unchanged Actual8080 по G2 callbacks v2. На утверждённой отдельной попытке проверить первичный поток, отсутствие impersonation, порядок проверки isolation → чтение запроса → start, синхронные Enter/Return в одном интервале TID и отсутствие вызовов при reuse. Ожидается отказ при раннем событии, другом PID, impersonation или недоступном token, лишнем потоке до выдачи ключа, пропуске ThreadStart/Stop, повторном TID между Enter и Return, выходе за 131072 интервала или 4096 незарегистрированных PID. Архив v2 читается без повышения статуса. Новая попытка не подтверждает исторический receipt.
+
+## QA · A2 граница связного BIR · 22.12.2026
+
+Core HEAD `8c67871e7fb2511f8c65b8dbfee378be3fda8d47`. В `RamVariantPipelineChecks.cs` добавлен генератор исходника с зависимыми вычислениями внутри latch-write loop. Для каждого варианта штатные ExtractMemoryBir, OpenTransactionPlan и Allocate создают согласованные BIR, CFG/SSA и allocation. Полная проекция вызывается с reportProfileRefusal=true.
+
+| Statements | Phase operations | Transfers | Результат |
+|---:|---:|---:|---|
+| 4 / 16 / 64 / 96 | 47 / 143 / 527 / 783 | 18 | Project PASS |
+| 123 / 124 / 125 | 999 / 1007 / 1015 | 18 | Project PASS |
+| 126 | 1023 | 18 | RamWritebackProfileLimitException с причиной periodic operation bound |
+| 127 / 128 | недоступны | недоступны | Extractor отклонил phase dataflow по operation bound |
+
+`dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --ram-straight-projection` — PASS, exit 0 после исправления классификации отказа. Первый запуск расширенного probe завершился FAIL на ожидаемом исключении extractor, промежуточный compile получил CS0136, исправлен. Проверяются точный тип и причина отказа Project. Порог periodic operations включает служебные фазовые строки. Число transfers в этой серии остаётся 18. Связная граница 16384 transfers и передача verified plan в materializer остаются NotRun, владелец Core Architecture QA. Production не изменён.
