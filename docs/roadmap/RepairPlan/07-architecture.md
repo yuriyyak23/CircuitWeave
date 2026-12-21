@@ -12,6 +12,8 @@
 
 **Владельцы и порядок.** Core владеет certificate, allocation и canonical HWIR; Studio Integration проверяет wire и lineage, ToolProviders выполняет только явно выбранный replay, UIv2 отображает принятый immutable результат. Для расширения A3 Core export должен сначала определить identity обоих концов, clock/reset и provenance IP; затем Studio reader проверяет schema и limits, затем активируется writer. Старые v1–v4 каталоги и wire readers остаются читаемыми. Статусы сборок и ограничения приведены в [индексе](README.md#build).
 
+A2 сверяет монотонный deadline до начала работы над родителем и перед добавлением строки. Если callback таймера задержался, результат, законченный после срока, не расширяет проверенный префикс. CLI v2 сверяет маркер кооперативной остановки перед отправкой неполного отчёта. Полностью завершённый folded-поиск сохраняет статус завершения при позднем маркере. Отдельная отмена команды и ранее прерванный базовый поиск сохраняют свои исходы. [Folded search](../../../src/CircuitWeave.Orchestration/HardwareCompiler.FoldedSearch.cs) · [CLI](../../../src/CircuitWeave.Cli/CSharpHlsCompileService.Ram.cs)
+
 ## Результат
 
 Фаза связывает общие BIR-семантики с единым физическим планом и далее с иерархическими bindings/export. Зависимость N06 от SEM2 явная. A3 зависит от A1/A2 и совместимого mapping contract. Candidate вариантов и structural Pareto сохраняют отдельный статус от физического evidence.

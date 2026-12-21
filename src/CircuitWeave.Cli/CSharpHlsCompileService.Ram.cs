@@ -21,6 +21,7 @@ public sealed partial class CSharpHlsCompileService
     {
         using var searchStop = CancellationTokenSource.CreateLinkedTokenSource(_token);
         using var monitorStop = new CancellationTokenSource();
+        bool StopRequested() => stopFile is not null && File.Exists(stopFile);
         async Task WatchStopFileAsync()
         {
             if (stopFile is null) return;
@@ -28,7 +29,7 @@ public sealed partial class CSharpHlsCompileService
             {
                 while (!monitorStop.IsCancellationRequested)
                 {
-                    if (File.Exists(stopFile))
+                    if (StopRequested())
                     {
                         searchStop.Cancel();
                         return;
@@ -61,14 +62,18 @@ public sealed partial class CSharpHlsCompileService
             var progress = remaining <= TimeSpan.Zero || baseline.Variants.IsEmpty
                 ? new RamFoldedSearchProgress([], baseline.Variants.IsEmpty)
                 : await compiler.ExploreFoldedRamAlternativesWithPrefixAsync(input, store, baseline, remaining, searchToken).ConfigureAwait(false);
+            bool fullyCompleted = progress.IsComplete && progress.Rows.Length == baseline.Variants.Length;
+            bool WasCancelled() => _token.IsCancellationRequested ||
+                (!fullyCompleted && (progress.Cancelled || searchToken.IsCancellationRequested || StopRequested()));
             CSharpHlsCompileResponse Encode(bool cancelled) => StructuralReport(baseline, intent, compiler.MemoryMetrics,
                 store.Metrics, includePortLineage: true, includeComparison: true, foldedAlternatives: progress.Rows,
-                foldedComplete: progress.IsComplete && !cancelled, foldedCancelled: cancelled, effectiveToken: searchToken);
+                foldedComplete: progress.IsComplete && !cancelled, foldedCancelled: cancelled,
+                effectiveToken: fullyCompleted ? _token : searchToken);
             try
             {
-                bool cancelled = progress.Cancelled || searchToken.IsCancellationRequested;
+                bool cancelled = WasCancelled();
                 var response = Encode(cancelled);
-                return !cancelled && searchToken.IsCancellationRequested ? Encode(cancelled: true) : response;
+                return !cancelled && WasCancelled() ? Encode(cancelled: true) : response;
             }
             catch (OperationCanceledException) when (searchToken.IsCancellationRequested)
             { return Encode(cancelled: true); }

@@ -65,14 +65,31 @@ public sealed partial class HardwareCompiler
 
         if (token.IsCancellationRequested) return new([], false, true);
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+        long started = System.Diagnostics.Stopwatch.GetTimestamp();
         limit.CancelAfter(budget);
         var cancellation = limit.Token;
         var rows = ImmutableArray.CreateBuilder<RamFoldedSearchRow>(baseline.Variants.Length);
+
+        void CheckBudget()
+        {
+            // A timer callback may be delayed while workers are busy. Do not start
+            // another parent or extend the verified prefix after the deadline.
+            if (System.Diagnostics.Stopwatch.GetElapsedTime(started) >= budget)
+                limit.Cancel();
+            cancellation.ThrowIfCancellationRequested();
+        }
+
+        void CompleteRow(RamFoldedSearchRow row)
+        {
+            CheckBudget();
+            rows.Add(row);
+        }
+
         try
         {
             foreach (var variant in baseline.Variants)
             {
-                cancellation.ThrowIfCancellationRequested();
+                CheckBudget();
                 var row = baseline.StructuralRows.Single(r => r.Selection == variant.Selection);
                 if (variant.BirCheckpointSha256 != baseline.BirCheckpointSha256 ||
                     variant.BirSha256 != baseline.BirSha256 || baseline.Loop.BirSha256 != baseline.BirSha256 ||
@@ -106,7 +123,7 @@ public sealed partial class HardwareCompiler
                     (!dedicated && !IsSharedWritebackSelection(variant.Selection)) ||
                     (dedicated != retained.Units.IsEmpty))
                 {
-                    rows.Add(result);
+                    CompleteRow(result);
                     continue;
                 }
 
@@ -116,13 +133,13 @@ public sealed partial class HardwareCompiler
                     throw new InvalidDataException("Retained loop differs from the admitted BIR.");
                 if (!SupportsFoldedLoop(loop, cancellation))
                 {
-                    rows.Add(result with { Disposition = RamFoldedDisposition.UnsupportedLoop });
+                    CompleteRow(result with { Disposition = RamFoldedDisposition.UnsupportedLoop });
                     continue;
                 }
                 int parentII = RamWritebackSchedule.InitiationInterval(loop, cancellation);
                 if (parentII is < 3 or > 1024 || !SupportsFoldedWrites(parent, retained, loop, cancellation))
                 {
-                    rows.Add(result with { Disposition = RamFoldedDisposition.UnsupportedLoop });
+                    CompleteRow(result with { Disposition = RamFoldedDisposition.UnsupportedLoop });
                     continue;
                 }
                 int headerPhase = loop.Phases.Single(p => p.Block == loop.Header).Phase;
@@ -134,19 +151,19 @@ public sealed partial class HardwareCompiler
                 if (banks.Length > 4 || banks.Sum(bank => (long)bank.Accesses.Length) > 512 ||
                     operations.Length > 1024 || transfers.Length > 16384)
                 {
-                    rows.Add(result with { Disposition = RamFoldedDisposition.ProfileLimitRefused });
+                    CompleteRow(result with { Disposition = RamFoldedDisposition.ProfileLimitRefused });
                     continue;
                 }
                 if (branches.IsDefaultOrEmpty || branches.Count(b => b.Phase == headerPhase && b.HeaderFusionEligible) != 1 ||
                     transfers.IsDefault || transfers.Any(t =>
                         (t.ProducerPhase == headerPhase || t.ConsumerPhase == headerPhase) && t.ArgumentOrdinal is not >= 0))
                 {
-                    rows.Add(result with { Disposition = RamFoldedDisposition.UnsupportedLoop });
+                    CompleteRow(result with { Disposition = RamFoldedDisposition.UnsupportedLoop });
                     continue;
                 }
                 if (retained.Units.Any(unit => unit.Uses.Any(use => use.Phase == headerPhase)))
                 {
-                    rows.Add(result with { Disposition = RamFoldedDisposition.UnsupportedAllocation });
+                    CompleteRow(result with { Disposition = RamFoldedDisposition.UnsupportedAllocation });
                     continue;
                 }
                 bool replayStarted = false;
@@ -157,7 +174,7 @@ public sealed partial class HardwareCompiler
                         bindSharedSchedule: !dedicated, fullBirSchedule: true,
                         headerFusion: HeaderFusionMode.Materialize, includeMapping: true, reportProfileRefusal: true)
                         .ConfigureAwait(false);
-                    cancellation.ThrowIfCancellationRequested();
+                    CheckBudget();
                     if (candidate.RequestSha256 != request || candidate.SnapshotSha256 != snapshot ||
                         candidate.Plan.BirSha256 != baseline.BirSha256 ||
                         candidate.Plan.ParentArchitectureSha256 != variant.ArchitectureCheckpointSha256 ||
@@ -167,7 +184,7 @@ public sealed partial class HardwareCompiler
 
                     if (candidate.Result.Outcome != CompilerOutcome.CandidateOnly || candidate.Result.Candidate is not { } lowered)
                     {
-                        rows.Add(result with { Disposition = RamFoldedDisposition.MaterializationRefused });
+                        CompleteRow(result with { Disposition = RamFoldedDisposition.MaterializationRefused });
                         continue;
                     }
                     if (candidate.Certificate is not { } certificate || candidate.CertificateSha256 is not { } certPin ||
@@ -192,18 +209,18 @@ public sealed partial class HardwareCompiler
                         replay.MemoryMappingSha256 != mappingPin)
                         throw new InvalidDataException("Folded candidate failed exact replay.");
 
-                    rows.Add(result with { Disposition = RamFoldedDisposition.CandidateOnly,
+                    CompleteRow(result with { Disposition = RamFoldedDisposition.CandidateOnly,
                         CertificateSha256 = certPin, LoweredHwirSha256 = lowered.HwirSha256,
                         MappingSha256 = mappingPin, CertifiedInitiationInterval = certificate.InitiationInterval,
                         ParentInitiationInterval = parentII });
                 }
                 catch (RamFoldedNodeBudgetException) when (!replayStarted)
                 {
-                    rows.Add(result with { Disposition = RamFoldedDisposition.NodeBudgetRefused });
+                    CompleteRow(result with { Disposition = RamFoldedDisposition.NodeBudgetRefused });
                 }
                 catch (RamWritebackScheduleRefusedException refusal) when (!replayStarted)
                 {
-                    rows.Add(result with { Disposition = RamFoldedDisposition.ScheduleRefused,
+                    CompleteRow(result with { Disposition = RamFoldedDisposition.ScheduleRefused,
                         ParentInitiationInterval = parentII,
                         ScheduleRefusal = new(refusal.Outcome, refusal.InitiationInterval,
                             refusal.ResourceMinimumII, refusal.RecurrenceMinimumII) });
