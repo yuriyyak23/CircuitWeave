@@ -129,3 +129,51 @@ dotnet run --project Tests/HardwareBridge.V2.ContractTests.csproj --no-restore -
 - Core. `docs/TEST_TODO.md`, `docs/current/REPAIRPLAN_QA_HANDOFF_20261221.md`, `tests/CircuitWeave.BridgeV3Import.Tests/Program.cs`, `tests/CircuitWeave.CWINT06.PublicFrontend.Tests/{Program,RamVariantPipelineChecks}.cs`, `tests/CircuitWeave.CWINT06.ScheduleCertificate/Program.cs`, `tests/CircuitWeave.P08.Orchestration/{Program,CompilerStageCollectionMetricsChecks}.cs`, `tests/CircuitWeave.StudioPublication.Smoke/Program.cs`.
 - Studio. `tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/{Program,RamMeasurementBindingSmoke,ReopenedStageCapabilitiesSmoke,HierarchyIdentitySmoke}.cs`, `tests/CircuitWeave.Studio.EXT13.Physical/Program.cs`.
 - HB. `Tests/{BridgeIndexV2Tests,BridgeIndexV2TestHost}.cs` внутри HardwareBridge.
+
+## QA · U3 / P2 · 21.12.2026
+
+Срез Core 4cb3a906dcc93ebaf9a6ec1f2e11b905e42afbd8, Studio 2ef8657d5d53f7922f081dff81f9b894adcee962, HB 4f464621160539522c2f07d40134b8a19c8b6cf8. Проверки выполнены на рабочих деревьях с незакоммиченными изменениями. WinUI исключён.
+
+### Фактические команды
+
+Из Core
+
+```powershell
+dotnet run --project tests/CircuitWeave.CWINT05.Cli/CircuitWeave.CWINT05.Cli.csproj --no-restore -- --committed-frame
+dotnet run --project tests/CircuitWeave.CWINT05.Cli/CircuitWeave.CWINT05.Cli.csproj --no-restore -- --policy-refusal-v3
+dotnet run --project tests/CircuitWeave.CWINT05.Cli/CircuitWeave.CWINT05.Cli.csproj --no-restore -- --policy-refusal-v3 $fixture
+dotnet run --project tests/CircuitWeave.CWINT05.Cli/CircuitWeave.CWINT05.Cli.csproj --no-restore -- --compile-service-checks
+dotnet run --project tests/CircuitWeave.RunPolicy.Smoke/CircuitWeave.RunPolicy.Smoke.csproj --no-restore -- tests/CircuitWeave.RunPolicy.Smoke/Fixtures
+```
+
+Все итоговые запуски PASS, exit 0. fixture обозначает абсолютный каталог Studio tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/Fixtures/PolicyV3Synthetic. Экспорт создаёт новые файлы и требует пустого каталога. Промежуточные два запуска compile-service-checks завершились exit 1 из-за устаревших ожиданий отмены и исключений. Fixture исправлен под текущие ответы API, повтор прошёл. Компилятор сообщил CS8604 и CS8619 в существующем Program.cs.
+
+Из Studio
+
+```powershell
+dotnet run --project tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke.csproj -c Release --no-restore
+dotnet run --project tests/CircuitWeave.Studio.ToolProviders.Smoke/CircuitWeave.Studio.ToolProviders.Smoke.csproj -c Release --no-restore -- --csharp-hls-run-policy-smoke
+```
+
+Первый PASS, exit 0, 75 проверок в последнем запуске. Ранее 62 и 71 до расширения. Второй Blocked, exit 1, CS0117 для ReadCapturedArtifacts, RequestUsesGeneratorAttestation и ValidateRequestToolchain в старых тестах. P2 проверен через отдельный smoke с синтетическими отказами, созданными кодом Core. Стандартный Core RunPolicy проверяет общие лимиты, включая строки 128/129. Полная граница 128/129 для v3 не запускалась.
+
+### Остаток
+
+U3 локально проверены кадр и разделение каналов, отказ по pins и лимиту, одноразовый claim и Dispose, отмена до claim, чтение частного файла с MAC. Успешный HB reconciliation с исходным exception, тем же workspace/slot, обеими точками UI, pinned open и проверкой числа CAS — Blocked. Владелец HB/Studio должен предоставить утверждённый SDK с ReconcilePhysicalVariant, доверенный SHA и authority. Реальные WSL isolation, потеря каналов после flush, обрыв до flush, cleanup, подмена inventory, закрытие сессии и сохранение last-good на полном маршруте — NotRun. Для них нужны закреплённые producer и изолированная конфигурация Core/Studio. Независимые свидетельства EvidenceUnavailable.
+
+### Изменения
+
+Core tests/CircuitWeave.CWINT05.Cli/{Program,CompileServiceChecks,CommittedFrameChecks,PolicyRefusalChecks}.cs. Studio tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/{Program,CommittedResponseSmoke,PendingRamSaveSmoke,PolicyV3SyntheticSmoke}.cs, файл проекта и Fixtures/PolicyV3Synthetic/*.json. Обновлены TEST_TODO.md и этот журнал. Production не изменялся в рамках проверки.
+
+### Дополнение · U3 / V2 · 21.12.2026
+
+После чтения очереди обнаружен дополнительный запрос v5/v6 и OpenROAD. Из Studio выполнены
+
+```powershell
+dotnet run --project tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke.csproj -c Release --no-restore
+dotnet run --project tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke.csproj -c Release --no-restore -- --openroad-inventory
+```
+
+PASS, exit 0. Итоговый первый запуск дал 87 проверок, второй дал 4. Новый файл HostReceiptV6Smoke.cs проверяет синтетические host receipts v5/v6 и обход 4096/4097 элементов с отменой. Ранее первый запуск дал 75 проверок до добавления v6.
+
+Полный CaptureAsync с 512/513 файлами и пропажей файла после хеширования NotRun, нужен утверждённый OpenROAD runtime lock и поставка. Реальные folded export, scalar, packed, scheduled, сохранение и повторное открытие RAM с v6 Blocked до предоставления закреплённого producer, изолированной конфигурации и артефактов. Владелец Studio/EDA для runtime, Core/Studio для handoff. Полная проверка не заменяется проверкой MatchesResponse.

@@ -353,3 +353,32 @@ Core d3f4b61ae67ad8e53350dbe03ae638ff6041769b, Studio 431bc2186155c2e870168dfaeb
 ### Запрос для отдельной сессии QA · U3 HB PendingRamSave · NotRun
 
 Studio 431bc2186155c2e870168dfaeb6a42c1bc845fe9 + рабочие правки, HB 4f464621160539522c2f07d40134b8a19c8b6cf8. [Контракт](roadmap/RepairPlan/05-workspace.md). Нужен утверждённый SDK с ReconcilePhysicalVariant. Проверить обе точки сохранения UIv2 при потерянном ответе Advance, неудачной первой сверке и успешном чтении после выхода из save. Проверить ровно один Retain, исходный exception, тот же workspace/slot, отсутствие повторного CAS, точный pin, одноразовую передачу и pinned open. Негативные случаи — иная head, замена staging/record, недоступный deployment, отмена до и после claim, Dispose в гонке, повторный claim, stale UI, потеря ответа Move после подтверждения pin, закрытие сессии, старый SDK без метода. Проверить last-good, освобождение handles и запрет автоматического release неизвестного pin.
+
+U3 Core · запрос отдельной сессии QA · NotRun. См. фазу 05, CW-COMMITTED/1. Проверить потерю stdout после flush, ошибку до flush, повреждение кадра, чужие challenge/request/manifest, превышение 512 КиБ, exit 2 CommitUnknown, отмену, потерю обоих каналов, старый CLI и Consumer с обычным stdout. Подтвердить полный admission, сохранение last-good и отсутствие повторного CAS. Проверить изоляцию stderr, метки provenance и отказ после подмены inventory.
+
+Запрос U3 private-file/v2 и P2 · NotRun. См. фазы 05 и 02. Проверить выдачу ключа в закрытом staging, удаление до запуска дочерних инструментов, исключение доступа сторонних процессов в WSL, отсутствие ключа в аргументах и сохранённом пакете. Потеря stdout и stderr после подтверждённой записи, отказ до flush, обрыв процесса, подмена MAC, challenge, request, manifest, лишний файл, reparse point, partial stdout, truncation, cleanup, отмена, совместимость с v1 и отсутствие повторного CAS. Для ReadV3 проверить checks 128/129 и размер missingAuthorities по режимам.
+
+U3 и V2 · запрос отдельной сессии QA · NotRun. Studio 2ef8657d5d53f7922f081dff81f9b894adcee962 + правки. Прочитать обычный v5, сохранить и открыть RAM c host receipt v6 для stderr/v1 и private-file/v2. Проверить отказ при смешении версий и полей, неверном digest пустого stdout, изменённых response, stderr, manifest, подмене channel и неизвестной версии. Проверить folded export, scalar, packed и scheduled handoff. Для OpenRoadWslRuntimeSnapshot проверить границы 512 файлов и 4096 элементов, пропажу записи после хеширования и отмену при обходе.
+
+## QA · U3 / P2 · выборочная проверка 21.12.2026
+
+Core 4cb3a906dcc93ebaf9a6ec1f2e11b905e42afbd8, Studio 2ef8657d5d53f7922f081dff81f9b894adcee962, HB 4f464621160539522c2f07d40134b8a19c8b6cf8.
+
+| ID | Проверено | Результат и остаток |
+|---|---|---|
+| U3 PendingRamSave | [PendingRamSaveSmoke](../../CircuitWeave-Studio-main/tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/PendingRamSaveSmoke.cs) | PASS на Windows для claim/Dispose, повторного claim, отмены до claim и освобождения handle. Blocked для HB ReconcilePhysicalVariant, обеих точек UI, pinned open и гонок с реальным CAS. Нужен утверждённый SDK с SHA и authority, владелец HB/Studio. |
+| U3 CW-COMMITTED/1 | [Core](../tests/CircuitWeave.CWINT05.Cli/CommittedFrameChecks.cs), [Studio](../../CircuitWeave-Studio-main/tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/CommittedResponseSmoke.cs) | PASS для синтетического кадра, stdout/stderr, размера, чужих pins, повреждения, CommitUnknown identity. Полный admission после потери канала, exit 2, отмены и подмены inventory NotRun. Нужны закреплённый producer и изолированный маршрут, владелец Core/Studio. |
+| U3 private-file/v2 | [Studio](../../CircuitWeave-Studio-main/tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/CommittedResponseSmoke.cs) | PASS для синтетического файла, MAC, чужого ключа, подмены и отмены. Blocked для WSL isolation, удаления ключа до дочерних инструментов, flush/обрыва и cleanup в реальном процессе. Владелец Core/Studio, нужны утверждённые конфигурация и входы. |
+| P2 ReadV3 | [Core](../tests/CircuitWeave.CWINT05.Cli/PolicyRefusalChecks.cs), [Studio](../../CircuitWeave-Studio-main/tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/PolicyV3SyntheticSmoke.cs) | PASS для трёх режимов, session pin, отказа, числа missingAuthorities и чтения результата Core. Точная граница 128/129 для полного v3 NotRun. Полный ToolProviders smoke Blocked при компиляции, CS0117 для устаревших тестовых вызовов. |
+
+Фактические команды и ограничения записаны в [журнале](current/REPAIRPLAN_QA_HANDOFF_20261221.md). Синтетические данные проверяют только потребителей и локальные границы. Независимая приёмка EvidenceUnavailable.
+
+### Дополнение · U3 / V2 · 21.12.2026
+
+Последний запрос обработан частично. [HostReceiptV6Smoke](../../CircuitWeave-Studio-main/tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/HostReceiptV6Smoke.cs) проверяет MatchesResponse для v5/v6, оба канала, пустые потоки, смену manifest/challenge, подмену ответа и смешение полей. PASS. Синтетический обход OpenROAD проверен на 4096/4097 элементах и при отмене. PASS. Лимит 512 подтверждён как константа. Полный CaptureAsync на 512/513 файлах и исчезновение записи после хеширования NotRun. Для него нужен утверждённый runtime lock и соответствующая поставка OpenROAD, владелец Studio/EDA.
+
+Чтение и сохранение реальных folded export, scalar, packed и scheduled handoff с v6 остаётся Blocked. Нужны закреплённый producer, изолированный маршрут и опубликованные артефакты каждого вида, владелец Core/Studio. Проверка MatchesResponse не подтверждает полный admission или повторное открытие RAM.
+
+U3 · запрос отдельной сессии QA · NotRun. В профиле v5 с утверждёнными Core CLI и launcher проверить --bind-data-stdin-delivery-v1, точные 32 байта и EOF после дескрипторов, отказ при обрыве и лишнем байте, отсутствие ключа на диске, в argv, окружении, логах и stdin дочерних инструментов. Проверить потерю stdout при committed.v2, отмену, cleanup и отсутствие повторного CAS. Для v2–v4 сохранить прежний stdin и stderr/v1. Профиль v5 без capture не должен включать Project capture.
+
+U3 · QA · NotRun. Для профиля v5 проверить discovery --committed-response-capability до передачи секрета. Старый CLI, неверные лимиты, stderr, лишние байты, truncation или ошибка выхода должны остановить вызов до production produce и CAS. Отмена discovery не должна переходить в CommitUnknown. Профили v2–v4 обходят новый probe.

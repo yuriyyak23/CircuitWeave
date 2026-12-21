@@ -13,6 +13,29 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Reflection;
 
+if (args is ["--compile-service-checks"])
+{
+    CompileServiceChecks.Run();
+    Console.WriteLine("Compile service checks PASS");
+    return;
+}
+
+if (args is ["--emit-committed-frame"])
+{
+    CommittedFrameChecks.Emit();
+    return;
+}
+if (args is ["--committed-frame"])
+{
+    CommittedFrameChecks.Run();
+    return;
+}
+if (args is ["--policy-refusal-v3"] || args is ["--policy-refusal-v3", _])
+{
+    PolicyRefusalChecks.Run(args.Length == 2 ? args[1] : null);
+    return;
+}
+
 CompileServiceChecks.Run();
 
 static void Check(bool passed, string message)

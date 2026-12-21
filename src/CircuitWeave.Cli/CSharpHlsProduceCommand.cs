@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Security.Cryptography;
 
 namespace CircuitWeave.Cli;
 
@@ -11,20 +12,64 @@ internal static class CSharpHlsProduceCommand
         out int line, out int column) =>
         CSharpHlsCompileService.TryFindUniqueResultAssignment(rtlText, out moduleName, out line, out column);
 
-    private static void MirrorCommittedResponse(string challenge, string request, string manifest, string payload)
+    private static byte[]? CommittedFrame(string challenge, string request, string manifest, string payload)
     {
         const int limit = 512 * 1024;
         const string tag = "CW-COMMITTED/1 ";
         if (manifest.Length != 64 || !manifest.All(char.IsAsciiHexDigit) ||
-            System.Text.Encoding.UTF8.GetByteCount(payload) + 1L + tag.Length + 4 * 65 > limit) return;
+            System.Text.Encoding.UTF8.GetByteCount(payload) + 1L + tag.Length + 4 * 65 > limit) return null;
         byte[] bytes = System.Text.Encoding.UTF8.GetBytes(payload + "\n");
         string digest = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes));
         string header = $"{tag}{challenge} {request.ToLowerInvariant()} {manifest.ToLowerInvariant()} {digest}\n";
+        return [.. System.Text.Encoding.ASCII.GetBytes(header), .. bytes];
+    }
+
+    private static byte[] ConsumeDeliveryKey()
+    {
+        using var input = Console.OpenStandardInput();
+        byte[] key = new byte[32];
+        try
+        {
+            input.ReadExactly(key);
+            if (input.ReadByte() != -1) throw new InvalidDataException("Unexpected delivery key suffix.");
+            return key;
+        }
+        catch
+        {
+            CryptographicOperations.ZeroMemory(key);
+            throw;
+        }
+    }
+
+    private static bool StoreCommittedFrame(byte[] secret, byte[] frame)
+    {
+        const string pending = "/output/recovery/committed.pending";
+        const string ready = "/output/recovery/committed.v2";
+        try
+        {
+            using (var file = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                file.Write(HMACSHA256.HashData(secret, frame));
+                file.Write(frame);
+                file.Flush(flushToDisk: true);
+            }
+            File.Move(pending, ready, overwrite: false);
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // The original publication is already committed. Leave private cleanup
+            // to the owner of the run and preserve normal stdout delivery.
+            return false;
+        }
+    }
+
+    private static void MirrorCommittedResponse(byte[] frame)
+    {
         try
         {
             var mirror = Console.OpenStandardError();
-            mirror.Write(System.Text.Encoding.ASCII.GetBytes(header));
-            mirror.Write(bytes);
+            mirror.Write(frame);
             mirror.Flush();
         }
         catch (IOException) { /* Primary output already flushed. Never retry publication. */ }
@@ -32,6 +77,14 @@ internal static class CSharpHlsProduceCommand
 
     public static async Task<int> RunAsync(string[] args)
     {
+        if (args is ["csharp-hls", "produce", "--committed-response-capability"])
+        {
+            if (!OperatingSystem.IsLinux() || !Console.IsInputRedirected ||
+                Console.OutputEncoding.CodePage != 65001 || Console.Out.NewLine != "\n")
+                return 2;
+            Console.Out.WriteLine("CW-COMMITTED/1 pipe-v1 32 private-file/v2 524288");
+            return 0;
+        }
         if (args.Length < 8 || args.Length % 2 != 0 || args[0] != "csharp-hls" || args[1] != "produce" ||
             args[2] != "--request" || args[4] != "--request-sha256" || args[6] != "--workspace")
         {
@@ -54,14 +107,31 @@ internal static class CSharpHlsProduceCommand
         }
 
         Console.CancelKeyPress += Cancel;
+        byte[]? secret = null;
         try
         {
             string? challenge = Environment.GetEnvironmentVariable("CW_COMMITTED_RESPONSE_V1");
+            string? deliveryKey = Environment.GetEnvironmentVariable("CW_COMMITTED_RESPONSE_V2");
+            if (deliveryKey is not null)
+                Environment.SetEnvironmentVariable("CW_COMMITTED_RESPONSE_V2", null);
             if (challenge is not null)
                 Environment.SetEnvironmentVariable("CW_COMMITTED_RESPONSE_V1", null);
+            if (deliveryKey is not null)
+            {
+                if (deliveryKey != "pipe-v1" || challenge is not { Length: 64 } ||
+                    !challenge.All(char.IsAsciiHexDigitLower) || args[7] != "/output/workspace" ||
+                    !OperatingSystem.IsLinux() || !Console.IsInputRedirected)
+                    return 2;
+                try { secret = ConsumeDeliveryKey(); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+                {
+                    Console.Error.WriteLine("Core recovery setup refused before compilation.");
+                    return 2;
+                }
+            }
             var response = await CSharpHlsCompileService.CompileAsync(
                 new(args[3], args[5], args[7], optional), cancellation.Token).ConfigureAwait(false);
-            (response.StandardError ? Console.Error : Console.Out).WriteLine(response.Payload ?? Usage);
+            byte[]? frame = null;
             if (!response.StandardError && !optional.ContainsKey("--stop-after") &&
                 response.Outcome == Orchestration.CompilerOutcome.CandidateOnly &&
                 response.Publication == Orchestration.PublicationOutcome.Committed &&
@@ -70,9 +140,21 @@ internal static class CSharpHlsProduceCommand
                 args[7] == "/output/workspace" && args[5].Length == 64 && args[5].All(char.IsAsciiHexDigit) &&
                 Console.OutputEncoding.CodePage == 65001 && Console.Out.NewLine == "\n")
             {
-                Console.Out.Flush();
-                MirrorCommittedResponse(challenge, args[5], manifest, payload);
+                frame = CommittedFrame(challenge, args[5], manifest, payload);
             }
+            bool stored = frame is not null && secret is not null && StoreCommittedFrame(secret, frame);
+            try
+            {
+                var output = response.StandardError ? Console.Error : Console.Out;
+                output.WriteLine(response.Payload ?? Usage);
+                if (frame is not null) output.Flush();
+            }
+            catch (IOException) when (stored)
+            {
+                // Only an already committed, independently delivered result can
+                // survive a broken stdout pipe. The host still performs admission.
+            }
+            if (frame is not null && deliveryKey is null) MirrorCommittedResponse(frame);
             if (response.Outcome == Orchestration.CompilerOutcome.Cancelled) return 130;
             return response.Outcome == Orchestration.CompilerOutcome.CandidateOnly &&
                 response.Publication == (optional.ContainsKey("--stop-after")
@@ -86,6 +168,7 @@ internal static class CSharpHlsProduceCommand
         }
         finally
         {
+            if (secret is not null) CryptographicOperations.ZeroMemory(secret);
             Console.CancelKeyPress -= Cancel;
         }
     }

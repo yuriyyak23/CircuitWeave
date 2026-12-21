@@ -31,6 +31,8 @@
 
 ## <a id="h2"></a>H2 — SDK closure и совместимый capture codec
 
+Повторная статическая сверка H2. [ExactEvaluationV1](../../../../HybridCPU%20Compilers/Compilers/HybridCPU_Compiler/HardwareBridge/HWIR/EvaluatedProjectGraph/ExactEvaluationV1.cs) ограничивает отдельные списки входов и историю metadata, но ObserveUpdateEffects обходит только итоговые items и их predecessors. Удалённые items и no-op updates не восстанавливаются этим обходом. При наличии Update выставляется missing ordered-update-match-trace, а диагностический output сохраняет missing authorities. Полнота потока остаётся неподтверждённой. Для изменения контракта требуется совместимый producer и Core reader с общим бюджетом событий. Admission не ослаблен. Сборку и тесты в этом проходе не запускал.
+
 21.12.2026 сборка HardwareBridge.CSharpCapture.csproj в Release с --no-restore прошла без ошибок и предупреждений. Это проверка сборки на `60c8e7fb1a560923266113466f0fede3abf89923`. Маркер `CoreHlsEvaluationBindingV1.SdkClosureComplete` остаётся false. Для H3 требуются подтверждение полноты evaluation и согласованная проверка codec в Core, затем G1 и G2.
 
 | Раздел | Что указать |

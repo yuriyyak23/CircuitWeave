@@ -12,12 +12,9 @@ internal static class CompileServiceChecks
     internal static void Run()
     {
         var input = new CSharpHlsCompileInput("", "", "", new Dictionary<string, string>());
-        try
-        {
-            CSharpHlsCompileService.CompileAsync(input, new CancellationToken(true)).GetAwaiter().GetResult();
+        var cancelledResponse = CSharpHlsCompileService.CompileAsync(input, new CancellationToken(true)).GetAwaiter().GetResult();
+        if (cancelledResponse.Outcome != CompilerOutcome.Cancelled)
             throw new InvalidOperationException("Cancelled input reached request admission.");
-        }
-        catch (OperationCanceledException) { }
 
         bool invalidRequestCancelled = false;
         try
@@ -96,7 +93,7 @@ internal static class CompileServiceChecks
             var rejected = CSharpHlsCompileService.CompileAsync(new(requestFile,
                 CSharpHlsDesignIndexCodecV1.Sha256(malformed), workspace.FullName,
                 new Dictionary<string, string> { ["--result-format"] = "compilation-v1" }), default).GetAwaiter().GetResult();
-            if (rejected.ExitCode != 2 || rejected.Payload is null || workspace.GetDirectories().Length != 0)
+            if (rejected.Outcome != CompilerOutcome.Refused || rejected.Payload is null || workspace.GetDirectories().Length != 0)
                 throw new InvalidOperationException("Malformed async request reached publication.");
 
             StudioPublicationReceipt Publish(CSharpHlsDesignIndexV1 candidate,
@@ -119,9 +116,11 @@ internal static class CompileServiceChecks
                         new("csharp-hls-design-index", StudioArtifactKind.CandidateRunProvenance,
                             "index.json", bytes, CSharpHlsDesignIndexCodecV1.Sha256(bytes))
                     ], SourceDigest: snapshot);
-                return CSharpHlsPublicationService.PublishAsync(publication, workspace.FullName, request, companion,
-                    designId, hwirPin, result =>
+                StudioPublicationReceipt? receipt = null;
+                var published = CSharpHlsPublicationService.PublishAsync(publication, workspace.FullName, request, companion,
+                    designId, hwirPin, new ScalarProfileResult("hwp-scalar-v1"), Guid.NewGuid(), result =>
                     {
+                        receipt = result.Publication;
                         const string profile = "hwp-scalar-v1";
                         var input = new CSharpHlsRequestV2(CSharpHlsRequestReaderV2.Schema, profile, "Release",
                             new("ExplicitFilesOnly", "probe", "probe.cs", [], [], [], workspace.FullName),
@@ -129,7 +128,7 @@ internal static class CompileServiceChecks
                             new("probe", "probe", 1, "unsigned"), new("probe", "generic"),
                             new("11.0.101", "15", "5.12.0.0"), new("probe", new string('a', 40)), new(companion, ""));
                         var payload = JsonSerializer.SerializeToElement(new { manifestSha256 = result.Publication.ManifestSha256 });
-                        using var response = JsonDocument.Parse(result.SerializeV1(publication, input, profile,
+                        using var response = JsonDocument.Parse(result.SerializeV1(input,
                             request, snapshot, producerReceipt: payload));
                         var root = response.RootElement;
                         var pointer = root.GetProperty("atomicReceipt");
@@ -140,8 +139,19 @@ internal static class CompileServiceChecks
                             root.GetProperty("producerReceipt").GetProperty("manifestSha256").GetString() != result.Publication.ManifestSha256)
                             throw new InvalidOperationException("Compilation result lost its publication pins.");
                         cancelBeforeCommit?.Cancel();
-                        return result.Publication;
+                        return response.RootElement.GetRawText();
                     }, cancelBeforeCommit?.Token ?? default).GetAwaiter().GetResult();
+                if (published.Publication == PublicationOutcome.Cancelled && cancelBeforeCommit?.IsCancellationRequested == true)
+                    throw new OperationCanceledException(cancelBeforeCommit.Token);
+                if (published.Publication == PublicationOutcome.Failed && published.Payload is { } failure)
+                {
+                    using var failureJson = JsonDocument.Parse(failure);
+                    if (failureJson.RootElement.GetProperty("code").GetString() == "CWHLS2003")
+                        throw new InvalidDataException(failureJson.RootElement.GetProperty("message").GetString());
+                }
+                if (published.Publication != PublicationOutcome.Committed || receipt is null)
+                    throw new InvalidOperationException("Publication did not commit: " + published.Payload);
+                return receipt;
             }
 
             var receipt = Publish(index);

@@ -33,6 +33,8 @@
 <a id="r2"></a>
 ## R2 · Отделить неизвестный Advance от публикации и приёма
 
+Уточнение U3 для текущего рабочего дерева. ConfirmPointerAfterMoveErrorAsync теперь один раз повторяет полный проход чтения при потенциально временной ошибке ввода-вывода, включая чтение inventory на WSL, под исходной блокировкой в общем бюджете 15 с. Отказ целостности и конфликт не разрешают повторную запись. Если Core сам не подтвердил результат, резервный кадр не выдаётся. [Границы восстановления](05-workspace.md).
+
 **Передача U3 в пределах сессии.** При неудаче первой сверки [CSharpHlsBridgeWorkspace.Retain](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.ToolProviders/External/CSharpHlsBridgeWorkspace.cs) замыкает исходный CoreHlsAdvanceUncertainException, engine, source, variant ID и набор roots в ReadOriginalVariant. После возврата сохранения доступен только ReconcilePhysicalVariant того же engine под заново полученным deployment lease. [HB](../../../../HybridCPU%20Compilers/Compilers/HybridCPU_Compiler/HardwareBridge/SourceSnapshot/CoreHlsSdkProjectCaptureAdapterV1.cs) требует совпадения workspace, slot, proposed generation и ledger digest, проверяет сохранённый retention ID, roots, capture и стабильность head. ToolProviders сверяет receipt с исходным проектом и выбором. Новый CAS для удержания исключён. Повторный отказ сохраняет CommitUnknown. Нужна проверка на утверждённом SDK по [фазе 05](05-workspace.md).
 
 ### Сверка прерванной записи в рамках вызова · 21.12.2026

@@ -58,6 +58,8 @@ HEAD, локальные изменения и подтверждённые ко
 
 #### Локальная сверка поставки и диагностики
 
+В [OpenRoadWslRuntimeSnapshot.CaptureAsync](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.ToolProviders/External/OpenRoadWslRuntimeSnapshot.cs) проверка фактического дерева ограничена 512 файлами и 4096 элементами вместе с подкаталогами. Отмена проверяется перед обработкой каталога и каждого элемента. При несовпадении числа файлов с lock профиль отклоняется. ProductionConnected через OpenRoadWslPhysicalRun. BuildConfirmed для Studio ToolProviders Release --no-restore без SDK. Это не меняет статус provenance, SBOM, HybridCPU lock и LEF.
+
 21.12.2026 повторно прочитаны оба профиля external-tools.local.json. У Yosys совпали 300 из 300 SHA-256 в каждом. У Actual8080 совпали digest OpenROAD lock, его identity с профилем, размеры и SHA-256 всех 458 записей, Liberty и обе LEF. У HybridCPU отсутствует openroad-wsl-runtime.lock.json, Liberty совпала. Фактические SHA-256 technology LEF и cell LEF равны `0CDAE79B72254554888E5AF386C5B41EF83135FE3B4FD6197C4E3518ED328334` и `1846913989364748783C84C828D5DBC2168D7B2E0F29DEBCC58C29711C716A1E`. Обе отличаются от профиля.
 
 SHA-256 локального CircuitWeave_External_Tools_Install.zip равен `97AB13B2DB09BD1E5977248F9EBEC344782E8E4B22499C7186DA49033517ADED`. Это архив установщика. Для выпуска нужен независимо утверждённый digest самого дистрибутива EDA. В инвентаре 570 записей с именем, версией и архитектурой без хешей компонентов. Найдена лицензия Apache 2.0 для SKY130 HD. Происхождение, охват лицензий всех бинарных компонентов и подтверждённый SBOM остаются EvidenceUnavailable.
