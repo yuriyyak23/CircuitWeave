@@ -112,6 +112,21 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
         CancellationToken cancellationToken)
     {
         if (Comparison(conditionBlock.BranchValue) is not { } comparison) return -1;
+        // Roslyn stores branch and return expressions outside BasicBlock.Operations.
+        // A write there cannot be a standalone latch step or a preheader definition.
+        var branchWrites = new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
+        foreach (var block in blocks)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (block.BranchValue is not { } branch) continue;
+            foreach (var operation in branch.DescendantsAndSelf())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (StepTarget(operation) is { } target) branchWrites.Add(target.Local);
+            }
+        }
+        if (comparison.Counter is ILocalReferenceOperation counter && branchWrites.Contains(counter.Local))
+            return -1;
         var limit = comparison.Limit;
         // Follow unique reaching definitions on the single-entry prefix only.
         // This is a source-side candidate. Derive independently proves every
@@ -122,6 +137,7 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                    Type.SpecialType: SpecialType.System_Int32 } local } && visitedLimits.Add(local))
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (branchWrites.Contains(local)) return -1;
             // A compound update is also a definition, even when the initializer
             // is the only simple assignment in the loop's predecessor graph.
             if (blocks.Any(b => b.Operations.SelectMany(op => op.DescendantsAndSelf()).Any(op =>

@@ -1,5 +1,21 @@
 # CircuitWeave 4.0 · План модернизации production-кода
 
+## Сверка внешнего аудита от 21 декабря 2026 года
+
+Источник пользователя — файл CircuitWeave_4_0_Delta_Audit_f09c4eac_2026-12-21.md, SHA-256 7271edc1d8b0c69e18f84e300b7549f3df17e95dc375330a5482e91483bdc3e6. [Исторический аудит](../CircuitWeave_4_RU.md) сохраняется отдельно. База нового отчёта — Core f09c4eacbc6725f531fda897dc2edcb24dcb23b5, Studio ca96ad2def56c04e147725c47394a05e91d77c24, HB 4f464621160539522c2f07d40134b8a19c8b6cf8. Проверены текущие Core 5090d7faafd11019e8905f24dfce3ca3ce1d65c2, Studio 858fb74045a250144362ef450261c000c2ad3ff0 с локальными изменениями, HB без смены HEAD. Метаданные CI из отчёта относятся к его базе. Сырые логи не проверялись. Сохраняются G1–G5 и исходный граф зависимостей.
+
+| AUD-Δ | Production и решение по плану |
+|---|---|
+| 01 | [P1/P2](02-policy.md) · CSharpHlsCompileService возвращает AppliedRunAuthorityUnavailable. Нужны isolation receipt, применимые lock и отдельные решения. LegacyStrict сохранён. |
+| 02, 03, 17, 18 | [U1/U3](05-workspace.md) · StudioWorkspaceLoader.OpenCoreAsync → StudioRoot.TryAccept через accepted workspace. Локальные Release ToolProviders и UIv2 x64 win-x64 без bridge flags собраны. Это не воспроизводит CI обычного импорта, schema и consumer. Причина casing не установлена. |
+| 04, 05, 08, 11 | [H1–H3](01-capture.md) и [X1/X2](04-host.md) · ExactEvaluationV1 сохраняет ordered-update-match-trace как недостающий вход. Нужны утверждённые SDK и парные DLL, допущенный capture и живой executor. Причина HB CI не выведена из старого лога. |
+| 06, 09 | [COST1/2](09-cost.md) · LatestOperation и cumulative metrics недостаточны для сопоставимого A/B/A. Сначала R1/R2 и одинаковые pins, операция, applied policy. |
+| 07, 13, 16, 19 | [SEM1/2](06-semantics.md) и [A1/A2](07-architecture.md) · сверить CFG, latch и backedges с materializer до расширения modulo lowering. |
+| 10, 14, 22 | [V1–V3](08-variants.md) · bounded replay сохраняет CandidateOnly. Нет независимых G5, сравнимых физических измерений и утверждённой EDA-поставки. |
+| 12 | [R1/R2](03-retention.md) и [U3](05-workspace.md) · у исходного Core commit есть проверка identity под lock, у Studio есть владелец попытки. Диагностическое чтение не разрешает admission. Race acceptance NotRun. |
+| 15 | [P15](../../../.github/workflows/cw-p15-doc-audit.yml) получает только Core. В TEST_TODO и unified-refactoring/README восемь ссылок требовали соседнего checkout Studio. Заменены на закреплённые файлы ca96ad2, наличие проверено по Git tree. Повторный запуск P15 оставлен QA. |
+| 20, 21 | [A3](07-architecture.md) · структурная привязка портов по пути экземпляра доступна. Для mapping физических операций вне top, protocol и внешнего IP нужны явные контракты Core. |
+
 ## Срез R2 и U3 · 21.12.2026
 
 Исходный HEAD Core `c1eed4df9e4cf289093d2080fbbb46f2cd70b516`, Studio `dea1a5c480e7b95f4acd7a723527ad7f0ea8b795`, HB `60c8e7fb1a560923266113466f0fede3abf89923`. До работы в Core изменена фаза 05, в Studio изменён WorkspaceReload.Smoke/Program.cs. В запрошенных production-путях Studio и HB исходный git status --short пуст.

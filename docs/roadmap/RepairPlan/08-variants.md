@@ -41,6 +41,17 @@ HEAD, локальные изменения и подтверждённые ко
 
 ## Задачи
 
+### Delta-аудит 2026-12-21 · V1–V3 трассировка
+
+Повторная сверка аудита [f09c4eac](README.md#сверка-внешнего-аудита-от-21-декабря-2026-года) против текущего Core HEAD `5090d7faafd11019e8905f24dfce3ca3ce1d65c2` подтверждает только исторические статусы `AUD-Δ10`, `AUD-Δ14`, `AUD-Δ22` как начальные точки. Они не являются текущей приёмкой. `AUD-Δ10` остаётся частичным: bounded folded prefix и replay не доказывают полный поиск, общую модульную семантику и measured Pareto. `AUD-Δ14` остаётся частичным: закреплённые review-файлы не подтверждают запуск целевого EDA. `AUD-Δ22` остаётся частичным: точная folded lineage не доказывает независимую semantic/temporal parity.
+
+| Узел | Текущая production-точка | Что не подтверждено и владелец |
+|---|---|---|
+| V1 / Δ10 | Core `HardwareCompiler.ExploreRamStructureAsync` и `RamExplorationReport`, CLI `open-ram-variants` и `compare-ram-variants`, Studio `CSharpHlsRamStructuralV3`, `RamVariantComparisonV1`, `ReprojectPinnedSelection`, прямые consumers `StudioRoot` и `RamArchitecturePresentation`. | Bounded/cancelled search остаётся partial candidate. Полный frontier, общая семантическая эквивалентность и физически измеренный Pareto требуют завершённого поиска, точных pins и независимых evidence. Владелец Core для полноты семантики, Studio для replay consumer. |
+| V2 / Δ14 | ToolProviders `OpenRoadWslRuntimeSnapshot.CaptureAsync`, `RamTargetReviewV1` и exact consumer в `CSharpHlsFoldedPublication`. Candidate может ссылаться на target review digest. | Утверждённое происхождение поставки, точный digest дистрибутива, лицензии, SBOM, runtime lock и технологические файлы для фактической target-конфигурации не представлены как допустимый комплект. Владелец ToolProviders плюс поставщик EDA. |
+| V3 / Δ22 | Core `RamEvidenceImport`, ToolProviders folded reader, UI отображение candidate. | Нет независимых G5 по точным реализациям и одинаковым условиям измерения. `CandidateOnly`, `EvidenceUnavailable` и `NotRun` сохраняются. Нужны V1, V2, A2, U3 и применимая P2. |
+
+Точная replay identity проверяется до повторного открытия выбранного варианта, но это не превращает структурные метрики в measured. Локальная сборка подтверждает только названную конфигурацию. Независимые свидетельства и target execution остаются `EvidenceUnavailable` / `NotRun`.
 ### <a id="v1"></a> V1 — связать поток RAM-вариантов Core со сравнением Studio
 
 | Раздел | Что указать |

@@ -203,3 +203,21 @@ PASS, exit 0, 102 проверки. Реальный WslCgroupProcessRunner пр
 Полный профиль v5, положительный Linux discovery, старый CLI и повреждённые ответы discovery, отмена до CAS и обход probe для v2–v4 требуют интеграционного прогона с утверждёнными CLI/launcher. Профиль без capture, отсутствие ключа на диске и у дочерних инструментов, потеря stdout и cleanup на WSL Blocked до предоставления такой поставки. Для v7 реальное сохранение и открытие RAM, конфликт байта, неверный MAC/manifest, OutputTruncated, отмена, last-good и отсутствие повторного CAS NotRun. Владелец Core/Studio предоставляет закреплённый producer, launcher и изолированные входы. Синтетическая проверка MatchesResponse не подтверждает полный admission.
 
 Изменены Core tests/CircuitWeave.CWINT05.Cli/{Program,DeliveryPipeChecks}.cs и Studio tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/{Program,HostReceiptV6Smoke,DeliveryLauncherSmoke}.cs. Production не изменялся в рамках проверки.
+## QA · U3 publication session, File.Move recovery и A3 GraphV2 · 21.12.2026
+
+Рабочие срезы Core 5090d7faafd11019e8905f24dfce3ca3ce1d65c2 и Studio 858fb74045a250144362ef450261c000c2ad3ff0. В Studio перед прогоном были изменения production StudioHierarchyValidator и ObjectInspector, а в Core — изменения roadmap документов. Они сохранены.
+
+Команды
+
+~~~powershell
+dotnet run --project tests/CircuitWeave.StudioPublication.Smoke/CircuitWeave.StudioPublication.Smoke.csproj --no-restore
+dotnet run --project tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke.csproj -c Release --no-restore
+dotnet run --project tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke.csproj -c Release --no-restore -- --openroad-inventory
+wsl.exe -d Ubuntu-24.04 -- dotnet --info
+~~~
+
+Первая команда PASS, exit 0. Reflection вызвал ConfirmPointerAfterMoveErrorAsync с идентичными до и после pointer bytes, synthetic Move IOException и без исходного descriptor. Результат остался CompilerPublicationUnconfirmedException, как ожидается для Windows неоднозначности. Studio основной smoke PASS, exit 0, 118 checks. OpenROAD inventory PASS, exit 0, 4 checks.
+
+GraphV2 smoke проверяет matching Clock/Reset, все шесть несовпадений parent Clock/Reset к child Data/Channel/Memory и InOut root refusal. PublicationSession smoke удерживает реальный private stage и вызывает ObserveOnceAsync. Проверены nonce, точный request/pointer digest, единственное наблюдение, pre-cancel и supersession с удалением старого stage. До теста два промежуточных прогона выявили несовпадение числа reflection-параметров и отсутствие регистрации synthetic stage, после настройки тестового fixture итоговый запуск прошёл.
+
+WSL перечислил Ubuntu и Ubuntu-24.04, но последний вызов завершился exit 1: /bin/bash: dotnet: command not found. Linux statx identity, hardlink/symlink, rename identity, EINTR/EAGAIN retries, substitution during VerifyAsync, common deadline и cancellation остаются NotRun. Нужен утверждённый .NET SDK в Ubuntu-24.04. Concurrent ObserveOnce, close during read и cleanup error также NotRun, production test seam не предоставлен. Владелец Core для Linux publisher и Studio для session lifecycle. Изменён тест tests/CircuitWeave.StudioPublication.Smoke/Program.cs и перечисленные Studio smoke fixtures. Production не редактировал. WinUI исключён.

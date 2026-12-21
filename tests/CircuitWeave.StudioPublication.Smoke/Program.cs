@@ -61,6 +61,22 @@ try
     StudioSnapshotPublisher publisher = new StudioSnapshotPublisher();
     StudioPublicationReceipt result1 = await publisher.PublishAsync(request, root);
     Check(!result1.ReusedSnapshot, "first snapshot materialized");
+    byte[] samePointer = await File.ReadAllBytesAsync(result1.StableManifestPath);
+    using (JsonDocument proposedDocument = JsonDocument.Parse(samePointer))
+    {
+        var proposed = JsonSerializer.Deserialize<StudioProjectManifest>(samePointer,
+            StudioVisualizationJson.Options) ?? throw new InvalidDataException("Published manifest fixture is missing.");
+        var reconcile = typeof(StudioSnapshotPublisher).GetMethod("ConfirmPointerAfterMoveErrorAsync",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+        bool uncertain = false;
+        try
+        {
+            await (Task<bool>)reconcile.Invoke(null, [root, result1.StableManifestPath, samePointer,
+                proposed, samePointer, Sha(samePointer), new IOException("synthetic move error"), null])!;
+        }
+        catch (CompilerPublicationUnconfirmedException) { uncertain = true; }
+        Check(uncertain, "identical pre-existing pointer remains CommitUnknown without original proposal identity");
+    }
     Check(result1.Status == StudioPublicationStatus.CandidateOnly, "never promote verified");
     Check(result1.StableManifestPath == Path.Combine(root, "studio.project.json"),
         "stable Studio watcher path");
