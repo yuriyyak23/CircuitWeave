@@ -302,3 +302,16 @@ The final appended A2 row explicitly says not to create or run tests for `Requir
 ## QA · активная обработка следующей очереди
 
 Заняты V2 activity, A3 hierarchy и отдельный запрос из последних H1/H3/X1. Параллельные пользовательские изменения сохраняются. Результаты будут добавлены ниже после адресных запусков.
+
+## QA · V2 и новые запросы A3 · 21.12.2026
+
+Наблюдавшиеся HEAD Core `4be54da71802658339b7227403e2f5cbb2c7bb9d`, Studio `474edeb732518f7a9b7ac661c5b707dea2c18ac1`. Репозитории менялись параллельно, пользовательские изменения сохранены.
+
+| Запрос | Фактические команды и результат | Остаток |
+|---|---|---|
+| V2 activity и Yosys | `& 'C:/Program Files/dotnet/sdk/11.0.101/Roslyn/bincore/csc.exe' "@$env:TEMP/cw-v2-qa/build3.rsp"`, затем `dotnet "$env:TEMP/cw-v2-qa/qa.dll"` — PASS, exit 0. Синтетические проверки `VerifiedActivityGuardSmoke`, `VerifiedActivityCompatibilitySmoke`, `YosysRuntimeAdmissionSmoke` используют ранее собранные Release DLL ToolProviders и net11.0 reference assemblies. Проверены отказы при отсутствии receipt, подмене VCD у неподтверждённого snapshot, отказе approval, отмене, legacy digest, отсутствующих файлах и неверных pins. | Это изолированный запуск с временным response-файлом и ранее собранными DLL. Неподтверждённый snapshot отказывает до проверки отдельного testbench pin. Успешный capture, реальная Icarus receipt и measured evidence остаются EvidenceUnavailable. Новые тесты подключены к `--openroad-verified-activity-guard-smoke`. |
+| V2 большая сборка | `dotnet build tests/CircuitWeave.Studio.ToolProviders.Smoke/CircuitWeave.Studio.ToolProviders.Smoke.csproj -c Release --no-restore -m:1 -nr:false -p:EnableSourceLink=false -p:UseSharedCompilation=false -p:Optimize=false` — прервана вручную после нескольких минут. | Компиляция началась до исправления недостающего аргумента `OpenRoadWslRuntimeProfile` и добавления Yosys smoke. Финальная сборка проекта с текущими файлами NotRun. |
+| A3 Studio hierarchy | `dotnet build tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke.csproj -c Release --no-restore -p:BuildProjectReferences=false -p:UseSharedCompilation=false -p:EnableSourceLink=false -m:1`, затем `dotnet run --project tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke.csproj -c Release --no-restore --no-build` — PASS, exit 0, 140 проверок. Добавлены отказы output parent, ширины, signedness и отсутствующего parent port. | Использованы ранее собранные зависимости. Прямые проверки Core HwirStudioHierarchyProjection и штатный экспорт Graph v2 остаются NotRun. |
+| H1/H3/X1 и U3 новые запросы | Адресные проверки race, пределов каталога, staged inputs и transport не запускались. | NotRun. Нужны управляемые точки синхронизации, подтверждённые SDK/generator inputs и Windows fixture. Владелец Studio ToolProviders QA. |
+
+Субагенты подготовили Yosys admission, V2 адресный запуск и A3 hierarchy. Тестовые входы синтетические. Проект WinUI не читался, не собирался и не запускался.
