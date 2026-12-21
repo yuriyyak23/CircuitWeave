@@ -196,6 +196,74 @@ internal static class RamVariantPipelineChecks
         finally { dir.Delete(true); }
     }
 
+    public static async Task CheckStraightLineProjection()
+    {
+        const string source = """
+            public static class StraightRam
+            {
+                public static byte Step(byte[] state, byte[] data, byte count)
+                {
+                    byte result = 0;
+                    for (int i = 0; i < count; i++)
+                    {
+                        int address = i & 3;
+                        result = unchecked((byte)(state[address] + data[address]));
+                        state[address] = result;
+                    }
+                    return result;
+                }
+            }
+            """;
+        static string Pin(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
+        byte[] bytes = Encoding.UTF8.GetBytes(source);
+        byte[] core = File.ReadAllBytes(typeof(object).Assembly.Location);
+        var inputs = new PinnedRoslynCandidateInputs("StraightRam.cs", "StraightRam",
+            [("StraightRam.cs", bytes, Pin(bytes))], [("refs/0.dll", core, Pin(core))]);
+        var binding = inputs.DescribeSource("synthetic-straight-ram", "0123456789abcdef0123456789abcdef01234567",
+            "StraightRam", "Step", ["byte[]", "byte[]", "System.Byte"], "System.Byte");
+        var request = new HardwareMemoryBirRequest(binding, "ram", "ram-step", "clk", "read_data",
+            new byte[] { 1, 2, 3, 4 }, new Dictionary<int, ReadOnlyMemory<byte>> { [1] = new byte[] { 4, 3, 2, 1 } },
+            HardwareMemoryAliasing.Disjoint, new("11.0.101", "15.0", HwClockedProfiles.BoundedRam1R1W, "fixture", "1.0"));
+        IPersistentHardwareMemoryFrontend frontend = new BoundedRoslynHardwareFrontend(inputs);
+        var extracted = frontend.ExtractMemoryBir(request, CancellationToken.None);
+        if (!extracted.Validation.Accepted || extracted.Bir is null)
+            throw new InvalidOperationException("Straight-line synthetic RAM BIR extraction failed: " +
+                string.Join(" | ", extracted.Validation.Diagnostics.Select(d => d.Code + ": " + d.Message)));
+        var transaction = frontend.OpenTransactionPlan(request, extracted.Bir, CancellationToken.None)
+            ?? throw new InvalidOperationException("Straight-line synthetic RAM transaction missing.");
+        var allocation = transaction.Allocate(null, null, false, CancellationToken.None);
+        var schedule = typeof(HardwareCompiler).Assembly.GetType("CircuitWeave.Orchestration.RamWritebackSchedule")!;
+        var interval = schedule.GetMethod("InitiationInterval", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var reference = transaction.ReferenceState ?? throw new InvalidOperationException("Straight-line RAM reference missing.");
+        int cycles = (int)interval.Invoke(null, [reference.LoopBound, CancellationToken.None])!;
+        if (cycles < 3 || allocation.BirSha256 != extracted.BirSha256)
+            throw new InvalidOperationException("Straight-line RAM placement did not bind the extracted BIR.");
+        using var work = new BoundedManagedWorkScheduler(1);
+        var compiler = new HardwareCompiler(Pin(bytes), Pin(bytes), new BoundedRoslynHardwareFrontend(inputs),
+            work, new CircuitWeave.Backend.Circt.ClockedRegisterSystemVerilogEmitter().Emit);
+        var dir = Directory.CreateTempSubdirectory("cw-straight-ram-");
+        try
+        {
+            var store = new CompilerStageStore(dir.FullName);
+            var bir = await compiler.CompileMemoryBirAsync(request, store, stopAfter: CompilerStep.Bir);
+            if (bir.BirCheckpointSha256 is not { } pin) throw new InvalidOperationException("Straight-line BIR checkpoint missing.");
+            var dedicated = await compiler.CompileMemoryBirAsync(request, store, pin, stopAfter: CompilerStep.Hwir);
+            if (dedicated.CheckpointSha256 is not { } hwirPin)
+                throw new InvalidOperationException("Straight-line dedicated HWIR checkpoint missing.");
+            long writesBefore = store.Metrics.LocalWrites;
+            try
+            {
+                await compiler.PipelineFullBirRamWritebackAsync(request, store, hwirPin, "dedicated", false);
+                throw new InvalidOperationException("A write outside the latch was unexpectedly pipelined.");
+            }
+            catch (InvalidDataException error) when (error.Message == "Only writes confined to the loop latch can be pipelined.") { }
+            if (store.Metrics.LocalWrites != writesBefore)
+                throw new InvalidOperationException("Refused writeback changed the checkpoint store.");
+            Console.WriteLine("A2 straight-line RAM latch refusal and retained checkpoint PASS");
+        }
+        finally { dir.Delete(true); }
+    }
+
     private static void CheckWritebackProjectionEntry(IRamTransactionState reference, RamAllocationPlan allocation)
     {
         Type schedule = typeof(HardwareCompiler).Assembly.GetType("CircuitWeave.Orchestration.RamWritebackSchedule")

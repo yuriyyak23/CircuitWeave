@@ -1,5 +1,11 @@
 using CircuitWeave.CWINT06.BehavioralMultiResultPrototype;
 
+if (args is ["--ram-straight-projection"])
+{
+    await RamVariantPipelineChecks.CheckStraightLineProjection();
+    return;
+}
+
 if (args is ["--ram-wiring"])
 {
     RamWiringChecks.Run();

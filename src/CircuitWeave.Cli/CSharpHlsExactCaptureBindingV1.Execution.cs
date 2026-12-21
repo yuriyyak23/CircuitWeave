@@ -69,7 +69,7 @@ internal static partial class CSharpHlsExactCaptureBindingV1
 
     // The pinned key authenticates bytes for review. Neither a CLI key nor a scoped
     // statement confers signer authority, proves isolation or spends a host nonce.
-    private static void ReviewExecution(Dictionary<string, string> options, byte[] report, byte[] graph, string? snapshot)
+    private static void ReviewExecution(Dictionary<string, string> options, byte[] report, byte[] graph, string? snapshot, CSharpHlsSnapshotV1 authenticatedSnapshot)
     {
         static InvalidDataException Invalid(string scope) => new("HB execution evidence mismatch: " + scope);
         static bool Pin(string? value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigitLower);
@@ -113,7 +113,8 @@ internal static partial class CSharpHlsExactCaptureBindingV1
         Challenge c = statement.Challenge;
         Interval i = statement.Interval;
         JsonElement binding = statement.Binding;
-        if (statement.Schema != (scoped ? "hardwarebridge/execution-evidence/v2" : "hardwarebridge/execution-evidence/v1") ||
+        bool inventory = scoped && statement.Schema == "hardwarebridge/execution-evidence/v3";
+        if ((!inventory && statement.Schema != (scoped ? "hardwarebridge/execution-evidence/v2" : "hardwarebridge/execution-evidence/v1")) ||
             statement is not { SdkClosureComplete: false,
                 Admission: "NotAdmitted", Raw.Length: > 0 and <= 4096 } ||
             !Encoding.UTF8.GetBytes(binding.GetRawText()).AsSpan().SequenceEqual(report) ||
@@ -197,6 +198,14 @@ internal static partial class CSharpHlsExactCaptureBindingV1
         Require("capture", Field("captureSha256"));
         Require("fileSystemTrace", i.FileSystemTraceSha256);
         Require("runtimeTrace", i.RuntimeTraceSha256, limit: 64);
+        KernelFiles? kernel = null;
+        if (inventory && targetPins is null) throw Invalid("v3 requires evaluation evidence");
+        if (scoped && targetPins is not null)
+        {
+            byte[] filesTrace = ReadPinned(Artifact(i.FileSystemTraceSha256), i.FileSystemTraceSha256, 256 * MiB, "ETW files");
+            byte[] runtimeTrace = ReadPinned(Artifact(i.RuntimeTraceSha256), i.RuntimeTraceSha256, 64 * MiB, "ETW runtime");
+            kernel = ReviewKernelTraces(filesTrace, runtimeTrace, observer, i, options["--observer-attempt-id"], options["--observer-appcontainer-sid"], c.CompilerSha256);
+        }
         Isolation receipt = Document<Isolation>("--isolation-receipt", "isolationReceipt", i.IsolationReceiptSha256, 4 * MiB);
         Observation source = Document<Observation>("--source-observation", "sourceObservation", i.SourceObservationSha256, 4 * MiB);
         if (i.GeneratorRequestPinsSha256 != options.GetValueOrDefault("--generator-request-pins-sha256")?.ToLowerInvariant())
@@ -306,12 +315,14 @@ internal static partial class CSharpHlsExactCaptureBindingV1
             string observationPin = Value("observationSha256");
             long observationLength = Require("observation", observationPin, id, 2);
             string? imagePath = null;
+            JsonElement observedInputs = default;
             if (scoped)
             {
                 byte[] observation = ReadPinned(Artifact(observationPin), observationPin, 2 * MiB, "Csc file observation");
                 if (observation.LongLength != observationLength) throw Invalid("observation length");
                 using JsonDocument document = JsonDocument.Parse(observation, new JsonDocumentOptions { AllowDuplicateProperties = false });
                 JsonElement observed = document.RootElement;
+                if (inventory) observedInputs = observed.GetProperty("inputs").Clone();
                 JsonElement run = observed.GetProperty("run");
                 JsonElement child = observed.GetProperty("child");
                 imagePath = child.GetProperty("imagePath").GetString();
@@ -346,6 +357,15 @@ internal static partial class CSharpHlsExactCaptureBindingV1
             if (receiptBytes.LongLength != generatedLength) throw Invalid("generated receipt length");
             using JsonDocument receiptDoc = JsonDocument.Parse(receiptBytes, new JsonDocumentOptions { AllowDuplicateProperties = false });
             JsonElement generatedReceipt = receiptDoc.RootElement;
+            if (inventory) CheckGeneratedOutputs(authenticatedSnapshot, node, generatedReceipt, observedInputs);
+            JsonElement arguments = generatedReceipt.GetProperty("arguments");
+            if (arguments.ValueKind != JsonValueKind.Array || arguments.GetArrayLength() > 8194)
+                throw Invalid("generated receipt arguments");
+            string[] argv = arguments.EnumerateArray().Select(arg => arg.GetString() ?? throw Invalid("generated argument")).ToArray();
+            if (argv.Any(arg => arg.Length > 32767 || arg.Contains('\0')) ||
+                Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(argv))) !=
+                    generatedReceipt.GetProperty("argvSha256").GetString())
+                throw Invalid("generated receipt argv digest");
             if (generatedReceipt.GetProperty("schema").GetString() != "hybridcpu.csc-generated-output-capture/v1" ||
                 generatedReceipt.GetProperty("qualification").GetString() != "DiagnosticOnly" ||
                 generatedReceipt.GetProperty("admission").GetString() != "NotAdmitted" ||
@@ -357,12 +377,14 @@ internal static partial class CSharpHlsExactCaptureBindingV1
             byte[] log = ReadPinned(Artifact(logPin), logPin, 4 * MiB, "launch log");
             if (log.LongLength != logLength) throw Invalid("launch log length");
             using StringReader lines = new StringReader(new UTF8Encoding(false, true).GetString(log));
+            JsonElement compilerLaunch = default;
             DateTimeOffset previous = i.EvaluationFinishedUtc;
             for (int line = 0; line < 3; line++)
             {
                 using JsonDocument entry = JsonDocument.Parse(lines.ReadLine() ?? throw Invalid("short launch log"),
                     new JsonDocumentOptions { AllowDuplicateProperties = false });
                 JsonElement record = entry.RootElement;
+                if (line == 0 && inventory) compilerLaunch = record.Clone();
                 string kind = line switch { 0 => "launch", 1 => "response-snapshot", _ => "result" };
                 if (record.GetProperty("schema").GetString() != "hybridcpu.csc-launch-probe/v1" ||
                     record.GetProperty("record").GetString() != kind ||
@@ -390,6 +412,15 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                     record.GetProperty("environment").GetString() != "allowlist-private-temp"))
                     throw Invalid("launch isolation");
                 if (line != 2) continue;
+                if (inventory)
+                {
+                    string inputsPin = Value("cscInputsSha256");
+                    Require("cscInputs", inputsPin, id, 16);
+                    CheckCompilerInputs(observedInputs, compilerLaunch, record, argv, launch,
+                        ReadPinned(Artifact(inputsPin), inputsPin, 16 * MiB, "Csc input capture"),
+                        ReadPinned(Artifact(launch.ResponseSha256), launch.ResponseSha256, 2 * MiB, "response"),
+                        kernel!, (digest, length) => Require("compilerInput", digest, id, 64) == length);
+                }
                 if (record.GetProperty("status").GetString() != "Exited" ||
                     !record.GetProperty("childStarted").GetBoolean() ||
                     record.GetProperty("childPid").GetInt64() != generatedReceipt.GetProperty("childPid").GetInt64() ||

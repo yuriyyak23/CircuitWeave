@@ -4,9 +4,9 @@
 
 | Репозиторий | HEAD на момент сверки | Значимые локальные изменения |
 |---|---|---|
-| Core | `d0baed754e6c1bf5a304cec20a36bdd7aef511fd` | Reader и sidecar correlation H2 вошли в HEAD, локально актуализация документации |
+| Core | `bb78fcfb106964cf708f0492c8ee48bcc64f6710` | Reader H2 и проверка H3 вошли в HEAD, локально план, handoff и очередь QA |
 | Studio | `58d3b4f8d4248c0fe8cc3c6a784f262da8901030` | В разрешённой области чисто |
-| HB | `31fdf391885109bc3c5bae6873ee7390d17e9a20` | Writer H2 вошёл в HEAD, рабочая область чистая |
+| HB | `8632fe449e059bcda87890e9653f412bdce84287` | H2/H3 вошли в HEAD, рабочее дерево чисто |
 
 HEAD фиксируют координаты чтения. Утверждённая поставка закрепляет отдельно проверенные DLL, CLI и launcher.
 
@@ -39,8 +39,8 @@ HEAD фиксируют координаты чтения. Утверждённ�
 | Узел | Implemented | ProductionConnected | CrossProjectIntegrated | BuildConfirmed | Следующий вход |
 |---|---|---|---|---|---|
 | H1 | Проверки pins | HB deployment | Blocked | H | G1 → H3, R1, X2 |
-| H2 | Ordered Update/no-op/Remove и SHA-256 .nupkg | SDK graph, sidecar и pinned index | ReaderReady и WriterReady для diagnostic v3, v2 читается | C, H, HG | HB/Core: независимая сверка трассы, negative probes, runtime и target-time closure → G2/H3 |
-| H3 | Проверки Csc/generator evidence | Admission при точных входах | Blocked | H, C | HB/Core: G1/G2 → X2 |
+| H2 | Update/no-op/Remove, SHA-256 .nupkg, отрицательные пробы, SDK resolutions и runtime pins | Verify → SDK graph → Read/CheckIntervalIndex | ReaderReady и WriterReady статически для evaluation-evidence/v1, старые графы читаются | C, H, HG | HB/Core и независимый observer: покрытие resolver и системных обращений на approved SDK → G2/H3 |
+| H3 | Проверка target receipts, Analyzer/AnalyzerDependency, Csc/generator evidence | PrepareEvidenceCore → ReviewExecution до решения admission | Статически для diagnostic, protected Blocked | H, C | HB/Core: полный compiler inventory, подписанные G1/G2 → X2 |
 | P1 | Typed refusal | Core refusal | Applied writer открыт | C | Core: isolation receipt и atomic applied-run → P2 |
 | P2 | Bounded reader | LegacyStrict и отказ explicit | Explicit Blocked | S, UI | Studio/Core: P1, lock и независимое решение → U3, V3 |
 | R1 | Retention и lease | Core/HB SDK route | Protected Blocked | H, O | Core/HB: live authority, restart/GC → X2, COST1 |
@@ -86,7 +86,7 @@ SDK Core/Studio — 11.0.101. Последние локальные резуль
 
 Для каждой строки команда — `dotnet build <проект> -c Release --no-restore`. Для выборочного net11.0 добавляется `-p:TargetFramework=net11.0`. Перед сборкой проверить transitive project references и имеющиеся assets. Для защищённого комплекта использовать `-p:BridgeCaptureAssembly=$dll` и `-p:BridgeCaptureAssemblySha256=$sha` с независимо утверждённой DLL. Для Core CLI дополнительно `-p:BridgeProjectPinV1=true -p:BridgeTransitionReuseV1=true -p:BridgeProtectedDeploymentV1=true`.
 
-Свежая локальная сверка под SDK 11.0.101: C в Release net11.0 без bridge flags прошла с 5911 предупреждениями и 0 ошибок, включая F, O и E транзитивно. В конфигурации C 19 production projects с net11.0 assets. H в Release net11.0 прошла с 0 предупреждений и 0 ошибок; project references отсутствуют, assets найдены в `artifacts/HardwareBridge/BuildCache/obj/HardwareBridge.CSharpCapture/project.assets.json`. Для защищённого Core/X2 и совместной сборки требуется утверждённая HB DLL/SHA и exact deployment tuple. Native/Race — `NotRun`; независимые свидетельства G1–G5 — `EvidenceUnavailable` в отмеченных строках.
+Под SDK 11.0.101 сборка C в Release net11.0 без bridge flags дала 5911 предупреждений до writer и 895 при итоговой инкрементальной сборке, в обоих случаях 0 ошибок, включая F, O и E транзитивно. В конфигурации C 19 production projects с net11.0 assets. H в Release net11.0 прошла с 0 предупреждений и 0 ошибок; project references отсутствуют, assets найдены в `artifacts/HardwareBridge/BuildCache/obj/HardwareBridge.CSharpCapture/project.assets.json`. Для защищённого Core/X2 и совместной сборки требуется утверждённая HB DLL/SHA и exact deployment tuple. Native/Race — `NotRun`; независимые свидетельства G1–G5 — `EvidenceUnavailable` в отмеченных строках.
 
 На wire/API границе сначала согласовать версию, лимиты и правила отказа, затем подключить reader и активировать writer. Сохранять поддерживаемое чтение архивов и отказ для неизвестной схемы. HB/Core/Studio закрепляют точные совместимые ревизии, capabilities и runtime pins.
 

@@ -828,6 +828,18 @@ Core HEAD при начале `6d669bab84993c283474cd5a6f3b6bbaa16b0bec`. Пол
 
 ## Core/HB · Проверки после локального прохода RepairPlan
 
+### H2/H3 · evaluation-evidence/v1
+
+Core `bb78fcfb106964cf708f0492c8ee48bcc64f6710`, HB `31fdf391885109bc3c5bae6873ee7390d17e9a20` с локальными изменениями HG/H. SDK 11.0.101, Release net11.0, exact SDK manifest, graph SHA, buildRunId, approved observer/runtime/launcher и исходники Actual8080. Значения deployment pins ожидаются от G1/G2.
+
+| ID и владелец | Сценарий | Ожидаемый результат | Статус |
+|---|---|---|---|
+| H2 · HB evaluation | Сравнить независимый observer и EvaluationContext на Windows и изолированном Linux x64. Проверить отсутствующий import, package search, условный Exists, пустой путь, файл вместо каталога, denied и появление файла до сериализации. | Регистрируется только фактическое отсутствие. Ошибка доступа, изменение результата, пропуск обязательного Open/Missing или потеря событий дают отказ. | NotRun |
+| H2 · Core/HB | Проверить прежний граф, новый блок, SDK с дополнительным resolver path, перестановку import order, подмену Microsoft.Build.dll, process, environment, MVID и превышение 65 536 строк или 4096 символов. | Поддерживаемые графы читаются, подмена и превышение бюджета отклоняются. Полный admission остаётся закрыт без G1/G2. | NotRun |
+| H3 · Core/HB | Windows scoped execution, exact process keys и target v2. Подменить node, project/assets path, PID, response, порядок фаз, final analyzer, dependency path или длину при одинаковом SHA. Отдельно проверить legacy Core v1 с двумя фазами, отмену и истечение lease. | Неверные связи отклоняются до admission. Совместимый v1 читается в диагностике. Подтверждённые v2 artifacts сверяются с SDK inventory. Отмена и stale не дают публикации. | NotRun |
+
+### Предыдущий проход
+
 Core `b6a060cf5ae0c1509aa8940d49afc6379c143863`, HB `5ac03380d89be64209c98ca8fc552a7631e4f531`, Studio `7f6c557c340fe843e7e1dbeb51406c5746d0c7a0`. Windows, SDK 11.0.101. Для protected сценариев закрепить approved DLL/SHA, runtime, launcher, manifest и selection из соответствующих ворот. Точные значения ещё ожидаются.
 
 | ID и владелец | Сценарий и pins | Ожидаемый результат | Статус |
@@ -851,3 +863,15 @@ Core `b6a060cf5ae0c1509aa8940d49afc6379c143863`, HB `5ac03380d89be64209c98ca8fc5
 | P2 · applied-run/v1 | После P1 atomic writer, применимого lock, isolation receipt и независимого решения повторить с точными request/invocation/result pins, подменённым sidecar и неизвестной версией. | UI показывает фактически применённую policy только для валидного receipt. Отсутствие authority даёт typed refusal и сохраняет действующий LegacyStrict. | NotRun |
 | V1/V3 · comparison/v1 | Через reopen RAM candidate изменить одну строку, порядок, structural metric, evidence status либо checkpoint/constraints/HWIR pin между двумя чтениями. Контроль с тем же точным набором и прерванным bounded prefix. | Подмена отклоняется. Точный prefix и подтверждённые structural metrics сохраняются, кандидат остаётся CandidateOnly, measured verdict без независимых свидетельств недоступен. | NotRun |
 | COST1 · Retain/Replace | Закрепить request SHA, project/capture/snapshot, ledger и generation для обоих вариантов. Повторить с отменой, stale, неизвестным commit и потерей lease delivery. | Измерение относится к конкретному вызову. UI показывает тип и длительность только для подтверждённого commit и доставленного lease с matching generation/ledger. Baseline после R1/R2 на общих pins и applied policy. | NotRun |
+
+## QA · обработка A2, SEM1 и SEM2
+
+Редактор QA. Наблюдавшийся Core HEAD `bb78fcfb106964cf708f0492c8ee48bcc64f6710`. Изменения пользователя сохранены.
+
+| Критерий | Результат | Остаток |
+|---|---|---|
+| A2 | В `tests/CircuitWeave.CWINT06.PublicFrontend.Tests/RamVariantPipelineChecks.cs` добавлен synthetic straight-line RAM с маскированным индексом, BIR, transaction plan и dedicated HWIR. `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --ram-straight-projection` — PASS, exit 0. Проверены штатный отказ writeback для записи вне latch и отсутствие новых записей в store. | Положительная полная проекция и пределы 1024/1025 и 16384/16385 NotRun. Для неё необходима fixture с записью в latch. Первые попытки отказали по HWMEM0002 (индекс без маски), затем по отсутствующей sharing group, затем по write вне latch. Владелец Core architecture QA. |
+| SEM1 | Добавлены synthetic bounded for и while с conditional вызовом static helper. `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --memory-access-analysis` — PASS, exit 0, проверяет действующий fail-closed HWMEM0002 на обеих формах. Предыдущий эксперимент с ожиданием admission завершился FAIL на for с HWMEM0002. | Положительный helper interpreter/lowering и соответствие oracle не установлены. На этом API путь VisitHelper может отказать при отсутствующем receivers, поэтому этот отказ не доказывает проверку induction. Владелец Core frontend QA. |
+| SEM2 | В `CheckpointInvalidJsonChecks.cs` добавлены вложенные synthetic массивы 250000/250001 элементов. `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore --no-build -- --checkpoint-invalid-json` — PASS, exit 0 после сборки A2 выше. Подтверждена классификация guard на внутренней границе codec. | Не является подтверждением archive v1/v2/v3 или полного replay. |
+
+Три субагента прерваны лимитом среды, их незавершённые тестовые изменения проверены и доведены до указанных запусков основным агентом. Межпроектный контракт и production-код не менялись. WinUI не читался, не собирался и не запускался.

@@ -1,6 +1,27 @@
 # RepairPlan handoff · Core и HardwareBridge
 
-## H2/H3 · evaluation-evidence/v1 · ReaderReady
+## H2/G2 → H3 · execution-evidence/v3 · Proposed
+
+Редактор Core/HB. Core `bb78fcfb106964cf708f0492c8ee48bcc64f6710`, HB `8632fe449e059bcda87890e9653f412bdce84287`, Studio `58d3b4f8d4248c0fe8cc3c6a784f262da8901030`. HB и разрешённая область Studio чисты на входе. Стартовый Core `git status --short`
+
+```text
+ M docs/TEST_TODO.md
+ M docs/roadmap/RepaiePlanErrorsTask/README.md
+ M docs/roadmap/RepairPlan/README.md
+ M docs/roadmap/RepairPlan/handoff-core-hb.md
+ M tests/CircuitWeave.CWINT06.BehavioralMultiResultPrototype/RoslynMemoryAccessAnalysisChecks.cs
+ M tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CheckpointInvalidJsonChecks.cs
+ M tests/CircuitWeave.CWINT06.PublicFrontend.Tests/Program.cs
+ M tests/CircuitWeave.CWINT06.PublicFrontend.Tests/RamVariantPipelineChecks.cs
+```
+
+Core CSharpHlsExactCaptureBindingV1.ReviewExecution и partial readers → HB ScopedExecutionHost.CheckStatement и CoreHlsExecutionEvidenceV1.PrepareEvidenceCore. Для scoped evaluationEvidence предлагается hardwarebridge/execution-evidence/v3. Под подписанным scope после launchLog каждого узла идут cscInputs (16 МиБ) и compilerInput (64 МиБ на файл) в порядке observation.inputs без уже переданного responseFile. Максимум 256 входов и 128 МиБ на узел, 4096 raw и 1 ГиБ уникальных байтов, statement 1 МиБ. Повторно проверяются ETW files/v1, runtime/v2 и generated receipt. Прежние v1/v2 только diagnostic. SDK 11.0.101, C/H/HG Release без bridge flags. Studio контракт не меняется. Нужны внешние утверждённые G1/G2 и callback evidence.
+
+## H2/H3 · evaluation-evidence/v1 · WriterReady
+
+Core `bb78fcfb106964cf708f0492c8ee48bcc64f6710`, HB `8632fe449e059bcda87890e9653f412bdce84287`, Studio `58d3b4f8d4248c0fe8cc3c6a784f262da8901030`. Core reader вошёл в HEAD в ходе прохода. HB writer и обе проверки HB вошли в HEAD. Рабочее дерево HB чисто. Studio не требуется менять reader для этого внутреннего обмена.
+
+После ReaderReady подключён `Project.FromFile` с изолированным `EvaluationContext`. Повторная сверка отсутствующих путей выполняется на границе сериализации. В подписанной диагностике обязательны соответствующие события Open/Missing, подтверждённые открытия проектов, imports, assets и .nupkg, точный process и loaded images, неизменный environment digest. Сохраняются `Incomplete` и `NotAdmitted`. C Release net11.0 инкрементально 895 предупреждений, H 0, HG 2 (NU1902/NU1903), везде 0 ошибок, SDK 11.0.101, `--no-restore` без bridge flags. Native/Race `NotRun`. Для Integrated и H3 → X2 требуются утверждённые G1/G2, полная трасса и проверка реального запуска. Independent evidence `EvidenceUnavailable`.
 
 H3 scoped review для нового блока требует сверки fullPath, byteLength и SHA-256 всех Analyzer/AnalyzerDependency и корней Csc с тем же SDK inventory. Прежний граф сохраняет проверку по raw pins. Полноту общего набора target inputs подтверждает независимый владелец выполнения.
 
@@ -9,6 +30,15 @@ H3 scoped review для нового блока требует сверки full
 Редактор Core/HB. Старт Core `d0baed754e6c1bf5a304cec20a36bdd7aef511fd`, HB `31fdf391885109bc3c5bae6873ee7390d17e9a20`, Studio `58d3b4f8d4248c0fe8cc3c6a784f262da8901030`. HB и разрешённая область Studio чисты. Core `git status --short` на входе:
 
 ```text
+ M docs/roadmap/RepaiePlanErrorsTask/README.md
+ M docs/roadmap/RepairPlan/README.md
+ M docs/roadmap/RepairPlan/handoff-core-hb.md
+```
+
+Итоговый срез Core перед завершением документации (`git status --short`)
+
+```text
+ M docs/TEST_TODO.md
  M docs/roadmap/RepaiePlanErrorsTask/README.md
  M docs/roadmap/RepairPlan/README.md
  M docs/roadmap/RepairPlan/handoff-core-hb.md
@@ -107,3 +137,19 @@ HB `5ac03380d89be64209c98ca8fc552a7631e4f531`: пустой `git status --short`
 | A2 | Новых тестов и запусков нет. Существующий BIR/state/allocation fixture имеет branched loop и получает отказ `Writeback requires a straight-line loop body` до полной проекции. | Нужен валидный straight-line state с согласованным allocation и header/latch plan. Положительная проекция и границы 1024/1025 и 16384/16385 — NotRun, владелец Core architecture QA. |
 
 Тесты в этой сессии разрешены прямым запросом пользователя. Межпроектный контракт и production-код не менялись. WinUI не читался, не собирался и не запускался.
+
+## QA · активная обработка очереди
+
+Редактор QA. Заняты A2 RAM projection, SEM1 helper и отдельная новая проверка из TEST_TODO. Пользовательские изменения сохраняются, межпроектный контракт не меняется. Тесты разрешены текущим запросом пользователя.
+
+## QA · обработка A2, SEM1 и SEM2
+
+Редактор QA. Наблюдавшийся Core HEAD `bb78fcfb106964cf708f0492c8ee48bcc64f6710`. Изменения пользователя сохранены.
+
+| Критерий | Результат | Остаток |
+|---|---|---|
+| A2 | В `tests/CircuitWeave.CWINT06.PublicFrontend.Tests/RamVariantPipelineChecks.cs` добавлен synthetic straight-line RAM с маскированным индексом, BIR, transaction plan и dedicated HWIR. `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --ram-straight-projection` — PASS, exit 0. Проверены штатный отказ writeback для записи вне latch и отсутствие новых записей в store. | Положительная полная проекция и пределы 1024/1025 и 16384/16385 NotRun. Для неё необходима fixture с записью в latch. Первые попытки отказали по HWMEM0002 (индекс без маски), затем по отсутствующей sharing group, затем по write вне latch. Владелец Core architecture QA. |
+| SEM1 | Добавлены synthetic bounded for и while с conditional вызовом static helper. `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --memory-access-analysis` — PASS, exit 0, проверяет действующий fail-closed HWMEM0002 на обеих формах. Предыдущий эксперимент с ожиданием admission завершился FAIL на for с HWMEM0002. | Положительный helper interpreter/lowering и соответствие oracle не установлены. На этом API путь VisitHelper может отказать при отсутствующем receivers, поэтому этот отказ не доказывает проверку induction. Владелец Core frontend QA. |
+| SEM2 | В `CheckpointInvalidJsonChecks.cs` добавлены вложенные synthetic массивы 250000/250001 элементов. `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore --no-build -- --checkpoint-invalid-json` — PASS, exit 0 после сборки A2 выше. Подтверждена классификация guard на внутренней границе codec. | Не является подтверждением archive v1/v2/v3 или полного replay. |
+
+Три субагента прерваны лимитом среды, их незавершённые тестовые изменения проверены и доведены до указанных запусков основным агентом. Межпроектный контракт и production-код не менялись. WinUI не читался, не собирался и не запускался.

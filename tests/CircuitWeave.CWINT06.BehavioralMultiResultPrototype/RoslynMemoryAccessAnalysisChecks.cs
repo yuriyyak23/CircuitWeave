@@ -24,6 +24,7 @@ internal static class RoslynMemoryAccessAnalysisChecks
     {
         CheckTryInductionExtentBoundary();
         CheckInductionHelperRefusals();
+        CheckBoundedHelperCalls();
         CheckBoundedRamReadPolarity();
         CheckSparseAddressMasks();
         CheckSourceDerivedMemoryExecution();
@@ -98,6 +99,27 @@ internal static class RoslynMemoryAccessAnalysisChecks
 
         Console.WriteLine("DiagnosticOnly Roslyn memory access analysis PASS; orderedReadWrite=passed; " +
             "refusals=dynamicIndex/alias/conditional; bounds=refused");
+    }
+
+    private static void CheckBoundedHelperCalls()
+    {
+        var region = new HwMemoryRegionV1("bytes", 4);
+        var view = new HwMemoryViewV1("bytes.whole", "bytes", 0, 4);
+        foreach (string loop in new[]
+        {
+            "for (int i = 0; i < 4; i++) { if ((i & 1) == 0) result ^= Read(memory, i); }",
+            "int i = 0; while (i < 4) { if ((i & 1) == 0) result ^= Read(memory, i); i++; }"
+        })
+        {
+            string source = "public static class MemoryFixture { " +
+                "private static byte Read(byte[] memory, int index) => memory[index]; " +
+                "public static byte Step(byte[] memory) { byte result = 0; " + loop + " return result; } }";
+            var (frontend, binding) = Build(source, "Step", ["byte[]"]);
+            var report = frontend.AnalyzeMemorySsa(binding, 0, region, view);
+            Require(!report.Analysis.Accepted && report.Analysis.Diagnostics.Any(d => d.Code == "HWMEM0002"),
+                "Unadmitted conditional helper must fail closed: " + loop + " | " +
+                string.Join(" | ", report.Analysis.Diagnostics.Select(d => d.Code + ": " + d.Message)));
+        }
     }
 
     private static void CheckInductionHelperRefusals()

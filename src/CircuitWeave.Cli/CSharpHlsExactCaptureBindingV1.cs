@@ -173,12 +173,12 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                             new Dictionary<string, ReadOnlyMemory<byte>>(StringComparer.OrdinalIgnoreCase),
                         parsed.Request.Configuration))
                         return RefuseGenerator("Generator observations, signatures or request inventory differ from the captured graph.");
-                    if (execution) ReviewExecution(options, report, closureBytes, parsed.SnapshotDigest);
+                    if (execution) ReviewExecution(options, report, closureBytes, parsed.SnapshotDigest, parsed.Request.Snapshot);
                 }
                 // Review can correlate target-time inputs even for an incomplete SDK graph.
                 // Keep the independent admission check before any output.
                 reportedComplete = ValidateAdmissionScope(evaluation);
-                // Both signed statement versions explicitly assert NotAdmitted
+                // All signed statement versions explicitly assert NotAdmitted
                 // and an incomplete closure. Review can never authorize output.
                 if (execution && closure.SdkClosureComplete)
                     throw new InvalidDataException("Observer statement contradicts a complete SDK closure.");

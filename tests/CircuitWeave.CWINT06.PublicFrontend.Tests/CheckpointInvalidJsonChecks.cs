@@ -10,6 +10,22 @@ internal static class CheckpointInvalidJsonChecks
         Type codec = typeof(BoundedRoslynHardwareFrontend).Assembly.GetType(
             "CircuitWeave.Frontend.Roslyn.Behavioral.MemoryBoundaryCheckpointCodec", throwOnError: true)!;
         MethodInfo decode = codec.GetMethod("Decode", BindingFlags.NonPublic | BindingFlags.Static)!;
+        // Synthetic JSON exercises the encoded collection guard before typed deserialization.
+        foreach (int count in new[] { 250_000, 250_001 })
+        {
+            byte[] payload = Encoding.UTF8.GetBytes("{\"items\":[[" + string.Join(',', Enumerable.Repeat("0", count)) + "],[0]]}");
+            try
+            {
+                decode.Invoke(null, [payload, CancellationToken.None]);
+                throw new InvalidOperationException("Synthetic non-schema checkpoint was accepted.");
+            }
+            catch (TargetInvocationException error) when (error.InnerException is InvalidDataException invalid)
+            {
+                bool exceeded = invalid.Message.Contains("collection exceeds its bound", StringComparison.Ordinal);
+                if (exceeded != (count > 250_000))
+                    throw new InvalidOperationException($"Unexpected encoded collection guard for {count} items.", invalid);
+            }
+        }
         foreach (string input in new[] { "{", "null", "{}", "{\"schemaVersion\":1,\"schemaVersion\":1}",
             "{\"schemaVersion\":1,\"unknown\":true}", "{\"schemaVersion\":1,\"body\":null}" })
         {
