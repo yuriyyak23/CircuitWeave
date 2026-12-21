@@ -39,3 +39,15 @@ H3 остаётся `Blocked` для защищённого admission. G1/HB dep
 | COST1/COST2 | Baseline ждёт R1/R2 и correlation ID с одинаковыми request/project/capture/snapshot/revision, runtime/selection/stage pins и applied policy. |
 
 QA проверки вести только в [TEST_TODO.md](../../TEST_TODO.md). Native/Race остаются `NotRun`.
+
+## QA · A2 latch-write и SEM1 refusal coverage · 21.12.2026 21:47 UTC
+
+Редактор QA; Core HEAD `d49edb2c38f78e7c3fc497a10a69bd71a6696096`. Пользовательские изменения сохранены. Изменены только test fixtures: `RamVariantPipelineChecks.cs` и `RoslynMemoryAccessAnalysisChecks.cs`.
+
+- A2: synthetic `for` incrementor создаёт принятую запись с фазой latch. Через внутреннюю full-BIR `RamWritebackSchedule.Create` проверены exact reference/allocation и выданный certificate/II. Адресная команда с `--no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --ram-straight-projection` завершилась PASS, exit 0. В том же selector подтверждены отказ non-latch write и неизменность stage store при отказе. II 2/1024 принимаются, 1/1025 отказываются; это не operation/edge limits. Полные 1024/1025 операций и 16384/16385 рёбер, SearchExhausted и end-to-end materializer/replay — NotRun, Core Architecture QA.
+- SEM1: адресная helper fixture сверяет for/while interpreter с materialized HWIR и scalar oracle для count 0,1,2,5,10 и stalls. Отдельно добавлены variable-step, noncanonical condition и branch mutation refusal; анализ проверяет HWMEM0002. Оба адресных селектора `--sem1-conditional-helpers` и `--memory-access-analysis` завершились PASS, exit 0, с `--no-restore`. Остались ref-conditional, unknown-bound, archive replay v2/v3 и расширенная alias/effect матрица: NotRun, Core Frontend/Semantics QA.
+- Промежуточный do-while fixture отказал штатным `CW-RAM-FE-001` до admission, потому что backedge не сравнивает local induction value; заменён на поддерживаемую for-incrementor форму. Это не production defect и не изменяло пользовательский код.
+
+Полный пакет, независимый G5 и защищённые маршруты не запускались. Studio WinUI не читался, не собирался и не запускался.
+
+Во время записи отчёта рабочий HEAD продвинулся до `5c9e225`; оба test-файла теперь совпадают с прошедшими прогоны версиями. Тестовые изменения уже присутствуют в HEAD, поэтому локальный `git status --short` после обновления отчётов показывает только `docs/TEST_TODO.md` и `docs/roadmap/RepairPlan/handoff-core-hb.md`.

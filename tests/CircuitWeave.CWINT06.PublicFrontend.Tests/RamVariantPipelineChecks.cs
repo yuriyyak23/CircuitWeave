@@ -340,7 +340,7 @@ internal static class RamVariantPipelineChecks
         var allocation = transaction.Allocate(null, null, false, CancellationToken.None);
         int latch = reference.LoopBound.Phases.Single(p => p.Block == reference.LoopBound.Latch).Phase;
         if (!reference.BankLayouts.SelectMany(bank => bank.Accesses).Any(access => access.IsWrite && access.Phase == latch))
-            throw new InvalidOperationException("Synthetic do-while did not place a write in the latch phase.");
+            throw new InvalidOperationException("Synthetic for-incrementor fixture did not place a write in the latch phase.");
         int header = reference.LoopBound.Phases.Single(p => p.Block == reference.LoopBound.Header).Phase;
         var plan = new RamWritebackPlan(allocation.BirSha256, new string('a', 64), new string('b', 64),
             new string('c', 64), latch, header,
