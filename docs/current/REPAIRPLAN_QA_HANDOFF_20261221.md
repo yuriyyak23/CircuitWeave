@@ -284,3 +284,21 @@ Observed revisions before this report: Core `df4edbce4ede09244d9b0f2e9ae9987c50c
 No restore or package-wide run was performed. These results leave the listed native/authority/fault-injection rows open; no production implementation was altered by this replay.
 
 The final appended A2 row explicitly says not to create or run tests for `RequireBoundaryUses` / `CSharpHlsRamWritebackReader` full-BIR v4–v9 boundary-use validation. It is recorded NotRun by that request. Existing broad smoke output is not counted as coverage for this contract.
+
+## QA 21.12.2026 · обработка новых запросов
+
+Ревизии в ходе работы изменялись параллельно. Наблюдавшиеся в конце Core `ed27586fd7d651fc310fa477c7eb666cd29fe0e2`, Studio `dad1831699c326ba9bd4bd118fe7c5efe66fc96d`. Существующие пользовательские изменения сохранены. Синтетические signatures и receipts проверяют только поведение потребителя.
+
+| Запрос | Фактическая проверка | Результат и остаток |
+|---|---|---|
+| H3 v13 и inventory | `dotnet build tests/CircuitWeave.CWINT05.Cli/CircuitWeave.CWINT05.Cli.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -p:EnableSourceLink=false -m:1`, затем `dotnet run --project tests/CircuitWeave.CWINT05.Cli/CircuitWeave.CWINT05.Cli.csproj --no-restore --no-build -- --generator-inventory-checks` и без аргументов | PASS, оба запуска exit 0. Обновлены фикстуры подписанного v13/v11 и независимых pins. Inventory проверяет отсутствие pin, дубликат, неверный SHA, лимит и отмену. Реальная поставка и native evidence остаются NotRun. |
+| A2 RequireSharedUses | `dotnet run --project tests/CircuitWeave.P08.Orchestration/CircuitWeave.P08.Orchestration.csproj --no-restore -p:UseSharedCompilation=false -p:EnableSourceLink=false -m:1` | PASS, exit 0. Синтетические mixed units и отказы origin, operand, type, opcode, phase, duplicate и ReadyAfter. Checkpoint 1024/1025 и last-good NotRun. |
+| U3 session и stage | `dotnet build tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke.csproj -c Release --no-restore -p:BuildProjectReferences=false -p:UseSharedCompilation=false -p:EnableSourceLink=false -m:1`, затем `dotnet run --project tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke.csproj -c Release --no-restore --no-build` | PASS, exit 0, 136 checks. Synthetic проверяет defensive copies v5–v7, порядок approval, отмену и Windows stage ownership/delete. Использованы ранее собранные зависимости, полная пересборка NotRun. Реальные publication/reopen, Move fault injection, ACL и race сценарии остаются NotRun. |
+| V2 activity | `dotnet build tests/CircuitWeave.Studio.ToolProviders.Smoke/CircuitWeave.Studio.ToolProviders.Smoke.csproj -c Release --no-restore -m:1 -nr:false -p:EnableSourceLink=false -p:UseSharedCompilation=false -p:Optimize=false` | Первый запуск FAIL CS0103/CS0246 в новых тестах из-за отсутствующего using, исправлено. Повторный запуск выполняется. Реальные Icarus/EDA входы и measured evidence остаются EvidenceUnavailable. |
+| Новые H1/H3 и U3 | CopyProjectTreeAsync 100000/100001, подмена staged inputs и RemoveStageContents race | NotRun. Нужны управляемые точки синхронизации, подтверждённые SDK/generator inputs и отдельный Windows fixture. Владелец Studio ToolProviders QA. |
+
+Предыдущие промежуточные запуски CWINT05 обнаружили устаревшие pins и ожидания тестов, после обновления полная проверка выше прошла. Промежуточный Candidate smoke сначала завершился ошибкой старой фикстуры PendingRamSave и затем session approval, фикстуры обновлены. Сборка ToolProviders с оптимизацией остановлена вручную после длительной компиляции. WinUI не читался и не запускался. Полный пакет RepairPlan не запускался.
+
+## QA · активная обработка следующей очереди
+
+Заняты V2 activity, A3 hierarchy и отдельный запрос из последних H1/H3/X1. Параллельные пользовательские изменения сохраняются. Результаты будут добавлены ниже после адресных запусков.

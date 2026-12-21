@@ -51,6 +51,7 @@ public static class HwirStudioHierarchyProjection
             if (occurrence.Ip is not null) continue;
             if (!modules.TryGetValue(occurrence.Module, out HwModule? module)) throw Invalid("Missing instance module.");
             Dictionary<string, string> signals = new Dictionary<string, string>(StringComparer.Ordinal);
+            Dictionary<string, HwPortContract> parentPorts = new Dictionary<string, HwPortContract>(StringComparer.Ordinal);
             HashSet<string> clockAndResetPorts = new HashSet<string>(StringComparer.Ordinal);
             HashSet<string> instanceOutputTargets = new HashSet<string>(StringComparer.Ordinal);
             HashSet<string> driven = new HashSet<string>(StringComparer.Ordinal);
@@ -60,6 +61,7 @@ public static class HwirStudioHierarchyProjection
                 if (port.Direction is not (HwPortDirection.Input or HwPortDirection.Output))
                     throw Invalid("Hierarchy requires an input or output port.");
                 if (!signals.TryAdd(port.Name, $"port:{module.Id}:{port.Name}")) throw Invalid("Duplicate port.");
+                parentPorts.Add(port.Name, port);
                 if (port.Kind is HwSignalKind.Clock or HwSignalKind.Reset)
                     clockAndResetPorts.Add(port.Name);
                 if (port.Direction == HwPortDirection.Output && port.Kind is not (HwSignalKind.Clock or HwSignalKind.Reset))
@@ -120,6 +122,12 @@ public static class HwirStudioHierarchyProjection
                         token.ThrowIfCancellationRequested();
                         if (!child.PortConnections.TryGetValue(port.Name, out string? local))
                             throw Invalid("Missing instance port connection.");
+                        if (port.Kind is HwSignalKind.Clock or HwSignalKind.Reset &&
+                            (port.Direction != HwPortDirection.Input ||
+                             !parentPorts.TryGetValue(local, out HwPortContract? parentPort) ||
+                             parentPort.Direction != HwPortDirection.Input || parentPort.Kind != port.Kind ||
+                             parentPort.Type != port.Type))
+                            throw Invalid("Instance clock/reset requires a matching parent clock/reset input.");
                         if (port.Kind is not (HwSignalKind.Clock or HwSignalKind.Reset) && clockAndResetPorts.Contains(local))
                             throw Invalid("A parent clock or reset cannot bind to a non-clock/reset instance port.");
                         if (port.Direction == HwPortDirection.Output &&

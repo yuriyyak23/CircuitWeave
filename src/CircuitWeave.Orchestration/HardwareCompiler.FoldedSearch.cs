@@ -149,7 +149,7 @@ public sealed partial class HardwareCompiler
                 ImmutableArray<RamPhaseOperation> operations = reference.GetPhaseOperations(cancellation);
                 ImmutableArray<RamBankLayout> banks = reference.BankLayouts;
                 if (banks.Length > 4 || banks.Sum(bank => (long)bank.Accesses.Length) > 512 ||
-                    operations.Length > 1024 || transfers.Length > 16384)
+                    operations.Length > 1024 || transfers.Length > 16384 || branches.Length > 32)
                 {
                     CompleteRow(result with { Disposition = RamFoldedDisposition.ProfileLimitRefused });
                     continue;
