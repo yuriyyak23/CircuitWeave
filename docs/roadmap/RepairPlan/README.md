@@ -4,9 +4,9 @@
 
 | Репозиторий | HEAD на момент сверки | Значимые локальные изменения |
 |---|---|---|
-| Core | `5ae486cd1de04d572b48b4533fb0ad7b1f310c66` | Локально H2/H3 replay ETW, план, журналы и параллельный QA |
-| Studio | `58d3b4f8d4248c0fe8cc3c6a784f262da8901030` | Параллельные изменения UIv2 по [COST1](handoff-studio.md#cost1-baseline) |
-| HB | `7dd59759f91dadd612bc9eb8d4ba76345891c1f5` | Локально HP ScopedExecutionSources.MatchSamples |
+| Core | `2ae4fe88396d0cd45c878df65b3c657d0c5d02c4` | В HEAD reader digest узла HC, локально проверка обращений к файлам HC, план, журнал и параллельный QA |
+| Studio | `58d3b4f8d4248c0fe8cc3c6a784f262da8901030` | Параллельные изменения UIv2 и ToolProviders по COST1 и U3 |
+| HB | `7dd59759f91dadd612bc9eb8d4ba76345891c1f5` | Локально H и HP, включая новый ScopedExecutionCompilerKey.cs |
 
 HEAD фиксируют координаты чтения. Утверждённая поставка закрепляет отдельно проверенные DLL, CLI и launcher.
 
@@ -40,7 +40,7 @@ HEAD фиксируют координаты чтения. Утверждённ�
 |---|---|---|---|---|---|
 | H1 | Проверки pins | HB deployment | Blocked | H | G1 → H3, R1, X2 |
 | H2 | SDK resolution, negative probes, runtime и повторная сверка ETW files/images | Verify → ScopedExecutionEtw.Project → CheckIntervalIndex → ReviewKernelTraces | ReaderReady и WriterReady, совместимость прежних графов | C, H, HG, HP | Независимый observer подтверждает покрытие resolver и OS на approved SDK → G2/H3 |
-| H3 | RawRoot и проверка независимой подписи v4, API сбора событий | ProjectIndex → PrepareEvidenceCore → CheckStatement → ReviewExecution | ReaderReady и WriterReady для diagnostic. Локальный hook HC подключён, protected Blocked | H, HP, C, HC | G1 deployment, G2 независимый collector, ключ и подписанная попытка unchanged Actual8080 → X2 |
+| H3 | Ключ ETW для приостановленного HC, проверка SHA узла и подписи v4 | RunCompiler → RunWitnessed, MatchSamples и Core ReviewExecution | ReaderReady и WriterReady для diagnostic, protected Blocked | H, HP, C, ранее собранный HC | G1 deployment, G2 независимый observer, подписанная попытка unchanged Actual8080 → X2 |
 | P1 | Typed refusal | Core refusal | Applied writer открыт | C | Core: isolation receipt и atomic applied-run → P2 |
 | P2 | Bounded reader | LegacyStrict и отказ explicit | Explicit Blocked | S, UI | Studio/Core: P1, lock и независимое решение → U3, V3 |
 | R1 | Retention и lease | Core/HB SDK route | Protected Blocked | H, O | Core/HB: live authority, restart/GC → X2, COST1 |
@@ -73,7 +73,7 @@ HEAD фиксируют координаты чтения. Утверждённ�
 <a id="build"></a>
 ## Выборочные сборки и границы
 
-H2/H3 на указанных HEAD с локальными изменениями. SDK 11.0.101, Release net11.0, `--no-restore`, без bridge flags. После проверки project references и assets сборки H и HP дали по 0 предупреждений и ошибок. C при первой сборке дал 5911 предупреждений и 0 ошибок, после добавления сверки FILETIME инкрементальная сборка C дала 895 предупреждений и 0 ошибок. Шесть файлов ранее собранного HC в production/bin совпали с LocalBuild.sha256. G1/G2 и live X2 остаются Blocked. [Передача H2/H3](handoff-core-hb.md#etw-replay).
+H2/H3 на указанных HEAD с локальными изменениями. SDK 11.0.101, Release net11.0, `--no-restore`, без bridge flags. После проверки project references и assets H и HP дали по 0 предупреждений и ошибок. C при компиляции CheckWitnessAccess дал 895 предупреждений и 0 ошибок, последняя инкрементальная сборка 0/0. Шесть файлов ранее собранного HC в production/bin совпали с LocalBuild.sha256. G1/G2 и live X2 остаются Blocked. [Передача G2](handoff-core-hb.md#hc-process-key).
 
 HC собран дважды в разных каталогах с одинаковыми SHA-256 шести файлов по HB Tools/RoslynWitness/LocalBuild.sha256. Release net11.0 win-x64, 0 предупреждений и 0 ошибок с подавлением RSEXPERIMENTAL006. Локальный unsigned witness не даёт admission.
 

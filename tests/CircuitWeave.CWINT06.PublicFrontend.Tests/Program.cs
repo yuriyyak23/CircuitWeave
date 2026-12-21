@@ -1,5 +1,12 @@
 using CircuitWeave.CWINT06.BehavioralMultiResultPrototype;
 
+if (args is ["--packed-helper-alias"])
+{
+    PackedHelperAliasChecks.Run();
+    Console.WriteLine("Packed helper alias/effect checks PASS");
+    return;
+}
+
 if (args is ["--sem1-conditional-helpers"])
 {
     Sem1ConditionalHelperChecks.Run();

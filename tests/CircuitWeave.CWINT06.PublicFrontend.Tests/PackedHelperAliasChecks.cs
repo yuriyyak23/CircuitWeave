@@ -127,7 +127,12 @@ internal static class PackedHelperAliasChecks
             new("shared_state", "clk", HwClockEdge.Rising,
                 new("rst", HwResetKind.Synchronous, HwResetPolarity.ActiveHigh, new string('0', 32)), "en", null),
             new("11.0.101", "15", "hwp-scalar-v1", "circt-cli"), "shared-state", new string('a', 40), out var writes);
-        if (!validation.Accepted || writes.Count != 2)
+        if (!validation.Accepted || writes.Count != 2 ||
+            !writes.Select(write => write.State).Order().SequenceEqual(new[] { "X", "Y" }) ||
+            writes.Single(write => write.State == "X") is not { Version: 1, Reads.Count: 0 } ||
+            writes.Single(write => write.State == "Y") is not { Version: 1, Reads.Count: 1 } yWrite ||
+            yWrite.Reads[0] is not { State: "Y", Version: 0, Path: "State.cs", Start: >= 0, Length: > 0 } ||
+            string.IsNullOrWhiteSpace(yWrite.RegisterInput))
             throw new InvalidOperationException("Shared state HWIR refused: " +
                 string.Join(", ", validation.Diagnostics.Select(d => d.Message)));
     }

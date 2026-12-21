@@ -207,11 +207,13 @@ internal static partial class CSharpHlsExactCaptureBindingV1
         Require("fileSystemTrace", i.FileSystemTraceSha256);
         Require("runtimeTrace", i.RuntimeTraceSha256, limit: 64);
         KernelReplay? kernel = null;
+        byte[]? witnessRuntime = null;
         if (inventory && targetPins is null) throw Invalid("v3 requires evaluation evidence");
         if (scoped && targetPins is not null)
         {
             byte[] filesTrace = ReadPinned(Artifact(i.FileSystemTraceSha256), i.FileSystemTraceSha256, 256 * MiB, "ETW files");
             byte[] runtimeTrace = ReadPinned(Artifact(i.RuntimeTraceSha256), i.RuntimeTraceSha256, 64 * MiB, "ETW runtime");
+            if (witnessed) witnessRuntime = runtimeTrace;
             kernel = ReviewKernelTraces(filesTrace, runtimeTrace, observer, i, options["--observer-attempt-id"], options["--observer-appcontainer-sid"], c.CompilerSha256);
         }
         Isolation receipt = Document<Isolation>("--isolation-receipt", "isolationReceipt", i.IsolationReceiptSha256, 4 * MiB);
@@ -231,6 +233,7 @@ internal static partial class CSharpHlsExactCaptureBindingV1
             witness = new CompilerWitnessReader(ReadPinned(Artifact(digest), digest, 16 * MiB, "compiler witness"),
                 keyPin, c.ObserverKeySha256, Guid.Parse(options["--observer-attempt-id"]), c.NonceSha256,
                 c.BuildRunId, c.CompilerSha256);
+            witness.ReviewEvents(witnessRuntime ?? throw Invalid("missing witness runtime"));
         }
         if (receipt is not { Schema: "hardwarebridge/isolation-receipt/v1", NetworkPolicy: "Deny",
                 FileSystemPolicy: "PinnedReadOnlyInputsPrivateWrites", SourcePolicy: "DenyWrite" } ||
@@ -265,6 +268,7 @@ internal static partial class CSharpHlsExactCaptureBindingV1
         if (children.Count != nodes.Length || children.Contains(0) || children.Contains(observer.EvaluatorProcessKey))
             throw Invalid("process coverage");
         string? probePath = null;
+        bool? hasLocalCapture = null;
         foreach (JsonElement node in nodes)
         {
             string Value(string name) => node.GetProperty(name).GetString() ?? throw Invalid(name);
@@ -458,9 +462,14 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                     record.GetProperty("environment").GetString() != "allowlist-private-temp"))
                     throw Invalid("launch isolation");
                 if (line != 2) continue;
-                if (record.TryGetProperty("compilerWitnessNodeSha256", out var localNode))
+                bool captured = record.TryGetProperty("compilerWitnessNodeSha256", out var localNode);
+                hasLocalCapture ??= captured;
+                if (captured != hasLocalCapture) throw Invalid("mixed HC launch evidence");
+                if (captured)
                 {
-                    if (witness is null) throw Invalid("HC node requires signed v4 evidence");
+                    if (witness is null || kernel is null || targetPins is null || imagePath is null)
+                        throw Invalid("HC node requires signed v4 evidence");
+                    CheckWitnessAccess(kernel, launch, compilerLaunch, imagePath, targetPins);
                     witness.CheckLaunchDigest(localNode.GetString());
                 }
                 if (kernel is not null)

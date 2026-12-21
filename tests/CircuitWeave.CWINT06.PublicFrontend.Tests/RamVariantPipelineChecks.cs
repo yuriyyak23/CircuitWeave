@@ -363,6 +363,28 @@ internal static class RamVariantPipelineChecks
 
     private static void CheckLatchWriteProjection()
     {
+        foreach (int statements in new[] { 4, 16, 64, 96, 128 })
+        {
+            string body = string.Concat(Enumerable.Repeat(
+                "result = unchecked((byte)(result + state[address] + data[address]));\n                        ", statements));
+            string generatedSource = """
+                public static class LatchRam
+                {
+                    public static byte Step(byte[] state, byte[] data, byte count)
+                    {
+                        byte result = 0;
+                        for (int i = 0; i < count; i++, state[i & 3] = result)
+                        {
+                            int address = i & 3;
+                """ + body + """
+                        }
+                        return result;
+                    }
+                }
+                """;
+            (int operations, int transfers, bool projectionAccepted) = Probe(generatedSource);
+            Console.WriteLine($"A2 extracted generated statements={statements}; operations={operations}; transfers={transfers}; Project={projectionAccepted}");
+        }
         const string source = """
             public static class LatchRam
             {
@@ -397,6 +419,13 @@ internal static class RamVariantPipelineChecks
             ?? throw new InvalidOperationException("Synthetic latch-write RAM transaction is missing.");
         var reference = transaction.ReferenceState ?? throw new InvalidOperationException("Latch-write reference is missing.");
         var allocation = transaction.Allocate(null, null, false, CancellationToken.None);
+        var checkedPhaseOperations = reference.GetPhaseOperations();
+        var checkedPhaseTransfers = reference.GetPhaseTransfers();
+        if (checkedPhaseOperations.IsDefaultOrEmpty || checkedPhaseOperations.Any(operation =>
+                operation is null || operation.InputOrders.IsDefault || string.IsNullOrWhiteSpace(operation.Opcode)) ||
+            checkedPhaseTransfers.Any(transfer => transfer is null || string.IsNullOrWhiteSpace(transfer.ArgumentId) ||
+                string.IsNullOrWhiteSpace(transfer.IncomingValueId)))
+            throw new InvalidOperationException("The extractor did not expose a complete checked phase dataflow inventory.");
         int latch = reference.LoopBound.Phases.Single(p => p.Block == reference.LoopBound.Latch).Phase;
         if (!reference.BankLayouts.SelectMany(bank => bank.Accesses).Any(access => access.IsWrite && access.Phase == latch))
             throw new InvalidOperationException("Synthetic for-incrementor fixture did not place a write in the latch phase.");
@@ -441,7 +470,51 @@ internal static class RamVariantPipelineChecks
         }
         catch (TargetInvocationException error) when (error.InnerException is InvalidDataException refusal &&
             refusal.Message == "Full BIR writeback requires bounded checked phase dataflow.") { }
-        Console.WriteLine("A2 latch-write projection and 1025-operation/16385-transfer refusals PASS");
+        Console.WriteLine($"A2 latch-write projection checked phase operations={checkedPhaseOperations.Length}, " +
+            $"transfers={checkedPhaseTransfers.Length}; 1025-operation/16385-transfer refusals PASS");
+
+        static (int Operations, int Transfers, bool Projected) Probe(string source)
+        {
+            static string Pin(byte[] value) => Convert.ToHexStringLower(SHA256.HashData(value));
+            byte[] bytes = Encoding.UTF8.GetBytes(source);
+            byte[] core = File.ReadAllBytes(typeof(object).Assembly.Location);
+            var inputs = new PinnedRoslynCandidateInputs("LatchRam.cs", "LatchRam",
+                [("LatchRam.cs", bytes, Pin(bytes))], [("refs/0.dll", core, Pin(core))]);
+            var binding = inputs.DescribeSource("synthetic-latch-probe", "0123456789abcdef0123456789abcdef01234567",
+                "LatchRam", "Step", ["byte[]", "byte[]", "System.Byte"], "System.Byte");
+            var request = new HardwareMemoryBirRequest(binding, "ram", "ram-step", "clk", "read_data",
+                new byte[] { 1, 2, 3, 4 }, new Dictionary<int, ReadOnlyMemory<byte>> { [1] = new byte[] { 4, 3, 2, 1 } },
+                HardwareMemoryAliasing.Disjoint, new("11.0.101", "15.0", HwClockedProfiles.BoundedRam1R1W, "fixture", "1.0"));
+            IPersistentHardwareMemoryFrontend frontend = new BoundedRoslynHardwareFrontend(inputs);
+            HardwareMemoryBirResult extracted = frontend.ExtractMemoryBir(request, CancellationToken.None);
+            if (!extracted.Validation.Accepted || extracted.Bir is null)
+                throw new InvalidOperationException("Generated latch probe extraction failed: " +
+                    string.Join(" | ", extracted.Validation.Diagnostics.Select(d => d.Code + ": " + d.Message)));
+            HardwareRamFsmPlan transaction = frontend.OpenTransactionPlan(request, extracted.Bir, CancellationToken.None)
+                ?? throw new InvalidOperationException("Generated latch probe transaction is missing.");
+            IRamTransactionState state = transaction.ReferenceState
+                ?? throw new InvalidOperationException("Generated latch probe reference state is missing.");
+            RamAllocationPlan allocation = transaction.Allocate(null, null, false, CancellationToken.None);
+            ImmutableArray<RamPhaseOperation> operations = state.GetPhaseOperations();
+            ImmutableArray<RamPhaseTransfer> transfers = state.GetPhaseTransfers();
+            int latchPhase = state.LoopBound.Phases.Single(p => p.Block == state.LoopBound.Latch).Phase;
+            int headerPhase = state.LoopBound.Phases.Single(p => p.Block == state.LoopBound.Header).Phase;
+            var plan = new RamWritebackPlan(allocation.BirSha256, new string('a', 64), new string('b', 64),
+                new string('c', 64), latchPhase, headerPhase,
+                state.BankLayouts.Where(bank => bank.Accesses.Any(access => access.IsWrite && access.Phase == latchPhase))
+                    .SelectMany(bank => Enumerable.Range(0, bank.Elements).Select(i => $"cw_mem_{bank.Ordinal}_{i}"))
+                    .ToImmutableArray());
+            Type schedule = typeof(HardwareCompiler).Assembly.GetType("CircuitWeave.Orchestration.RamWritebackSchedule")!;
+            int interval = (int)schedule.GetMethod("InitiationInterval", BindingFlags.Static | BindingFlags.NonPublic)!
+                .Invoke(null, [state.LoopBound, CancellationToken.None])!;
+            MethodInfo project = schedule.GetMethods(BindingFlags.Static | BindingFlags.NonPublic)
+                .Single(method => method.Name == "Create" && method.GetParameters().Length == 7);
+            bool accepted = true;
+            try { _ = project.Invoke(null, [plan, state, allocation, interval, CancellationToken.None, true, false]); }
+            catch (TargetInvocationException error) when (error.InnerException is InvalidDataException or InvalidOperationException)
+            { accepted = false; }
+            return (operations.Length, transfers.Length, accepted);
+        }
     }
 
     private sealed class PhaseTransferOverlay(IRamTransactionState inner,

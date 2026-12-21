@@ -14,11 +14,48 @@ internal static partial class CSharpHlsExactCaptureBindingV1
     private sealed record KernelSample(int ParentPid, long ParentCreated, int ChildPid, long ChildCreated,
         DateTimeOffset SeenUtc, string Image, string ImageSha256, string WorkerSid);
     private sealed record KernelRuntime(string Schema, KernelHeader Header, int DroppedEvents,
-        KernelProcess[] Processes, KernelImage[] Images, KernelSample[] Samples);
+        KernelProcess[] Processes, KernelImage[] Images, KernelSample[] Samples)
+    {
+        public JsonElement GeneratorEvents { get; init; }
+    }
     private sealed record KernelFiles(string Schema, KernelHeader Header, int DroppedEvents, KernelCompletion[] Files);
 
     private sealed record KernelReplay(KernelCompletion[] Files, Dictionary<ulong, KernelSample> Samples,
         Dictionary<ulong, KernelProcess> Processes, ILookup<ulong, KernelImage> Images);
+
+    private static void CheckWitnessAccess(KernelReplay kernel, Launch launch, JsonElement start,
+        string compiler, Dictionary<string, JsonElement> inventory)
+    {
+        string? temp = start.GetProperty("childTempDirectory").GetString();
+        if (temp is null || !Path.IsPathFullyQualified(temp) || Path.GetFullPath(temp) != temp ||
+            launch.LaunchRunId.Length != 32 || !launch.LaunchRunId.All(char.IsAsciiHexDigitLower) ||
+            !string.Equals(Path.GetFileName(compiler), "csc.exe", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Invalid HC launch scope.");
+        string request = Path.Combine(temp, "hc-" + launch.LaunchRunId + ".json");
+        var child = kernel.Processes[launch.ChildProcessKey];
+        var loaded = kernel.Images[child.Key].Select(i => i.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        bool requestRead = false, outputRead = false;
+        foreach (var file in kernel.Files)
+        {
+            if (file.Status != 0) continue;
+            var io = file.Request;
+            if (io.Key == child.Key && io.Operation == "Open") loaded.Add(io.Path);
+            if (io.Operation != "Read" || file.Information == 0) continue;
+            if (io.Key == child.Key && string.Equals(io.Path, request, StringComparison.OrdinalIgnoreCase))
+                requestRead = true;
+            if (io.Key == launch.ParentProcessKey && io.Time >= child.End &&
+                string.Equals(io.Path, request + ".unsigned.json", StringComparison.OrdinalIgnoreCase))
+                outputRead = true;
+        }
+        if (!requestRead || !outputRead) throw new InvalidDataException("Missing HC request or output read.");
+        foreach (string name in new[] { "csc.dll", "csc.runtimeconfig.json", "HardwareBridge.CSharpCapture.dll",
+                     "Microsoft.CodeAnalysis.dll", "Microsoft.CodeAnalysis.CSharp.dll" })
+        {
+            string path = Path.Combine(Path.GetDirectoryName(compiler)!, name);
+            if (!inventory.TryGetValue(path, out var pin) || pin.GetProperty("byteLength").GetInt64() <= 0 ||
+                !loaded.Contains(path)) throw new InvalidDataException("Missing pinned HC companion access: " + name);
+        }
+    }
 
     private static KernelReplay ReviewKernelTraces(byte[] fileBytes, byte[] runtimeBytes, Observer observer,
         Interval interval, string attemptId, string appContainerSid, string compilerSha256)
@@ -31,7 +68,10 @@ internal static partial class CSharpHlsExactCaptureBindingV1
         KernelRuntime runtime = Parse<KernelRuntime>(runtimeBytes);
         KernelFiles files = Parse<KernelFiles>(fileBytes);
         KernelHeader header = runtime.Header;
-        if (runtime.Schema != "hardwarebridge/windows-etw-runtime/v2" || files.Schema != "hardwarebridge/windows-etw-files/v1" ||
+        if (runtime.Schema is not ("hardwarebridge/windows-etw-runtime/v2" or "hardwarebridge/windows-etw-runtime/v3") ||
+            (runtime.GeneratorEvents.ValueKind != JsonValueKind.Undefined) != (runtime.Schema == "hardwarebridge/windows-etw-runtime/v3") ||
+            runtime.Schema == "hardwarebridge/windows-etw-runtime/v3" && interval.CompilerWitnessSha256 is null ||
+            files.Schema != "hardwarebridge/windows-etw-files/v1" ||
             runtime.DroppedEvents != 0 || files.DroppedEvents != 0 || header != files.Header ||
             !Guid.TryParseExact(attemptId, "D", out Guid attempt) || header.AttemptId != attempt ||
             !Pin(header.IssuedSha256) || !Pin(header.ReservationSha256) || header.AppContainerSid != appContainerSid || header.ExecutorPid <= 0 ||
@@ -77,7 +117,6 @@ internal static partial class CSharpHlsExactCaptureBindingV1
         if (!images.SetEquals(observer.LoadedImages) || images.Count != observer.LoadedImages.Length) throw Invalid();
         var probes = new Dictionary<(long Time, string Operation, string Result, string Path), int>();
         var reads = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var openedReads = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         // files/v1 omits FileObject. Replay the necessary path/process/time
         // condition here. The live collector also checks the kernel object.
         var opens = new Dictionary<ulong, Dictionary<string, DateTimeOffset>>();
@@ -111,7 +150,6 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                 if (file.Information > 0) reads.Add(request.Path);
                 continue;
             }
-            if (request.Operation == "Open" && file.Result == "Present") openedReads.Add(request.Path);
             var identity = (request.Time.UtcTicks, request.Operation, file.Result, request.Path);
             probes[identity] = probes.GetValueOrDefault(identity) + 1;
         }
@@ -122,7 +160,7 @@ internal static partial class CSharpHlsExactCaptureBindingV1
             probes[identity]--;
             if (probe.Operation == "Open" && probe.Result == "Present") images.Add(probe.Path);
         }
-        if (probes.Values.Any(n => n != 0) || !openedReads.IsSubsetOf(images) || !reads.IsSubsetOf(images)) throw Invalid();
+        if (probes.Values.Any(n => n != 0) || !reads.IsSubsetOf(images)) throw Invalid();
         var samples = runtime.Samples.ToDictionary(s => s.ChildPid);
         var imagesByKey = runtime.Images.ToLookup(image => image.Key);
         var compiler = runtime.Samples[0];

@@ -1051,3 +1051,82 @@ UIv2 Release x64 win-x64, opt-in v7/pipe-v3 и pipe-v2, утверждённые
 
 G2 · evaluator Open/read replay · NotRun
 Core Release net11.0, SDK 11.0.101, production call ReviewExecution → ReviewKernelTraces; approved unchanged Actual8080 ETW files/v1, runtime/v2, observer-interval/v1 and inventory pins. Include successful evaluator Open with no positive Read completion, successful Open followed by Read, and unmatched/failed Open probes. Expect every evaluator success Open path and positive Read path to be backed by observer probe or loaded image under the existing interval and process identity checks. No schema or pin changes. Native/race and independent approved evidence remain separate.
+
+## QA · повторная сверка A2 и SEM1 · 22.12.2026
+
+Core HEAD `2ae4fe88396d0cd45c878df65b3c657d0c5d02c4`; `git status --short` пуст при начале проверки. HEAD содержит ранее добавленные assertions `PackedHelperAliasChecks`: helper-alias effects упорядочены по `Sequence`, проверяются уникальность sequence, read version, write dependency `Before` и write version. Это расширяет проверку SSA, но не исполняет полный packed-state HWIR effect trace.
+
+Адресные команды на текущем HEAD:
+
+- `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --ram-straight-projection` — PASS, exit 0. Подтверждены текущий положительный latch projection fixture, ранний overflow guard 1025 operations/16385 transfers, enabled-modulo verifier limits 1024/1025 и 16384/16385, отдельный deterministic `SearchExhausted` и retained checkpoint refusal. Synthetic oversized rows не подтверждают валидные CFG/SSA границы `Project`.
+- `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --memory-access-analysis` — PASS, exit 0.
+- `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --sem1-conditional-helpers` — PASS, exit 0.
+- `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false --` — FAIL, exit 1. После прохождения SEM1 alias, memory analysis и typed transition checks, RAM end-to-end fixture падает с `InvalidDataException: Transaction control differs from the BIR loop witness` в `RamControlBinding.ValidatePhysical`, вызов из `RamVariantPipelineChecks.Run` line 156. Это не опровергает адресный projection selector, но блокирует подтверждение полного пакета.
+
+| ID | Проверенное свидетельство | Результат / ограничение |
+|---|---|---|
+| A2 | `--ram-straight-projection`: linked extracted latch-write base; exact refusal guards и отдельный modulo verifier/search budget. | Доступные API checks PASS. `Project` acceptance на 1024 согласованных operations и 16384 связанных transfers — NotRun; нужны extracted BIR + CFG/SSA/allocation fixture на границе. Full suite additionally FAIL в physical transaction control; владелец Core Architecture QA. |
+| SEM1 alias/effect | `PackedHelperAliasChecks`: Sequence order, state SSA versions, alias read observes preceding write; отказ different/reassigned identity. `--memory-access-analysis` PASS на ordered read/write и отказах dynamicIndex/alias/conditional. | Локальные SSA/analysis PASS. Полный runtime interpreter↔HWIR matrix для alias/effect порядка всё ещё NotRun; владельцы Core Frontend/Semantics QA. Независимое G5 — EvidenceUnavailable. |
+
+Полный проект запущен, поэтому это не только адресные проверки; он завершился указанным FAIL. Production в этой QA правке не менялся. Studio.WinUI не читался, не собирался и не запускался. Нужен валидный извлечённый boundary witness A2; не создавать его из несвязных synthetic rows. Для сквозного SEM1 результата нужен доступный fixture/consumer, сохраняющий alias и effect trace до HWIR исполнения.
+
+## QA · SEM1 packed alias writes и A2 повторный прогон · 22.12.2026
+
+Core HEAD `2ae4fe88396d0cd45c878df65b3c657d0c5d02c4` до локальной QA правки; исходные локальные изменения документации сохранены. В `PackedHelperAliasChecks.cs` assertions на `ExtractPackedClockedTransition` уточнены по действующему контракту `ClockedStateWriteV1`: для helper `Step` producer выдаёт ровно X/v1 и Y/v1; X не имеет state reads; Y содержит один read собственного входного Y/v0; Y RegisterInput — `packed_value_6`. Это сверяется вместе с ранее проверенными SSA alias source order и write→read dependency. Утверждение относится к packed producer records и accepted HWIR, не к исполнению RTL или независимому G5.
+
+`dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false` — проект прошёл `PackedHelperAliasChecks` и предыдущие проверки до RAM end-to-end сценария, затем FAIL, exit 1 в `RamControlBinding.ValidatePhysical`: `Transaction control differs from the BIR loop witness` (вызов `RamVariantPipelineChecks.Run`, line 156). Ошибочные первые ожидания `Y.Reads.Count=2` и дополнительная временная диагностика исправлены; текущая ошибка расположена позднее и не связана с alias assertions.
+
+A2 address selector ранее на этом HEAD завершился PASS с full projection base, ранними refusal guards, verifier limits и отдельным `SearchExhausted`. 1024/16384 connected `RamWritebackSchedule.Project` boundary всё ещё NotRun: доступный BIR extractor не произвёл граничный valid witness, а synthetic disjoint rows не являются допустимым свидетельством. Владелец входа — Core Architecture QA.
+
+| ID | Результат | Ограничение / владелец |
+|---|---|---|
+| SEM1 alias/effect | Producer assertions pass до позднего suite failure: accepted packed HWIR, X/v1,Y/v1, state read Y/v0 и selected input pin; SSA проверяет порядок и dependency. | Полный runtime interpreter↔HWIR alias effect replay и независимое G5 не установлены; Core Frontend/Semantics QA и независимый qualifier. |
+| A2 connected boundaries | Существующие адресные refusal/verifier checks PASS. | Связный 1024-operation/16384-transfer witness и connected Project boundary — NotRun; Core Architecture QA должен предоставить допустимый extracted boundary fixture. Общий suite FAIL из-за transaction-control witness inconsistency в существующем end-to-end fixture. |
+
+Production не менялся. Studio WinUI не читался, не собирался и не запускался.
+
+## QA · SEM1 source-pinned alias read и suite rerun · 22.12.2026
+
+В текущем `PackedHelperAliasChecks.cs` packed producer check сверяет accepted transition, ровно X/v1 и Y/v1, отсутствие reads у X, один входной Y/v0 read у Y с source path `State.cs` и положительным source span, а также непустой lowered register input. Предыдущий эксперимент сравнить этот lowered input с регистровым X input был удалён: по действующему contract это разные уровни представления и равенство не заявлено. Alias read-after-write доказывается предыдущим SSA assertion через resolved executable instruction operand; `ClockedStateWriteV1.Reads` здесь фиксирует source-state read footprint.
+
+Адресные команды после правки, оба PASS, exit 0:
+
+- `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --memory-access-analysis`
+- `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --sem1-conditional-helpers`
+
+Полный проект, запущенный после этой правки, прошёл `PackedHelperAliasChecks` и более ранние проверки, затем завершился FAIL, exit 1 в `RamControlBinding.ValidatePhysical` с `Transaction control differs from the BIR loop witness` из `RamVariantPipelineChecks.Run` line 156. Текущий результат не свидетельствует о сломанном alias path; end-to-end RAM fixture остаётся отдельной причиной failure.
+
+A2 connected `RamWritebackSchedule.Project` boundaries 1024 operations/16384 transfers остаются NotRun. Existing addressable refusal checks не имеют linked positive boundary BIR. Владелец: Core Architecture QA, который должен предоставить/построить штатным extractor согласованный boundary witness с CFG/SSA/allocation. Не подменять его detached inventories.
+
+| ID | Проверенное | Статус / следующий вход |
+|---|---|---|
+| SEM1 alias/effect | SSA order, versions, alias read-after-write operand; packed output write set and source-pinned Y/v0 read record. Addressed helper/memory selectors PASS. | Полный runtime interpreter↔HWIR alias effect replay и независимое G5 — NotRun/EvidenceUnavailable; Core Frontend/Semantics QA и независимый qualifier. |
+| A2 | Ранее прошёл addressable latch projection + refusal/verifier checks. | Connected Project boundary, `ProfileLimitRefused` propagation, end-to-end search→verified plan→materializer остаются NotRun; Core Architecture QA. |
+
+Production не менялся. Studio WinUI не читался, не собирался и не запускался.
+
+## G2/H3 · HC process-key/v1 · NotRun
+
+Владельцы HB observer, Core Capture, независимый signer и QA. Windows x64, SDK 11.0.101, Release net11.0 H/HP/C, утверждённые machine ExecutionV2 и полный HC по шести независимым pins. Нужен unchanged Actual8080. Закрепить Core/HB commits и DLL/MVID, manifest/selection, SDK, probe, compiler, host, issuer, AppContainer и worker SID, независимые observer/witness key SHA, attempt, nonce, reservation, run, launch и node, runtime/v2, files/v1, response, analyzer, generator и target receipts.
+
+1. Проверить выдачу ключа только для приостановленного дочернего процесса под Job, включая параллельные узлы. Проверить ETW delivery до resume, чтение запроса в private TEMP и чтение unsigned результата probe после выхода. Проверить Pipe ACL, доступность peer image/token для разных ролей, отражение pipe I/O в ETW и отсутствие потерь. При подмене parent/child PID либо FILETIME, reservation, ключа, SID, image, DACL, LPAC, capabilities, Job, истечении 30 секунд или отмене ожидать отказ без fallback и cleanup с подтверждённым завершением.
+2. Убрать или заменить каждый HC companion либо наблюдаемое обращение к нему, пропустить AnalyzerDependency, переставить inputs, callbacks и hints, изменить analyzer digest или подменить unsigned node другой попыткой. Для изменённого подписанного агрегата нужны независимые подписи QA. Ожидать отказ HP/HB или Core на соответствующей границе. Проверить весь архив без нового поля и отказ смешанного покрытия. Проверить запрос 2 МиБ и превышение, 256/257 файлов, 128 МиБ суммарно, 65/66 узлов, 4096/4097 callbacks. Нулевые outputs, повторное использование incremental результатов и независимые события исполнения actions учитывать отдельно.
+3. Подтвердить неизменные source/metadata pins, Update/Remove, negative probes resolver вне EvaluationContext и signed NuGet в той же попытке. Валидный диагностический результат остаётся NotAdmitted. Native/Race NotRun, G1/G2 EvidenceUnavailable.
+
+## QA · SEM1 packed helper alias selector · 22.12.2026
+
+Добавлен selector `--packed-helper-alias` в `tests/CircuitWeave.CWINT06.PublicFrontend.Tests/Program.cs`, который вызывает только `PackedHelperAliasChecks.Run`. Точная команда `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --packed-helper-alias` завершилась PASS, exit 0 (`Packed helper alias/effect checks PASS`). Это независимо проверяет alias/effect SSA order, version/read-after-write, отказы и pinned producer write/read records без последующего RAM suite failure. Полный runtime interpreter↔HWIR replay и G5 не утверждаются. A2 connected 1024-operation/16384-transfer `RamWritebackSchedule.Project` boundary остаётся NotRun до валидного producer-generated BIR/CFG/SSA/allocation witness; Core Architecture QA владеет этим входом. Production не менялся; Studio WinUI не читался, не собирался и не запускался.
+
+## QA · A2 connected fixture inventory · 22.12.2026
+
+`CheckLatchWriteProjection` теперь сохраняет размер именно producer-generated inventory из `reference.GetPhaseOperations()` и `GetPhaseTransfers()`, проверяя непустой checked operation list, валидные `InputOrders`/opcodes и заполненные transfer identities. Адресная команда `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --ram-straight-projection` — PASS, exit 0. На текущей latch-write fixture получено 21 phase operation и 18 phase transfers. Это новая измеренная producer baseline, не connected boundary acceptance.
+
+A2 limits остаются: для Project periodic budget нужно наращивание от этой real fixture с учётом phase-control rows; 16384 linked transfers ещё не проверены. Следующий тестовый этап должен строить исходник через штатный extractor, измерять точные inventories и подавать extracted state/allocation в `Create`, не overlay detached rows. Владельцы: Core Architecture QA. Production не изменён; WinUI исключён.
+
+## V1 · Studio · interrupted prefix и exact HB replay · NotRun
+
+UIv2 Release x64 win-x64, pinned Core, WSL runtime, request/snapshot/intent/BIR и stage/HWIR pins. Для prefix/v1 и v2 прервать поиск после подтверждённой строки, проверить timeout во время разбора и расхождение schedule в v2. Ожидается выдача только полностью проверенных строк в пределах одобренного бюджета, в обоих входах UI publication/verification NotRun и сохранение последней принятой публикации. Для exact replay с действующей HB authority сверить входной BIR с reacquired BIR, Architecture и HWIR. Повторить с тем же ярлыком checkpoint, но изменёнными входными bytes. Ожидается отказ до запуска и сохранение CandidateOnly. Отдельно проверить pinned certificate/mapping для folded и ranked report для ranked replay. Независимый G5 требует утверждённые EDA runtime lock, provenance и evidence для точных реализаций.
+
+## A3 · Graph v2 и canonical clock/reset · NotRun
+
+UIv2 Release x64 win-x64, pinned project manifest, Graph v2 и canonical HWIR/v1. Проверить допустимые Rising/Falling, Synchronous/Asynchronous и ActiveHigh/ActiveLow. Подставить неизвестный edge в девятом домене и некорректные reset signal/kind/polarity при пересчитанных pins. Ожидается отказ до workspace admission с сохранением last-good. Проверить обычный Graph v1 и Graph v2 с внутренним port binding, channel payload и valid/ready. Для внешнего IP ожидается ExternalContractUnavailable до поставки authority и точных provenance pins.
