@@ -116,7 +116,11 @@ try
     Check(result2.ManifestSha256 == result1.ManifestSha256,
         "deterministic stable manifest bytes");
 
-    StudioCompilerPublicationRequest changed = request with { BuildId = "build_002" };
+    StudioCompilerPublicationRequest changed = request with
+    {
+        BuildId = "build_002",
+        ExpectedManifestSha256 = result1.ManifestSha256
+    };
     StudioPublicationReceipt result3 = await publisher.PublishAsync(changed, root);
     Check(!result3.ReusedSnapshot && result3.SnapshotDigest != result1.SnapshotDigest,
         "new build is a new snapshot");
@@ -124,6 +128,24 @@ try
     Check(File.Exists(result3.StableManifestPath), "stable manifest remains readable");
     byte[] latest = await File.ReadAllBytesAsync(result3.StableManifestPath);
     Check(Sha(latest) == result3.ManifestSha256, "latest manifest atomically selected");
+
+    string snapshotParent = Path.GetDirectoryName(result3.SnapshotDirectory)!;
+    int snapshotsBeforeConflict = Directory.GetDirectories(snapshotParent).Length;
+    try
+    {
+        await publisher.PublishAsync(changed with { BuildId = "stale-cas-attempt" }, root);
+        throw new InvalidOperationException("Stale manifest CAS was accepted.");
+    }
+    catch (StudioVisualizationException ex) when (ex.Message.Contains("CWSP1307", StringComparison.Ordinal)) { }
+    Check((await File.ReadAllBytesAsync(result3.StableManifestPath)).SequenceEqual(latest) &&
+          Directory.GetDirectories(snapshotParent).Length == snapshotsBeforeConflict,
+        "stale manifest CAS preserves the selected pointer and creates no snapshot");
+    if (args is ["--publication-cas"])
+    {
+        Console.WriteLine("R2 publication manifest CAS PASS");
+        return;
+    }
+    changed = changed with { ExpectedManifestSha256 = null };
 
     RtlSourceFile tamperedRtl = rtl with { Sha256 = new string('0', 64) };
     await Refuse(() => publisher.PublishAsync(changed with

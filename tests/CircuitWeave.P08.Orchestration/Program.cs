@@ -10,6 +10,7 @@ using CircuitWeave.Orchestration.PassExecution;
 using CircuitWeave.ToolBridge;
 using CircuitWeave.Verification;
 using CircuitWeave.Verification.IndependentLadder;
+using CircuitWeave.Verification.Scheduling;
 
 // Synthetic, strictly checked doubles test orchestration only; they do NOT
 // establish actual Golden source identity, external tool execution or RTL proof.
@@ -36,9 +37,40 @@ static string Hash(string text) =>
 static VerificationEvidence Reseal(VerificationEvidence e) =>
     e with { EvidenceId = ImmutableVerificationEvidence.ComputeId(e) };
 
+if (args is ["--modulo-search"])
+{
+    CheckModuloSearch();
+    return;
+}
 CompilerStageCollectionMetricsChecks.Run();
 if (args is ["--stage-collection-metrics"])
     return;
+CheckModuloSearch();
+
+static void CheckModuloSearch()
+{
+    // Two synthetic operations share one lane and close a dependence across iterations.
+    var problem = new ScheduleProblemInput("fixture.clk", 1_000, null,
+        [new("read", 1, 100, true, "shared", 1), new("update", 1, 100, true, "shared", 1)],
+        [new("read", "update", 1, 0, ScheduleDependenceKind.Value),
+         new("update", "read", 1, 1, ScheduleDependenceKind.Value)],
+        [new("shared", 1, 1)]);
+    var bounded = ModuloScheduling.ExploreIntervals(problem, 2, 4, searchBudget: 1);
+    Check(bounded.RangeCovered && bounded.Attempts == 1 && bounded.Selected is null &&
+          bounded.HasUnresolvedIntervals && bounded.PhysicalRealization == "NotRun" &&
+          bounded.Trials.Select(t => t.InitiationInterval).SequenceEqual([2, 3, 4]) &&
+          bounded.Trials.All(t => t.Result.Outcome == ModuloScheduleOutcome.SearchExhausted && t.Result.Certificate is null),
+        "budget exhaustion preserves ordered unresolved trials and emits no certificate");
+
+    var complete = ModuloScheduling.ExploreIntervals(problem, 2, 4, searchBudget: 20);
+    Check(complete.Selected is { InitiationInterval: 2 } && !complete.HasUnresolvedIntervals &&
+          complete.PhysicalRealization == "NotRun", "larger budget finds an analytical schedule at the minimum II");
+    var certificate = complete.Selected?.Result.Certificate ?? throw new Exception("Missing modulo certificate.");
+    Check(ScheduleCertificateVerifier.Verify(problem with { InitiationInterval = 2 }, certificate).Feasible &&
+          !ScheduleCertificateVerifier.Verify(problem with { InitiationInterval = 3 }, certificate).Feasible,
+        "certificate is bound to the exact scheduled problem and II");
+    Console.WriteLine("A2 modulo search budget and certificate PASS");
+}
 
 var fixture = new Fixture();
 // The standalone frontend stages must pass the caller's cancellation token

@@ -33,6 +33,14 @@
 <a id="r2"></a>
 ## R2 · Отделить неизвестный Advance от публикации и приёма
 
+### Сверка прерванной записи в рамках вызова · 21.12.2026
+
+[StudioSnapshotPublisher.ConfirmPointerAfterMoveErrorAsync](../../../src/CircuitWeave.Visualization.Publishing/StudioSnapshotPublisher.cs) работает под исходной блокировкой с уже подготовленным результатом. На Windows при ошибке совместного доступа или блокировки файла допускается одно дополнительное чтение указателя через 50 мс в общем бюджете 15 с. Повторных prepare и Move нет. После проверки полного CAS и повторного чтения проверяется срок сверки.
+
+Если после ошибки замены старый указатель и предложение побайтно совпадают, конкретную попытку нельзя подтвердить. Это `CommitUnknown` и для [CommitVariantSet](../../../src/CircuitWeave.Cli/CSharpHlsProduceCommand.Transition.cs) при том же digest. Обычная успешная идемпотентная публикация сохранена. Отсутствие нового указателя и сохранение отличающегося предшественника возвращают исходную ошибку записи.
+
+Release без bridge flags собран. Адресная проверка метода на временных файлах подтвердила шесть исходов для основного publisher, включая точный снимок и порчу артефакта. Подмена реального результата системного Move и гонки с authority остаются NotRun. Выход из X2 и отдельная публикация resumed result требуют G3, R1 и применимой P2.
+
 После `CommitUnknown` Core publisher Studio отдельно показывает digest из ответа Core и результат одного чтения собственного указателя. Host различает отсутствующий указатель в открытом workspace, недоступное наблюдение и прочитанный SHA-256. Наблюдение ограничено 4 МиБ и проверяет EOF и длину. Даже совпадение с предложенным SHA-256 оставляет исход `CommitUnknown`, пока не предъявлен подтверждённый результат. [Host reader](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.ToolProviders/External/CSharpHlsProducerHost.cs)
 
 Studio ToolProviders передаёт типизированное наблюдение `StudioBridgeUncertainAdvanceObservation` при отказе после `CoreHlsAdvanceUncertainException`. Proposed generation и SHA-256 ledger берутся из события HB. Observed поля выводятся только для текущей ревизии, прошедшей `ValidRevision` для того же проекта. UIv2 показывает оба набора отдельно, сохраняет last-good и требует повторного открытия проекта перед обновлением. Статусы `CommitUnknown` и `StaleOrRefused` сохраняются. Повторный CAS не выполняется. Защищённая сборка ветви `STUDIO_BRIDGE_CAPTURE` остаётся `Blocked` до получения независимо утверждённого pin SDK. [ToolProviders](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.ToolProviders/External/CSharpHlsBridgeWorkspace.cs) · [UIv2](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.UIv2/Import/HardwareSourceExportDialog.cs)

@@ -1,5 +1,40 @@
 # CircuitWeave 4.0 · План модернизации production-кода
 
+## Срез R2 и U3 · 21.12.2026
+
+Исходный HEAD Core `c1eed4df9e4cf289093d2080fbbb46f2cd70b516`, Studio `dea1a5c480e7b95f4acd7a723527ad7f0ea8b795`, HB `60c8e7fb1a560923266113466f0fede3abf89923`. До работы в Core изменена фаза 05, в Studio изменён WorkspaceReload.Smoke/Program.cs. В запрошенных production-путях Studio и HB исходный git status --short пуст.
+
+Во время работы внешние коммиты сменили HEAD на Core `d3f4b61ae67ad8e53350dbe03ae638ff6041769b`, Studio `431bc2186155c2e870168dfaeb6a42c1bc845fe9`, HB `4f464621160539522c2f07d40134b8a19c8b6cf8`. В этих ревизиях присутствуют изменения [Core publisher и variant set](03-retention.md) и [Studio RAM catalog](05-workspace.md). В HB между указанными ревизиями изменены только тесты. Ревизии не являются утверждёнными pins.
+
+Все сборки ниже выполнены с `dotnet build <проект> -c Release --no-restore` на рабочем дереве. C означает CLI Core с зависимостями без bridge flags, H означает HardwareBridge.CSharpCapture, S означает Studio ToolProviders с Integration и UIv2 без bridge flags, для UIv2 дополнительно `-p:Platform=x64 -r win-x64`. Запись в BuildConfirmed относится только к перечисленной части конфигурации. Защищённые сборки Blocked до независимого утверждения DLL и SHA-256. В колонке интеграции учитывается передача между репозиториями для заявленного сценария. Предыдущие статические подтверждения ниже сохранены как исторические.
+
+| ID | Implemented | ProductionConnected | CrossProjectIntegrated | BuildConfirmed | Владелец, недостающий вход и зависимые задачи |
+|---|---|---|---|---|---|
+| H1 | Частично | Проверка pins | Blocked | H | Поставка HB и governance, G1 с подписью и lock → H3 |
+| H2 | Частично | Проверка SDK и импортов | Blocked | H, C без SDK | HB и Core, полный порядок updates и совместимый codec → H3 |
+| H3 | Частично | Диагностика | Blocked | H, C без SDK | HB и Core, G1 и допущенный G2 с Csc/generator receipt → X2 |
+| P1 | Частично | Отказ explicit | Нет | C | Core, isolation receipt и atomic applied writer → P2 |
+| P2 | Reader | LegacyStrict и отказ explicit | Нет для explicit | S | Studio, применённый P1, lock и независимое решение по режиму → U3, V3 |
+| R1 | Частично | Retention при наличии SDK | Blocked | H, C без SDK | HB и Core, проверенная живая аренда и поставка → X2, COST1 |
+| R2 | Частично | Обычная публикация и сверка | Нет для resume | C, S | Core и HB, resumed result из X2 и G4 → U3, COST1 |
+| X1 | Частично | Проверки host | Blocked | C, S без SDK | Владельцы host и HB, launcher, challenge и изоляция G3 → X2 |
+| X2 | Частично | Нет доверенного сквозного запуска | Blocked | Blocked | Core и Studio, H3, R1, X1 и G3 → U2, R2 |
+| U1 | Да для open | Loader и last-good | Не подтверждено на новом комплекте | S | Studio, обычное открытие и гонки G4 → U3 |
+| U2 | Частично | Доставка обычных результатов | Нет для X2 | S без SDK | Studio, точный ответ X2 → U3 |
+| U3 | Частично | RAM save, pinned open и claim | Нет для общего recovery | S, C | Studio и HB, U2, R2, применимая P2, исходный proposal и receipt → V3 |
+| SEM1 | Частично | BIR и interpreter | Не подтверждено | C | Core, сопоставление переходов с materializer → SEM2 |
+| SEM2 | Частично | Поддерживаемые схемы snapshot | Не подтверждено | C | Core, подтверждённое подмножество SEM1 и replay → A3 |
+| A1 | Частично | Ограниченный календарь | Не подтверждено для расширения | C | Core, подтверждение legality новых циклов → A2 |
+| A2 | Частично | Поддерживаемый lowering и replay | Статически для прежнего подмножества | C, S | Core, verifier и materializer для новых форм → A3, V3 |
+| A3 | Частично | Graph v2 и fixed-bindings | Только прежние схемы | C, S | Core, export mapping, clock/reset, protocol и IP provenance → Studio reader |
+| V1 | Частично | Bounded comparison и replay | Статически для ограниченного пути | C, S | Studio и Core, точный replay с U3 и P2 → V3 |
+| V2 | Частично | Диагностический импорт | Нет для выпуска | S | Поставка EDA, SBOM, lock, LEF и единый measured baseline → V3 |
+| V3 | Нет для verdict | CandidateOnly | Blocked | Blocked | Независимый владелец G5, V1, V2, A2, U3 и применимая P2 → квалификация |
+| COST1 | Счётчики | Частично | Нет выборки | C, H, S без SDK | Core, HB и Studio, R1/R2 и одинаковые pins, входы, операция и policy → COST2 |
+| COST2 | Нет | Нет | Blocked | NotRun | Владелец измеренной операции, baseline COST1 → повторное измерение |
+
+Native execution и race acceptance остаются NotRun. Для независимых решений, provenance поставки и G5 сохраняется EvidenceUnavailable. Следующий участок U3 в пределах сессии требует удержания исходного HB proposal и контролируемого доступа к staging после возврата вызова. Новый CAS исключён.
+
 Цель — возобновлять компиляцию по одобренным входам, публиковать выбранный результат без потери identity и сравнивать реализации одного BIR по проверяемым данным. [Аудит от 20.12.2026](../CircuitWeave_4_RU.md) описывает исходную точку. Исторический срез ниже сохранён для трассировки. Текущее состояние исполнения приведено далее.
 
 <a id="execution-a2-v3"></a>

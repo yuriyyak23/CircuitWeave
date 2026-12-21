@@ -335,3 +335,11 @@ Studio HEAD dea1a5c480e7b95f4acd7a723527ad7f0ea8b795; Core HEAD c1eed4df9e4cf289
 ## Журнал передачи · RepairPlan · 21.12.2026
 
 Заняты H1–H3, P1–P2, R1–R2, X1–X2, U1–U3, SEM1–SEM2, A1–A3, V1–V3 и COST1–COST2. Основной исполнитель ведёт матрицу и журнал. Каждый тестовый Program.cs и fixture закреплён за одним исполнителем.
+
+### R2 и U3 · 21.12.2026 · выборочная сверка
+
+Core d3f4b61ae67ad8e53350dbe03ae638ff6041769b, Studio 431bc2186155c2e870168dfaeb6a42c1bc845fe9, HB 4f464621160539522c2f07d40134b8a19c8b6cf8. Повторный dotnet run --project <csproj> -c Release --no-restore после проверки ссылок. CircuitWeave.StudioPublication.Smoke PASS с локально изменённым Program.cs, CircuitWeave.Studio.CandidatePublicationBoundary.Smoke PASS 39 проверок, CircuitWeave.Studio.WorkspaceReload.Smoke PASS. Первые 34 проверки относятся к более раннему срезу.
+
+Временные проверки PowerShell на Release DLL через reflection. ConfirmPointerAfterMoveErrorAsync вернул false для отсутствующего первого указателя и сохранённого отличного от предложения предшественника. Для совпадения всех трёх указателей, чужого указателя и повреждённого артефакта получен CompilerPublicationUnconfirmedException. Проверка полного корректного снимка вернула true. На Windows пара ObserveCatalogMove и RequireCatalogDestination подтвердила переименование и отклонила другой каталог.
+
+Остаток NotRun для R2/U3 — потеря ответа после реального Move с HB pin, отмена во время сверки, stale, конфликт и повторный claim, закрытие сессии, гонки GC и повторное открытие, изолированный native execution. Нужны закреплённый SDK, authority, G3/G4. [Условия и границы](roadmap/RepairPlan/05-workspace.md).
