@@ -31,6 +31,9 @@ public sealed record ModuloExploration(ImmutableArray<ModuloTrial> Trials, int M
 
 public static class ModuloScheduling
 {
+    private static bool Identity(string? id) => id is { Length: > 0 and <= 128 } &&
+        id.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '.' or ':' or '-');
+
     /// <summary>Reserve the exact enabled-cycle placements imposed by the lowered
     /// FSM. Each operation has one legal start and lane. A failed reservation
     /// cannot be repaired by moving an operation outside that legal window.</summary>
@@ -41,7 +44,7 @@ public static class ModuloScheduling
         ArgumentNullException.ThrowIfNull(problem);
         ArgumentNullException.ThrowIfNull(descriptors);
         token.ThrowIfCancellationRequested();
-        if (problem.ClockPeriodPicoseconds != 0 || problem.InitiationInterval is not (>= 1 and <= 1024) ||
+        if (!Identity(problem.ClockDomain) || problem.ClockPeriodPicoseconds != 0 || problem.InitiationInterval is not (>= 1 and <= 1024) ||
             problem.Operations.IsDefault || problem.Operations.Length is < 1 or > 1024 ||
             problem.Dependences.IsDefault || problem.Dependences.Length > 16384 ||
             problem.Resources.IsDefault || problem.Resources.Length > 128 || descriptors.Count != problem.Resources.Length ||
@@ -65,7 +68,7 @@ public static class ModuloScheduling
         foreach (var operation in problem.Operations)
         {
             token.ThrowIfCancellationRequested();
-            if (operation is null || string.IsNullOrEmpty(operation.Id) || !operations.TryAdd(operation.Id, operation) ||
+            if (operation is null || !Identity(operation.Id) || !operations.TryAdd(operation.Id, operation) ||
                 operation.ResultLatencyCycles is null or < 0 || operation.CombinationalDelayPicoseconds is not null ||
                 !operation.ResourceModelKnown || (operation.RequiredResourceId is null ? operation.ResourceOccupancyCycles != 0 :
                     !resources.ContainsKey(operation.RequiredResourceId) || operation.ResourceOccupancyCycles is < 1 or > 32))
@@ -81,7 +84,7 @@ public static class ModuloScheduling
         foreach (var assignment in physicalConstraints)
         {
             token.ThrowIfCancellationRequested();
-            if (assignment is null || assignment.OperationId is null || !seen.Add(assignment.OperationId) ||
+            if (assignment is null || !Identity(assignment.OperationId) || !seen.Add(assignment.OperationId) ||
                 !operations.TryGetValue(assignment.OperationId, out var operation) || assignment.StartCycle is < 0 or > 1_000_000 ||
                 assignment.ResourceId != operation.RequiredResourceId ||
                 (assignment.ResourceId is null ? assignment.ResourceInstance is not null :
@@ -139,16 +142,26 @@ public static class ModuloScheduling
             throw new InvalidDataException("Invalid recurrence graph size.");
         var indices = new Dictionary<string, int>(StringComparer.Ordinal);
         for (int i = 0; i < problem.Operations.Length; i++)
-            if (problem.Operations[i] is not { Id: { Length: > 0 and <= 128 } id } || !indices.TryAdd(id, i))
+        {
+            token.ThrowIfCancellationRequested();
+            if (problem.Operations[i] is not { } op || !Identity(op.Id) || !indices.TryAdd(op.Id, i))
                 throw new InvalidDataException("Invalid recurrence operation identity.");
+        }
         var edges = new (int From, int To, int Separation, int Distance)[problem.Dependences.Length];
         int maximumSeparation = 0;
         for (int i = 0; i < edges.Length; i++)
         {
+            token.ThrowIfCancellationRequested();
             var edge = problem.Dependences[i];
-            if (edge is null || edge.ProducerId is null || edge.ConsumerId is null ||
+            // Invalid dependencies cannot justify a lower-bound refusal, even
+            // when no candidate reaches certificate verification.
+            if (edge is null || !Identity(edge.ProducerId) || !Identity(edge.ConsumerId) ||
                 !indices.TryGetValue(edge.ProducerId, out int from) ||
-                !indices.TryGetValue(edge.ConsumerId, out int to) || edge.MinimumSeparationCycles < 0 || edge.IterationDistance < 0)
+                !indices.TryGetValue(edge.ConsumerId, out int to) || edge.MinimumSeparationCycles < 0 ||
+                edge.IterationDistance < 0 || !Enum.IsDefined(edge.Kind) ||
+                edge.Kind == ScheduleDependenceKind.EffectOrder && edge.MinimumSeparationCycles < 1 ||
+                edge.Kind == ScheduleDependenceKind.Value &&
+                    edge.MinimumSeparationCycles != problem.Operations[from].ResultLatencyCycles)
                 throw new InvalidDataException("Invalid recurrence dependence.");
             edges[i] = (from, to, edge.MinimumSeparationCycles, edge.IterationDistance);
             maximumSeparation = Math.Max(maximumSeparation, edge.MinimumSeparationCycles);
@@ -156,13 +169,19 @@ public static class ModuloScheduling
         bool HasPositiveCycle(long candidateII)
         {
             var bounds = new Int128[indices.Count];
-            var weights = edges.Select(edge => edge.Separation - (Int128)edge.Distance * candidateII).ToArray();
+            var weights = new Int128[edges.Length];
+            for (int i = 0; i < edges.Length; i++)
+            {
+                if ((i & 255) == 0) token.ThrowIfCancellationRequested();
+                weights[i] = edges[i].Separation - (Int128)edges[i].Distance * candidateII;
+            }
             for (int pass = 0; pass < bounds.Length; pass++)
             {
                 token.ThrowIfCancellationRequested();
                 bool changed = false;
                 for (int i = 0; i < edges.Length; i++)
                 {
+                    if ((i & 255) == 0) token.ThrowIfCancellationRequested();
                     var (from, to, _, _) = edges[i];
                     Int128 bound = bounds[from] + weights[i];
                     if (bound <= bounds[to]) continue;
@@ -237,8 +256,6 @@ public static class ModuloScheduling
     {
         ArgumentNullException.ThrowIfNull(problem);
         cancellationToken.ThrowIfCancellationRequested();
-        static bool Identity(string? id) => id is { Length: > 0 and <= 128 } &&
-            id.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '.' or ':' or '-');
         if (maximumStartCycle is < 0 or > 4096) throw new ArgumentOutOfRangeException(nameof(maximumStartCycle));
         if (searchBudget is < 1 or > 100_000)
             throw new ArgumentOutOfRangeException(nameof(searchBudget));

@@ -423,3 +423,5 @@ SEM1 · QA · NotRun. Сопоставить for и while в bounded helper пр
 SEM1 · сравнить helper while (i < n) и (n > i), (n >= i), (0 < i), (0 <= i) с прямыми формами и for, включая отрицательный шаг, внешний счётчик слева, masked formal, ноль итераций и последний шаг у границы Int32. Проверить отказ при встречном направлении, i < i и изменяемой границе. Сверить исходный порядок операндов в SSA.
 
 SEM1 · QA · NotRun. Для for и while сопоставить i += -2, i -= -2, i = -2 + i, i = i - -2, шаг больше 65534 при малом числе итераций, нулевой шаг, Int32.MinValue, checked, переполнение последнего шага и непредставимую верхнюю границу. Проверить совпадение диапазона Memory SSA и исполняемого helper.
+
+A2 · QA · NotRun. Для ScheduleEnabledModulo и RecurrenceMinimumII проверить invalid kind, EffectOrder с нулевым разделением, Value с задержкой, отличной от результата производителя, и некорректный ID на графе, который иначе дал бы RecurrenceBound. Сверить отказ с verifier, отмену внутри прохода 16384 рёбер и прежние writeback/header fusion certificates.
