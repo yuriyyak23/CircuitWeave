@@ -4713,12 +4713,23 @@ RoslynGeneratorSandboxRequest v11ObservationRequest = CSharpHlsProjectGeneratorS
     v11GeneratorCapture, generatorHostPins, out string v11PreGeneratorSha256);
 CSharpHlsGeneratedSourceManifestV1 v11GeneratedManifest = CSharpHlsGeneratedSourceManifestV1.Create(
     v11PreGeneratorSha256, v11ObservationRequest, [leafSandboxOutput]);
+using ECDsa v11SyntheticKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+byte[] v11PublicKey = Encoding.UTF8.GetBytes(v11SyntheticKey.ExportSubjectPublicKeyInfoPem());
+byte[] v11RequestDocument = RoslynGeneratorSandboxRequestJsonV2.SerializeCanonical(v11ObservationRequest);
+var v11Trust = new CSharpHlsGeneratorAttestationTrustV1("synthetic-v11", v11PublicKey, Sha(v11PublicKey))
+{
+    PinnedSandboxRequests = new Dictionary<string, ReadOnlyMemory<byte>> { [Sha(v11RequestDocument)] = v11RequestDocument }
+};
+var v11Attestation = RoslynGeneratorExecutionAttestationV1Codec.Sign("synthetic-v11",
+    v11SyntheticKey.ExportPkcs8PrivateKeyPem(), Sha(v11RequestDocument), v11PreGeneratorSha256,
+    CSharpHlsGeneratedSourceManifestV1.SerializeCanonical(v11GeneratedManifest), v11GeneratedManifest.Sources.Count,
+    v11ObservationRequest, SandboxReceipt(v11ObservationRequest), DateTimeOffset.UtcNow);
 CSharpHlsSnapshotV1 v11ObservedSnapshot = v11GeneratedManifest.AttachToSnapshot(
-    v11GeneratorCapture.Snapshot, v11GeneratorCapture.Configuration, hlsToolchain, v11ObservationRequest);
+    v11GeneratorCapture.Snapshot, v11GeneratorCapture.Configuration, hlsToolchain, v11ObservationRequest, v11Attestation);
 byte[] v11ObservedBytes = JsonSerializer.SerializeToUtf8Bytes(
     v11GeneratorCapture with { Snapshot = v11ObservedSnapshot }, captureJson);
 CSharpHlsSemanticContextBindingResultV1 observedV11 = CSharpHlsSemanticRequestFactoryV1.BindCompanionToCapture(
-    v11ObservedBytes, Sha(v11ObservedBytes), semanticFactoryContextBytes);
+    v11ObservedBytes, Sha(v11ObservedBytes), semanticFactoryContextBytes, v11Trust);
 Check(observedV11.Status == "Ready" && observedV11.ContextBytes is not null,
     $"capture v11 must carry root analyzer lineage and graph properties through request v17: {observedV11.Code} {observedV11.Message}");
 CSharpHlsGeneratorInputCaptureV1 nuGetEffectGeneratorInputs = new([], [], [], [], [], noAddedNuGetEffectProfile);

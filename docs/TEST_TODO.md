@@ -549,3 +549,7 @@ A2 · QA · NotRun. Core `RequireBoundaryUses` и Studio `CSharpHlsRamWritebackR
 **U3 · запрос отдельной QA, NotRun.** DeleteEmptyStageRoot на Windows. Подмена пустого каталога после закрытия lease при живом witness, отказ DELETE, непустой каталог и конфликт share mode. Проверить сохранность подмены, обе причины CleanupUnconfirmed при исходной отмене или отказе, отсутствие удаления после неопределённой retention или попытки Move.
 
 **U3/H3 · запрос отдельной QA, NotRun.** Windows RemoveStageContents при подмене файла или каталога после открытия, reparse point, позднем добавлении, отказе DELETE, переполнении 65 536 записей и исчерпании handles. Проверить отмену CopyToOwnedStageAsync SDK и generator, отсутствие повторного обхода и корректную очистку producer runtime/input перед выдачей.
+
+**H1/H3 · запрос отдельной QA, NotRun.** Добавление незаявленных Directory.Build.props, response file, DLL и пустого каталога в staged project/runtime после approval, смена регистра пути, пропавший файл, reparse point и отмена. Проверить отказ до запуска и при изменении состава до чтения результата, оба штатных разрешённых набора входов SDK и generator.
+
+**H1 · отдельная QA, NotRun.** CopyProjectTreeAsync на дереве с 100 000 и 100 001 записями, включая пропускаемые файлы. Граница 20 000 каталогов с учётом корня и очереди. Отмена на широком каталоге до сортировки. Проверить совпадение digest при разных порядках перечисления одного набора, сохранение фильтров и отказ при подмене файла ссылкой.
