@@ -1,6 +1,32 @@
 # RepairPlan handoff · Core и HardwareBridge
 
-## H2/G2 → H3 · execution-evidence/v3 · ReaderReady
+## H2/G2 → H3 · execution-evidence/v4 · Proposed
+
+Редактор Core/HB. Старт Core `df58b9c4b52e79a07074d2e23bd4d42d7d534061`, HB `7c48d14b224359b2e81e4039e51665707f9e71e4`, Studio `58d3b4f8d4248c0fe8cc3c6a784f262da8901030` чиста в разрешённой области. Сохраняются правки прошлого прохода и параллельные изменения. Стартовый `git status --short`
+
+```text
+Core
+ M docs/TEST_TODO.md
+ M docs/roadmap/RepaiePlanErrorsTask/README.md
+ M docs/roadmap/RepairPlan/01-capture.md
+ M docs/roadmap/RepairPlan/07-architecture.md
+ M docs/roadmap/RepairPlan/08-variants.md
+ M docs/roadmap/RepairPlan/README.md
+ M docs/roadmap/RepairPlan/handoff-core-hb.md
+ M tests/CircuitWeave.CWINT06.PublicFrontend.Tests/Program.cs
+ M tests/CircuitWeave.CWINT06.PublicFrontend.Tests/RamVariantPipelineChecks.cs
+?? tests/CircuitWeave.CWINT06.PublicFrontend.Tests/Sem1ConditionalHelperChecks.cs
+HB
+ M Compilers/HybridCPU_Compiler/HardwareBridge/CSharpCapture/CoreHlsExecutionEvidenceV1.cs
+ M Compilers/HybridCPU_Compiler/HardwareBridge/HWIR/EvaluatedProjectGraph/TaskTimeObserver/CscLaunchProbe/ScopedExecutionEtw.cs
+ M Compilers/HybridCPU_Compiler/HardwareBridge/HWIR/EvaluatedProjectGraph/TaskTimeObserver/CscLaunchProbe/ScopedExecutionHost.cs
+```
+
+Core CSharpHlsExactCaptureBindingV1.ReviewExecution → HB CoreHlsExecutionEvidenceV1.PrepareEvidenceCore и ScopedExecutionHost.ProjectIndex. В v4 один raw compilerWitness до узлов, 16 МиБ, подписанный hardwarebridge/compiler-witness/v1 с отдельным ECDSA P-256 SPKI SHA-256, attempt, nonce, run, compiler, process, response, consumed inputs и callbacks. До 65 узлов, 256 входов, 4096 callbacks на узел. Пины интервала compilerWitnessSha256 и compilerWitnessKeySha256, обязательный внешний Core --compiler-witness-key-sha256. Без этих полей прежние v1–v3 сохраняются. HB telemetry-index-input/v2 и raw-root-import/v1 ограничивают staging 4096 файлами, 1 ГиБ и manifest 2 МиБ. C/H/HP Release net11.0 SDK 11.0.101 без bridge flags. Нужны независимый доверенный источник событий в Csc, ключ, G1/G2 и unchanged Actual8080. Studio wire без изменений.
+
+## H2/G2 → H3 · execution-evidence/v3 · WriterReady
+
+После ReaderReady подключён HB writer. Срез Core `df58b9c4b52e79a07074d2e23bd4d42d7d534061`, HB `7c48d14b224359b2e81e4039e51665707f9e71e4` с локальными уточнениями CoreHlsExecutionEvidenceV1, ScopedExecutionHost и ScopedExecutionEtw. Studio `58d3b4f8d4248c0fe8cc3c6a784f262da8901030`. Core и HB связывают ordered Csc operands и manifest, Core сверяет ETW reads, PID/creation, digest команды и выходы с проверенным запросом. H и HP 0/0, HG 2/0 (NU1902/NU1903), C 5911/0, предупреждения/ошибки. SDK 11.0.101 Release net11.0 `--no-restore` без bridge flags. Native/Race `NotRun`. Для Integrated нужны независимые deployment, isolation, trace и generator callback receipts владельцев G1/G2. Статус `EvidenceUnavailable` блокирует protected H3 → X2.
 
 Уточнение H2 для observer-interval/v1 в этом профиле. Open/Present каталога сверяется с directoryMembership.sha256, Enumerate обязателен отдельно. Лимиты и формат probes сохраняются. Редактор Core/HB меняет CheckObserverInventory, CheckIntervalIndex и ScopedExecutionEtw.Project в порядке reader → writer.
 
@@ -19,7 +45,24 @@ Core reader собран до подключения writer. SDK 11.0.101, C Rel
  M tests/CircuitWeave.CWINT06.PublicFrontend.Tests/RamVariantPipelineChecks.cs
 ```
 
-Core CSharpHlsExactCaptureBindingV1.ReviewExecution и partial readers → HB ScopedExecutionHost.CheckStatement и CoreHlsExecutionEvidenceV1.PrepareEvidenceCore. Для scoped evaluationEvidence предлагается hardwarebridge/execution-evidence/v3. Под подписанным scope после launchLog каждого узла идут cscInputs (16 МиБ) и compilerInput (64 МиБ на файл) в порядке observation.inputs без уже переданного responseFile. Максимум 256 входов и 128 МиБ на узел, 4096 raw и 1 ГиБ уникальных байтов, statement 1 МиБ. Повторно проверяются ETW files/v1, runtime/v2 и generated receipt. Прежние v1/v2 только diagnostic. SDK 11.0.101, C/H/HG Release без bridge flags. Studio контракт не меняется. Нужны внешние утверждённые G1/G2 и callback evidence.
+Core CSharpHlsExactCaptureBindingV1.ReviewExecution и partial readers → HB ScopedExecutionHost.CheckStatement и CoreHlsExecutionEvidenceV1.PrepareEvidenceCore. Для scoped evaluationEvidence подключён hardwarebridge/execution-evidence/v3. Под подписанным scope после launchLog каждого узла идут cscInputs (16 МиБ) и compilerInput (64 МиБ на файл) в порядке observation.inputs без уже переданного responseFile. Максимум 256 входов и 128 МиБ на узел, 4096 raw и 1 ГиБ уникальных байтов, statement 1 МиБ. Повторно проверяются ETW files/v1, runtime/v2 и generated receipt. Прежние v1/v2 только diagnostic. SDK 11.0.101, C/H/HG Release без bridge flags. Studio контракт не меняется. Нужны внешние утверждённые G1/G2 и callback evidence.
+
+Срез `git status --short` после реализации. Последние две строки Core принадлежат параллельной работе. В разрешённой области Studio изменений нет.
+
+```text
+Core
+ M docs/TEST_TODO.md
+ M docs/roadmap/RepaiePlanErrorsTask/README.md
+ M docs/roadmap/RepairPlan/01-capture.md
+ M docs/roadmap/RepairPlan/README.md
+ M docs/roadmap/RepairPlan/handoff-core-hb.md
+ M tests/CircuitWeave.CWINT06.PublicFrontend.Tests/RamVariantPipelineChecks.cs
+?? tests/CircuitWeave.CWINT06.PublicFrontend.Tests/Sem1ConditionalHelperChecks.cs
+HB
+ M Compilers/HybridCPU_Compiler/HardwareBridge/CSharpCapture/CoreHlsExecutionEvidenceV1.cs
+ M Compilers/HybridCPU_Compiler/HardwareBridge/HWIR/EvaluatedProjectGraph/TaskTimeObserver/CscLaunchProbe/ScopedExecutionEtw.cs
+ M Compilers/HybridCPU_Compiler/HardwareBridge/HWIR/EvaluatedProjectGraph/TaskTimeObserver/CscLaunchProbe/ScopedExecutionHost.cs
+```
 
 ## H2/H3 · evaluation-evidence/v1 · WriterReady
 
@@ -157,3 +200,18 @@ HB `5ac03380d89be64209c98ca8fc552a7631e4f531`: пустой `git status --short`
 | SEM2 | В `CheckpointInvalidJsonChecks.cs` добавлены вложенные synthetic массивы 250000/250001 элементов. `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore --no-build -- --checkpoint-invalid-json` — PASS, exit 0 после сборки A2 выше. Подтверждена классификация guard на внутренней границе codec. | Не является подтверждением archive v1/v2/v3 или полного replay. |
 
 Три субагента прерваны лимитом среды, их незавершённые тестовые изменения проверены и доведены до указанных запусков основным агентом. Межпроектный контракт и production-код не менялись. WinUI не читался, не собирался и не запускался.
+
+## QA · активная проверка A2 и SEM1
+
+Редактор QA. Заняты тестовые fixtures RAM и helper CFG, межпроектный контракт не меняется. Текущий пользователь явно разрешил тесты, локальные изменения сохраняются.
+
+## QA · продолжение очереди A2 и SEM1
+
+Редактор QA. Наблюдавшийся Core HEAD `df58b9c4b52e79a07074d2e23bd4d42d7d534061`. Пользовательские изменения сохранены.
+
+| Критерий | Тест и фактический результат | Остаток |
+|---|---|---|
+| SEM1 | Добавлен `tests/CircuitWeave.CWINT06.PublicFrontend.Tests/Sem1ConditionalHelperChecks.cs` с synthetic receiver helpers и циклом for/while. Штатные `ExtractMemoryBir` и `OpenTransactionPlan` допускают fixture; interpreter сверяется с независимым scalar oracle для count 0,1,2,5,10, проверяются два receiver и stall. `dotnet run --project C:/Users/Yuriy/Desktop/CircuitWeave-main/tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -- --sem1-conditional-helpers` — PASS, exit 0. | Проверка не сопоставляет materialized HWIR с interpreter и не закрывает все запрошенные отказы induction. Эти сценарии NotRun, Core frontend QA. |
+| A2 | В `RamVariantPipelineChecks.cs` добавлен вызов full-BIR `RamWritebackSchedule.Create` через reflection на synthetic straight-line state/allocation с записью вне latch. Ожидается InvalidDataException. `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --ram-straight-projection` — PASS, exit 0. | Положительная full projection и численные пределы 1024/1025 и 16384/16385 NotRun. Перенос записи в for-iterator не создал физическую запись в latch. Требуется валидный latch-write fixture, Core architecture QA. |
+
+Первый SEM1 compile получил CS0103 из-за отсутствующего using, исправлено перед финальным запуском. Межпроектный контракт и production не изменялись. WinUI не читался, не собирался и не запускался.

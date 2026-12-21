@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Collections.Immutable;
 using System.Text;
 using System.Reflection;
 using CircuitWeave.Contracts;
@@ -238,6 +239,21 @@ internal static class RamVariantPipelineChecks
         int cycles = (int)interval.Invoke(null, [reference.LoopBound, CancellationToken.None])!;
         if (cycles < 3 || allocation.BirSha256 != extracted.BirSha256)
             throw new InvalidOperationException("Straight-line RAM placement did not bind the extracted BIR.");
+        int header = reference.LoopBound.Phases.Single(p => p.Block == reference.LoopBound.Header).Phase;
+        int latch = reference.LoopBound.Phases.Single(p => p.Block == reference.LoopBound.Latch).Phase;
+        var registers = reference.BankLayouts.Where(b => b.Accesses.Any(a => a.IsWrite))
+            .Select(b => $"cw_mem_{b.Ordinal}_0").ToImmutableArray();
+        var plan = new RamWritebackPlan(allocation.BirSha256, new string('a', 64), new string('b', 64),
+            new string('c', 64), latch, header, registers);
+        var fullProjection = schedule.GetMethods(BindingFlags.Static | BindingFlags.NonPublic)
+            .Single(m => m.Name == "Create" && m.GetParameters().Length == 7);
+        try
+        {
+            fullProjection.Invoke(null, [plan, reference, allocation, cycles, CancellationToken.None, true, false]);
+            throw new InvalidOperationException("A non-latch write unexpectedly passed full BIR projection.");
+        }
+        catch (TargetInvocationException error) when (error.InnerException is InvalidDataException refusal &&
+            refusal.Message == "Invalid writeback access.") { }
         using var work = new BoundedManagedWorkScheduler(1);
         var compiler = new HardwareCompiler(Pin(bytes), Pin(bytes), new BoundedRoslynHardwareFrontend(inputs),
             work, new CircuitWeave.Backend.Circt.ClockedRegisterSystemVerilogEmitter().Emit);

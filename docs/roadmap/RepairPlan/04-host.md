@@ -14,6 +14,8 @@
 
 **CrossProjectIntegrated** — `Blocked` до G1/G2/G3 и R1. Владельцы Core host/HB authority предоставляют утверждённые launcher/runtime, challenge issuer, peer identity и живую доставку stage. Studio подключает U2 после получения совместимого комплекта, R2 принимает resumed result.
 
+Свежая сверка Studio подтверждает WriterReady для диагностического H3 `hardwarebridge/execution-evidence/v3`. Внутренний обмен Core/HB сохраняет `NotAdmitted`. Для X2 всё ещё нужны независимо подтверждённые G1/G2, RawRoot unchanged Actual8080 с cscInputs/compilerInput каждого узла, полнота OS/SDK/ETW events, isolation и generator callback receipts, включая нулевой выход. Локальный retention требует живую authority и lease (R1), protected host — G3. `CSharpHlsProducerHost.ScalarResumeRoute` продолжает возвращать отказ при недоступности полномочий или защищённого invocation. [Сверка Studio](handoff-studio.md#studio-recheck).
+
 **BuildConfirmed** только для CLI Release net11.0, SDK 11.0.101, `--no-restore`, без bridge flags. Сборка прошла; защищённая ветвь X2 исключена из конфигурации. Для неё требуются approved HB DLL/SHA и `BridgeProjectPinV1=true`, `BridgeProtectedDeploymentV1=true`, для переходов `BridgeTransitionReuseV1=true`. Native/Race — `NotRun`, независимые evidence — `EvidenceUnavailable`.
 
 Передача и ограничения зафиксированы в [журнале Core/HB](handoff-core-hb.md).

@@ -25,4 +25,6 @@ Core `ReviewExecution` и HB `CoreHlsExecutionEvidenceV1` связывают eva
 
 Для scoped evaluationEvidence reader Core и `ScopedExecutionHost.CheckStatement` подготовлены перед writer `hardwarebridge/execution-evidence/v3`. HB `PrepareEvidenceCore` связывает подписанный scope с `cscInputs` и `compilerInput` после `launchLog`. Core повторно проверяет raw ETW files/v1, runtime/v2, authenticated snapshot и generated outputs. Лимиты — 16 МиБ на cscInputs, 64 МиБ на файл, 256 входов и 128 МиБ на узел, 4096 raw и 1 ГиБ уникальных байтов, 1 МиБ на statement. v1/v2 сохраняются для диагностики. WriterReady подтверждён статически. Нужны утверждённые G1/G2, независимые callback evidence и полнота OS events. Фактически возвращённые Csc байты и их потребление остаются `NotEstablished`; защищённое admission не подтверждено.
 
+Core reader и затем HB writer сверяют `Open/Present` каталога с `directoryMembership` отдельно от `Enumerate`. HB observer проверяет live file object для Read/Enumerate. Core сверяет PID, время создания, digest командной строки и диапазоны ETW. HB и Core сверяют `cscInputs` в порядке leased operands. После writer C Release net11.0 `--no-restore` без bridge flags подтвердил 5911 предупреждений и 0 ошибок. Native/race и QA остаются `NotRun`.
+
 Проверки и ворота — [индекс](README.md#gates).

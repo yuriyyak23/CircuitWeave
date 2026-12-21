@@ -87,7 +87,7 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                     "--generator-request-pins-sha256" or "--sdk-import-closure" or
                     "--sdk-import-closure-sha256" or "--sdk-input-manifest" or "--sdk-input-manifest-sha256" or
                     "--sdk-build-run-id" or "--evaluation-csc-binding" or "--evaluation-csc-binding-sha256" or
-                    "--exact-evaluation-index" or "--exact-evaluation-index-sha256") &&
+                    "--compiler-witness-key-sha256" or "--exact-evaluation-index" or "--exact-evaluation-index-sha256") &&
                     !ExecutionOptions.Contains(args[i], StringComparer.Ordinal) &&
                     !ScopeOptions.Contains(args[i], StringComparer.Ordinal) || !options.TryAdd(args[i], args[i + 1]))
                     throw new ArgumentException("Unknown, duplicated or valueless exact-capture-bind option.");
@@ -103,6 +103,8 @@ internal static partial class CSharpHlsExactCaptureBindingV1
             bool exactIndex = options.ContainsKey("--exact-evaluation-index");
             bool cscBinding = options.ContainsKey("--evaluation-csc-binding");
             bool execution = ExecutionOptions.Any(options.ContainsKey);
+            if (options.ContainsKey("--compiler-witness-key-sha256") && !ScopeOptions.All(options.ContainsKey))
+                throw new ArgumentException("Compiler witness requires scoped execution.");
             if (ScopeOptions.Any(options.ContainsKey) && (!execution || !ScopeOptions.All(options.ContainsKey)))
                 throw new ArgumentException("Scoped review requires all host scope pins and the complete observer bundle.");
             if (execution && (!cscBinding || !ExecutionOptions.All(options.ContainsKey)))

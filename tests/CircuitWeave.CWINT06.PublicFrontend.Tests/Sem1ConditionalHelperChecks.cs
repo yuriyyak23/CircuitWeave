@@ -1,0 +1,86 @@
+using System.Security.Cryptography;
+using System.Text;
+using CircuitWeave.Contracts;
+using CircuitWeave.Frontend;
+using CircuitWeave.Frontend.Roslyn;
+using CircuitWeave.HWIR;
+
+internal static class Sem1ConditionalHelperChecks
+{
+    public static void Run()
+    {
+        foreach (bool useWhile in new[] { false, true })
+        {
+            const string body = """
+                if ((i & 1) == 0) {
+                    first.Update(state[address], 3, data[address]);
+                    result = first.Value;
+                } else {
+                    second.Update(data[address], 5, state[address]);
+                    result = second.Value;
+                }
+                """;
+            string loop = useWhile
+                ? "int i = 0; while (i < count) { int address = (i & 6) | (i & 1); " + body + " i++; }"
+                : "for (int i = 0; i < count; i++) { int address = (i & 6) | (i & 1); " + body + " }";
+            string source = """
+                public static class MemoryFixture {
+                    private sealed class Accumulator {
+                        public byte Value;
+                        public void Update(byte input, int factor, byte delta) {
+                            Value = unchecked((byte)(Value + input * factor + delta));
+                        }
+                    }
+                    public static byte Step(byte[] state, byte[] data, byte count) {
+                        var first = new Accumulator();
+                        var second = new Accumulator();
+                        byte result = 0;
+                """ + loop + " return result; } }";
+            byte[] bytes = Encoding.UTF8.GetBytes(source);
+            static string Pin(byte[] data) => Convert.ToHexStringLower(SHA256.HashData(data));
+            byte[] reference = File.ReadAllBytes(typeof(object).Assembly.Location);
+            var inputs = new PinnedRoslynCandidateInputs("MemoryFixture.cs", "MemoryFixture",
+                [("MemoryFixture.cs", bytes, Pin(bytes))], [("refs/core.dll", reference, Pin(reference))]);
+            var binding = inputs.DescribeSource("diagnostic-fixture", "0123456789abcdef0123456789abcdef01234567",
+                "MemoryFixture", "Step", ["byte[]", "byte[]", "System.Byte"], "System.Byte");
+            byte[] state = [255, 2, 3, 4, 5, 6, 7, 8], data = [2, 4, 6, 8, 10, 12, 14, 16];
+            var request = new HardwareMemoryBirRequest(binding, "ram", "ram-step", "clk", "read_data", state,
+                new Dictionary<int, ReadOnlyMemory<byte>> { [1] = data }, HardwareMemoryAliasing.Disjoint,
+                new("11.0.101", "15.0", HwClockedProfiles.BoundedRam1R1W, "fixture", "1.0"));
+            IPersistentHardwareMemoryFrontend frontend = new BoundedRoslynHardwareFrontend(inputs);
+            var extracted = frontend.ExtractMemoryBir(request, CancellationToken.None);
+            if (!extracted.Validation.Accepted || extracted.Bir is null)
+                throw new InvalidOperationException($"SEM1 {(useWhile ? "while" : "for")} helper extraction: " +
+                    string.Join(" | ", extracted.Validation.Diagnostics.Select(d => d.Message)));
+            var plan = frontend.OpenTransactionPlan(request, extracted.Bir, CancellationToken.None)
+                ?? throw new InvalidOperationException("Missing SEM1 transaction plan.");
+            foreach (byte count in new byte[] { 0, 1, 2, 5, 10 })
+            {
+                var expected = state.ToArray();
+                byte[] sums = [0, 0];
+                byte result = 0;
+                for (int i = 0; i < count; i++)
+                {
+                    int address = (i & 6) | (i & 1);
+                    int term = (i & 1) == 0 ? expected[address] * 3 + data[address] : data[address] * 5 + expected[address];
+                    result = sums[i & 1] = unchecked((byte)(sums[i & 1] + term));
+                }
+                var execution = plan.ReferenceState!.RisingEdge(true, false, [count]);
+                execution = execution.RisingEdge(false, true, [count]);
+                for (int edge = 0; !execution.OutValid && edge <= execution.MaximumEnabledEdges; edge++)
+                {
+                    var held = execution.RisingEdge(false, false, []);
+                    if (!ReferenceEquals(held, execution)) throw new InvalidOperationException("SEM1 stall advanced execution.");
+                    execution = execution.RisingEdge(false, true, [count]);
+                }
+                if (!execution.OutValid || execution.Result != result ||
+                    !execution.Banks.Values.Any(bank => bank.Elements.SequenceEqual(expected)) ||
+                    !execution.Banks.Values.Any(bank => bank.Elements.SequenceEqual(data)))
+                    throw new InvalidOperationException($"SEM1 {(useWhile ? "while" : "for")} helper mismatch for count={count}; " +
+                        $"valid={execution.OutValid}, result={execution.Result}/{result}, expected=[{string.Join(',', expected)}], " +
+                        $"banks=[{string.Join(";", execution.Banks.Values.Select(b => string.Join(',', b.Elements)))}].");
+            }
+        }
+        Console.WriteLine("SEM1 conditional receiver helper for/while and count boundaries PASS");
+    }
+}

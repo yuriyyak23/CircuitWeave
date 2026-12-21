@@ -39,7 +39,11 @@ internal static partial class CSharpHlsExactCaptureBindingV1
     private sealed record Interval(DateTimeOffset ObservationStartedUtc, DateTimeOffset EvaluationStartedUtc,
         DateTimeOffset EvaluationFinishedUtc, DateTimeOffset ObservationFinishedUtc, string FileSystemTraceSha256,
         string RuntimeTraceSha256, string ObserverIntervalSha256, string IsolationReceiptSha256,
-        string SourceObservationSha256, string? GeneratorRequestPinsSha256);
+        string SourceObservationSha256, string? GeneratorRequestPinsSha256)
+    {
+        public string? CompilerWitnessSha256 { get; init; }
+        public string? CompilerWitnessKeySha256 { get; init; }
+    }
     private sealed record Raw(string? NodeKey, string Role, string Sha256, long ByteLength);
     private sealed record Statement(string Schema, Challenge Challenge, Interval Interval,
         string BindingSha256, JsonElement Binding, Raw[] Raw, bool SdkClosureComplete, string Admission);
@@ -113,7 +117,11 @@ internal static partial class CSharpHlsExactCaptureBindingV1
         Challenge c = statement.Challenge;
         Interval i = statement.Interval;
         JsonElement binding = statement.Binding;
-        bool inventory = scoped && statement.Schema == "hardwarebridge/execution-evidence/v3";
+        bool witnessed = scoped && statement.Schema == "hardwarebridge/execution-evidence/v4";
+        bool inventory = witnessed || scoped && statement.Schema == "hardwarebridge/execution-evidence/v3";
+        if (witnessed != options.ContainsKey("--compiler-witness-key-sha256") ||
+            witnessed != (i.CompilerWitnessSha256 is not null) || witnessed != (i.CompilerWitnessKeySha256 is not null))
+            throw Invalid("compiler witness profile");
         if ((!inventory && statement.Schema != (scoped ? "hardwarebridge/execution-evidence/v2" : "hardwarebridge/execution-evidence/v1")) ||
             statement is not { SdkClosureComplete: false,
                 Admission: "NotAdmitted", Raw.Length: > 0 and <= 4096 } ||
@@ -211,6 +219,19 @@ internal static partial class CSharpHlsExactCaptureBindingV1
         if (i.GeneratorRequestPinsSha256 != options.GetValueOrDefault("--generator-request-pins-sha256")?.ToLowerInvariant())
             throw Invalid("generator request inventory");
         if (i.GeneratorRequestPinsSha256 is { } generator) Require("generatorRequestPins", generator, limit: 32);
+        CompilerWitnessReader? witness = null;
+        if (witnessed)
+        {
+            string keyPin = options["--compiler-witness-key-sha256"];
+            string digest = i.CompilerWitnessSha256!;
+            if (!Pin(digest) || !Pin(keyPin) || keyPin != i.CompilerWitnessKeySha256 ||
+                keyPin == options.GetValueOrDefault("--generator-attestation-public-key-sha256")?.ToLowerInvariant())
+                throw Invalid("independent compiler witness pins");
+            Require("compilerWitness", digest, limit: 16);
+            witness = new CompilerWitnessReader(ReadPinned(Artifact(digest), digest, 16 * MiB, "compiler witness"),
+                keyPin, c.ObserverKeySha256, Guid.Parse(options["--observer-attempt-id"]), c.NonceSha256,
+                c.BuildRunId, c.CompilerSha256);
+        }
         if (receipt is not { Schema: "hardwarebridge/isolation-receipt/v1", NetworkPolicy: "Deny",
                 FileSystemPolicy: "PinnedReadOnlyInputsPrivateWrites", SourcePolicy: "DenyWrite" } ||
             receipt.BuildRunId != c.BuildRunId || receipt.NonceSha256 != c.NonceSha256 ||
@@ -317,12 +338,14 @@ internal static partial class CSharpHlsExactCaptureBindingV1
             string? imagePath = null;
             JsonElement observedInputs = default;
             JsonElement observedProcess = default;
+            JsonElement witnessObservation = default;
             if (scoped)
             {
                 byte[] observation = ReadPinned(Artifact(observationPin), observationPin, 2 * MiB, "Csc file observation");
                 if (observation.LongLength != observationLength) throw Invalid("observation length");
                 using JsonDocument document = JsonDocument.Parse(observation, new JsonDocumentOptions { AllowDuplicateProperties = false });
                 JsonElement observed = document.RootElement;
+                if (witnessed) witnessObservation = observed.Clone();
                 if (inventory) observedInputs = observed.GetProperty("inputs").Clone();
                 JsonElement run = observed.GetProperty("run");
                 JsonElement child = observed.GetProperty("child");
@@ -376,7 +399,8 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                 if (observedProcess.GetProperty("pid").GetInt32() != generatedReceipt.GetProperty("childPid").GetInt32() ||
                     observedProcess.GetProperty("parentPid").GetInt32() != generatedReceipt.GetProperty("probePid").GetInt32())
                     throw Invalid("generated receipt process pair");
-                CheckGeneratedOutputs(authenticatedSnapshot, node, generatedReceipt, observedInputs);
+                witness?.Match(id, launch.ResponseSha256, witnessObservation, generatedReceipt);
+                CheckGeneratedOutputs(authenticatedSnapshot, node, generatedReceipt, observedInputs, witness);
             }
             JsonElement arguments = generatedReceipt.GetProperty("arguments");
             if (arguments.ValueKind != JsonValueKind.Array || arguments.GetArrayLength() > 8194)
@@ -494,6 +518,7 @@ internal static partial class CSharpHlsExactCaptureBindingV1
             }
             if (lines.ReadLine() is not null) throw Invalid("extra launch records");
         }
+        witness?.Finish();
         if (launches.Count != 0 || cursor != statement.Raw.Length) throw Invalid("unexpected execution records");
         CheckObserverInventory(closure, observer, i);
         DateTimeOffset finishedUtc = DateTimeOffset.UtcNow;

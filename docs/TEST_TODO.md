@@ -828,6 +828,16 @@ Core HEAD при начале `6d669bab84993c283474cd5a6f3b6bbaa16b0bec`. Пол
 
 ## Core/HB · Проверки после локального прохода RepairPlan
 
+### H2/G2 → H3 · execution-evidence/v3
+
+Windows x64, SDK 11.0.101, C/H/HG/HP Release net11.0, TraceEvent 3.0.2. Core `df58b9c4b52e79a07074d2e23bd4d42d7d534061`, HB `7c48d14b224359b2e81e4039e51665707f9e71e4` с изменениями CoreHlsExecutionEvidenceV1 и ScopedExecutionHost/Etw. Для независимого прогона нужны unchanged Actual8080, approved SDK manifest, G1 DLL/MVID, G2 observer key, isolation receipt, challenge, attempt и nonce, pins графа, request, Csc, generator host и raw inventory.
+
+| ID и владелец | Сценарий | Ожидаемый результат | Статус |
+|---|---|---|---|
+| H2/G2 · HB observer и Core | Сопоставить трассу вне EvaluationContext с independently observed resolver и runtime. Удалить Open/Present каталога или Enumerate, заменить live file object, header, process key, пропустить Missing или изменить счётчик потерь. | При потере связи или события отказ. Открытие каталога сверяется по digest membership отдельно от перечисления. Отсутствие доказательства полноты сохраняет Incomplete. | NotRun |
+| H3 · Core/HB | Согласованный v3 и прежние v1/v2. Изменить порядок cscInputs, compilerInput или compilerOutput, argv, PID/creation, байт reference, dependency, внешний response, диапазон ETW. Проверить границы 256 входов, 128 МиБ на узел, 4096 raw, 1 ГиБ и 1 МиБ statement. | Допустимые архивы читаются в диагностике. Подмена, лишние роли, пробел в дочерних чтениях и превышение бюджета отклоняются. | NotRun |
+| H3 → X2 · generator host и Core | Выходы и нулевой выход для root и ссылочного проекта. Подменить signed request, generator identity, hint, длину, hash, набор файлов. Отменить экспорт и отозвать lease перед подписью. | Каждая аттестация соответствует своему узлу. При несовпадении, отмене или stale нет допуска или опубликованного результата. Отсутствие G1/G2 оставляет NotAdmitted. | NotRun |
+
 ### H2/H3 · evaluation-evidence/v1
 
 Core `bb78fcfb106964cf708f0492c8ee48bcc64f6710`, HB `31fdf391885109bc3c5bae6873ee7390d17e9a20` с локальными изменениями HG/H. SDK 11.0.101, Release net11.0, exact SDK manifest, graph SHA, buildRunId, approved observer/runtime/launcher и исходники Actual8080. Значения deployment pins ожидаются от G1/G2.
@@ -875,3 +885,14 @@ Core `b6a060cf5ae0c1509aa8940d49afc6379c143863`, HB `5ac03380d89be64209c98ca8fc5
 | SEM2 | В `CheckpointInvalidJsonChecks.cs` добавлены вложенные synthetic массивы 250000/250001 элементов. `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore --no-build -- --checkpoint-invalid-json` — PASS, exit 0 после сборки A2 выше. Подтверждена классификация guard на внутренней границе codec. | Не является подтверждением archive v1/v2/v3 или полного replay. |
 
 Три субагента прерваны лимитом среды, их незавершённые тестовые изменения проверены и доведены до указанных запусков основным агентом. Межпроектный контракт и production-код не менялись. WinUI не читался, не собирался и не запускался.
+
+## QA · продолжение очереди A2 и SEM1
+
+Редактор QA. Наблюдавшийся Core HEAD `df58b9c4b52e79a07074d2e23bd4d42d7d534061`. Пользовательские изменения сохранены.
+
+| Критерий | Тест и фактический результат | Остаток |
+|---|---|---|
+| SEM1 | Добавлен `tests/CircuitWeave.CWINT06.PublicFrontend.Tests/Sem1ConditionalHelperChecks.cs` с synthetic receiver helpers и циклом for/while. Штатные `ExtractMemoryBir` и `OpenTransactionPlan` допускают fixture; interpreter сверяется с независимым scalar oracle для count 0,1,2,5,10, проверяются два receiver и stall. `dotnet run --project C:/Users/Yuriy/Desktop/CircuitWeave-main/tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -- --sem1-conditional-helpers` — PASS, exit 0. | Проверка не сопоставляет materialized HWIR с interpreter и не закрывает все запрошенные отказы induction. Эти сценарии NotRun, Core frontend QA. |
+| A2 | В `RamVariantPipelineChecks.cs` добавлен вызов full-BIR `RamWritebackSchedule.Create` через reflection на synthetic straight-line state/allocation с записью вне latch. Ожидается InvalidDataException. `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --ram-straight-projection` — PASS, exit 0. | Положительная full projection и численные пределы 1024/1025 и 16384/16385 NotRun. Перенос записи в for-iterator не создал физическую запись в latch. Требуется валидный latch-write fixture, Core architecture QA. |
+
+Первый SEM1 compile получил CS0103 из-за отсутствующего using, исправлено перед финальным запуском. Межпроектный контракт и production не изменялись. WinUI не читался, не собирался и не запускался.

@@ -8,7 +8,7 @@ internal static partial class CSharpHlsExactCaptureBindingV1
     // The caller has already authenticated the request and its generator attestations,
     // and bound the receipt to the compiler invocation for this node.
     private static void CheckGeneratedOutputs(CSharpHlsSnapshotV1 snapshot, JsonElement bindingNode,
-        JsonElement generatedReceipt, JsonElement observedInputs)
+        JsonElement generatedReceipt, JsonElement observedInputs, CompilerWitnessReader? witness)
     {
         string? projectId = bindingNode.GetProperty("projectId").GetString();
         if (projectId == "")
@@ -85,6 +85,7 @@ internal static partial class CSharpHlsExactCaptureBindingV1
         Dictionary<string, CSharpHlsGeneratedSourceV1> expected = new(StringComparer.Ordinal);
         foreach (CSharpHlsGeneratedSourceV1 output in outputs ?? [])
         {
+            witness?.CheckGenerator(output.GeneratorTypeIdentity, output.AnalyzerSha256);
             int split = output.GeneratorTypeIdentity.IndexOf("::", StringComparison.Ordinal);
             if (split <= 0 || split + 2 >= output.GeneratorTypeIdentity.Length ||
                 output.GeneratorTypeIdentity.IndexOfAny(['/', '\\']) >= 0)

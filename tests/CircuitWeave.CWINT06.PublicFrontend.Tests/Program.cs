@@ -1,5 +1,11 @@
 using CircuitWeave.CWINT06.BehavioralMultiResultPrototype;
 
+if (args is ["--sem1-conditional-helpers"])
+{
+    Sem1ConditionalHelperChecks.Run();
+    return;
+}
+
 if (args is ["--ram-straight-projection"])
 {
     await RamVariantPipelineChecks.CheckStraightLineProjection();
