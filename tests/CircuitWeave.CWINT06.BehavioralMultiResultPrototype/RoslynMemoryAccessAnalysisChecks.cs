@@ -164,11 +164,11 @@ internal static class RoslynMemoryAccessAnalysisChecks
             return (bool)probe.Invoke(null, candidateArguments)!;
         }
 
-        Require(!Probe("for (int i = 0; i < limit; i++) { var x = memory[i = i + 1]; }"),
+        Require(!Probe("for (int i = 0; i < 4; i++) { var x = memory[i = i + 1]; }"),
             "Induction analysis accepted a counter mutated by the indexed address.");
-        Require(!Probe("for (int i = 0; i < limit; i += 2) { var x = memory[i]; }"),
+        Require(!Probe("for (int i = 0; i < 4; i += 2) { var x = memory[i]; }"),
             "Induction analysis accepted a non-unit counter update.");
-        Require(!Probe("for (int i = 0; i < limit; i++) { var x = memory[i]; if (limit == 0) break; }"),
+        Require(!Probe("for (int i = 0; i < 4; i++) { var x = memory[i]; if (limit == 0) break; }"),
             "Induction analysis accepted a loop with an early exit.");
 
         static IEnumerable<IOperation> Walk(IOperation operation)
