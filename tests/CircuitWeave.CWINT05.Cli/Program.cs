@@ -13,6 +13,23 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Reflection;
 
+if (args is ["--capability-child"])
+{
+    Environment.ExitCode = await CSharpHlsProduceCommand.RunAsync(["csharp-hls", "produce", "--committed-response-capability"]);
+    return;
+}
+
+if (args is ["--delivery-key-child"])
+{
+    DeliveryPipeChecks.Child();
+    return;
+}
+if (args is ["--delivery-pipe"])
+{
+    DeliveryPipeChecks.Run();
+    return;
+}
+
 if (args is ["--compile-service-checks"])
 {
     CompileServiceChecks.Run();

@@ -1,0 +1,50 @@
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+
+namespace CircuitWeave.Visualization.Publishing;
+
+/// <summary>Bind post-rename recovery to the still-open original proposal.</summary>
+internal static class LinuxPublicationIdentity
+{
+    private const int AtEmptyPath = 0x1000;
+    private const int AtSymlinkNoFollow = 0x100;
+    private const int AtCurrentDirectory = -100;
+    private const uint Required = 0x001 | 0x004 | 0x100 | 0x200; // TYPE, NLINK, INO, SIZE
+
+    [StructLayout(LayoutKind.Explicit, Size = 256)]
+    private struct Stat
+    {
+        [FieldOffset(0)] public uint Mask;
+        [FieldOffset(16)] public uint Links;
+        [FieldOffset(28)] public ushort Mode;
+        [FieldOffset(32)] public ulong Inode;
+        [FieldOffset(40)] public ulong Size;
+        [FieldOffset(136)] public uint DeviceMajor;
+        [FieldOffset(140)] public uint DeviceMinor;
+    }
+
+    [DllImport("libc", EntryPoint = "statx")]
+    private static extern int ReadDescriptor(SafeFileHandle fd, string path, int flags, uint mask, out Stat stat);
+
+    [DllImport("libc", EntryPoint = "statx")]
+    private static extern int ReadPath(int fd, [MarshalAs(UnmanagedType.LPUTF8Str)] string path,
+        int flags, uint mask, out Stat stat);
+
+    internal static void RequireInstalled(FileStream proposal, string pointer, int length)
+    {
+        bool Valid(Stat value) => (value.Mask & Required) == Required && value.Links == 1 &&
+            (value.Mode & 0xf000) == 0x8000 && value.Inode != 0 && value.Size == (ulong)length;
+        try
+        {
+            if (ReadDescriptor(proposal.SafeFileHandle, "", AtEmptyPath, Required, out var source) != 0 ||
+                ReadPath(AtCurrentDirectory, pointer, AtSymlinkNoFollow, Required, out var installed) != 0 ||
+                !Valid(source) || !Valid(installed) || source.DeviceMajor != installed.DeviceMajor ||
+                source.DeviceMinor != installed.DeviceMinor || source.Inode != installed.Inode)
+                throw new InvalidDataException("Installed pointer does not identify the original publication attempt.");
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            throw new InvalidDataException("Publication file identity is unavailable.", ex);
+        }
+    }
+}

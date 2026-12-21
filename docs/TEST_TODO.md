@@ -382,3 +382,19 @@ Core 4cb3a906dcc93ebaf9a6ec1f2e11b905e42afbd8, Studio 2ef8657d5d53f7922f081dff81
 U3 · запрос отдельной сессии QA · NotRun. В профиле v5 с утверждёнными Core CLI и launcher проверить --bind-data-stdin-delivery-v1, точные 32 байта и EOF после дескрипторов, отказ при обрыве и лишнем байте, отсутствие ключа на диске, в argv, окружении, логах и stdin дочерних инструментов. Проверить потерю stdout при committed.v2, отмену, cleanup и отсутствие повторного CAS. Для v2–v4 сохранить прежний stdin и stderr/v1. Профиль v5 без capture не должен включать Project capture.
 
 U3 · QA · NotRun. Для профиля v5 проверить discovery --committed-response-capability до передачи секрета. Старый CLI, неверные лимиты, stderr, лишние байты, truncation или ошибка выхода должны остановить вызов до production produce и CAS. Отмена discovery не должна переходить в CommitUnknown. Профили v2–v4 обходят новый probe.
+
+U3 · QA · NotRun. Для receipt v7 проверить обрыв stdout внутри UTF-8 и перед LF, сохранение и повторное открытие RAM, отдельные SHA-256 префикса и полного ответа. Отказ при конфликте байта, длине 0 или >= длины ответа, stderr/v1, непустом stderr, OutputTruncated, отмене, неверном MAC/manifest и смешении полей v5/v6/v7. Проверить last-good и отсутствие повторного CAS.
+
+U3 · QA · NotRun. Core Linux и WSL на реальном mount публикации. При ошибке File.Move различить исходный файл после rename, прежний файл с теми же байтами и подмену копией во время VerifyAsync. Проверить недоступный statx, лишнюю hard link, symlink, смену inode, отказ чтения, отсутствие повторного CAS и закрытие дескриптора при отмене. На Windows прежний идентичный указатель остаётся неопределённым.
+
+## QA · U3 stdin, discovery и receipt v7 · 21.12.2026
+
+Core 9807283cf53261c8f831c1a2c0bc13add31d4071, Studio e750c359641df17a28bafda25a671a2debc297a8. Проверены рабочие деревья с текущими правками.
+
+| Запрос | Результат |
+|---|---|
+| stdin v5 | PASS для синтетического launcher через [DeliveryLauncherSmoke](../../CircuitWeave-Studio-main/tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/DeliveryLauncherSmoke.cs) и [DeliveryPipeChecks](../tests/CircuitWeave.CWINT05.Cli/DeliveryPipeChecks.cs). Проверены дескрипторы, 32 байта и EOF, отказ на 0/31/33, отсутствие ключа в argv/env, очистка буфера и отсутствие ключа в cleanup. Старый режим stdin проверен на том же mock. |
+| discovery | PASS для отказа Core probe на Windows без Linux. Положительная Linux ветвь, ошибки старого CLI, неверные лимиты, stderr, лишние байты, truncation и отмена до CAS остаются Blocked для полного Host маршрута. Нужны утверждённые Core CLI и launcher, владелец Core/Studio. |
+| receipt v7 | PASS для [HostReceiptV6Smoke](../../CircuitWeave-Studio-main/tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/HostReceiptV6Smoke.cs). Проверены байтовый префикс внутри UTF-8 и перед LF, длины 0/полная/больше полной, SHA префикса и ответа, канал, stderr и смешение v5/v6/v7. Реальное восстановление RAM, конфликт stdout, MAC/manifest при полном admission, OutputTruncated, отмена, last-good и число CAS NotRun. Нужен изолированный маршрут с утверждённым producer, владелец Core/Studio. |
+
+Ключи и дескрипторы в тестах синтетические. Реальный launcher и WSL не запускались. Отсутствие ключа в дочерних инструментах, логах и на диске требует проверки утверждённой поставки. [Команды и ограничения](current/REPAIRPLAN_QA_HANDOFF_20261221.md).

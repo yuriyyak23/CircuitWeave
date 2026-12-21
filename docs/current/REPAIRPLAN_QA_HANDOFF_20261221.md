@@ -177,3 +177,29 @@ dotnet run --project tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smok
 PASS, exit 0. Итоговый первый запуск дал 87 проверок, второй дал 4. Новый файл HostReceiptV6Smoke.cs проверяет синтетические host receipts v5/v6 и обход 4096/4097 элементов с отменой. Ранее первый запуск дал 75 проверок до добавления v6.
 
 Полный CaptureAsync с 512/513 файлами и пропажей файла после хеширования NotRun, нужен утверждённый OpenROAD runtime lock и поставка. Реальные folded export, scalar, packed, scheduled, сохранение и повторное открытие RAM с v6 Blocked до предоставления закреплённого producer, изолированной конфигурации и артефактов. Владелец Studio/EDA для runtime, Core/Studio для handoff. Полная проверка не заменяется проверкой MatchesResponse.
+
+## QA · U3 stdin, discovery и receipt v7 · 21.12.2026
+
+Core 9807283cf53261c8f831c1a2c0bc13add31d4071, Studio e750c359641df17a28bafda25a671a2debc297a8. Выполнены адресные проверки на рабочих деревьях. WinUI исключён.
+
+Из Core
+
+```powershell
+dotnet run --project tests/CircuitWeave.CWINT05.Cli/CircuitWeave.CWINT05.Cli.csproj --no-restore -- --delivery-pipe
+```
+
+PASS, exit 0. Проверены точные 32 байта и EOF, отказ при 0/31/33 байтах. Реальный Core ConsumeDeliveryKey вызван в дочернем процессе с синтетическим stdin. Probe на Windows вернул exit 2 без вывода. Первая параллельная попытка Core завершилась exit 1 без сохранённой диагностики, повтор прошёл. Компиляция сообщила существующие CS8604 и CS8619.
+
+Из Studio
+
+```powershell
+dotnet run --project tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke.csproj -c Release --no-restore
+```
+
+PASS, exit 0, 102 проверки. Реальный WslCgroupProcessRunner проверен с IToolProcessRunner без запуска WSL. Проверены старый stdin и delivery-v1, точная последовательность дескрипторов и ключа, очистка буфера, отсутствие ключа в argv/env и cleanup, отказ на неверной длине. Receipt v7 проверен на синтетических байтах UTF-8 и границах префикса.
+
+### Остаток
+
+Полный профиль v5, положительный Linux discovery, старый CLI и повреждённые ответы discovery, отмена до CAS и обход probe для v2–v4 требуют интеграционного прогона с утверждёнными CLI/launcher. Профиль без capture, отсутствие ключа на диске и у дочерних инструментов, потеря stdout и cleanup на WSL Blocked до предоставления такой поставки. Для v7 реальное сохранение и открытие RAM, конфликт байта, неверный MAC/manifest, OutputTruncated, отмена, last-good и отсутствие повторного CAS NotRun. Владелец Core/Studio предоставляет закреплённый producer, launcher и изолированные входы. Синтетическая проверка MatchesResponse не подтверждает полный admission.
+
+Изменены Core tests/CircuitWeave.CWINT05.Cli/{Program,DeliveryPipeChecks}.cs и Studio tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/{Program,HostReceiptV6Smoke,DeliveryLauncherSmoke}.cs. Production не изменялся в рамках проверки.

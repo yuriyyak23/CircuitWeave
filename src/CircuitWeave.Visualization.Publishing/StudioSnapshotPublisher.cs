@@ -444,13 +444,15 @@ public sealed class StudioSnapshotPublisher(
             cancellationToken.ThrowIfCancellationRequested();
             temporaryManifest = Path.Combine(root.FullName,
                 ".studio-project-" + Guid.NewGuid().ToString("N") + ".tmp");
-            await using (FileStream output = new FileStream(temporaryManifest, FileMode.CreateNew,
-                FileAccess.Write, FileShare.None, 81920, FileOptions.Asynchronous))
-            {
-                await output.WriteAsync(currentManifestBytes, cancellationToken);
-                await output.FlushAsync(cancellationToken);
-                output.Flush(flushToDisk: true);
-            }
+            // Keep the original Linux file description alive across rename. An
+            // identical manifest from a previous attempt is not proof of commit.
+            await using var proposal = new FileStream(temporaryManifest, FileMode.CreateNew,
+                FileAccess.Write, OperatingSystem.IsLinux() ? FileShare.Read | FileShare.Delete : FileShare.None,
+                81920, FileOptions.Asynchronous);
+            await proposal.WriteAsync(currentManifestBytes, cancellationToken);
+            await proposal.FlushAsync(cancellationToken);
+            proposal.Flush(flushToDisk: true);
+            if (!OperatingSystem.IsLinux()) await proposal.DisposeAsync().ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             // A callback or external writer may have changed the pointer while
             // the new snapshot was staged. Never overwrite an unexpected creation.
@@ -469,7 +471,8 @@ public sealed class StudioSnapshotPublisher(
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
                 if (!await ConfirmPointerAfterMoveErrorAsync(root.FullName, current, previousPointer,
-                        currentManifest, currentManifestBytes, receipt.ManifestSha256, error).ConfigureAwait(false))
+                        currentManifest, currentManifestBytes, receipt.ManifestSha256, error,
+                        OperatingSystem.IsLinux() ? proposal : null).ConfigureAwait(false))
                     throw;
             }
             return result;
@@ -510,7 +513,8 @@ public sealed class StudioSnapshotPublisher(
     }
 
     private static async Task<bool> ConfirmPointerAfterMoveErrorAsync(string workspace, string pointer,
-        byte[]? previous, StudioProjectManifest proposed, byte[] proposedBytes, string proposedSha256, Exception moveError)
+        byte[]? previous, StudioProjectManifest proposed, byte[] proposedBytes, string proposedSha256, Exception moveError,
+        FileStream? proposal)
     {
         using var reconciliation = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         string? observedSha256 = null;
@@ -545,17 +549,22 @@ public sealed class StudioSnapshotPublisher(
             if (previous is not null && observed.AsSpan().SequenceEqual(previous))
             {
                 if (!observed.AsSpan().SequenceEqual(proposedBytes)) return false;
-                // An unchanged pointer cannot prove this attempt replaced it.
-                throw new InvalidDataException("The proposed pointer already existed before the interrupted move.");
+                if (proposal is null)
+                    throw new InvalidDataException("The proposed pointer already existed before the interrupted move.");
             }
             if (observed.AsSpan().SequenceEqual(proposedBytes))
             {
+                if (proposal is not null) LinuxPublicationIdentity.RequireInstalled(proposal, pointer, proposedBytes.Length);
                 await StudioCurrentSnapshotIntegrity.VerifyAsync(workspace, proposed, observed, reconciliation.Token)
                     .ConfigureAwait(false);
                 var confirmed = await StudioCurrentSnapshotIntegrity.ReadManifestAsync(pointer, reconciliation.Token)
                     .ConfigureAwait(false);
                 reconciliation.Token.ThrowIfCancellationRequested();
-                if (confirmed.AsSpan().SequenceEqual(proposedBytes)) return true;
+                if (confirmed.AsSpan().SequenceEqual(proposedBytes))
+                {
+                    if (proposal is not null) LinuxPublicationIdentity.RequireInstalled(proposal, pointer, proposedBytes.Length);
+                    return true;
+                }
                 observedSha256 = Sha(confirmed);
             }
             throw new InvalidDataException("Publication pointer differs from the original proposal.");
