@@ -396,7 +396,7 @@ internal static class CSharpHlsRuntimeBindingClosureCommand
         using JsonDocument targetDocument = ParseStrict(targetBytes, "same-run target input capture");
         IReadOnlyDictionary<string, ReadOnlyMemory<byte>> images = ReadTargetInputImageBundle(
             targetDocument.RootElement, runRoot);
-        var pins = new CSharpHlsSameRunTargetInputsPinsV1(
+        CSharpHlsSameRunTargetInputsPinsV1 pins = new CSharpHlsSameRunTargetInputsPinsV1(
             Str(manifest, "runId"), Sha(manifestBytes), manifestBytes.Length,
             Str(projectPin, "sha256"), projectBytes.Length,
             Str(assetsPin, "sha256"), assetsBytes.Length,
@@ -487,7 +487,7 @@ internal static class CSharpHlsRuntimeBindingClosureCommand
                 ShaText(Str(row, "sha256"), "runtime image SHA-256")));
         }
 
-        var pins = new CSharpHlsSameRunTargetInputsPinsV1(Str(manifest, "runId"), Sha(manifestBytes), manifestBytes.Length,
+        CSharpHlsSameRunTargetInputsPinsV1 pins = new CSharpHlsSameRunTargetInputsPinsV1(Str(manifest, "runId"), Sha(manifestBytes), manifestBytes.Length,
             Str(projectPin, "sha256"), projectBytes.Length,
             Str(manifest.GetProperty("projectAssets"), "sha256"), assetsBytes.Length,
             Str(manifest.GetProperty("cscInputs"), "sha256"), cscInputBytes.Length,

@@ -70,7 +70,7 @@ internal static class BehavioralFunctionHwirMaterializer
             return MaterializeAcyclicCfg(boundary, options);
 
         BehavioralFunctionBodyBlock body = boundary.Body.Blocks[0];
-        var ports = new List<HwPortContract>(boundary.Parameters.Count + boundary.Results.Count);
+        List<HwPortContract> ports = new List<HwPortContract>(boundary.Parameters.Count + boundary.Results.Count);
         for (int i = 0; i < boundary.Parameters.Count; i++)
             ports.Add(new HwPortContract(options.OrderedInputPorts[i], HwPortDirection.Input,
                 ToHwirType(boundary.Parameters[i].Type)));
@@ -79,10 +79,10 @@ internal static class BehavioralFunctionHwirMaterializer
 
         string[] portNames = options.OrderedInputPorts.Concat(
             options.OrderedOutputs.Select(output => output.PortName)).ToArray();
-        var nodes = new List<HwNode>();
-        var signalByValue = new Dictionary<string, string>(StringComparer.Ordinal);
-        var typeByValue = new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal);
-        var reservedNodeIds = portNames.ToHashSet(StringComparer.Ordinal);
+        List<HwNode> nodes = new List<HwNode>();
+        Dictionary<string, string> signalByValue = new Dictionary<string, string>(StringComparer.Ordinal);
+        Dictionary<string, BehavioralScalarType> typeByValue = new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal);
+        HashSet<string> reservedNodeIds = portNames.ToHashSet(StringComparer.Ordinal);
         foreach (BehavioralInstruction instruction in body.Instructions)
             reservedNodeIds.Add(instruction.Result);
         foreach (BehavioralHwirOutputBinding binding in options.OrderedOutputs)
@@ -99,7 +99,7 @@ internal static class BehavioralFunctionHwirMaterializer
                     instruction.Result == selector.Value)?.Origin)));
         }
 
-        var contract = new HwHardwareContract(options.SemanticId, HwModuleKind.Combinational, ports,
+        HwHardwareContract contract = new HwHardwareContract(options.SemanticId, HwModuleKind.Combinational, ports,
             options.Timing, Overflow: options.ContractOverflow!.Value,
             Faults: options.ContractFaults!.Value);
         HwModule module = new(options.ModuleId, options.ModuleName, ports, nodes, [], contract,
@@ -172,7 +172,7 @@ internal static class BehavioralFunctionHwirMaterializer
         if (portNames.Distinct(StringComparer.Ordinal).Count() != portNames.Length)
             return "Input and output port names must be unique.";
 
-        var resultNames = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> resultNames = new HashSet<string>(StringComparer.Ordinal);
         foreach (BehavioralInstruction instruction in body.Instructions)
         {
             if (string.IsNullOrWhiteSpace(instruction.Result) || !resultNames.Add(instruction.Result) ||
@@ -180,8 +180,8 @@ internal static class BehavioralFunctionHwirMaterializer
                 return "BIR result IDs must be unique and each instruction type must be supported.";
         }
 
-        var seenArgumentOrdinals = new HashSet<int>();
-        var availableValues = new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal);
+        HashSet<int> seenArgumentOrdinals = new HashSet<int>();
+        Dictionary<string, BehavioralScalarType> availableValues = new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal);
         foreach (BehavioralInstruction instruction in body.Instructions)
         {
             if (instruction.Opcode == BehavioralOpcode.Argument)
@@ -254,11 +254,11 @@ internal static class BehavioralFunctionHwirMaterializer
                 actualType != boundary.Results[binding.ResultOrdinal].Type)
                 return "Result selector does not identify a value of the declared result type.";
         }
-        foreach (var group in boundary.Selectors.GroupBy(selector => selector.Value, StringComparer.Ordinal))
+        foreach (IGrouping<string, BehavioralFunctionResultSelector> group in boundary.Selectors.GroupBy(selector => selector.Value, StringComparer.Ordinal))
             if (group.Count() > 1 && group.Any(selector => !options.OrderedOutputs[selector.ResultOrdinal].AllowAlias))
                 return "Aliased results require explicit opt-in on every ordered output binding.";
 
-        var nodeIds = new HashSet<string>(portNames, StringComparer.Ordinal);
+        HashSet<string> nodeIds = new HashSet<string>(portNames, StringComparer.Ordinal);
         foreach (BehavioralInstruction instruction in body.Instructions)
         {
             if (instruction.Opcode is BehavioralOpcode.Argument or BehavioralOpcode.Copy or BehavioralOpcode.UnaryPlus)
@@ -301,14 +301,14 @@ internal static class BehavioralFunctionHwirMaterializer
             (long)returns.Count * results.Count != selectors.Count)
             return false;
 
-        var returnIds = new HashSet<string?>();
+        HashSet<string?> returnIds = new HashSet<string?>();
         foreach ((string? blockId, _) in returns)
         {
             if (!returnIds.Add(blockId))
                 return false;
         }
 
-        var seen = new HashSet<(string? BlockId, int ResultOrdinal)>();
+        HashSet<(string? BlockId, int ResultOrdinal)> seen = new HashSet<(string? BlockId, int ResultOrdinal)>();
         foreach (BehavioralFunctionResultSelector selector in selectors)
         {
             if (selector.ResultOrdinal < 0 || selector.ResultOrdinal >= results.Count ||
@@ -334,7 +334,7 @@ internal static class BehavioralFunctionHwirMaterializer
         if (boundary.Parameters.Select((parameter, ordinal) => parameter.Ordinal == ordinal &&
                 IsSupportedScalarType(parameter.Type)).Any(isValid => !isValid))
             return "Parameter ordinals or scalar types are unsupported.";
-        var returnBlocks = orderedBlocks.Where(block => block.TerminatorKind == BehavioralTerminatorKind.Return)
+        Dictionary<string, BehavioralFunctionBodyBlock> returnBlocks = orderedBlocks.Where(block => block.TerminatorKind == BehavioralTerminatorKind.Return)
             .ToDictionary(block => block.Id, StringComparer.Ordinal);
         if (returnBlocks.Count == 0 || returnBlocks.Values.Any(block => block.ReturnValues.Count != boundary.Results.Count ||
                 block.ReturnValues.Any(string.IsNullOrWhiteSpace)))
@@ -355,14 +355,14 @@ internal static class BehavioralFunctionHwirMaterializer
 
         string[] portNames = options.OrderedInputPorts.Concat(options.OrderedOutputs.Select(output => output.PortName))
             .ToArray();
-        var allValueTypes = new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal);
-        var availableAtBlockExit = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
-        var seenArgumentOrdinals = new HashSet<int>();
+        Dictionary<string, BehavioralScalarType> allValueTypes = new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal);
+        Dictionary<string, HashSet<string>> availableAtBlockExit = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        HashSet<int> seenArgumentOrdinals = new HashSet<int>();
         foreach (BehavioralHwirOutputBinding output in options.OrderedOutputs)
             if (output.DriveNodeId == output.PortName || portNames.Contains(output.DriveNodeId, StringComparer.Ordinal))
                 return "Output drive ID collides with an input or output port.";
         foreach (BehavioralFunctionBodyBlock block in returnBlocks.Values)
-            foreach (var group in block.ReturnValues.Select((value, ordinal) => (value, ordinal))
+            foreach (IGrouping<string, (string value, int ordinal)> group in block.ReturnValues.Select((value, ordinal) => (value, ordinal))
                          .GroupBy(item => item.value, StringComparer.Ordinal))
                 if (group.Count() > 1 && group.Any(item => !options.OrderedOutputs[item.ordinal].AllowAlias))
                     return "Aliased results require explicit opt-in on every ordered output binding at each return site.";
@@ -479,17 +479,17 @@ internal static class BehavioralFunctionHwirMaterializer
                 out Dictionary<string, string[]> predecessors, out string? refusal))
             return BehavioralFunctionHwirMaterializationResult.Refuse(refusal ?? "CFG is not acyclic.");
 
-        var ports = new List<HwPortContract>(boundary.Parameters.Count + boundary.Results.Count);
+        List<HwPortContract> ports = new List<HwPortContract>(boundary.Parameters.Count + boundary.Results.Count);
         for (int i = 0; i < boundary.Parameters.Count; i++)
             ports.Add(new HwPortContract(options.OrderedInputPorts[i], HwPortDirection.Input,
                 ToHwirType(boundary.Parameters[i].Type)));
         foreach (BehavioralHwirOutputBinding output in options.OrderedOutputs)
             ports.Add(new HwPortContract(output.PortName, HwPortDirection.Output, output.Type));
 
-        var nodes = new List<HwNode>();
-        var signalByValue = new Dictionary<string, string>(StringComparer.Ordinal);
-        var typeByValue = new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal);
-        var reserved = ports.Select(port => port.Name).ToHashSet(StringComparer.Ordinal);
+        List<HwNode> nodes = new List<HwNode>();
+        Dictionary<string, string> signalByValue = new Dictionary<string, string>(StringComparer.Ordinal);
+        Dictionary<string, BehavioralScalarType> typeByValue = new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal);
+        HashSet<string> reserved = ports.Select(port => port.Name).ToHashSet(StringComparer.Ordinal);
         foreach (BehavioralFunctionBodyBlock block in orderedBlocks)
         {
             foreach (BehavioralInstruction instruction in block.Instructions)
@@ -519,10 +519,10 @@ internal static class BehavioralFunctionHwirMaterializer
             return id;
         }
 
-        var blockOrder = orderedBlocks.Select((block, ordinal) => (block.Id, ordinal))
+        Dictionary<string, int> blockOrder = orderedBlocks.Select((block, ordinal) => (block.Id, ordinal))
             .ToDictionary(item => item.Id, item => item.ordinal, StringComparer.Ordinal);
-        var edgeGuard = new Dictionary<(string From, string To), string>();
-        var returnValues = new List<(string Guard, string[] Values, string[] OriginValues)>();
+        Dictionary<(string From, string To), string> edgeGuard = new Dictionary<(string From, string To), string>();
+        List<(string Guard, string[] Values, string[] OriginValues)> returnValues = new List<(string Guard, string[] Values, string[] OriginValues)>();
 
         foreach (BehavioralFunctionBodyBlock block in orderedBlocks)
         {
@@ -543,7 +543,7 @@ internal static class BehavioralFunctionHwirMaterializer
             foreach (BehavioralBlockArgument argument in boundary.Body.BlockArguments
                          .Where(argument => argument.BlockId == block.Id))
             {
-                var incoming = orderedPreds.Select(predecessor =>
+                (string Guard, string Value)[] incoming = orderedPreds.Select(predecessor =>
                     (Guard: edgeGuard[(predecessor, block.Id)],
                         Value: signalByValue[argument.IncomingByPredecessor[predecessor]])).ToArray();
                 string selected = incoming[0].Value;
@@ -598,7 +598,7 @@ internal static class BehavioralFunctionHwirMaterializer
                 OriginFor(returnValues[0].OriginValues[resultOrdinal])));
         }
 
-        var contract = new HwHardwareContract(options.SemanticId, HwModuleKind.Combinational, ports,
+        HwHardwareContract contract = new HwHardwareContract(options.SemanticId, HwModuleKind.Combinational, ports,
             options.Timing, Overflow: options.ContractOverflow!.Value,
             Faults: options.ContractFaults!.Value);
         HwModule module = new(options.ModuleId, options.ModuleName, ports, nodes, [], contract,
@@ -670,7 +670,7 @@ internal static class BehavioralFunctionHwirMaterializer
         out Dictionary<string, string[]> predecessors, out string? refusal)
     {
         orderedBlocks = [];
-        var predecessorMap = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        Dictionary<string, string[]> predecessorMap = new Dictionary<string, string[]>(StringComparer.Ordinal);
         predecessors = predecessorMap;
         refusal = null;
         if (body.Blocks.Count < 2 || string.IsNullOrWhiteSpace(body.EntryBlock) ||
@@ -680,7 +680,7 @@ internal static class BehavioralFunctionHwirMaterializer
             refusal = "CFG must contain uniquely identified blocks and at least one control-flow edge.";
             return false;
         }
-        var byId = body.Blocks.ToDictionary(block => block.Id, StringComparer.Ordinal);
+        Dictionary<string, BehavioralFunctionBodyBlock> byId = body.Blocks.ToDictionary(block => block.Id, StringComparer.Ordinal);
         if (!byId.ContainsKey(body.EntryBlock))
         {
             refusal = "CFG entry block does not exist.";
@@ -723,11 +723,11 @@ internal static class BehavioralFunctionHwirMaterializer
             refusal = "CFG entry/predecessor topology is malformed or contains an unreachable root.";
             return false;
         }
-        var remaining = body.Blocks.ToDictionary(block => block.Id, block => predecessorMap[block.Id].Length,
+        Dictionary<string, int> remaining = body.Blocks.ToDictionary(block => block.Id, block => predecessorMap[block.Id].Length,
             StringComparer.Ordinal);
-        var queue = new Queue<BehavioralFunctionBodyBlock>();
+        Queue<BehavioralFunctionBodyBlock> queue = new Queue<BehavioralFunctionBodyBlock>();
         queue.Enqueue(byId[body.EntryBlock]);
-        var sorted = new List<BehavioralFunctionBodyBlock>(body.Blocks.Count);
+        List<BehavioralFunctionBodyBlock> sorted = new List<BehavioralFunctionBodyBlock>(body.Blocks.Count);
         while (queue.TryDequeue(out BehavioralFunctionBodyBlock? block))
         {
             sorted.Add(block);
@@ -986,7 +986,7 @@ internal static class BehavioralFunctionHwirMaterializer
 
     private static string ToBitPattern(BigInteger bits, int width)
     {
-        var chars = new char[width];
+        char[] chars = new char[width];
         for (int bit = width - 1, index = 0; bit >= 0; bit--, index++)
             chars[index] = (bits & (BigInteger.One << bit)) == BigInteger.Zero ? '0' : '1';
         return new string(chars);

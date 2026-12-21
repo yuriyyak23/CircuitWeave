@@ -3,6 +3,7 @@ using CircuitWeave.Contracts;
 using CircuitWeave.Frontend;
 using CircuitWeave.Frontend.Roslyn;
 using CircuitWeave.HWIR;
+using CircuitWeave.Orchestration;
 using CircuitWeave.Verification.Scheduling;
 
 namespace CircuitWeave.Cli;
@@ -49,7 +50,7 @@ public static class ScheduledHardwareMaterializer
     internal static HwValidationResult Emit(ScheduledDatapathV1 plan, HwDesign design,
         HwSequentialClockIntent clock, string semanticId, bool singleStage, CancellationToken cancellationToken)
     {
-        var physical = new Orchestration.FixedPipelinePlan(plan.ProblemDigest, plan.LatencyCycles,
+        FixedPipelinePlan physical = new Orchestration.FixedPipelinePlan(plan.ProblemDigest, plan.LatencyCycles,
             plan.Operations, plan.Constants,
             [.. plan.Registers.Select(r => new Orchestration.PipelineRegister(r.SourceValue, r.Boundary, r.Register))],
             plan.Output, plan.OperationCycles)
@@ -73,15 +74,15 @@ public static class ScheduledHardwareMaterializer
             throw new InvalidDataException("A single rising clock, synchronous reset, enable and explicit semantic ID are required.");
 
         // Resolve once. Never trust a caller-supplied stage list, projected graph or hardware candidate.
-        var source = frontend.ProjectStraightLineSchedule(request, binding, cancellationToken);
+        BehavioralScheduleProjectionResult source = frontend.ProjectStraightLineSchedule(request, binding, cancellationToken);
         if (source.Candidate is not { Modules: [var module] } design ||
             module.Contract is not { Kind: HwModuleKind.Combinational, Faults: HwFaultSemantics.None } ||
             module.Origin is null || module.Instances.Count != 0 || source.Projection is null)
             throw new InvalidDataException(source.Refusal ?? "Expected a projected pure combinational design.");
-        var built = ScheduleProblemBuilder.BuildStraightLinePure(source.Projection, clock.ClockPort,
+        ScheduleProblemBuildResult built = ScheduleProblemBuilder.BuildStraightLinePure(source.Projection, clock.ClockPort,
             periodPicoseconds, timing, resources);
         if (built.Problem is not { } problem) throw new InvalidDataException(built.Refusal ?? "Missing schedule problem.");
-        var names = module.Ports.Select(p => p.Name).Concat(module.Nodes.Select(n => n.Id))
+        HashSet<string> names = module.Ports.Select(p => p.Name).Concat(module.Nodes.Select(n => n.Id))
             .ToHashSet(StringComparer.Ordinal);
         if (new[] { clock.ClockPort, reset.Signal, enable }.Any(id => string.IsNullOrWhiteSpace(id) || !names.Add(id)))
             throw new InvalidDataException("Control names must be distinct.");

@@ -1363,7 +1363,7 @@ public static class CSharpHlsProjectCaptureV1
         IReadOnlyList<CSharpHlsProjectNodeSnapshotV1> captureProjectReferences = useV3Capture
             ? capturedProjectReferences.Select(NormalizeCompilerModes).ToArray()
             : capturedProjectReferences.Select(ClearCompilerModes).ToArray();
-        var snapshot = new CSharpHlsSnapshotV1("ProjectEvaluated", assemblyName, sources[0].Path,
+        CSharpHlsSnapshotV1 snapshot = new CSharpHlsSnapshotV1("ProjectEvaluated", assemblyName, sources[0].Path,
             sources, references, evaluation.Defines, projectRoot, targetFramework, projectSha256,
             compileItemMode, captureProjectReferences, GeneratorInputs: generatorInputs,
             NullableMode: useV3Capture ? nullableMode : null,
@@ -2403,7 +2403,7 @@ public static class CSharpHlsProjectCaptureV1
         foreach (string directory in sdkAnalyzerDirectories.Order(PathComparer))
         {
             EnsureNoReparse(directory);
-            var enumeration = new EnumerationOptions
+            EnumerationOptions enumeration = new EnumerationOptions
             {
                 RecurseSubdirectories = true,
                 AttributesToSkip = FileAttributes.ReparsePoint,
@@ -2439,7 +2439,7 @@ public static class CSharpHlsProjectCaptureV1
         foreach (string directory in projectAnalyzerDirectories.Order(PathComparer))
         {
             EnsureNoReparse(directory);
-            var enumeration = new EnumerationOptions
+            EnumerationOptions enumeration = new EnumerationOptions
             {
                 RecurseSubdirectories = true,
                 AttributesToSkip = FileAttributes.ReparsePoint,
@@ -2479,7 +2479,7 @@ public static class CSharpHlsProjectCaptureV1
 
     private static byte[] ReadCaptureFile(string path, long maximum, bool allowEmpty = false)
     {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         long length = stream.Length;
         if (length < (allowEmpty ? 0 : 1) || length > maximum)
             throw new InvalidDataException("Capture input is outside its byte budget: " + path);
@@ -2489,7 +2489,7 @@ public static class CSharpHlsProjectCaptureV1
     private static byte[] ReadArchiveAsset(ZipArchiveEntry entry)
     {
         // Call sites enforce the narrower per-kind limit before opening the entry.
-        using var stream = entry.Open();
+        using Stream stream = entry.Open();
         return ReadExactAsset(stream, entry.Length);
     }
 
@@ -2674,7 +2674,7 @@ public static class CSharpHlsProjectCaptureV1
         EnsureNoReparse(path);
         // Initial admission already enforced the per-kind size and empty-file
         // rules. A zero-byte generator input must still match its original pin.
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+        using FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
             65536, FileOptions.SequentialScan);
         long length = stream.Length;
         if (length > 64L * 1024 * 1024 ||

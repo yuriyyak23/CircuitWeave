@@ -1,5 +1,6 @@
 using CircuitWeave.Bindings;
 using CircuitWeave.Contracts;
+using CircuitWeave.Frontend.Roslyn.Behavioral;
 using CircuitWeave.HWIR;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -33,8 +34,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
             source.SourceDigest is not { Length: 64 })
             return new(HwBoundedRamPreflightStatus.Refused, 0, 0, 0, 0, 0, 0, [], null,
                 [new("CW-RAM-010", HwDiagnosticSeverity.Error, "Missing source pin or bounded initial RAM image.")]);
-        var region = new HwMemoryRegionV1(intent.MemoryNodeId, (ulong)intent.InitialBytes.Length);
-        var report = AnalyzeMemorySsa(source, parameterOrdinal, region,
+        HwMemoryRegionV1 region = new HwMemoryRegionV1(intent.MemoryNodeId, (ulong)intent.InitialBytes.Length);
+        SourceMemorySsaReportV1 report = AnalyzeMemorySsa(source, parameterOrdinal, region,
             new(region.Id + ".whole", region.Id, 0, region.Extent), cancellationToken);
         if (!report.Analysis.Accepted || report.SymbolDigest is null || report.ParameterSymbol is null)
             return new(HwBoundedRamPreflightStatus.Refused, 0, 0, 0, 0, 0, 0, [], null,
@@ -48,7 +49,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
         int parameterOrdinal, HwMemoryRegionV1 region, HwMemoryViewV1 view,
         CancellationToken cancellationToken = default)
     {
-        var report = AnalyzeMemorySsa(source, parameterOrdinal, region, view, cancellationToken);
+        SourceMemorySsaReportV1 report = AnalyzeMemorySsa(source, parameterOrdinal, region, view, cancellationToken);
         if (!report.Analysis.Accepted)
             return new(report.SymbolDigest, [], new([], report.Analysis.Diagnostics));
         if (report.Blocks is not [var block])
@@ -77,12 +78,12 @@ public sealed partial class BoundedRoslynHardwareFrontend
 
         try
         {
-            var owner = inputs.CompileSourceNodes(cancellationToken).SingleOrDefault(node =>
+            RoslynProjectCompilationNode? owner = inputs.CompileSourceNodes(cancellationToken).SingleOrDefault(node =>
                 node.Compilation.AssemblyName == source.Assembly && node.PinnedTrees.ContainsKey(source.Path));
             if (owner is null || owner.Compilation.GetDiagnostics(cancellationToken)
                 .Any(d => d.Severity == DiagnosticSeverity.Error))
                 return Refuse("Memory analysis requires one compilable pinned owner.");
-            var exact = new RoslynHardwareSymbolResolver().ResolveWithEvidence(owner.Compilation, source);
+            ExactRoslynMethodResolution exact = new RoslynHardwareSymbolResolver().ResolveWithEvidence(owner.Compilation, source);
             return AnalyzeResolvedMemory(exact, owner.Compilation, parameterOrdinal, region, view, cancellationToken);
         }
         catch (Exception exception) when (exception is RoslynHardwareResolutionException or
@@ -99,16 +100,16 @@ public sealed partial class BoundedRoslynHardwareFrontend
         CancellationToken token, out int extent, IOperation? update = null)
     {
         extent = 0;
-        var local = address.Local;
+        ILocalSymbol local = address.Local;
         if (local.Type.SpecialType != SpecialType.System_Int32 || local.RefKind != RefKind.None)
             return false;
         static IEnumerable<IOperation> Walk(IOperation op)
         {
             yield return op;
-            foreach (var child in op.ChildOperations)
-                foreach (var nested in Walk(child)) yield return nested;
+            foreach (IOperation child in op.ChildOperations)
+                foreach (IOperation nested in Walk(child)) yield return nested;
         }
-        var edges = blocks.SelectMany(b => new[] { b.FallThroughSuccessor, b.ConditionalSuccessor }
+        (BasicBlock From, ControlFlowBranch Edge)[] edges = blocks.SelectMany(b => new[] { b.FallThroughSuccessor, b.ConditionalSuccessor }
             .Where(e => e?.Destination is { } d && d.Ordinal <= b.Ordinal)
             .Select(e => (From: b, Edge: e!)))
             .Where(e => Behavioral.TransactionFsmBir.Comparison(e.Edge.Destination?.BranchValue)
@@ -121,11 +122,11 @@ public sealed partial class BoundedRoslynHardwareFrontend
             edges[0].Edge.Destination is not { } header ||
             Behavioral.TransactionFsmBir.Comparison(header.BranchValue) is not { Counter: ILocalReferenceOperation counter } roles ||
             !SymbolEqualityComparer.Default.Equals(counter.Local, local)) return false;
-        var pre = header.Predecessors.Where(p => !edges.Any(e => e.From == p.Source)).ToArray();
+        ControlFlowBranch[] pre = header.Predecessors.Where(p => !edges.Any(e => e.From == p.Source)).ToArray();
         if (pre is not [var predecessor]) return false;
         bool Same(IOperation op) => op is ILocalReferenceOperation r &&
             SymbolEqualityComparer.Default.Equals(r.Local, local);
-        foreach (var reference in blocks.SelectMany(b => b.Operations.SelectMany(Walk)
+        foreach (IOperation? reference in blocks.SelectMany(b => b.Operations.SelectMany(Walk)
             .Concat(b.BranchValue is { } branch ? Walk(branch) : [])).Where(Same))
         {
             // Ref arguments, captures and ref assignments can mutate the counter
@@ -134,7 +135,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 reference.Parent is IArgumentOperation { Parameter.RefKind: not RefKind.None } ||
                 reference.Parent is ISimpleAssignmentOperation { IsRef: true }) return false;
         }
-        var writes = blocks.SelectMany(b => b.Operations.SelectMany(Walk).Where(op =>
+        (BasicBlock Block, IOperation Op)[] writes = blocks.SelectMany(b => b.Operations.SelectMany(Walk).Where(op =>
             op is IAssignmentOperation a && Same(a.Target) ||
             op is IIncrementOrDecrementOperation inc && Same(inc.Target) ||
             op is IVariableDeclaratorOperation decl && SymbolEqualityComparer.Default.Equals(decl.Symbol, local))
@@ -145,24 +146,24 @@ public sealed partial class BoundedRoslynHardwareFrontend
             ISimpleAssignmentOperation a when a.Value.ConstantValue is { HasValue: true, Value: int n } => n,
             _ => -1
         };
-        var init = writes.Where(w => w.Block == predecessor.Source && Initial(w.Op) >= 0).ToArray();
-        var steps = edges.Select(edge => writes.Where(w => w.Block == edge.From &&
+        (BasicBlock Block, IOperation Op)[] init = writes.Where(w => w.Block == predecessor.Source && Initial(w.Op) >= 0).ToArray();
+        (BasicBlock Block, IOperation Op)[][] steps = edges.Select(edge => writes.Where(w => w.Block == edge.From &&
             Behavioral.TransactionFsmBir.SignedStride(w.Op, local) != 0 &&
             w.Op.Parent is IExpressionStatementOperation).ToArray()).ToArray();
         if (init is not [var initial] || steps.Any(row => row.Length != 1) ||
             writes.Length != 1 + edges.Length ||
             steps.Select(row => Behavioral.TransactionFsmBir.SignedStride(row[0].Op, local)).Distinct().Count() != 1)
             return false;
-        var step = steps[0][0];
+        (BasicBlock Block, IOperation Op) step = steps[0][0];
         if (update is not null && !steps.Any(row => update.Syntax.SyntaxTree == row[0].Op.Syntax.SyntaxTree &&
             update.Syntax.Span == row[0].Op.Syntax.Span)) return false;
-        var addressBlock = blocks.FirstOrDefault(b => b.Operations.SelectMany(Walk)
+        BasicBlock? addressBlock = blocks.FirstOrDefault(b => b.Operations.SelectMany(Walk)
             .Concat(b.BranchValue is { } branch ? Walk(branch) : []).Any(op =>
                 op.Syntax.SyntaxTree == address.Syntax.SyntaxTree && op.Syntax.Span == address.Syntax.Span));
         if (addressBlock is null) return false;
         // Roslyn may coalesce the body and the latch. A standalone update
         // is itself being checked here, or the address must precede it.
-        var sameBlockStep = steps.Select(row => row[0]).Where(row => row.Block == addressBlock).ToArray();
+        (BasicBlock Block, IOperation Op)[] sameBlockStep = steps.Select(row => row[0]).Where(row => row.Block == addressBlock).ToArray();
         if (sameBlockStep is [var blockStep] && update is null &&
             !addressBlock.Operations.TakeWhile(op => !ReferenceEquals(op, blockStep.Op.Parent))
                 .SelectMany(Walk).Any(op => ReferenceEquals(op, address))) return false;
@@ -172,26 +173,26 @@ public sealed partial class BoundedRoslynHardwareFrontend
         if (header.BranchValue is not { } predicate ||
             Behavioral.TransactionFsmBir.Comparison(predicate) is null) return false;
         // Determine the comparison's true destination using Roslyn's condition polarity.
-        var trueEdge = header.ConditionKind == ControlFlowConditionKind.WhenTrue
+        ControlFlowBranch? trueEdge = header.ConditionKind == ControlFlowConditionKind.WhenTrue
             ? header.ConditionalSuccessor : header.FallThroughSuccessor;
         if (trueEdge?.Destination is not { } trueBlock ||
             trueBlock.Ordinal <= header.Ordinal || addressBlock.Ordinal <= header.Ordinal ||
             addressBlock.Ordinal > edges.Max(e => e.From.Ordinal)) return false;
-        var reachable = new HashSet<BasicBlock>();
-        var pending = new Stack<BasicBlock>();
+        HashSet<BasicBlock> reachable = new HashSet<BasicBlock>();
+        Stack<BasicBlock> pending = new Stack<BasicBlock>();
         pending.Push(blocks[0]);
         // The forward exit of a conditional latch sees the updated counter.
         // Its old in-body range becomes valid again only after the next test.
-        foreach (var edge in edges)
-            foreach (var successor in new[] { edge.From.FallThroughSuccessor, edge.From.ConditionalSuccessor })
+        foreach ((BasicBlock From, ControlFlowBranch Edge) edge in edges)
+            foreach (ControlFlowBranch? successor in new[] { edge.From.FallThroughSuccessor, edge.From.ConditionalSuccessor })
                 if (successor?.Destination is { Kind: BasicBlockKind.Block } exit && exit != header)
                     pending.Push(exit);
-        while (pending.TryPop(out var current))
+        while (pending.TryPop(out BasicBlock? current))
         {
             token.ThrowIfCancellationRequested();
             if (!reachable.Add(current)) continue;
             if (current == addressBlock) return false;
-            foreach (var successor in new[] { current.FallThroughSuccessor, current.ConditionalSuccessor })
+            foreach (ControlFlowBranch? successor in new[] { current.FallThroughSuccessor, current.ConditionalSuccessor })
             {
                 if (successor is null || current == header && successor == trueEdge) continue;
                 if (successor.Destination is { Kind: BasicBlockKind.Block } destination)
@@ -203,7 +204,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
         int stride = Behavioral.TransactionFsmBir.SignedStride(step.Op, local);
         if ((stride < 0) != roles.Descending) return false;
         int limit = Behavioral.TransactionFsmBir.SourceLimit(blocks, header, token);
-        var range = RamInductionRange.FromComparison(Initial(initial.Op), stride, limit, roles.Inclusive);
+        RamInductionRange range = RamInductionRange.FromComparison(Initial(initial.Op), stride, limit, roles.Inclusive);
         if (range.Trips(blocks.Length) == 0) return false;
         extent = range.RequiredElements(blocks.Length);
         return true;
@@ -238,7 +239,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
         static SourceMemorySsaReportV1 Refuse(string message) => RefuseMemory(message);
         try
         {
-            var method = forwardedCall?.TargetMethod ?? exact.Method;
+            IMethodSymbol method = forwardedCall?.TargetMethod ?? exact.Method;
             if (!method.IsStatic || method.IsAsync || method.IsExtern || method.IsGenericMethod ||
                 method.IsVirtual || method.IsOverride || method.IsAbstract || method.ReturnsByRef || method.ReturnsByRefReadonly ||
                 parameterOrdinal < 0 || parameterOrdinal >= method.Parameters.Length ||
@@ -279,7 +280,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
             // If the first executable block is a loop header, keep the real
             // entry edge distinct from the latch. Preserve existing DAG IDs.
             bool explicitEntry = first.Predecessors.Length > 1;
-            var exiting = new HashSet<BasicBlock>();
+            HashSet<BasicBlock> exiting = new HashSet<BasicBlock>();
             Dictionary<BasicBlock, string> ids = sourceBlocks.ToDictionary(block => block,
                 block => !explicitEntry && ReferenceEquals(block, first) ? "entry" : "b" + block.Ordinal.ToString(System.Globalization.CultureInfo.InvariantCulture));
             Dictionary<BasicBlock, HashSet<BasicBlock>> predecessors = sourceBlocks.ToDictionary(block => block,
@@ -316,20 +317,20 @@ public sealed partial class BoundedRoslynHardwareFrontend
             if (sourceBlocks.Length + (explicitEntry ? 1 : 0) + (explicitExit ? 1 : 0) > 64)
                 return Refuse("The explicit memory CFG exceeds its block budget.");
             if (explicitEntry) blocks.Add(new("entry", [], [ids[first]], []));
-            var localMasks = LocalIndexMasks(sourceBlocks, first, successors, cancellationToken);
+            Dictionary<IOperation, uint> localMasks = LocalIndexMasks(sourceBlocks, first, successors, cancellationToken);
             int budget = 8192;
             foreach (BasicBlock block in sourceBlocks)
             {
-                var accesses = new List<HwMemoryAccessV1>();
-                var invocation = new Behavioral.TransactionInvocationPath();
-                using var tailFrame = forwardedCall is null ? null : invocation.Enter(forwardedCall);
+                List<HwMemoryAccessV1> accesses = new List<HwMemoryAccessV1>();
+                TransactionInvocationPath invocation = new Behavioral.TransactionInvocationPath();
+                using IDisposable? tailFrame = forwardedCall is null ? null : invocation.Enter(forwardedCall);
                 // A helper's array formals denote the caller's storage. In particular, two
                 // formals may resolve to the same root parameter and must share its SSA bank.
-                var arrayBindings = new Dictionary<IParameterSymbol, IParameterSymbol>(SymbolEqualityComparer.Default);
-                var scalarActuals = new Dictionary<IParameterSymbol, IOperation>(SymbolEqualityComparer.Default);
-                var activeHelpers = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
-                var memoryLocals = new Dictionary<ILocalSymbol, IParameterSymbol>(SymbolEqualityComparer.Default);
-                var choices = new Dictionary<ISymbol, Behavioral.TransactionStorageIdentity.Choice>(SymbolEqualityComparer.Default);
+                Dictionary<IParameterSymbol, IParameterSymbol> arrayBindings = new Dictionary<IParameterSymbol, IParameterSymbol>(SymbolEqualityComparer.Default);
+                Dictionary<IParameterSymbol, IOperation> scalarActuals = new Dictionary<IParameterSymbol, IOperation>(SymbolEqualityComparer.Default);
+                HashSet<IMethodSymbol> activeHelpers = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+                Dictionary<ILocalSymbol, IParameterSymbol> memoryLocals = new Dictionary<ILocalSymbol, IParameterSymbol>(SymbolEqualityComparer.Default);
+                Dictionary<ISymbol, TransactionStorageIdentity.Choice> choices = new Dictionary<ISymbol, Behavioral.TransactionStorageIdentity.Choice>(SymbolEqualityComparer.Default);
                 IParameterSymbol? RootArray(IOperation operation) =>
                     Behavioral.TransactionStorageIdentity.StripIdentity(operation) is ILocalReferenceOperation local && receivers?.IsView(local.Local) == true
                         ? receivers.Backing(local)
@@ -352,13 +353,13 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         (address, reference) = (property.Arguments[0].Value, binding.Array);
                     }
                     else return false;
-                    var root = RootArray(reference);
+                    IParameterSymbol? root = RootArray(reference);
                     if (root is null)
                     {
                         if (ResolveView(reference) is not { } choice)
                             return false;
-                        var left = Behavioral.TransactionStorageIdentity.Compare(choice.Yes, memory, admittedMemoryParameters);
-                        var right = Behavioral.TransactionStorageIdentity.Compare(choice.No, memory, admittedMemoryParameters);
+                        TransactionStorageIdentity.Relation left = Behavioral.TransactionStorageIdentity.Compare(choice.Yes, memory, admittedMemoryParameters);
+                        TransactionStorageIdentity.Relation right = Behavioral.TransactionStorageIdentity.Compare(choice.No, memory, admittedMemoryParameters);
                         if (left == Behavioral.TransactionStorageIdentity.Relation.MayAlias ||
                             right == Behavioral.TransactionStorageIdentity.Relation.MayAlias) return false;
                         if (left == Behavioral.TransactionStorageIdentity.Relation.Disjoint &&
@@ -374,9 +375,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     }
                     // A by-value formal carries the range proven at its caller's evaluation site.
                     IOperation boundedAddress = address;
-                    var seen = new HashSet<IParameterSymbol>(SymbolEqualityComparer.Default);
+                    HashSet<IParameterSymbol> seen = new HashSet<IParameterSymbol>(SymbolEqualityComparer.Default);
                     while (boundedAddress is IParameterReferenceOperation parameter &&
-                        seen.Add(parameter.Parameter) && scalarActuals.TryGetValue(parameter.Parameter, out var actual))
+                        seen.Add(parameter.Parameter) && scalarActuals.TryGetValue(parameter.Parameter, out IOperation? actual))
                         boundedAddress = actual;
                     if (accesses.Count >= 512) return false;
                     ulong offset = 0, length = 1;
@@ -386,14 +387,14 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         offset = (ulong)index;
                     }
                     else if (receivers is not null && boundedAddress is ILocalReferenceOperation counter &&
-                             receivers.TryInductionRange(counter.Local, out var range))
+                             receivers.TryInductionRange(counter.Local, out (int First, int End) range))
                     {
                         if (range.First < 0 || (ulong)range.End > view.Extent) return false;
                         offset = (ulong)range.First;
                         length = (ulong)(range.End - range.First);
                     }
                     else if (receivers is not null && TrySliceRange(boundedAddress, receivers, view.Extent,
-                                 out var sliceOffset, out var sliceLength))
+                                 out ulong sliceOffset, out ulong sliceLength))
                     {
                         offset = sliceOffset;
                         length = sliceLength;
@@ -402,10 +403,10 @@ public sealed partial class BoundedRoslynHardwareFrontend
                              possible <= int.MaxValue && possible < view.Extent)
                         length = (ulong)possible + 1;
                     else if (receivers is not null && boundedAddress is ILocalReferenceOperation induction &&
-                        TryInductionExtent(compilation, sourceBlocks, induction, cancellationToken, out var bound) &&
+                        TryInductionExtent(compilation, sourceBlocks, induction, cancellationToken, out int bound) &&
                         (ulong)bound <= view.Extent)
                         length = (ulong)bound;
-                    else if (TryMaskedAddress(boundedAddress, view.Extent, out _, out var mask, allowExpression: true))
+                    else if (TryMaskedAddress(boundedAddress, view.Extent, out _, out int mask, allowExpression: true))
                         length = (ulong)mask + 1;
                     else return false;
                     if (span is not null)
@@ -562,17 +563,17 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     if (receivers is null || depth > 64 || activeHelpers.Count >= 8 ||
                         activeHelpers.Contains(call.TargetMethod))
                         return false;
-                    var bindingEdge = receivers.BindCall(call);
-                    var arrays = new List<IParameterSymbol>();
-                    var scalars = new List<IParameterSymbol>();
-                    var pendingChoices = new Dictionary<ISymbol, Behavioral.TransactionStorageIdentity.Choice>(SymbolEqualityComparer.Default);
-                    var pendingArrays = new List<(IParameterSymbol Formal, IParameterSymbol Root)>();
-                    var pendingScalars = new List<(IParameterSymbol Formal, IOperation Value)>();
+                    TransactionHelperFlow.CallEdge bindingEdge = receivers.BindCall(call);
+                    List<IParameterSymbol> arrays = new List<IParameterSymbol>();
+                    List<IParameterSymbol> scalars = new List<IParameterSymbol>();
+                    Dictionary<ISymbol, TransactionStorageIdentity.Choice> pendingChoices = new Dictionary<ISymbol, Behavioral.TransactionStorageIdentity.Choice>(SymbolEqualityComparer.Default);
+                    List<(IParameterSymbol Formal, IParameterSymbol Root)> pendingArrays = new List<(IParameterSymbol Formal, IParameterSymbol Root)>();
+                    List<(IParameterSymbol Formal, IOperation Value)> pendingScalars = new List<(IParameterSymbol Formal, IOperation Value)>();
                     try
                     {
                         // Resolve actuals before entering the callee. Object references carry
                         // storage identity and have no evaluation effects in this profile.
-                        foreach (var actual in bindingEdge.Arguments)
+                        foreach (IArgumentOperation actual in bindingEdge.Arguments)
                         {
                             if (actual.ArgumentKind != ArgumentKind.Explicit || actual.Parameter is not { RefKind: RefKind.None } formal)
                                 return false;
@@ -606,21 +607,21 @@ public sealed partial class BoundedRoslynHardwareFrontend
                                 pendingScalars.Add((formal, actual.Value));
                             }
                         }
-                        foreach (var binding in pendingArrays)
+                        foreach ((IParameterSymbol Formal, IParameterSymbol Root) binding in pendingArrays)
                         {
                             arrayBindings.Add(binding.Formal, binding.Root);
                             arrays.Add(binding.Formal);
                         }
-                        foreach (var binding in pendingScalars)
+                        foreach ((IParameterSymbol Formal, IOperation Value) binding in pendingScalars)
                         {
                             scalarActuals.Add(binding.Formal, binding.Value);
                             scalars.Add(binding.Formal);
                         }
                         activeHelpers.Add(call.TargetMethod);
-                        using var frame = invocation.Enter(call);
-                        var callerChoices = choices;
+                        using IDisposable frame = invocation.Enter(call);
+                        Dictionary<ISymbol, TransactionStorageIdentity.Choice> callerChoices = choices;
                         choices = pendingChoices;
-                        var callerLocals = memoryLocals;
+                        Dictionary<ILocalSymbol, IParameterSymbol> callerLocals = memoryLocals;
                         memoryLocals = new(SymbolEqualityComparer.Default);
                         try { return Execute(bindingEdge.Body, depth + 1); }
                         finally
@@ -632,8 +633,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     }
                     finally
                     {
-                        foreach (var formal in arrays) arrayBindings.Remove(formal);
-                        foreach (var formal in scalars) scalarActuals.Remove(formal);
+                        foreach (IParameterSymbol formal in arrays) arrayBindings.Remove(formal);
+                        foreach (IParameterSymbol formal in scalars) scalarActuals.Remove(formal);
                     }
                 }
 
@@ -651,8 +652,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     bool Split(IOperation branch, int level, Func<bool> yes, Func<bool> no)
                     {
                         if (level >= 64 || --budget < 0 || !Visit(Behavioral.TransactionHelperFlow.Predicate(branch), level + 1)) return false;
-                        var outer = memoryLocals;
-                        var outerChoices = choices;
+                        Dictionary<ILocalSymbol, IParameterSymbol> outer = memoryLocals;
+                        Dictionary<ISymbol, TransactionStorageIdentity.Choice> outerChoices = choices;
                         try
                         {
                             memoryLocals = new(outer, SymbolEqualityComparer.Default);
@@ -724,7 +725,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 return true;
             }
             if (expression is ILocalReferenceOperation local &&
-                receivers.TryInductionRange(local.Local, out var counter) && counter.First >= 0)
+                receivers.TryInductionRange(local.Local, out (int First, int End) counter) && counter.First >= 0)
             {
                 low = counter.First;
                 high = counter.End - 1L;

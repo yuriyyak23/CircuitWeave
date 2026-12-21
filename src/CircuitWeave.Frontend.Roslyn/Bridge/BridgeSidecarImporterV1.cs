@@ -127,8 +127,8 @@ public static class BridgeSidecarImporterV1
                 Reject("CWINT03_STALE", "Bridge snapshot differs from independently expected live digest.");
 
             // Re-derive the writer's preimage in its precise field order (excluding SnapshotDigest).
-            var buffer = new ArrayBufferWriter<byte>();
-            using (var writer = new Utf8JsonWriter(buffer))
+            ArrayBufferWriter<byte> buffer = new ArrayBufferWriter<byte>();
+            using (Utf8JsonWriter writer = new Utf8JsonWriter(buffer))
             {
                 writer.WriteStartObject();
                 foreach (string field in SourceKeys[..^1])
@@ -154,8 +154,8 @@ public static class BridgeSidecarImporterV1
             if (request.ReferenceImagePaths.Count != references.GetArrayLength())
                 Block("CWINT03_REFERENCES", "Ordered reference file paths do not match source inventory.");
 
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var sourceInputs = new List<(string Path, string Role, string Hash, long Bytes)>();
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            List<(string Path, string Role, string Hash, long Bytes)> sourceInputs = new List<(string Path, string Role, string Hash, long Bytes)>();
             long aggregate = 0;
             foreach (JsonElement item in documents.EnumerateArray())
             {
@@ -170,9 +170,9 @@ public static class BridgeSidecarImporterV1
                 aggregate = checked(aggregate + length);
                 sourceInputs.Add((path, "source", RequiredHash(item, "Sha256"), length));
             }
-            var referenceHashes = new HashSet<string>(StringComparer.Ordinal);
-            var metadataHashes = new HashSet<string>(StringComparer.Ordinal);
-            var ownedBodyHashes = new HashSet<string>(StringComparer.Ordinal);
+            HashSet<string> referenceHashes = new HashSet<string>(StringComparer.Ordinal);
+            HashSet<string> metadataHashes = new HashSet<string>(StringComparer.Ordinal);
+            HashSet<string> ownedBodyHashes = new HashSet<string>(StringComparer.Ordinal);
             for (int i = 0; i < references.GetArrayLength(); i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -200,9 +200,9 @@ public static class BridgeSidecarImporterV1
             if (aggregate > MaxAggregateInputBytes)
                 Reject("CWINT03_BUDGET", "Aggregate v1 source/reference budget exceeded.");
 
-            var roots = new List<BridgeRootSelection>();
-            var keys = new HashSet<string>(StringComparer.Ordinal);
-            var selectorsWithoutToken = new HashSet<string>(StringComparer.Ordinal);
+            List<BridgeRootSelection> roots = new List<BridgeRootSelection>();
+            HashSet<string> keys = new HashSet<string>(StringComparer.Ordinal);
+            HashSet<string> selectorsWithoutToken = new HashSet<string>(StringComparer.Ordinal);
             foreach (JsonElement root in selectors.EnumerateArray())
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -259,8 +259,8 @@ public static class BridgeSidecarImporterV1
                 foreach (JsonElement value in rootIdentities.EnumerateArray())
                     if (value.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(value.GetString()))
                         Reject("CWINT03_FACTS", "Invalid root identity.");
-                var methodKeys = new HashSet<string>(StringComparer.Ordinal);
-                var methodRows = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+                HashSet<string> methodKeys = new HashSet<string>(StringComparer.Ordinal);
+                Dictionary<string, JsonElement> methodRows = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
                 foreach (JsonElement m in methods.EnumerateArray())
                 {
                     Shape(m, MethodKeys);
@@ -278,7 +278,7 @@ public static class BridgeSidecarImporterV1
                 }
                 if (candidate || status == "Candidate")
                 {
-                    var rootIds = rootIdentities.EnumerateArray()
+                    string[] rootIds = rootIdentities.EnumerateArray()
                         .Select(x => x.GetString()!).ToArray();
                     if (rootIds.Distinct(StringComparer.Ordinal).Count() != rootIds.Length ||
                         rootIds.Any(id => !methodRows.ContainsKey(id)))
@@ -345,8 +345,8 @@ public static class BridgeSidecarImporterV1
             if (oracle.ValueKind != JsonValueKind.Null) ValidateUntrustedOracle(oracle);
 
             string rootPath = OwnedFileReader.ValidateWorkspace(request.OwnedWorkspace);
-            var captured = new List<BridgeCapturedInput>(sourceInputs.Count + 2);
-            foreach (var item in sourceInputs)
+            List<BridgeCapturedInput> captured = new List<BridgeCapturedInput>(sourceInputs.Count + 2);
+            foreach ((string Path, string Role, string Hash, long Bytes) item in sourceInputs)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 string path = OwnedFileReader.Resolve(rootPath, item.Path);
@@ -358,7 +358,7 @@ public static class BridgeSidecarImporterV1
             {
                 if (request.CompilerPePath is null || request.CompilerPdbPath is null)
                     Block("CWINT03_PE_PDB", "Candidate PE and PDB paths must be supplied independently.");
-                foreach (var entry in new[] { (request.CompilerPePath!, "compiler-pe", peHash!),
+                foreach ((string, string, string) entry in new[] { (request.CompilerPePath!, "compiler-pe", peHash!),
                                              (request.CompilerPdbPath!, "compiler-pdb", pdbHash!) })
                 {
                     string relative = SafeRelativePath(entry.Item1);
@@ -372,10 +372,10 @@ public static class BridgeSidecarImporterV1
             }
             // CapturedWorkspaceSha256 is a deterministic receipt of re-read inputs, NOT Git HEAD,
             // not Bridge SnapshotDigest, and not Companion SourceInputDigest.
-            var captureBytes = Utf8.GetBytes(string.Join("\n",
+            byte[] captureBytes = Utf8.GetBytes(string.Join("\n",
                 captured.Select(x => x.Role + "\t" + x.RelativePath + "\t" + x.Bytes +
                                      "\t" + x.Sha256)) + "\n");
-            var closure = new BridgeImportedClosure(snapshot, companionDigest, peHash, pdbHash,
+            BridgeImportedClosure closure = new BridgeImportedClosure(snapshot, companionDigest, peHash, pdbHash,
                 request.ReportedGitHead, Sha(captureBytes), captured.AsReadOnly(), roots.AsReadOnly());
             if (rejectedFacts)
                 return new(new(BridgeImportState.Rejected, "CWINT03_COMPILER_REJECTED",
@@ -587,7 +587,7 @@ internal static class OwnedFileReader
             throw new IOException("Independent owned workspace must be an absolute directory.");
         string root = Path.GetFullPath(workspace);
         if (!Directory.Exists(root)) throw new IOException("Owned workspace is missing.");
-        for (var dir = new DirectoryInfo(root); dir is not null; dir = dir.Parent)
+        for (DirectoryInfo? dir = new DirectoryInfo(root); dir is not null; dir = dir.Parent)
             if ((dir.Attributes & FileAttributes.ReparsePoint) != 0)
                 throw new IOException("Owned workspace or ancestor is a symlink/reparse point.");
         return root;
@@ -618,13 +618,13 @@ internal static class OwnedFileReader
         CancellationToken cancellationToken, bool isMax = false, bool validateUtf8 = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read,
+        using FileStream fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read,
             bufferSize: 65_536, options: FileOptions.SequentialScan);
         if ((!isMax && fs.Length != expectedLength) ||
             (isMax && (fs.Length == 0 || fs.Length > expectedLength)))
             BridgeSidecarImporterV1.Reject("CWINT03_STALE_BYTES",
                 "Actual file length differs from declared byte budget.");
-        using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        using IncrementalHash sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         byte[] rented = ArrayPool<byte>.Shared.Rent(65_536);
         char[]? chars = validateUtf8 ? ArrayPool<char>.Shared.Rent(65_536) : null;
         Decoder? decoder = validateUtf8 ? new UTF8Encoding(false, true).GetDecoder() : null;

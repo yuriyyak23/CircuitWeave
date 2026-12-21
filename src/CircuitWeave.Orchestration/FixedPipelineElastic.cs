@@ -122,12 +122,12 @@ internal static class FixedPipelineElastic
         ReadOnlySpan<byte> coreRtl = bytes;
         ArgumentNullException.ThrowIfNull(emitCore);
         token.ThrowIfCancellationRequested();
-        var validation = new FailClosedHardwareIrValidator().Validate(design.Design, token);
+        HwValidationResult validation = new FailClosedHardwareIrValidator().Validate(design.Design, token);
         if (!validation.Accepted || validation.Validated?.CanonicalDigest != design.CanonicalDigest ||
             design.Design.Toolchain.HardwareLanguageProfile != HwClockedProfiles.FixedPipeline ||
             design.Design.Modules.Count != 1)
             throw new InvalidDataException("Expected an unchanged validated fixed pipeline.");
-        var module = design.Design.Modules[0];
+        HwModule module = design.Design.Modules[0];
         static bool Identifier(string? s) => !string.IsNullOrEmpty(s) &&
             (char.IsAsciiLetter(s[0]) || s[0] == '_') &&
             s.All(c => char.IsAsciiLetterOrDigit(c) || c == '_');
@@ -137,9 +137,9 @@ internal static class FixedPipelineElastic
             throw new InvalidDataException("Invalid wrapper or core identifiers.");
         if (validation.Validated.FixedPipeline is not { } pipeline)
             throw new InvalidDataException("Missing fixed-pipeline control mapping.");
-        var registers = module.Nodes.OfType<HwRegisterNode>().ToArray();
+        HwRegisterNode[] registers = module.Nodes.OfType<HwRegisterNode>().ToArray();
         string enable = pipeline.EnablePort;
-        var port = module.Ports.ToDictionary(p => p.Name, StringComparer.Ordinal);
+        Dictionary<string, HwPortContract> port = module.Ports.ToDictionary(p => p.Name, StringComparer.Ordinal);
         if (port.ContainsKey("in_ready") || port.ContainsKey("out_ready") || port.ContainsKey("core_instance") ||
             registers.Any(r => r.EnablePolicy != HwRegisterEnablePolicy.ResetDominatesHold))
             throw new InvalidDataException("Pipeline handshake conflicts with the global stall contract.");
@@ -154,11 +154,11 @@ internal static class FixedPipelineElastic
             HwOutputDriveNode drive => drive.Value == enable,
             _ => false
         })) throw new InvalidDataException("Pipeline enable also contributes to payload logic.");
-        var resetPorts = module.Ports.Where(p => p.Kind == HwSignalKind.Reset && p.Direction == HwPortDirection.Input && p.Type.Width == 1).ToArray();
+        HwPortContract[] resetPorts = module.Ports.Where(p => p.Kind == HwSignalKind.Reset && p.Direction == HwPortDirection.Input && p.Type.Width == 1).ToArray();
         if (resetPorts is not [var resetPort] || registers.Any(r => r.Reset is null || r.Reset.Signal != resetPort.Name ||
             r.Reset.Kind != HwResetKind.Synchronous || r.Reset.Polarity != HwResetPolarity.ActiveHigh))
             throw new InvalidDataException("Expected a common synchronous active-high reset.");
-        var digest = Convert.ToHexStringLower(SHA256.HashData(coreRtl));
+        string digest = Convert.ToHexStringLower(SHA256.HashData(coreRtl));
         if (!string.Equals(digest, coreRtlSha256, StringComparison.Ordinal))
             throw new InvalidDataException("Core RTL digest mismatch.");
         string emitted = emitCore(validation.Validated!);
@@ -175,18 +175,18 @@ internal static class FixedPipelineElastic
         static string Escape(string id) => "\\" + id + " ";
         string Declaration(HwPortContract p) =>
             $"{(p.Direction == HwPortDirection.Input ? "input" : "output")} logic {(p.Type.Signedness == HwSignedness.Signed ? "signed " : "")}{(p.Type.Width == 1 ? "" : $"[{p.Type.Width - 1}:0] ")}{Escape(p.Name)}";
-        var declarations = wrapperPorts.Select(Declaration);
+        IEnumerable<string> declarations = wrapperPorts.Select(Declaration);
         string internalEnable = "cw_elastic_enable";
         while (port.ContainsKey(internalEnable)) internalEnable += "_";
         string internalValid = "cw_elastic_valid";
         while (port.ContainsKey(internalValid) || internalValid == internalEnable) internalValid += "_";
-        var text = new StringBuilder();
+        StringBuilder text = new StringBuilder();
         text.AppendLine("// Candidate only. Global stall preserves all pipeline stages.");
         text.AppendLine("// core-rtl-sha256: " + digest);
         text.AppendLine($"module {Escape(wrapperModule)}({string.Join(", ", declarations)});");
         text.AppendLine($"  logic {internalEnable};");
         text.AppendLine($"  logic {internalValid};");
-        var wires = new Dictionary<string, string>(StringComparer.Ordinal);
+        Dictionary<string, string> wires = new Dictionary<string, string>(StringComparer.Ordinal);
         string outputValid = internalValid, downstream = "out_ready";
         ImmutableArray<ElasticBufferSlot> topology = [];
         if (outputStages != 0)
@@ -197,14 +197,14 @@ internal static class FixedPipelineElastic
                 throw new InvalidDataException("A registered elastic output requires one common clock.");
             string prefix = "cw_buffer_";
             while (port.Keys.Any(name => name.StartsWith(prefix, StringComparison.Ordinal))) prefix += "_";
-            var payload = module.Ports.Where(p => p.Direction == HwPortDirection.Output &&
+            HwPortContract[] payload = module.Ports.Where(p => p.Direction == HwPortDirection.Output &&
                 p.Name != HwClockedProfiles.ValidOutput).ToArray();
             if (payload.Length == 0) throw new InvalidDataException("Missing pipeline payload.");
             string Stage(int index) => index == 0 ? prefix : prefix + "s" + index + "_";
             string Full(int index) => Stage(index) + "full";
             string Ready(int index) => Stage(index) + "ready";
             string Data(int index, int field) => index == outputStages ? Escape(payload[field].Name) : Stage(index) + field;
-            var slots = ImmutableArray.CreateBuilder<ElasticBufferSlot>(outputStages);
+            ImmutableArray<ElasticBufferSlot>.Builder slots = ImmutableArray.CreateBuilder<ElasticBufferSlot>(outputStages);
             for (int stage = 0; stage < outputStages; stage++)
             {
                 token.ThrowIfCancellationRequested();
@@ -216,31 +216,31 @@ internal static class FixedPipelineElastic
             topology = slots.MoveToImmutable();
             downstream = topology[0].Ready;
             outputValid = topology[^1].Full;
-            foreach (var slot in topology)
+            foreach (ElasticBufferSlot slot in topology)
             {
                 token.ThrowIfCancellationRequested();
                 text.AppendLine($"  logic {slot.Full}, {slot.Ready};");
                 if (outputStages == 1)
                     text.AppendLine($"  assign {slot.Ready} = !{slot.Full} || {slot.DownstreamReady};");
-                foreach (var field in slot.Fields)
+                foreach (ElasticBufferField field in slot.Fields)
                 {
                     if (slot.Index == 0) wires.Add(field.Port, field.Input);
                     text.AppendLine($"  logic [{field.Type.Width - 1}:0] {field.Input};");
                 }
             }
-            foreach (var slot in topology)
+            foreach (ElasticBufferSlot slot in topology)
             {
                 token.ThrowIfCancellationRequested();
                 if (outputStages > 1) text.AppendLine($"  assign {slot.Ready} = !{slot.Full} || {slot.DownstreamReady};");
                 text.AppendLine($"  always_ff @(posedge {slot.Clock}) begin");
                 text.AppendLine($"    if ({slot.Reset}) begin");
                 text.AppendLine($"      {slot.Full} <= 1'b0;");
-                foreach (var field in slot.Fields)
+                foreach (ElasticBufferField field in slot.Fields)
                     text.AppendLine($"      {field.Output} <= '0;");
                 text.AppendLine($"    end else if ({slot.Ready}) begin");
                 text.AppendLine($"      {slot.Full} <= {slot.InputValid};");
                 text.AppendLine($"      if ({slot.InputValid}) begin");
-                foreach (var field in slot.Fields)
+                foreach (ElasticBufferField field in slot.Fields)
                     text.AppendLine($"        {field.Output} <= {field.Input};");
                 text.AppendLine("      end");
                 text.AppendLine("    end");
@@ -256,7 +256,7 @@ internal static class FixedPipelineElastic
         text.AppendLine("  );");
         text.AppendLine("endmodule");
         string wrapper = text.ToString().ReplaceLineEndings("\n");
-        var plan = new ElasticHandshakePlan(compilation.Invocation, request, snapshot,
+        ElasticHandshakePlan plan = new ElasticHandshakePlan(compilation.Invocation, request, snapshot,
             candidate.HwirSha256, design.CanonicalDigest, digest, module.Name, wrapperModule,
             enable, resetPort.Name, pipeline.ValidStages, wrapperPorts)
         {

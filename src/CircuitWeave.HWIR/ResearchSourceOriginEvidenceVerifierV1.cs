@@ -66,8 +66,8 @@ public static class ResearchSourceOriginEvidenceVerifierV1
         CheckCapturedRun(binding.RootElement, pins, manifest, cscCapture, project, source);
         string sourceSha = Sha256(source);
         string signature;
-        using (var stream = new MemoryStream(assembly, writable: false))
-        using (var pe = new PEReader(stream)) signature = VerifyAssemblyMethod(pe, pins);
+        using (MemoryStream stream = new MemoryStream(assembly, writable: false))
+        using (PEReader pe = new PEReader(stream)) signature = VerifyAssemblyMethod(pe, pins);
         binding.Dispose();
         return new ResearchSourceOriginEvidenceV1(
             "ResearchOnly", "NotEstablished", pins.SidecarSha256, pins.RunManifestSha256,
@@ -81,7 +81,7 @@ public static class ResearchSourceOriginEvidenceVerifierV1
         {
             if (!pe.HasMetadata) throw Refuse("Pinned assembly has no CLI metadata.");
             MetadataReader reader = pe.GetMetadataReader();
-            var matches = new List<MethodDefinitionHandle>();
+            List<MethodDefinitionHandle> matches = new List<MethodDefinitionHandle>();
             foreach (TypeDefinitionHandle typeHandle in reader.TypeDefinitions)
             {
                 TypeDefinition type = reader.GetTypeDefinition(typeHandle);
@@ -165,8 +165,8 @@ public static class ResearchSourceOriginEvidenceVerifierV1
         if (capturedInput.ValueKind == JsonValueKind.Undefined ||
             capturedInput.GetProperty("bytes").GetInt64() != source.Length || Text(capturedInput, "Sha256") != Sha256(source))
             throw Refuse("Csc input capture does not contain the pinned source bytes.");
-        var m = root.GetProperty("runManifest");
-        var c = root.GetProperty("cscInputManifest");
+        JsonElement m = root.GetProperty("runManifest");
+        JsonElement c = root.GetProperty("cscInputManifest");
         if (m.GetProperty("byteLength").GetInt64() != manifest.Length || Text(m, "sha256") != Sha256(manifest) ||
             c.GetProperty("byteLength").GetInt64() != csc.Length || Text(c, "sha256") != Sha256(csc))
             throw Refuse("Pinned run or Csc capture bytes disagree with the sidecar.");

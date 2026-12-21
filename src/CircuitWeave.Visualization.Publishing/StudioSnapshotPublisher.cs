@@ -42,8 +42,8 @@ public sealed class StudioSnapshotPublisher(
     {
         if (!Path.IsPathFullyQualified(workspaceRoot) || !Directory.Exists(workspaceRoot))
             throw Refuse("Missing publication workspace.");
-        var root = new DirectoryInfo(workspaceRoot);
-        for (var parent = root; parent is not null; parent = parent.Parent)
+        DirectoryInfo root = new DirectoryInfo(workspaceRoot);
+        for (DirectoryInfo? parent = root; parent is not null; parent = parent.Parent)
             if ((parent.Attributes & FileAttributes.ReparsePoint) != 0)
                 throw Refuse("Linked publication workspace.");
         string path = Path.Combine(root.FullName, ".studio-publish.lock");
@@ -71,11 +71,11 @@ public sealed class StudioSnapshotPublisher(
     /// journal, backend evidence or promotion can enter this path.</summary>
     public Task<StudioPublicationReceipt> PublishDemoAsync(string workspaceRoot, CancellationToken token = default)
     {
-        var design = StudioDemoDesign.Create();
-        var structural = new HardwareIrStructuralPreflight().Check(design, token);
+        HwDesign design = StudioDemoDesign.Create();
+        HwStructuralPreflightResult structural = new HardwareIrStructuralPreflight().Check(design, token);
         if (!structural.WellFormed) throw Refuse("Invalid synthetic Studio design.");
         byte[] preview = new StudioHwirPreviewSerializer().Serialize(design);
-        var request = new StudioCompilerPublicationRequest("synthetic-scalar", "Synthetic scalar demonstration",
+        StudioCompilerPublicationRequest request = new StudioCompilerPublicationRequest("synthetic-scalar", "Synthetic scalar demonstration",
             "demo-v1", new HwValidatedDesign(design, Sha(preview), structural.Diagnostics),
             new HwTargetDescription("demonstration", "none", "none"),
             [new CompilationStageRecord(CompilationStage.SourceAdmission, CompilationStageStatus.NotRun,
@@ -141,7 +141,7 @@ public sealed class StudioSnapshotPublisher(
         string? graphRootPin = null;
         if (request.StructuralGraphRootArtifactId is { } graphRootId)
         {
-            var roots = request.Supplements?.Where(artifact => artifact?.Id == graphRootId).Take(2).ToArray();
+            StudioSupplementArtifact[]? roots = request.Supplements?.Where(artifact => artifact?.Id == graphRootId).Take(2).ToArray();
             if (!request.IncludeStructuralGraph || roots is not [{ Kind: StudioArtifactKind.HardwareIr, Unindexed: false } graphRoot] ||
                 graphRoot.Sha256 != Sha(graphRoot.Bytes) ||
                 !graphRoot.Bytes.AsSpan().SequenceEqual(new CanonicalHwirSerializer().Serialize(request.ValidatedDesign)))
@@ -160,10 +160,10 @@ public sealed class StudioSnapshotPublisher(
             throw Refuse("Compiler candidate cannot be promoted by an exporter.");
         if (includeHierarchy)
         {
-            var expected = HwirStudioHierarchyProjection.ProjectGraph(request.ValidatedDesign.Design,
+            StudioGraphSnapshot expected = HwirStudioHierarchyProjection.ProjectGraph(request.ValidatedDesign.Design,
                 request.ProjectId, request.Title, cancellationToken);
             // Provenance is checked against the retained canonical artifact below.
-            var actual = bundle.Graph with { Provenance = null };
+            StudioGraphSnapshot actual = bundle.Graph with { Provenance = null };
             if (!StudioVisualizationJson.Serialize(expected).AsSpan().SequenceEqual(StudioVisualizationJson.Serialize(actual)) ||
                 !StudioVisualizationJson.Serialize(new HwirOriginSourceMapProvider().Build(expected)).AsSpan()
                     .SequenceEqual(StudioVisualizationJson.Serialize(bundle.SourceMap)))
@@ -183,14 +183,14 @@ public sealed class StudioSnapshotPublisher(
             throw Refuse("CWSP1302: Exporter forged a qualified graph/source map or mismatched its bytes.");
 
         SortedDictionary<string, byte[]> payloads = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
-        var payloadNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> payloadNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach ((string? name, byte[]? bytes) in bundle.Files)
         {
             if (name == "studio.project.json") continue;
             AddPayload(name, bytes);
         }
         List<StudioArtifactReference> artifacts = bundle.Project.Artifacts.ToList();
-        var projectedGraph = artifacts.Where(artifact => artifact.Kind == StudioArtifactKind.StructuralGraph ||
+        StudioArtifactReference[] projectedGraph = artifacts.Where(artifact => artifact.Kind == StudioArtifactKind.StructuralGraph ||
             artifact.Id == StudioArtifactBundleExporter.StructuralGraphArtifactId).ToArray();
         if (request.IncludeStructuralGraph)
         {
@@ -438,15 +438,15 @@ public sealed class StudioSnapshotPublisher(
             // Includes newly staged snapshots: reject a damaged file before
             // any stable manifest replace. No repair of an existing snapshot.
             await VerifyExistingAsync(finalSnapshot, payloads, cancellationToken);
-            var receipt = new StudioPublicationReceipt(current, finalSnapshot, snapshotDigest,
+            StudioPublicationReceipt receipt = new StudioPublicationReceipt(current, finalSnapshot, snapshotDigest,
                 Sha(currentManifestBytes), reused, publicationStatus);
-            var result = prepareResult(receipt, Array.AsReadOnly(currentManifest.Artifacts.ToArray()));
+            TResult? result = prepareResult(receipt, Array.AsReadOnly(currentManifest.Artifacts.ToArray()));
             cancellationToken.ThrowIfCancellationRequested();
             temporaryManifest = Path.Combine(root.FullName,
                 ".studio-project-" + Guid.NewGuid().ToString("N") + ".tmp");
             // Keep the original Linux file description alive across rename. An
             // identical manifest from a previous attempt is not proof of commit.
-            await using var proposal = new FileStream(temporaryManifest, FileMode.CreateNew,
+            await using FileStream proposal = new FileStream(temporaryManifest, FileMode.CreateNew,
                 FileAccess.Write, OperatingSystem.IsLinux() ? FileShare.Read | FileShare.Delete : FileShare.None,
                 81920, FileOptions.Asynchronous);
             await proposal.WriteAsync(currentManifestBytes, cancellationToken);
@@ -458,7 +458,7 @@ public sealed class StudioSnapshotPublisher(
             // the new snapshot was staged. Never overwrite an unexpected creation.
             if (previousPointer is not null)
             {
-                var latest = await StudioCurrentSnapshotIntegrity.ReadManifestAsync(current, cancellationToken);
+                byte[] latest = await StudioCurrentSnapshotIntegrity.ReadManifestAsync(current, cancellationToken);
                 if (!latest.AsSpan().SequenceEqual(previousPointer))
                     throw Refuse("CWSP1307: Project pointer changed during publication.");
             }
@@ -516,7 +516,7 @@ public sealed class StudioSnapshotPublisher(
         byte[]? previous, StudioProjectManifest proposed, byte[] proposedBytes, string proposedSha256, Exception moveError,
         FileStream? proposal)
     {
-        using var reconciliation = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using CancellationTokenSource reconciliation = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         string? observedSha256 = null;
         try
         {
@@ -543,7 +543,7 @@ public sealed class StudioSnapshotPublisher(
 
         async Task<bool> VerifyAttemptAsync()
         {
-            var observed = await StudioCurrentSnapshotIntegrity.ReadManifestAsync(pointer, reconciliation.Token)
+            byte[] observed = await StudioCurrentSnapshotIntegrity.ReadManifestAsync(pointer, reconciliation.Token)
                 .ConfigureAwait(false);
             bool previouslyObserved = observedSha256 is not null;
             observedSha256 = Sha(observed);
@@ -560,7 +560,7 @@ public sealed class StudioSnapshotPublisher(
                 if (proposal is not null) LinuxPublicationIdentity.RequireInstalled(proposal, pointer, proposedBytes.Length);
                 await StudioCurrentSnapshotIntegrity.VerifyAsync(workspace, proposed, observed, reconciliation.Token)
                     .ConfigureAwait(false);
-                var confirmed = await StudioCurrentSnapshotIntegrity.ReadManifestAsync(pointer, reconciliation.Token)
+                byte[] confirmed = await StudioCurrentSnapshotIntegrity.ReadManifestAsync(pointer, reconciliation.Token)
                     .ConfigureAwait(false);
                 reconciliation.Token.ThrowIfCancellationRequested();
                 if (confirmed.AsSpan().SequenceEqual(proposedBytes))

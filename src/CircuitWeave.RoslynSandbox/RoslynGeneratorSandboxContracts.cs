@@ -134,7 +134,7 @@ public sealed class RoslynGeneratorSandboxRequest
         string name, int minimum, int maximum, int maxFileBytes, ref long totalBytes)
     {
         if (values is null) Reject($"Missing {name} input collection.");
-        var copied = ImmutableArray.CreateBuilder<RoslynSandboxBlob>();
+        ImmutableArray<RoslynSandboxBlob>.Builder copied = ImmutableArray.CreateBuilder<RoslynSandboxBlob>();
         foreach (RoslynSandboxBlob? item in values!.Take(maximum + 1))
         {
             if (item is null) throw new ArgumentException($"Null {name} entry.", name);
@@ -425,7 +425,7 @@ public static class RoslynSandboxReceiptVerifier
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(result);
-        var failures = ImmutableArray.CreateBuilder<string>();
+        ImmutableArray<string>.Builder failures = ImmutableArray.CreateBuilder<string>();
         RoslynSandboxIsolationReceipt receipt = result.Receipt;
         if (!string.Equals(request.RequestDigest, result.RequestDigest, StringComparison.Ordinal) ||
             !string.Equals(request.RequestDigest, receipt.RequestDigest, StringComparison.Ordinal))

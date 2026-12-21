@@ -73,8 +73,8 @@ public static class BridgeSegmentIndexImporterV2
             Canonical(request.IndexBytes.Span, index);
             JsonElement rootArray = index.GetProperty("Roots");
             ArrayCount(rootArray, 1, 32);
-            var roots = new List<BridgeRootSelection>();
-            var rootKeys = new HashSet<string>(StringComparer.Ordinal);
+            List<BridgeRootSelection> roots = new List<BridgeRootSelection>();
+            HashSet<string> rootKeys = new HashSet<string>(StringComparer.Ordinal);
             foreach (JsonElement r in rootArray.EnumerateArray())
             {
                 Shape(r, ["TypeName", "MethodName", "MetadataToken", "TypeArguments", "MethodArguments"]);
@@ -100,7 +100,7 @@ public static class BridgeSegmentIndexImporterV2
                 roots.Add(new(type, method, token,
                     Array.AsReadOnly(typeArgs), Array.AsReadOnly(methodArgs)));
             }
-            foreach (var r in roots.Where(r => r.MetadataToken is null))
+            foreach (BridgeRootSelection? r in roots.Where(r => r.MetadataToken is null))
                 if (roots.Count(x => x.TypeName == r.TypeName && x.MethodName == r.MethodName) != 1)
                     Refuse("CWINT03_V2_ROOT", "Ambiguous root selector.");
 
@@ -109,7 +109,7 @@ public static class BridgeSegmentIndexImporterV2
             // Reserve the ENTIRE ordered chunk namespace before any source row is
             // processed. Otherwise a row can alias a *later* chunk that has not yet
             // been encountered by the streaming loop.
-            var allChunkPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            HashSet<string> allChunkPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             string? priorDeclaredChunk = null;
             foreach (JsonElement descriptor in chunks.EnumerateArray())
             {
@@ -126,13 +126,13 @@ public static class BridgeSegmentIndexImporterV2
             if (expectedClosure != request.ExpectedLiveClosureSha256)
                 Refuse("CWINT03_V2_STALE", "Current externally expected closure differs from index.");
             string root = OwnedFileReader.ValidateWorkspace(request.OwnedWorkspace);
-            var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var seenChunks = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var captured = new List<BridgeCapturedInput>();
+            HashSet<string> seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            HashSet<string> seenChunks = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            List<BridgeCapturedInput> captured = new List<BridgeCapturedInput>();
             string? priorChunk = null, priorRow = null;
             int rowCount = 0, sourceCount = 0;
             long budget = 0, chunkBudget = 0;
-            using var closureHasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            using IncrementalHash closureHasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             foreach (JsonElement chunk in chunks.EnumerateArray())
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -265,7 +265,7 @@ public static class BridgeSegmentIndexImporterV2
     private static byte[] ReadExactChunk(string full, int bytes, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        using var file = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read,
+        using FileStream file = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read,
             65_536, FileOptions.SequentialScan);
         if (file.Length != bytes)
             Refuse("CWINT03_V2_TRUNCATED", "Indexed chunk byte size mismatch.");

@@ -90,7 +90,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
     {
         ArgumentNullException.ThrowIfNull(analysis);
         token.ThrowIfCancellationRequested();
-        var run = Guid.NewGuid();
+        Guid run = Guid.NewGuid();
         string requestPin = expectedRequest ?? throw new InvalidOperationException("RAM variants require an admitted request.");
         string snapshotPin = expectedSnapshot ?? throw new InvalidOperationException("RAM variants require an admitted snapshot.");
         HwValidationResult validation = analysis.Validation;
@@ -110,7 +110,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             {
                 try
                 {
-                    var lowered = await memory.MaterializeFsmAsync(fsm, temporalUnit, token).ConfigureAwait(false);
+                    RamMaterialization lowered = await memory.MaterializeFsmAsync(fsm, temporalUnit, token).ConfigureAwait(false);
                     validation = lowered.Validation;
                     allocation = lowered.Allocation;
                     if (validation.Accepted &&
@@ -130,17 +130,17 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             validation = Refuse("The RAM variant requires an admitted bounded RAM or FSM candidate.");
 
         string? bir = analysis.Fsm?.BirSha256 ?? (retainedFsm ? retainedBirSha256 : null);
-        var reference = analysis.Fsm?.ReferenceState ?? (retainedFsm ? retainedReference : null);
+        IRamTransactionState? reference = analysis.Fsm?.ReferenceState ?? (retainedFsm ? retainedReference : null);
         if (validation.Accepted && validation.Validated?.Design.Toolchain.HardwareLanguageProfile == HwClockedProfiles.TransactionFsm &&
             (allocation is null || allocation.Opcode != temporalUnit || allocation.BirSha256 != bir ||
              reference is null || reference.BirSha256 != bir ||
              validation.Validated.Design.Modules is not [var module] || !RamArchitectureMetrics.MatchesPlan(module, allocation)))
             validation = Refuse("The RAM FSM did not implement the requested shared functional unit.");
 
-        var result = await clocked.CompileAsync(new(validation, emitRtl), token).ConfigureAwait(false);
+        ClockedCompilationOutcome result = await clocked.CompileAsync(new(validation, emitRtl), token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
         // An emitter failure still owns the validated physical state and control mapping.
-        var candidate = result.Outcome switch
+        ClockedCandidate? candidate = result.Outcome switch
         {
             CompilerOutcome.CandidateOnly => result.Candidate,
             CompilerOutcome.BackendFailed => result.PartialHwir,
@@ -150,9 +150,9 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
         {
             try
             {
-                var design = candidate.OpenDesign();
-                var moduleForBinding = design.Design.Modules.Single();
-                var architecture = RamArchitectureMetrics.Read(moduleForBinding, bir, candidate.HwirSha256, temporalUnit);
+                HwValidatedDesign design = candidate.OpenDesign();
+                HwModule moduleForBinding = design.Design.Modules.Single();
+                RamArchitectureMetrics architecture = RamArchitectureMetrics.Read(moduleForBinding, bir, candidate.HwirSha256, temporalUnit);
                 result = result with
                 {
                     Execution = RamExecutionState.Bind(allocation!, reference!, moduleForBinding),
@@ -205,7 +205,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
         if (maximumEnabledEdges < 4 || graph.Sources is not [{ Candidate.Modules: [var module] }])
             throw new InvalidDataException("Temporal exploration requires one scalar root and at least four enabled edges.");
         Dictionary<string, int> counts = new(StringComparer.Ordinal);
-        foreach (var node in module.Nodes)
+        foreach (HwNode node in module.Nodes)
         {
             token.ThrowIfCancellationRequested();
             if (node is HwOperationNode op && TemporalAllocation.Supports(op.Opcode))
@@ -239,9 +239,9 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
         HardwareVariantRequest request, int maximumEnabledEdges, bool mixed, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(request);
-        var choices = DescribeTemporal(graph, maximumEnabledEdges, mixed, token);
-        var rows = ImmutableArray.CreateBuilder<(string, CompilationResult<ClockedCompilationOutcome>)>();
-        await foreach (var row in LowerTemporalAsync(graph, request, choices, token).ConfigureAwait(false))
+        ImmutableArray<TemporalChoice> choices = DescribeTemporal(graph, maximumEnabledEdges, mixed, token);
+        ImmutableArray<(string, CompilationResult<ClockedCompilationOutcome>)>.Builder rows = ImmutableArray.CreateBuilder<(string, CompilationResult<ClockedCompilationOutcome>)>();
+        await foreach ((string Opcode, CompilationResult<ClockedCompilationOutcome> Result) row in LowerTemporalAsync(graph, request, choices, token).ConfigureAwait(false))
             rows.Add(row);
         token.ThrowIfCancellationRequested();
         return new(choices, rows.ToImmutable());
@@ -256,10 +256,10 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
         ArgumentNullException.ThrowIfNull(graph);
         ArgumentNullException.ThrowIfNull(request);
         token.ThrowIfCancellationRequested();
-        var choices = DescribeTemporal(graph, maximumEnabledEdges, token);
+        ImmutableArray<TemporalChoice> choices = DescribeTemporal(graph, maximumEnabledEdges, token);
         if (!choices.Any(choice => choice.Refusal is null))
             throw new InvalidDataException("No repeated supported opcode fits the requested temporal edge bound.");
-        await foreach (var row in LowerTemporalAsync(graph, request, choices, token).ConfigureAwait(false))
+        await foreach ((string Opcode, CompilationResult<ClockedCompilationOutcome> Result) row in LowerTemporalAsync(graph, request, choices, token).ConfigureAwait(false))
             yield return row;
     }
 
@@ -273,11 +273,11 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
         Task<HwValidationResult>? prepared = null;
         Task<HwValidationResult> Prepare(HwDesign design) => prepared ??=
             scheduling.BuildScalarTransactionAsync(design, request.Constraints, request.ModuleName, false, token);
-        foreach (var choice in choices)
+        foreach (TemporalChoice choice in choices)
         {
             if (choice.Refusal is not null) continue;
             token.ThrowIfCancellationRequested();
-            var result = await CompileScalarClockedVariantAsync(graph, request,
+            CompilationResult<ClockedCompilationOutcome> result = await CompileScalarClockedVariantAsync(graph, request,
                 new(HardwareClockedVariantKind.Temporal, choice.Opcode), token, Prepare).ConfigureAwait(false);
             if ((result.Profile.Candidate ?? result.Profile.PartialHwir) is { } candidate &&
                 (candidate.Temporal is not { } plan || plan.Opcode != choice.Opcode ||
@@ -299,7 +299,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
         token.ThrowIfCancellationRequested();
         string requestPin = expectedRequest ?? throw new InvalidOperationException("Clocked variants require an admitted request.");
         string snapshotPin = expectedSnapshot ?? throw new InvalidOperationException("Clocked variants require an admitted snapshot.");
-        var run = Guid.NewGuid();
+        Guid run = Guid.NewGuid();
         static HwValidationResult Refuse(string message) => new(false, null,
             [new("CW-CLOCKED-VARIANT-001", HwDiagnosticSeverity.Error, message)]);
         HwValidationResult validation;
@@ -340,7 +340,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             }
         }
 
-        var outcome = await clocked.CompileAsync(new(validation, request.EmitRtl)
+        ClockedCompilationOutcome outcome = await clocked.CompileAsync(new(validation, request.EmitRtl)
         {
             TemporalUnit = selection.TemporalUnit
         }, token).ConfigureAwait(false);
@@ -364,10 +364,10 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
         for (int i = 0; i < stages.Keys.Length; i++)
             if (stages.Keys[i].Step != sequence[i])
                 throw new InvalidDataException("Missing fixed scalar ancestor stage.");
-        var state = JsonSerializer.Deserialize<Checkpoint>(payload, CheckpointOptions)
+        Checkpoint state = JsonSerializer.Deserialize<Checkpoint>(payload, CheckpointOptions)
             ?? throw new InvalidDataException("Missing checkpoint payload.");
-        var last = stages.Keys[^1].Step;
-        var actual = state.Rtl is not null ? CompilerStep.Rtl
+        CompilerStep last = stages.Keys[^1].Step;
+        CompilerStep actual = state.Rtl is not null ? CompilerStep.Rtl
             : state.Hwir is not null ? CompilerStep.Hwir
             : state.Certificate is not null ? CompilerStep.Schedule
             : state.Architecture is not null ? CompilerStep.Architecture
@@ -424,8 +424,8 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
     {
         for (int i = 0; i < length; i++)
         {
-            var a = left.Keys[i];
-            var b = right.Keys[i];
+            CompilerStageKey a = left.Keys[i];
+            CompilerStageKey b = right.Keys[i];
             if (a.Step != b.Step || a.Digest != b.Digest ||
                 !a.Dependencies.AsSpan().SequenceEqual(b.Dependencies.AsSpan())) return false;
         }
@@ -452,17 +452,17 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
     {
         if (checkpoint.Hwir is not { Length: > 0 } bytes || checkpoint.Ports is null || checkpoint.Nodes is null)
             throw new InvalidDataException("Missing HWIR checkpoint contents.");
-        var codec = new CanonicalHwirSerializer();
-        var design = codec.Deserialize(bytes);
+        CanonicalHwirSerializer codec = new CanonicalHwirSerializer();
+        HwDesign design = codec.Deserialize(bytes);
         if (design.Modules is not [var module] || module.Contract is null)
             throw new InvalidDataException("Expected a standalone module in the checkpoint.");
-        var ports = Restore(checkpoint.Ports, module.Ports, p => p.Name);
-        var nodes = Restore(checkpoint.Nodes, module.Nodes, n => n.Id);
+        HwPortContract[] ports = Restore(checkpoint.Ports, module.Ports, p => p.Name);
+        HwNode[] nodes = Restore(checkpoint.Nodes, module.Nodes, n => n.Id);
         design = design with { Modules = [module with
         {
             Ports = ports, Nodes = nodes, Contract = module.Contract with { Ports = ports }
         }] };
-        var validation = new FailClosedHardwareIrValidator().Validate(design, token);
+        HwValidationResult validation = new FailClosedHardwareIrValidator().Validate(design, token);
         if (!validation.Accepted || validation.Validated is null ||
             !bytes.AsSpan().SequenceEqual(codec.Serialize(validation.Validated)))
             throw new InvalidDataException("HWIR checkpoint did not pass canonical validation.");
@@ -470,7 +470,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
 
         static T[] Restore<T>(string[] order, IReadOnlyList<T> rows, Func<T, string> id)
         {
-            var byId = rows.ToDictionary(id, StringComparer.Ordinal);
+            global::System.Collections.Generic.Dictionary<string, T> byId = rows.ToDictionary(id, StringComparer.Ordinal);
             if (order.Length != rows.Count || order.Distinct(StringComparer.Ordinal).Count() != rows.Count ||
                 order.Any(key => key is null || !byId.ContainsKey(key)))
                 throw new InvalidDataException("Invalid HWIR checkpoint declaration order.");
@@ -480,7 +480,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
 
     private void ValidateVariant(HardwareSemanticGraph graph, HardwareVariantRequest request, bool discover)
     {
-        var c = request.Constraints;
+        HardwareScheduleRequest c = request.Constraints;
         static bool Name(string s) => s is { Length: > 0 and <= 128 } &&
             (char.IsAsciiLetter(s[0]) || s[0] == '_') && s.All(ch => char.IsAsciiLetterOrDigit(ch) || ch == '_');
         static bool Bits(string s) => s is { Length: > 0 and <= 64 } && s.All(ch => ch is '0' or '1');
@@ -540,7 +540,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
         token.ThrowIfCancellationRequested();
         if (variants.IsDefaultOrEmpty || variants.Length > 64)
             throw new InvalidDataException("A variant set requires between one and 64 variants.");
-        foreach (var request in variants)
+        foreach (HardwareVariantRequest request in variants)
         {
             token.ThrowIfCancellationRequested();
             if (request?.Constraints is null)
@@ -549,13 +549,13 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
         }
         // Check all supplied problems and certificates before the first store
         // write or yield. Solver results are checked when the solver returns.
-        var semantic = new BatchBir(graph, compositionMeasurements);
-        var bir = semantic.Prefix.Keys[^1];
-        foreach (var request in variants)
+        BatchBir semantic = new BatchBir(graph, compositionMeasurements);
+        CompilerStageKey bir = semantic.Prefix.Keys[^1];
+        foreach (HardwareVariantRequest request in variants)
         {
             token.ThrowIfCancellationRequested();
             if (request.StopAfter == CompilerStep.Bir) continue;
-            var prepared = await graph.PrepareAsync(scheduling, request.Constraints, bir, token, semantic.Prepared).ConfigureAwait(false);
+            PreparedHardwareSchedule prepared = await graph.PrepareAsync(scheduling, request.Constraints, bir, token, semantic.Prepared).ConfigureAwait(false);
             if (request.Certificate is { } supplied)
                 FixedPipelinePlan.ValidateSchedule(prepared.Problem, supplied);
         }
@@ -573,10 +573,10 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
 
             // Drain the group before yielding so disposal never abandons work
             // against a caller-owned scheduler or workspace lease.
-            var group = new Task<CompilationResult<HardwareVariantResult>>[count];
+            Task<CompilationResult<HardwareVariantResult>>[] group = new Task<CompilationResult<HardwareVariantResult>>[count];
             for (int offset = 0; offset < count; offset++)
                 group[offset] = CompileCoreAsync(graph, variants[first + offset], semantic, token);
-            foreach (var result in await Task.WhenAll(group).ConfigureAwait(false))
+            foreach (CompilationResult<HardwareVariantResult>? result in await Task.WhenAll(group).ConfigureAwait(false))
             {
                 token.ThrowIfCancellationRequested();
                 yield return result;
@@ -599,12 +599,12 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
         HardwareVariantRequest request, BatchBir? batchSemantic, CancellationToken token, bool discover = false)
     {
         token.ThrowIfCancellationRequested();
-        var invocation = Guid.NewGuid();
+        Guid invocation = Guid.NewGuid();
         ArgumentNullException.ThrowIfNull(graph);
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(request.Constraints);
-        var c = request.Constraints;
-        var stages = new CompilerStageGraph([]);
+        HardwareScheduleRequest c = request.Constraints;
+        CompilerStageGraph stages = new CompilerStageGraph([]);
         string? checkpointPin = null;
         CompilationResult<HardwareVariantResult> Refused(IEnumerable<HwDiagnostic> errors) =>
             new CompilationResult<HardwareVariantResult>(invocation, c.RequestSha256, graph.InputsId, null, CompilerOutcome.Refused, [.. errors],
@@ -620,7 +620,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             if (batchSemantic is null) ValidateVariant(graph, request, discover);
             stages = batchSemantic?.Prefix ?? SemanticStages(graph);
 
-            var clock = new HwSequentialClockIntent(request.ModuleName, c.ClockPort, HwClockEdge.Rising,
+            HwSequentialClockIntent clock = new HwSequentialClockIntent(request.ModuleName, c.ClockPort, HwClockEdge.Rising,
                 new(c.ResetPort, HwResetKind.Synchronous, HwResetPolarity.ActiveHigh, c.OutputResetBits), c.EnablePort, null);
             string ArchitectureInputs() => CompilerStageGraph.Hash("architecture-checkpoint-inputs/v1",
                 new { Bir = stages.Keys[^1].Digest, graph.ImplementationId, request.Target,
@@ -639,7 +639,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                 }
                 else
                 {
-                    var opened = stageStore!.Open(resumeStageSha256, token);
+                    (CompilerStageGraph Graph, byte[] Payload) opened = stageStore!.Open(resumeStageSha256, token);
                     prior = opened.Graph;
                     checkpoint = ReadCheckpoint(prior, opened.Payload);
                     // An independently analyzed graph has not passed the retained-root
@@ -660,7 +660,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             byte[]? admitted = null;
             if (discover)
             {
-                var terminal = request.StopAfter switch
+                CompilerStep terminal = request.StopAfter switch
                 {
                     CompilerStep.Bir => CompilerStep.Bir,
                     CompilerStep.Architecture => CompilerStep.Architecture,
@@ -670,12 +670,12 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                         { RequireRetainedOwnership: true, RenewRunLease: not null } => CompilerStep.Rtl,
                     _ => CompilerStep.Hwir
                 };
-                var seen = new HashSet<CompilerStep>();
-                foreach (var entry in stageStore!.Discover(stages, terminal, token))
+                HashSet<CompilerStep> seen = new HashSet<CompilerStep>();
+                foreach ((string Address, CompilerStageGraph Graph, byte[] Payload) entry in stageStore!.Discover(stages, terminal, token))
                 {
                     token.ThrowIfCancellationRequested();
-                    var ancestor = ReadCheckpoint(entry.Graph, entry.Payload);
-                    var step = entry.Graph.Keys[^1].Step;
+                    Checkpoint ancestor = ReadCheckpoint(entry.Graph, entry.Payload);
+                    CompilerStep step = entry.Graph.Keys[^1].Step;
                     if (step != CompilerStep.Bir && ancestor.ArchitectureInputs != (architectureInputs ??= ArchitectureInputs()))
                         continue;
                     if (step >= CompilerStep.Schedule)
@@ -690,8 +690,8 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                     {
                         // Ignore unrelated emitter revisions before counting matching
                         // terminals. A second exact match remains an ambiguity.
-                        var parent = new CompilerStageGraph(entry.Graph.Keys.RemoveAt(entry.Graph.Keys.Length - 1));
-                        var digest = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(ancestor.Rtl!));
+                        CompilerStageGraph parent = new CompilerStageGraph(entry.Graph.Keys.RemoveAt(entry.Graph.Keys.Length - 1));
+                        string digest = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(ancestor.Rtl!));
                         token.ThrowIfCancellationRequested();
                         if (!SameGraph(entry.Graph, WithRtlStage(parent, digest))) continue;
                     }
@@ -720,7 +720,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                         (prior, checkpoint, checkpointPin) = (entry.Graph, ancestor, entry.Address);
                 }
             }
-            var renew = stageStore?.RequireRetainedOwnership == true && prior is not null
+            Action<CancellationToken>? renew = stageStore?.RequireRetainedOwnership == true && prior is not null
                 ? stageStore.RenewRunLease : null;
             renew?.Invoke(token);
             // Only reuse an authoritative manifest at its exact terminal stage.
@@ -747,7 +747,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             architectureInputs ??= ArchitectureInputs();
             if (checkpoint?.ArchitectureInputs is { } pinnedInputs && pinnedInputs != architectureInputs)
                 throw new InvalidDataException("Checkpoint architecture differs from the current constraints or target.");
-            var prepared = await graph.PrepareAsync(scheduling, c, stages.Keys[^1], token,
+            PreparedHardwareSchedule prepared = await graph.PrepareAsync(scheduling, c, stages.Keys[^1], token,
                 batchSemantic?.Prepared, batchSemantic is null ? compositionMeasurements : null).ConfigureAwait(false);
             if (checkpoint?.Architecture is { } retainedArchitecture)
             {
@@ -771,9 +771,9 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                         ArchitectureInputs: architectureInputs), CheckpointOptions), token);
             if (request.StopAfter == CompilerStep.Architecture)
                 return Partial(roots: prepared.Roots, units: prepared.ConditionalUnits);
-            var bir = stages.Keys.Single(k => k.Step == CompilerStep.Bir);
-            var problemDigest = prepared.Problem.ComputeDigest();
-            var certificate = checkpoint?.Certificate ?? request.Certificate;
+            CompilerStageKey bir = stages.Keys.Single(k => k.Step == CompilerStep.Bir);
+            string problemDigest = prepared.Problem.ComputeDigest();
+            ScheduleCertificate? certificate = checkpoint?.Certificate ?? request.Certificate;
             if (certificate is null && resumeScheduleSha256 is not null)
                 certificate = store!.Open(resumeScheduleSha256, bir.Digest, problemDigest, token);
             if (certificate is null && solve is not null)
@@ -785,12 +785,12 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                 certificate.Assignments.Length > 128 || certificate.Assignments.Any(a => a is null))
                 throw new InvalidDataException("Missing or oversized schedule certificate.");
             token.ThrowIfCancellationRequested();
-            var plan = FixedPipelinePlan.Build(prepared.Design.Modules.Single(), prepared.Projection,
+            FixedPipelinePlan plan = FixedPipelinePlan.Build(prepared.Design.Modules.Single(), prepared.Projection,
                 prepared.Problem, certificate, clock, new(prepared.Names, StringComparer.Ordinal), token, prepared.Resets, request.DedicatedForwarding);
             // Allocation affects materialization, not the feasibility of an unchanged problem.
             stages = stages.Add(CompilerStep.Schedule, new { problemDigest, request.Target,
                 Model = "fixed-II1/v1", certificate.Assignments }, CompilerStep.Bir);
-            var scheduleKey = stages.Keys[^1];
+            CompilerStageKey scheduleKey = stages.Keys[^1];
             if (resumeScheduleSha256 is not null && resumeScheduleSha256 != scheduleKey.Digest)
                 throw new InvalidDataException("Reopened schedule belongs to another dependency graph.");
             RequirePrefix(stages, prior);
@@ -801,7 +801,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                 checkpointPin = stageStore.Retain(stages, JsonSerializer.SerializeToUtf8Bytes(
                     new Checkpoint(certificate, null, null, null, Semantic: semantic, Architecture: architecture,
                         ArchitectureInputs: architectureInputs), CheckpointOptions), token);
-            var physicalBindings = plan.DescribeBindings(stages, prepared.Projection, prepared.Problem,
+            FixedBindingReport physicalBindings = plan.DescribeBindings(stages, prepared.Projection, prepared.Problem,
                 certificate, clock, request.DedicatedForwarding, token) with
             {
                 Roots = HardwareSchedulingStages.DescribeRoots(graph, prepared, plan, token),
@@ -810,21 +810,21 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             };
             if (request.StopAfter == CompilerStep.Schedule)
                 return Partial(certificate, prepared.Roots, prepared.ConditionalUnits, physicalBindings);
-            var materialization = CompilerStageGraph.Hash("fixed-materialization/v1", new
+            string materialization = CompilerStageGraph.Hash("fixed-materialization/v1", new
             {
                 Architecture = stages.Keys.Single(k => k.Step == CompilerStep.Architecture).Digest,
                 Schedule = scheduleKey.Digest
             });
-            var cached = graph.FindMaterialization(materialization);
+            ClockedCandidate? cached = graph.FindMaterialization(materialization);
             // Only admitted, privately owned HWIR is cached. The clocked stage revalidates
             // it on every use and invokes the current emitter independently.
-            var reopened = cached?.OpenDesign();
-            var validation = reopened is null
+            HwValidatedDesign? reopened = cached?.OpenDesign();
+            HwValidationResult validation = reopened is null
                 ? FixedPipelinePlan.Emit(plan, prepared.Design, clock, request.SemanticContract, false, token)
                 : new HwValidationResult(true, reopened, reopened.Diagnostics);
             if (checkpoint?.Hwir is not null)
             {
-                var retained = ReopenDesign(checkpoint, token);
+                HwValidationResult retained = ReopenDesign(checkpoint, token);
                 if (!validation.Accepted || validation.Validated is not { } expected ||
                     retained.Validated?.CanonicalDigest != expected.CanonicalDigest ||
                     expected.Design.Modules is not [var module] ||
@@ -833,12 +833,12 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                     throw new InvalidDataException("Retained HWIR wiring or declaration order differs from the scheduled plan.");
                 validation = retained;
             }
-            var compiled = await clocked.CompileAsync(new(validation, false), token).ConfigureAwait(false);
+            ClockedCompilationOutcome compiled = await clocked.CompileAsync(new(validation, false), token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             if (compiled.Candidate is not { } candidate) return Refused(compiled.Diagnostics);
             // Validate the report against the exact frozen candidate before RTL emission or
             // publication. The same check applies to cached and checkpoint-reopened HWIR.
-            var materializedDesign = candidate.OpenDesign().Design;
+            HwDesign materializedDesign = candidate.OpenDesign().Design;
             plan.ValidateMaterialization(materializedDesign, physicalBindings, token);
             physicalBindings = physicalBindings with
             {
@@ -853,10 +853,10 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             bool emit = request.EmitRtl && request.StopAfter != CompilerStep.Hwir;
             // Content addressing alone cannot attest an emission. Unowned
             // checkpoints may supply validated HWIR, never executable RTL bytes.
-            var retainedRtl = emit && renew is not null &&
+            ClockedCandidate? retainedRtl = emit && renew is not null &&
                 checkpoint is { Semantic: not null, Architecture: not null, Rtl: { Length: > 0 } bytes }
                 ? candidate.WithRtl(bytes) : null;
-            var retainedGraph = retainedRtl is null ? null : RtlGraph(retainedRtl);
+            CompilerStageGraph? retainedGraph = retainedRtl is null ? null : RtlGraph(retainedRtl);
             if (retainedGraph is not null && !SameGraph(retainedGraph, prior!)) retainedGraph = null;
             Checkpoint? hwirCheckpoint = null;
             if (checkpoint?.Hwir is not null && renew is not null &&
@@ -870,7 +870,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             }
             else if (stageStore is not null)
             {
-                var module = materializedDesign.Modules.Single();
+                HwModule module = materializedDesign.Modules.Single();
                 hwirCheckpoint = new(certificate, candidate.CopyHwir(), module.Ports.Select(p => p.Name).ToArray(),
                     module.Nodes.Select(n => n.Id).ToArray(), Semantic: semantic, Architecture: architecture,
                     ArchitectureInputs: architectureInputs);
@@ -900,15 +900,15 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                             hwirCheckpoint! with { Rtl = candidate.CopyRtl() }, CheckpointOptions), token);
                 }
             }
-            var assignments = certificate.Assignments.ToDictionary(a => a.OperationId, StringComparer.Ordinal);
-            var registers = plan.Registers.ToLookup(r => r.SourceValue, StringComparer.Ordinal);
-            var origins = prepared.Design.Modules.Single().Nodes.ToDictionary(n => n.Id, n => n.Origin, StringComparer.Ordinal);
-            var values = prepared.Projection.Operations.Select(op => new ScheduledValueBinding(
+            Dictionary<string, ScheduleAssignment> assignments = certificate.Assignments.ToDictionary(a => a.OperationId, StringComparer.Ordinal);
+            ILookup<string, PipelineRegister> registers = plan.Registers.ToLookup(r => r.SourceValue, StringComparer.Ordinal);
+            Dictionary<string, HwSourceOrigin?> origins = prepared.Design.Modules.Single().Nodes.ToDictionary(n => n.Id, n => n.Origin, StringComparer.Ordinal);
+            ImmutableArray<ScheduledValueBinding> values = prepared.Projection.Operations.Select(op => new ScheduledValueBinding(
                 CompilerStageGraph.Hash("logical-value", new { graph.BirId, op.ResultValueId }),
                 op.OperationId, plan.PhysicalNode(op.ResultValueId),
                 [.. registers[plan.PhysicalNode(op.ResultValueId)].OrderBy(r => r.Boundary).Select(r => r.Register.Id)],
                 assignments[op.OperationId], origins[op.ResultValueId])).ToImmutableArray();
-            var artifacts = ImmutableArray.CreateBuilder<CompilerArtifact>();
+            ImmutableArray<CompilerArtifact>.Builder artifacts = ImmutableArray.CreateBuilder<CompilerArtifact>();
             artifacts.Add(new("transition-design", "HardwareIr", "transition.hwir.json",
                 candidate.HwirLength, candidate.HwirSha256));
             if (candidate.RtlSha256 is { } rtl)
@@ -933,7 +933,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
     private static ImmutableArray<CompilationStageRecord> Status(CompilerStageGraph stages, bool refused, bool backendFailed = false) =>
         [.. Enum.GetValues<CompilationStage>().Select(stage =>
         {
-            var status = stage switch
+            CompilationStageStatus status = stage switch
             {
                 CompilationStage.SourceAdmission or CompilationStage.SymbolResolution => CompilationStageStatus.Completed,
                 CompilationStage.HardwareIrValidation when backendFailed || stages.Keys.Any(k => k.Step == CompilerStep.Hwir)

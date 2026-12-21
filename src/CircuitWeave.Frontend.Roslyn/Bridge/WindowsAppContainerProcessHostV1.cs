@@ -312,7 +312,7 @@ public static class WindowsAppContainerProcessHostV1
     public static Result Run(Request request)
     {
         ArgumentNullException.ThrowIfNull(request);
-        var diagnostics = ImmutableArray.CreateBuilder<string>();
+        ImmutableArray<string>.Builder diagnostics = ImmutableArray.CreateBuilder<string>();
         IntPtr sid = IntPtr.Zero, attributeList = IntPtr.Zero, securityCapabilitiesPtr = IntPtr.Zero;
         IntPtr environmentBlock = IntPtr.Zero, job = IntPtr.Zero;
         ProcessInformation process = default;
@@ -326,7 +326,7 @@ public static class WindowsAppContainerProcessHostV1
         bool timedOut = false, cancelled = false, profileDeleted = false, jobClosed = false, aclsRestored = true;
         bool externalAliasRemoved = true;
         string? externalAliasPath = null, externalAliasTarget = null;
-        var snapshots = new List<AclSnapshot>();
+        List<AclSnapshot> snapshots = new List<AclSnapshot>();
         bool processCreated = false, processAssignedToJob = false, processResumed = false, jobLimitsConfigured = false;
         uint? capabilityCountPassedToCreateProcess = null;
 
@@ -342,7 +342,7 @@ public static class WindowsAppContainerProcessHostV1
             if (createHr != 0)
                 throw new InvalidOperationException("CreateAppContainerProfile failed: HRESULT 0x" + createHr.ToString("X8"));
             sidText = SidText(sid);
-            var packageSid = new SecurityIdentifier(sid);
+            SecurityIdentifier packageSid = new SecurityIdentifier(sid);
             ApplySandboxPathAnchorGrant(request, packageSid, snapshots);
             ApplyGrantSnapshots(request, packageSid, snapshots);
             if (request.ExternalWorkingDirectoryAlias is not null)
@@ -392,7 +392,7 @@ public static class WindowsAppContainerProcessHostV1
 
             environmentBlock = BuildEnvironment(request);
             string commandLine = BuildCommandLine(request.ApplicationPath, request.Arguments);
-            var startup = new StartupInfoEx
+            StartupInfoEx startup = new StartupInfoEx
             {
                 StartupInfo = new StartupInfo
                 {
@@ -432,7 +432,7 @@ public static class WindowsAppContainerProcessHostV1
             processResumed = true;
             appliedTimeoutMilliseconds = checked(request.TimeoutSeconds * 1000);
 
-            var elapsed = Stopwatch.StartNew();
+            Stopwatch elapsed = Stopwatch.StartNew();
             while (true)
             {
                 if (request.CancellationToken.IsCancellationRequested)
@@ -681,7 +681,7 @@ public static class WindowsAppContainerProcessHostV1
             throw new InvalidDataException("Exact-file write grants are malformed or exceed their bound.");
         if (request.ExternalWorkingDirectoryAlias is not null)
             ValidateExternalWorkingDirectoryAlias(request, root);
-        var junctionTargets = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        Dictionary<string, string> junctionTargets = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (DirectoryJunctionGrant junction in request.DirectoryJunctions)
         {
             string link = ResolveSandboxRelative(root, junction.LinkRelativePath);
@@ -704,7 +704,7 @@ public static class WindowsAppContainerProcessHostV1
                 throw new InvalidDataException("A directory junction cannot itself be an ACL grant root.");
         }
 
-        var discoveredJunctions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> discoveredJunctions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (DirectoryGrant grant in request.ReadRoots.Concat(request.WriteRoots))
         {
             string path = System.IO.Path.GetFullPath(grant.Path);
@@ -730,7 +730,7 @@ public static class WindowsAppContainerProcessHostV1
         if (junctionTargets.Keys.Any(link => request.ReadRoots.Concat(request.WriteRoots)
                 .Any(grant => IsUnder(grant.Path, link))))
             throw new InvalidDataException("ACL grant roots cannot be nested beneath a listed junction.");
-        var fileGrants = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> fileGrants = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (FileWriteGrant fileGrant in request.FileWriteGrants)
         {
             string path = System.IO.Path.GetFullPath(fileGrant.Path);
@@ -804,14 +804,14 @@ public static class WindowsAppContainerProcessHostV1
         string finalPath = GetFinalPath(handle);
         if (!finalPath.Equals(System.IO.Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Exact-file write grant handle identity does not match the canonical requested path.");
-        var byHandle = new FileInfo(finalPath);
+        FileInfo byHandle = new FileInfo(finalPath);
         if (!byHandle.Exists || (byHandle.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0)
             throw new InvalidDataException("Exact-file write grant handle does not identify an ordinary file.");
     }
 
     private static string GetFinalPath(SafeFileHandle handle)
     {
-        var buffer = new StringBuilder(32768);
+        StringBuilder buffer = new StringBuilder(32768);
         uint length = Native.GetFinalPathNameByHandleW(handle, buffer, (uint)buffer.Capacity, 0);
         if (length == 0 || length >= buffer.Capacity) throw LastWin32("GetFinalPathNameByHandleW");
         string result = buffer.ToString();
@@ -932,7 +932,7 @@ public static class WindowsAppContainerProcessHostV1
         string parent = System.IO.Path.GetDirectoryName(aliasPath) ??
             throw new InvalidDataException("External working-directory alias has no parent directory.");
 
-        var ancestors = new Stack<string>();
+        Stack<string> ancestors = new Stack<string>();
         string current = parent;
         int depth = 0;
         while (!current.Equals(temp, StringComparison.OrdinalIgnoreCase))
@@ -1032,13 +1032,13 @@ public static class WindowsAppContainerProcessHostV1
     {
         if (snapshot.IsFile)
         {
-            var fileSecurity = new FileSecurity();
+            FileSecurity fileSecurity = new FileSecurity();
             fileSecurity.SetSecurityDescriptorSddlForm(snapshot.Sddl, AccessControlSections.Access);
             new FileInfo(snapshot.Path).SetAccessControl(fileSecurity);
         }
         else
         {
-            var directorySecurity = new DirectorySecurity();
+            DirectorySecurity directorySecurity = new DirectorySecurity();
             directorySecurity.SetSecurityDescriptorSddlForm(snapshot.Sddl, AccessControlSections.Access);
             new DirectoryInfo(snapshot.Path).SetAccessControl(directorySecurity);
         }
@@ -1046,7 +1046,7 @@ public static class WindowsAppContainerProcessHostV1
 
     private static IntPtr BuildEnvironment(Request request)
     {
-        var values = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        SortedDictionary<string, string> values = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["SystemRoot"] = Environment.GetFolderPath(Environment.SpecialFolder.Windows),
             ["WINDIR"] = Environment.GetFolderPath(Environment.SpecialFolder.Windows),
@@ -1060,7 +1060,7 @@ public static class WindowsAppContainerProcessHostV1
         // This is a host-owned boundary; a request cannot replace it with an arbitrary root.
         values[AppContainerPathBoundaryV1.SandboxRootEnvironmentVariable] =
             System.IO.Path.GetFullPath(request.Sandbox.Root);
-        var block = new StringBuilder();
+        StringBuilder block = new StringBuilder();
         foreach ((string key, string value) in values) block.Append(key).Append('=').Append(value).Append('\0');
         block.Append('\0');
         return Marshal.StringToHGlobalUni(block.ToString());
@@ -1110,7 +1110,7 @@ public static class WindowsAppContainerProcessHostV1
             if (current.Equals(root, StringComparison.OrdinalIgnoreCase)) break;
             current = System.IO.Path.GetDirectoryName(current) ?? throw new InvalidDataException("Granted path escaped its sandbox root.");
         }
-        var pending = new Stack<string>();
+        Stack<string> pending = new Stack<string>();
         pending.Push(directory);
         while (pending.Count > 0)
         {
@@ -1184,7 +1184,7 @@ public static class WindowsAppContainerProcessHostV1
     private static string QuoteWindowsArgument(string value)
     {
         if (value.Length > 0 && !value.Any(char.IsWhiteSpace) && !value.Contains('"')) return value;
-        var result = new StringBuilder("\"");
+        StringBuilder result = new StringBuilder("\"");
         int slashes = 0;
         foreach (char c in value)
         {

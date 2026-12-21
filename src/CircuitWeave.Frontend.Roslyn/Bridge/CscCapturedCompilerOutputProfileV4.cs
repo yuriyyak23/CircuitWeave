@@ -72,7 +72,7 @@ public static class CscCapturedCompilerOutputProfileV4
             outputImport.TaskOutputWitnessSha256 is null || outputImport.PrimaryNodeId is null ||
             outputImport.PrimaryArgvSha256 is null || outputImport.ResourceOutputStatus is null)
             throw new InvalidDataException("V2/V4 candidate imports are incomplete; no profile can be produced.");
-        var profile = new Profile(Schema, "candidate-only", "NotEstablished", "NotEstablished",
+        Profile profile = new Profile(Schema, "candidate-only", "NotEstablished", "NotEstablished",
             "NotAdmitted", "NotRun", expectedCscClosureProfileSha256.ToLowerInvariant(),
             expectedCoreIndexSha256.ToLowerInvariant(), expectedCoreClosureSha256.ToLowerInvariant(),
             expectedGeneratedOrderManifestSha256.ToLowerInvariant(),
@@ -249,7 +249,7 @@ public static class CscCapturedCompilerOutputProfileV4
         {
             if (element.ValueKind == JsonValueKind.Object)
             {
-                var names = new HashSet<string>(StringComparer.Ordinal);
+                HashSet<string> names = new HashSet<string>(StringComparer.Ordinal);
                 foreach (JsonProperty property in element.EnumerateObject())
                 {
                     if (!names.Add(property.Name)) throw new InvalidDataException("Duplicate JSON property " + property.Name + ".");

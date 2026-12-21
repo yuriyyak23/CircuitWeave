@@ -99,7 +99,7 @@ public static class CscCandidateReplayRunnerV1
 
         public ImmutableArray<string> Cleanup()
         {
-            var errors = ImmutableArray.CreateBuilder<string>();
+            ImmutableArray<string>.Builder errors = ImmutableArray.CreateBuilder<string>();
             for (int index = _links.Count - 1; index >= 0; index--)
             {
                 string link = _links[index];
@@ -144,7 +144,7 @@ public static class CscCandidateReplayRunnerV1
         string? compilerSha = null, hostSha = null;
         int? exitCode = null;
         string stdout = "", stderr = "";
-        var diagnostics = ImmutableArray.CreateBuilder<string>();
+        ImmutableArray<string>.Builder diagnostics = ImmutableArray.CreateBuilder<string>();
         int compared = 0;
         string? expectedSetSha = null;
         string root = output;
@@ -164,7 +164,7 @@ public static class CscCandidateReplayRunnerV1
                 throw new InvalidDataException("Expected-output manifest differs from its external SHA-256 pin.");
 
             root = ValidateNewDirectTempDirectory(request.OutputDirectory);
-            var planned = request.ReplayMode == ExactSandboxPathMode
+            ImmutableArray<PlannedInput> planned = request.ReplayMode == ExactSandboxPathMode
                 ? PlanExactPathInputs(request.Candidate, root, request.DirectoryRedirects)
                 : PlanInputs(request.Candidate, request.ReemitProfile, root);
         string generatedDirectory = request.ReplayMode == ExactSandboxPathMode
@@ -192,7 +192,7 @@ public static class CscCandidateReplayRunnerV1
             foreach (PlannedInput item in planned)
                 WriteExclusive(item.Path, item.Input.Bytes.AsSpan(), item.Input.Sha256);
             Directory.CreateDirectory(generatedDirectory);
-            var expectedDirectories = request.ExpectedOutputs.Files
+            IEnumerable<string?> expectedDirectories = request.ExpectedOutputs.Files
                 .Where(row => row.Role is "compiler-pe" or "compiler-pdb" or "compiler-refout")
                 .Select(row => Path.GetDirectoryName(Path.Combine(root, SafeRelative(row.RelativePath))))
                 .Where(path => path is not null).Distinct(StringComparer.OrdinalIgnoreCase);
@@ -215,7 +215,7 @@ public static class CscCandidateReplayRunnerV1
             if (!FixedHex(toolBefore, request.CompilerSha256) || !FixedHex(hostBefore, request.DotnetHostSha256))
                 throw new InvalidDataException("Pinned compiler or .NET host changed before launch.");
 
-            var start = new ProcessStartInfo
+            ProcessStartInfo start = new ProcessStartInfo
             {
                 FileName = host,
                 WorkingDirectory = request.ReplayMode == ExactSandboxPathMode
@@ -227,11 +227,11 @@ public static class CscCandidateReplayRunnerV1
             };
             start.ArgumentList.Add(compiler);
             foreach (string argument in arguments) start.ArgumentList.Add(argument);
-            using var process = new Process { StartInfo = start };
+            using Process process = new Process { StartInfo = start };
             if (!process.Start()) throw new InvalidOperationException("Csc replay process did not start.");
             Task<string> stdoutTask = ReadBoundedAsync(process.StandardOutput, MaximumLogCharacters);
             Task<string> stderrTask = ReadBoundedAsync(process.StandardError, MaximumLogCharacters);
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(request.CancellationToken);
+            using CancellationTokenSource timeout = CancellationTokenSource.CreateLinkedTokenSource(request.CancellationToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(request.TimeoutSeconds));
             try
             {
@@ -335,7 +335,7 @@ public static class CscCandidateReplayRunnerV1
             _ = SafeRelative(request.GeneratedOutputDirectoryRelativePath);
             if (request.DirectoryRedirects.IsDefaultOrEmpty || request.DirectoryRedirects.Length > 32)
                 throw new InvalidDataException("Exact-path mode requires a bounded set of test-only directory redirects.");
-            var linkRoots = new List<string>();
+            List<string> linkRoots = new List<string>();
             foreach (DirectoryRedirect redirect in request.DirectoryRedirects)
             {
                 string link = SafeRelative(redirect.LinkRelativePath);
@@ -355,8 +355,8 @@ public static class CscCandidateReplayRunnerV1
                 throw new InvalidDataException("Exact-path /pathmap prefixes must stay inside the fresh TEMP fixture root.");
         }
         long inputBytes = 0;
-        var ordinals = new HashSet<int>();
-        foreach (var input in request.Candidate.Inputs)
+        HashSet<int> ordinals = new HashSet<int>();
+        foreach (CscCandidateInputResolverV1.ResolvedInput input in request.Candidate.Inputs)
         {
             if (input.TokenOrdinal < 0 || input.ByteCount < 0 || input.ByteCount != input.Bytes.Length ||
                 !ordinals.Add(input.TokenOrdinal) || !IsSha(input.Sha256) ||
@@ -366,7 +366,7 @@ public static class CscCandidateReplayRunnerV1
             inputBytes = checked(inputBytes + input.ByteCount);
             if (inputBytes > MaximumInputBytes) throw new InvalidDataException("Frozen Csc inputs exceed byte bound.");
         }
-        var outputKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> outputKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         long expectedBytes = 0;
         foreach (ExpectedOutput row in request.ExpectedOutputs.Files)
         {
@@ -393,9 +393,9 @@ public static class CscCandidateReplayRunnerV1
         if (!profile.OrderedOptions.Select(option => option.Ordinal).SequenceEqual(tokens
                 .Where(token => token.Kind == "option").Select(token => token.Ordinal)))
             throw new InvalidDataException("Audited option set does not cover the exact ordered command tokens.");
-        var inputByToken = candidate.Inputs.ToDictionary(input => input.TokenOrdinal);
-        foreach (var token in tokens.Where(token => token.Kind != "option"))
-            if (token.CoreRowOrdinal is null || !inputByToken.TryGetValue(token.Ordinal, out var input) ||
+        Dictionary<int, CscCandidateInputResolverV1.ResolvedInput> inputByToken = candidate.Inputs.ToDictionary(input => input.TokenOrdinal);
+        foreach (CscCandidateInputResolverV1.CommandToken? token in tokens.Where(token => token.Kind != "option"))
+            if (token.CoreRowOrdinal is null || !inputByToken.TryGetValue(token.Ordinal, out CscCandidateInputResolverV1.ResolvedInput? input) ||
                 input.CoreRowOrdinal != token.CoreRowOrdinal || input.TokenKind != token.Kind || input.Token != token.Token)
                 throw new InvalidDataException("A non-option argv token is not bound to its exact frozen input row.");
         if (inputByToken.Count != tokens.Count(token => token.Kind != "option"))
@@ -404,14 +404,14 @@ public static class CscCandidateReplayRunnerV1
         CscReemitProfileAuditV1.Option? pathMapOption = profile.OrderedOptions.SingleOrDefault(option => option.Name == "/pathmap");
         CscReemitProfileAuditV1.Option? generatedOption = profile.OrderedOptions.SingleOrDefault(option => option.Name == "/generatedfilesout");
         PathMap[] maps = pathMapOption is null ? [] : ParsePathMaps(pathMapOption.Value);
-        var planned = ImmutableArray.CreateBuilder<PlannedInput>();
-        var usedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        ImmutableArray<PlannedInput>.Builder planned = ImmutableArray.CreateBuilder<PlannedInput>();
+        HashSet<string> usedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         string mappedRoot = Path.Combine(root, "mapped-inputs");
         for (int i = 0; i < maps.Length; i++)
         {
             maps[i] = maps[i] with { From = maps[i].From, To = maps[i].To };
         }
-        foreach (var input in candidate.Inputs.OrderBy(input => input.TokenOrdinal))
+        foreach (CscCandidateInputResolverV1.ResolvedInput? input in candidate.Inputs.OrderBy(input => input.TokenOrdinal))
         {
             string relative;
             if (input.TokenKind == "source")
@@ -461,8 +461,8 @@ public static class CscCandidateReplayRunnerV1
         {
             SafeUnder(root, redirect.LinkRelativePath), SafeUnder(root, redirect.TargetRelativePath)
         }).ToArray();
-        var output = ImmutableArray.CreateBuilder<PlannedInput>();
-        var targetPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        ImmutableArray<PlannedInput>.Builder output = ImmutableArray.CreateBuilder<PlannedInput>();
+        HashSet<string> targetPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (CscCandidateInputResolverV1.ResolvedInput input in candidate.Inputs.OrderBy(row => row.TokenOrdinal))
         {
             string rawPath;
@@ -498,11 +498,11 @@ public static class CscCandidateReplayRunnerV1
     {
         if (preserveExactTokens) return candidate.CommandTokens.OrderBy(token => token.Ordinal)
             .Select(token => token.Token).ToArray();
-        var inputPaths = planned.ToDictionary(item => item.Input.TokenOrdinal, item => item.Path);
+        Dictionary<int, string> inputPaths = planned.ToDictionary(item => item.Input.TokenOrdinal, item => item.Path);
         PathMap[] maps = ParsePathMaps(profile.OrderedOptions.Single(option => option.Name == "/pathmap").Value);
         string mappedRoot = Path.Combine(root, "mapped-inputs");
         string[] arguments = new string[candidate.CommandTokens.Length];
-        foreach (var token in candidate.CommandTokens.OrderBy(token => token.Ordinal))
+        foreach (CscCandidateInputResolverV1.CommandToken? token in candidate.CommandTokens.OrderBy(token => token.Ordinal))
         {
             if (token.Kind != "option")
             {
@@ -537,7 +537,7 @@ public static class CscCandidateReplayRunnerV1
     private static void CompareOutputs(string root, string generatedDirectory, ExpectedOutputSet expected, out int compared)
     {
         compared = 0;
-        var mismatches = new List<string>();
+        List<string> mismatches = new List<string>();
         foreach (ExpectedOutput row in expected.Files.Where(row => row.Role != "generator-source"))
         {
             string path = SafeUnder(root, row.RelativePath);
@@ -550,8 +550,8 @@ public static class CscCandidateReplayRunnerV1
             ? Directory.GetFiles(generatedDirectory, "*", SearchOption.AllDirectories)
                 .OrderBy(path => path, StringComparer.Ordinal).ToArray()
             : [];
-        var expectedByPath = expectedGenerated.ToDictionary(row => SafeRelative(row.RelativePath), StringComparer.OrdinalIgnoreCase);
-        var seenGenerated = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        Dictionary<string, ExpectedOutput> expectedByPath = expectedGenerated.ToDictionary(row => SafeRelative(row.RelativePath), StringComparer.OrdinalIgnoreCase);
+        HashSet<string> seenGenerated = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (string file in actualGenerated)
         {
             string relative = Path.GetRelativePath(generatedDirectory, file);
@@ -633,7 +633,7 @@ public static class CscCandidateReplayRunnerV1
         string full = Path.GetFullPath(path);
         string parent = Path.GetDirectoryName(full) ?? throw new InvalidDataException("Input path has no parent directory.");
         Directory.CreateDirectory(parent);
-        using (var stream = new FileStream(full, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        using (FileStream stream = new FileStream(full, FileMode.CreateNew, FileAccess.Write, FileShare.None))
         {
             stream.Write(bytes);
             stream.Flush(flushToDisk: true);
@@ -671,7 +671,7 @@ public static class CscCandidateReplayRunnerV1
     {
         string[] entries = value.Split(';', StringSplitOptions.None);
         if (entries.Length == 0 || entries.Length > 64) throw new InvalidDataException("Csc /pathmap exceeds its bounded entry count.");
-        var output = new List<PathMap>();
+        List<PathMap> output = new List<PathMap>();
         foreach (string entry in entries)
         {
             int equals = entry.IndexOf('=');
@@ -717,7 +717,7 @@ public static class CscCandidateReplayRunnerV1
 
     private static string HashFile(string path)
     {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         return Convert.ToHexStringLower(SHA256.HashData(stream));
     }
 
@@ -729,7 +729,7 @@ public static class CscCandidateReplayRunnerV1
     private static async Task<string> ReadBoundedAsync(StreamReader reader, int maximumCharacters)
     {
         char[] buffer = new char[8192];
-        var output = new System.Text.StringBuilder();
+        StringBuilder output = new System.Text.StringBuilder();
         int read;
         while ((read = await reader.ReadAsync(buffer.AsMemory()).ConfigureAwait(false)) > 0)
         {

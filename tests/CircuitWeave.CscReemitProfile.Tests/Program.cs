@@ -9,7 +9,7 @@ void Check(bool ok, string label)
     checks++;
 }
 
-var crosswalk = new CscGeneratorProfileCrosswalkV1.Result(
+CscGeneratorProfileCrosswalkV1.Result crosswalk = new CscGeneratorProfileCrosswalkV1.Result(
     CscGeneratorProfileCrosswalkV1.Schema, "CandidateProfileDerived",
     new("v3", "Synthetic", "dynamically-linked-library", "release", true, false,
         "15.0", "parse", "regular", "utf-8", "enable", false, [], []), [], [],
@@ -20,8 +20,8 @@ CscCandidateInputResolverV1.Result Make(string[] optionTokens, bool alterHash = 
 {
     byte[] bytes = "synthetic source"u8.ToArray();
     string sha = Convert.ToHexStringLower(SHA256.HashData(bytes));
-    var tokens = new List<CscCandidateInputResolverV1.CommandToken>();
-    var rows = new List<CscCandidateInputResolverV1.ResolvedInput>();
+    List<CscCandidateInputResolverV1.CommandToken> tokens = new List<CscCandidateInputResolverV1.CommandToken>();
+    List<CscCandidateInputResolverV1.ResolvedInput> rows = new List<CscCandidateInputResolverV1.ResolvedInput>();
     int ordinal = 0;
     foreach (string option in optionTokens)
         tokens.Add(new(ordinal++, option, "option", null));
@@ -39,7 +39,7 @@ CscCandidateInputResolverV1.Result Make(string[] optionTokens, bool alterHash = 
 
 string[] Baseline(string extra = "")
 {
-    var values = new List<string> { "/out:obj/Synthetic.dll", "/refout:obj/Synthetic.ref.dll",
+    List<string> values = new List<string> { "/out:obj/Synthetic.dll", "/refout:obj/Synthetic.ref.dll",
         "/target:library", "/debug:portable" };
     if (extra.Length != 0) values.Add(extra);
     return values.ToArray();
@@ -47,13 +47,13 @@ string[] Baseline(string extra = "")
 
 CscCandidateInputResolverV1.Result WithEmbedded(bool alterHash = false, bool omitRow = false)
 {
-    var candidate = Make(Baseline());
+    CscCandidateInputResolverV1.Result candidate = Make(Baseline());
     byte[] bytes = "embedded"u8.ToArray();
     string sha = Convert.ToHexStringLower(SHA256.HashData(bytes));
-    var token = new CscCandidateInputResolverV1.CommandToken(candidate.CommandTokens.Length,
+    CscCandidateInputResolverV1.CommandToken token = new CscCandidateInputResolverV1.CommandToken(candidate.CommandTokens.Length,
         "/embed:Embedded.cs", "embedded", 1);
-    var command = candidate.CommandTokens.Add(token);
-    var inputs = candidate.Inputs;
+    ImmutableArray<CscCandidateInputResolverV1.CommandToken> command = candidate.CommandTokens.Add(token);
+    ImmutableArray<CscCandidateInputResolverV1.ResolvedInput> inputs = candidate.Inputs;
     if (!omitRow)
         inputs = inputs.Add(new(token.Ordinal, 1, "embedded", token.Token, "metadata-only", "Embedded.cs",
             "Embedded.cs", "embedded/1", bytes.Length, alterHash ? new string('0', 64) : sha,
@@ -61,7 +61,7 @@ CscCandidateInputResolverV1.Result WithEmbedded(bool alterHash = false, bool omi
     return candidate with { CommandTokens = command, Inputs = inputs };
 }
 
-var ok = CscReemitProfileAuditV1.Audit(Make(Baseline()), crosswalk);
+CscReemitProfileAuditV1.Result ok = CscReemitProfileAuditV1.Audit(Make(Baseline()), crosswalk);
 Check(ok.Status == CscReemitProfileAuditV1.AuditStatus.CandidateOnly && ok.Profile is { Execution: "NotRun", IndependentReplay: "NotRun",
     CompositionAuthorized: false, Admission: "NotAdmitted", Scope: "MappingOnly" }, "success remains non-authorizing mapping");
 Check(CscReemitProfileAuditV1.Audit(Make(Baseline("/refout:obj/other.ref.dll")), crosswalk).Status == CscReemitProfileAuditV1.AuditStatus.Refused, "duplicate refout refused");
@@ -75,8 +75,8 @@ Check(CscReemitProfileAuditV1.Audit(Make(Baseline("/debug:portable")), crosswalk
 Check(CscReemitProfileAuditV1.Audit(Make(Baseline("/pathmap:src=../../mapped")), crosswalk).Status == CscReemitProfileAuditV1.AuditStatus.Refused, "unsafe pathmap refused");
 Check(CscReemitProfileAuditV1.Audit(Make(Baseline("/pathmap:src=")), crosswalk).Status == CscReemitProfileAuditV1.AuditStatus.Refused, "altered empty pathmap refused");
 string validPathMap = "/pathmap:" + Path.GetFullPath("sources") + "=/_/sources";
-var pathMapCrosswalk = crosswalk with { PathMapOptions = [validPathMap] };
-var validPathMapAudit = CscReemitProfileAuditV1.Audit(Make(Baseline(validPathMap)), pathMapCrosswalk);
+CscGeneratorProfileCrosswalkV1.Result pathMapCrosswalk = crosswalk with { PathMapOptions = [validPathMap] };
+CscReemitProfileAuditV1.Result validPathMapAudit = CscReemitProfileAuditV1.Audit(Make(Baseline(validPathMap)), pathMapCrosswalk);
 Check(validPathMapAudit.Status == CscReemitProfileAuditV1.AuditStatus.CandidateOnly &&
     validPathMapAudit.Profile!.OrderedOptions.Single(option => option.Name == "/pathmap").RawToken == validPathMap,
     "valid ordered path map is bound and preserved as path identity");
@@ -88,7 +88,7 @@ Check(CscReemitProfileAuditV1.Audit(Make(Baseline(validPathMap)),
 Check(CscReemitProfileAuditV1.Audit(Make(Baseline(validPathMap + ";" + validPathMap)),
     pathMapCrosswalk with { PathMapOptions = [validPathMap, validPathMap] }).Status == CscReemitProfileAuditV1.AuditStatus.Refused,
     "duplicate path map singleton refused");
-var debugPairCrosswalk = crosswalk with { EmitterOnlyOptions = ["/refout:obj/Synthetic.ref.dll", "/debug-", "/debug:portable"] };
+CscGeneratorProfileCrosswalkV1.Result debugPairCrosswalk = crosswalk with { EmitterOnlyOptions = ["/refout:obj/Synthetic.ref.dll", "/debug-", "/debug:portable"] };
 Check(CscReemitProfileAuditV1.Audit(Make(["/out:obj/Synthetic.dll", "/refout:obj/Synthetic.ref.dll",
     "/target:library", "/debug-", "/debug:portable"]), debugPairCrosswalk).Status == CscReemitProfileAuditV1.AuditStatus.CandidateOnly,
     "ordered captured debug-none then portable is represented");

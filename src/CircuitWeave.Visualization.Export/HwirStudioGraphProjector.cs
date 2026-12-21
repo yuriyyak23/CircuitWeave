@@ -129,17 +129,17 @@ public sealed class HwirStudioGraphProjector : IHardwareGraphProjector
                 };
                 if (signalType is not null) signalTypes.Add(node.Id, signalType);
                 (StudioGraphNodeKind kind, string? name, string? width) = Describe(node);
-                var properties = Props(node.Origin, null);
+                IReadOnlyDictionary<string, string>? properties = Props(node.Origin, null);
                 if (node is HwChannelNode channel)
                 {
                     if (string.IsNullOrWhiteSpace(channel.ClockDomain) || channel.PayloadType.Width is < 1 or > 1_000_000)
                         throw new StudioVisualizationException("Invalid HWIR channel clock domain or payload width.");
-                    var channelProperties = new SortedDictionary<string, string>(StringComparer.Ordinal)
+                    SortedDictionary<string, string> channelProperties = new SortedDictionary<string, string>(StringComparer.Ordinal)
                     {
                         ["clockDomain"] = channel.ClockDomain
                     };
                     if (properties is not null)
-                        foreach (var property in properties) channelProperties.Add(property.Key, property.Value);
+                        foreach (KeyValuePair<string, string> property in properties) channelProperties.Add(property.Key, property.Value);
                     properties = channelProperties;
                 }
                 Node(new(id, name, kind, module.Id, width,
@@ -155,14 +155,14 @@ public sealed class HwirStudioGraphProjector : IHardwareGraphProjector
                 string to = $"hwir:{module.Id}:{node.Id}";
                 if (node is HwChannelNode channel)
                 {
-                    var controlType = new HwBitVectorType(1);
+                    HwBitVectorType controlType = new HwBitVectorType(1);
                     if (string.IsNullOrWhiteSpace(channel.Valid) || string.IsNullOrWhiteSpace(channel.Ready) ||
                         channel.Valid == channel.Ready || channel.Valid == channel.Id || channel.Ready == channel.Id ||
                         signalTypes.GetValueOrDefault(channel.Valid) != controlType ||
                         signalTypes.GetValueOrDefault(channel.Ready) != controlType)
                         throw new StudioVisualizationException("Channel controls must be distinct unsigned one-bit two-state signals.");
-                    if (portsByName.TryGetValue(channel.Valid, out var validPort) &&
-                        portsByName.TryGetValue(channel.Ready, out var readyPort) &&
+                    if (portsByName.TryGetValue(channel.Valid, out HwPortContract? validPort) &&
+                        portsByName.TryGetValue(channel.Ready, out HwPortContract? readyPort) &&
                         (validPort.Direction, readyPort.Direction) is not ((HwPortDirection.Input, HwPortDirection.Output) or
                             (HwPortDirection.Output, HwPortDirection.Input)))
                         throw new StudioVisualizationException("Channel control ports must have opposite directions.");
@@ -208,7 +208,7 @@ public sealed class HwirStudioGraphProjector : IHardwareGraphProjector
                 if (internalTarget && inst.IpBindingId is not null ||
                     !internalTarget && string.IsNullOrWhiteSpace(inst.IpBindingId))
                     throw new StudioVisualizationException("HWIR instance has an ambiguous or unresolved target.");
-                var properties = new SortedDictionary<string, string>(StringComparer.Ordinal)
+                SortedDictionary<string, string> properties = new SortedDictionary<string, string>(StringComparer.Ordinal)
                 {
                     ["targetModule"] = inst.ModuleReference,
                     ["targetStatus"] = internalTarget ? "present" : "external"
@@ -218,7 +218,7 @@ public sealed class HwirStudioGraphProjector : IHardwareGraphProjector
                     properties["ipBindingId"] = ip;
                     if (inst.PortConnections is null || inst.PortConnections.Count > 1024)
                         throw new StudioVisualizationException("Invalid or oversized external IP port mapping.");
-                    foreach (var (pin, local) in inst.PortConnections)
+                    foreach ((string? pin, string? local) in inst.PortConnections)
                     {
                         token.ThrowIfCancellationRequested();
                         if (string.IsNullOrWhiteSpace(pin) || string.IsNullOrWhiteSpace(local) ||
@@ -228,7 +228,7 @@ public sealed class HwirStudioGraphProjector : IHardwareGraphProjector
                     }
                 }
                 if (Props(inst.Origin, null) is { } sourceProperties)
-                    foreach (var property in sourceProperties)
+                    foreach (KeyValuePair<string, string> property in sourceProperties)
                         properties.Add(property.Key, property.Value);
                 Node(new(id, inst.Id, inst.IpBindingId is null
                     ? StudioGraphNodeKind.Instance : StudioGraphNodeKind.IpBlock,
@@ -248,7 +248,7 @@ public sealed class HwirStudioGraphProjector : IHardwareGraphProjector
                         token.ThrowIfCancellationRequested();
                         if (!inst.PortConnections.TryGetValue(port.Name, out string? local) || !signals.TryGetValue(local, out string? signal))
                             throw new StudioVisualizationException("Unresolved internal instance port mapping.");
-                        if (!signalTypes.TryGetValue(local, out var localType) ||
+                        if (!signalTypes.TryGetValue(local, out HwBitVectorType? localType) ||
                             localType.Width is < 1 or > 1_000_000 || localType != port.Type)
                             throw new StudioVisualizationException("Internal instance port type differs from its connected signal.");
                         portsByName.TryGetValue(local, out HwPortContract? localPort);

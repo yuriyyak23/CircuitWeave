@@ -9,14 +9,14 @@ internal sealed class PendingRamGeneration : IDisposable
     {
         if (pending is not null || invocation == Guid.Empty)
             throw new InvalidOperationException("Invalid RAM generation lifetime.");
-        var root = new DirectoryInfo(Path.GetFullPath(workspace));
-        for (var parent = root; parent is not null; parent = parent.Parent)
+        DirectoryInfo root = new DirectoryInfo(Path.GetFullPath(workspace));
+        for (DirectoryInfo? parent = root; parent is not null; parent = parent.Parent)
             if (parent.Attributes.HasFlag(FileAttributes.ReparsePoint))
                 throw new InvalidDataException("Linked RAM workspace.");
-        var path = Path.Combine(root.FullName, $"ram-set-{invocation:N}");
+        string path = Path.Combine(root.FullName, $"ram-set-{invocation:N}");
         if (Directory.Exists(path) || File.Exists(path))
             throw new IOException("RAM generation already exists.");
-        var created = Directory.CreateDirectory(path);
+        DirectoryInfo created = Directory.CreateDirectory(path);
         if (created.Attributes.HasFlag(FileAttributes.ReparsePoint) || created.Parent?.FullName != root.FullName.TrimEnd(Path.DirectorySeparatorChar) &&
             created.Parent?.FullName != root.FullName)
             throw new InvalidDataException("Invalid RAM generation directory.");
@@ -32,7 +32,7 @@ internal sealed class PendingRamGeneration : IDisposable
         pending = null;
         try
         {
-            for (var parent = directory; parent is not null; parent = parent.Parent)
+            for (DirectoryInfo? parent = directory; parent is not null; parent = parent.Parent)
             {
                 parent.Refresh();
                 if (!parent.Exists || parent.Attributes.HasFlag(FileAttributes.ReparsePoint)) return;

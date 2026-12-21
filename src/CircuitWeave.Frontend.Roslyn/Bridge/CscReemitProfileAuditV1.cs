@@ -53,7 +53,7 @@ public static class CscReemitProfileAuditV1
     {
         ArgumentNullException.ThrowIfNull(candidate);
         ArgumentNullException.ThrowIfNull(generatorCrosswalk);
-        var errors = ImmutableArray.CreateBuilder<string>();
+        ImmutableArray<string>.Builder errors = ImmutableArray.CreateBuilder<string>();
         if (candidate.Schema != CscCandidateInputResolverV1.Schema || candidate.Status != "CandidateOnly" ||
             candidate.ProjectRole != "primary" || candidate.Execution != "NotEstablished" ||
             candidate.Provenance != "NotEstablished" || candidate.Admission != "NotAdmitted")
@@ -66,14 +66,14 @@ public static class CscReemitProfileAuditV1
             !IsSha(candidate.CscClosureProfileSha256) || string.IsNullOrWhiteSpace(candidate.CommandNodeId))
             errors.Add("CandidatePinsOrIdentityInvalid");
 
-        var options = ImmutableArray.CreateBuilder<Option>();
-        var emitterOptionTokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var pathMapOptionTokens = ImmutableArray.CreateBuilder<string>();
-        var seenSingletons = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var inputs = ImmutableArray.CreateBuilder<Input>();
-        var inputOrdinals = new HashSet<int>();
+        ImmutableArray<Option>.Builder options = ImmutableArray.CreateBuilder<Option>();
+        HashSet<string> emitterOptionTokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        ImmutableArray<string>.Builder pathMapOptionTokens = ImmutableArray.CreateBuilder<string>();
+        Dictionary<string, string> seenSingletons = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        ImmutableArray<Input>.Builder inputs = ImmutableArray.CreateBuilder<Input>();
+        HashSet<int> inputOrdinals = new HashSet<int>();
         int expectedOrdinal = 0;
-        foreach (var token in candidate.CommandTokens.OrderBy(x => x.Ordinal))
+        foreach (CscCandidateInputResolverV1.CommandToken? token in candidate.CommandTokens.OrderBy(x => x.Ordinal))
         {
             if (token.Ordinal != expectedOrdinal++) errors.Add("CommandTokenOrderingInvalid");
             if (token.Kind == "option")
@@ -114,7 +114,7 @@ public static class CscReemitProfileAuditV1
                 errors.Add("UnexpectedNonOptionToken:" + token.Ordinal);
                 continue;
             }
-            var resolved = candidate.Inputs.SingleOrDefault(x => x.TokenOrdinal == token.Ordinal && x.CoreRowOrdinal == row);
+            CscCandidateInputResolverV1.ResolvedInput? resolved = candidate.Inputs.SingleOrDefault(x => x.TokenOrdinal == token.Ordinal && x.CoreRowOrdinal == row);
             if (resolved is null || resolved.TokenKind != token.Kind || resolved.Token != token.Token ||
                 resolved.ByteCount < 0 || !IsSha(resolved.Sha256) || resolved.Bytes.Length != resolved.ByteCount ||
                 !Convert.ToHexStringLower(SHA256.HashData(resolved.Bytes.AsSpan())).Equals(resolved.Sha256, StringComparison.OrdinalIgnoreCase) ||
@@ -128,7 +128,7 @@ public static class CscReemitProfileAuditV1
             inputs.Add(new(token.Ordinal, row, token.Kind, resolved.LogicalPath, resolved.ByteCount, resolved.Sha256.ToLowerInvariant()));
         }
         if (candidate.Inputs.Length != inputs.Count) errors.Add("UnboundOrExtraInputRows");
-        var crosswalkEmitter = generatorCrosswalk.EmitterOnlyOptions.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> crosswalkEmitter = generatorCrosswalk.EmitterOnlyOptions.ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (!emitterOptionTokens.SetEquals(crosswalkEmitter)) errors.Add("EmitterOptionsDifferFromGeneratorCrosswalk");
         if (!pathMapOptionTokens.SequenceEqual(generatorCrosswalk.PathMapOptions, StringComparer.Ordinal))
             errors.Add("PathMapOptionsDifferFromPathIdentityCrosswalk");
@@ -138,7 +138,7 @@ public static class CscReemitProfileAuditV1
         if (errors.Count != 0) return new(AuditStatus.Refused, null,
             errors.Select(code => new Diagnostic(code)).ToImmutableArray());
 
-        var profile = new Profile(Schema, "CandidateOnly", candidate.CommandNodeId,
+        Profile profile = new Profile(Schema, "CandidateOnly", candidate.CommandNodeId,
             candidate.CoreIndexSha256, candidate.CoreClosureSha256, candidate.CscClosureProfileSha256,
             options.ToImmutable(), inputs.OrderBy(x => x.TokenOrdinal).ToImmutableArray(),
             "NotRun", "NotRun", false, "NotAdmitted", "MappingOnly");

@@ -52,9 +52,9 @@ internal static class CscRuntimeImageBundleWriterV1
         Directory.CreateDirectory(staging);
         try
         {
-            var manifestRows = new List<object>(count);
-            var imageMap = new Dictionary<string, ReadOnlyMemory<byte>>(StringComparer.Ordinal);
-            var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            List<object> manifestRows = new List<object>(count);
+            Dictionary<string, ReadOnlyMemory<byte>> imageMap = new Dictionary<string, ReadOnlyMemory<byte>>(StringComparer.Ordinal);
+            HashSet<string> seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             long totalBytes = 0;
             int index = 0;
             foreach (JsonElement row in rows.EnumerateArray())
@@ -66,7 +66,7 @@ internal static class CscRuntimeImageBundleWriterV1
                 string full = Path.GetFullPath(observedPath);
                 if (!IsUnder(full, sandboxRoot)) throw new InvalidDataException("Observed image is outside the live sandbox: " + observedPath);
                 EnsureNoReparse(full);
-                var info = new FileInfo(full);
+                FileInfo info = new FileInfo(full);
                 long expectedLength = GetLong(row, "fileByteLength", 1, MaximumImageBytes);
                 if (info.Length != expectedLength) throw new InvalidDataException("Observed image length changed before runtime-image retention.");
                 byte[] bytes = File.ReadAllBytes(full);
@@ -81,7 +81,7 @@ internal static class CscRuntimeImageBundleWriterV1
                 if (!seenPaths.Add(relative)) throw new InvalidDataException("Runtime-image bundle path collision.");
                 string destination = Path.Combine(staging, "images", $"{index:D4}.dll");
                 Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-                using (var stream = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                using (FileStream stream = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None,
                     64 * 1024, FileOptions.WriteThrough))
                 {
                     stream.Write(bytes);
@@ -105,7 +105,7 @@ internal static class CscRuntimeImageBundleWriterV1
                 loadObservationSha256 = observationSha, images = manifestRows
             });
             string manifestPath = Path.Combine(staging, "manifest.json");
-            using (var stream = new FileStream(manifestPath, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+            using (FileStream stream = new FileStream(manifestPath, FileMode.CreateNew, FileAccess.Write, FileShare.None,
                 16 * 1024, FileOptions.WriteThrough))
             {
                 stream.Write(bundleManifest);
@@ -139,7 +139,7 @@ internal static class CscRuntimeImageBundleWriterV1
     {
         if (element.ValueKind == JsonValueKind.Object)
         {
-            var names = new HashSet<string>(StringComparer.Ordinal);
+            HashSet<string> names = new HashSet<string>(StringComparer.Ordinal);
             foreach (JsonProperty property in element.EnumerateObject())
             {
                 if (!names.Add(property.Name)) throw new InvalidDataException("Runtime-image observation contains duplicate properties.");

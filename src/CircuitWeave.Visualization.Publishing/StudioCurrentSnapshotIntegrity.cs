@@ -23,11 +23,11 @@ internal static class StudioCurrentSnapshotIntegrity
         token.ThrowIfCancellationRequested();
         if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
             throw Refuse("Linked manifest.");
-        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+        await using FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
             81920, FileOptions.Asynchronous | FileOptions.SequentialScan);
         long length = stream.Length;
         if (length is < 1 or > MaxManifestBytes) throw Refuse("Invalid Studio manifest length.");
-        var bytes = new byte[(int)length];
+        byte[] bytes = new byte[(int)length];
         await stream.ReadExactlyAsync(bytes, token).ConfigureAwait(false);
         if (stream.Length != length) throw Refuse("Studio manifest changed during read.");
         return bytes;
@@ -39,11 +39,11 @@ internal static class StudioCurrentSnapshotIntegrity
         if (expectedLength is < 1 or > MaxArtifactBytes ||
             (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
             throw Refuse("Invalid or linked CAS artifact.");
-        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+        await using FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
             81920, FileOptions.Asynchronous | FileOptions.SequentialScan);
         if (stream.Length != expectedLength)
             throw Refuse("CAS artifact length differs from its expected length.");
-        using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        using IncrementalHash sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         byte[] buffer = ArrayPool<byte>.Shared.Rent(81920);
         try
         {
@@ -161,7 +161,7 @@ internal static class StudioCurrentSnapshotIntegrity
         foreach (StudioArtifactReference item in current.Artifacts)
         {
             string name = item.RelativePath.Split('/')[2];
-            if (!found.TryGetValue(name, out var actualFile) ||
+            if (!found.TryGetValue(name, out (long Length, string Sha256) actualFile) ||
                 actualFile.Length != item.ByteLength ||
                 actualFile.Sha256 != item.Sha256)
                 throw Refuse("Current CAS artifact does not match the Studio pointer.");

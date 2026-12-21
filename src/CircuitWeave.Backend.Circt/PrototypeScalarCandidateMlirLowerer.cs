@@ -110,10 +110,10 @@ public sealed class PrototypeScalarCandidateMlirLowerer
             drive.OutputPort != output.Name || !ScalarCirctMlirLowerer.SafeName(drive.Id))
             Refuse("HWC0702", "Bounded ordered scalar inputs and one output with an explicit driver are required.");
 
-        var typeByValue = inputs.ToDictionary(input => input.Name, input => input.Type, StringComparer.Ordinal);
-        var constants = new Dictionary<string, HwConstantNode>(StringComparer.Ordinal);
-        var operations = new Dictionary<string, HwOperationNode>(StringComparer.Ordinal);
-        var allNames = new HashSet<string>(inputs.Select(input => input.Name), StringComparer.Ordinal) { output.Name };
+        Dictionary<string, HwBitVectorType> typeByValue = inputs.ToDictionary(input => input.Name, input => input.Type, StringComparer.Ordinal);
+        Dictionary<string, HwConstantNode> constants = new Dictionary<string, HwConstantNode>(StringComparer.Ordinal);
+        Dictionary<string, HwOperationNode> operations = new Dictionary<string, HwOperationNode>(StringComparer.Ordinal);
+        HashSet<string> allNames = new HashSet<string>(inputs.Select(input => input.Name), StringComparer.Ordinal) { output.Name };
         foreach (HwNode node in nodes)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -142,10 +142,10 @@ public sealed class PrototypeScalarCandidateMlirLowerer
 
         // Check the entire graph and output cone. Unused computation is not
         // silently emitted or discarded from this bounded candidate translation.
-        var reachable = new HashSet<string>(StringComparer.Ordinal);
-        var sorted = new List<HwOperationNode>();
-        var active = new HashSet<string>(StringComparer.Ordinal);
-        var completed = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> reachable = new HashSet<string>(StringComparer.Ordinal);
+        List<HwOperationNode> sorted = new List<HwOperationNode>();
+        HashSet<string> active = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> completed = new HashSet<string>(StringComparer.Ordinal);
         void Visit(string id)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -175,8 +175,8 @@ public sealed class PrototypeScalarCandidateMlirLowerer
             $"in %{input.Name} : i{input.Type.Width}"));
         text.AppendLine($"  hw.module @{module.Name}({inputSignature}, out {output.Name} : i{output.Type.Width}) {{");
 
-        var emitted = inputs.ToDictionary(input => input.Name, input => "%" + input.Name, StringComparer.Ordinal);
-        var usedSsaNames = new HashSet<string>(allNames, StringComparer.Ordinal);
+        Dictionary<string, string> emitted = inputs.ToDictionary(input => input.Name, input => "%" + input.Name, StringComparer.Ordinal);
+        HashSet<string> usedSsaNames = new HashSet<string>(allNames, StringComparer.Ordinal);
         string Helper(string stem)
         {
             string value = stem;

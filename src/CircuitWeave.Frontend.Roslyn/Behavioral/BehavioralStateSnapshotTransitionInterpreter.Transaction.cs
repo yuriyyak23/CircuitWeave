@@ -19,10 +19,10 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
         if (boundary is null || pin is not { Length: 64 } || !pin.All(char.IsAsciiHexDigitLower) ||
             maximum is < 2 or > RamLoopBound.LogicalEdgeLimit)
             throw new InvalidDataException("Expected a pinned bounded transaction boundary.");
-        var orders = TransactionMemoryVersions.Check(boundary, token);
-        var blocks = boundary.Body.Blocks.ToDictionary(b => b.Id, StringComparer.Ordinal);
-        var bound = TransactionLoopBound.Derive(boundary, pin, maximum);
-        var program = new TransactionProgram(boundary, bound, BankLayouts(boundary, bound.Phases, orders, token), blocks,
+        Dictionary<string, TransactionBlockOrder> orders = TransactionMemoryVersions.Check(boundary, token);
+        Dictionary<string, BehavioralFunctionBodyBlock> blocks = boundary.Body.Blocks.ToDictionary(b => b.Id, StringComparer.Ordinal);
+        RamLoopBound bound = TransactionLoopBound.Derive(boundary, pin, maximum);
+        TransactionProgram program = new TransactionProgram(boundary, bound, BankLayouts(boundary, bound.Phases, orders, token), blocks,
             orders,
             boundary.Body.BlockArguments.ToLookup(p => p.BlockId, StringComparer.Ordinal),
             boundary.MemoryPhis.ToDictionary(p => (p.BlockId, p.TargetId)),
@@ -37,20 +37,20 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
     internal static ImmutableArray<RamBankLayout> BankLayouts(BehavioralFunctionBoundary boundary,
         ImmutableArray<RamControlPhase> phases, Dictionary<string, TransactionBlockOrder> orders, CancellationToken token)
     {
-        var targets = boundary.MemoryTargets;
-        var ordinal = targets.Select((t, i) => (t.Id, i)).ToDictionary(x => x.Id, x => x.i, StringComparer.Ordinal);
-        var accesses = targets.Select(_ => ImmutableArray.CreateBuilder<RamBankAccess>()).ToArray();
-        foreach (var phase in phases)
+        IReadOnlyList<BehavioralMemoryRegionTarget> targets = boundary.MemoryTargets;
+        Dictionary<string, int> ordinal = targets.Select((t, i) => (t.Id, i)).ToDictionary(x => x.Id, x => x.i, StringComparer.Ordinal);
+        ImmutableArray<RamBankAccess>.Builder[] accesses = targets.Select(_ => ImmutableArray.CreateBuilder<RamBankAccess>()).ToArray();
+        foreach (RamControlPhase phase in phases)
         {
             // Block arguments and state are sampled at entry. Each bank issues in
             // source order, so its latest required load subsumes all earlier ones.
-            var producers = new Dictionary<string, int[]>(StringComparer.Ordinal);
-            var pending = new int[targets.Count][];
-            var (instructions, effects, positions) = orders[phase.Block];
+            Dictionary<string, int[]> producers = new Dictionary<string, int[]>(StringComparer.Ordinal);
+            int[][] pending = new int[targets.Count][];
+            (Dictionary<int, BehavioralInstruction>? instructions, Dictionary<int, BehavioralMemoryOperation>? effects, int[]? positions) = orders[phase.Block];
             foreach (int position in positions)
             {
                 token.ThrowIfCancellationRequested();
-                var deps = new int[targets.Count];
+                int[] deps = new int[targets.Count];
                 Array.Fill(deps, -1);
                 void Include(int[]? inputs)
                 {
@@ -58,13 +58,13 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                     for (int i = 0; i < deps.Length; i++) deps[i] = Math.Max(deps[i], inputs[i]);
                 }
                 void Use(string id) => Include(producers.GetValueOrDefault(id));
-                if (instructions.TryGetValue(position, out var inst))
+                if (instructions.TryGetValue(position, out BehavioralInstruction? inst))
                 {
-                    foreach (var operand in inst.Operands) Use(operand);
+                    foreach (string operand in inst.Operands) Use(operand);
                     producers.Add(inst.Result, deps);
                     continue;
                 }
-                var e = effects[position];
+                BehavioralMemoryOperation e = effects[position];
                 int bank = ordinal[e.TargetId];
                 Include(pending[bank]);
                 Use(e.IndexValueId);
@@ -101,35 +101,35 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
         if (program.Orders.Values.Sum(order => (long)order.Positions.Length) > 1024)
             throw new InvalidDataException("Phase dataflow exceeds the supported operation bound.");
 
-        var boundary = program.Boundary;
-        var banks = boundary.MemoryTargets.Select((target, index) => (target, index))
+        BehavioralFunctionBoundary boundary = program.Boundary;
+        Dictionary<string, (BehavioralMemoryRegionTarget target, int index)> banks = boundary.MemoryTargets.Select((target, index) => (target, index))
             .ToDictionary(pair => pair.target.Id, StringComparer.Ordinal);
         // Scalar origins do not carry a file hash. Only attach one when the checked
         // memory origins provide an unambiguous hash for that exact path.
-        var sourceHashes = boundary.MemoryOperations.Select(effect => effect.Origin)
+        Dictionary<string, string> sourceHashes = boundary.MemoryOperations.Select(effect => effect.Origin)
             .OfType<BehavioralMemoryOrigin>().GroupBy(origin => origin.Path, StringComparer.Ordinal)
             .Where(group => group.Select(origin => origin.SourceSha256).Distinct(StringComparer.Ordinal).Count() == 1)
             .ToDictionary(group => group.Key, group => group.First().SourceSha256, StringComparer.Ordinal);
         string TypeIdentity(BehavioralScalarType type) => type.IsBoolean ? "bool" :
             FormattableString.Invariant($"{(type.IsSigned ? 's' : 'u')}{type.Width}");
-        var result = ImmutableArray.CreateBuilder<RamPhaseOperation>();
+        ImmutableArray<RamPhaseOperation>.Builder result = ImmutableArray.CreateBuilder<RamPhaseOperation>();
         int edgeCount = 0;
-        foreach (var phase in program.Bound.Phases)
+        foreach (RamControlPhase phase in program.Bound.Phases)
         {
             token.ThrowIfCancellationRequested();
-            var order = program.Orders[phase.Block];
-            var values = new Dictionary<string, int>(StringComparer.Ordinal);
-            var boundaryValues = program.Arguments[phase.Block].Select(argument => argument.Id)
+            TransactionBlockOrder order = program.Orders[phase.Block];
+            Dictionary<string, int> values = new Dictionary<string, int>(StringComparer.Ordinal);
+            HashSet<string> boundaryValues = program.Arguments[phase.Block].Select(argument => argument.Id)
                 .ToHashSet(StringComparer.Ordinal);
             if (phase.Block == boundary.Body.EntryBlock)
-                foreach (var read in boundary.StateCommits.SelectMany(commit => commit.Reads))
+                foreach (BehavioralReadState? read in boundary.StateCommits.SelectMany(commit => commit.Reads))
                     boundaryValues.Add(read.Value);
-            var lastWrites = new Dictionary<string, int>(StringComparer.Ordinal);
-            var readsSinceWrite = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+            Dictionary<string, int> lastWrites = new Dictionary<string, int>(StringComparer.Ordinal);
+            Dictionary<string, List<int>> readsSinceWrite = new Dictionary<string, List<int>>(StringComparer.Ordinal);
             foreach (int position in order.Positions)
             {
                 token.ThrowIfCancellationRequested();
-                var inputs = new SortedSet<int>();
+                SortedSet<int> inputs = new SortedSet<int>();
                 void Use(string? id)
                 {
                     if (id is null) return;
@@ -145,10 +145,10 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                     if (value is not null && !values.TryAdd(value, position))
                         throw new InvalidDataException("Phase dataflow redefines a BIR value.");
                 }
-                if (order.Instructions.TryGetValue(position, out var instruction))
+                if (order.Instructions.TryGetValue(position, out BehavioralInstruction? instruction))
                 {
                     foreach (string operand in instruction.Operands) Use(operand);
-                    var origin = instruction.Origin;
+                    BehavioralOrigin? origin = instruction.Origin;
                     RamSourceSpan? span = origin is not null && sourceHashes.TryGetValue(origin.Path, out string? hash)
                         ? new(origin.Path, origin.Start, origin.Length, hash) : null;
                     Add(instruction.Result, instruction.Opcode.ToString(), TypeIdentity(instruction.Type), span, null, false);
@@ -160,8 +160,8 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                     };
                     continue;
                 }
-                var effect = order.Effects[position];
-                var (target, bank) = banks[effect.TargetId];
+                BehavioralMemoryOperation effect = order.Effects[position];
+                (BehavioralMemoryRegionTarget? target, int bank) = banks[effect.TargetId];
                 string backing = target.BackingRegionId;
                 Use(effect.IndexValueId);
                 if (lastWrites.TryGetValue(backing, out int previousWrite)) inputs.Add(previousWrite);
@@ -171,7 +171,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 {
                     Use(read.GuardValueId);
                     Use(read.HoldValueId);
-                    if (!readsSinceWrite.TryGetValue(backing, out var reads)) readsSinceWrite.Add(backing, reads = []);
+                    if (!readsSinceWrite.TryGetValue(backing, out List<int>? reads)) readsSinceWrite.Add(backing, reads = []);
                     reads.Add(position);
                     Add(read.ResultValueId, "MemoryRead", TypeIdentity(target.ElementType), source, bank, false);
                 }
@@ -179,7 +179,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 {
                     Use(write.ValueId);
                     Use(write.GuardValueId);
-                    if (readsSinceWrite.TryGetValue(backing, out var reads))
+                    if (readsSinceWrite.TryGetValue(backing, out List<int>? reads))
                     {
                         inputs.UnionWith(reads);
                         reads.Clear();
@@ -196,14 +196,14 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
     private static ImmutableArray<RamPhaseTransfer> PhaseTransfers(TransactionProgram program, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var phases = program.Bound.Phases;
-        var predecessors = phases.ToDictionary(phase => phase.Block, _ => new List<RamControlPhase>(), StringComparer.Ordinal);
-        foreach (var phase in phases)
+        ImmutableArray<RamControlPhase> phases = program.Bound.Phases;
+        Dictionary<string, List<RamControlPhase>> predecessors = phases.ToDictionary(phase => phase.Block, _ => new List<RamControlPhase>(), StringComparer.Ordinal);
+        foreach (RamControlPhase phase in phases)
         {
             token.ThrowIfCancellationRequested();
             foreach (string target in new[] { phase.TrueTarget, phase.FalseTarget }.OfType<string>().Distinct(StringComparer.Ordinal))
             {
-                if (!predecessors.TryGetValue(target, out var incoming))
+                if (!predecessors.TryGetValue(target, out List<RamControlPhase>? incoming))
                     throw new InvalidDataException("Phase transfer refers to an unknown CFG successor.");
                 incoming.Add(phase);
             }
@@ -211,27 +211,27 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
 
         // Match the physical cw_phi_<ordinal> naming in TransactionFsmMaterializer.
         // IDs are globally unique in the checked transaction boundary.
-        var argumentOrdinals = new Dictionary<string, (string Block, int Ordinal)>(StringComparer.Ordinal);
+        Dictionary<string, (string Block, int Ordinal)> argumentOrdinals = new Dictionary<string, (string Block, int Ordinal)>(StringComparer.Ordinal);
         int ordinal = 0;
-        foreach (var argument in program.Boundary.Body.BlockArguments)
+        foreach (BehavioralBlockArgument argument in program.Boundary.Body.BlockArguments)
         {
             token.ThrowIfCancellationRequested();
             if (!argumentOrdinals.TryAdd(argument.Id, (argument.BlockId, ordinal++)))
                 throw new InvalidDataException("Duplicate scalar block argument in transaction BIR.");
         }
-        var definitions = PhaseDefinitions(program, token);
-        var transfers = ImmutableArray.CreateBuilder<RamPhaseTransfer>();
-        foreach (var phase in phases.OrderBy(phase => phase.Phase))
-        foreach (var argument in program.Arguments[phase.Block].OrderBy(argument => argument.Id, StringComparer.Ordinal))
+        Dictionary<string, Dictionary<string, int?>> definitions = PhaseDefinitions(program, token);
+        ImmutableArray<RamPhaseTransfer>.Builder transfers = ImmutableArray.CreateBuilder<RamPhaseTransfer>();
+        foreach (RamControlPhase? phase in phases.OrderBy(phase => phase.Phase))
+        foreach (BehavioralBlockArgument? argument in program.Arguments[phase.Block].OrderBy(argument => argument.Id, StringComparer.Ordinal))
         {
             token.ThrowIfCancellationRequested();
-            if (!argumentOrdinals.TryGetValue(argument.Id, out var identity) || identity.Block != phase.Block)
+            if (!argumentOrdinals.TryGetValue(argument.Id, out (string Block, int Ordinal) identity) || identity.Block != phase.Block)
                 throw new InvalidDataException("Block argument differs from its checked physical identity.");
-            var incoming = predecessors[phase.Block];
+                List<RamControlPhase> incoming = predecessors[phase.Block];
             if (argument.IncomingByPredecessor.Count != incoming.Count ||
                 incoming.Any(prior => !argument.IncomingByPredecessor.ContainsKey(prior.Block)))
                 throw new InvalidDataException("Block argument differs from its checked CFG predecessors.");
-            foreach (var prior in incoming.OrderBy(prior => prior.Phase))
+            foreach (RamControlPhase? prior in incoming.OrderBy(prior => prior.Phase))
             {
                 token.ThrowIfCancellationRequested();
                 string value = argument.IncomingByPredecessor[prior.Block];
@@ -251,20 +251,20 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
     {
         // Null denotes an entry value (block argument or state read). All other
         // values are resolved to the producing instruction or memory read.
-        var definitions = new Dictionary<string, Dictionary<string, int?>>(StringComparer.Ordinal);
-        foreach (var phase in program.Bound.Phases)
+        Dictionary<string, Dictionary<string, int?>> definitions = new Dictionary<string, Dictionary<string, int?>>(StringComparer.Ordinal);
+        foreach (RamControlPhase phase in program.Bound.Phases)
         {
             token.ThrowIfCancellationRequested();
-            var values = new Dictionary<string, int?>(StringComparer.Ordinal);
-            foreach (var argument in program.Arguments[phase.Block]) values.Add(argument.Id, null);
+            Dictionary<string, int?> values = new Dictionary<string, int?>(StringComparer.Ordinal);
+            foreach (BehavioralBlockArgument argument in program.Arguments[phase.Block]) values.Add(argument.Id, null);
             if (phase.Block == program.Boundary.Body.EntryBlock)
-                foreach (var read in program.Boundary.StateCommits.SelectMany(commit => commit.Reads))
+                foreach (BehavioralReadState? read in program.Boundary.StateCommits.SelectMany(commit => commit.Reads))
                     values.Add(read.Value, null);
-            var order = program.Orders[phase.Block];
+            TransactionBlockOrder order = program.Orders[phase.Block];
             foreach (int position in order.Positions)
             {
                 token.ThrowIfCancellationRequested();
-                if (order.Instructions.TryGetValue(position, out var instruction)) values.Add(instruction.Result, position);
+                if (order.Instructions.TryGetValue(position, out BehavioralInstruction? instruction)) values.Add(instruction.Result, position);
                 else if (order.Effects[position] is BehavioralMemoryReadOperation read) values.Add(read.ResultValueId, position);
             }
             definitions.Add(phase.Block, values);
@@ -275,14 +275,14 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
     private static ImmutableArray<RamPhaseBranch> PhaseBranches(TransactionProgram program, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var phases = program.Bound.Phases;
-        var byBlock = phases.ToDictionary(phase => phase.Block, StringComparer.Ordinal);
-        var definitions = PhaseDefinitions(program, token);
-        var branches = ImmutableArray.CreateBuilder<RamPhaseBranch>();
-        foreach (var phase in phases.OrderBy(phase => phase.Phase))
+        ImmutableArray<RamControlPhase> phases = program.Bound.Phases;
+        Dictionary<string, RamControlPhase> byBlock = phases.ToDictionary(phase => phase.Block, StringComparer.Ordinal);
+        Dictionary<string, Dictionary<string, int?>> definitions = PhaseDefinitions(program, token);
+        ImmutableArray<RamPhaseBranch>.Builder branches = ImmutableArray.CreateBuilder<RamPhaseBranch>();
+        foreach (RamControlPhase? phase in phases.OrderBy(phase => phase.Phase))
         {
             token.ThrowIfCancellationRequested();
-            var block = program.Blocks[phase.Block];
+            BehavioralFunctionBodyBlock block = program.Blocks[phase.Block];
             if (block.TrueTarget != phase.TrueTarget || block.FalseTarget != phase.FalseTarget)
                 throw new InvalidDataException("Phase branch differs from the checked CFG.");
             if (block.TerminatorKind != BehavioralTerminatorKind.ConditionalBranch)
@@ -291,8 +291,8 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 continue;
             }
             if (block.Condition is not { } condition || phase.TrueTarget is not { } trueTarget ||
-                phase.FalseTarget is not { } falseTarget || !byBlock.TryGetValue(trueTarget, out var whenTrue) ||
-                !byBlock.TryGetValue(falseTarget, out var whenFalse) ||
+                phase.FalseTarget is not { } falseTarget || !byBlock.TryGetValue(trueTarget, out RamControlPhase? whenTrue) ||
+                !byBlock.TryGetValue(falseTarget, out RamControlPhase? whenFalse) ||
                 !definitions[phase.Block].TryGetValue(condition, out int? order))
                 throw new InvalidDataException("Conditional terminator has an unavailable predicate or target.");
             if (branches.Count >= 16384) throw new InvalidDataException("Phase branches exceed the supported bound.");
@@ -307,28 +307,28 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
         {
             // This projection only admits a hypothetical scalar placement. It never
             // authorizes moving effects or executing an unverified schedule.
-            if (!program.Headers.TryGetValue(id, out var loop) || producer is not int conditionOrder ||
+            if (!program.Headers.TryGetValue(id, out RamLoopBound? loop) || producer is not int conditionOrder ||
                 id == program.Boundary.Body.EntryBlock || loop.Latches.Count() != 1)
                 return false;
             string latch = loop.Latches.Single();
-            if (!program.Blocks.TryGetValue(latch, out var latchBlock) ||
+            if (!program.Blocks.TryGetValue(latch, out BehavioralFunctionBodyBlock? latchBlock) ||
                 latchBlock.TerminatorKind != BehavioralTerminatorKind.Branch ||
                 latchBlock.TrueTarget != id || latchBlock.FalseTarget is not null)
                 return false;
-            var incoming = phases.Where(p => p.TrueTarget == id || p.FalseTarget == id).Select(p => p.Block).ToArray();
+            string[] incoming = phases.Where(p => p.TrueTarget == id || p.FalseTarget == id).Select(p => p.Block).ToArray();
             if (incoming.Length != 2 || !incoming.Contains(latch) || !incoming.Contains(loop.Preheader)) return false;
-            var local = program.Orders[id];
+            TransactionBlockOrder local = program.Orders[id];
             if (local.Positions.Length is < 1 or > 16 || local.Effects.Count != 0 ||
-                !local.Instructions.TryGetValue(conditionOrder, out var predicate) || !predicate.Type.IsBoolean ||
+                !local.Instructions.TryGetValue(conditionOrder, out BehavioralInstruction? predicate) || !predicate.Type.IsBoolean ||
                 predicate.Result != condition || !IsComparison(predicate.Opcode) ||
                 program.Blocks[id].ReturnValues.Count != 0 ||
                 program.Boundary.Selectors.Any(s => s.BlockId is null || s.BlockId == id) ||
                 program.Boundary.StateCommits.Any(c => c.Write.Incoming.Any(s => s.BlockId is null || s.BlockId == id)))
                 return false;
-            var available = program.Arguments[id].Select(a => a.Id).ToHashSet(StringComparer.Ordinal);
+            HashSet<string> available = program.Arguments[id].Select(a => a.Id).ToHashSet(StringComparer.Ordinal);
             foreach (int position in local.Positions)
             {
-                var instruction = local.Instructions[position];
+                BehavioralInstruction instruction = local.Instructions[position];
                 if (instruction.Type.Width is < 1 or > 64 || !IsScalar(instruction.Opcode) ||
                     instruction.Operands.Any(operand => !available.Contains(operand)) || !available.Add(instruction.Result))
                     return false;
@@ -360,7 +360,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             Bound.AllLoops().ToImmutableDictionary(loop => loop.Header, StringComparer.Ordinal);
         internal Lazy<RamMemorySsaView> MemorySsa { get; } = new(() => new(Bound.BirSha256,
             [.. Boundary.MemoryBlockVersions.Select(v => new RamBlockMemory(v.BlockId, v.TargetId,
-                v.EntryVersion, v.ExitVersion, Phis.TryGetValue((v.BlockId, v.TargetId), out var phi)
+                v.EntryVersion, v.ExitVersion, Phis.TryGetValue((v.BlockId, v.TargetId), out BehavioralMemoryPhi? phi)
                     ? phi.IncomingByPredecessor.ToImmutableSortedDictionary(StringComparer.Ordinal) : null))],
             [.. Boundary.MemoryVersionIdentities.Select(v =>
                 new RamVersionSource(v.TargetId, v.Version, v.SourceVersionId))]));
@@ -409,18 +409,18 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             token.ThrowIfCancellationRequested();
             if (reset) return Program.Reset();
             if (!enable) return this;
-            var boundary = Program.Boundary;
-            var banks = Banks.ToBuilder();
+            BehavioralFunctionBoundary boundary = Program.Boundary;
+            ImmutableDictionary<string, RamBankSnapshot>.Builder banks = Banks.ToBuilder();
             if (NextBlock is null)
             {
                 if (inputs.Length != boundary.Parameters.Count)
                     throw new ArgumentException("Expected one input per scalar BIR parameter.", nameof(inputs));
-                var sampled = inputs.ToImmutableArray();
-                foreach (var p in boundary.Parameters)
+                ImmutableArray<ulong> sampled = inputs.ToImmutableArray();
+                foreach (BehavioralFunctionParameter p in boundary.Parameters)
                     if (!FitsWidth(sampled[p.Ordinal], p.Type.Width))
                         throw new ArgumentException("RAM launch input exceeds its scalar width.", nameof(inputs));
                 // SSA names restart at entry. Bank contents survive successive transactions.
-                foreach (var t in boundary.MemoryTargets)
+                foreach (BehavioralMemoryRegionTarget t in boundary.MemoryTargets)
                     banks[t.Id] = banks[t.Id] with { SsaVersion = t.CurrentVersion };
                 return new TransactionState(Program, boundary.Body.EntryBlock, 1, false, ResultBits,
                     banks.ToImmutable(), sampled, null, null, CommittedFields);
@@ -428,35 +428,35 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
 
             if (EnabledEdges >= MaximumEnabledEdges)
                 throw new InvalidDataException("Transaction exceeded its enabled-edge budget.");
-            var block = Program.Blocks[NextBlock];
-            var values = new Dictionary<string, ulong>(StringComparer.Ordinal);
-            var types = new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal);
+            BehavioralFunctionBodyBlock block = Program.Blocks[NextBlock];
+            Dictionary<string, ulong> values = new Dictionary<string, ulong>(StringComparer.Ordinal);
+            Dictionary<string, BehavioralScalarType> types = new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal);
             void Define(string id, BehavioralScalarType type, ulong bits)
             {
                 if (!FitsWidth(bits, type.Width) || !values.TryAdd(id, bits))
                     throw new InvalidDataException("Invalid transaction SSA definition.");
                 types.Add(id, type);
             }
-            ulong Read(string id) => values.TryGetValue(id, out var bits) ? bits :
+            ulong Read(string id) => values.TryGetValue(id, out ulong bits) ? bits :
                 throw new InvalidDataException("Unavailable block-local SSA value.");
 
             if (block.Id == boundary.Body.EntryBlock)
-                foreach (var commit in boundary.StateCommits)
+                foreach (BehavioralStateEffects commit in boundary.StateCommits)
                     Define(commit.Reads[0].Value, commit.Reads[0].Type, CommittedFields[commit.Write.State]);
             // Parallel copies read only the previous frame, including on the backedge.
-            foreach (var phi in Program.Arguments[block.Id])
+            foreach (BehavioralBlockArgument phi in Program.Arguments[block.Id])
             {
                 if (Predecessor is null || Previous is null ||
-                    !phi.IncomingByPredecessor.TryGetValue(Predecessor, out var incoming) ||
-                    !Previous.TryGetValue(incoming, out var value))
+                    !phi.IncomingByPredecessor.TryGetValue(Predecessor, out string? incoming) ||
+                    !Previous.TryGetValue(incoming, out ulong value))
                     throw new InvalidDataException("Missing transaction phi input.");
                 Define(phi.Id, phi.Type, value);
             }
-            foreach (var t in boundary.MemoryTargets)
+            foreach (BehavioralMemoryRegionTarget t in boundary.MemoryTargets)
             {
-                var key = (block.Id, t.Id);
-                var bank = banks[t.Id];
-                if (Program.Phis.TryGetValue(key, out var phi))
+                (string, string) key = (block.Id, t.Id);
+                RamBankSnapshot bank = banks[t.Id];
+                if (Program.Phis.TryGetValue(key, out BehavioralMemoryPhi? phi))
                 {
                     if (Predecessor is null || !phi.IncomingByPredecessor.TryGetValue(Predecessor, out int incoming) ||
                         incoming != bank.SsaVersion)
@@ -467,11 +467,11 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                     throw new InvalidDataException("Invalid transaction bank entry version.");
             }
 
-            var order = Program.Orders[block.Id];
+            TransactionBlockOrder order = Program.Orders[block.Id];
             foreach (int position in order.Positions)
             {
                 token.ThrowIfCancellationRequested();
-                if (order.Instructions.TryGetValue(position, out var instruction))
+                if (order.Instructions.TryGetValue(position, out BehavioralInstruction? instruction))
                 {
                     ulong Operand(int n) => Read(instruction.Operands[n]);
                     ulong mask = Mask(instruction.Type.Width);
@@ -490,9 +490,9 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                     continue;
                 }
 
-                var effect = order.Effects[position];
-                var target = Program.Targets[effect.TargetId];
-                var bank = banks[target.Id];
+                BehavioralMemoryOperation effect = order.Effects[position];
+                BehavioralMemoryRegionTarget target = Program.Targets[effect.TargetId];
+                RamBankSnapshot bank = banks[target.Id];
                 // A guarded access advances the memory version even when no
                 // address is accessed. An inactive address may be out of range.
                 bool active = effect switch
@@ -528,7 +528,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                         throw new InvalidDataException("Transaction guards require explicit CFG edges.");
                 }
             }
-            foreach (var t in boundary.MemoryTargets)
+            foreach (BehavioralMemoryRegionTarget t in boundary.MemoryTargets)
                 if (banks[t.Id].SsaVersion != Program.Versions[(block.Id, t.Id)].ExitVersion)
                     throw new InvalidDataException("Invalid transaction bank exit version.");
 
@@ -546,14 +546,14 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             };
             if (edges >= MaximumEnabledEdges || !Program.Blocks.ContainsKey(next))
                 throw new InvalidDataException("Transaction cannot complete within its enabled-edge budget.");
-            if (Program.Headers.TryGetValue(next, out var header))
+            if (Program.Headers.TryGetValue(next, out RamLoopBound? header))
             {
                 bool entering = block.Id == header.Preheader;
-                var edge = entering || header.LatchBindings.IsDefault ? null :
+                RamLatchBinding? edge = entering || header.LatchBindings.IsDefault ? null :
                     header.LatchBindings.Single(item => item.Block == block.Id);
                 for (int i = 0; i < header.Banks.Length; i++)
                 {
-                    var bank = header.Banks[i];
+                    RamLoopBank bank = header.Banks[i];
                     int expected = entering ? bank.PreheaderVersion : edge?.BankExitVersions[i] ?? bank.LatchVersion;
                     if (banks[bank.Target].SsaVersion != expected)
                         throw new InvalidDataException("Transaction header received an unexpected bank version.");

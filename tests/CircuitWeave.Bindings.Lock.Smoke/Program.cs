@@ -253,8 +253,8 @@ Refuses(() => HardwareBindingLockCodec.RequireCurrent(multiLock, multiManifest w
 
 // ResolveAll is just a batch call into the same independent P02 verifier.
 // An unconfigured resolver returns refusal per binding, never admitted results.
-var withoutVerifier = new HardwareBindingResolver();
-var batch = withoutVerifier.ResolveAll(multiManifest,
+HardwareBindingResolver withoutVerifier = new HardwareBindingResolver();
+IReadOnlyList<BindingResolutionResult> batch = withoutVerifier.ResolveAll(multiManifest,
     new Dictionary<string, HwSourceClosure>(StringComparer.Ordinal)
     {
         [multiA.BindingId] = closure,
@@ -273,7 +273,7 @@ Refuses(() => withoutVerifier.ResolveAll(multiManifest,
         [multiA.BindingId] = closure, [multiB.BindingId] = closure,
         ["unlisted.binding"] = closure
     }), HardwareBindingLockDiagnosticCodes.MissingResolution);
-using (var cancelBatch = new CancellationTokenSource())
+using (CancellationTokenSource cancelBatch = new CancellationTokenSource())
 {
     cancelBatch.Cancel();
     try

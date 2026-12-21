@@ -81,7 +81,7 @@ public sealed class ClockedRegisterSystemVerilogEmitter
         string[] portDeclarations = module.Ports.Select(p =>
             $"{(p.Direction == HwPortDirection.Output ? "output" : "input")} logic {(p.Type.Width == 1 ? "" : $"[{p.Type.Width - 1}:0] ")}{p.Name}").ToArray();
         text.AppendLine($"module {module.Name}({string.Join(", ", portDeclarations)});");
-        var used = module.Ports.Select(p => p.Name).Concat(module.Nodes.Select(n => n.Id))
+        HashSet<string> used = module.Ports.Select(p => p.Name).Concat(module.Nodes.Select(n => n.Id))
             .ToHashSet(StringComparer.Ordinal);
         string storage = ram.Id + "_mem";
         while (!used.Add(storage)) storage += "_";
@@ -174,7 +174,7 @@ public sealed class ClockedRegisterSystemVerilogEmitter
 
         // Structural validation has already proved single drivers, types and acyclicity.
         // Declare every net before its continuous assignment so HWIR order is immaterial.
-        var logicNodes = module.Nodes.Where(n => n is HwOperationNode or HwMuxNode)
+        HwNode[] logicNodes = module.Nodes.Where(n => n is HwOperationNode or HwMuxNode)
             .OrderBy(n => n.Id, StringComparer.Ordinal).ToArray();
         if (module.Nodes.Any(n => n is not (HwConstantNode or HwOperationNode or HwMuxNode or HwRomReadNode or
             HwRegisterNode or HwOutputDriveNode)))
@@ -201,7 +201,7 @@ public sealed class ClockedRegisterSystemVerilogEmitter
             int width = node is HwMuxNode mux ? mux.ResultType.Width : ((HwOperationNode)node).ResultType.Width;
             text.AppendLine($"  wire [{width - 1}:0] {node.Id};");
         }
-        foreach (var rom in module.Nodes.OfType<HwRomReadNode>().OrderBy(n => n.Id, StringComparer.Ordinal))
+        foreach (HwRomReadNode? rom in module.Nodes.OfType<HwRomReadNode>().OrderBy(n => n.Id, StringComparer.Ordinal))
         {
             int width = rom.ResultType.Width;
             text.AppendLine($"  logic [{width - 1}:0] {rom.Id};");
@@ -360,7 +360,7 @@ public sealed class ClockedRegisterSystemVerilogEmitter
             HwOperationNode outerGatesClear = Op("and", pipelineDisabled.Id, boundaryClear.Id, "outer_gates_clear");
             HwOperationNode decodeEnabled = Op("and", valid.Id, outerGatesClear.Id, "decode_enabled");
             HwOperationNode tdm = Op("and", decodeEnabled.Id, phaseZero.Id, "tdm_slot_value");
-            var u8 = new HwBitVectorType(8);
+            HwBitVectorType u8 = new HwBitVectorType(8);
             HwConstantNode eligibleMask = constants.SingleOrDefault(c => c.Id == "eligible_mask" && c.Type == u8 && c.BitPattern == "00001111")
                 ?? throw new InvalidDataException("Eligible VT mask must select the four modeled SMT ways.");
             HwConstantNode backgroundMask = constants.SingleOrDefault(c => c.Id == "background_mask" && c.Type == u8 && c.BitPattern == "00001110")

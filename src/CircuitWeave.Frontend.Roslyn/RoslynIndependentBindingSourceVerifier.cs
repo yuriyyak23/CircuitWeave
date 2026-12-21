@@ -76,7 +76,7 @@ public sealed record RoslynCscProfileV2(
             !ReferencePaths.SequenceEqual(references.Select(r => r.RelativePath), StringComparer.Ordinal))
             Reject("Unsupported/missing compiler profile, paths, generator stage or SDK identity.");
 
-        var exact = new List<string>
+        List<string> exact = new List<string>
         {
             "/target:library", "/out:" + assemblyName + ".dll",
             "/langversion:15.0", "/optimize+", "/deterministic+", "/unsafe-",
@@ -271,7 +271,7 @@ public sealed class RoslynIndependentBindingSourceVerifier(
 
             using MemoryStream pe = new();
             using MemoryStream pdb = new();
-            var emit = compilation.Emit(pe, pdb,
+            EmitResult emit = compilation.Emit(pe, pdb,
                 options: new EmitOptions(debugInformationFormat: DebugInformationFormat.PortablePdb),
                 cancellationToken: cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
@@ -290,7 +290,7 @@ public sealed class RoslynIndependentBindingSourceVerifier(
             if (exact.SourcePath != binding.Source.Path)
                 Refuse(IndependentBindingSourceDiagnosticCodes.OwnedGraphMismatch,
                     "Method belongs to a different source path from the captured primary source.");
-            var pins = capture.Sources.ToDictionary(f => f.RelativePath,
+            Dictionary<string, string> pins = capture.Sources.ToDictionary(f => f.RelativePath,
                 f => BindingResolutionDigests.Sha256(f.Bytes.Span), StringComparer.Ordinal);
             RoslynOwnedBodyClosure graph = new RoslynOwnedBodyClosureAnalyzer()
                 .Analyze(compilation, exact.Method, pins, cancellationToken: cancellationToken);

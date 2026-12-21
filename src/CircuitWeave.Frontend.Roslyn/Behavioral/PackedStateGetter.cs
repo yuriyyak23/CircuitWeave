@@ -12,13 +12,13 @@ internal static class PackedStateGetter
         PackedStateLayoutV1 layout, bool instanceRoot, Compilation compilation, Func<SyntaxTree, bool> pinned,
         Dictionary<IMethodSymbol, IOperation> expressions, CancellationToken token)
     {
-        var property = access.Property;
+        IPropertySymbol property = access.Property;
         if (property.GetMethod is not { } getter || property.IsIndexer || access.Instance is null ||
             property.DeclaringSyntaxReferences is not [var site] || !pinned(site.SyntaxTree) ||
             Ignored(property) || RoslynBehavioralScalarBuilder.ScalarType(property.Type) is null)
             return null;
 
-        var visited = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+        HashSet<IMethodSymbol> visited = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
         IFieldSymbol? storage = null;
         int operations = 0;
         bool Inspect(IMethodSymbol method)
@@ -38,9 +38,9 @@ internal static class PackedStateGetter
                 method.DeclaringSyntaxReferences is not [var declaration] || !pinned(declaration.SyntaxTree))
                 return false;
             visited.Add(method);
-            if (!expressions.TryGetValue(method, out var expression))
+            if (!expressions.TryGetValue(method, out IOperation? expression))
             {
-                var syntax = declaration.GetSyntax(token);
+                SyntaxNode syntax = declaration.GetSyntax(token);
                 ExpressionSyntax? value = syntax switch
                 {
                     AccessorDeclarationSyntax a => a.ExpressionBody?.Expression ?? Returned(a.Body),
@@ -58,7 +58,7 @@ internal static class PackedStateGetter
                 expression = op;
                 expressions.Add(method, expression);
             }
-            foreach (var inner in expression.DescendantsAndSelf())
+            foreach (IOperation inner in expression.DescendantsAndSelf())
             {
                 if (++operations > 4096) return false;
                 if (inner is IInvocationOperation call && (call.Instance is not IInstanceReferenceOperation

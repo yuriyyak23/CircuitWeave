@@ -19,19 +19,19 @@ internal static class OwnedScalarExpressions
     {
         const int maxMethods = 32;
         const int maxOperations = 16_384;
-        var helpers = new Dictionary<IMethodSymbol, IOperation>(SymbolEqualityComparer.Default);
-        var pending = new Queue<IOperation>();
+        Dictionary<IMethodSymbol, IOperation> helpers = new Dictionary<IMethodSymbol, IOperation>(SymbolEqualityComparer.Default);
+        Queue<IOperation> pending = new Queue<IOperation>();
         pending.Enqueue(root);
         int operations = 0;
-        while (pending.TryDequeue(out var body))
+        while (pending.TryDequeue(out IOperation? body))
         {
-            foreach (var operation in body.DescendantsAndSelf())
+            foreach (IOperation operation in body.DescendantsAndSelf())
             {
                 token.ThrowIfCancellationRequested();
                 if (++operations > maxOperations)
                     throw new BehavioralExpressionRefusalException("Owned helper operation budget exceeded.");
                 if (operation is not IInvocationOperation invocation) continue;
-                var method = invocation.TargetMethod;
+                IMethodSymbol method = invocation.TargetMethod;
                 // Stateful helpers are composed by PackedStateSsaBuilder. Their arguments still
                 // remain in this traversal, so pure scalar helpers used to compute arguments are
                 // discovered normally.
@@ -51,9 +51,9 @@ internal static class OwnedScalarExpressions
                     site.GetSyntax(token) is not MethodDeclarationSyntax syntax ||
                     helpers.Count == maxMethods)
                     throw new BehavioralExpressionRefusalException("Expected a bounded source-owned scalar helper.");
-                var model = compilation.GetSemanticModel(site.SyntaxTree);
-                var methodBody = model.GetOperation(syntax, token) as IMethodBodyOperation;
-                var value = ReturnedValue(methodBody?.BlockBody ?? methodBody?.ExpressionBody);
+                SemanticModel model = compilation.GetSemanticModel(site.SyntaxTree);
+                IMethodBodyOperation? methodBody = model.GetOperation(syntax, token) as IMethodBodyOperation;
+                IOperation? value = ReturnedValue(methodBody?.BlockBody ?? methodBody?.ExpressionBody);
                 if (value is null || !SymbolEqualityComparer.Default.Equals(value.Type, method.ReturnType))
                     throw new BehavioralExpressionRefusalException("Owned scalar helpers require one typed return expression.");
                 helpers.Add(method, value);

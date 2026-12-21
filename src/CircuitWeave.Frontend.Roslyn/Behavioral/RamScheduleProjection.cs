@@ -17,41 +17,41 @@ internal static class RamScheduleProjection
         if (allocation.BirSha256 is not { Length: 64 } digest || !digest.All(char.IsAsciiHexDigitLower))
             throw new InvalidDataException("RAM schedule lacks an exact BIR identity.");
 
-        var memory = allocation.MemorySchedule;
-        var accesses = (memory?.Accesses ?? []).ToDictionary(a => (a.Phase, a.Order));
-        var units = allocation.Units.SelectMany(unit => unit.Uses.Select(use => (unit, use)))
+        RamMemorySchedule? memory = allocation.MemorySchedule;
+        Dictionary<(int Phase, int Order), RamScheduledMemoryAccess> accesses = (memory?.Accesses ?? []).ToDictionary(a => (a.Phase, a.Order));
+        Dictionary<string, (RamSharedUnit unit, RamUnitUse use)> units = allocation.Units.SelectMany(unit => unit.Uses.Select(use => (unit, use)))
             .ToDictionary(pair => pair.use.Result, StringComparer.Ordinal);
-        var incomingRaw = (memory?.Dependencies ?? []).Where(d => !d.AcrossIteration &&
+        ILookup<int, RamMemoryDependency> incomingRaw = (memory?.Dependencies ?? []).Where(d => !d.AcrossIteration &&
             d.Hazard == RamMemoryHazard.Raw).ToLookup(d => d.To);
-        var memoryIndices = (memory?.Accesses ?? []).Select((access, index) => (access, index))
+        Dictionary<(int Phase, int Order), int> memoryIndices = (memory?.Accesses ?? []).Select((access, index) => (access, index))
             .ToDictionary(pair => (pair.access.Phase, pair.access.Order), pair => pair.index);
-        var accessOps = new Dictionary<int, string>();
-        var intentOps = new Dictionary<int, string>();
-        var usedUnits = new HashSet<string>(StringComparer.Ordinal);
-        var usedAccesses = new HashSet<(int, int)>();
+        Dictionary<int, string> accessOps = new Dictionary<int, string>();
+        Dictionary<int, string> intentOps = new Dictionary<int, string>();
+        HashSet<string> usedUnits = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<(int, int)> usedAccesses = new HashSet<(int, int)>();
 
         for (int phase = 1; phase <= boundary.Body.Blocks.Count; phase++)
         {
             token.ThrowIfCancellationRequested();
-            var block = boundary.Body.Blocks[phase - 1];
+            BehavioralFunctionBodyBlock block = boundary.Body.Blocks[phase - 1];
             if (phase > allocation.Phases.Length || allocation.Phases[phase - 1].Block != block.Id)
                 throw new InvalidDataException("RAM phase differs from the admitted BIR.");
-            var order = orders[block.Id];
-            var operations = new List<ScheduleOperationProfile>();
-            var assignments = new List<ScheduleAssignment>();
-            var edges = new HashSet<ScheduleDependence>();
-            var descriptors = new Dictionary<string, ResourceDescriptor>(StringComparer.Ordinal);
-            var resources = new Dictionary<string, ScheduleResourceCapacity>(StringComparer.Ordinal);
-            var resourceAliases = new Dictionary<(ResourceKind Kind, string Id), string>();
-            var ready = new Dictionary<string, (string? Op, int Cycle)>(StringComparer.Ordinal);
-            var legacyWrites = new Dictionary<string, List<(string? Op, int Cycle)>>(StringComparer.Ordinal);
-            foreach (var argument in boundary.Body.BlockArguments.Where(a => a.BlockId == block.Id))
+            TransactionBlockOrder order = orders[block.Id];
+            List<ScheduleOperationProfile> operations = new List<ScheduleOperationProfile>();
+            List<ScheduleAssignment> assignments = new List<ScheduleAssignment>();
+            HashSet<ScheduleDependence> edges = new HashSet<ScheduleDependence>();
+            Dictionary<string, ResourceDescriptor> descriptors = new Dictionary<string, ResourceDescriptor>(StringComparer.Ordinal);
+            Dictionary<string, ScheduleResourceCapacity> resources = new Dictionary<string, ScheduleResourceCapacity>(StringComparer.Ordinal);
+            Dictionary<(ResourceKind Kind, string Id), string> resourceAliases = new Dictionary<(ResourceKind Kind, string Id), string>();
+            Dictionary<string, (string? Op, int Cycle)> ready = new Dictionary<string, (string? Op, int Cycle)>(StringComparer.Ordinal);
+            Dictionary<string, List<(string? Op, int Cycle)>> legacyWrites = new Dictionary<string, List<(string? Op, int Cycle)>>(StringComparer.Ordinal);
+            foreach (BehavioralBlockArgument? argument in boundary.Body.BlockArguments.Where(a => a.BlockId == block.Id))
                 ready.Add(argument.Id, (null, 0));
             if (block.Id == boundary.Body.EntryBlock)
-                foreach (var state in boundary.StateCommits.SelectMany(s => s.Reads))
+                foreach (BehavioralReadState? state in boundary.StateCommits.SelectMany(s => s.Reads))
                     ready.Add(state.Value, (null, 0));
 
-            (string? Op, int Cycle) Value(string id) => ready.TryGetValue(id, out var value) ? value :
+            (string? Op, int Cycle) Value(string id) => ready.TryGetValue(id, out (string? Op, int Cycle) value) ? value :
                 throw new InvalidDataException($"RAM schedule references unavailable BIR value '{id}'.");
 
             string Resource(ResourceKind kind, string id, string backing, int capacity, int interval)
@@ -96,21 +96,21 @@ internal static class RamScheduleProjection
             foreach (int position in order.Positions)
             {
                 token.ThrowIfCancellationRequested();
-                if (order.Instructions.TryGetValue(position, out var instruction))
+                if (order.Instructions.TryGetValue(position, out BehavioralInstruction? instruction))
                 {
                     if (instruction.Opcode == BehavioralOpcode.Argument)
                     {
                         BindValue(instruction.Result, null, 0);
                         continue;
                     }
-                    var operands = instruction.Operands.Select(Value).ToArray();
+                    (string? Op, int Cycle)[] operands = instruction.Operands.Select(Value).ToArray();
                     int earliest = operands.Select(v => v.Cycle).DefaultIfEmpty().Max();
                     int start = earliest, latency = 0, occupancy = 0;
                     string? resource = null;
                     int? lane = null;
-                    if (units.TryGetValue(instruction.Result, out var selected))
+                    if (units.TryGetValue(instruction.Result, out (RamSharedUnit unit, RamUnitUse use) selected))
                     {
-                        if (selected.use.Phase != phase || !bindings.TryGetValue(instruction.Result, out var binding))
+                        if (selected.use.Phase != phase || !bindings.TryGetValue(instruction.Result, out FunctionalUnitReservation? binding))
                             throw new InvalidDataException("RAM unit differs from BIR phase.");
                         usedUnits.Add(instruction.Result);
                         start = allocation.IssueCycle(selected.use);
@@ -122,32 +122,32 @@ internal static class RamScheduleProjection
                         lane = binding.Instance;
                     }
                     string op = Operation(start, latency, resource, lane, occupancy);
-                    foreach (var operand in operands)
+                    foreach ((string? Op, int Cycle) operand in operands)
                         Depend(operand, op, Latency(operand), ScheduleDependenceKind.Value);
                     BindValue(instruction.Result, op, checked(start + latency));
                     continue;
                 }
 
-                if (!order.Effects.TryGetValue(position, out var effect))
+                if (!order.Effects.TryGetValue(position, out BehavioralMemoryOperation? effect))
                     throw new InvalidDataException("RAM schedule lacks an admitted effect.");
                 if (memory is null)
                 {
                     // Legacy allocation uses combinational register-bank reads and
                     // source-ordered forwarding, with one atomic commit per block.
-                    var inputs = effect switch
+                    string?[] inputs = effect switch
                     {
                         BehavioralMemoryReadOperation oldRead => new[] { oldRead.IndexValueId, oldRead.GuardValueId, oldRead.HoldValueId },
                         BehavioralMemoryWriteOperation oldWrite => new[] { oldWrite.IndexValueId, oldWrite.ValueId, oldWrite.GuardValueId },
                         _ => throw new InvalidDataException("Unknown RAM effect.")
                     };
-                    var values = inputs.OfType<string>().Select(Value).ToList();
+                    List<(string? Op, int Cycle)> values = inputs.OfType<string>().Select(Value).ToList();
                     if (effect is BehavioralMemoryReadOperation legacyRead)
                     {
-                        if (legacyWrites.TryGetValue(effect.TargetId, out var previous))
+                        if (legacyWrites.TryGetValue(effect.TargetId, out List<(string? Op, int Cycle)>? previous))
                             values.AddRange(previous);
                         int cycle = values.Select(v => v.Cycle).DefaultIfEmpty().Max();
                         string op = Operation(cycle, 0);
-                        foreach (var value in values)
+                        foreach ((string? Op, int Cycle) value in values)
                             Depend(value, op, Latency(value), ScheduleDependenceKind.Value);
                         BindValue(legacyRead.ResultValueId, op, cycle);
                     }
@@ -155,16 +155,16 @@ internal static class RamScheduleProjection
                     {
                         int cycle = values.Select(v => v.Cycle).DefaultIfEmpty().Max();
                         string intent = Operation(cycle, 0);
-                        foreach (var value in values)
+                        foreach ((string? Op, int Cycle) value in values)
                             Depend(value, intent, Latency(value), ScheduleDependenceKind.Value);
-                        if (!legacyWrites.TryGetValue(effect.TargetId, out var previous))
+                        if (!legacyWrites.TryGetValue(effect.TargetId, out List<(string? Op, int Cycle)>? previous))
                             legacyWrites.Add(effect.TargetId, previous = []);
                         previous.Add((intent, cycle));
                     }
                     continue;
                 }
                 if (
-                    !accesses.TryGetValue((phase, position), out var access) ||
+                    !accesses.TryGetValue((phase, position), out RamScheduledMemoryAccess? access) ||
                     access.Region != boundary.MemoryTargets.Single(t => t.Id == effect.TargetId).BackingRegionId ||
                     access.Address != effect.IndexValueId || access.InputVersion != effect.InputVersion)
                     throw new InvalidDataException("RAM access differs from the admitted BIR.");
@@ -174,9 +174,9 @@ internal static class RamScheduleProjection
                 if (effect is BehavioralMemoryReadOperation read && access.OutputVersion is null &&
                     access.Data == read.ResultValueId && access.Guard == read.GuardValueId)
                 {
-                    var inputs = new[] { read.IndexValueId, read.GuardValueId, read.HoldValueId }
+                    List<(string? Op, int Cycle)> inputs = new[] { read.IndexValueId, read.GuardValueId, read.HoldValueId }
                         .OfType<string>().Select(Value).ToList();
-                    foreach (var dependency in incomingRaw[index].Where(d => memory!.Accesses[d.From].Phase == phase))
+                    foreach (RamMemoryDependency? dependency in incomingRaw[index].Where(d => memory!.Accesses[d.From].Phase == phase))
                     {
                         if (!intentOps.TryGetValue(dependency.From, out string? intent))
                             throw new InvalidDataException("RAM forwarding producer is unavailable.");
@@ -186,7 +186,7 @@ internal static class RamScheduleProjection
                         throw new InvalidDataException("RAM read launches before its address, guard or forwarded data is ready.");
                     string resource = Resource(ResourceKind.MemoryReadPort, $"bank:{access.Bank}", backing, 1, 1);
                     string op = Operation(access.Cycle, 1, resource, access.Lane, 1);
-                    foreach (var input in inputs)
+                    foreach ((string? Op, int Cycle) input in inputs)
                     {
                         Depend(input, op, Latency(input), ScheduleDependenceKind.Value);
                     }
@@ -196,7 +196,7 @@ internal static class RamScheduleProjection
                 else if (effect is BehavioralMemoryWriteOperation write && access.OutputVersion == write.OutputVersion &&
                     access.Data == write.ValueId && access.Guard == write.GuardValueId)
                 {
-                    var inputs = new[] { write.IndexValueId, write.ValueId, write.GuardValueId }
+                    (string? Op, int Cycle)[] inputs = new[] { write.IndexValueId, write.ValueId, write.GuardValueId }
                         .OfType<string>().Select(Value).ToArray();
                     int earliest = inputs.Select(v => v.Cycle).DefaultIfEmpty().Max();
                     if (earliest > access.Cycle)
@@ -204,7 +204,7 @@ internal static class RamScheduleProjection
                     // Forwarding uses the logical write's operands before the physical
                     // atomic commit. Keep these two events distinct.
                     string intent = Operation(earliest, 0);
-                    foreach (var input in inputs)
+                    foreach ((string? Op, int Cycle) input in inputs)
                     {
                         Depend(input, intent, Latency(input), ScheduleDependenceKind.Value);
                     }
@@ -219,13 +219,13 @@ internal static class RamScheduleProjection
             }
 
             if (memory is not null)
-                foreach (var dependency in memory.Dependencies.Where(d => !d.AcrossIteration &&
+                foreach (RamMemoryDependency? dependency in memory.Dependencies.Where(d => !d.AcrossIteration &&
                     memory.Accesses[d.From].Phase == phase && memory.Accesses[d.To].Phase == phase))
                 {
                     // RAW is forwarded from the write intent to the read. WAR and
                     // WAW constrain the physical commit, with ordered same-edge writes.
                     if (dependency.Hazard == RamMemoryHazard.Raw) continue;
-                    var from = memory.Accesses[dependency.From];
+                    RamScheduledMemoryAccess from = memory.Accesses[dependency.From];
                     edges.Add(new(accessOps[dependency.From], accessOps[dependency.To],
                         from.OutputVersion is null ? 1 : 0, 0,
                         from.OutputVersion is null ? ScheduleDependenceKind.EffectOrder : ScheduleDependenceKind.Control));
@@ -236,14 +236,14 @@ internal static class RamScheduleProjection
             for (int i = 0; i < operations.Count - 1; i++)
                 edges.Add(new(operations[i].Id, commitOp, operations[i].ResultLatencyCycles!.Value,
                     0, ScheduleDependenceKind.Control));
-            var problem = new ScheduleProblemInput(FormattableString.Invariant($"bir:{digest}:phase:{phase}"), 0, null,
+            ScheduleProblemInput problem = new ScheduleProblemInput(FormattableString.Invariant($"bir:{digest}:phase:{phase}"), 0, null,
                 [.. operations], [.. edges.OrderBy(e => e.ProducerId, StringComparer.Ordinal)
                     .ThenBy(e => e.ConsumerId, StringComparer.Ordinal).ThenBy(e => e.Kind)
                     .ThenBy(e => e.MinimumSeparationCycles)],
                 [.. resources.Values]);
-            var certificate = new ScheduleCertificate(
+            ScheduleCertificate certificate = new ScheduleCertificate(
                 ScheduleCertificateVerifier.ComputeEnabledCyclesDigest(problem, descriptors, token), [.. assignments]);
-            var check = ScheduleCertificateVerifier.VerifyEnabledCycles(problem, certificate, descriptors, token);
+            ScheduleCertificateCheck check = ScheduleCertificateVerifier.VerifyEnabledCycles(problem, certificate, descriptors, token);
             if (!check.Feasible)
                 throw new InvalidDataException($"RAM phase {phase} schedule rejected: {check.Refusal}");
         }

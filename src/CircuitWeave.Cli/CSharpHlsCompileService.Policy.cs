@@ -28,7 +28,7 @@ public sealed partial class CSharpHlsCompileService
             bool v3 = options.GetValueOrDefault("--run-policy-format") == "refusal-v3";
             if (v3 && !options.ContainsKey("--run-policy-session-sha256"))
                 return PolicyRefusal(mode, "SessionPinRequired", "Refusal v3 requires an independent session pin.");
-            var paths = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+            StringComparer paths = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
             if (!Path.IsPathFullyQualified(input) || !Path.IsPathFullyQualified(path) ||
                 !paths.Equals(Path.GetFullPath(path), path) ||
                 !paths.Equals(Path.GetFullPath(input), input) ||
@@ -36,8 +36,8 @@ public sealed partial class CSharpHlsCompileService
                 !path.EndsWith(".json", StringComparison.OrdinalIgnoreCase) ||
                 File.Exists(path) || Directory.Exists(path) || new FileInfo(path).LinkTarget is not null)
                 return PolicyRefusal(mode, "InvalidPolicyRequest", "Expected an absolute session and a new JSON result.");
-            foreach (var file in new[] { input, path })
-                for (var parent = Directory.GetParent(file); parent is not null; parent = parent.Parent)
+            foreach (string? file in new[] { input, path })
+                for (DirectoryInfo? parent = Directory.GetParent(file); parent is not null; parent = parent.Parent)
                     if (!parent.Exists || parent.Attributes.HasFlag(FileAttributes.ReparsePoint))
                         return PolicyRefusal(mode, "InvalidPolicyRequest", "Unsafe policy directory.");
             if (!File.Exists(input) || File.GetAttributes(input).HasFlag(FileAttributes.ReparsePoint))
@@ -47,10 +47,10 @@ public sealed partial class CSharpHlsCompileService
             if (sessionPin is not null && !CryptographicOperations.FixedTimeEquals(
                 SHA256.HashData(bytes), Convert.FromHexString(sessionPin)))
                 return PolicyRefusal(mode, "SessionPinMismatch", "Session bytes differ from the host pin.");
-            if (!Policy.TryReadSession(bytes, mode, out var session, out _) || session is null ||
+            if (!Policy.TryReadSession(bytes, mode, out Policy.Session? session, out _) || session is null ||
                 !Policy.MatchesRequest(session, request, snapshot, Policy.ProducerIdForPins(image, source), profile))
                 return PolicyRefusal(mode, "SessionMismatch", "Session differs from the admitted request or producer.");
-            var evidence = new List<Policy.PolicyEvidence>
+            List<Policy.PolicyEvidence> evidence = new List<Policy.PolicyEvidence>
             {
                 new("request-sha256", Policy.DiagnosticReason.Integrity, Policy.CheckOutcome.Passed)
             };
@@ -60,7 +60,7 @@ public sealed partial class CSharpHlsCompileService
                 evidence.Add(new("process-isolation", Policy.DiagnosticReason.Isolation, Policy.CheckOutcome.NotRun));
                 evidence.Add(new("independent-provenance", Policy.DiagnosticReason.Provenance, Policy.CheckOutcome.NotRun));
             }
-            var decision = Policy.Evaluate(Enum.Parse<Policy.ValidationMode>(mode), session, evidence);
+            Policy.PolicyDecision decision = Policy.Evaluate(Enum.Parse<Policy.ValidationMode>(mode), session, evidence);
             // A v1 runId names the request, not a unique launch. A pinned session opts
             // into an attempt-specific refusal only. No executor receipt is implied.
             Guid attempt = Guid.NewGuid();
@@ -145,7 +145,7 @@ public sealed partial class CSharpHlsCompileService
             }
             else if (sessionPin is not null)
             {
-                using var refusal = JsonDocument.Parse(result);
+                using JsonDocument refusal = JsonDocument.Parse(result);
                 result = JsonSerializer.SerializeToUtf8Bytes(new
                 {
                     schema = "circuitweave.csharp-hls-policy-refusal/v2", attempt,
@@ -159,7 +159,7 @@ public sealed partial class CSharpHlsCompileService
             bool owned = false;
             try
             {
-                await using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                await using (FileStream stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
                     owned = true;
                     await stream.WriteAsync(result, _token).ConfigureAwait(false);

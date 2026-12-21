@@ -362,7 +362,7 @@ internal static class CSharpHlsGeneratorRequestCommand
                 captureBytes, CaptureJson) ?? throw new InvalidDataException("Project capture is empty.");
             if (!JsonSerializer.SerializeToUtf8Bytes(capture, CaptureJson).AsSpan().SequenceEqual(captureBytes))
                 throw new InvalidDataException("Project capture is not in its canonical Core JSON encoding.");
-            var pins = CSharpHlsProjectGeneratorSandboxRequestFactoryV1.ReadHostPinsCanonical(
+            CSharpHlsGeneratorSandboxHostPinsV1 pins = CSharpHlsProjectGeneratorSandboxRequestFactoryV1.ReadHostPinsCanonical(
                 ReadBoundedFile(Path.GetFullPath(options["--pins"]), 64 * 1024));
             RoslynGeneratorSandboxRequest request;
             string inputSnapshotSha256;

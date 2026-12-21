@@ -26,7 +26,7 @@ internal static class CSharpHlsExactEvaluationIndexV2
     {
         if (bytes.Length is < 1 or > MaximumBytes)
             throw new InvalidDataException("Invalid exact evaluation index size.");
-        var index = JsonSerializer.Deserialize<Index>(bytes, Wire);
+        Index? index = JsonSerializer.Deserialize<Index>(bytes, Wire);
         if (index is not { Schema: "hardwarebridge.exact-evaluation/v2", ClosureStatus: "Incomplete",
             Packages.Length: 0, UpdateEffects.Length: 0 } ||
             index.BuildRunId != buildRunId || index.SdkImportManifestSha256 != manifestSha256 ||
@@ -38,24 +38,24 @@ internal static class CSharpHlsExactEvaluationIndexV2
                 !TextWithinLimit(row.Include) || !TextWithinLimit(row.Origin)))
             throw new InvalidDataException("Unsupported or incompatible diagnostic evaluation index.");
 
-        using var document = JsonDocument.Parse(validatedGraph, new JsonDocumentOptions
+        using JsonDocument document = JsonDocument.Parse(validatedGraph, new JsonDocumentOptions
             { AllowDuplicateProperties = false, MaxDepth = 48 });
-        var graph = document.RootElement;
-        var closure = graph.GetProperty("sdkImportClosure");
+        JsonElement graph = document.RootElement;
+        JsonElement closure = graph.GetProperty("sdkImportClosure");
         string project = Text(graph, "root");
-        var instance = graph.GetProperty("nodes").EnumerateArray().Single(node => Text(node, "project") == project);
-        var proof = closure.GetProperty("nodes").EnumerateArray().Single(node => Text(node, "path") == project);
-        var files = closure.GetProperty("files").EnumerateArray()
+        JsonElement instance = graph.GetProperty("nodes").EnumerateArray().Single(node => Text(node, "project") == project);
+        JsonElement proof = closure.GetProperty("nodes").EnumerateArray().Single(node => Text(node, "path") == project);
+        Dictionary<string, string> files = closure.GetProperty("files").EnumerateArray()
             .ToDictionary(file => Text(file, "path"), file => Text(file, "sha256"), StringComparer.Ordinal);
-        var imports = proof.GetProperty("imports").EnumerateArray().Select(import =>
+        IEnumerable<Import> imports = proof.GetProperty("imports").EnumerateArray().Select(import =>
         {
             string path = Text(import, "path");
             string role = string.IsNullOrEmpty(import.GetProperty("sdk").GetString()) ? "EvaluatedImport" : "SdkImport";
             return new Import(import.GetProperty("order").GetInt32(), path, files[path], role);
         });
-        var items = proof.GetProperty("items").EnumerateArray().Select(item => new Item(
+        IEnumerable<Item> items = proof.GetProperty("items").EnumerateArray().Select(item => new Item(
             Text(item, "kind"), Text(item, "include"), Text(item, "definingProject"), item.GetProperty("order").GetInt32()));
-        var gaps = closure.GetProperty("remainingEvidence").EnumerateArray().Select(gap => gap.GetString()!).ToList();
+        List<string> gaps = closure.GetProperty("remainingEvidence").EnumerateArray().Select(gap => gap.GetString()!).ToList();
         gaps.Add("ordered-update-effects-not-fully-observed");
         gaps.Add("removed-items-not-observed");
         if (proof.GetProperty("packages").GetArrayLength() > 0) gaps.Add("package-content-sha256-unavailable");

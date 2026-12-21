@@ -61,7 +61,7 @@ public static class CscGeneratedSourceOrderProducerV1
         catch (DecoderFallbackException ex) { throw new InvalidDataException("GeneratorDriver log is not strict UTF-8.", ex); }
         if (text.IndexOf('\0') >= 0) throw new InvalidDataException("GeneratorDriver log contains NUL.");
 
-        var rows = new List<DriverRow>();
+        List<DriverRow> rows = new List<DriverRow>();
         int summaryCount = 0;
         int summaryGenerated = -1, summaryMatched = -1, summaryDocuments = -1;
         int parseSummaryCount = 0, parseDiagnostics = -1;
@@ -160,17 +160,17 @@ public static class CscGeneratedSourceOrderProducerV1
         if (profile.Generated.Any(x => x.NodeId != primary.NodeId))
             throw new InvalidDataException("Current generated-source profile spans a non-primary command.");
 
-        var generatedByHint = new Dictionary<string, CscClosureProfileV1.GeneratedEntry>(StringComparer.Ordinal);
+        Dictionary<string, CscClosureProfileV1.GeneratedEntry> generatedByHint = new Dictionary<string, CscClosureProfileV1.GeneratedEntry>(StringComparer.Ordinal);
         foreach (CscClosureProfileV1.GeneratedEntry generated in profile.Generated)
         {
             string hint = LeafName(generated.LogicalPath);
             if (string.IsNullOrEmpty(hint) || !generatedByHint.TryAdd(hint, generated))
                 throw new InvalidDataException("Current Csc profile contains duplicate or invalid generated hints.");
         }
-        var fileByOrdinal = profile.Files.ToDictionary(x => x.CoreRowOrdinal);
+        Dictionary<int, CscClosureProfileV1.FileEntry> fileByOrdinal = profile.Files.ToDictionary(x => x.CoreRowOrdinal);
         string workspace = OwnedFileReader.ValidateWorkspace(ownedWorkspace);
-        var usedHints = new HashSet<string>(StringComparer.Ordinal);
-        var result = new CscGeneratedSourceOrderV1.Row[driverRows.Count];
+        HashSet<string> usedHints = new HashSet<string>(StringComparer.Ordinal);
+        CscGeneratedSourceOrderV1.Row[] result = new CscGeneratedSourceOrderV1.Row[driverRows.Count];
         long aggregate = 0;
         for (int i = 0; i < driverRows.Count; i++)
         {

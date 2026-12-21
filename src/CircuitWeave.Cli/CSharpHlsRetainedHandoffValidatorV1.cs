@@ -23,7 +23,7 @@ internal static class CSharpHlsRetainedHandoffValidatorV1
         try
         {
             string handoffPath = ParseArgs(args, out outputPath);
-            var validator = new Validator(handoffPath);
+            Validator validator = new Validator(handoffPath);
             JsonObject report = validator.Validate();
             byte[] reportBytes = JsonSerializer.SerializeToUtf8Bytes(report, new JsonSerializerOptions { WriteIndented = true });
             if (outputPath is not null) WriteNewOutput(outputPath, reportBytes);
@@ -75,7 +75,7 @@ internal static class CSharpHlsRetainedHandoffValidatorV1
         string temp = Path.Combine(directory, "." + Path.GetFileName(full) + "." + Guid.NewGuid().ToString("N") + ".tmp");
         try
         {
-            using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (FileStream stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             { stream.Write(bytes); stream.Flush(true); }
             File.Move(temp, full, false);
         }
@@ -176,7 +176,7 @@ internal static class CSharpHlsRetainedHandoffValidatorV1
                 handoffV3 ? h : null,
                 handoffV3 ? h["loaderReceipt"] : null, PinSha(h["producerReceipt"]!), out loaderStatus);
 
-            var unavailable = new JsonArray("original source capture bytes", "semantic-context bytes", "producer compiler source-snapshot bytes", "host-budget attestation bytes");
+            JsonArray unavailable = new JsonArray("original source capture bytes", "semantic-context bytes", "producer compiler source-snapshot bytes", "host-budget attestation bytes");
             if (loaderStatus == "EvidenceUnavailable") unavailable.Add("Studio loader receipt");
             return new JsonObject
             {
@@ -200,7 +200,7 @@ internal static class CSharpHlsRetainedHandoffValidatorV1
             JsonArray rows = publication["files"] as JsonArray ?? throw new InvalidDataException("Publication files missing.");
             Require(rows.Count <= MaxFiles, "Publication file count exceeds bound.");
             long total = 0;
-            var byPath = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+            Dictionary<string, byte[]> byPath = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
             foreach (JsonNode? item in rows)
             {
                 JsonObject row = Obj(item!); string rel = S(row, "path"); long bytes = L(row, "Bytes"); string sha = Digest(row, "sha256");
@@ -215,7 +215,7 @@ internal static class CSharpHlsRetainedHandoffValidatorV1
             JsonObject manifest = ParseObject(manifestBytes!, "Studio manifest");
             Require(S(manifest, "schemaVersion") == "cwstudio.project/v1", "Unsupported Studio manifest schema.");
             JsonArray artifacts = manifest["artifacts"] as JsonArray ?? throw new InvalidDataException("Manifest artifacts missing.");
-            var ids = new HashSet<string>(StringComparer.Ordinal);
+            HashSet<string> ids = new HashSet<string>(StringComparer.Ordinal);
             foreach (JsonNode? item in artifacts)
             {
                 JsonObject artifact = Obj(item!); string id = S(artifact, "id"); Require(ids.Add(id), "Duplicate manifest artifact id.");
@@ -311,9 +311,9 @@ internal static class CSharpHlsRetainedHandoffValidatorV1
         {
             JsonArray rows = response["artifacts"] as JsonArray ?? throw new InvalidDataException("Missing compilation artifacts.");
             Require(rows.Count == manifest.Count, "Compilation artifact count mismatch.");
-            var published = manifest.Select(node => Obj(node!)).ToDictionary(a => S(a, "id"), StringComparer.Ordinal);
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var node in rows)
+            Dictionary<string, JsonObject> published = manifest.Select(node => Obj(node!)).ToDictionary(a => S(a, "id"), StringComparer.Ordinal);
+            HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (JsonNode? node in rows)
             {
                 JsonObject row = Obj(node!);
                 string id = S(row, "id");
@@ -334,15 +334,15 @@ internal static class CSharpHlsRetainedHandoffValidatorV1
                 return published[id];
             }
             CheckPointer("atomicReceipt", CSharpHlsAtomicProducerReceiptCodecV5.Schema, CSharpHlsAtomicProducerReceiptCodecV5.ArtifactId);
-            var evidenceRow = CheckPointer("publicationEvidence", CSharpHlsPublicationEvidenceCodecV3.Schema,
+            JsonObject evidenceRow = CheckPointer("publicationEvidence", CSharpHlsPublicationEvidenceCodecV3.Schema,
                 CSharpHlsPublicationEvidenceCodecV3.ArtifactId);
-            var evidence = ParseObject(byPath["publication/" + SafeRelative(S(evidenceRow, "relativePath"))], "publication evidence");
+            JsonObject evidence = ParseObject(byPath["publication/" + SafeRelative(S(evidenceRow, "relativePath"))], "publication evidence");
             Require(S(atomic, "schema") == CSharpHlsAtomicProducerReceiptCodecV5.Schema &&
                 S(evidence, "schema") == CSharpHlsPublicationEvidenceCodecV3.Schema &&
                 Digest(response, "snapshotSha256") == Digest(atomic, "snapshotSha256") &&
                 Digest(response, "companionSha256") == Digest(atomic, "companionSha256"),
                 "Compilation result and atomic receipt disagree.");
-            var expected = (JsonObject)atomic.DeepClone();
+            JsonObject expected = (JsonObject)atomic.DeepClone();
             expected.Remove("backendEmission");
             expected["schema"] = CSharpHlsPublicationEvidenceCodecV3.Schema;
             Require(JsonNode.DeepEquals(expected, evidence), "Publication evidence differs from the atomic receipt.");
@@ -404,13 +404,13 @@ internal static class CSharpHlsRetainedHandoffValidatorV1
             RequireOnlyProperties(loader, "loader receipt loader", "projectId", "sourceInventoryPresent", "capturedSourceCount", "hardwareIrPresent", "systemVerilogPresent", "artifacts");
             JsonArray rows = loader["artifacts"] as JsonArray ?? throw new InvalidDataException("Studio loader artifact rows missing.");
             Require(rows.Count == manifestArtifacts.Count, "Studio loader artifact inventory count differs from manifest.");
-            var manifestById = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
+            Dictionary<string, JsonObject> manifestById = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
             foreach (JsonNode? item in manifestArtifacts)
             {
                 JsonObject artifact = Obj(item!);
                 Require(manifestById.TryAdd(S(artifact, "id"), artifact), "Duplicate manifest artifact id.");
             }
-            var loaderIds = new HashSet<string>(StringComparer.Ordinal);
+            HashSet<string> loaderIds = new HashSet<string>(StringComparer.Ordinal);
             foreach (JsonNode? item in rows)
             {
                 JsonObject row = Obj(item!); string id = S(row, "id");
@@ -546,15 +546,15 @@ internal static class CSharpHlsRetainedHandoffValidatorV1
 
         private void VerifyZip(byte[] zipBytes, JsonObject route, string routeSha)
         {
-            using var memory = new MemoryStream(zipBytes, false);
-            using var archive = new ZipArchive(memory, ZipArchiveMode.Read, false);
+            using MemoryStream memory = new MemoryStream(zipBytes, false);
+            using ZipArchive archive = new ZipArchive(memory, ZipArchiveMode.Read, false);
             Require(archive.Entries.Count is >= 1 and <= 128, "Observation ZIP entry count is out of bounds.");
             JsonArray steps = route["steps"] as JsonArray ?? throw new InvalidDataException("Route steps missing.");
             Require(steps.Count is >= 1 and <= 42, "Observation route step count is out of bounds.");
             Require(archive.Entries.Count == 1 + (steps.Count * 3), "Observation ZIP contains an unexpected entry count.");
             Require(archive.Entries.Select(e => e.FullName).Distinct(StringComparer.Ordinal).Count() == archive.Entries.Count, "Observation ZIP contains duplicate entry names.");
             long uncompressedTotal = 0;
-            var expectedNames = new HashSet<string>(StringComparer.Ordinal) { "bundle.json" };
+            HashSet<string> expectedNames = new HashSet<string>(StringComparer.Ordinal) { "bundle.json" };
             for (int i = 0; i < steps.Count; i++)
             {
                 JsonObject step = Obj(steps[i]!); string prefix = "nodes/" + i.ToString("D2") + "/";
@@ -601,7 +601,7 @@ internal static class CSharpHlsRetainedHandoffValidatorV1
         private static byte[] ReadZipEntry(ZipArchiveEntry entry, int limit)
         {
             if (entry.Length < 0 || entry.Length > limit) throw new InvalidDataException("Observation ZIP entry exceeds bounded read.");
-            using Stream input = entry.Open(); using var output = new MemoryStream(checked((int)entry.Length));
+            using Stream input = entry.Open(); using MemoryStream output = new MemoryStream(checked((int)entry.Length));
             byte[] buffer = new byte[81920]; int read;
             while ((read = input.Read(buffer, 0, buffer.Length)) != 0)
             {
@@ -657,11 +657,11 @@ internal static class CSharpHlsRetainedHandoffValidatorV1
         private byte[] ReadAbsolute(string full, int limit)
         {
             RejectPathComponents(full);
-            var info = new FileInfo(full);
+            FileInfo info = new FileInfo(full);
             if (!info.Exists || info.Length < 0 || info.Length > limit || info.Length > MaxFileBytes) throw new IOException("File missing or exceeds bounded read: " + Path.GetFileName(full));
             if (++_files > MaxFiles) throw new IOException("File count exceeds bound.");
             _total = checked(_total + info.Length); if (_total > MaxTotalBytes) throw new IOException("Total byte budget exceeded.");
-            using var stream = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read);
+            using FileStream stream = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read);
             if (stream.Length != info.Length) throw new IOException("File changed during read.");
             byte[] bytes = new byte[checked((int)info.Length)]; stream.ReadExactly(bytes); return bytes;
         }
@@ -708,7 +708,7 @@ internal static class CSharpHlsRetainedHandoffValidatorV1
             {
                 if (element.ValueKind == JsonValueKind.Object)
                 {
-                    var names = new HashSet<string>(StringComparer.Ordinal);
+                    HashSet<string> names = new HashSet<string>(StringComparer.Ordinal);
                     foreach (JsonProperty property in element.EnumerateObject())
                     {
                         if (!names.Add(property.Name)) throw new InvalidDataException($"Duplicate JSON property in {path}: {property.Name}");
@@ -721,7 +721,7 @@ internal static class CSharpHlsRetainedHandoffValidatorV1
         }
         private static void RequireOnlyProperties(JsonObject value, string label, params string[] allowed)
         {
-            var set = new HashSet<string>(allowed, StringComparer.Ordinal);
+            HashSet<string> set = new HashSet<string>(allowed, StringComparer.Ordinal);
             foreach (KeyValuePair<string, JsonNode?> property in value)
                 Require(set.Contains(property.Key), $"Unknown property in {label}: {property.Key}");
         }

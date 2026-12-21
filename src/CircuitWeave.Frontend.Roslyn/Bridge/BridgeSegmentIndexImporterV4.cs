@@ -168,11 +168,11 @@ public static class BridgeSegmentIndexImporterV4
                 directComparisonSha);
 
             (HashSet<string> baseChunkPaths, long baseChunkBytes) = ReadBaseChunks(request.BaseV2IndexBytes.Span);
-            var baseInputPaths = new HashSet<string>(baseImport.Inputs.Select(x => SafePath(x.RelativePath)),
+            HashSet<string> baseInputPaths = new HashSet<string>(baseImport.Inputs.Select(x => SafePath(x.RelativePath)),
                 StringComparer.OrdinalIgnoreCase);
             JsonElement chunks = index.GetProperty("Chunks");
             ArrayCount(chunks, 1, MaxChunks);
-            var declaredChunks = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            HashSet<string> declaredChunks = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             string? priorChunk = null;
             foreach (JsonElement descriptor in chunks.EnumerateArray())
             {
@@ -187,15 +187,15 @@ public static class BridgeSegmentIndexImporterV4
             }
 
             string root = OwnedFileReader.ValidateWorkspace(request.OwnedWorkspace);
-            var outputs = new List<BridgeCapturedInput>();
-            var seenRows = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var roleCounts = AllowedRoles.ToDictionary(x => x, _ => 0, StringComparer.Ordinal);
+            List<BridgeCapturedInput> outputs = new List<BridgeCapturedInput>();
+            HashSet<string> seenRows = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            Dictionary<string, int> roleCounts = AllowedRoles.ToDictionary(x => x, _ => 0, StringComparer.Ordinal);
             string? priorRow = null;
             int totalRows = 0;
             long totalBytes = baseImport.Inputs.Aggregate(0L, (sum, row) => checked(sum + row.Bytes));
             long totalChunkBytes = baseChunkBytes;
             using IncrementalHash closureHasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            var chunkRechecks = new List<(string Path, string Sha256, int Bytes)>();
+            List<(string Path, string Sha256, int Bytes)> chunkRechecks = new List<(string Path, string Sha256, int Bytes)>();
             foreach (JsonElement descriptor in chunks.EnumerateArray())
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -399,8 +399,8 @@ public static class BridgeSegmentIndexImporterV4
 
         try
         {
-            using var pe = new PEReader(new MemoryStream(peBytes, writable: false));
-            using var pdbProvider = MetadataReaderProvider.FromPortablePdbStream(
+            using PEReader pe = new PEReader(new MemoryStream(peBytes, writable: false));
+            using MetadataReaderProvider pdbProvider = MetadataReaderProvider.FromPortablePdbStream(
                 new MemoryStream(pdbBytes, writable: false));
             MetadataReader peMetadata = pe.GetMetadataReader();
             MetadataReader pdbMetadata = pdbProvider.GetMetadataReader();
@@ -415,7 +415,7 @@ public static class BridgeSegmentIndexImporterV4
                 codeViewEntry.Stamp != BinaryPrimitives.ReadUInt32LittleEndian(pdbId.AsSpan(16)))
                 Refuse("CWINT03_V4_PDB_IDENTITY", "PE CodeView identity does not match the portable PDB content id.");
 
-            using var refout = new PEReader(new MemoryStream(refoutBytes, writable: false));
+            using PEReader refout = new PEReader(new MemoryStream(refoutBytes, writable: false));
             MetadataReader refoutMetadata = refout.GetMetadataReader();
             if (!refoutMetadata.IsAssembly ||
                 !StringComparer.Ordinal.Equals(AssemblyIdentity(peMetadata), AssemblyIdentity(refoutMetadata)))
@@ -455,7 +455,7 @@ public static class BridgeSegmentIndexImporterV4
     {
         using JsonDocument doc = JsonDocument.Parse(baseIndex.ToArray(), new JsonDocumentOptions
             { MaxDepth = 16, CommentHandling = JsonCommentHandling.Disallow, AllowTrailingCommas = false });
-        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         long bytes = 0;
         foreach (JsonElement chunk in doc.RootElement.GetProperty("Chunks").EnumerateArray())
         {
@@ -488,8 +488,8 @@ public static class BridgeSegmentIndexImporterV4
     private static void Shape(JsonElement element, IReadOnlyList<string> fields)
     {
         if (element.ValueKind != JsonValueKind.Object) Refuse("CWINT03_V4_SCHEMA", "Expected JSON object.");
-        var expected = new HashSet<string>(fields, StringComparer.Ordinal);
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> expected = new HashSet<string>(fields, StringComparer.Ordinal);
+        HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (JsonProperty property in element.EnumerateObject())
             if (!expected.Contains(property.Name) || !seen.Add(property.Name))
                 Refuse("CWINT03_V4_SCHEMA", "Unknown or duplicate field " + property.Name + ".");

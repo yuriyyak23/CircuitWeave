@@ -11,13 +11,13 @@ public sealed partial class BoundedRoslynHardwareFrontend
     private static Dictionary<IOperation, uint> LocalIndexMasks(BasicBlock[] blocks, BasicBlock entry,
         Dictionary<BasicBlock, HashSet<BasicBlock>> successors, CancellationToken token)
     {
-        var uses = new Dictionary<IOperation, uint>(ReferenceEqualityComparer.Instance);
-        var transfers = new Dictionary<BasicBlock, List<(ILocalSymbol? Local, IOperation? Value, bool Read)>>();
+        Dictionary<IOperation, uint> uses = new Dictionary<IOperation, uint>(ReferenceEqualityComparer.Instance);
+        Dictionary<BasicBlock, List<(ILocalSymbol? Local, IOperation? Value, bool Read)>> transfers = new Dictionary<BasicBlock, List<(ILocalSymbol? Local, IOperation? Value, bool Read)>>();
         int budget = 8192;
-        foreach (var block in blocks)
+        foreach (BasicBlock block in blocks)
         {
             token.ThrowIfCancellationRequested();
-            var actions = transfers[block] = [];
+            List<(ILocalSymbol? Local, IOperation? Value, bool Read)> actions = transfers[block] = [];
             void Scan(IOperation operation, int depth)
             {
                 if (--budget < 0 || depth > 64)
@@ -53,29 +53,29 @@ public sealed partial class BoundedRoslynHardwareFrontend
                             actions.Add((null, index, true));
                         break;
                     default:
-                        foreach (var child in operation.ChildOperations) Scan(child, depth + 1);
+                        foreach (IOperation child in operation.ChildOperations) Scan(child, depth + 1);
                         break;
                 }
             }
-            foreach (var operation in block.Operations) Scan(operation, 0);
+            foreach (IOperation operation in block.Operations) Scan(operation, 0);
             if (block.BranchValue is { } branch) Scan(branch, 0);
         }
         if (!transfers.Values.Any(rows => rows.Any(row => row.Read))) return uses;
 
         // Missing means unknown, including an uninitialized local at method entry.
-        var inputs = new Dictionary<BasicBlock, Dictionary<ILocalSymbol, uint>>
+        Dictionary<BasicBlock, Dictionary<ILocalSymbol, uint>> inputs = new Dictionary<BasicBlock, Dictionary<ILocalSymbol, uint>>
         {
             [entry] = new(SymbolEqualityComparer.Default)
         };
-        var pending = new Queue<BasicBlock>();
-        var queued = new HashSet<BasicBlock> { entry };
+        Queue<BasicBlock> pending = new Queue<BasicBlock>();
+        HashSet<BasicBlock> queued = new HashSet<BasicBlock> { entry };
         pending.Enqueue(entry);
         int remaining = 1_048_576;
-        while (pending.TryDequeue(out var block))
+        while (pending.TryDequeue(out BasicBlock? block))
         {
             token.ThrowIfCancellationRequested();
             queued.Remove(block);
-            var facts = new Dictionary<ILocalSymbol, uint>(inputs[block], SymbolEqualityComparer.Default);
+            Dictionary<ILocalSymbol, uint> facts = new Dictionary<ILocalSymbol, uint>(inputs[block], SymbolEqualityComparer.Default);
             uint Mask(IOperation? value) => value switch
             {
                 { ConstantValue: { HasValue: true, Value: int n } } => unchecked((uint)n),
@@ -92,7 +92,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
             };
             remaining -= transfers[block].Count + facts.Count + 1;
             if (remaining < 0) throw new InvalidOperationException("Memory index dataflow budget exhausted.");
-            foreach (var (local, value, read) in transfers[block])
+            foreach ((ILocalSymbol? local, IOperation? value, bool read) in transfers[block])
             {
                 if (read) uses[value!] = Mask(value);
                 else if (local is { Type.SpecialType: SpecialType.System_Int32, RefKind: RefKind.None })
@@ -102,17 +102,17 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     else facts[local] = bits;
                 }
             }
-            foreach (var next in successors[block])
+            foreach (BasicBlock next in successors[block])
             {
                 bool changed = false;
-                if (!inputs.TryGetValue(next, out var merged))
+                if (!inputs.TryGetValue(next, out Dictionary<ILocalSymbol, uint>? merged))
                 {
                     inputs.Add(next, new(facts, SymbolEqualityComparer.Default));
                     changed = true;
                 }
                 else
                 {
-                    foreach (var (local, prior) in merged.ToArray())
+                    foreach ((ILocalSymbol? local, uint prior) in merged.ToArray())
                     {
                         uint union = prior | facts.GetValueOrDefault(local, uint.MaxValue);
                         if (union == prior) continue;

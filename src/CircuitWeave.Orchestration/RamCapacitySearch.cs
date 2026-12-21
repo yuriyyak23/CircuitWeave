@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Collections.Immutable;
+using CircuitWeave.HWIR;
 
 namespace CircuitWeave.Orchestration;
 
@@ -25,7 +26,7 @@ public sealed record RamCapacitySearch(int AddMin, int AddMax, int MulMin, int M
     public bool Matches(IReadOnlyList<string> capacities)
     {
         if (!Valid || capacities.Count > MaximumPairs) return false;
-        var selected = capacities.ToHashSet(StringComparer.Ordinal);
+        HashSet<string> selected = capacities.ToHashSet(StringComparer.Ordinal);
         return Policies().Where(selected.Contains).SequenceEqual(capacities);
     }
 
@@ -43,7 +44,7 @@ public sealed record RamCapacitySearch(int AddMin, int AddMax, int MulMin, int M
             value[5..].Split(',') is not [var adds, var muls] ||
             !Range(adds, out int addMin, out int addMax) || !Range(muls, out int mulMin, out int mulMax))
             return null;
-        var search = new RamCapacitySearch(addMin, addMax, mulMin, mulMax);
+        RamCapacitySearch search = new RamCapacitySearch(addMin, addMax, mulMin, mulMax);
         return search.Valid ? search : null;
     }
 
@@ -77,7 +78,7 @@ public sealed record RamPhysicalBudget(int Add, int Mul)
     public static RamPhysicalBudget Count(CircuitWeave.HWIR.HwModule module)
     {
         int add = 0, mul = 0;
-        foreach (var op in module.Nodes.OfType<CircuitWeave.HWIR.HwOperationNode>())
+        foreach (HwOperationNode op in module.Nodes.OfType<CircuitWeave.HWIR.HwOperationNode>())
             if (op.Opcode == "add") add++;
             else if (op.Opcode == "mul") mul++;
         return new(add, mul);
@@ -163,9 +164,9 @@ public static class RamSearchOutcomeClassifier
         System.Collections.Immutable.ImmutableArray<RamVariantCheckpoint> variants,
         System.Collections.Immutable.ImmutableArray<RamInfeasibleSelection> infeasible)
     {
-        var reasons = infeasible.Select(item => item.SearchReason)
+        ImmutableArray<string> reasons = infeasible.Select(item => item.SearchReason)
             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToImmutableArray();
-        var disposition = !variants.IsEmpty ? RamSearchDisposition.CandidateFound :
+        RamSearchDisposition disposition = !variants.IsEmpty ? RamSearchDisposition.CandidateFound :
             reasons.Contains("searchExhausted", StringComparer.Ordinal) ? RamSearchDisposition.SearchExhausted :
             reasons.Length > 1 ? RamSearchDisposition.MixedRejections :
             reasons.Contains("atomicWriteLanesExceeded", StringComparer.Ordinal) ? RamSearchDisposition.AtomicWriteLanesExceeded :

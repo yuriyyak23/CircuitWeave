@@ -32,14 +32,14 @@ internal static class WindowsCscGeneratorObservationAttestationV2Fixtures
         string keyId = document.RootElement.GetProperty("keyId").GetString()!;
         string keySha = document.RootElement.GetProperty("trustedPublicKeySha256").GetString()!;
         DateTimeOffset now = DateTimeOffset.Parse("2026-12-08T08:35:00.0000000+00:00", System.Globalization.CultureInfo.InvariantCulture);
-        if (!Read(attestation, pins, publicKey, keyId, keySha, now, out var result, out string error) ||
+        if (!Read(attestation, pins, publicKey, keyId, keySha, now, out CSharpHlsWindowsCscGeneratorObservationResultV2? result, out string error) ||
             result is not { VerificationStatus: "VerifiedObservationNotAdmitted",
                 ZeroOutputScope: "AcceptedZeroOutputForPreObservationRequestAndOwnedSymbol" } ||
             result.PreObservationRequestSha256 != pins.PreObservationRequestSha256 ||
             result.ResolvedOwnedSymbolBindingSha256 != pins.ResolvedOwnedSymbolBindingSha256)
             throw new InvalidDataException("Shared Core/HB V2 fixture failed verification or promoted admission: " + error);
 
-        var pinMutations = new (string Label, CSharpHlsWindowsCscGeneratorObservationExpectedPinsV2 Pins)[]
+        (string Label, CSharpHlsWindowsCscGeneratorObservationExpectedPinsV2 Pins)[] pinMutations = new (string Label, CSharpHlsWindowsCscGeneratorObservationExpectedPinsV2 Pins)[]
         {
             ("pre-observation request", pins with { PreObservationRequestSha256 = "f".Repeat64() }),
             ("owned-symbol binding", pins with { ResolvedOwnedSymbolBindingSha256 = "e".Repeat64() }),
@@ -120,7 +120,7 @@ internal static class WindowsCscGeneratorObservationAttestationV2Fixtures
     private static CSharpHlsWindowsCscGeneratorObservationExpectedPinsV2 ParseExpectedPins(JsonElement row)
     {
         JsonElement p = row.GetProperty("invocationPins");
-        var invocationPins = new CSharpHlsWindowsCscGeneratorObservationExpectedPinsV1(
+        CSharpHlsWindowsCscGeneratorObservationExpectedPinsV1 invocationPins = new CSharpHlsWindowsCscGeneratorObservationExpectedPinsV1(
             p.GetProperty("runId").GetString()!, p.GetProperty("projectNodeId").GetString()!,
             p.GetProperty("projectCaptureSha256").GetString()!, p.GetProperty("cscInputCaptureSha256").GetString()!,
             p.GetProperty("analyzerCrosswalkSha256").GetString()!, p.GetProperty("dependencyClosureSha256").GetString()!,

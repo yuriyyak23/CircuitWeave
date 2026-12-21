@@ -19,17 +19,17 @@ public sealed partial class HardwareCompiler
     {
         ArgumentNullException.ThrowIfNull(store);
         ValidateElasticParent(compilation, store, token);
-        var candidate = await clocked.LowerElasticAsync(compilation, request, snapshot, wrapperModule, token, outputStages)
+        ElasticPipelineCandidate candidate = await clocked.LowerElasticAsync(compilation, request, snapshot, wrapperModule, token, outputStages)
             .ConfigureAwait(false);
-        var plan = candidate.HandshakePlan ?? throw new InvalidDataException("Missing elastic plan.");
-        var graph = compilation.Profile.Stages;
+        ElasticHandshakePlan plan = candidate.HandshakePlan ?? throw new InvalidDataException("Missing elastic plan.");
+        CompilerStageGraph graph = compilation.Profile.Stages;
         graph.Validate();
         if (graph.Keys[^1].Step != CompilerStep.Rtl) throw new InvalidDataException("Missing RTL parent.");
-        var sidecar = plan.EncodeCheckpoint();
-        var wrapper = Encoding.UTF8.GetBytes(candidate.WrapperSystemVerilog);
-        var next = graph.Add(CompilerStep.Elastic, new { plan.ArchitectureSha256, candidate.WrapperSha256 },
+        byte[] sidecar = plan.EncodeCheckpoint();
+        byte[] wrapper = Encoding.UTF8.GetBytes(candidate.WrapperSystemVerilog);
+        CompilerStageGraph next = graph.Add(CompilerStep.Elastic, new { plan.ArchitectureSha256, candidate.WrapperSha256 },
             CompilerStep.Rtl);
-        var payload = JsonSerializer.SerializeToUtf8Bytes(new ElasticCheckpoint(
+        byte[] payload = JsonSerializer.SerializeToUtf8Bytes(new ElasticCheckpoint(
             "circuitweave.elastic-checkpoint/v1", wrapperModule, outputStages, plan.ArchitectureSha256,
             compilation.Profile.CheckpointSha256!, sidecar, wrapper));
         string address = store.Retain(next, payload, token);
@@ -43,11 +43,11 @@ public sealed partial class HardwareCompiler
         CompilerStageStore store, CancellationToken token)
     {
         compilation.RequireStageStop(CompilerStep.Rtl, request, snapshot, true);
-        var parent = compilation.Profile;
-        var (graph, bytes) = store.Open(parent.CheckpointSha256!, token);
+        HardwareVariantResult parent = compilation.Profile;
+        (CompilerStageGraph? graph, byte[]? bytes) = store.Open(parent.CheckpointSha256!, token);
         if (!HardwareVariantCompiler.SameGraph(graph, parent.Stages))
             throw new InvalidDataException("Elastic RTL parent graph differs from the issued compilation.");
-        var payload = HardwareVariantCompiler.ReadCheckpoint(graph, bytes);
+        HardwareVariantCompiler.Checkpoint payload = HardwareVariantCompiler.ReadCheckpoint(graph, bytes);
         if (payload.Semantic is null || payload.Architecture is null ||
             !payload.Hwir.AsSpan().SequenceEqual(parent.Candidate!.CopyHwir()) ||
             !payload.Rtl.AsSpan().SequenceEqual(parent.Candidate.CopyRtl()))
@@ -63,18 +63,18 @@ public sealed partial class HardwareCompiler
     {
         ArgumentNullException.ThrowIfNull(store);
         ValidateElasticParent(compilation, store, token);
-        var (graph, bytes) = store.Open(checkpointSha256, token);
+        (CompilerStageGraph? graph, byte[]? bytes) = store.Open(checkpointSha256, token);
         graph.Validate();
         if (graph.Keys[^1].Step != CompilerStep.Elastic || graph.Keys.Length != compilation.Profile.Stages.Keys.Length + 1)
             throw new InvalidDataException("Expected an elastic checkpoint with an exact RTL parent.");
         for (int i = 0; i < compilation.Profile.Stages.Keys.Length; i++)
         {
-            var a = graph.Keys[i];
-            var b = compilation.Profile.Stages.Keys[i];
+            CompilerStageKey a = graph.Keys[i];
+            CompilerStageKey b = compilation.Profile.Stages.Keys[i];
             if (a.Step != b.Step || a.Digest != b.Digest || !a.Dependencies.SequenceEqual(b.Dependencies))
                 throw new InvalidDataException("Elastic checkpoint parent differs from the issued compilation.");
         }
-        var saved = DecodeElastic(bytes);
+        ElasticCheckpoint saved = DecodeElastic(bytes);
         if (saved.CoreCheckpointSha256 != compilation.Profile.CheckpointSha256)
             throw new InvalidDataException("Elastic RTL parent address mismatch.");
         return await ReplayAsync(compilation, graph, saved, checkpointSha256, token).ConfigureAwait(false);
@@ -88,14 +88,14 @@ public sealed partial class HardwareCompiler
         string wrapperModule, int outputStages, ScheduleCertificate? approved, CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(store);
-        var (graph, bytes) = store.Open(address, token);
+        (CompilerStageGraph? graph, byte[]? bytes) = store.Open(address, token);
         graph.Validate();
         if (graph.Keys[^1].Step != CompilerStep.Elastic)
             throw new InvalidDataException("Expected an elastic checkpoint.");
-        var saved = DecodeElastic(bytes);
+        ElasticCheckpoint saved = DecodeElastic(bytes);
         if (saved.WrapperModule != wrapperModule || saved.OutputStages != outputStages)
             throw new InvalidDataException("Elastic checkpoint topology differs from the requested topology.");
-        var parent = await AnalyzeAsync(roots, store, saved.CoreCheckpointSha256, token).ConfigureAwait(false);
+        HardwareSemanticGraph parent = await AnalyzeAsync(roots, store, saved.CoreCheckpointSha256, token).ConfigureAwait(false);
         if (parent.Resume is not { } entry || entry.Stages.Keys[^1].Step != CompilerStep.Rtl ||
             !HardwareVariantCompiler.SameGraph(new(graph.Keys.RemoveAt(graph.Keys.Length - 1)), entry.Stages) ||
             entry.Payload.Architecture is null || entry.Payload.Hwir is not { Length: > 0 } hwir ||
@@ -111,7 +111,7 @@ public sealed partial class HardwareCompiler
 
     private static ElasticCheckpoint DecodeElastic(byte[] bytes)
     {
-        var saved = JsonSerializer.Deserialize<ElasticCheckpoint>(bytes, new JsonSerializerOptions
+        ElasticCheckpoint saved = JsonSerializer.Deserialize<ElasticCheckpoint>(bytes, new JsonSerializerOptions
         {
             AllowDuplicateProperties = false, RespectNullableAnnotations = true,
             RespectRequiredConstructorParameters = true, MaxDepth = 4,
@@ -129,19 +129,19 @@ public sealed partial class HardwareCompiler
     private async Task<ElasticStageResult> ReplayAsync(CompilationResult<HardwareVariantResult> compilation,
         CompilerStageGraph graph, ElasticCheckpoint saved, string checkpointSha256, CancellationToken token)
     {
-        var parent = compilation.Profile.Candidate ?? throw new InvalidDataException("Missing elastic RTL parent.");
+        ClockedCandidate parent = compilation.Profile.Candidate ?? throw new InvalidDataException("Missing elastic RTL parent.");
         Guid original = ValidateElasticSidecar(graph, saved, parent.HwirSha256,
             parent.RtlSha256 ?? throw new InvalidDataException("Missing elastic parent RTL digest."));
         token.ThrowIfCancellationRequested();
-        var candidate = await clocked.LowerElasticAsync(compilation, request, snapshot, saved.WrapperModule, token, saved.OutputStages)
+        ElasticPipelineCandidate candidate = await clocked.LowerElasticAsync(compilation, request, snapshot, saved.WrapperModule, token, saved.OutputStages)
             .ConfigureAwait(false);
-        var plan = candidate.HandshakePlan ?? throw new InvalidDataException("Missing elastic plan.");
+        ElasticHandshakePlan plan = candidate.HandshakePlan ?? throw new InvalidDataException("Missing elastic plan.");
         if (saved.ArchitectureSha256 != plan.ArchitectureSha256 ||
             !saved.Wrapper.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(candidate.WrapperSystemVerilog)))
             throw new InvalidDataException("Elastic checkpoint differs from the re-emitted architecture.");
         // A new invocation has a different sidecar. Compare the canonical bytes
         // using the original invocation after re-emitting the wrapper.
-        var canonical = plan.EncodeCheckpointForInvocation(original);
+        byte[] canonical = plan.EncodeCheckpointForInvocation(original);
         if (!canonical.AsSpan().SequenceEqual(saved.Sidecar))
             throw new InvalidDataException("Noncanonical elastic sidecar.");
         token.ThrowIfCancellationRequested();
@@ -151,9 +151,9 @@ public sealed partial class HardwareCompiler
     private Guid ValidateElasticSidecar(CompilerStageGraph graph, ElasticCheckpoint saved, string hwir, string rtl)
     {
         string wrapperSha256 = Sha(saved.Wrapper);
-        using var doc = JsonDocument.Parse(saved.Sidecar,
+        using JsonDocument doc = JsonDocument.Parse(saved.Sidecar,
             new JsonDocumentOptions { AllowDuplicateProperties = false, MaxDepth = 16 });
-        var root = doc.RootElement;
+        JsonElement root = doc.RootElement;
         if (root.GetProperty("schema").GetString() != "circuitweave.fixed-pipeline-elastic/v1" ||
             root.GetProperty("architectureSha256").GetString() != saved.ArchitectureSha256 ||
             root.GetProperty("requestSha256").GetString() != request ||
@@ -163,9 +163,9 @@ public sealed partial class HardwareCompiler
             root.GetProperty("wrapperSha256").GetString() != wrapperSha256 ||
             root.GetProperty("wrapperModule").GetString() != saved.WrapperModule ||
             root.GetProperty("outputStages").GetInt32() != saved.OutputStages ||
-            !Guid.TryParseExact(root.GetProperty("invocation").GetString(), "D", out var original) || original == Guid.Empty)
+            !Guid.TryParseExact(root.GetProperty("invocation").GetString(), "D", out Guid original) || original == Guid.Empty)
             throw new InvalidDataException("Elastic sidecar differs from the retained RTL parent or wrapper.");
-        var expected = new CompilerStageGraph(graph.Keys.RemoveAt(graph.Keys.Length - 1))
+        CompilerStageGraph expected = new CompilerStageGraph(graph.Keys.RemoveAt(graph.Keys.Length - 1))
             .Add(CompilerStep.Elastic, new { saved.ArchitectureSha256, WrapperSha256 = wrapperSha256 }, CompilerStep.Rtl);
         if (expected.Keys[^1].Digest != graph.Keys[^1].Digest)
             throw new InvalidDataException("Elastic stage key differs from checkpoint contents.");

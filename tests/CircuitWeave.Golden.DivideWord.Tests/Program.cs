@@ -69,8 +69,8 @@ Require(module.Nodes.OfType<HwOperationNode>().Select(x => x.Opcode)
     .SequenceEqual(["trunc", "trunc", "divw32_trunc0", "bitcast", "sext", "bitcast"]),
     "Lowering must use only the exact total signed-32 DIVW opcode and source sign extension.");
 
-var nodes = module.Nodes.ToDictionary(x => x.Id, StringComparer.Ordinal);
-var values = new Dictionary<string, HwScalarValue>(StringComparer.Ordinal);
+Dictionary<string, HwNode> nodes = module.Nodes.ToDictionary(x => x.Id, StringComparer.Ordinal);
+Dictionary<string, HwScalarValue> values = new Dictionary<string, HwScalarValue>(StringComparer.Ordinal);
 HwBitVectorType u64 = new(64);
 ulong Evaluate(ulong lhs, ulong rhs)
 {

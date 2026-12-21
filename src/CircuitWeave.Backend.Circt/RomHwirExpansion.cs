@@ -11,7 +11,7 @@ internal static class RomHwirExpansion
         HwRomReadNode[] roms = module.Nodes.OfType<HwRomReadNode>().ToArray();
         if (roms.Length == 0) return module;
 
-        var types = new Dictionary<string, HwBitVectorType>(StringComparer.Ordinal);
+        Dictionary<string, HwBitVectorType> types = new Dictionary<string, HwBitVectorType>(StringComparer.Ordinal);
         foreach (HwPortContract port in module.Ports) types[port.Name] = port.Type;
         foreach (HwNode node in module.Nodes)
         {
@@ -26,7 +26,7 @@ internal static class RomHwirExpansion
             }
         }
 
-        var used = new HashSet<string>(module.Ports.Select(p => p.Name)
+        HashSet<string> used = new HashSet<string>(module.Ports.Select(p => p.Name)
             .Concat(module.Nodes.Select(n => n.Id)), StringComparer.Ordinal);
         string Fresh(string basis)
         {
@@ -36,7 +36,7 @@ internal static class RomHwirExpansion
             return candidate;
         }
 
-        var expanded = new List<HwNode>(module.Nodes.Count + roms.Sum(r => r.Words.Length * 3 + 1));
+        List<HwNode> expanded = new List<HwNode>(module.Nodes.Count + roms.Sum(r => r.Words.Length * 3 + 1));
         foreach (HwNode node in module.Nodes)
         {
             if (node is not HwRomReadNode rom)
@@ -50,7 +50,7 @@ internal static class RomHwirExpansion
 
             if (addressType.Width < 8 && rom.Words.Length > 1 << addressType.Width)
                 throw new InvalidDataException("ROM word count exceeds its address capacity.");
-            var unsignedAddressType = addressType with { Signedness = HwSignedness.Unsigned };
+            HwBitVectorType unsignedAddressType = addressType with { Signedness = HwSignedness.Unsigned };
             string address = rom.Address;
             if (addressType != unsignedAddressType)
             {

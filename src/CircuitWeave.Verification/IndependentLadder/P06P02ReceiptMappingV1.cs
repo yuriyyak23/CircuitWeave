@@ -115,7 +115,7 @@ internal static class P06P02ReceiptMappingV1
 
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes(descriptor, JsonOptions);
         string payloadDigest = Convert.ToHexString(SHA256.HashData(payload)).ToLowerInvariant();
-        var reference = new HwEvidenceReference(evidence.EvidenceId, payloadDigest,
+        HwEvidenceReference reference = new HwEvidenceReference(evidence.EvidenceId, payloadDigest,
             Level(evidence.Stage), evidence.SourceDigest, evidence.HwirDigest,
             evidence.RtlDigest, evidence.ToolchainDigest);
         return new MappedReceipt(reference, payload, descriptor);

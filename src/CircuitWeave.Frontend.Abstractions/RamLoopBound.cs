@@ -29,22 +29,22 @@ public sealed record RamLoopBound(string BirSha256, string Entry, string Header,
     {
         yield return this;
         if (!NestedLoops.IsDefault)
-            foreach (var nested in NestedLoops) yield return nested;
+            foreach (RamLoopBound nested in NestedLoops) yield return nested;
     }
 
     public bool HasCanonicalLoop()
     {
         if (Phases.IsDefaultOrEmpty || Phases.Length > 64 || Banks.IsDefaultOrEmpty ||
             Banks.Length > 4 || Banks.Any(b => b is null)) return false;
-        var ranks = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (var phase in Phases)
+        Dictionary<string, int> ranks = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (RamControlPhase? phase in Phases)
             if (phase is null || string.IsNullOrEmpty(phase.Block) || phase.Phase != ranks.Count + 1 ||
                 !ranks.TryAdd(phase.Block, phase.Phase)) return false;
         if (!NestedLoops.IsDefault && (NestedLoops.IsEmpty || NestedLoops.Length >= Phases.Length)) return false;
-        var headers = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> headers = new HashSet<string>(StringComparer.Ordinal);
         long segments = 1;
         int previous = 0;
-        foreach (var item in AllLoops())
+        foreach (RamLoopBound? item in AllLoops())
         {
             if (item is null || item.Header is null || !ranks.TryGetValue(item.Header, out int rank) ||
                 rank <= previous || item.Entry != Entry || item.BirSha256 != BirSha256 ||
@@ -75,8 +75,8 @@ public sealed record RamLoopBound(string BirSha256, string Entry, string Header,
             !ranks.TryGetValue(Preheader, out int pre) || pre >= head || Entry != Phases[0].Block) return false;
         bool entered = false;
         string? first = null;
-        foreach (var phase in Phases)
-        foreach (var next in new[] { phase.TrueTarget, phase.FalseTarget })
+        foreach (RamControlPhase phase in Phases)
+        foreach (string? next in new[] { phase.TrueTarget, phase.FalseTarget })
         {
             if (next is null) continue;
             if (!ranks.TryGetValue(next, out int rank)) return false;
@@ -94,24 +94,24 @@ public sealed record RamLoopBound(string BirSha256, string Entry, string Header,
             }
         }
         if (!entered || first is null || first != Latch) return false;
-        var ids = Latches.ToArray();
+        string[] ids = Latches.ToArray();
         // Removing the continuing edge must cut every route to a latch.
         // Traverse all other headers normally, including their backedges.
         if (Phases[head - 1] is not { TrueTarget: not null, FalseTarget: not null }) return false;
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        var pending = new Stack<string>();
+        HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);
+        Stack<string> pending = new Stack<string>();
         pending.Push(Entry);
-        while (pending.TryPop(out var block))
+        while (pending.TryPop(out string? block))
         {
             if (!seen.Add(block)) continue;
-            var phase = Phases[ranks[block] - 1];
+            RamControlPhase phase = Phases[ranks[block] - 1];
             if (block != Header && phase.TrueTarget is { } yes) pending.Push(yes);
             if (phase.FalseTarget is { } no) pending.Push(no);
         }
         if (!seen.Contains(Header) || ids.Any(seen.Contains)) return false;
         if (ids.Length == 1) return LatchBindings.IsDefault;
         if (Banks.IsDefaultOrEmpty || LatchBindings.IsDefault || LatchBindings.Length != ids.Length) return false;
-        var updates = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> updates = new HashSet<string>(StringComparer.Ordinal);
         for (int i = 0; i < ids.Length; i++)
         {
             if (LatchBindings[i] is not { } edge || edge.Block != ids[i] ||

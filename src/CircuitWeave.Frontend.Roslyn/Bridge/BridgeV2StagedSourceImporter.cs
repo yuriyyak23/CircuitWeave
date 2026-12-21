@@ -46,7 +46,7 @@ public static class BridgeV2StagedSourceImporter
             string relativeIndex = BridgeSidecarImporterV1.SafeRelativePath(request.IndexRelativePath);
             string indexPath = OwnedFileReader.Resolve(root, relativeIndex);
             byte[] indexBytes;
-            using (var stream = new FileStream(indexPath, FileMode.Open, FileAccess.Read,
+            using (FileStream stream = new FileStream(indexPath, FileMode.Open, FileAccess.Read,
                        FileShare.Read, 65_536, FileOptions.SequentialScan))
             {
                 if (stream.Length is < 1 or > BridgeSegmentIndexImporterV2.MaxIndexBytes)

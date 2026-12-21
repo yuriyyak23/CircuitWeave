@@ -88,7 +88,7 @@ public sealed class HardwareSemanticGraph
         lock (_gate)
         {
             token.ThrowIfCancellationRequested();
-            if (_materialized.TryGetValue(key, out var existing))
+            if (_materialized.TryGetValue(key, out ClockedCandidate? existing))
             {
                 if (existing.HwirSha256 != candidate.HwirSha256)
                     throw new InvalidDataException("Inconsistent materialization for the same architecture and schedule.");
@@ -119,7 +119,7 @@ public sealed class HardwareSemanticGraph
         {
             lock (keys)
             {
-                hit = slots.TryGetValue(key, out var slot);
+                hit = slots.TryGetValue(key, out Slot? slot);
                 if (hit) return slot;
                 if (slots.Count >= 64) return null;
                 return slots[key] = new Slot();
@@ -130,7 +130,7 @@ public sealed class HardwareSemanticGraph
         {
             lock (keys)
             {
-                if (!keys.TryGetValue((bir.Digest, constraints), out var key))
+                if (!keys.TryGetValue((bir.Digest, constraints), out string? key))
                 {
                     key = CompositionKey(bir, constraints);
                     if (keys.Count < 64) keys.Add((bir.Digest, constraints), key);
@@ -156,7 +156,7 @@ public sealed class HardwareSemanticGraph
         BatchCompositions.Slot? slot = null;
         bool acquired = false, invoked = false;
         TimeSpan wait = default, elapsed = default;
-        var outcome = CompositionOutcome.Failed;
+        CompositionOutcome outcome = CompositionOutcome.Failed;
         try
         {
             token.ThrowIfCancellationRequested();
@@ -172,7 +172,7 @@ public sealed class HardwareSemanticGraph
                 finally { wait = Stopwatch.GetElapsedTime(start); }
             }
             token.ThrowIfCancellationRequested();
-            if (slot?.Plan is { } previous && previous.TryGetTarget(out var existing))
+            if (slot?.Plan is { } previous && previous.TryGetTarget(out PreparedHardwareSchedule? existing))
             {
                 outcome = CompositionOutcome.Reused;
                 return existing;
@@ -240,9 +240,9 @@ public sealed record CompilerStageGraph(ImmutableArray<CompilerStageKey> Keys)
     internal CompilerStageGraph Add(CompilerStep step, object inputs, params CompilerStep[] parents)
     {
         if (Keys.Any(key => key.Step == step)) throw new InvalidDataException("Duplicate compiler stage.");
-        var dependencies = parents.Select(p => Keys.Single(k => k.Step == p).Digest).ToImmutableArray();
-        var key = Hash(step.ToString(), new { Dependencies = dependencies, Inputs = inputs });
-        var graph = new CompilerStageGraph(Keys.Add(new(step, key, dependencies)));
+        ImmutableArray<string> dependencies = parents.Select(p => Keys.Single(k => k.Step == p).Digest).ToImmutableArray();
+        string key = Hash(step.ToString(), new { Dependencies = dependencies, Inputs = inputs });
+        CompilerStageGraph graph = new CompilerStageGraph(Keys.Add(new(step, key, dependencies)));
         graph.Validate();
         return graph;
     }
@@ -263,10 +263,10 @@ public sealed record CompilerStageGraph(ImmutableArray<CompilerStageKey> Keys)
     {
         if (Keys.IsDefaultOrEmpty || Keys.Length > Enum.GetValues<CompilerStep>().Length)
             throw new InvalidDataException("Invalid compiler stage graph size.");
-        var seen = new Dictionary<CompilerStep, string>();
-        var digests = new HashSet<string>(StringComparer.Ordinal);
+        Dictionary<CompilerStep, string> seen = new Dictionary<CompilerStep, string>();
+        HashSet<string> digests = new HashSet<string>(StringComparer.Ordinal);
         int prior = -1;
-        foreach (var key in Keys)
+        foreach (CompilerStageKey? key in Keys)
         {
             if (key is null || !Enum.IsDefined(key.Step) || (int)key.Step <= prior ||
                 !Digest(key.Digest) || !digests.Add(key.Digest) || key.Dependencies.IsDefault)
@@ -301,15 +301,15 @@ public sealed record CompilerStageGraph(ImmutableArray<CompilerStageKey> Keys)
         next.Validate();
         // A stage is reusable only when its full key and dependency chain match.
         // Report invalidation in pipeline order so callers can drop downstream state.
-        var old = Keys.ToDictionary(key => key.Step);
-        var current = next.Keys.ToDictionary(key => key.Step);
-        var invalidated = ImmutableArray.CreateBuilder<CompilerStep>();
+        Dictionary<CompilerStep, CompilerStageKey> old = Keys.ToDictionary(key => key.Step);
+        Dictionary<CompilerStep, CompilerStageKey> current = next.Keys.ToDictionary(key => key.Step);
+        ImmutableArray<CompilerStep>.Builder invalidated = ImmutableArray.CreateBuilder<CompilerStep>();
         // Architecture and schedule are siblings. Only invalidate actual descendants.
-        var changed = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> changed = new HashSet<string>(StringComparer.Ordinal);
         foreach (CompilerStep step in Enum.GetValues<CompilerStep>())
         {
-            bool had = old.TryGetValue(step, out var previous);
-            bool has = current.TryGetValue(step, out var replacement);
+            bool had = old.TryGetValue(step, out CompilerStageKey? previous);
+            bool has = current.TryGetValue(step, out CompilerStageKey? replacement);
             if (had != has || (had && (previous!.Digest != replacement!.Digest ||
                 !previous.Dependencies.SequenceEqual(replacement.Dependencies) ||
                 previous.Dependencies.Any(changed.Contains))))

@@ -55,7 +55,7 @@ public sealed class PinnedAddWordOracle : IGoldenHardwareOracle
             throw new VerificationRefusal("HWV1011", "Unqualified selector or invalid exact 64-bit input.");
         uint low = unchecked((uint)lhs + (uint)rhs);
         ulong output = unchecked((ulong)(long)(int)low);
-        var result = new ReadOnlyDictionary<string, string>(
+        ReadOnlyDictionary<string, string> result = new ReadOnlyDictionary<string, string>(
             new Dictionary<string, string>(StringComparer.Ordinal)
             { ["result"] = "0x" + output.ToString("x16") });
         return Task.FromResult(new GoldenOutputVector(result));
@@ -65,7 +65,7 @@ public sealed class PinnedAddWordOracle : IGoldenHardwareOracle
     {
         if (!IsSelectedBinding(binding))
             throw new VerificationRefusal("HWV1011", "Unsupported scalar vector selection.");
-        var pairs = new List<(ulong A, ulong B)>
+        List<(ulong A, ulong B)> pairs = new List<(ulong A, ulong B)>
         {
             (0, 0), (0, 1), (1, 0), (1, 1),
             (0x7fffffff, 1), (0x80000000, 0), (0xffffffff, 1),
@@ -146,7 +146,7 @@ public sealed class PinnedAddWordOracleProvenanceGate(
                 sourceSha != material.OracleSourceSha256 ||
                 peSha != material.OracleAssemblySha256 || pdbSha != material.OraclePdbSha256)
                 return Task.FromResult<QualifiedOracleAttestation?>(null);
-            var resolution = material.Resolutions.SingleOrDefault(r =>
+            BindingResolutionResult? resolution = material.Resolutions.SingleOrDefault(r =>
                 r.Binding.BindingId == binding.BindingId);
             if (resolution is null ||
                 resolution.OwnedSourceClosure?.PrimaryAssemblyDigest != peSha ||
@@ -233,7 +233,7 @@ public sealed class PinnedAddWordOracleProvenanceGate(
 
     private static string ComputeExpectedSymbol(HardwareBindingEntry binding, string sourceSha)
     {
-        var s = binding.Source;
+        HardwareBindingSource s = binding.Source;
         string json = JsonSerializer.Serialize(new
         {
             s.Repository, s.Commit, s.Path, Assembly = s.Assembly,
@@ -257,7 +257,7 @@ public sealed class PinnedAddWordOracleProvenanceGate(
         if (!reader.IsAssembly ||
             reader.GetString(reader.GetAssemblyDefinition().Name) != assemblyName)
             return false;
-        var methods = new List<MethodDefinitionHandle>();
+        List<MethodDefinitionHandle> methods = new List<MethodDefinitionHandle>();
         foreach (TypeDefinitionHandle handle in reader.TypeDefinitions)
         {
             TypeDefinition type = reader.GetTypeDefinition(handle);
@@ -276,7 +276,7 @@ public sealed class PinnedAddWordOracleProvenanceGate(
             !signature.SequenceEqual(new byte[] { 0x00, 0x02, 0x0b, 0x0b, 0x0b }))
             return false;
 
-        var codeViewEntries = pe.ReadDebugDirectory()
+        DebugDirectoryEntry[] codeViewEntries = pe.ReadDebugDirectory()
             .Where(e => e.Type == DebugDirectoryEntryType.CodeView).ToArray();
         if (codeViewEntries.Length != 1) return false;
         CodeViewDebugDirectoryData cv = pe.ReadCodeViewDebugDirectoryData(codeViewEntries[0]);

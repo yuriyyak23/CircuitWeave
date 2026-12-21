@@ -24,7 +24,7 @@ internal sealed class PackedTransitionBinding
     private bool Add(IReadOnlyList<BehavioralInstruction> instructions,
         Dictionary<string, int> values, string[] parameters)
     {
-        foreach (var op in instructions)
+        foreach (BehavioralInstruction op in instructions)
         {
             if (op.Operands.Count > 3 || op.Operands.Any(x => !values.ContainsKey(x))) return false;
             int Operand(int index) => op.Operands.Count > index ? values[op.Operands[index]] : 0;
@@ -32,7 +32,7 @@ internal sealed class PackedTransitionBinding
             if (op.Opcode == BehavioralOpcode.Argument)
             {
                 if (op.ArgumentOrdinal is not int ordinal || (uint)ordinal >= parameters.Length ||
-                    !inputs.TryGetValue(name = parameters[ordinal], out var type) || type != op.Type) return false;
+                    !inputs.TryGetValue(name = parameters[ordinal], out BehavioralScalarType? type) || type != op.Type) return false;
             }
             int id = op.Opcode == BehavioralOpcode.Copy && op.Operands.Count == 1
                 ? Operand(0) : Intern(new(op.Opcode, op.Type, name, op.ConstantBits, op.ConversionKind,
@@ -52,26 +52,26 @@ internal sealed class PackedTransitionBinding
             !(selection.StateRefKind == RefKind.Ref && method.Parameters[selection.StateOrdinal].Type.TypeKind == TypeKind.Struct ||
               selection.StateRefKind == RefKind.None && method.Parameters[selection.StateOrdinal].Type.TypeKind == TypeKind.Class) ||
             ssa.ExecutableInstructions.IsDefaultOrEmpty) return false;
-        var states = destinations.ToHashSet(StringComparer.Ordinal);
+        HashSet<string> states = destinations.ToHashSet(StringComparer.Ordinal);
         if (!states.SetEquals(selection.Fields.Select(f => f.FieldName)) ||
             projection.FieldBindings.Count != selection.Fields.Count ||
             !ssa.ExitValues.Keys.ToHashSet()
                 .SetEquals(projection.FieldBindings.Select(f => f.Location))) return false;
         for (int i = 0; i < projection.FieldBindings.Count; i++)
         {
-            var field = projection.FieldBindings[i].Field;
+            IFieldSymbol field = projection.FieldBindings[i].Field;
             if (RoslynBehavioralScalarBuilder.ScalarType(field.Type) is not { } type ||
                 !inputs.TryAdd(selection.Fields[i].FieldName, type)) return false;
         }
-        var names = method.Parameters.Select(p => p.Name)
+        string[] names = method.Parameters.Select(p => p.Name)
             .Concat(selection.Fields.Select(f => f.FieldName)).ToArray();
         names[selection.StateOrdinal] = "";
-        foreach (var p in method.Parameters.Where(p => p.Ordinal != selection.StateOrdinal))
+        foreach (IParameterSymbol? p in method.Parameters.Where(p => p.Ordinal != selection.StateOrdinal))
             if (p.RefKind != RefKind.None || RoslynBehavioralScalarBuilder.ScalarType(p.Type) is not { } type ||
                 !inputs.TryAdd(p.Name, type)) return false;
-        var values = new Dictionary<string, int>(StringComparer.Ordinal);
+        Dictionary<string, int> values = new Dictionary<string, int>(StringComparer.Ordinal);
         if (!Add(ssa.ExecutableInstructions, values, names)) return false;
-        foreach (var (field, result) in ssa.ExitValues)
+        foreach ((PackedStateFieldBindingV1? field, string? result) in ssa.ExitValues)
         {
             if (!values.TryGetValue(result, out int id)) return false;
             int index = projection.FieldBindings.ToList().FindIndex(binding =>
@@ -86,9 +86,9 @@ internal sealed class PackedTransitionBinding
     {
         if (function.Body.Blocks is not [var block] || block.ReturnValues is not [var result] ||
             names.Length != inputs.Count || names.Length != function.Parameters.Count ||
-            names.Where((name, i) => !inputs.TryGetValue(name, out var type) ||
+            names.Where((name, i) => !inputs.TryGetValue(name, out BehavioralScalarType? type) ||
                 type != function.Parameters[i].Type).Any()) return false;
-        var values = new Dictionary<string, int>(StringComparer.Ordinal);
+        Dictionary<string, int> values = new Dictionary<string, int>(StringComparer.Ordinal);
         return Add(block.Instructions, values, names) && values.TryGetValue(result, out int actual) &&
             outputs.TryGetValue(state, out int expected) && expected == actual;
     }

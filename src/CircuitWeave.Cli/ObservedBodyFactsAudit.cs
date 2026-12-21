@@ -44,8 +44,8 @@ internal static class ObservedBodyFactsAudit
             byte[] pdbBytes = ReadPinned(args[7], policy.PdbSha256, 32 * 1024 * 1024);
             _ = ReadPinned(args[8], policy.SourceSha256, 4 * 1024 * 1024);
             Facts facts = Parse<Facts>(factsBytes);
-            using var pe = new PEReader(new MemoryStream(peBytes, writable: false));
-            using var pdbProvider = MetadataReaderProvider.FromPortablePdbStream(
+            using PEReader pe = new PEReader(new MemoryStream(peBytes, writable: false));
+            using MetadataReaderProvider pdbProvider = MetadataReaderProvider.FromPortablePdbStream(
                 new MemoryStream(pdbBytes, writable: false));
             MetadataReader metadata = pe.GetMetadataReader();
             MetadataReader pdb = pdbProvider.GetMetadataReader();
@@ -59,7 +59,7 @@ internal static class ObservedBodyFactsAudit
                 metadata.GetString(metadata.GetAssemblyDefinition().Name) == policy.AssemblyName &&
                 metadata.GetGuid(metadata.GetModuleDefinition().Mvid) == policy.ModuleMvid,
                 "PE assembly or module MVID differs from policy.");
-            var audit = CheckFacts(facts, policy, pe, metadata, pdb);
+            (int Methods, int Edges, int Rows) audit = CheckFacts(facts, policy, pe, metadata, pdb);
             Console.WriteLine(JsonSerializer.Serialize(new
             {
                 schema = "circuitweave.observed-body-audit/v1",
@@ -110,8 +110,8 @@ internal static class ObservedBodyFactsAudit
             g.RecursionProofs is { Length: 0 } && g.MaximumRecursionStackBytes == 0 &&
             g.BoundedRecursionOptionsDigest == "" && g.ExactGenericInstantiationCount == 0 &&
             g.ExactAotGenericsContractDigest == "", "Graph exceeds the audited static acyclic scope.");
-        var methods = f.Methods.ToDictionary(m => m.Identity.MetadataToken);
-        var identities = f.Methods.ToDictionary(m => m.Identity.StableIdentity, StringComparer.Ordinal);
+        Dictionary<int, ObservedMethod> methods = f.Methods.ToDictionary(m => m.Identity.MetadataToken);
+        Dictionary<string, ObservedMethod> identities = f.Methods.ToDictionary(m => m.Identity.StableIdentity, StringComparer.Ordinal);
         Require(g.MethodIdentities.SequenceEqual(identities.Keys.Order(StringComparer.Ordinal)) &&
             g.CompilationOrder.Distinct(StringComparer.Ordinal).Count() == methods.Count &&
             g.CompilationOrder.Length == methods.Count && g.CompilationOrder.All(identities.ContainsKey) &&
@@ -129,7 +129,7 @@ internal static class ObservedBodyFactsAudit
                     Sha(System.Text.Encoding.UTF8.GetBytes(s.MethodIdentities[0]))),
             "Graph SCC inventory differs from singleton acyclic scope.");
 
-        var observedEdges = new HashSet<(string Caller, string Callee, int Offset, int Token)>();
+        HashSet<(string Caller, string Callee, int Offset, int Token)> observedEdges = new HashSet<(string Caller, string Callee, int Offset, int Token)>();
         int rows = 0;
         foreach (ObservedMethod method in f.Methods)
         {
@@ -160,7 +160,7 @@ internal static class ObservedBodyFactsAudit
             MethodBodyBlock body = pe.GetMethodBody(definition.RelativeVirtualAddress);
             Require(body.ExceptionRegions.Length == 0, "Exception handling lies outside this body audit.");
             (HashSet<int> offsets, List<(int Offset, int Token)> calls) = InspectIl(body.GetILReader());
-            foreach (var call in calls)
+            foreach ((int Offset, int Token) call in calls)
             {
                 Require(methods.TryGetValue(call.Token, out ObservedMethod? callee) && callee is not null,
                     "IL direct call leaves the declared primary-module body closure.");
@@ -172,7 +172,7 @@ internal static class ObservedBodyFactsAudit
         Require(g.Edges.SequenceEqual(g.Edges.OrderBy(e => e.CallerIdentity, StringComparer.Ordinal)
             .ThenBy(e => e.CallerIlOffset).ThenBy(e => e.CalleeIdentity, StringComparer.Ordinal)),
             "Graph edges are not ordered by caller identity, IL offset and callee identity.");
-        var order = g.CompilationOrder.Select((identity, index) => (identity, index))
+        Dictionary<string, int> order = g.CompilationOrder.Select((identity, index) => (identity, index))
             .ToDictionary(item => item.identity, item => item.index, StringComparer.Ordinal);
         foreach (Edge e in g.Edges)
         {
@@ -188,12 +188,12 @@ internal static class ObservedBodyFactsAudit
                 "Graph edge differs from a unique decoded direct call or callee-first ordering.");
         }
         Require(observedEdges.Count == 0, "Graph omitted one or more decoded direct calls.");
-        var depths = new Dictionary<string, int>(StringComparer.Ordinal);
-        var reached = new HashSet<string>(StringComparer.Ordinal);
+        Dictionary<string, int> depths = new Dictionary<string, int>(StringComparer.Ordinal);
+        HashSet<string> reached = new HashSet<string>(StringComparer.Ordinal);
         foreach (string method in g.CompilationOrder)
             depths.Add(method, 1 + g.Edges.Where(e => e.CallerIdentity == method)
                 .Select(e => depths[e.CalleeIdentity]).DefaultIfEmpty().Max());
-        var pending = new Stack<string>(g.RootIdentities);
+        Stack<string> pending = new Stack<string>(g.RootIdentities);
         while (pending.TryPop(out string? method))
             if (reached.Add(method))
                 foreach (Edge e in g.Edges.Where(edge => edge.CallerIdentity == method))
@@ -259,8 +259,8 @@ internal static class ObservedBodyFactsAudit
     private static (HashSet<int>, List<(int Offset, int Token)>) InspectIl(BlobReader reader)
     {
         Require(reader.Length is >= 1 and <= 16_384, "IL exceeds audit bounds.");
-        var offsets = new HashSet<int>();
-        var calls = new List<(int Offset, int Token)>();
+        HashSet<int> offsets = new HashSet<int>();
+        List<(int Offset, int Token)> calls = new List<(int Offset, int Token)>();
         while (reader.RemainingBytes != 0)
         {
             int offset = reader.Offset;
@@ -341,7 +341,7 @@ internal static class ObservedBodyFactsAudit
             "Expected canonical absolute file path and lowercase SHA-256 pin.");
         for (string? part = path; part is not null; part = Path.GetDirectoryName(part))
             Require((File.GetAttributes(part) & FileAttributes.ReparsePoint) == 0, "Linked audit input refused.");
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         Require(stream.Length > 0 && stream.Length <= limit, "Audit input byte budget exceeded.");
         byte[] bytes = new byte[checked((int)stream.Length)];
         stream.ReadExactly(bytes);
@@ -356,7 +356,7 @@ internal static class ObservedBodyFactsAudit
         {
             if (value.ValueKind == JsonValueKind.Object)
             {
-                var names = new HashSet<string>(StringComparer.Ordinal);
+                HashSet<string> names = new HashSet<string>(StringComparer.Ordinal);
                 foreach (JsonProperty entry in value.EnumerateObject())
                 {
                     Require(names.Add(entry.Name), "Duplicate audit JSON property.");

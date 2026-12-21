@@ -125,7 +125,7 @@ public static class HardwareBuildReceiptCodec
             {
                 try
                 {
-                    using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write,
+                    using FileStream stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write,
                         FileShare.None, 4096, FileOptions.WriteThrough);
                     stream.Write(bytes);
                     stream.Flush(flushToDisk: true);
@@ -145,7 +145,7 @@ public static class HardwareBuildReceiptCodec
             // Never delete a path that another actor could have replaced.
             string staged = System.IO.Path.Combine(session.WorkspaceRoot,
                 ".cw-stage-" + Guid.NewGuid().ToString("N") + ".tmp");
-            using (var stream = new FileStream(staged, FileMode.CreateNew, FileAccess.Write,
+            using (FileStream stream = new FileStream(staged, FileMode.CreateNew, FileAccess.Write,
                 FileShare.None, 4096, FileOptions.WriteThrough))
             {
                 stream.Write(bytes);
@@ -180,7 +180,7 @@ public static class HardwareBuildReceiptCodec
     {
         if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
             return false;
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
+        using FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
         if (stream.Length != expected.Length)
             return false;
         byte[] actual = new byte[expected.Length];

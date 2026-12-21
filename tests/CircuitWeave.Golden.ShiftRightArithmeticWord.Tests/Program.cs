@@ -31,7 +31,7 @@ Require(Hash(source) == "f1726c298722496f1218aeee41de7c8f75c79c26a36c0e606cae7e8
 Require(Hash(File.ReadAllBytes(args[1])) == "dc7f02ca3bc714f9e6a83b9de3c03b8dd6da64794eb477b2c5b057d7b7d10dc0" &&
     Hash(File.ReadAllBytes(args[2])) == "3a5aaa1fdbf18032199d0fea4f26cdc0b64afb0a5a475e7115c2556b249de578",
     "Pinned Golden PE or PDB bytes changed.");
-var goldenAssembly = AssemblyLoadContext.Default.LoadFromAssemblyPath(Path.GetFullPath(args[1]));
+Assembly goldenAssembly = AssemblyLoadContext.Default.LoadFromAssemblyPath(Path.GetFullPath(args[1]));
 MethodInfo goldenMethod = goldenAssembly.GetType("YAKSys_Hybrid_CPU.Core.ScalarAluOps", throwOnError: true)!
     .GetMethod("ShiftRightArithmeticWord", BindingFlags.NonPublic | BindingFlags.Static)!;
 Require(goldenMethod.MetadataToken == 0x06001840 &&
@@ -50,7 +50,7 @@ Require(binding.Status == HwBindingStatus.Proposed && binding.Evidence.Count == 
     "New SRAW binding remains Proposed and evidence-empty.");
 Refuses(() => new GoldenAddWordCandidateCompiler().CompileShiftRightArithmeticWord(source,
     binding with { Revision = binding.Revision + 1 }, proposedManifest.Toolchain), "HWG0602");
-var candidate = new GoldenAddWordCandidateCompiler()
+GoldenAddWordCandidate candidate = new GoldenAddWordCandidateCompiler()
     .CompileShiftRightArithmeticWord(source, binding, proposedManifest.Toolchain);
 HwModule module = candidate.ValidatedHwir.Design.Modules.Single();
 Require(module.Id == "scalar_sraw" && module.Origin?.Member == "ShiftRightArithmeticWord" &&
@@ -99,10 +99,10 @@ byte[] altered = (byte[])source.Clone(); altered[0] ^= 1;
 Refuses(() => new GoldenAddWordCandidateCompiler()
     .CompileShiftRightArithmeticWord(altered, binding, proposedManifest.Toolchain), "HWG0601");
 
-var nodes = module.Nodes.OfType<HwOperationNode>().ToDictionary(x => x.Id, StringComparer.Ordinal);
-var types = module.Ports.ToDictionary(x => x.Name, x => x.Type, StringComparer.Ordinal);
-var values = new Dictionary<string, BigInteger>(StringComparer.Ordinal);
-var output = module.Nodes.OfType<HwOutputDriveNode>().Single();
+Dictionary<string, HwOperationNode> nodes = module.Nodes.OfType<HwOperationNode>().ToDictionary(x => x.Id, StringComparer.Ordinal);
+Dictionary<string, HwBitVectorType> types = module.Ports.ToDictionary(x => x.Name, x => x.Type, StringComparer.Ordinal);
+Dictionary<string, BigInteger> values = new Dictionary<string, BigInteger>(StringComparer.Ordinal);
+HwOutputDriveNode output = module.Nodes.OfType<HwOutputDriveNode>().Single();
 BigInteger Mask(int width) => (BigInteger.One << width) - BigInteger.One;
 ulong Evaluate(ulong lhs, ulong rhsBits)
 {
@@ -149,7 +149,7 @@ HwValidationResult canonical = new FailClosedHardwareIrValidator().Validate(cand
 Require(canonical.Accepted && canonical.Validated is not null, "Canonical HWIR validator rejected the candidate: " + string.Join("; ", canonical.Diagnostics.Select(x => x.Code + ": " + x.Message)));
 HwValidatedDesign canonicalDesign = canonical.Validated ?? throw new InvalidDataException("Canonical HWIR is missing.");
 byte[] hwir = new CanonicalHwirSerializer().Serialize(canonicalDesign);
-var mlir = new ScalarCirctMlirLowerer().LowerToMlir(candidate.ValidatedHwir,
+HardwareMlirModule mlir = new ScalarCirctMlirLowerer().LowerToMlir(candidate.ValidatedHwir,
     new HardwareBackendOptions("circt-cli", "", null, new Dictionary<string,string>()));
 File.WriteAllBytes(Path.Combine(outDir, "sraw.hwir.canonical.json"), hwir);
 File.WriteAllText(Path.Combine(outDir, "sraw.mlir"), mlir.Text);

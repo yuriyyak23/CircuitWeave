@@ -33,20 +33,20 @@ public static class CscResponseInventoryAuditV1
             Hash(File.ReadAllBytes(typeof(CommandLineParser).Assembly.Location))!=roslynSha ||
             Hash(File.ReadAllBytes(typeof(CSharpCommandLineParser).Assembly.Location))!=roslynCSharpSha)
             throw new InvalidDataException("Mapping or Roslyn assembly pin mismatch.");
-        using (var d=JsonDocument.Parse(mappingBytes)) CheckDuplicates(d.RootElement);
-        var map=JsonSerializer.Deserialize<Mapping>(mappingBytes,Json) ?? throw new InvalidDataException("Missing origin map.");
+        using (JsonDocument d =JsonDocument.Parse(mappingBytes)) CheckDuplicates(d.RootElement);
+        Mapping map =JsonSerializer.Deserialize<Mapping>(mappingBytes,Json) ?? throw new InvalidDataException("Missing origin map.");
         if (map.Schema!="circuitweave.csc-origin-map/v1" || map.Entries is null ||
             !Path.IsPathFullyQualified(map.BaseDirectory) || Path.GetFullPath(map.BaseDirectory)!=map.BaseDirectory)
             throw new InvalidDataException("Invalid origin map.");
-        var verified=CscExecutionInventoryV1.Audit(workspace,manifestPath,manifestSha);
-        var manifestBytes=ReadBounded(manifestPath,8*1024*1024);
+        CscExecutionInventoryV1.Result verified =CscExecutionInventoryV1.Audit(workspace,manifestPath,manifestSha);
+        byte[] manifestBytes =ReadBounded(manifestPath,8*1024*1024);
         if(Hash(manifestBytes)!=manifestSha) throw new InvalidDataException("Manifest changed.");
-        using(var d=JsonDocument.Parse(manifestBytes)) CheckDuplicates(d.RootElement);
-        var manifest=JsonSerializer.Deserialize<CscExecutionInventoryV1.Inventory>(manifestBytes,Json) ?? throw new InvalidDataException("Missing manifest.");
+        using(JsonDocument d =JsonDocument.Parse(manifestBytes)) CheckDuplicates(d.RootElement);
+        CscExecutionInventoryV1.Inventory manifest =JsonSerializer.Deserialize<CscExecutionInventoryV1.Inventory>(manifestBytes,Json) ?? throw new InvalidDataException("Missing manifest.");
         if(map.Entries.Length!=manifest.Entries.Length || map.Entries.Where((x,i)=>x is null || x.Ordinal!=i ||
             string.IsNullOrEmpty(x.OriginalPath) || !Path.IsPathFullyQualified(x.OriginalPath)).Any())
             throw new InvalidDataException("Missing, unordered or non-absolute origin paths.");
-        var response=manifest.Entries.Single(x=>x.Role=="response");
+        CscExecutionInventoryV1.Entry response =manifest.Entries.Single(x=>x.Role=="response");
         byte[] raw=ReadBounded(Path.Combine(workspace,response.Path.Replace('/',Path.DirectorySeparatorChar)),8*1024*1024);
         if(raw.LongLength!=response.Bytes || Hash(raw)!=response.Sha256 || raw.Length>8*1024*1024)
             throw new InvalidDataException("Response changed.");
@@ -60,11 +60,11 @@ public static class CscResponseInventoryAuditV1
             int end=arg.IndexOf(':'); string key=arg[1..(end<0?arg.Length:end)];
             if(!Switches.Contains(key)) throw new InvalidDataException("Unapproved Csc switch: "+key);
         }
-        var p=CSharpCommandLineParser.Default.Parse(argv,map.BaseDirectory,null,null);
+        CSharpCommandLineArguments p =CSharpCommandLineParser.Default.Parse(argv,map.BaseDirectory,null,null);
         if(p.Errors.Any(d=>d.Severity==DiagnosticSeverity.Error)) throw new InvalidDataException("Roslyn rejected response arguments: " + string.Join(", ",p.Errors.Where(d=>d.Severity==DiagnosticSeverity.Error).Select(d=>d.Id)));
         void Match(string role,IEnumerable<string> observed)
         {
-            var expected=manifest.Entries.Where(x=>x.Role==role).Select(x=>Path.GetFullPath(map.Entries[x.Ordinal].OriginalPath));
+            IEnumerable<string> expected =manifest.Entries.Where(x=>x.Role==role).Select(x=>Path.GetFullPath(map.Entries[x.Ordinal].OriginalPath));
             if(!observed.Select(x=>Path.GetFullPath(Path.IsPathFullyQualified(x)?x:Path.Combine(map.BaseDirectory,x)))
                 // Windows directories can opt into case-sensitive names.  A
                 // case-folded comparison could conflate distinct source files;
@@ -148,13 +148,13 @@ public static class CscResponseInventoryAuditV1
     private static byte[] ReadBounded(string path,int limit)
     {
         CscExecutionInventoryV1.SafeAbsolute(path, directory:false);
-        using var stream=CscExecutionInventoryV1.OpenRegular(path);
+        using FileStream stream =CscExecutionInventoryV1.OpenRegular(path);
         if(stream.Length is < 1 || stream.Length>limit) throw new InvalidDataException("Byte budget exceeded.");
         byte[] bytes=new byte[(int)stream.Length]; stream.ReadExactly(bytes);
         if(stream.ReadByte()!=-1) throw new InvalidDataException("Input changed during read.");
         return bytes;
     }
     private static void CheckDuplicates(JsonElement e)
-    { if(e.ValueKind==JsonValueKind.Object) {var names=new HashSet<string>(StringComparer.Ordinal); foreach(var p in e.EnumerateObject()) {if(!names.Add(p.Name)) throw new InvalidDataException("Duplicate JSON field."); CheckDuplicates(p.Value);}}
-      else if(e.ValueKind==JsonValueKind.Array) foreach(var v in e.EnumerateArray()) CheckDuplicates(v); }
+    { if(e.ValueKind==JsonValueKind.Object) { HashSet<string> names =new HashSet<string>(StringComparer.Ordinal); foreach(JsonProperty p in e.EnumerateObject()) {if(!names.Add(p.Name)) throw new InvalidDataException("Duplicate JSON field."); CheckDuplicates(p.Value);}}
+      else if(e.ValueKind==JsonValueKind.Array) foreach(JsonElement v in e.EnumerateArray()) CheckDuplicates(v); }
 }

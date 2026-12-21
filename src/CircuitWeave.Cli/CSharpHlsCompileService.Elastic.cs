@@ -66,16 +66,16 @@ public sealed partial class CSharpHlsCompileService
                 expected.OutputStages != stages || expected.WrapperModule != module)
                 throw new InvalidDataException("Elastic replay differs from the requested topology.");
         }
-        var wrapper = retained?.Candidate ?? await (stages == 0
+        ElasticPipelineCandidate wrapper = retained?.Candidate ?? await (stages == 0
             ? domain.LowerElasticAsync(core, module, token)
             : domain.LowerBufferedElasticAsync(core, module, stages, token)).ConfigureAwait(false);
-        var plan = wrapper.HandshakePlan ?? throw new InvalidDataException("Missing elastic architecture.");
+        ElasticHandshakePlan plan = wrapper.HandshakePlan ?? throw new InvalidDataException("Missing elastic architecture.");
         byte[] checkpoint = plan.EncodeCheckpoint();
         if (retained is not null)
         {
             // The retained address names the original envelope. The fresh invocation
             // has a new handshake sidecar even on byte-identical physical replay.
-            var result = JsonSerializer.SerializeToUtf8Bytes(new
+            byte[] result = JsonSerializer.SerializeToUtf8Bytes(new
             {
                 schema = "circuitweave.elastic-stage-result/v2", status = "CandidateOnly", stage = "Elastic",
                 core.Invocation, core.RequestSha256, core.SnapshotSha256, semanticId, birId,

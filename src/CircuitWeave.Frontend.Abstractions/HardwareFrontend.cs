@@ -79,7 +79,7 @@ public sealed class HardwareRamFsmPlan
         Func<RamAllocationPlan, CancellationToken, HwValidationResult> emit)
         : this(pin, reference, (opcode, token) =>
         {
-            var plan = allocate(opcode, null, false, token);
+            RamAllocationPlan plan = allocate(opcode, null, false, token);
             return new RamMaterialization(emit(plan, token), plan);
         })
     {
@@ -91,7 +91,7 @@ public sealed class HardwareRamFsmPlan
     {
         token.ThrowIfCancellationRequested();
         if (allocate is null) throw new NotSupportedException("This frontend does not expose separate allocation.");
-        var plan = allocate(opcode, retained, exploring, token);
+        RamAllocationPlan plan = allocate(opcode, retained, exploring, token);
         if (plan.BirSha256 != BirSha256 || plan.Opcode != opcode)
             throw new InvalidDataException("Physical plan differs from the requested BIR or policy.");
         return plan;

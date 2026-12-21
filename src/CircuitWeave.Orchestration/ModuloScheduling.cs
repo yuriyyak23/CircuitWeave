@@ -51,21 +51,21 @@ public static class ModuloScheduling
             physicalConstraints.IsDefault || physicalConstraints.Length != problem.Operations.Length)
             throw new InvalidDataException("Invalid enabled-cycle scheduling bounds.");
         int ii = problem.InitiationInterval.Value;
-        var resources = new Dictionary<string, ScheduleResourceCapacity>(StringComparer.Ordinal);
-        foreach (var resource in problem.Resources)
+        Dictionary<string, ScheduleResourceCapacity> resources = new Dictionary<string, ScheduleResourceCapacity>(StringComparer.Ordinal);
+        foreach (ScheduleResourceCapacity? resource in problem.Resources)
         {
             token.ThrowIfCancellationRequested();
             if (resource is null || string.IsNullOrEmpty(resource.Id) || resource.Capacity < 1 ||
                 resource.IssueIntervalCycles is < 1 or > 32 || !resources.TryAdd(resource.Id, resource) ||
-                !descriptors.TryGetValue(resource.Id, out var descriptor) ||
+                !descriptors.TryGetValue(resource.Id, out ResourceDescriptor? descriptor) ||
                 descriptor is not { IsValid: true, TimeDomain: ResourceTimeDomain.EnabledCycles } ||
                 descriptor.ResourceId != resource.Id || descriptor.Capacity != resource.Capacity || descriptor.BackingId.Length > 4096)
                 throw new InvalidDataException("Invalid enabled-cycle resource descriptor.");
         }
-        var operations = new Dictionary<string, ScheduleOperationProfile>(StringComparer.Ordinal);
-        var demand = new Dictionary<string, long>(StringComparer.Ordinal);
+        Dictionary<string, ScheduleOperationProfile> operations = new Dictionary<string, ScheduleOperationProfile>(StringComparer.Ordinal);
+        Dictionary<string, long> demand = new Dictionary<string, long>(StringComparer.Ordinal);
         int resourceMinimumII = 1;
-        foreach (var operation in problem.Operations)
+        foreach (ScheduleOperationProfile? operation in problem.Operations)
         {
             token.ThrowIfCancellationRequested();
             if (operation is null || !Identity(operation.Id) || !operations.TryAdd(operation.Id, operation) ||
@@ -74,18 +74,18 @@ public static class ModuloScheduling
                     !resources.ContainsKey(operation.RequiredResourceId) || operation.ResourceOccupancyCycles is < 1 or > 32))
                 throw new InvalidDataException("Invalid enabled-cycle operation.");
             if (operation.RequiredResourceId is not { } id) continue;
-            var resource = resources[id];
+            ScheduleResourceCapacity resource = resources[id];
             int duration = Math.Max(operation.ResourceOccupancyCycles, resource.IssueIntervalCycles);
             long total = demand[id] = demand.GetValueOrDefault(id) + duration;
             resourceMinimumII = Math.Max(resourceMinimumII, Math.Max(duration,
                 checked((int)((total + resource.Capacity - 1) / resource.Capacity))));
         }
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var assignment in physicalConstraints)
+        HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (ScheduleAssignment? assignment in physicalConstraints)
         {
             token.ThrowIfCancellationRequested();
             if (assignment is null || !Identity(assignment.OperationId) || !seen.Add(assignment.OperationId) ||
-                !operations.TryGetValue(assignment.OperationId, out var operation) || assignment.StartCycle is < 0 or > 1_000_000 ||
+                !operations.TryGetValue(assignment.OperationId, out ScheduleOperationProfile? operation) || assignment.StartCycle is < 0 or > 1_000_000 ||
                 assignment.ResourceId != operation.RequiredResourceId ||
                 (assignment.ResourceId is null ? assignment.ResourceInstance is not null :
                     assignment.ResourceInstance is not { } lane || lane < 0 || lane >= resources[assignment.ResourceId].Capacity))
@@ -102,16 +102,16 @@ public static class ModuloScheduling
         // A singleton placement is still reserved in the same typed periodic
         // calendar used by the general search. Discard the whole calendar if
         // any fixed placement fails.
-        var calendar = new FunctionalUnitReservation.Calendar(ii);
+        FunctionalUnitReservation.Calendar calendar = new FunctionalUnitReservation.Calendar(ii);
         int attempts = 0;
-        foreach (var assignment in physicalConstraints)
+        foreach (ScheduleAssignment assignment in physicalConstraints)
         {
             token.ThrowIfCancellationRequested();
             attempts++;
             if (assignment.ResourceId is not { } id) continue;
-            var operation = operations[assignment.OperationId];
-            var resource = resources[id];
-            var binding = new FunctionalUnitReservation(id, resource.Capacity, assignment.ResourceInstance!.Value,
+            ScheduleOperationProfile operation = operations[assignment.OperationId];
+            ScheduleResourceCapacity resource = resources[id];
+            FunctionalUnitReservation binding = new FunctionalUnitReservation(id, resource.Capacity, assignment.ResourceInstance!.Value,
                 operation.ResultLatencyCycles!.Value, operation.ResourceOccupancyCycles, resource.IssueIntervalCycles, ii);
             if (!calendar.TryReserve(binding, descriptors[id], assignment.StartCycle, out long conflict, token))
             {
@@ -119,9 +119,9 @@ public static class ModuloScheduling
                 throw new InvalidDataException("Invalid fixed enabled-cycle reservation.");
             }
         }
-        var certificate = new ScheduleCertificate(ScheduleCertificateVerifier.ComputeEnabledCyclesDigest(problem, descriptors, token),
+        ScheduleCertificate certificate = new ScheduleCertificate(ScheduleCertificateVerifier.ComputeEnabledCyclesDigest(problem, descriptors, token),
             physicalConstraints);
-        var check = ScheduleCertificateVerifier.VerifyEnabledModuloCycles(problem, certificate, descriptors, token);
+        ScheduleCertificateCheck check = ScheduleCertificateVerifier.VerifyEnabledModuloCycles(problem, certificate, descriptors, token);
         token.ThrowIfCancellationRequested();
         if (check.DependencePlacementConflict)
             return Result(null, attempts, ModuloScheduleOutcome.FixedPlacementConflict);
@@ -140,19 +140,19 @@ public static class ModuloScheduling
         if (problem.Operations.IsDefault || problem.Operations.Length is < 1 or > 1024 ||
             problem.Dependences.IsDefault || problem.Dependences.Length > 16384)
             throw new InvalidDataException("Invalid recurrence graph size.");
-        var indices = new Dictionary<string, int>(StringComparer.Ordinal);
+        Dictionary<string, int> indices = new Dictionary<string, int>(StringComparer.Ordinal);
         for (int i = 0; i < problem.Operations.Length; i++)
         {
             token.ThrowIfCancellationRequested();
             if (problem.Operations[i] is not { } op || !Identity(op.Id) || !indices.TryAdd(op.Id, i))
                 throw new InvalidDataException("Invalid recurrence operation identity.");
         }
-        var edges = new (int From, int To, int Separation, int Distance)[problem.Dependences.Length];
+        (int From, int To, int Separation, int Distance)[] edges = new (int From, int To, int Separation, int Distance)[problem.Dependences.Length];
         int maximumSeparation = 0;
         for (int i = 0; i < edges.Length; i++)
         {
             token.ThrowIfCancellationRequested();
-            var edge = problem.Dependences[i];
+            ScheduleDependence? edge = problem.Dependences[i];
             // Invalid dependencies cannot justify a lower-bound refusal, even
             // when no candidate reaches certificate verification.
             if (edge is null || !Identity(edge.ProducerId) || !Identity(edge.ConsumerId) ||
@@ -168,8 +168,8 @@ public static class ModuloScheduling
         }
         bool HasPositiveCycle(long candidateII)
         {
-            var bounds = new Int128[indices.Count];
-            var weights = new Int128[edges.Length];
+            Int128[] bounds = new Int128[indices.Count];
+            Int128[] weights = new Int128[edges.Length];
             for (int i = 0; i < edges.Length; i++)
             {
                 if ((i & 255) == 0) token.ThrowIfCancellationRequested();
@@ -182,7 +182,7 @@ public static class ModuloScheduling
                 for (int i = 0; i < edges.Length; i++)
                 {
                     if ((i & 255) == 0) token.ThrowIfCancellationRequested();
-                    var (from, to, _, _) = edges[i];
+                    (int from, int to, int _, int _) = edges[i];
                     Int128 bound = bounds[from] + weights[i];
                     if (bound <= bounds[to]) continue;
                     bounds[to] = bound;
@@ -227,7 +227,7 @@ public static class ModuloScheduling
         if (searchBudget is < 1 or > 100_000)
             throw new ArgumentOutOfRangeException(nameof(searchBudget));
         int remaining = searchBudget;
-        var trials = ImmutableArray.CreateBuilder<ModuloTrial>();
+        ImmutableArray<ModuloTrial>.Builder trials = ImmutableArray.CreateBuilder<ModuloTrial>();
         for (int ii = minimumII; ii <= maximumII; ii++)
         {
             token.ThrowIfCancellationRequested();
@@ -235,12 +235,12 @@ public static class ModuloScheduling
             {
                 // Only a placement search consumes attempts. The exhausted
                 // trial already computed bounds for this unchanged graph.
-                var previous = trials[^1].Result;
+                ModuloScheduleResult previous = trials[^1].Result;
                 trials.Add(new(ii, previous with { Attempts = 0 }));
                 continue;
             }
             int intervalBudget = Math.Max(1, remaining / (maximumII - ii + 1));
-            var result = ScheduleModulo(problem with { InitiationInterval = ii }, maximumStartCycle, intervalBudget, token);
+            ModuloScheduleResult result = ScheduleModulo(problem with { InitiationInterval = ii }, maximumStartCycle, intervalBudget, token);
             remaining -= result.Attempts;
             trials.Add(new(ii, result));
             if (result.Certificate is not null) break;
@@ -265,19 +265,19 @@ public static class ModuloScheduling
             problem.Resources.IsDefault || problem.Resources.Length > 32)
             throw new InvalidDataException("Modulo scheduling requires a bounded problem with an explicit II.");
         int ii = problem.InitiationInterval.Value;
-        var resources = new Dictionary<string, ScheduleResourceCapacity>(StringComparer.Ordinal);
-        foreach (var resource in problem.Resources)
+        Dictionary<string, ScheduleResourceCapacity> resources = new Dictionary<string, ScheduleResourceCapacity>(StringComparer.Ordinal);
+        foreach (ScheduleResourceCapacity? resource in problem.Resources)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (resource is null || !Identity(resource.Id) || resource.Capacity is < 1 or > 128 ||
                 resource.IssueIntervalCycles is < 1 or > 32 || !resources.TryAdd(resource.Id, resource))
                 throw new InvalidDataException("Invalid modulo resource.");
         }
-        var indices = new Dictionary<string, int>(StringComparer.Ordinal);
+        Dictionary<string, int> indices = new Dictionary<string, int>(StringComparer.Ordinal);
         for (int i = 0; i < problem.Operations.Length; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var op = problem.Operations[i];
+            ScheduleOperationProfile? op = problem.Operations[i];
             if (op is null || !Identity(op.Id) || !indices.TryAdd(op.Id, i) ||
                 op.ResultLatencyCycles is null or < 0 || op.CombinationalDelayPicoseconds is null or < 0 ||
                 !op.ResourceModelKnown ||
@@ -285,10 +285,10 @@ public static class ModuloScheduling
                     !resources.ContainsKey(op.RequiredResourceId) || op.ResourceOccupancyCycles is < 1 or > 32))
                 throw new InvalidDataException("Invalid modulo operation.");
         }
-        var edges = new List<(int From, int To, long Separation)>();
-        var successors = Enumerable.Range(0, indices.Count).Select(_ => new List<int>()).ToArray();
-        var indegree = new int[indices.Count];
-        foreach (var edge in problem.Dependences)
+        List<(int From, int To, long Separation)> edges = new List<(int From, int To, long Separation)>();
+        List<int>[] successors = Enumerable.Range(0, indices.Count).Select(_ => new List<int>()).ToArray();
+        int[] indegree = new int[indices.Count];
+        foreach (ScheduleDependence? edge in problem.Dependences)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (edge is null || !Identity(edge.ProducerId) || !Identity(edge.ConsumerId) || !indices.TryGetValue(edge.ProducerId, out int from) ||
@@ -304,18 +304,18 @@ public static class ModuloScheduling
         // A lane must fit its own repetition. The pool must also accommodate
         // all occupied residues of one iteration, even with unlimited start times.
         int minimumII = 1;
-        var demand = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (var op in problem.Operations)
+        Dictionary<string, int> demand = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (ScheduleOperationProfile op in problem.Operations)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (op.RequiredResourceId is not { } pool) continue;
-            var resource = resources[pool];
+            ScheduleResourceCapacity resource = resources[pool];
             int duration = Math.Max(op.ResourceOccupancyCycles, resource.IssueIntervalCycles);
             int total = demand[pool] = demand.GetValueOrDefault(pool) + duration;
             minimumII = Math.Max(minimumII, Math.Max(duration, (total + resource.Capacity - 1) / resource.Capacity));
         }
-        var ready = new SortedSet<int>(Enumerable.Range(0, indices.Count).Where(i => indegree[i] == 0));
-        var order = new List<int>();
+        SortedSet<int> ready = new SortedSet<int>(Enumerable.Range(0, indices.Count).Where(i => indegree[i] == 0));
+        List<int> order = new List<int>();
         while (ready.Count > 0)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -329,12 +329,12 @@ public static class ModuloScheduling
             // A positive separation on a zero-distance cycle contradicts the
             // start constraints for every II. A zero-sum cycle still needs a
             // separate combinational acyclicity proof, which this model lacks.
-            var zeroBounds = new long[indices.Count];
+            long[] zeroBounds = new long[indices.Count];
             for (int pass = 0; pass < zeroBounds.Length; pass++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 bool changed = false;
-                foreach (var edge in problem.Dependences)
+                foreach (ScheduleDependence edge in problem.Dependences)
                 {
                     if (edge.IterationDistance != 0) continue;
                     int from = indices[edge.ProducerId], to = indices[edge.ConsumerId];
@@ -365,12 +365,12 @@ public static class ModuloScheduling
 
         // Difference constraints start[v] >= start[u] + latency - distance * II.
         // A strict update on pass |V| proves a positive cycle at this II only.
-        var lower = new long[indices.Count];
+        long[] lower = new long[indices.Count];
         for (int pass = 0; pass < lower.Length; pass++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             bool changed = false;
-            foreach (var (from, to, separation) in edges)
+            foreach ((int from, int to, long separation) in edges)
             {
                 long bound = lower[from] + separation;
                 if (bound <= lower[to]) continue;
@@ -387,11 +387,11 @@ public static class ModuloScheduling
         // unplaced operation still constrains both ends of a partial schedule.
         // At most 128 operations, with 64-bit separation for carried edges.
         int count = indices.Count;
-        var distance = new long[count, count];
+        long[,] distance = new long[count, count];
         for (int i = 0; i < count; i++)
             for (int j = 0; j < count; j++)
                 distance[i, j] = i == j ? 0 : long.MinValue;
-        foreach (var (from, to, separation) in edges)
+        foreach ((int from, int to, long separation) in edges)
             distance[from, to] = Math.Max(distance[from, to], separation);
         for (int via = 0; via < count; via++)
         {
@@ -406,27 +406,27 @@ public static class ModuloScheduling
             }
         }
         string digest = problem.ComputeDigest(cancellationToken);
-        var assignments = new ScheduleAssignment?[indices.Count];
+        ScheduleAssignment?[] assignments = new ScheduleAssignment?[indices.Count];
         int attempts = 0;
         ScheduleCertificate? found = null;
-        var calendar = new FunctionalUnitReservation.Calendar(ii);
+        FunctionalUnitReservation.Calendar calendar = new FunctionalUnitReservation.Calendar(ii);
         bool Search(int depth)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (depth == order.Count)
             {
-                var candidate = new ScheduleCertificate(digest,
+                ScheduleCertificate candidate = new ScheduleCertificate(digest,
                     assignments.Select(a => a!).ToImmutableArray());
                 if (!ScheduleCertificateVerifier.Verify(problem, candidate, cancellationToken).Feasible) return false;
                 found = candidate;
                 return true;
             }
             int index = order[depth];
-            var op = problem.Operations[index];
+            ScheduleOperationProfile op = problem.Operations[index];
             long earliest = lower[index], latest = maximumStartCycle;
             for (int other = 0; other < count; other++)
             {
-                var placed = assignments[other];
+                ScheduleAssignment? placed = assignments[other];
                 if (placed is not null && distance[other, index] != long.MinValue)
                     earliest = Math.Max(earliest, placed.StartCycle + distance[other, index]);
                 if (distance[index, other] != long.MinValue)
@@ -437,7 +437,7 @@ public static class ModuloScheduling
             // Try all used lanes and exactly the first new one at this depth.
             int nextLane = 0;
             if (op.RequiredResourceId is { } poolId)
-                foreach (var assigned in assignments)
+                foreach (ScheduleAssignment? assigned in assignments)
                     if (assigned is { ResourceInstance: int lane } && assigned.ResourceId == poolId)
                         nextLane = Math.Max(nextLane, lane + 1);
             for (long cycle = earliest; cycle <= latest && attempts < searchBudget; cycle++)
@@ -451,10 +451,10 @@ public static class ModuloScheduling
                     assignments[index] = null;
                     continue;
                 }
-                var resource = resources[resourceId];
-                var pool = new FunctionalUnitReservation(resourceId, resource.Capacity, 0,
+                ScheduleResourceCapacity resource = resources[resourceId];
+                FunctionalUnitReservation pool = new FunctionalUnitReservation(resourceId, resource.Capacity, 0,
                     op.ResultLatencyCycles!.Value, op.ResourceOccupancyCycles, resource.IssueIntervalCycles, ii);
-                var descriptor = new ResourceDescriptor(resourceId, ResourceKind.FunctionalUnit,
+                ResourceDescriptor descriptor = new ResourceDescriptor(resourceId, ResourceKind.FunctionalUnit,
                     ResourceTimeDomain.ClockCycles, resourceId, resource.Capacity);
                 for (int lane = 0; lane <= nextLane && lane < resource.Capacity && attempts < searchBudget; lane++)
                 {

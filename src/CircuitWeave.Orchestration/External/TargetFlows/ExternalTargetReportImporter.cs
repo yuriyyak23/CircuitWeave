@@ -60,7 +60,7 @@ public static class ExternalTargetReportImporter
         (ExternalTargetImplementationObservation, Sky130HdSignoffDisposition) Deny(
             ExternalTargetImplementationStatus status, string code)
         {
-            var receipt = new ExternalTargetImplementationObservation(null, null, null, null, null)
+            ExternalTargetImplementationObservation receipt = new ExternalTargetImplementationObservation(null, null, null, null, null)
             {
                 Status = status,
                 DiagnosticCode = code,
@@ -138,7 +138,7 @@ public static class ExternalTargetReportImporter
         }
 
         // Even perfect self-consistent report bytes do not authenticate their producer.
-        var raw = new ExternalTargetImplementationObservation(
+        ExternalTargetImplementationObservation raw = new ExternalTargetImplementationObservation(
             byRole["sta-setup"].Sha256, byRole["area"].Sha256, null,
             byRole["routed-def"].Sha256, report.InvocationDigest)
         {

@@ -19,7 +19,7 @@ internal static class CscRuntimeImageBundleV1Fixtures
         byte[] observation = Observation(identity, image.Length, imageSha);
         string observationSha = Hash(observation);
         byte[] manifest = Manifest(identity, image.Length, imageSha, observationSha, RelativePath);
-        var imageMap = new Dictionary<string, ReadOnlyMemory<byte>>(StringComparer.Ordinal)
+        Dictionary<string, ReadOnlyMemory<byte>> imageMap = new Dictionary<string, ReadOnlyMemory<byte>>(StringComparer.Ordinal)
             { [RelativePath] = image };
 
         Accept(manifest, observation, imageMap, "valid exact image bundle");
@@ -31,7 +31,7 @@ internal static class CscRuntimeImageBundleV1Fixtures
             imageMap, null, null, "path traversal");
         Refuse(manifest, observation, new Dictionary<string, ReadOnlyMemory<byte>>(), null, null,
             "missing retained image");
-        var extraImage = new Dictionary<string, ReadOnlyMemory<byte>>(imageMap, StringComparer.Ordinal)
+        Dictionary<string, ReadOnlyMemory<byte>> extraImage = new Dictionary<string, ReadOnlyMemory<byte>>(imageMap, StringComparer.Ordinal)
             { ["images/extra.dll"] = image };
         Refuse(manifest, observation, extraImage, null, null, "unreferenced retained image");
         byte[] tampered = image.ToArray(); tampered[^1] ^= 0x01;
@@ -134,7 +134,7 @@ internal static class CscRuntimeImageBundleV1Fixtures
         IReadOnlyDictionary<string, ReadOnlyMemory<byte>> imageMap, string label)
     {
         bool ok = CSharpHlsCapturedRunV7RuntimeImageBundleReader.TryRead(runManifest, Hash(runManifest),
-            bundle, observation, runtimeJoin, imageMap, out var result, out string error);
+            bundle, observation, runtimeJoin, imageMap, out CSharpHlsCscRuntimeImageBundleV1Result? result, out string error);
         Require(ok, label + " refused: " + error);
         Require(result is { ImageCount: 1, DependencyClosure: "DependencyClosureNotEstablished", Status: "RetainedImagesVerifiedNotAdmitted" },
             label + " upgraded admission or lost the bounded image result.");
@@ -147,7 +147,7 @@ internal static class CscRuntimeImageBundleV1Fixtures
         if (schema is not null)
         {
             using JsonDocument doc = JsonDocument.Parse(runManifest);
-            var root = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(doc.RootElement.GetRawText())!;
+            Dictionary<string, JsonElement> root = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(doc.RootElement.GetRawText())!;
             root["schema"] = JsonDocument.Parse(JsonSerializer.Serialize(schema)).RootElement.Clone();
             runManifest = JsonSerializer.SerializeToUtf8Bytes(root);
         }
@@ -175,7 +175,7 @@ internal static class CscRuntimeImageBundleV1Fixtures
     private static byte[] RunManifest(byte[] bundle, byte[] observation, byte[] runtimeJoin)
     {
         string bundleSha = Hash(bundle), observationSha = Hash(observation), joinSha = Hash(runtimeJoin);
-        var m = new Dictionary<string, object?>(StringComparer.Ordinal)
+        Dictionary<string, object?> m = new Dictionary<string, object?>(StringComparer.Ordinal)
         {
             ["schema"] = CSharpHlsCapturedRunV7RuntimeImageBundleReader.RunManifestSchema,
             ["runId"] = RunId,
@@ -198,7 +198,7 @@ internal static class CscRuntimeImageBundleV1Fixtures
         IReadOnlyDictionary<string, ReadOnlyMemory<byte>> imageMap, string label)
     {
         bool ok = CSharpHlsCscRuntimeImageBundleV1Reader.TryRead(manifest, Hash(manifest),
-            observation, Hash(observation), RunId, ProcessId, imageMap, out var result, out string error);
+            observation, Hash(observation), RunId, ProcessId, imageMap, out CSharpHlsCscRuntimeImageBundleV1Result? result, out string error);
         Require(ok, label + " refused: " + error);
         Require(result is { ImageCount: 1, DependencyClosure: "DependencyClosureNotEstablished", Status: "RetainedImagesVerifiedNotAdmitted" },
             label + " did not remain diagnostic or report the expected exact image count.");

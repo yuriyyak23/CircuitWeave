@@ -151,7 +151,7 @@ public static class CSharpHlsNodeBuildEvidenceV1Reader
     {
         JsonElement map = Get(parent, name);
         if (map.ValueKind != JsonValueKind.Object) throw new InvalidDataException("Invalid bounded map: " + name + ".");
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);
         int count = 0;
         foreach (JsonProperty property in map.EnumerateObject())
         {
@@ -168,8 +168,8 @@ public static class CSharpHlsNodeBuildEvidenceV1Reader
     private static void Object(JsonElement element, params string[] names)
     {
         if (element.ValueKind != JsonValueKind.Object) throw new InvalidDataException("Expected object.");
-        var allowed = new HashSet<string>(names, StringComparer.Ordinal);
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> allowed = new HashSet<string>(names, StringComparer.Ordinal);
+        HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (JsonProperty p in element.EnumerateObject()) if (!allowed.Contains(p.Name) || !seen.Add(p.Name)) throw new InvalidDataException("Unknown or duplicate property: " + p.Name + ".");
         if (seen.Count != allowed.Count) throw new InvalidDataException("Missing required object property.");
     }

@@ -134,9 +134,9 @@ public static class CSharpHlsCscFileIoObservationDiagnosticReaderV2
                 throw new InvalidDataException("Input inventory is outside its bounded range.");
             if (expected.Inputs.Count is < 1 or > MaximumInputCount)
                 throw new InvalidDataException("External input allowlist is outside its bounded range.");
-            var observedInputs = new List<CSharpHlsCscFileIoObservedInputV2>(inputsElement.GetArrayLength());
-            var expectedByPath = expected.Inputs.ToDictionary(input => NormalizeRelativePath(input.RelativePath), StringComparer.OrdinalIgnoreCase);
-            var observedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            List<CSharpHlsCscFileIoObservedInputV2> observedInputs = new List<CSharpHlsCscFileIoObservedInputV2>(inputsElement.GetArrayLength());
+            Dictionary<string, CSharpHlsCscFileIoExpectedInputV2> expectedByPath = expected.Inputs.ToDictionary(input => NormalizeRelativePath(input.RelativePath), StringComparer.OrdinalIgnoreCase);
+            HashSet<string> observedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             long totalBytes = 0;
             long totalReadRanges = 0;
             bool responseObserved = false;

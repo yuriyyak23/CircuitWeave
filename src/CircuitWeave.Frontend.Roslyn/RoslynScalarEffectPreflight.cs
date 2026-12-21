@@ -83,7 +83,7 @@ public sealed class RoslynScalarEffectPreflight
             RoslynScalarOperationFacts.TryGetBoundedScalarForLoopWithTwoRecurrences(body, method.ReturnType,
                 out _, out _, out _, out _, out _, out boundedForLoop, out _, out boundedForIncrement,
                 out _, out _, out _);
-        bool tupleLocalCopy = RoslynScalarOperationFacts.TryGetScalarTupleLocalCopy(body, method, out var tupleShape);
+        bool tupleLocalCopy = RoslynScalarOperationFacts.TryGetScalarTupleLocalCopy(body, method, out RoslynScalarOperationFacts.TupleLocalCopyShape? tupleShape);
         bool IsSingleAssignedLocalConditionalUpdate(IConditionalOperation conditional)
         {
             if (body is not IBlockOperation { Operations.Length: 3 } block ||
@@ -150,7 +150,7 @@ public sealed class RoslynScalarEffectPreflight
                 block.Operations[1] is not IConditionalOperation conditional ||
                 conditional.WhenFalse is null ||
                 !RoslynScalarOperationFacts.IsConditionalSelector(conditional.Condition) ||
-                !RoslynScalarOperationFacts.TryGetTwoLocalAssignedBranchMerges(conditional, out var merges) ||
+                !RoslynScalarOperationFacts.TryGetTwoLocalAssignedBranchMerges(conditional, out IReadOnlyList<(ILocalSymbol Target, ISimpleAssignmentOperation WhenTrue, ISimpleAssignmentOperation WhenFalse)>? merges) ||
                 merges is null ||
                 block.Operations[2] is not IReturnOperation { ReturnedValue: { } returned } ||
                 !SymbolEqualityComparer.Default.Equals(returned.Type, method.ReturnType))

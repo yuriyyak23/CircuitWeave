@@ -109,7 +109,7 @@ public static class CscCandidateInputResolverV1
             throw new InvalidDataException("Selected Csc command must identify exactly one primary command.");
         CscClosureProfileV1.Command primary = commands[0];
         string root = OwnedFileReader.ValidateWorkspace(request.OwnedWorkspace);
-        var resolved = ImmutableArray.CreateBuilder<ResolvedInput>();
+        ImmutableArray<ResolvedInput>.Builder resolved = ImmutableArray.CreateBuilder<ResolvedInput>();
         long totalBytes = 0;
         foreach (CscClosureProfileV1.CommandToken token in primary.Argv.OrderBy(token => token.Ordinal))
         {
@@ -140,7 +140,7 @@ public static class CscCandidateInputResolverV1
                 ImmutableArray.CreateRange(bytes)));
         }
 
-        var witnesses = ImmutableArray.CreateBuilder<GeneratedWitness>();
+        ImmutableArray<GeneratedWitness>.Builder witnesses = ImmutableArray.CreateBuilder<GeneratedWitness>();
         foreach (CscClosureProfileV1.GeneratedEntry generated in profile.Generated
                      .Where(entry => entry.NodeId == primary.NodeId)
                      .OrderBy(entry => entry.CoreRowOrdinal))
@@ -219,7 +219,7 @@ public static class CscCandidateInputResolverV1
             throw new InvalidDataException("Candidate input exceeds its per-file bound or lacks a valid pin.");
         string fullPath = OwnedFileReader.Resolve(root, relativePath);
         cancellationToken.ThrowIfCancellationRequested();
-        using var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read,
+        using FileStream stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read,
             65_536, FileOptions.SequentialScan);
         if (stream.Length != expectedBytes || stream.Length > int.MaxValue)
             throw new InvalidDataException("Candidate input length differs from the Core/profile row.");

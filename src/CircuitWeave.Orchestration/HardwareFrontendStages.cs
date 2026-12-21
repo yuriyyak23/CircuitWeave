@@ -22,11 +22,11 @@ public sealed class HardwareFrontendStages(IHardwareFrontend frontend, IHardware
     public async Task<HardwareRootCompilation> CompileAsync(HardwareSourceRequest source,
         HardwareBindingEntry binding, CancellationToken cancellationToken = default)
     {
-        var result = await ExtractAsync(source, binding, cancellationToken).ConfigureAwait(false);
+        HardwareFrontendResult result = await ExtractAsync(source, binding, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         if (result.Admission.Verdict != HwAdmissionVerdict.Admitted || result.CandidateDesign is null)
             return new(result, null);
-        var validation = await ValidateAsync(result.CandidateDesign, cancellationToken).ConfigureAwait(false);
+        HwValidationResult validation = await ValidateAsync(result.CandidateDesign, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         return new(result, validation);
     }

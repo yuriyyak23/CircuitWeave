@@ -47,7 +47,7 @@ internal static class MemoryBoundaryCheckpointCodec
         try
         {
             ValidateCounts(dto);
-            var restored = FromDto(dto);
+            BehavioralFunctionBoundary restored = FromDto(dto);
             if (!bytes.AsSpan().SequenceEqual(Encode(restored)))
                 throw new InvalidDataException("Behavioral checkpoint does not reproduce its canonical typed BIR.");
             return restored;
@@ -60,7 +60,7 @@ internal static class MemoryBoundaryCheckpointCodec
 
     private static JsonSerializerOptions CreateOptions()
     {
-        var options = new JsonSerializerOptions
+        JsonSerializerOptions options = new JsonSerializerOptions
         {
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
             UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
@@ -87,7 +87,7 @@ internal static class MemoryBoundaryCheckpointCodec
         Bound(dto.StateTargets.Length); Bound(dto.MemoryTargets.Length); Bound(dto.MemoryAliasProofs.Length);
         Bound(dto.MemoryPhis.Length); Bound(dto.MemoryOperations.Length); Bound(dto.MemoryBlockVersions.Length);
         Bound(dto.MemoryVersionIdentities.Length);
-        foreach (var operation in dto.MemoryOperations)
+        foreach (OperationDto operation in dto.MemoryOperations)
         {
             if (dto.SchemaVersion == 3 && operation.Origin is null ||
                 dto.SchemaVersion != 3 && operation.Origin is not null)
@@ -99,26 +99,26 @@ internal static class MemoryBoundaryCheckpointCodec
                 throw new InvalidDataException("Behavioral memory origin is invalid.");
         }
         Defined(dto.Body.EffectStatus);
-        foreach (var block in dto.Body.Blocks)
+        foreach (BodyBlockDto block in dto.Body.Blocks)
         {
             Bound(block.Instructions.Length); Bound(block.ReturnValues.Length); Defined(block.TerminatorKind);
-            foreach (var instruction in block.Instructions)
+            foreach (InstructionDto instruction in block.Instructions)
             {
                 Bound(instruction.Operands.Length); Bound(instruction.RomWords.Length);
                 Defined(instruction.Opcode);
                 if (instruction.ConversionKind.HasValue) Defined(instruction.ConversionKind.Value);
             }
         }
-        foreach (var target in dto.MemoryTargets) Bound(target.InitialElements.Length);
-        foreach (var target in dto.MemoryTargets) Defined(target.ReadDuringWrite);
-        foreach (var proof in dto.MemoryAliasProofs) Defined(proof.Disposition);
-        foreach (var operation in dto.MemoryOperations)
+        foreach (MemoryTargetDto target in dto.MemoryTargets) Bound(target.InitialElements.Length);
+        foreach (MemoryTargetDto target in dto.MemoryTargets) Defined(target.ReadDuringWrite);
+        foreach (AliasProofDto proof in dto.MemoryAliasProofs) Defined(proof.Disposition);
+        foreach (OperationDto operation in dto.MemoryOperations)
             if (operation.Kind is not ("read" or "write"))
                 throw new InvalidDataException("Behavioral checkpoint operation type is not whitelisted.");
-        foreach (var commit in dto.StateCommits) Bound(commit.Reads.Length);
-        foreach (var write in dto.StateCommits) Bound(write.Write.Incoming.Length);
-        foreach (var arg in dto.Body.BlockArguments) Bound(arg.IncomingByPredecessor.Length);
-        foreach (var phi in dto.MemoryPhis) Bound(phi.IncomingByPredecessor.Length);
+        foreach (StateEffectsDto commit in dto.StateCommits) Bound(commit.Reads.Length);
+        foreach (StateEffectsDto write in dto.StateCommits) Bound(write.Write.Incoming.Length);
+        foreach (BlockArgumentDto arg in dto.Body.BlockArguments) Bound(arg.IncomingByPredecessor.Length);
+        foreach (MemoryPhiDto phi in dto.MemoryPhis) Bound(phi.IncomingByPredecessor.Length);
 
         static void Defined<TEnum>(TEnum value) where TEnum : struct, Enum
         {
@@ -166,7 +166,7 @@ internal static class MemoryBoundaryCheckpointCodec
 
     private static BehavioralFunctionBoundary FromDto(BoundaryDto d)
     {
-        var body = new BehavioralFunctionBody(d.Body.EntryBlock,
+        BehavioralFunctionBody body = new BehavioralFunctionBody(d.Body.EntryBlock,
             Array.AsReadOnly(d.Body.Blocks.Select(b => new BehavioralFunctionBodyBlock(b.Id,
                 Array.AsReadOnly(b.Instructions.Select(InstructionDto.ToModel).ToArray()), b.TerminatorKind,
                 b.Condition, b.TrueTarget, b.FalseTarget, Array.AsReadOnly(b.ReturnValues))).ToArray()),
@@ -174,7 +174,7 @@ internal static class MemoryBoundaryCheckpointCodec
                 a.Type.ToModel(), new System.Collections.ObjectModel.ReadOnlyDictionary<string, string>(
                     UniqueMap(a.IncomingByPredecessor.Select(x => KeyValuePair.Create(x.Key, x.Value)))))).ToArray()),
             d.Body.EffectStatus);
-        var result = new BehavioralFunctionBoundary(d.ExactSymbol, d.SemanticTextSha256,
+        BehavioralFunctionBoundary result = new BehavioralFunctionBoundary(d.ExactSymbol, d.SemanticTextSha256,
             Array.AsReadOnly(d.Parameters.Select(p => new BehavioralFunctionParameter(p.Ordinal, p.Type.ToModel())).ToArray()),
             Array.AsReadOnly(d.Results.Select(r => new BehavioralFunctionResult(r.Ordinal, r.Name, r.Type.ToModel())).ToArray()),
             Array.AsReadOnly(d.Selectors.Select(SelectorDto.ToModel).ToArray()), body)
@@ -207,8 +207,8 @@ internal static class MemoryBoundaryCheckpointCodec
 
     private static Dictionary<string, TValue> UniqueMap<TValue>(IEnumerable<KeyValuePair<string, TValue>> items)
     {
-        var result = new Dictionary<string, TValue>(StringComparer.Ordinal);
-        foreach (var item in items)
+        Dictionary<string, TValue> result = new Dictionary<string, TValue>(StringComparer.Ordinal);
+        foreach (KeyValuePair<string, TValue> item in items)
             if (string.IsNullOrEmpty(item.Key) || !result.TryAdd(item.Key, item.Value))
                 throw new InvalidDataException("Behavioral checkpoint contains an invalid or duplicate map key.");
         return result;

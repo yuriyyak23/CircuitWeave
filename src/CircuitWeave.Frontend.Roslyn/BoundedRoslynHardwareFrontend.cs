@@ -11,6 +11,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
+using Microsoft.CodeAnalysis.Text;
 
 namespace CircuitWeave.Frontend.Roslyn;
 
@@ -163,9 +164,9 @@ public sealed class PinnedRoslynCandidateInputs
             _explicitSources.Concat(_explicitMetadata).Select(f => f.RelativePath)
                 .Distinct(StringComparer.OrdinalIgnoreCase).Count() != sources.Count + metadataReferences.Count)
             throw new ArgumentException("Duplicate path or explicit capture byte budget exceeded.");
-        foreach (var f in _explicitSources)
+        foreach (RoslynBindingCapturedFile f in _explicitSources)
         {
-            var bytes = f.Bytes.Span;
+            ReadOnlySpan<byte> bytes = f.Bytes.Span;
             _ = DecodeUtf8Source(bytes);
         }
         _defines = (defines ?? []).ToArray();
@@ -203,7 +204,7 @@ public sealed class PinnedRoslynCandidateInputs
             !_defines.SequenceEqual(_defines.OrderBy(x => x, StringComparer.Ordinal), StringComparer.Ordinal) ||
             _defines.Distinct(StringComparer.Ordinal).Count() != _defines.Length)
             throw new ArgumentException("Defines must be unique, sorted identifiers.");
-        var primary = _explicitSources.SingleOrDefault(f => f.RelativePath == primarySourcePath)
+        RoslynBindingCapturedFile primary = _explicitSources.SingleOrDefault(f => f.RelativePath == primarySourcePath)
             ?? throw new ArgumentException("Primary source must be present in the explicit capture.");
         _source = primary.Bytes.ToArray();
         _coreLibrary = [];
@@ -251,7 +252,7 @@ public sealed class PinnedRoslynCandidateInputs
             ValidateProjectNodeGeneratedSources(toolchain, _projectReferences);
         if (_explicitSources is not null && _generatorObservation is not null)
         {
-            var preGeneratorInputs = new PinnedRoslynCandidateInputs(SourcePath, AssemblyName,
+            PinnedRoslynCandidateInputs preGeneratorInputs = new PinnedRoslynCandidateInputs(SourcePath, AssemblyName,
                 _explicitSources.Select(file => (file.RelativePath, file.Bytes.ToArray(), Hash(file.Bytes.ToArray()))).ToArray(),
                 _explicitMetadata!.Select(file => (file.RelativePath, file.Bytes.ToArray(), Hash(file.Bytes.ToArray()))).ToArray(),
                 _defines, _configuration, _targetFramework, _projectSha256, _captureCoverage,
@@ -278,9 +279,9 @@ public sealed class PinnedRoslynCandidateInputs
         if (_explicitSources is not null && _generatorInputsDigest is not null && _generatedSources.Count > 0)
         {
             HashSet<string> generatedPaths = _generatedSources.Select(row => row.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var inputSources = _explicitSources.Where(file => !generatedPaths.Contains(file.RelativePath))
+            (string RelativePath, byte[], string)[] inputSources = _explicitSources.Where(file => !generatedPaths.Contains(file.RelativePath))
                 .Select(file => (file.RelativePath, file.Bytes.ToArray(), Hash(file.Bytes.ToArray()))).ToArray();
-            var baseInputs = new PinnedRoslynCandidateInputs(SourcePath, AssemblyName, inputSources,
+            PinnedRoslynCandidateInputs baseInputs = new PinnedRoslynCandidateInputs(SourcePath, AssemblyName, inputSources,
                 _explicitMetadata!.Select(file => (file.RelativePath, file.Bytes.ToArray(), Hash(file.Bytes.ToArray()))).ToArray(),
                 _defines, _configuration, _targetFramework, _projectSha256, _captureCoverage,
                 _compileItemMode, _projectReferences, generatorInputsDigest: _generatorInputsDigest,
@@ -305,9 +306,9 @@ public sealed class PinnedRoslynCandidateInputs
         if (_explicitSources is not null && _generatedSources.Count > 0)
         {
             HashSet<string> generatedPaths = _generatedSources.Select(row => row.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var inputSources = _explicitSources.Where(file => !generatedPaths.Contains(file.RelativePath))
+            (string RelativePath, byte[], string)[] inputSources = _explicitSources.Where(file => !generatedPaths.Contains(file.RelativePath))
                 .Select(file => (file.RelativePath, file.Bytes.ToArray(), Hash(file.Bytes.ToArray()))).ToArray();
-            var baseInputs = new PinnedRoslynCandidateInputs(SourcePath, AssemblyName,
+            PinnedRoslynCandidateInputs baseInputs = new PinnedRoslynCandidateInputs(SourcePath, AssemblyName,
                 inputSources, _explicitMetadata!.Select(file =>
                     (file.RelativePath, file.Bytes.ToArray(), Hash(file.Bytes.ToArray()))).ToArray(),
                 _defines, _configuration, _targetFramework, _projectSha256, _captureCoverage,
@@ -606,7 +607,7 @@ public sealed class PinnedRoslynCandidateInputs
         string sourcePath, string repository, string commit, string type, string member,
         IReadOnlyList<string> parameters, string returnType)
     {
-        var identity = new HardwareBindingSource
+        HardwareBindingSource identity = new HardwareBindingSource
         {
             Repository = repository, Commit = commit, Path = sourcePath, Assembly = assemblyName,
             Type = type, Member = member, MemberKind = "method",
@@ -648,7 +649,7 @@ public sealed class PinnedRoslynCandidateInputs
         {
             token.ThrowIfCancellationRequested();
             if (slot is { } completed) return completed;
-            var result = build(token);
+            T result = build(token);
             token.ThrowIfCancellationRequested();
             Volatile.Write(ref slot, result);
             return result;
@@ -667,9 +668,9 @@ public sealed class PinnedRoslynCandidateInputs
         {
             CSharpParseOptions options = new(ToRoslynLanguageVersion(_languageVersion), DocumentationMode.Parse,
                 SourceCodeKind.Regular, preprocessorSymbols: _defines);
-            var trees = _explicitSources.Select(f => CSharpSyntaxTree.ParseText(
+            IEnumerable<SyntaxTree> trees = _explicitSources.Select(f => CSharpSyntaxTree.ParseText(
                 DecodeUtf8Source(f.Bytes.Span), options, f.RelativePath, Encoding.UTF8, cancellationToken));
-            var references = _explicitMetadata!.Select(f => MetadataReference.CreateFromImage(f.Bytes.ToArray()));
+            IEnumerable<PortableExecutableReference> references = _explicitMetadata!.Select(f => MetadataReference.CreateFromImage(f.Bytes.ToArray()));
             return CSharpCompilation.Create(AssemblyName, trees, references,
                 new CSharpCompilationOptions(ToRoslynOutputKind(_outputType),
                     optimizationLevel: OptimizationFor(_configuration), checkOverflow: false,
@@ -698,7 +699,7 @@ public sealed class PinnedRoslynCandidateInputs
     public PinnedRoslynProjectGraphCompilationV1 CompileProjectGraph(CancellationToken cancellationToken = default)
     {
         // Never expose mutable dictionaries or buffers belonging to the cached graph.
-        var graph = GetCompiledGraph(cancellationToken);
+        PinnedRoslynProjectGraphCompilationV1 graph = GetCompiledGraph(cancellationToken);
         return new(graph.Root, graph.Nodes.Select(node => node with
         {
             PinnedTrees = new Dictionary<string, string>(node.PinnedTrees, StringComparer.Ordinal),
@@ -722,7 +723,7 @@ public sealed class PinnedRoslynCandidateInputs
         byte[] BuildNode(PinnedRoslynProjectNodeV1 node, HashSet<PinnedRoslynProjectNodeV1> active)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (compiled.TryGetValue(node, out var cached)) return cached.Image;
+            if (compiled.TryGetValue(node, out (CSharpCompilation Compilation, byte[] Image) cached)) return cached.Image;
             if (!active.Add(node) || !ids.Add(node.ProjectId) || ++nodeCount > RoslynProjectGraphOwnedClosureAnalyzer.MaxProjectNodes)
                 throw new ArgumentException("Project graph contains a cycle, duplicate project ID or too many nodes.");
             List<MetadataReference> references = node.FrozenMetadataReferences
@@ -1089,10 +1090,10 @@ public sealed partial class BoundedRoslynHardwareFrontend(PinnedRoslynCandidateI
                 cancellationToken.ThrowIfCancellationRequested();
                 function = function with { ExactSymbol = method.GetDocumentationCommentId() ??
                     method.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat) };
-                var meanings = new Dictionary<string, BehavioralHwirOperationMeaning>(StringComparer.Ordinal);
-                foreach (var instruction in function.Body.Blocks.SelectMany(block => block.Instructions))
+                Dictionary<string, BehavioralHwirOperationMeaning> meanings = new Dictionary<string, BehavioralHwirOperationMeaning>(StringComparer.Ordinal);
+                foreach (BehavioralInstruction? instruction in function.Body.Blocks.SelectMany(block => block.Instructions))
                 {
-                    if (!BehavioralScalarOperationRules.TryGetProperties(instruction.Opcode, out var properties) ||
+                    if (!BehavioralScalarOperationRules.TryGetProperties(instruction.Opcode, out BehavioralScalarOperationProperties? properties) ||
                         properties is not { Effects: BehavioralScalarEffectKind.None,
                             Faults: BehavioralScalarFaultSemantics.None, HasImplementedHwirMaterialization: true } ||
                         properties.OperandCount != instruction.Operands.Count)
@@ -1103,20 +1104,20 @@ public sealed partial class BoundedRoslynHardwareFrontend(PinnedRoslynCandidateI
                 }
                 string driver = "out_driver";
                 while (ports.Any(p => p.Name == driver)) driver += "_";
-                var origins = new Dictionary<IMethodSymbol, HwSourceOrigin>(SymbolEqualityComparer.Default)
+                Dictionary<IMethodSymbol, HwSourceOrigin> origins = new Dictionary<IMethodSymbol, HwSourceOrigin>(SymbolEqualityComparer.Default)
                     { [method] = origin };
                 HwSourceOrigin ResolveOrigin(BehavioralOrigin location)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     SyntaxTree ownerTree = location.Path == tree.FilePath ? tree :
                         compilation.SyntaxTrees.Single(t => t.FilePath == location.Path);
-                    var span = new Microsoft.CodeAnalysis.Text.TextSpan(location.Start, location.Length);
-                    var position = ownerTree.GetLineSpan(span, cancellationToken).StartLinePosition;
+                    TextSpan span = new Microsoft.CodeAnalysis.Text.TextSpan(location.Start, location.Length);
+                    LinePosition position = ownerTree.GetLineSpan(span, cancellationToken).StartLinePosition;
                     IMethodSymbol owner = ownerTree == tree && declaration.Span.Contains(span) ? method :
                         compilation.GetSemanticModel(ownerTree).GetEnclosingSymbol(location.Start, cancellationToken)
                             as IMethodSymbol ?? throw new BoundedRoslynCandidateException("HWR0604",
                                 "Inlined scalar operation has no source-owned method.");
-                    if (!origins.TryGetValue(owner, out var ownerOrigin))
+                    if (!origins.TryGetValue(owner, out HwSourceOrigin? ownerOrigin))
                     {
                         ownerOrigin = BoundedScalarOperationLowerer.MethodOrigin(source, owner,
                             ownerTree, position, span);
@@ -1125,7 +1126,7 @@ public sealed partial class BoundedRoslynHardwareFrontend(PinnedRoslynCandidateI
                     return ownerOrigin with { Line = position.Line + 1, Column = position.Character + 1,
                         SpanStart = span.Start, SpanLength = span.Length };
                 }
-                var materialized = BehavioralFunctionHwirMaterializer.Materialize(function,
+                BehavioralFunctionHwirMaterializationResult materialized = BehavioralFunctionHwirMaterializer.Materialize(function,
                     new(binding.Hardware.ModuleName, binding.Hardware.ModuleName, binding.Hardware.SemanticId,
                         method.Parameters.Select(p => p.Name).ToArray(),
                         [new(0, "return", "result", driver, resultType, false)], new(0, 1),
@@ -1279,7 +1280,7 @@ internal sealed class BoundedScalarOperationLowerer
                 : (model.GetOperation(declaration, cancellationToken) as IMethodBodyOperation)?.ExpressionBody;
             if (body is not IBlockOperation block)
                 throw new BoundedRoslynCandidateException("HWR0609", "Not a straight-line semantic block.");
-            if (RoslynScalarOperationFacts.TryGetGuardedWordRemainder(body, method, out var wordRemainder))
+            if (RoslynScalarOperationFacts.TryGetGuardedWordRemainder(body, method, out RoslynScalarOperationFacts.GuardedWordRemainderShape? wordRemainder))
             {
                 string dividend = Value(wordRemainder!.DividendDeclaration.Initializer!.Value, values, method);
                 string divisor = Value(wordRemainder.DivisorDeclaration.Initializer!.Value, values, method);
@@ -1311,7 +1312,7 @@ internal sealed class BoundedScalarOperationLowerer
                 finally { _guardedWordRemainders.Remove(wordRemainder.Remainder); }
             }
             if (RoslynScalarOperationFacts.TryGetGuardedUnsignedWordRemainder(body, method,
-                    out var unsignedWordRemainder))
+                    out RoslynScalarOperationFacts.GuardedUnsignedWordRemainderShape? unsignedWordRemainder))
             {
                 string dividend = Value(unsignedWordRemainder!.DividendDeclaration.Initializer!.Value,
                     values, method);
@@ -1337,7 +1338,7 @@ internal sealed class BoundedScalarOperationLowerer
                 }
                 finally { _guardedUnsignedWordRemainders.Remove(unsignedWordRemainder.Remainder); }
             }
-            if (RoslynScalarOperationFacts.TryGetGuardedWordDivision(body, method, out var wordDivision))
+            if (RoslynScalarOperationFacts.TryGetGuardedWordDivision(body, method, out RoslynScalarOperationFacts.GuardedWordDivisionShape? wordDivision))
             {
                 string dividend = Value(wordDivision!.DividendDeclaration.Initializer!.Value, values, method);
                 string divisor = Value(wordDivision.DivisorDeclaration.Initializer!.Value, values, method);
@@ -1367,7 +1368,7 @@ internal sealed class BoundedScalarOperationLowerer
                 finally { _guardedWordDivisions.Remove(wordDivision.Division); }
             }
             if (RoslynScalarOperationFacts.TryGetGuardedSignedInt32Division(body, method,
-                    out var signedInt32Division))
+                    out RoslynScalarOperationFacts.GuardedSignedInt32DivisionShape? signedInt32Division))
             {
                 if (!_guardedSignedInt32Divisions.Add(signedInt32Division!.Division))
                     throw new BoundedRoslynCandidateException("HWR0609",
@@ -1393,7 +1394,7 @@ internal sealed class BoundedScalarOperationLowerer
                 finally { _guardedSignedInt32Divisions.Remove(signedInt32Division.Division); }
             }
             if (RoslynScalarOperationFacts.TryGetGuardedUnsignedWordDivision(body, method,
-                    out var unsignedWordDivision))
+                    out RoslynScalarOperationFacts.GuardedUnsignedWordDivisionShape? unsignedWordDivision))
             {
                 string dividend = Value(unsignedWordDivision!.DividendDeclaration.Initializer!.Value, values, method);
                 string divisor = Value(unsignedWordDivision.DivisorDeclaration.Initializer!.Value, values, method);
@@ -1415,14 +1416,14 @@ internal sealed class BoundedScalarOperationLowerer
                 }
                 finally { _guardedUnsignedWordDivisions.Remove(unsignedWordDivision.Division); }
             }
-            if (RoslynScalarOperationFacts.TryGetScalarTupleLocalCopy(body, method, out var tupleShape))
+            if (RoslynScalarOperationFacts.TryGetScalarTupleLocalCopy(body, method, out RoslynScalarOperationFacts.TupleLocalCopyShape? tupleShape))
             {
                 string first = Value(tupleShape!.Initializer.Elements[0], values, method);
                 string second = Value(tupleShape.Initializer.Elements[1], values, method);
                 values[tupleShape.Original] = first;
                 values[tupleShape.Copy] = first;
                 // Preserve both scalarized components as independent local bindings.
-                var tupleSecond = new Dictionary<ISymbol, string>(values, SymbolEqualityComparer.Default);
+                Dictionary<ISymbol, string> tupleSecond = new Dictionary<ISymbol, string>(values, SymbolEqualityComparer.Default);
                 tupleSecond[tupleShape.Original] = second;
                 tupleSecond[tupleShape.Copy] = second;
                 string replacementFirst = Value(tupleShape.Reassignment.Elements[0], values, method);
@@ -1445,7 +1446,7 @@ internal sealed class BoundedScalarOperationLowerer
                     cancellationToken.ThrowIfCancellationRequested();
                     int inductionValue = loopIncrement!.Kind == OperationKind.Decrement
                         ? iterationCount - iteration : iteration;
-                    var iterationValues = new Dictionary<ISymbol, string>(values, SymbolEqualityComparer.Default)
+                    Dictionary<ISymbol, string> iterationValues = new Dictionary<ISymbol, string>(values, SymbolEqualityComparer.Default)
                     {
                         [induction] = Constant(inductionValue, inductionType, method, boundedForLoop!)
                     };
@@ -1472,7 +1473,7 @@ internal sealed class BoundedScalarOperationLowerer
                     cancellationToken.ThrowIfCancellationRequested();
                     int inductionValue = twoRecurrenceIncrement!.Kind == OperationKind.Decrement
                         ? twoRecurrenceCount - iteration : iteration;
-                    var iterationValues = new Dictionary<ISymbol, string>(values, SymbolEqualityComparer.Default)
+                    Dictionary<ISymbol, string> iterationValues = new Dictionary<ISymbol, string>(values, SymbolEqualityComparer.Default)
                     {
                         [twoRecurrenceInduction] = Constant(inductionValue, inductionType, method, twoRecurrenceLoop!)
                     };
@@ -1506,7 +1507,7 @@ internal sealed class BoundedScalarOperationLowerer
             ISymbol? mergeLocal = null;
             string? mergeValue = null;
             int assignedBranchMergeCount = 0;
-            var uninitializedLocals = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+            HashSet<ISymbol> uninitializedLocals = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
             int straightLineReassignmentCount = 0;
             foreach (IOperation statement in block.Operations)
             {
@@ -1654,7 +1655,7 @@ internal sealed class BoundedScalarOperationLowerer
                                     conditional.Syntax.Span.Length);
 
                             string twoLocalSelector = Value(conditional.Condition, values, method);
-                            foreach (var merge in twoLocalMerges!)
+                            foreach ((ILocalSymbol Target, ISimpleAssignmentOperation WhenTrue, ISimpleAssignmentOperation WhenFalse) merge in twoLocalMerges!)
                             {
                                 cancellationToken.ThrowIfCancellationRequested();
                                 string trueValue = Value(merge.WhenTrue.Value, values, method);

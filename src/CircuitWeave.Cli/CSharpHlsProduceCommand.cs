@@ -26,7 +26,7 @@ internal static class CSharpHlsProduceCommand
 
     private static byte[] ConsumeDeliveryKey()
     {
-        using var input = Console.OpenStandardInput();
+        using Stream input = Console.OpenStandardInput();
         byte[] key = new byte[32];
         try
         {
@@ -47,7 +47,7 @@ internal static class CSharpHlsProduceCommand
         const string ready = "/output/recovery/committed.v2";
         try
         {
-            using (var file = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (FileStream file = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
                 file.Write(HMACSHA256.HashData(secret, frame));
                 file.Write(frame);
@@ -68,7 +68,7 @@ internal static class CSharpHlsProduceCommand
     {
         try
         {
-            var mirror = Console.OpenStandardError();
+            Stream mirror = Console.OpenStandardError();
             mirror.Write(frame);
             mirror.Flush();
         }
@@ -99,7 +99,7 @@ internal static class CSharpHlsProduceCommand
                 return 2;
             }
 
-        using var cancellation = new CancellationTokenSource();
+        using CancellationTokenSource cancellation = new CancellationTokenSource();
         void Cancel(object? sender, ConsoleCancelEventArgs e)
         {
             e.Cancel = true;
@@ -129,7 +129,7 @@ internal static class CSharpHlsProduceCommand
                     return 2;
                 }
             }
-            var response = await CSharpHlsCompileService.CompileAsync(
+            CSharpHlsCompileResponse response = await CSharpHlsCompileService.CompileAsync(
                 new(args[3], args[5], args[7], optional), cancellation.Token).ConfigureAwait(false);
             byte[]? frame = null;
             if (!response.StandardError && !optional.ContainsKey("--stop-after") &&
@@ -145,7 +145,7 @@ internal static class CSharpHlsProduceCommand
             bool stored = frame is not null && secret is not null && StoreCommittedFrame(secret, frame);
             try
             {
-                var output = response.StandardError ? Console.Error : Console.Out;
+                TextWriter output = response.StandardError ? Console.Error : Console.Out;
                 output.WriteLine(response.Payload ?? Usage);
                 if (frame is not null) output.Flush();
             }

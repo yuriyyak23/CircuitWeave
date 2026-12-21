@@ -319,7 +319,7 @@ internal static class CSharpHlsMsBuildEvaluatorV1
             JsonElement compile = output.RootElement.GetProperty("Items").GetProperty("Compile");
             if (compile.ValueKind != JsonValueKind.Array || compile.GetArrayLength() is < 1 or > 2048)
                 throw new InvalidDataException("Pinned SDK evaluated Compile item count outside limits.");
-            var compileRows = compile.EnumerateArray().Select(item =>
+            (string Path, string DefiningProject)[] compileRows = compile.EnumerateArray().Select(item =>
             {
                 string path = Path.GetFullPath(item.GetProperty("FullPath").GetString() ??
                     throw new InvalidDataException("SDK Compile item has no full path."));
@@ -349,7 +349,7 @@ internal static class CSharpHlsMsBuildEvaluatorV1
             string assemblyInfoTarget = Path.Combine(sdkTargetsDirectory, "Microsoft.NET.GenerateAssemblyInfo.targets");
             string frameworkAttributeTarget = Path.Combine(sdkDirectory, "Microsoft.Common.CurrentVersion.targets");
             string globalUsingsTarget = Path.Combine(sdkTargetsDirectory, "Microsoft.NET.GenerateGlobalUsings.targets");
-            var generatedRows = new List<(string Path, string Target)>();
+            List<(string Path, string Target)> generatedRows = new List<(string Path, string Target)>();
             List<string> ordinaryRows = [];
             foreach ((string path, string definingProject) in compileRows)
             {

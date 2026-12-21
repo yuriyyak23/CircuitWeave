@@ -13,11 +13,11 @@ internal static partial class TransactionFsmMaterializer
         BehavioralStateSnapshotTransitionInterpreter.TransactionProgram? program = null)
     {
         const string resetSignal = "reset", enable = "enable";
-        var bit = new HwBitVectorType(1);
-        var octet = new HwBitVectorType(8);
-        var int32 = new HwBitVectorType(32, HwSignedness.Signed);
-        var reset = new HwResetContract(resetSignal, HwResetKind.Synchronous, HwResetPolarity.ActiveHigh, "");
-        var body = boundary.Body;
+        HwBitVectorType bit = new HwBitVectorType(1);
+        HwBitVectorType octet = new HwBitVectorType(8);
+        HwBitVectorType int32 = new HwBitVectorType(32, HwSignedness.Signed);
+        HwResetContract reset = new HwResetContract(resetSignal, HwResetKind.Synchronous, HwResetPolarity.ActiveHigh, "");
+        BehavioralFunctionBody body = boundary.Body;
         if (body.EffectStatus != BehavioralFunctionEffectStatus.ExplicitStateTransition ||
             boundary.StateCommits.Count != boundary.StateTargets.Count ||
             body.Blocks.Count is < 2 or > 32 || maximumEnabledEdges is < 2 or > RamLoopBound.LogicalEdgeLimit ||
@@ -26,7 +26,7 @@ internal static partial class TransactionFsmMaterializer
             boundary.Parameters.Count != orderedInputPorts.Count ||
             boundary.Parameters.Where((p, i) => p.Ordinal != i).Any())
             throw new InvalidDataException("Transaction BIR exceeds the bounded FSM profile.");
-        var banks = boundary.MemoryTargets.Select((target, ordinal) => new MemoryBank(target, ordinal)).ToArray();
+        MemoryBank[] banks = boundary.MemoryTargets.Select((target, ordinal) => new MemoryBank(target, ordinal)).ToArray();
         if (banks.Any(b => Type(b.Target.ElementType) != octet || b.Target.ElementOffset != 0 ||
                 !RamAllocationPlan.SupportsBankDepth(b.Target.ElementCount) ||
                 b.Target.InitialElements.Length != b.Target.ElementCount || b.Target.InitialElements.Any(v => v > 255)) ||
@@ -37,7 +37,7 @@ internal static partial class TransactionFsmMaterializer
                      (proof.LeftTargetId == right.Target.Id && proof.RightTargetId == left.Target.Id))))))
             throw new InvalidDataException("Transaction BIR requires independently bound byte-memory images.");
 
-        var ports = new List<HwPortContract>
+        List<HwPortContract> ports = new List<HwPortContract>
         {
             new(clock, HwPortDirection.Input, bit, HwSignalKind.Clock),
             new(resetSignal, HwPortDirection.Input, bit, HwSignalKind.Reset),
@@ -47,24 +47,24 @@ internal static partial class TransactionFsmMaterializer
         };
         ports.AddRange(boundary.Parameters.Select(p =>
             new HwPortContract(orderedInputPorts[p.Ordinal], HwPortDirection.Input, Type(p.Type))));
-        var reserved = ports.Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
+        HashSet<string> reserved = ports.Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
         if (reserved.Count != ports.Count || reserved.Any(p => p.StartsWith("cw_", StringComparison.Ordinal)))
             throw new InvalidDataException("Transaction FSM ports overlap control or reserved signal names.");
 
         if (program is not null && (!ReferenceEquals(program.Boundary, boundary) ||
             program.Bound.BirSha256 != allocation?.BirSha256 || program.Bound.MaximumEnabledEdges != maximumEnabledEdges))
             throw new InvalidDataException("Physical plan differs from the admitted transaction program.");
-        var orders = program?.Orders ?? TransactionMemoryVersions.Check(boundary, token);
+        Dictionary<string, TransactionBlockOrder> orders = program?.Orders ?? TransactionMemoryVersions.Check(boundary, token);
         // Direct materialization may not have opened a reference interpreter.
-        var loop = program?.Bound ?? TransactionLoopBound.Derive(boundary, allocation?.BirSha256 ?? string.Empty, maximumEnabledEdges);
-        var layouts = program?.Layouts ?? BehavioralStateSnapshotTransitionInterpreter.BankLayouts(boundary, loop.Phases, orders, token);
-        var physical = PhysicalPlan.Bind(boundary, orders, loop, layouts, allocation, [.. ports], clock, token);
-        var reservations = physical.Reservations;
-        var nodes = new List<HwNode>();
-        var globalDefinitions = new HashSet<string>(StringComparer.Ordinal);
-        var meanings = new Dictionary<string, BehavioralHwirOperationMeaning>(StringComparer.Ordinal);
+        RamLoopBound loop = program?.Bound ?? TransactionLoopBound.Derive(boundary, allocation?.BirSha256 ?? string.Empty, maximumEnabledEdges);
+        System.Collections.Immutable.ImmutableArray<RamBankLayout> layouts = program?.Layouts ?? BehavioralStateSnapshotTransitionInterpreter.BankLayouts(boundary, loop.Phases, orders, token);
+        PhysicalPlan physical = PhysicalPlan.Bind(boundary, orders, loop, layouts, allocation, [.. ports], clock, token);
+        System.Collections.Immutable.ImmutableDictionary<string, FunctionalUnitReservation> reservations = physical.Reservations;
+        List<HwNode> nodes = new List<HwNode>();
+        HashSet<string> globalDefinitions = new HashSet<string>(StringComparer.Ordinal);
+        Dictionary<string, BehavioralHwirOperationMeaning> meanings = new Dictionary<string, BehavioralHwirOperationMeaning>(StringComparer.Ordinal);
         string[] inputRegisters = boundary.Parameters.Select(p => $"cw_arg_{p.Ordinal}").ToArray();
-        var options = new BehavioralFunctionHwirMaterializationOptions(moduleName, moduleName, semanticId,
+        BehavioralFunctionHwirMaterializationOptions options = new BehavioralFunctionHwirMaterializationOptions(moduleName, moduleName, semanticId,
             inputRegisters, [], new(0, 1), HwOverflowMode.Wrap, HwFaultSemantics.None, meanings, origin, toolchain, []);
         int nextId = 0;
         string Fresh(string? assigned = null)
@@ -99,8 +99,8 @@ internal static partial class TransactionFsmMaterializer
         static string Bits(int v, int width) => Convert.ToString((long)v, 2).PadLeft(width, '0');
         static string Pc(int n) => $"cw_pc_{n}";
         string zero = Const(0, bit), one = Const(1, bit);
-        var slots = physical.Phases.ToDictionary(p => p.Block, p => p.Phase, StringComparer.Ordinal);
-        var edges = new Dictionary<(int From, int To), string>();
+        Dictionary<string, int> slots = physical.Phases.ToDictionary(p => p.Block, p => p.Phase, StringComparer.Ordinal);
+        Dictionary<(int From, int To), string> edges = new Dictionary<(int From, int To), string>();
         void Edge(int from, int to, string predicate)
         {
             string id = $"cw_edge_{from}_{to}";
@@ -118,25 +118,25 @@ internal static partial class TransactionFsmMaterializer
             for (int i = 0; i < count; i++)
                 Edge(launch + i, i + 1 == count ? phase : launch + i + 1, one);
         }
-        foreach (var p in boundary.Parameters)
+        foreach (BehavioralFunctionParameter p in boundary.Parameters)
         {
             string id = inputRegisters[p.Ordinal];
             Register(id, Type(p.Type), Mux(Pc(0), orderedInputPorts[p.Ordinal], id, Type(p.Type)), Bits(0, p.Type.Width));
         }
-        var frames = body.Blocks.ToDictionary(block => block.Id,
+        Dictionary<string, Dictionary<string, (string Wire, BehavioralScalarType Type)>> frames = body.Blocks.ToDictionary(block => block.Id,
             _ => new Dictionary<string, (string Wire, BehavioralScalarType Type)>(StringComparer.Ordinal),
             StringComparer.Ordinal);
         for (int i = 0; i < boundary.StateCommits.Count; i++)
         {
-            var read = boundary.StateCommits[i].Reads.Single();
+            BehavioralReadState read = boundary.StateCommits[i].Reads.Single();
             if (!globalDefinitions.Add(read.Value)) throw new InvalidDataException("Duplicate receiver input.");
             frames[body.EntryBlock].Add(read.Value, ($"cw_state_{i}", read.Type));
         }
-        var blockArguments = body.BlockArguments.Select((argument, i) => (Argument: argument, Wire: $"cw_phi_{i}")).ToArray();
-        foreach (var (argument, wire) in blockArguments)
+        (BehavioralBlockArgument Argument, string Wire)[] blockArguments = body.BlockArguments.Select((argument, i) => (Argument: argument, Wire: $"cw_phi_{i}")).ToArray();
+        foreach ((BehavioralBlockArgument? argument, string? wire) in blockArguments)
         {
             if (argument.BlockId == body.EntryBlock || !globalDefinitions.Add(argument.Id) ||
-                !frames.TryGetValue(argument.BlockId, out var frame))
+                !frames.TryGetValue(argument.BlockId, out Dictionary<string, (string Wire, BehavioralScalarType Type)>? frame))
                 throw new InvalidDataException("Invalid scalar block argument in transaction BIR.");
             frame.Add(argument.Id, (wire, argument.Type));
         }
@@ -144,20 +144,20 @@ internal static partial class TransactionFsmMaterializer
         token.ThrowIfCancellationRequested();
         string[] addresses = Enumerable.Range(0, banks.Max(bank => bank.Registers.Length))
             .Select(i => Const(i, int32)).ToArray();
-        var schedule = physical.Allocation?.MemorySchedule;
-        var portRows = schedule?.Accesses.ToDictionary(a => (a.Phase, a.Order));
+        RamMemorySchedule? schedule = physical.Allocation?.MemorySchedule;
+        Dictionary<(int Phase, int Order), RamScheduledMemoryAccess>? portRows = schedule?.Accesses.ToDictionary(a => (a.Phase, a.Order));
         string? result = null;
         string? returnBlock = null;
-        foreach (var block in body.Blocks)
+        foreach (BehavioralFunctionBodyBlock block in body.Blocks)
         {
             token.ThrowIfCancellationRequested();
             int phase = slots[block.Id];
-            var frame = frames[block.Id];
-            var images = banks.ToDictionary(bank => bank.Target.Id, bank => bank.Registers.ToArray(), StringComparer.Ordinal);
-            var (instructions, effects, order) = orders[block.Id];
+            Dictionary<string, (string Wire, BehavioralScalarType Type)> frame = frames[block.Id];
+            Dictionary<string, string[]> images = banks.ToDictionary(bank => bank.Target.Id, bank => bank.Registers.ToArray(), StringComparer.Ordinal);
+            (Dictionary<int, BehavioralInstruction>? instructions, Dictionary<int, BehavioralMemoryOperation>? effects, int[]? order) = orders[block.Id];
 
             (string Wire, BehavioralScalarType Type) Reference(string id) =>
-                frame.TryGetValue(id, out var value) ? value :
+                frame.TryGetValue(id, out (string Wire, BehavioralScalarType Type) value) ? value :
                     throw new InvalidDataException($"Cyclic BIR value '{id}' is unavailable in block '{block.Id}'.");
             void Define(string id, string wire, BehavioralScalarType type)
             {
@@ -168,7 +168,7 @@ internal static partial class TransactionFsmMaterializer
             foreach (int position in order)
             {
                 token.ThrowIfCancellationRequested();
-                if (instructions.TryGetValue(position, out var instruction))
+                if (instructions.TryGetValue(position, out BehavioralInstruction? instruction))
                 {
                     if (instruction.Opcode == BehavioralOpcode.Argument)
                     {
@@ -178,16 +178,16 @@ internal static partial class TransactionFsmMaterializer
                         Define(instruction.Result, inputRegisters[n], instruction.Type);
                         continue;
                     }
-                    var binding = physical.Uses.GetValueOrDefault(instruction.Result);
+                    RamUnitUse? binding = physical.Uses.GetValueOrDefault(instruction.Result);
                     // Keep the dedicated identity stable when an operation is folded into a shared FU.
                     string id = Fresh(allocation is null ? null : RamAllocationPlanner.OriginalNode(instruction.Opcode, phase, position));
                     if (binding is not null && (binding.OriginalNode != id || binding.Phase != phase ||
                         instruction.Operands is not [var left, var right] || left != binding.Left || right != binding.Right))
                         throw new InvalidDataException("RAM operand binding differs from its BIR instruction.");
-                    var operands = instruction.Operands.Distinct(StringComparer.Ordinal)
+                    Dictionary<string, (string Wire, BehavioralScalarType Type)> operands = instruction.Operands.Distinct(StringComparer.Ordinal)
                         .ToDictionary(x => x, Reference, StringComparer.Ordinal);
-                    var valueWires = operands.ToDictionary(p => p.Key, p => p.Value.Wire, StringComparer.Ordinal);
-                    var valueTypes = operands.ToDictionary(p => p.Key, p => p.Value.Type, StringComparer.Ordinal);
+                    Dictionary<string, string> valueWires = operands.ToDictionary(p => p.Key, p => p.Value.Wire, StringComparer.Ordinal);
+                    Dictionary<string, BehavioralScalarType> valueTypes = operands.ToDictionary(p => p.Key, p => p.Value.Type, StringComparer.Ordinal);
                     meanings.Add(id, new(HwOverflowMode.Wrap, HwFaultSemantics.None));
                     BehavioralFunctionHwirMaterializer.EmitInstruction(instruction with { Result = id },
                         options, nodes, valueWires, valueTypes, reserved);
@@ -196,15 +196,15 @@ internal static partial class TransactionFsmMaterializer
                     continue;
                 }
 
-                var effect = effects[position];
-                var bank = banks.Single(b => b.Target.Id == effect.TargetId);
+                BehavioralMemoryOperation effect = effects[position];
+                MemoryBank bank = banks.Single(b => b.Target.Id == effect.TargetId);
                 string[] image = images[effect.TargetId];
-                var index = Reference(effect.IndexValueId);
+                (string Wire, BehavioralScalarType Type) index = Reference(effect.IndexValueId);
                 if (Type(index.Type) != int32)
                     throw new InvalidDataException("Cyclic BIR memory index must be a signed int.");
                 if (portRows is not null)
                 {
-                    if (!portRows.Remove((phase, position), out var row) || banks[row.Bank] != bank ||
+                    if (!portRows.Remove((phase, position), out RamScheduledMemoryAccess? row) || banks[row.Bank] != bank ||
                         row.Address != effect.IndexValueId || row.Region != bank.Target.BackingRegionId ||
                         row.InputVersion != effect.InputVersion) throw new InvalidDataException("Invalid scheduled memory identity.");
                     if (effect is BehavioralMemoryReadOperation load &&
@@ -217,7 +217,7 @@ internal static partial class TransactionFsmMaterializer
                         throw new InvalidDataException("Invalid scheduled memory data or guard.");
                     continue;
                 }
-                var matches = addresses.Take(image.Length).Select(address => Op("eq", bit, index.Wire, address)).ToArray();
+                string[] matches = addresses.Take(image.Length).Select(address => Op("eq", bit, index.Wire, address)).ToArray();
                 switch (effect)
                 {
                     case BehavioralMemoryReadOperation read:
@@ -260,7 +260,7 @@ internal static partial class TransactionFsmMaterializer
                 default:
                     throw new InvalidDataException("Unsupported cyclic BIR terminator.");
             }
-            foreach (var bank in banks)
+            foreach (MemoryBank? bank in banks)
             {
                 string[] image = images[bank.Target.Id];
                 for (int i = 0; i < image.Length; i++)
@@ -294,17 +294,17 @@ internal static partial class TransactionFsmMaterializer
             static InvalidDataException BadPort() => new("RAM port steering differs from the ordered schedule.");
             string Wire(RamScheduledMemoryAccess row, string name) => frames[body.Blocks[row.Phase - 1].Id][name].Wire;
             string Sample(RamScheduledMemoryAccess row) => Pc(Launch(row.Phase) + row.Cycle);
-            var incoming = portsPlan.Dependencies.Where(d => !d.AcrossIteration && d.Hazard == RamMemoryHazard.Raw)
+            ILookup<int, RamScheduledMemoryAccess> incoming = portsPlan.Dependencies.Where(d => !d.AcrossIteration && d.Hazard == RamMemoryHazard.Raw)
                 .ToLookup(d => d.To, d => portsPlan.Accesses[d.From]);
-            foreach (var group in portsPlan.Accesses.Select((row, i) => (row, i)).GroupBy(x => x.row.Bank))
+            foreach (IGrouping<int, (RamScheduledMemoryAccess row, int i)> group in portsPlan.Accesses.Select((row, i) => (row, i)).GroupBy(x => x.row.Bank))
             {
                 token.ThrowIfCancellationRequested();
-                var bank = banks[group.Key];
-                var reads = group.Where(x => x.row.OutputVersion is null).ToArray();
+                MemoryBank bank = banks[group.Key];
+                (RamScheduledMemoryAccess row, int i)[] reads = group.Where(x => x.row.OutputVersion is null).ToArray();
                 if (reads.Length != 0)
                 {
                     string address = addresses[0];
-                    foreach (var (read, _) in reads)
+                    foreach ((RamScheduledMemoryAccess? read, int _) in reads)
                     {
                         string active = Sample(read);
                         if (read.Guard is { } predicate) active = Logic("and", active, Wire(read, predicate));
@@ -313,10 +313,10 @@ internal static partial class TransactionFsmMaterializer
                     string bus = bank.Registers[0];
                     for (int i = 1; i < bank.Registers.Length; i++)
                         bus = Select(Logic("eq", address, addresses[i]), bank.Registers[i], bus, octet);
-                    foreach (var (read, index) in reads)
+                    foreach ((RamScheduledMemoryAccess? read, int index) in reads)
                     {
                         string value = bus;
-                        foreach (var prior in incoming[index].Where(w => w.Phase == read.Phase))
+                        foreach (RamScheduledMemoryAccess? prior in incoming[index].Where(w => w.Phase == read.Phase))
                         {
                             string hit = Logic("eq", address, Wire(prior, prior.Address));
                             if (prior.Guard is { } guard) hit = Logic("and", hit, Wire(prior, guard));
@@ -324,7 +324,7 @@ internal static partial class TransactionFsmMaterializer
                         }
                         if (read.Guard is { } predicate)
                         {
-                            var block = body.Blocks[read.Phase - 1];
+                            BehavioralFunctionBodyBlock block = body.Blocks[read.Phase - 1];
                             if (orders[block.Id].Effects[read.Order] is not BehavioralMemoryReadOperation
                                 { HoldValueId: { } hold }) throw BadPort();
                             value = Select(Wire(read, predicate), value, Wire(read, hold), octet);
@@ -338,12 +338,12 @@ internal static partial class TransactionFsmMaterializer
                             reg.EnablePolicy != HwRegisterEnablePolicy.ResetDominatesHold) throw BadPort();
                     }
                 }
-                var next = bank.Registers.ToArray();
-                foreach (var lane in group.Select(x => x.row).Where(w => w.OutputVersion.HasValue)
+                string[] next = bank.Registers.ToArray();
+                foreach (IGrouping<int, RamScheduledMemoryAccess>? lane in group.Select(x => x.row).Where(w => w.OutputVersion.HasValue)
                     .GroupBy(w => w.Lane).OrderBy(g => g.Key))
                 {
                     string address = addresses[0], data = bank.Registers[0], active = zero;
-                    foreach (var write in lane)
+                    foreach (RamScheduledMemoryAccess? write in lane)
                     {
                         string pc = Pc(write.Phase);
                         address = Select(pc, Wire(write, write.Address), address, int32);
@@ -363,17 +363,17 @@ internal static partial class TransactionFsmMaterializer
             edges.Keys.Count(edge => edge.To == 0) != 1)
             throw new InvalidDataException("Transaction FSM requires one exact result and completion edge.");
 
-        foreach (var (argument, wire) in blockArguments)
+        foreach ((BehavioralBlockArgument? argument, string? wire) in blockArguments)
         {
             int target = Launch(slots[argument.BlockId]);
-            var incoming = edges.Where(edge => edge.Key.To == target && edge.Key.From > 0 && edge.Key.From <= slots.Count)
+            Dictionary<string, string> incoming = edges.Where(edge => edge.Key.To == target && edge.Key.From > 0 && edge.Key.From <= slots.Count)
                 .ToDictionary(edge => body.Blocks[edge.Key.From - 1].Id, edge => edge.Value, StringComparer.Ordinal);
             if (!incoming.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(argument.IncomingByPredecessor.Keys))
                 throw new InvalidDataException("Scalar phi inputs differ from the exact CFG predecessors.");
             string next = wire;
-            foreach (var (predecessor, edge) in incoming.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+            foreach ((string? predecessor, string? edge) in incoming.OrderBy(pair => pair.Key, StringComparer.Ordinal))
             {
-                if (!frames[predecessor].TryGetValue(argument.IncomingByPredecessor[predecessor], out var value) ||
+                if (!frames[predecessor].TryGetValue(argument.IncomingByPredecessor[predecessor], out (string Wire, BehavioralScalarType Type) value) ||
                     value.Type != argument.Type)
                     throw new InvalidDataException("Scalar phi references an unavailable or mistyped predecessor value.");
                 next = Mux(edge, value.Wire, next, Type(argument.Type));
@@ -387,35 +387,35 @@ internal static partial class TransactionFsmMaterializer
             if (incoming.Length == 0) throw new InvalidDataException("Transaction state has no incoming edge.");
             Register(Pc(phase), bit, incoming.Aggregate((left, right) => Op("or", bit, left, right)), phase == 0 ? "1" : "0");
         }
-        foreach (var bank in banks)
+        foreach (MemoryBank? bank in banks)
             for (int i = 0; i < bank.Registers.Length; i++)
                 Register(bank.Registers[i], octet, bank.Next[i], Bits((int)bank.Target.InitialElements[i], 8));
         string completion = edges.Single(edge => edge.Key.To == 0).Value;
         Register("cw_done", bit, completion, "0");
         for (int i = 0; i < boundary.StateCommits.Count; i++)
         {
-            var target = boundary.StateTargets[i];
-            var exit = boundary.StateCommits[i].Write.Incoming.Single();
+            BehavioralStateTarget target = boundary.StateTargets[i];
+            BehavioralFunctionResultSelector exit = boundary.StateCommits[i].Write.Incoming.Single();
             string id = $"cw_state_{i}";
-            var type = Type(target.Type);
+            HwBitVectorType type = Type(target.Type);
             Register(id, type, Mux(completion, frames[exit.BlockId!][exit.Value].Wire, id, type),
                 Convert.ToString((long)target.InitialBits!.Value, 2).PadLeft(type.Width, '0'));
         }
         Register("cw_result", Type(resultType), Mux(completion, result, "cw_result", Type(resultType)), Bits(0, resultType.Width));
         nodes.Add(new HwOutputDriveNode("cw_return_drive", output, "cw_result"));
         nodes.Add(new HwOutputDriveNode("cw_valid_drive", HwClockedProfiles.ValidOutput, "cw_done"));
-        var dedicated = nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
+        Dictionary<string, HwNode> dedicated = nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
         VerifyStorage();
         if (allocation is { Units.IsEmpty: false })
         {
-            var pools = physical.Pools;
-            foreach (var unit in allocation.Units)
-            foreach (var use in unit.Uses)
+            System.Collections.Immutable.ImmutableDictionary<string, RamChannelPool> pools = physical.Pools;
+            foreach (RamSharedUnit unit in allocation.Units)
+            foreach (RamUnitUse use in unit.Uses)
             {
                 token.ThrowIfCancellationRequested();
-                var frame = frames[allocation.Phases[use.Phase - 1].Block];
-                if (!reservations.TryGetValue(use.Result, out var binding) ||
-                    !pools.TryGetValue(binding.ResourceId, out var pool) ||
+                    Dictionary<string, (string Wire, BehavioralScalarType Type)> frame = frames[allocation.Phases[use.Phase - 1].Block];
+                if (!reservations.TryGetValue(use.Result, out FunctionalUnitReservation? binding) ||
+                    !pools.TryGetValue(binding.ResourceId, out RamChannelPool? pool) ||
                     pool.ChannelIds[binding.Instance] != unit.Id || binding.Capacity != pool.Capacity ||
                     frame[use.Result].Wire != use.OriginalNode ||
                     dedicated[use.OriginalNode] is not HwOperationNode { Operands: [var lhs, var rhs],
@@ -453,28 +453,28 @@ internal static partial class TransactionFsmMaterializer
             Commit("cw_result", frames[returnBlock][selector.Value].Wire, Type(resultType), Bits(0, resultType.Width));
             for (int i = 0; i < boundary.StateTargets.Count; i++)
             {
-                var target = boundary.StateTargets[i];
-                var commit = boundary.StateCommits[i];
+                BehavioralStateTarget target = boundary.StateTargets[i];
+                BehavioralStateEffects commit = boundary.StateCommits[i];
                 string id = $"cw_state_{i}";
                 if (frames[body.EntryBlock][commit.Reads.Single().Value].Wire != id) throw Invalid();
                 Commit(id, frames[returnBlock][commit.Write.Incoming.Single().Value].Wire,
                     Type(target.Type), Convert.ToString((long)target.InitialBits!.Value, 2).PadLeft(target.Type.Width, '0'));
             }
-            foreach (var bank in banks)
+            foreach (MemoryBank? bank in banks)
             {
-                var next = bank.Registers.Select((id, i) =>
+                string[] next = bank.Registers.Select((id, i) =>
                     Next(id, octet, Bits((int)bank.Target.InitialElements[i], 8))).ToArray();
                 if (schedule is not null)
                 {
                     if (!next.SequenceEqual(bank.Next)) throw Invalid();
                     continue;
                 }
-                foreach (var block in body.Blocks.Reverse())
+                foreach (BehavioralFunctionBodyBlock? block in body.Blocks.Reverse())
                 {
                     token.ThrowIfCancellationRequested();
-                    var effects = orders[block.Id].Effects.Values.Where(e => e.TargetId == bank.Target.Id)
+                    BehavioralMemoryOperation[] effects = orders[block.Id].Effects.Values.Where(e => e.TargetId == bank.Target.Id)
                         .OrderByDescending(e => e.Order).ToArray();
-                    var image = bank.Registers.ToArray();
+                    string[] image = bank.Registers.ToArray();
                     if (effects.Any(e => e is BehavioralMemoryWriteOperation))
                         for (int i = 0; i < image.Length; i++)
                         {
@@ -483,8 +483,8 @@ internal static partial class TransactionFsmMaterializer
                             image[i] = mux.WhenTrue;
                             next[i] = mux.WhenFalse;
                         }
-                    var frame = frames[block.Id];
-                    foreach (var effect in effects)
+                    Dictionary<string, (string Wire, BehavioralScalarType Type)> frame = frames[block.Id];
+                    foreach (BehavioralMemoryOperation? effect in effects)
                     {
                         string Previous(string wire, int cell, string data)
                         {
@@ -527,8 +527,8 @@ internal static partial class TransactionFsmMaterializer
             }
         }
 
-        var contract = new HwHardwareContract(semanticId, HwModuleKind.Clocked, physical.Ports, physical.Timing, reset);
-        var module = new HwModule(moduleName, moduleName, contract.Ports, nodes.ToArray(), [], contract, origin,
+        HwHardwareContract contract = new HwHardwareContract(semanticId, HwModuleKind.Clocked, physical.Ports, physical.Timing, reset);
+        HwModule module = new HwModule(moduleName, moduleName, contract.Ports, nodes.ToArray(), [], contract, origin,
             ClockDomains: [new(clock, HwClockEdge.Rising, resetSignal)]);
         return new("hwir/v0.1", moduleName, [module],
             toolchain with { HardwareLanguageProfile = HwClockedProfiles.TransactionFsm }, []);

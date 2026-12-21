@@ -38,7 +38,7 @@ internal static class TemporalAllocation
         bool mixedArithmetic = opcode == SharedArithmetic;
         bool Matches(string operation) => mixedLogic ? operation is "and" or "or"
             : mixedArithmetic ? operation is "add" or "sub" : operation == opcode;
-        var selected = module.Nodes.OfType<HwOperationNode>()
+        HwOperationNode[] selected = module.Nodes.OfType<HwOperationNode>()
             .Where(node => Matches(node.Opcode))
             .OrderBy(node => node.Id, StringComparer.Ordinal).ToArray();
         if ((mixedLogic || mixedArithmetic) && selected.Select(op => op.Opcode).Distinct().Count() != 2)
@@ -48,14 +48,14 @@ internal static class TemporalAllocation
         if (selected.Any(node => node.Operands.Count != 2 || node.Overflow != HwOverflowMode.Wrap ||
                 node.Faults != HwFaultSemantics.None || node.ResultType is null))
             throw new InvalidDataException("Temporal allocation supports only binary, wrapping, no-fault operations.");
-        var commonType = selected[0].ResultType;
+        HwBitVectorType commonType = selected[0].ResultType;
         if (selected.Any(node => node.ResultType != commonType))
             throw new InvalidDataException("Temporal allocation operations must have an identical result type.");
 
-        var nodes = module.Nodes.ToDictionary(node => node.Id, StringComparer.Ordinal);
-        var ports = module.Ports.ToDictionary(port => port.Name, StringComparer.Ordinal);
-        var drivers = new Dictionary<string, string[]>(StringComparer.Ordinal);
-        foreach (var node in module.Nodes)
+        Dictionary<string, HwNode> nodes = module.Nodes.ToDictionary(node => node.Id, StringComparer.Ordinal);
+        Dictionary<string, HwPortContract> ports = module.Ports.ToDictionary(port => port.Name, StringComparer.Ordinal);
+        Dictionary<string, string[]> drivers = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        foreach (HwNode node in module.Nodes)
         {
             token.ThrowIfCancellationRequested();
             drivers[node.Id] = node switch
@@ -71,7 +71,7 @@ internal static class TemporalAllocation
             };
         }
 
-        foreach (var operation in selected)
+        foreach (HwOperationNode? operation in selected)
         {
             token.ThrowIfCancellationRequested();
             if (operation.Operands.Any(operand => SignalType(operand) != commonType))
@@ -81,24 +81,24 @@ internal static class TemporalAllocation
         // Each bit denotes one of the at most 16 selected operations. Memoize
         // shared cones across issues, cutting at register Q. Explicit exit
         // frames keep deep combinational paths off the process call stack.
-        var bits = selected.Select((op, i) => (op.Id, Bit: 1 << i))
+        Dictionary<string, int> bits = selected.Select((op, i) => (op.Id, Bit: 1 << i))
             .ToDictionary(pair => pair.Id, pair => pair.Bit, StringComparer.Ordinal);
-        var masks = new Dictionary<string, int>(StringComparer.Ordinal);
-        var active = new HashSet<string>(StringComparer.Ordinal);
-        var pending = new Stack<(string Signal, bool Exit)>();
-        var dependencies = new Dictionary<string, string[]>(StringComparer.Ordinal);
-        foreach (var operation in selected)
+        Dictionary<string, int> masks = new Dictionary<string, int>(StringComparer.Ordinal);
+        HashSet<string> active = new HashSet<string>(StringComparer.Ordinal);
+        Stack<(string Signal, bool Exit)> pending = new Stack<(string Signal, bool Exit)>();
+        Dictionary<string, string[]> dependencies = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        foreach (HwOperationNode? operation in selected)
         {
             pending.Push((operation.Id, false));
-            while (pending.TryPop(out var frame))
+            while (pending.TryPop(out (string Signal, bool Exit) frame))
             {
                 token.ThrowIfCancellationRequested();
                 string signal = frame.Signal;
-                if (masks.ContainsKey(signal) || !drivers.TryGetValue(signal, out var inputs)) continue;
+                if (masks.ContainsKey(signal) || !drivers.TryGetValue(signal, out string[]? inputs)) continue;
                 if (frame.Exit)
                 {
                     int mask = bits.GetValueOrDefault(signal);
-                    foreach (var input in inputs) mask |= masks.GetValueOrDefault(input);
+                    foreach (string input in inputs) mask |= masks.GetValueOrDefault(input);
                     masks.Add(signal, mask);
                     active.Remove(signal);
                     continue;
@@ -106,19 +106,19 @@ internal static class TemporalAllocation
                 if (!active.Add(signal))
                     throw new InvalidDataException("Temporal allocation found a combinational dependency cycle.");
                 pending.Push((signal, true));
-                foreach (var input in inputs) pending.Push((input, false));
+                foreach (string input in inputs) pending.Push((input, false));
             }
             int parents = masks[operation.Id] & ~bits[operation.Id];
             dependencies.Add(operation.Id, [.. bits.Where(pair => (parents & pair.Value) != 0).Select(pair => pair.Key)]);
         }
 
-        var remaining = selected.Select(node => node.Id).ToHashSet(StringComparer.Ordinal);
+        HashSet<string> remaining = selected.Select(node => node.Id).ToHashSet(StringComparer.Ordinal);
         int period = selected.Length + 2;
-        var calendar = new FunctionalUnitReservation.Calendar(period);
-        var slot = new ResourceDescriptor(SlotUnit.ResourceId, ResourceKind.FunctionalUnit,
+        FunctionalUnitReservation.Calendar calendar = new FunctionalUnitReservation.Calendar(period);
+        ResourceDescriptor slot = new ResourceDescriptor(SlotUnit.ResourceId, ResourceKind.FunctionalUnit,
             ResourceTimeDomain.EnabledCycles, SlotUnit.ResourceId, SlotUnit.Capacity);
-        var ready = new Dictionary<string, int>(StringComparer.Ordinal);
-        var ordered = ImmutableArray.CreateBuilder<HwOperationNode>(selected.Length);
+        Dictionary<string, int> ready = new Dictionary<string, int>(StringComparer.Ordinal);
+        ImmutableArray<HwOperationNode>.Builder ordered = ImmutableArray.CreateBuilder<HwOperationNode>(selected.Length);
         while (remaining.Count != 0)
         {
             token.ThrowIfCancellationRequested();
@@ -135,7 +135,7 @@ internal static class TemporalAllocation
         }
         // Modular subtraction is ~(~a + b). OR is ~(~a & ~b).
         // Both identities use exactly the admitted width, including signed wrap.
-        var bindings = ordered.Select((op, index) =>
+        ImmutableArray<TemporalBinding> bindings = ordered.Select((op, index) =>
         {
             bool invert = mixedLogic && op.Opcode == "or" || mixedArithmetic && op.Opcode == "sub";
             string slot = $"cw_slot_{index + 1}";
@@ -151,7 +151,7 @@ internal static class TemporalAllocation
 
         HwBitVectorType? SignalType(string id)
         {
-            if (nodes.TryGetValue(id, out var node))
+            if (nodes.TryGetValue(id, out HwNode? node))
                 return node switch
                 {
                     HwOperationNode op => op.ResultType,
@@ -164,7 +164,7 @@ internal static class TemporalAllocation
                     HwChannelNode channel => channel.PayloadType,
                     _ => null
                 };
-            return ports.TryGetValue(id, out var port) ? port.Type : null;
+            return ports.TryGetValue(id, out HwPortContract? port) ? port.Type : null;
         }
     }
 }

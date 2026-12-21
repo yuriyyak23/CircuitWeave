@@ -1,6 +1,7 @@
 using CircuitWeave.Frontend;
 using CircuitWeave.HWIR;
 using CircuitWeave.Orchestration;
+using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text.Json;
 
@@ -21,9 +22,9 @@ internal static class CSharpHlsOpenRamVariantsCommand
             path = Path.GetFullPath(path);
             string workspace = Path.GetDirectoryName(path)!;
             byte[] manifest = ReadPinned(path, pin, 8 * 1024 * 1024);
-            using var document = Parse(manifest);
-            var set = document.RootElement;
-            var (request, snapshot, bir, checkpoint, comparisons) = Validate(workspace, set, compare, default);
+            using JsonDocument document = Parse(manifest);
+            JsonElement set = document.RootElement;
+            (string? request, string? snapshot, string? bir, string? checkpoint, List<ComparisonRow>? comparisons) = Validate(workspace, set, compare, default);
             if (compare)
             {
                 Console.WriteLine(JsonSerializer.Serialize(new
@@ -55,7 +56,7 @@ internal static class CSharpHlsOpenRamVariantsCommand
     internal static void ValidatePending(string path, byte[] manifest, CancellationToken token)
     {
         Require(manifest.Length <= 8 * 1024 * 1024);
-        using var document = Parse(manifest);
+        using JsonDocument document = Parse(manifest);
         Require(Text(document.RootElement, "schema") == CurrentSchema);
         Validate(Path.GetDirectoryName(path)!, document.RootElement, true, token);
     }
@@ -71,8 +72,8 @@ internal static class CSharpHlsOpenRamVariantsCommand
             Text(set, "publication") == "Committed" && Text(set, "status") == "CandidateOnly");
         string request = Pin(set, "requestSha256"), snapshot = Pin(set, "snapshotSha256");
         string generation = Path.Combine(workspace, $"ram-set-{set.GetProperty("invocation").GetGuid():N}");
-        var variants = set.GetProperty("variants").EnumerateArray().ToArray();
-        var publications = set.GetProperty("publications").EnumerateArray().ToArray();
+        JsonElement[] variants = set.GetProperty("variants").EnumerateArray().ToArray();
+        JsonElement[] publications = set.GetProperty("publications").EnumerateArray().ToArray();
         RamCapacitySearch? search = current && set.GetProperty("capacitySearch") is { ValueKind: not JsonValueKind.Null } range
             ? Read<RamCapacitySearch>(range) : null;
         string[] capacities = current || explicitList
@@ -87,9 +88,9 @@ internal static class CSharpHlsOpenRamVariantsCommand
                 Require(set.TryGetProperty("infeasible", out _));
         }
         if (current) Require(Text(set, "verification") == "NotRun");
-        if (current && set.TryGetProperty("infeasible", out var refusals))
+        if (current && set.TryGetProperty("infeasible", out JsonElement refusals))
         {
-            var rejected = Read<RamInfeasibleSelection[]>(refusals);
+            RamInfeasibleSelection[] rejected = Read<RamInfeasibleSelection[]>(refusals);
             Require(rejected.All(r => r is { Required: null, Available: null, IsLowerBound: false } && !string.IsNullOrWhiteSpace(r.Reason)) &&
                 rejected.Select(r => r.Selection).SequenceEqual(
                     search?.Policies().Except(capacities, StringComparer.Ordinal) ?? []));
@@ -97,17 +98,17 @@ internal static class CSharpHlsOpenRamVariantsCommand
         string[] selections = current || explicitList || singleCapacity || fixedCapacity
             ? HardwareCompiler.RamVariantSelections(capacities, allowEmpty: search is not null).ToArray()
             : ["dedicated", "add,mul", "mul3"];
-        var stagePins = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> stagePins = new HashSet<string>(StringComparer.Ordinal);
         Require(variants.Length == selections.Length && publications.Length == selections.Length);
         string bir = Pin(variants[0], "birSha256"), checkpoint = Pin(variants[0], "birCheckpointSha256");
         JsonElement? commonLoop = null;
-        var comparisons = new List<ComparisonRow>(selections.Length);
+        List<ComparisonRow> comparisons = new List<ComparisonRow>(selections.Length);
         for (int i = 0; i < selections.Length; i++)
         {
             token.ThrowIfCancellationRequested();
             string selection = selections[i];
-            var variant = variants[i];
-            var publication = publications[i];
+            JsonElement variant = variants[i];
+            JsonElement publication = publications[i];
             Require(Text(variant, "selection") == selection && Pin(variant, "birSha256") == bir &&
                 Pin(variant, "birCheckpointSha256") == checkpoint);
             string hwir = Pin(variant, "hwirSha256"), rtl = Pin(variant, "rtlSha256");
@@ -125,32 +126,32 @@ internal static class CSharpHlsOpenRamVariantsCommand
             Bind(publication, request, snapshot, hwir, rtl, checkRtl: false);
             foreach (string key in new[] { "companionSha256", "producerImageSha256", "producerSourceSnapshotSha256" })
                 Require(Pin(publication, key) == Pin(set, key));
-            using var child = Parse(ReadPinned(childPath, Pin(publication, "manifestSha256"), 8 * 1024 * 1024));
-            var inventory = Inventory(child.RootElement);
-            var reported = Inventory(publication);
+            using JsonDocument child = Parse(ReadPinned(childPath, Pin(publication, "manifestSha256"), 8 * 1024 * 1024));
+            Dictionary<string, JsonElement> inventory = Inventory(child.RootElement);
+            Dictionary<string, JsonElement> reported = Inventory(publication);
             Require(inventory.Count == reported.Count);
             string prefix = "snapshots/" + Pin(publication, "studioSnapshot") + "/";
-            var evidence = new Dictionary<string, byte[]>(StringComparer.Ordinal);
-            foreach (var (id, row) in inventory)
+            Dictionary<string, byte[]> evidence = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+            foreach ((string? id, JsonElement row) in inventory)
             {
-                Require(reported.TryGetValue(id, out var reference) &&
+                Require(reported.TryGetValue(id, out JsonElement reference) &&
                     Text(row, "relativePath") == Text(reference, "relativePath") &&
                     Pin(row, "sha256") == Pin(reference, "sha256") && Length(row) == Length(reference));
-                var verified = VerifyArtifact(row);
+                byte[] verified = VerifyArtifact(row);
                 if (id is "ram-architecture-lineage" or "ram-allocation" or "ram-loop-bound" or
                     "transition-provenance" or "transition-design") evidence.Add(id, verified);
             }
             Require(Pin(inventory["transition-design"], "sha256") == hwir &&
                 Pin(inventory["transition-rtl"], "sha256") == rtl);
-            using var lineage = Artifact("ram-architecture-lineage");
-            using var allocation = Artifact("ram-allocation");
-            using var loop = Artifact("ram-loop-bound");
-            using var provenance = Artifact("transition-provenance");
-            var l = lineage.RootElement;
-            var a = allocation.RootElement;
-            var witness = loop.RootElement;
+            using JsonDocument lineage = Artifact("ram-architecture-lineage");
+            using JsonDocument allocation = Artifact("ram-allocation");
+            using JsonDocument loop = Artifact("ram-loop-bound");
+            using JsonDocument provenance = Artifact("transition-provenance");
+            JsonElement l = lineage.RootElement;
+            JsonElement a = allocation.RootElement;
+            JsonElement witness = loop.RootElement;
             string? opcode = selection == "dedicated" ? null : selection;
-            var logicalLoop = witness.GetProperty("certificate").GetProperty("loop");
+            JsonElement logicalLoop = witness.GetProperty("certificate").GetProperty("loop");
             commonLoop ??= logicalLoop.Clone();
             Require(JsonElement.DeepEquals(commonLoop.Value, logicalLoop));
             Bind(provenance.RootElement, request, snapshot, hwir, rtl);
@@ -207,31 +208,31 @@ internal static class CSharpHlsOpenRamVariantsCommand
         JsonElement certificate, byte[] hwirBytes, string request, string snapshot, string bir, string hwir,
         string rtl, CancellationToken token)
     {
-        var plan = Read<RamAllocationPlan>(allocation.GetProperty("allocation"));
-        var metrics = Read<RamArchitectureMetrics>(variant.GetProperty("metrics"));
-        var binding = Read<RamControlBinding>(certificate);
-        var measured = RamStructuralComparison.Open(selection, hwirBytes, request, snapshot, bir, hwir, rtl,
+        RamAllocationPlan plan = Read<RamAllocationPlan>(allocation.GetProperty("allocation"));
+        RamArchitectureMetrics metrics = Read<RamArchitectureMetrics>(variant.GetProperty("metrics"));
+        RamControlBinding binding = Read<RamControlBinding>(certificate);
+        RamStructuralRow measured = RamStructuralComparison.Open(selection, hwirBytes, request, snapshot, bir, hwir, rtl,
             plan, binding, token);
         Require(metrics == Read<RamArchitectureMetrics>(allocation.GetProperty("metrics")) &&
             metrics == measured.Metrics);
-        var transaction = measured.Timing;
-        var reservations = measured.UnitReservations;
-        if (allocation.TryGetProperty("unitReservations", out var publishedReservations))
+        TransactionFsmTiming transaction = measured.Timing;
+        ImmutableArray<RamUnitReservation> reservations = measured.UnitReservations;
+        if (allocation.TryGetProperty("unitReservations", out JsonElement publishedReservations))
             Require(JsonElement.DeepEquals(publishedReservations, JsonSerializer.SerializeToElement(reservations, Wire)));
-        if (allocation.TryGetProperty("channelPools", out var pools))
+        if (allocation.TryGetProperty("channelPools", out JsonElement pools))
             Require(JsonElement.DeepEquals(pools, JsonSerializer.SerializeToElement(plan.ChannelPools(), Wire)));
         int logicalBound = variant.GetProperty("logicalMaximumEnabledEdges").GetInt32();
         int physicalBound = variant.GetProperty("physicalMaximumEnabledEdges").GetInt32();
         Require(binding.Loop.MaximumEnabledEdges == logicalBound && transaction.MaximumEnabledEdges == physicalBound);
 
-        if (allocation.TryGetProperty("executionMap", out var map))
+        if (allocation.TryGetProperty("executionMap", out JsonElement map))
         {
-            var expected = new RamExecutionMapV1("circuitweave.ram-execution-map/v1",
+            RamExecutionMapV1 expected = new RamExecutionMapV1("circuitweave.ram-execution-map/v1",
                 RamExecutionState.Describe(plan), physicalBound, transaction.ClockPort, transaction.EnablePort, true);
             Require(Text(certificate, "clock") == expected.Clock && Text(certificate, "enable") == expected.Enable &&
                 JsonElement.DeepEquals(map, JsonSerializer.SerializeToElement(expected, Wire)));
         }
-        if (allocation.TryGetProperty("multiCycleUnits", out var multi))
+        if (allocation.TryGetProperty("multiCycleUnits", out JsonElement multi))
             Require(JsonElement.DeepEquals(multi, JsonSerializer.SerializeToElement(RamMultiCycleUnitV1.FromPlan(plan), Wire)));
 
         return new(measured, new
@@ -293,7 +294,7 @@ internal static class CSharpHlsOpenRamVariantsCommand
     {
         for (string? entry = path; entry is not null; entry = Path.GetDirectoryName(entry))
             Require((File.GetAttributes(entry) & FileAttributes.ReparsePoint) == 0);
-        using var stream = File.OpenRead(path);
+        using FileStream stream = File.OpenRead(path);
         Require(stream.Length > 0 && stream.Length <= maximum);
         byte[] bytes = new byte[(int)stream.Length];
         stream.ReadExactly(bytes);

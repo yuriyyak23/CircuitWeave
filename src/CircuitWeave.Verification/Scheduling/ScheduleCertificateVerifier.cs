@@ -145,12 +145,12 @@ public static class ScheduleCertificateVerifier
     public static string ComputeEnabledCyclesDigest(ScheduleProblemInput problem,
         IReadOnlyDictionary<string, ResourceDescriptor> descriptors, CancellationToken token)
     {
-        var digestInput = new StringBuilder("circuitweave.enabled-cycle-schedule/v1\n");
+        StringBuilder digestInput = new StringBuilder("circuitweave.enabled-cycle-schedule/v1\n");
         digestInput.Append(problem.ComputeDigest(token));
-        foreach (var resource in problem.Resources)
+        foreach (ScheduleResourceCapacity resource in problem.Resources)
         {
             token.ThrowIfCancellationRequested();
-            var descriptor = descriptors[resource.Id];
+            ResourceDescriptor descriptor = descriptors[resource.Id];
             digestInput.Append('\n').Append((int)descriptor.Kind).Append(':')
                 .Append((int)descriptor.TimeDomain).Append(':')
                 .Append(descriptor.BackingId.Length.ToString(CultureInfo.InvariantCulture)).Append(':')
@@ -204,7 +204,7 @@ public static class ScheduleCertificateVerifier
             if (resource is null || resource.Capacity < 1 ||
                 resource.IssueIntervalCycles is < 1 or > MaxResourceOccupancy ||
                 (!enabled && !Identity(resource.Id)) ||
-                enabled && (!descriptors!.TryGetValue(resource.Id, out var descriptor) ||
+                enabled && (!descriptors!.TryGetValue(resource.Id, out ResourceDescriptor? descriptor) ||
                     descriptor is not { IsValid: true, TimeDomain: ResourceTimeDomain.EnabledCycles } ||
                     !Identity(resource.Id) && !(descriptor.Kind == ResourceKind.FunctionalUnit && RamPoolIdentity(resource.Id)) ||
                     descriptor.ResourceId != resource.Id || descriptor.Capacity != resource.Capacity ||
@@ -281,15 +281,15 @@ public static class ScheduleCertificateVerifier
         CancellationToken token, out string? refusal)
     {
         refusal = null;
-        var occupied = new FunctionalUnitReservation.Calendar(problem.InitiationInterval);
-        var intervals = problem.Resources.ToDictionary(r => r.Id, r => r.IssueIntervalCycles, StringComparer.Ordinal);
+        FunctionalUnitReservation.Calendar occupied = new FunctionalUnitReservation.Calendar(problem.InitiationInterval);
+        Dictionary<string, int> intervals = problem.Resources.ToDictionary(r => r.Id, r => r.IssueIntervalCycles, StringComparer.Ordinal);
         foreach ((string operationId, ScheduleOperationProfile operation) in operations)
         {
             token.ThrowIfCancellationRequested();
             if (operation.RequiredResourceId is not { } resourceId) continue;
             int start = assignments[operationId].StartCycle;
             int lane = assignments[operationId].ResourceInstance!.Value;
-            var binding = new FunctionalUnitReservation(resourceId, capacities[resourceId],
+            FunctionalUnitReservation binding = new FunctionalUnitReservation(resourceId, capacities[resourceId],
                 lane, operation.ResultLatencyCycles!.Value, operation.ResourceOccupancyCycles,
                 intervals[resourceId], problem.InitiationInterval);
             if (!binding.Feasible)
@@ -297,7 +297,7 @@ public static class ScheduleCertificateVerifier
                 refusal = $"Resource '{resourceId}' instance {lane} cannot relaunch at the requested II.";
                 return false;
             }
-            var resource = descriptors is null ? new ResourceDescriptor(resourceId, ResourceKind.FunctionalUnit,
+            ResourceDescriptor resource = descriptors is null ? new ResourceDescriptor(resourceId, ResourceKind.FunctionalUnit,
                 ResourceTimeDomain.ClockCycles, resourceId, binding.Capacity) : descriptors[resourceId];
             if (!occupied.TryReserve(binding, resource, start, out long cycle, token))
             {

@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Security.Cryptography;
 using CircuitWeave.Bindings;
 using CircuitWeave.Contracts;
 using CircuitWeave.Frontend;
@@ -54,20 +55,20 @@ public sealed partial class BoundedRoslynHardwareFrontend
         string behavioralDigest = ComputeStraightLineDigest(boundary);
         string prefix = BehavioralScheduleProjectionV1.OperationPrefix(symbolDigest!, typedBodyDigest!,
             behavioralDigest);
-        var inputValues = new HashSet<string>(StringComparer.Ordinal);
-        var inputArgumentOrdinals = new Dictionary<string, int>(StringComparer.Ordinal);
-        var valueAliases = new Dictionary<string, string>(StringComparer.Ordinal);
-        var valueTypes = new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal);
-        var operationNodes = new List<BehavioralScheduleOperationV1>();
-        var knownValues = new HashSet<string>(StringComparer.Ordinal);
-        var argumentOrdinals = new HashSet<int>();
+        HashSet<string> inputValues = new HashSet<string>(StringComparer.Ordinal);
+        Dictionary<string, int> inputArgumentOrdinals = new Dictionary<string, int>(StringComparer.Ordinal);
+        Dictionary<string, string> valueAliases = new Dictionary<string, string>(StringComparer.Ordinal);
+        Dictionary<string, BehavioralScalarType> valueTypes = new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal);
+        List<BehavioralScheduleOperationV1> operationNodes = new List<BehavioralScheduleOperationV1>();
+        HashSet<string> knownValues = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<int> argumentOrdinals = new HashSet<int>();
         IReadOnlyList<BehavioralInstruction> instructions = boundary.Body.Blocks[0].Instructions;
         if (instructions.Count > 512)
             return BehavioralScheduleProjectionResult.Reject("BIR instruction count exceeds the bounded scheduling projection.");
 
         string ResolveAlias(string value)
         {
-            var visited = new HashSet<string>(StringComparer.Ordinal);
+            HashSet<string> visited = new HashSet<string>(StringComparer.Ordinal);
             while (valueAliases.TryGetValue(value, out string? next))
             {
                 if (!visited.Add(value))
@@ -161,7 +162,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
             return BehavioralScheduleProjectionResult.Reject("BIR return value is undefined.");
         resultValue = ResolveAlias(resultValue);
 
-        var projection = new BehavioralScheduleProjectionV1(boundary.ExactSymbol, symbolDigest!,
+        BehavioralScheduleProjectionV1 projection = new BehavioralScheduleProjectionV1(boundary.ExactSymbol, symbolDigest!,
             typedBodyDigest!, Array.AsReadOnly(inputValues.Order(StringComparer.Ordinal).ToArray()),
             Array.AsReadOnly(operationNodes.ToArray()), resultValue)
         {
@@ -180,8 +181,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
 
     private static string ComputeStraightLineDigest(BehavioralFunctionBoundary function)
     {
-        var block = function.Body.Blocks[0];
-        var bytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
+        BehavioralFunctionBodyBlock block = function.Body.Blocks[0];
+        byte[] bytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
         {
             Domain = "cw-straight-line-bir/v1", function.ExactSymbol, function.SemanticTextSha256,
             function.Parameters, function.Results, function.Selectors, function.Body.EffectStatus,
@@ -195,13 +196,13 @@ public sealed partial class BoundedRoslynHardwareFrontend
         });
         if (block.Instructions.All(i => i.RomWords.IsDefaultOrEmpty))
             return Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes));
-        var images = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(block.Instructions
+        byte[] images = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(block.Instructions
             .Where(i => i.Opcode == BehavioralOpcode.RomRead).Select(i => new
             {
                 i.Result, Words = i.RomWords.Select(word =>
                     word.ToString(System.Globalization.CultureInfo.InvariantCulture))
             }));
-        using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(
+        using IncrementalHash hash = System.Security.Cryptography.IncrementalHash.CreateHash(
             System.Security.Cryptography.HashAlgorithmName.SHA256);
         hash.AppendData("cw-straight-line-bir-rom/v1\n"u8);
         hash.AppendData(System.Security.Cryptography.SHA256.HashData(bytes));

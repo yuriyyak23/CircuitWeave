@@ -77,7 +77,7 @@ internal static class CSharpHlsTargetResolvedAnalyzerInventoryV1Command
             string cscSha = RequiredString(cscReference, "sha256");
             string targetSha = RequiredString(targetReference, "sha256");
             IReadOnlyDictionary<string, ReadOnlyMemory<byte>> images = ReadSameRunImages(targetBytes, manifestPath);
-            var pins = new CSharpHlsSameRunTargetInputsPinsV1(runId, manifestSha, manifestBytes.Length,
+            CSharpHlsSameRunTargetInputsPinsV1 pins = new CSharpHlsSameRunTargetInputsPinsV1(runId, manifestSha, manifestBytes.Length,
                 projectSha, projectBytes.Length, assetsSha, assetsBytes.Length, cscSha, cscBytes.Length,
                 targetSha, targetBytes.Length);
             CSharpHlsSameRunTargetInputsResultV1? sameRun;
@@ -144,7 +144,7 @@ internal static class CSharpHlsTargetResolvedAnalyzerInventoryV1Command
                 long length = item.GetProperty("byteLength").GetInt64();
                 string sha = RequireSha(RequiredString(item, "sha256"), "captured analyzer SHA-256");
                 if (!seenPaths.Add(path)) continue;
-                var pin = new CSharpHlsTargetResolvedAnalyzerInventoryV1AnalyzerPin(path, length, sha);
+                    CSharpHlsTargetResolvedAnalyzerInventoryV1AnalyzerPin pin = new CSharpHlsTargetResolvedAnalyzerInventoryV1AnalyzerPin(path, length, sha);
                 analyzerPins.Add(pin);
                 analyzerRows.Add(new { ordinal = ordinal++, fullPath = path, byteLength = length, sha256 = sha });
             }
@@ -169,7 +169,7 @@ internal static class CSharpHlsTargetResolvedAnalyzerInventoryV1Command
                 new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
             if (outputBytes.Length > 256 * 1024)
                 throw new InvalidDataException("Same-run target inventory exceeds 256 KiB.");
-            var expectedPins = new CSharpHlsTargetResolvedAnalyzerInventoryV1Pins(runId, manifestSha,
+            CSharpHlsTargetResolvedAnalyzerInventoryV1Pins expectedPins = new CSharpHlsTargetResolvedAnalyzerInventoryV1Pins(runId, manifestSha,
                 projectSha, assetsSha, sdkVersion, targetFramework, configuration);
             if (!CSharpHlsTargetResolvedAnalyzerInventoryV1DiagnosticReader.TryRead(outputBytes, Sha(outputBytes),
                     expectedPins, analyzerPins, out _, out string readerError))

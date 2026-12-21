@@ -125,7 +125,7 @@ public static class CSharpHlsNodeBuildEvidenceV2Reader
             foreach (string stagedPath in retainedArtifactBytes.Keys)
                 if (!artifactPins.ContainsKey(stagedPath)) throw new InvalidDataException("Unexpected staged artifact bytes: " + stagedPath + ".");
 
-            var usedArtifacts = new HashSet<string>(StringComparer.Ordinal);
+            HashSet<string> usedArtifacts = new HashSet<string>(StringComparer.Ordinal);
             ArtifactReference argvRef = ReadArtifactReference(invocation.GetProperty("argvArtifact"), artifactPins, retainedArtifactBytes, usedArtifacts, "argv artifact");
             ArtifactReference expandedArgvRef = ReadArtifactReference(invocation.GetProperty("expandedArgvArtifact"), artifactPins, retainedArtifactBytes, usedArtifacts, "expanded argv artifact");
             ArtifactReference responseRef = ReadResponseArtifact(invocation.GetProperty("responseArtifact"), artifactPins, retainedArtifactBytes, usedArtifacts);
@@ -221,12 +221,12 @@ public static class CSharpHlsNodeBuildEvidenceV2Reader
     private static Dictionary<string, CSharpHlsNodeBuildEvidenceV2ArtifactPin> ReadRetainedArtifactPins(JsonElement element)
     {
         if (element.ValueKind != JsonValueKind.Array || element.GetArrayLength() is < 3 or > MaxRows) throw new InvalidDataException("Invalid retained artifact list.");
-        var pins = new Dictionary<string, CSharpHlsNodeBuildEvidenceV2ArtifactPin>(StringComparer.Ordinal);
+        Dictionary<string, CSharpHlsNodeBuildEvidenceV2ArtifactPin> pins = new Dictionary<string, CSharpHlsNodeBuildEvidenceV2ArtifactPin>(StringComparer.Ordinal);
         foreach (JsonElement row in element.EnumerateArray())
         {
             Object(row, "stagedPath", "sha256", "byteLength");
             string stagedPath = SafeRelativePath(Text(row, "stagedPath", 4096));
-            var pin = new CSharpHlsNodeBuildEvidenceV2ArtifactPin(Text(row, "sha256", 64), Integer(row, "byteLength", 1, MaxArtifactBytes));
+            CSharpHlsNodeBuildEvidenceV2ArtifactPin pin = new CSharpHlsNodeBuildEvidenceV2ArtifactPin(Text(row, "sha256", 64), Integer(row, "byteLength", 1, MaxArtifactBytes));
             if (!IsSha(pin.Sha256) || !pins.TryAdd(stagedPath, pin)) throw new InvalidDataException("Invalid or duplicate retained artifact row.");
         }
         return pins;
@@ -239,8 +239,8 @@ public static class CSharpHlsNodeBuildEvidenceV2Reader
         if (rows.ValueKind != JsonValueKind.Array || rows.GetArrayLength() > MaxRows) throw new InvalidDataException("Invalid bounded rows: " + name + ".");
         string[] expected = expectedPaths?.ToArray() ?? [];
         if (expectedPaths is not null && rows.GetArrayLength() != expected.Length) throw new InvalidDataException("Csc response and final compiler input counts differ for " + name + ".");
-        var seenPaths = new HashSet<string>(StringComparer.Ordinal);
-        var seenStagedPaths = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> seenPaths = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> seenStagedPaths = new HashSet<string>(StringComparer.Ordinal);
         int index = 0;
         foreach (JsonElement row in rows.EnumerateArray())
         {
@@ -279,7 +279,7 @@ public static class CSharpHlsNodeBuildEvidenceV2Reader
     {
         JsonElement map = Get(parent, name);
         if (map.ValueKind != JsonValueKind.Object || map.EnumerateObject().Count() > MaxRows) throw new InvalidDataException("Invalid bounded map: " + name + ".");
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);
         int count = 0;
         foreach (JsonProperty property in map.EnumerateObject())
         {
@@ -457,8 +457,8 @@ public static class CSharpHlsNodeBuildEvidenceV2Reader
     private static void Object(JsonElement element, params string[] names)
     {
         if (element.ValueKind != JsonValueKind.Object) throw new InvalidDataException("Expected object.");
-        var allowed = new HashSet<string>(names, StringComparer.Ordinal);
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> allowed = new HashSet<string>(names, StringComparer.Ordinal);
+        HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (JsonProperty property in element.EnumerateObject()) if (!allowed.Contains(property.Name) || !seen.Add(property.Name)) throw new InvalidDataException("Unknown or duplicate property: " + property.Name + ".");
         if (seen.Count != allowed.Count) throw new InvalidDataException("Missing required object property.");
     }
@@ -466,7 +466,7 @@ public static class CSharpHlsNodeBuildEvidenceV2Reader
     {
         if (element.ValueKind == JsonValueKind.Object)
         {
-            var names = new HashSet<string>(StringComparer.Ordinal);
+            HashSet<string> names = new HashSet<string>(StringComparer.Ordinal);
             foreach (JsonProperty property in element.EnumerateObject())
             {
                 if (!names.Add(property.Name)) throw new InvalidDataException("Duplicate JSON property: " + property.Name + ".");

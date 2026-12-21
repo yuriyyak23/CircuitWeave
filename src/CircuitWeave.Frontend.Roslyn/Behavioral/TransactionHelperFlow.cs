@@ -39,7 +39,7 @@ internal sealed class TransactionHelperFlow
             for (int i = start; i < graph.Steps.Length; i++)
             {
                 token.ThrowIfCancellationRequested();
-                var (op, fork) = graph.Steps[i];
+                (IOperation? op, Split? fork) = graph.Steps[i];
                 T result = fork is null ? leaf(op, level) :
                     split(fork.Branch, level, () => Walk(fork.TruePath, level + 1, 0),
                         () => Walk(fork.FalsePath, level + 1, 0));
@@ -158,10 +158,10 @@ internal sealed class TransactionHelperFlow
         }
 
         int remaining = expansionBudget;
-        var boundWhiles = new HashSet<IWhileLoopOperation>(ReferenceEqualityComparer.Instance);
+        HashSet<IWhileLoopOperation> boundWhiles = new HashSet<IWhileLoopOperation>(ReferenceEqualityComparer.Instance);
         // A nested loop may compare directly against a read-only enclosing
         // counter. Its envelope sizes the guarded plan, never the actual trip count.
-        var ranges = new Dictionary<ILocalSymbol, (ILoopOperation Owner, int Min, int Max)>(
+        Dictionary<ILocalSymbol, (ILoopOperation Owner, int Min, int Max)> ranges = new Dictionary<ILocalSymbol, (ILoopOperation Owner, int Min, int Max)>(
             SymbolEqualityComparer.Default);
         void Register(ILoopOperation loop, ILocalSymbol counter, int lower, int exclusive)
         {
@@ -171,18 +171,18 @@ internal sealed class TransactionHelperFlow
         int? OuterLimit(IOperation bound, bool descending)
         {
             if (bound is not ILocalReferenceOperation local ||
-                !ranges.TryGetValue(local.Local, out var range)) return null;
-            for (var parent = bound.Parent; parent is not null; parent = parent.Parent)
+                !ranges.TryGetValue(local.Local, out (ILoopOperation Owner, int Min, int Max) range)) return null;
+            for (IOperation? parent = bound.Parent; parent is not null; parent = parent.Parent)
                 if (ReferenceEquals(parent, range.Owner.Body))
                     return descending ? range.Min : range.Max;
             return null;
         }
-        var tripCounts = new Dictionary<IForLoopOperation, (int Trips, bool Runtime)>(ReferenceEqualityComparer.Instance);
+        Dictionary<IForLoopOperation, (int Trips, bool Runtime)> tripCounts = new Dictionary<IForLoopOperation, (int Trips, bool Runtime)>(ReferenceEqualityComparer.Instance);
         // Expand only a proved induction variable. Both projections see the
         // same declaration, body and increment sites in source evaluation order.
         int TripCount(IForLoopOperation loop, out bool runtime)
         {
-            if (tripCounts.TryGetValue(loop, out var cached))
+            if (tripCounts.TryGetValue(loop, out (int Trips, bool Runtime) cached))
             {
                 runtime = cached.Runtime;
                 return cached.Trips;
@@ -196,7 +196,7 @@ internal sealed class TransactionHelperFlow
                 throw new InvalidDataException("Expected a bounded int helper induction.");
             int stride = HelperStride(advance, init.Symbol);
             bool descending = stride < 0;
-            var (bound, inclusive) = ResolveComparison(condition, init.Symbol, stride);
+            (IOperation? bound, bool inclusive) = ResolveComparison(condition, init.Symbol, stride);
             // A promoted or masked formal bounds the trip count only while its value is
             // invariant across iterations. By-value parameters can be assigned.
             runtime = !bound.ConstantValue.HasValue;
@@ -211,11 +211,11 @@ internal sealed class TransactionHelperFlow
                 _ when TransactionFsmBir.FormalRange(bound) is { } range => descending ? range.Minimum : range.Maximum,
                 _ => throw new InvalidDataException("Unproved helper loop upper bound.")
             };
-            var (trips, lower, upper) = ProveRange(first, end, stride, inclusive);
-            var boundParameter = runtime && bound is not ILocalReferenceOperation
+            (int trips, int lower, int upper) = ProveRange(first, end, stride, inclusive);
+            IParameterSymbol? boundParameter = runtime && bound is not ILocalReferenceOperation
                 ? bound.DescendantsAndSelf().OfType<IParameterReferenceOperation>().Single().Parameter
                 : null;
-            foreach (var op in loop.Body.DescendantsAndSelf())
+            foreach (IOperation op in loop.Body.DescendantsAndSelf())
             {
                 token.ThrowIfCancellationRequested();
                 if (runtime && op is IParameterReferenceOperation parameter &&
@@ -241,14 +241,14 @@ internal sealed class TransactionHelperFlow
                 // Preserve the initializer and latch. Runtime trips are predicated
                 // through the same joins as ordinary conditional helper effects.
                 int nesting = 1;
-                for (var parent = loopWhile.Parent; parent is not null; parent = parent.Parent)
+                for (IOperation? parent = loopWhile.Parent; parent is not null; parent = parent.Parent)
                     if (parent is ILoopOperation && ++nesting > 64)
                         throw new InvalidDataException("Helper loop nesting exceeds the control depth budget.");
                 if (!loopWhile.ConditionIsTop || loopWhile.ConditionIsUntil ||
                     loopWhile.Condition is not IBinaryOperation { OperatorMethod: null, IsLifted: false } condition ||
                     loopWhile.Parent is not IBlockOperation parentBlock)
                     throw new InvalidDataException("Expected a bounded pre-test helper loop.");
-                var siblings = parentBlock.Operations;
+                ImmutableArray<IOperation> siblings = parentBlock.Operations;
                 int position = -1;
                 for (int j = 0; j < siblings.Length; j++)
                     if (ReferenceEquals(siblings[j], loopWhile)) { position = j; break; }
@@ -257,12 +257,12 @@ internal sealed class TransactionHelperFlow
                     init.Symbol is not { RefKind: RefKind.None, Type.SpecialType: SpecialType.System_Int32 } local ||
                     init.Initializer?.Value.ConstantValue is not { HasValue: true, Value: int first })
                     throw new InvalidDataException("While induction requires an adjacent local initializer.");
-                var bodyOps = loopWhile.Body is IBlockOperation block
+                ImmutableArray<IOperation> bodyOps = loopWhile.Body is IBlockOperation block
                     ? block.Operations : ImmutableArray.Create(loopWhile.Body);
                 if (bodyOps.IsEmpty) throw new InvalidDataException("Missing while latch.");
-                var latch = bodyOps[^1] is IExpressionStatementOperation statement ? statement.Operation : bodyOps[^1];
+                IOperation latch = bodyOps[^1] is IExpressionStatementOperation statement ? statement.Operation : bodyOps[^1];
                 int stride = HelperStride(latch, local);
-                var (bound, inclusive) = ResolveComparison(condition, local, stride);
+                (IOperation? bound, bool inclusive) = ResolveComparison(condition, local, stride);
                 bool ascending = stride > 0, descending = stride < 0;
                 bool runtimeBound = !bound.ConstantValue.HasValue;
                 int limit = bound switch
@@ -280,17 +280,17 @@ internal sealed class TransactionHelperFlow
                     throw new InvalidDataException("While counter escapes its proved range.");
                 if (runtimeBound && bound is not ILocalReferenceOperation)
                 {
-                    var parameter = bound.DescendantsAndSelf().OfType<IParameterReferenceOperation>().Single().Parameter;
-                    foreach (var use in loopWhile.Body.DescendantsAndSelf().OfType<IParameterReferenceOperation>())
+                    IParameterSymbol parameter = bound.DescendantsAndSelf().OfType<IParameterReferenceOperation>().Single().Parameter;
+                    foreach (IParameterReferenceOperation use in loopWhile.Body.DescendantsAndSelf().OfType<IParameterReferenceOperation>())
                     {
                         token.ThrowIfCancellationRequested();
                         if (SymbolEqualityComparer.Default.Equals(use.Parameter, parameter) && !ReadOnlyUse(use))
                             throw new InvalidDataException("While limit is not invariant.");
                     }
                 }
-                var (trips, lower, upper) = ProveRange(first, limit, stride, inclusive);
+                (int trips, int lower, int upper) = ProveRange(first, limit, stride, inclusive);
                 for (int j = 0; j < bodyOps.Length - 1; j++)
-                    foreach (var use in bodyOps[j].DescendantsAndSelf().OfType<ILocalReferenceOperation>())
+                    foreach (ILocalReferenceOperation use in bodyOps[j].DescendantsAndSelf().OfType<ILocalReferenceOperation>())
                     {
                         token.ThrowIfCancellationRequested();
                         if (SymbolEqualityComparer.Default.Equals(use.Local, local) && !ReadOnlyUse(use))
@@ -300,30 +300,30 @@ internal sealed class TransactionHelperFlow
                 for (long j = 0; j < trips; j++)
                 {
                     if (runtimeBound) yield return loopWhile;
-                    else foreach (var item in Flatten(loopWhile.Body)) yield return item;
+                    else foreach (IOperation item in Flatten(loopWhile.Body)) yield return item;
                 }
                 yield break;
             }
             if (op is IForLoopOperation loop)
             {
                 int nesting = 1;
-                for (var parent = loop.Parent; parent is not null; parent = parent.Parent)
+                for (IOperation? parent = loop.Parent; parent is not null; parent = parent.Parent)
                     if (parent is ILoopOperation && ++nesting > 64)
                         throw new InvalidDataException("Helper loop nesting exceeds the control depth budget.");
                 int trips = TripCount(loop, out bool runtime);
-                foreach (var init in Flatten(loop.Before[0])) yield return init;
+                foreach (IOperation init in Flatten(loop.Before[0])) yield return init;
                 for (int i = 0; i < trips; i++)
                 {
                     if (runtime) yield return loop;
-                    else foreach (var item in Flatten(loop.Body)) yield return item;
-                    foreach (var item in Flatten(loop.AtLoopBottom[0])) yield return item;
+                    else foreach (IOperation item in Flatten(loop.Body)) yield return item;
+                    foreach (IOperation item in Flatten(loop.AtLoopBottom[0])) yield return item;
                 }
                 yield break;
             }
             if (op is IBlockOperation or IVariableDeclarationGroupOperation or IVariableDeclarationOperation)
             {
-                foreach (var child in op.ChildOperations)
-                foreach (var item in Flatten(child)) yield return item;
+                foreach (IOperation child in op.ChildOperations)
+                foreach (IOperation item in Flatten(child)) yield return item;
             }
             else yield return op is IExpressionStatementOperation expr ? expr.Operation : op;
         }
@@ -331,9 +331,9 @@ internal sealed class TransactionHelperFlow
         TransactionHelperFlow Plan(IEnumerable<IOperation> statements, int depth)
         {
             if (depth > 64) throw new InvalidDataException("Transaction helper control exceeds the nesting limit.");
-            var steps = ImmutableArray.CreateBuilder<(IOperation, Split?)>();
+            ImmutableArray<(IOperation, Split?)>.Builder steps = ImmutableArray.CreateBuilder<(IOperation, Split?)>();
             bool canFallThrough = true;
-            foreach (var op in statements.SelectMany(Flatten))
+            foreach (IOperation? op in statements.SelectMany(Flatten))
             {
                 token.ThrowIfCancellationRequested();
                 if (--remaining < 0) throw new InvalidDataException("Cyclic helper expansion budget exceeded.");
@@ -360,8 +360,8 @@ internal sealed class TransactionHelperFlow
                     throw new InvalidDataException("Unsupported transaction helper control transfer.");
                 if (op is IConditionalOperation { WhenTrue: { } yes } branch)
                 {
-                    var left = Plan([yes], depth + 1);
-                    var right = Plan(branch.WhenFalse is { } no ? [no] : [], depth + 1);
+                    TransactionHelperFlow left = Plan([yes], depth + 1);
+                    TransactionHelperFlow right = Plan(branch.WhenFalse is { } no ? [no] : [], depth + 1);
                     steps.Add((op, new Split(branch, left, right)));
                     canFallThrough = left.CanFallThrough || right.CanFallThrough;
                     if (!canFallThrough) break;
@@ -386,7 +386,7 @@ internal sealed class TransactionInvocationPath
 
     internal IDisposable Enter(IInvocationOperation call)
     {
-        var frame = new Frame(this, path);
+        Frame frame = new Frame(this, path);
         path = Site(path, call.Syntax);
         return frame;
     }
@@ -409,13 +409,13 @@ internal sealed class TransactionInvocationPath
         // AccessId binds either the root symbol or its nested invocation path.
         // Retained SSA can verify the site shape and the exact per-bank ordinal
         // without recovering Roslyn objects or claiming fresh source evidence.
-        var parts = source.Split('/', 4);
+        string[] parts = source.Split('/', 4);
         return parts.Length == 4 && parts[0].Length == "mem_write_".Length + 64 &&
             parts[0].StartsWith("mem_write_", StringComparison.Ordinal) &&
             parts[0]["mem_write_".Length..].All(char.IsAsciiHexDigit) &&
             parts[1] == block && parts[2] == sequence.ToString(System.Globalization.CultureInfo.InvariantCulture) &&
             int.TryParse(parts[3], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture,
-                out var spanStart) && parts[3] == spanStart.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                out int spanStart) && parts[3] == spanStart.ToString(System.Globalization.CultureInfo.InvariantCulture);
     }
 
     internal string AccessId(string symbol, string block, int sequence, IOperation element)

@@ -34,14 +34,14 @@ public sealed record CSharpHlsPackedTransitionV1(string Schema, string ModuleNam
         PinnedRoslynCandidateInputs inputs)
     {
         if (payload.Length is < 1 or > 65536) throw new InvalidDataException("Invalid packed transition size.");
-        var contract = JsonSerializer.Deserialize<CSharpHlsPackedTransitionV1>(payload, Wire)
+        CSharpHlsPackedTransitionV1 contract = JsonSerializer.Deserialize<CSharpHlsPackedTransitionV1>(payload, Wire)
             ?? throw new InvalidDataException("Empty packed transition.");
-        var selection = contract.Selection;
-        var root = request.Root;
-        var intent = request.Intent;
+        PackedStateSelectionV1 selection = contract.Selection;
+        CSharpHlsRootSelectorV1 root = request.Root;
+        CSharpHlsIntentV1 intent = request.Intent;
         static bool Name(string? s) => s is { Length: > 0 and <= 128 } &&
             (char.IsAsciiLetter(s[0]) || s[0] == '_') && s.All(c => char.IsAsciiLetterOrDigit(c) || c == '_');
-        var names = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> names = new HashSet<string>(StringComparer.Ordinal);
         bool Reserve(string s) => Name(s) && names.Add(s);
         bool objectState = contract.Schema == ObjectStateSchema;
         if (contract.Schema is not (ContractSchema or "circuitweave.packed-transition/v2" or ObjectStateSchema) || !Name(contract.ModuleName) ||
@@ -67,22 +67,22 @@ public sealed record CSharpHlsPackedTransitionV1(string Schema, string ModuleNam
             intent.ResultWidth != selection.PackedWidth || intent.Signedness != "unsigned" ||
             intent.Overflow != "wrap" || intent.LatencyCycles != 1 || intent.InitiationInterval != 1)
             throw new InvalidDataException("Packed-state layout, signature, controls or source pin are invalid.");
-        var parameters = root.ParameterTypes.ToArray();
+        string[] parameters = root.ParameterTypes.ToArray();
         if (!objectState) parameters[selection.StateOrdinal] += "@";
         string id = $"M:{root.MetadataType}.{root.Member}({string.Join(",", parameters)})";
         if (selection.MethodDocumentationId != id || id.Length > 2048)
             throw new InvalidDataException("Packed-state method does not match its exact parameter signature.");
-        var enables = new HashSet<string>(StringComparer.Ordinal) { contract.EnablePort };
-        var occupied = new bool[selection.PackedWidth];
-        foreach (var field in selection.Fields)
+        HashSet<string> enables = new HashSet<string>(StringComparer.Ordinal) { contract.EnablePort };
+        bool[] occupied = new bool[selection.PackedWidth];
+        foreach (PackedStateSliceV1? field in selection.Fields)
         {
             if (field is null || string.IsNullOrEmpty(field.FieldName) ||
                 field.Width is < 1 or > 64 || field.LeastSignificantBit < 0 ||
                 field.LeastSignificantBit > occupied.Length - field.Width ||
                 !field.FieldName.Split('.').All(Name) || !Reserve(field.PhysicalName) ||
-                !contract.OutputPorts.TryGetValue(field.FieldName, out var output) || !Reserve(output))
+                !contract.OutputPorts.TryGetValue(field.FieldName, out string? output) || !Reserve(output))
                 throw new InvalidDataException("Every packed field needs one distinct output.");
-            var slice = occupied.AsSpan(field.LeastSignificantBit, field.Width);
+            Span<bool> slice = occupied.AsSpan(field.LeastSignificantBit, field.Width);
             if (slice.Contains(true)) throw new InvalidDataException("Packed state fields overlap.");
             slice.Fill(true);
             if (contract.RegisterControls is null)
@@ -90,7 +90,7 @@ public sealed record CSharpHlsPackedTransitionV1(string Schema, string ModuleNam
                 if (field.Width != contract.ResetBits!.Length)
                     throw new InvalidDataException("Shared reset bits must match each field width.");
             }
-            else if (!contract.RegisterControls.TryGetValue(field.FieldName, out var control) ||
+            else if (!contract.RegisterControls.TryGetValue(field.FieldName, out HwPackedRegisterControl? control) ||
                      control is null || !Bits(control.ResetBits) || field.Width != control.ResetBits.Length ||
                      (control.EnablePort is { } signal && enables.Add(signal) && !Reserve(signal)))
                 throw new InvalidDataException("Each register requires reset bits of its exact width and an optional enable name.");

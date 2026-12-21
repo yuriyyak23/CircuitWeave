@@ -160,7 +160,7 @@ public static class PrototypeLinuxRtlCandidateReceiptReaderV2
                 !provenanceGaps.SequenceEqual(expectedPins.ProvenanceGaps, StringComparer.Ordinal))
                 throw new ReceiptRefusal("Receipt fields differ from independent expected pins.");
 
-            var parsed = new PrototypeLinuxRtlCandidateReceiptParsedV2(runId, requestSha,
+            PrototypeLinuxRtlCandidateReceiptParsedV2 parsed = new PrototypeLinuxRtlCandidateReceiptParsedV2(runId, requestSha,
                 invocationSha, sourceSha, symbolSha, mlirSha, mlirBytes, archiveSha, emitterSha,
                 bubblewrapSha, launcherSha, outputFile, outputSha, outputBytes, stdoutSha,
                 stderrSha, exitCode, cgroupPath, cpuMax, memoryMax, pidsMax, memorySwapMax,

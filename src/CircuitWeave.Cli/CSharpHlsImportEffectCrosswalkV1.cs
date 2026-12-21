@@ -58,7 +58,7 @@ internal static class CSharpHlsImportEffectCrosswalkV1
             JsonElement edges = GetArray(root, "unresolvedEdges");
             JsonElement inputs = GetArray(root, "inputs");
             JsonElement projects = GetArray(root, "projects");
-            var inputShaByOwner = ReadInputPins(inputs, projects);
+            Dictionary<string, string> inputShaByOwner = ReadInputPins(inputs, projects);
             List<Effect> effects = [];
             HashSet<string> consumedEdges = new(StringComparer.Ordinal);
             int metadataTotal = 0;
@@ -243,9 +243,9 @@ internal static class CSharpHlsImportEffectCrosswalkV1
     {
         if (!Path.IsPathFullyQualified(path)) throw new ArgumentException("Review path must be absolute.");
         RejectReparse(path);
-        var info = new FileInfo(path);
+        FileInfo info = new FileInfo(path);
         if (!info.Exists || info.Length is < 1 || info.Length > maxBytes) throw new IOException("Review file is missing or exceeds its byte bound.");
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         if (stream.Length != info.Length) throw new IOException("Review file changed before read.");
         byte[] bytes = new byte[checked((int)stream.Length)];
         stream.ReadExactly(bytes);
@@ -263,7 +263,7 @@ internal static class CSharpHlsImportEffectCrosswalkV1
         string temporary = Path.Combine(parent, "." + Path.GetFileName(path) + "." + Guid.NewGuid().ToString("N") + ".tmp");
         try
         {
-            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (FileStream stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             { stream.Write(bytes); stream.Flush(true); }
             File.Move(temporary, path, false);
         }

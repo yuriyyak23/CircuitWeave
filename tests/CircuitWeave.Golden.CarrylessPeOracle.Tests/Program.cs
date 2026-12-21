@@ -29,14 +29,14 @@ Require(method.ReturnType == typeof(ulong) && method.GetParameters().Select(p =>
         .SequenceEqual([typeof(uint), typeof(ulong), typeof(ulong), typeof(ulong), typeof(ulong)]) &&
     method.MetadataToken == 0x06001841,
     "Golden Compute MethodDef/signature mismatch.");
-var invoke = method.CreateDelegate<Func<uint, ulong, ulong, ulong, ulong, ulong>>();
-var requiredOpcodes = args[6].Split(',', StringSplitOptions.RemoveEmptyEntries)
+Func<uint, ulong, ulong, ulong, ulong, ulong> invoke = method.CreateDelegate<Func<uint, ulong, ulong, ulong, ulong, ulong>>();
+uint[] requiredOpcodes = args[6].Split(',', StringSplitOptions.RemoveEmptyEntries)
     .Select(x => Convert.ToUInt32(x, 16)).ToArray();
-var seen = new HashSet<uint>();
+HashSet<uint> seen = new HashSet<uint>();
 int count = 0;
 int fatalCount = 0;
 int expectedCount = int.Parse(args[5], System.Globalization.CultureInfo.InvariantCulture);
-using var output = new StreamWriter(new FileStream(args[4], FileMode.CreateNew, FileAccess.Write, FileShare.None));
+using StreamWriter output = new StreamWriter(new FileStream(args[4], FileMode.CreateNew, FileAccess.Write, FileShare.None));
 foreach (string line in File.ReadLines(args[3]))
 {
     string[] fields = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);

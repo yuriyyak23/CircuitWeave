@@ -18,7 +18,7 @@ public sealed class HardwareMemoryStages(IHardwareMemoryFrontend frontend, IMana
             (initialBytes.Length & (initialBytes.Length - 1)) != 0)
             throw new ArgumentException("Expected a bounded power-of-two RAM initial image.", nameof(initialBytes));
         byte[] frozenImage = initialBytes.ToArray();
-        var frozenSource = source with { ParameterTypes = Array.AsReadOnly(source.ParameterTypes.ToArray()) };
+        HardwareBindingSource frozenSource = source with { ParameterTypes = Array.AsReadOnly(source.ParameterTypes.ToArray()) };
         return managedWork.RunCpuBoundAsync(ct => frontend.ExtractBoundedRam(frozenSource, moduleName,
             semanticId, clockPort, readDataPort, frozenImage, toolchain, ct), cancellationToken);
     }
@@ -41,15 +41,15 @@ public sealed class HardwareMemoryStages(IHardwareMemoryFrontend frontend, IMana
         ValidateImage(initialBytes, nameof(initialBytes));
         if (additionalImages.Count > 3)
             throw new ArgumentException("Expected one to three additional RAM images.", nameof(additionalImages));
-        var frozenImages = new Dictionary<int, ReadOnlyMemory<byte>>();
-        foreach (var (ordinal, image) in additionalImages)
+        Dictionary<int, ReadOnlyMemory<byte>> frozenImages = new Dictionary<int, ReadOnlyMemory<byte>>();
+        foreach ((int ordinal, ReadOnlyMemory<byte> image) in additionalImages)
         {
             if (ordinal < 0 || !frozenImages.TryAdd(ordinal, image.ToArray()))
                 throw new ArgumentException("Additional RAM image ordinals must be unique and nonnegative.", nameof(additionalImages));
             ValidateImage(image, nameof(additionalImages));
         }
         byte[] frozenImage = initialBytes.ToArray();
-        var frozenSource = source with { ParameterTypes = Array.AsReadOnly(source.ParameterTypes.ToArray()) };
+        HardwareBindingSource frozenSource = source with { ParameterTypes = Array.AsReadOnly(source.ParameterTypes.ToArray()) };
         return managedWork.RunCpuBoundAsync(ct => frontend.ExtractBoundedRam(frozenSource, moduleName,
             semanticId, clockPort, readDataPort, frozenImage, frozenImages, memoryAliasing, toolchain, ct), cancellationToken);
     }
@@ -67,15 +67,15 @@ public sealed class HardwareMemoryStages(IHardwareMemoryFrontend frontend, IMana
             memoryAliasing != (additionalImages.Count == 0
                 ? HardwareMemoryAliasing.Unspecified : HardwareMemoryAliasing.Disjoint))
             throw new ArgumentException("Additional RAM images require explicit disjoint storage.", nameof(additionalImages));
-        var images = new Dictionary<int, ReadOnlyMemory<byte>>();
-        foreach (var (ordinal, image) in additionalImages)
+        Dictionary<int, ReadOnlyMemory<byte>> images = new Dictionary<int, ReadOnlyMemory<byte>>();
+        foreach ((int ordinal, ReadOnlyMemory<byte> image) in additionalImages)
         {
             ValidateImage(image, nameof(additionalImages));
             if (ordinal < 0 || !images.TryAdd(ordinal, image.ToArray()))
                 throw new ArgumentException("Expected unique nonnegative RAM ordinals.", nameof(additionalImages));
         }
         byte[] initial = initialBytes.ToArray();
-        var pinned = source with { ParameterTypes = Array.AsReadOnly(source.ParameterTypes.ToArray()) };
+        HardwareBindingSource pinned = source with { ParameterTypes = Array.AsReadOnly(source.ParameterTypes.ToArray()) };
         return managedWork.RunCpuBoundAsync(ct => frontend is IHardwareRamAnalysisFrontend analyzer
             ? analyzer.AnalyzeBoundedRam(pinned, moduleName, semanticId, clockPort, readDataPort,
                 initial, images, memoryAliasing, toolchain, ct)

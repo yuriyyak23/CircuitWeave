@@ -43,7 +43,7 @@ internal sealed class BehavioralMultiResultIrValidator(int maxInstructions = 256
                 return Fail("Output " + output.Ordinal.ToString(System.Globalization.CultureInfo.InvariantCulture) +
                     " failed scalar graph validation: " + scalarReason, out reason);
         }
-        var argumentOrdinals = new HashSet<int>();
+        HashSet<int> argumentOrdinals = new HashSet<int>();
         foreach (BehavioralInstruction argument in function.Instructions.Where(instruction => instruction.Opcode == BehavioralOpcode.Argument))
             if (argument.ArgumentOrdinal is not int ordinal || ordinal < 0 || ordinal >= function.Parameters.Count ||
                 argument.Type != function.Parameters[ordinal] || !argumentOrdinals.Add(ordinal))

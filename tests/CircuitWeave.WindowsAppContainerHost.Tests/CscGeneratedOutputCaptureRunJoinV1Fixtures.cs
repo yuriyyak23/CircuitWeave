@@ -124,7 +124,7 @@ internal static class CscGeneratedOutputCaptureRunJoinV1Fixtures
             throw new InvalidDataException("Fresh-run HB receipt did not verify as diagnostic-only: " + error);
 
         if (!CSharpHlsGeneratedOutputCaptureReceiptDiagnosticReaderV1.TryRead(receiptBytes,
-                expected with { RunId = "other-run" }, out var callerContextOnly, out _) ||
+                expected with { RunId = "other-run" }, out CSharpHlsGeneratedOutputCaptureDiagnosticResultV1? callerContextOnly, out _) ||
             callerContextOnly is not { CallerRunId: "other-run", CallerProjectNodeId: var callerNode,
                 AcceptedZeroOutput: "NotEstablished", Admission: "NotAdmitted" } || callerNode != expected.ProjectNodeId)
             throw new InvalidDataException("The reader must expose the run ID as caller context without implying it was carried by HB v1.");

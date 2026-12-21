@@ -66,11 +66,11 @@ public static class CscGeneratedOutputPreflightV1
         byte[] setBytes = ReadPinned(setManifestPath, setManifestSha256);
         CheckDuplicates(inventoryBytes);
         CheckDuplicates(setBytes);
-        var inventory = JsonSerializer.Deserialize<CscExecutionInventoryV1.Inventory>(inventoryBytes, Json)
+        CscExecutionInventoryV1.Inventory inventory = JsonSerializer.Deserialize<CscExecutionInventoryV1.Inventory>(inventoryBytes, Json)
             ?? throw new InvalidDataException("Missing pinned inventory.");
-        var mapping = JsonSerializer.Deserialize<CscResponseInventoryAuditV1.Mapping>(mappingBytes, Json)
+        CscResponseInventoryAuditV1.Mapping mapping = JsonSerializer.Deserialize<CscResponseInventoryAuditV1.Mapping>(mappingBytes, Json)
             ?? throw new InvalidDataException("Missing pinned origin mapping.");
-        var set = JsonSerializer.Deserialize<SetDocument>(setBytes, Json)
+        SetDocument set = JsonSerializer.Deserialize<SetDocument>(setBytes, Json)
             ?? throw new InvalidDataException("Missing pinned generated set.");
 
         if (inventory.Entries is null || mapping.Entries is null || mapping.Schema != "circuitweave.csc-origin-map/v1" ||
@@ -78,11 +78,11 @@ public static class CscGeneratedOutputPreflightV1
             set.Entries is null)
             throw new InvalidDataException("Required generated output mapping or set is absent.");
         string generatedDirectory = Path.GetFullPath(mapping.GeneratedOutputDirectory);
-        var roles = inventory.Entries.Where(e => e.Role == "generated-output").ToDictionary(e => e.Ordinal);
+        Dictionary<int, CscExecutionInventoryV1.Entry> roles = inventory.Entries.Where(e => e.Role == "generated-output").ToDictionary(e => e.Ordinal);
         if (set.Entries.Length != generated.Files || roles.Count != set.Entries.Length)
             throw new InvalidDataException("Generated set, inventory roles and audited file count disagree.");
 
-        var seen = new HashSet<int>();
+        HashSet<int> seen = new HashSet<int>();
         foreach (SetEntry row in set.Entries)
         {
             if (row is null || row.InventoryOrdinal < 0 || row.InventoryOrdinal >= inventory.Entries.Length ||
@@ -114,7 +114,7 @@ public static class CscGeneratedOutputPreflightV1
     private static byte[] ReadPinned(string path, string expectedSha256)
     {
         CscExecutionInventoryV1.SafeAbsolute(path, directory: false);
-        using var stream = CscExecutionInventoryV1.OpenRegular(path);
+        using FileStream stream = CscExecutionInventoryV1.OpenRegular(path);
         if (stream.Length is < 1 or > MaxManifestBytes) throw new InvalidDataException("Pinned manifest byte budget exceeded.");
         byte[] bytes = new byte[(int)stream.Length];
         stream.ReadExactly(bytes);
@@ -131,7 +131,7 @@ public static class CscGeneratedOutputPreflightV1
         {
             if (element.ValueKind == JsonValueKind.Object)
             {
-                var names = new HashSet<string>(StringComparer.Ordinal);
+                HashSet<string> names = new HashSet<string>(StringComparer.Ordinal);
                 foreach (JsonProperty property in element.EnumerateObject())
                 {
                     if (!names.Add(property.Name)) throw new InvalidDataException("Duplicate JSON field in generated binding input.");

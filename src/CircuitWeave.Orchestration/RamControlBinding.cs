@@ -23,7 +23,7 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
             design.Design.Modules is not [var module] || !RamArchitectureMetrics.MatchesPlan(module, allocation))
             throw new InvalidDataException("RAM execution, reservations or control witness differ from the candidate.");
         RamExecutionState.RequireResetImage(allocation, execution.Logical, module);
-        var derived = Bind(execution.Logical.LoopBound, design, candidate, compilation.RequestSha256,
+        RamControlBinding derived = Bind(execution.Logical.LoopBound, design, candidate, compilation.RequestSha256,
             compilation.SnapshotSha256, witness.Architecture, allocation);
         if (!derived.SharedUnits.SequenceEqual(witness.SharedUnits) ||
             derived != (witness with { SharedUnits = derived.SharedUnits }))
@@ -49,7 +49,7 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
             allocation is not null && allocation.Opcode != architecture.SharedOpcode ||
             !HardwareBuildSession.IsSha256(request) || !HardwareBuildSession.IsSha256(snapshot))
             throw new InvalidDataException("Transaction certificate differs from the candidate.");
-        var binding = ValidatePhysical(loop, design, timing, allocation, canonicalOnly);
+        (string Compare, string Induction, string Increment, string Completion, ImmutableArray<string> Units) binding = ValidatePhysical(loop, design, timing, allocation, canonicalOnly);
         return new("circuitweave.ram-loop-bound/v1", loop, request, snapshot, architecture,
             hwir, rtl, binding.Compare, binding.Induction, binding.Increment, binding.Completion,
             timing.ClockPort, timing.EnablePort, binding.Units);
@@ -67,15 +67,15 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
 
         // TransactionFsmValidator already established reset/enable, one-hot edge reductions,
         // complementary guards and registered completion. Match that topology to BIR blocks.
-        var nodes = module.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
+        Dictionary<string, HwNode> nodes = module.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
         // Canonical artifact bytes sort declarations by name. Only the structural
         // reader lacks the original order. Fresh and replayed plans must match it.
-        var ports = module.Ports.ToDictionary(p => p.Name, StringComparer.Ordinal);
+        Dictionary<string, HwPortContract> ports = module.Ports.ToDictionary(p => p.Name, StringComparer.Ordinal);
         if (nodes.GetValueOrDefault("cw_return_drive") is not HwOutputDriveNode { Value: "cw_result" } output ||
             nodes.GetValueOrDefault("cw_valid_drive") is not HwOutputDriveNode { Value: "cw_done" } valid ||
             valid.OutputPort != timing.CompletionPort ||
             !ports.Remove(timing.ClockPort) || !ports.Remove("reset") || !ports.Remove(timing.EnablePort) ||
-            !ports.Remove(output.OutputPort, out var resultPort) || resultPort.Direction != HwPortDirection.Output ||
+            !ports.Remove(output.OutputPort, out HwPortContract? resultPort) || resultPort.Direction != HwPortDirection.Output ||
             !ports.Remove(valid.OutputPort) ||
             nodes.Keys.Count(id => id.StartsWith("cw_arg_", StringComparison.Ordinal)) != ports.Count)
             throw Invalid();
@@ -87,14 +87,14 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
             if (nodes.GetValueOrDefault($"cw_arg_{i - 5}") is not HwRegisterNode reg ||
                 reg.Reset?.Value != new string('0', reg.Type.Width) ||
                 nodes.GetValueOrDefault(reg.NextValue) is not HwMuxNode { Condition: "cw_pc_0" } sample ||
-                !ports.Remove(sample.WhenTrue, out var port) || port.Direction != HwPortDirection.Input ||
+                !ports.Remove(sample.WhenTrue, out HwPortContract? port) || port.Direction != HwPortDirection.Input ||
                 !canonicalOnly && port != module.Ports[i] || reg.Type != port.Type ||
                 sample.ResultType != reg.Type || sample.WhenFalse != reg.Id)
                 throw Invalid();
         }
         if (loop.Phases.IsDefaultOrEmpty || loop.Phases.Where((p, i) => p is null || p.Phase != i + 1).Any())
             throw Invalid();
-        var phases = loop.Phases.ToDictionary(p => p.Block, StringComparer.Ordinal);
+        Dictionary<string, RamControlPhase> phases = loop.Phases.ToDictionary(p => p.Block, StringComparer.Ordinal);
         int Phase(string block) => phases[block].Phase;
         // The edge name alone does not prove which phase drives it. This also
         // applies to imported canonical modules that have no declaration order.
@@ -113,8 +113,8 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
             return id;
         }
         int Launch(int phase) => allocation?.LaunchPhase(phase) ?? phase;
-        var expected = new HashSet<string>(StringComparer.Ordinal) { Edge(0, Launch(Phase(loop.Entry))) };
-        foreach (var p in loop.Phases)
+        HashSet<string> expected = new HashSet<string>(StringComparer.Ordinal) { Edge(0, Launch(Phase(loop.Entry))) };
+        foreach (RamControlPhase p in loop.Phases)
         {
             int launch = Launch(p.Phase);
             if (launch == p.Phase) continue;
@@ -125,9 +125,9 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
                 expected.Add(edge);
             }
         }
-        var incoming = loop.Phases.ToDictionary(p => p.Phase, _ => new List<int>());
+        Dictionary<int, List<int>> incoming = loop.Phases.ToDictionary(p => p.Phase, _ => new List<int>());
         string? completion = null;
-        foreach (var p in loop.Phases)
+        foreach (RamControlPhase p in loop.Phases)
         {
             if (p.TrueTarget is null)
             {
@@ -137,8 +137,8 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
             }
             if (p.TrueTarget is { } yes && p.FalseTarget is { } no)
             {
-                var positive = (HwMuxNode)nodes[Edge(p.Phase, Launch(Phase(yes)))];
-                var negative = (HwMuxNode)nodes[Edge(p.Phase, Launch(Phase(no)))];
+                HwMuxNode positive = (HwMuxNode)nodes[Edge(p.Phase, Launch(Phase(yes)))];
+                HwMuxNode negative = (HwMuxNode)nodes[Edge(p.Phase, Launch(Phase(no)))];
                 if (yes == no || nodes.GetValueOrDefault(negative.WhenTrue) is not
                     HwOperationNode { Opcode: "not", Operands: [var predicate] } ||
                     predicate != positive.WhenTrue) throw Invalid();
@@ -160,13 +160,13 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
         {
             // Revalidate the cyclic issue/occupancy and atomic commit schedule even
             // when the design came from a checkpoint rather than fresh lowering.
-            if (!allocation.TryReservations(out _, out var bindings) ||
+            if (!allocation.TryReservations(out _, out ImmutableDictionary<string, FunctionalUnitReservation>? bindings) ||
                 allocation.Units.SelectMany(unit => unit.Uses).Any(use =>
-                    !bindings.TryGetValue(use.Result, out var binding) || !binding.Feasible ||
+                    !bindings.TryGetValue(use.Result, out FunctionalUnitReservation? binding) || !binding.Feasible ||
                     binding.ReadyCycle(allocation.IssueCycle(use)) > allocation.CommitOffset(use.Phase)))
                 throw Invalid();
-            var plannedUnits = allocation.Units.Select(unit => unit.Id).Order(StringComparer.Ordinal);
-            var actualUnits = nodes.Keys.Where(id => id.StartsWith("cw_ram_shared_fu", StringComparison.Ordinal)).Order(StringComparer.Ordinal);
+            IOrderedEnumerable<string> plannedUnits = allocation.Units.Select(unit => unit.Id).Order(StringComparer.Ordinal);
+            IOrderedEnumerable<string> actualUnits = nodes.Keys.Where(id => id.StartsWith("cw_ram_shared_fu", StringComparison.Ordinal)).Order(StringComparer.Ordinal);
             if (!plannedUnits.SequenceEqual(actualUnits)) throw Invalid();
             if (!RamArchitectureMetrics.MatchesPlan(module, allocation)) throw Invalid();
         }
@@ -174,7 +174,7 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
         (string, string, string) ValidateLoop(RamLoopBound witness)
         {
             int header = Phase(witness.Header), latch = Phase(witness.Latch);
-            var latchPhases = witness.Latches.Select(Phase).ToArray();
+            int[] latchPhases = witness.Latches.Select(Phase).ToArray();
             if (latchPhases.Length == 0 || latchPhases[0] != latch ||
                 latchPhases.Distinct().Count() != latchPhases.Length ||
                 latchPhases.Any(p => p < 1 || p > witness.Phases.Length ||
@@ -195,7 +195,7 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
             if (nodes[comparison] is not HwOperationNode { Opcode: "lt_signed", Operands: [var induction, var bound] })
                 throw Invalid();
             if (inclusive) (induction, bound) = (bound, induction);
-            var range = witness.Induction ?? new RamInductionRange(0, 1, witness.MaximumIterations);
+            RamInductionRange range = witness.Induction ?? new RamInductionRange(0, 1, witness.MaximumIterations);
             bool descending = range.Stride < 0;
             if (descending) (induction, bound) = (bound, induction);
             int upper = descending ? range.LowerInclusive - (inclusive ? 0 : 1)
@@ -207,7 +207,7 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
                 throw Invalid();
             bool Constant(string id, int n) => nodes[id] is HwConstantNode { Type.Width: 32 } c &&
                 c.BitPattern == Convert.ToString(n, 2).PadLeft(32, '0');
-            var visited = new HashSet<(int, string)>();
+            HashSet<(int, string)> visited = new HashSet<(int, string)>();
             int boundPhase = header;
             if (nodes[bound] is HwRegisterNode)
             {
@@ -216,12 +216,12 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
                     visited.Clear();
                     CheckCarry(from, PhiInput(bound, from, header), bound);
                 }
-                var pending = new Stack<(int Phase, string Wire)>();
+                Stack<(int Phase, string Wire)> pending = new Stack<(int Phase, string Wire)>();
                 int start = Phase(witness.Preheader);
                 pending.Push((start, PhiInput(bound, start, header)));
                 visited.Clear();
                 (int Phase, string Wire)? origin = null;
-                while (pending.TryPop(out var item))
+                while (pending.TryPop(out (int Phase, string Wire) item))
                 {
                     if (!visited.Add(item)) continue;
                     if (nodes[item.Wire] is not HwRegisterNode)
@@ -288,7 +288,7 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
             {
                 if (nodes[id] is not HwRegisterNode register || !id.StartsWith("cw_phi_", StringComparison.Ordinal))
                     throw Invalid();
-                var required = incoming[to].Select(p => Edge(p, Launch(to))).ToHashSet(StringComparer.Ordinal);
+                HashSet<string> required = incoming[to].Select(p => Edge(p, Launch(to))).ToHashSet(StringComparer.Ordinal);
                 string cursor = register.NextValue;
                 string? selected = null;
                 while (nodes.GetValueOrDefault(cursor) is HwMuxNode mux)
@@ -325,9 +325,9 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
             return (guard.WhenTrue, induction, increment);
         }
         if (!loop.HasCanonicalLoop()) throw Invalid();
-        var outer = ValidateLoop(loop);
+        (string, string, string) outer = ValidateLoop(loop);
         if (!loop.NestedLoops.IsDefaultOrEmpty)
-            foreach (var nested in loop.NestedLoops)
+            foreach (RamLoopBound nested in loop.NestedLoops)
             {
                 if (!nested.NestedLoops.IsDefaultOrEmpty || !nested.Phases.SequenceEqual(loop.Phases)) throw Invalid();
                 ValidateLoop(nested);

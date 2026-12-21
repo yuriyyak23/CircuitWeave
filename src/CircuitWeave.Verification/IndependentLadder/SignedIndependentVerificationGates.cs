@@ -40,7 +40,7 @@ public sealed record SignedVerificationAuthorityDocument(
     {
         try
         {
-            var record = JsonSerializer.Deserialize<SignedVerificationAuthorityDocument>(input, Strict);
+            SignedVerificationAuthorityDocument? record = JsonSerializer.Deserialize<SignedVerificationAuthorityDocument>(input, Strict);
             return record is not null && input.AsSpan().SequenceEqual(record.CanonicalBytes())
                 ? record : null;
         }
@@ -95,8 +95,8 @@ public sealed class SignedIndependentVerificationGates :
             return Task.FromResult<QualifiedOracleAttestation?>(null);
         try
         {
-            var signed = ReadVerified(OracleKey, cancellationToken);
-            var document = signed?.Claim;
+            CheckedReceipt? signed = ReadVerified(OracleKey, cancellationToken);
+            SignedVerificationAuthorityDocument? document = signed?.Claim;
             string assemblyPath = oracle.GetType().Assembly.Location;
             string runtimeType = oracle.GetType().AssemblyQualifiedName ?? "";
             if (document is null || document.Kind != OracleKey ||
@@ -142,8 +142,8 @@ public sealed class SignedIndependentVerificationGates :
             return Task.FromResult<QualifiedStageAttestation?>(null);
         try
         {
-            var signed = ReadVerified(stage.ToString(), cancellationToken);
-            var document = signed?.Claim;
+            CheckedReceipt? signed = ReadVerified(stage.ToString(), cancellationToken);
+            SignedVerificationAuthorityDocument? document = signed?.Claim;
             if (document is null || document.Kind != "stage-attestation" ||
                 document.Stage != stage.ToString() ||
                 document.ArtifactDigest != artifactDigest ||
@@ -255,11 +255,11 @@ public sealed class SignedIndependentVerificationGates :
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (!files.TryGetValue(key, out var paths))
+        if (!files.TryGetValue(key, out VerificationAuthorityFilePair? paths))
             return null;
         byte[] receipt = FileSystemBindingEvidenceArtifactReader.ReadPinnedBytes(
             paths.ReceiptFile, 64 * 1024);
-        var claim = SignedVerificationAuthorityDocument.ParseCanonical(receipt);
+        SignedVerificationAuthorityDocument? claim = SignedVerificationAuthorityDocument.ParseCanonical(receipt);
         if (claim is null || claim.SchemaVersion != SignedVerificationAuthorityDocument.Schema ||
             claim.AuthorityId != authorityId || claim.Stage != key ||
             !ImmutableVerificationEvidence.IsSha256(claim.ProofDigest) ||

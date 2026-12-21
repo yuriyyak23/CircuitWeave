@@ -156,7 +156,7 @@ public sealed class HierarchicalCirctMlirLowerer : IHardwareMlirLowerer
                     }
                     else if (opcode is "revbytes64" or "brev8_64")
                     {
-                        var pieces = new List<string>();
+                        List<string> pieces = new List<string>();
                         if (opcode == "revbytes64")
                         {
                             for (int byteIndex = 0; byteIndex < 8; byteIndex++)

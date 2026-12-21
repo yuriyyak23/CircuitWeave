@@ -27,9 +27,9 @@ internal sealed partial class TransactionLocalReceivers
 
     private void CollectSpans(IBlockOperation block, Compilation compilation, CancellationToken token)
     {
-        var core = compilation.GetSpecialType(SpecialType.System_Byte).ContainingAssembly;
-        var mutable = core.GetTypeByMetadataName("System.Span`1");
-        var immutable = core.GetTypeByMetadataName("System.ReadOnlySpan`1");
+        IAssemblySymbol core = compilation.GetSpecialType(SpecialType.System_Byte).ContainingAssembly;
+        INamedTypeSymbol? mutable = core.GetTypeByMetadataName("System.Span`1");
+        INamedTypeSymbol? immutable = core.GetTypeByMetadataName("System.ReadOnlySpan`1");
         static InvalidDataException Invalid() => new("Expected an immutable local byte span or constant bounded range.");
         // Depending on the language version Roslyn reports the framework
         // conversion as an intrinsic or as Span<T>.op_Implicit.
@@ -67,7 +67,7 @@ internal sealed partial class TransactionLocalReceivers
                 parent.Offset + end > RamAllocationPlan.MaximumBankElements) throw Invalid();
             return new(parent.Array, parent.Offset + start, end - start, parent.ReadOnly);
         }
-        foreach (var declaration in block.DescendantsAndSelf().OfType<IVariableDeclaratorOperation>())
+        foreach (IVariableDeclaratorOperation declaration in block.DescendantsAndSelf().OfType<IVariableDeclaratorOperation>())
         {
             token.ThrowIfCancellationRequested();
             if (declaration.Symbol.Type is not INamedTypeSymbol { IsRefLikeType: true,
@@ -95,14 +95,14 @@ internal sealed partial class TransactionLocalReceivers
             {
                 IOperation Argument(int ordinal)
                 {
-                    var argument = creation.Arguments.SingleOrDefault(a => a.Parameter?.Ordinal == ordinal);
+                    IArgumentOperation? argument = creation.Arguments.SingleOrDefault(a => a.Parameter?.Ordinal == ordinal);
                     if (argument is not { ArgumentKind: ArgumentKind.Explicit,
                         Parameter.RefKind: RefKind.None } ||
                         !SymbolEqualityComparer.Default.Equals(argument.Parameter!.Type,
                             constructor.Parameters[ordinal].Type)) throw Invalid();
                     return argument.Value;
                 }
-                var backingArray = Argument(0);
+                IOperation backingArray = Argument(0);
                 if (!SymbolEqualityComparer.Default.Equals(backingArray.Type, constructor.Parameters[0].Type)) throw Invalid();
                 if (Argument(1).ConstantValue is not { HasValue: true, Value: int start } ||
                     Argument(2).ConstantValue is not { HasValue: true, Value: int length } ||
@@ -149,7 +149,7 @@ internal sealed partial class TransactionLocalReceivers
                 // are resolved by formal ordinal, never by their source position.
                 int Argument(int ordinal)
                 {
-                    var argument = call.Arguments.SingleOrDefault(a => a.Parameter?.Ordinal == ordinal);
+                    IArgumentOperation? argument = call.Arguments.SingleOrDefault(a => a.Parameter?.Ordinal == ordinal);
                     if (argument is not { ArgumentKind: ArgumentKind.Explicit,
                         Parameter: { RefKind: RefKind.None, Type.SpecialType: SpecialType.System_Int32 },
                         Value.ConstantValue: { HasValue: true, Value: int n } } ||
@@ -164,7 +164,7 @@ internal sealed partial class TransactionLocalReceivers
             else throw Invalid();
             spans.Add(declaration.Symbol, view);
         }
-        foreach (var local in block.DescendantsAndSelf().OfType<ILocalReferenceOperation>())
+        foreach (ILocalReferenceOperation local in block.DescendantsAndSelf().OfType<ILocalReferenceOperation>())
         {
             token.ThrowIfCancellationRequested();
             if (!spans.ContainsKey(local.Local)) continue;

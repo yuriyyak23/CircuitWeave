@@ -96,7 +96,7 @@ public static class CSharpHlsCapturedRunV7RuntimeImageBundleReader
     }
     private static JsonDocument Parse(ReadOnlySpan<byte> bytes, string label)
     {
-        var doc = JsonDocument.Parse(bytes.ToArray(), new JsonDocumentOptions { MaxDepth = MaximumJsonDepth,
+        JsonDocument doc = JsonDocument.Parse(bytes.ToArray(), new JsonDocumentOptions { MaxDepth = MaximumJsonDepth,
             AllowTrailingCommas = false, CommentHandling = JsonCommentHandling.Disallow });
         if (doc.RootElement.ValueKind != JsonValueKind.Object)
         { doc.Dispose(); throw new InvalidDataException(label + " must be a JSON object."); }
@@ -107,7 +107,7 @@ public static class CSharpHlsCapturedRunV7RuntimeImageBundleReader
     {
         if (element.ValueKind == JsonValueKind.Object)
         {
-            var names = new HashSet<string>(StringComparer.Ordinal);
+            HashSet<string> names = new HashSet<string>(StringComparer.Ordinal);
             foreach (JsonProperty property in element.EnumerateObject())
             {
                 if (!names.Add(property.Name)) throw new InvalidDataException(label + " contains duplicate properties.");
@@ -120,8 +120,8 @@ public static class CSharpHlsCapturedRunV7RuntimeImageBundleReader
     private static void Closed(JsonElement obj, string[] fields, string label)
     {
         if (obj.ValueKind != JsonValueKind.Object) throw new InvalidDataException(label + " must be an object.");
-        var allowed = new HashSet<string>(fields, StringComparer.Ordinal);
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> allowed = new HashSet<string>(fields, StringComparer.Ordinal);
+        HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (JsonProperty property in obj.EnumerateObject())
             if (!allowed.Contains(property.Name) || !seen.Add(property.Name)) throw new InvalidDataException(label + " has an unknown or duplicate field.");
         if (seen.Count != allowed.Count) throw new InvalidDataException(label + " is missing a required field.");

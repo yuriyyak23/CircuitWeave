@@ -111,10 +111,10 @@ public static class BridgeV4OutputManifestV1
         JsonElement rowsElement = root.GetProperty("outputs");
         if (rowsElement.ValueKind != JsonValueKind.Array || rowsElement.GetArrayLength() is < 1 or > MaxOutputCount)
             Refuse("Output manifest row count is empty or exceeds the supported bound.");
-        var outputs = new List<Output>();
-        var roles = new HashSet<string>(StringComparer.Ordinal);
-        var logicalPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var sourcePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        List<Output> outputs = new List<Output>();
+        HashSet<string> roles = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> logicalPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> sourcePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         long totalBytes = 0;
         foreach (JsonElement row in rowsElement.EnumerateArray())
         {
@@ -212,7 +212,7 @@ public static class BridgeV4OutputManifestV1
     {
         if (element.ValueKind == JsonValueKind.Object)
         {
-            var names = new HashSet<string>(StringComparer.Ordinal);
+            HashSet<string> names = new HashSet<string>(StringComparer.Ordinal);
             foreach (JsonProperty property in element.EnumerateObject())
             {
                 if (!names.Add(property.Name)) Refuse("Duplicate JSON property: " + property.Name);
@@ -226,8 +226,8 @@ public static class BridgeV4OutputManifestV1
     private static void ExactShape(JsonElement element, params string[] fields)
     {
         if (element.ValueKind != JsonValueKind.Object) Refuse("Expected a JSON object.");
-        var allowed = new HashSet<string>(fields, StringComparer.Ordinal);
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> allowed = new HashSet<string>(fields, StringComparer.Ordinal);
+        HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (JsonProperty property in element.EnumerateObject())
             if (!allowed.Contains(property.Name) || !seen.Add(property.Name)) Refuse("Unknown or duplicate JSON field " + property.Name);
         if (seen.Count != fields.Length) Refuse("Required JSON field is missing.");

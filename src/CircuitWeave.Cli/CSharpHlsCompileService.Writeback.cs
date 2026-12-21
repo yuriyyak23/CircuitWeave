@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using CircuitWeave.Orchestration;
 
 namespace CircuitWeave.Cli;
@@ -10,7 +11,7 @@ public sealed partial class CSharpHlsCompileService
         string? expectedMappingSha256, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var result = written.Result;
+        ClockedCompilationOutcome result = written.Result;
         if (headerFusion && result is not ({ Outcome: CompilerOutcome.CandidateOnly, Candidate: not null } or
             { Outcome: CompilerOutcome.BackendFailed, PartialHwir: not null }))
         {
@@ -19,7 +20,7 @@ public sealed partial class CSharpHlsCompileService
                 : result.Diagnostics[0].Message;
             throw new InvalidDataException(message);
         }
-        var candidate = result.Candidate ?? result.PartialHwir;
+        ClockedCandidate? candidate = result.Candidate ?? result.PartialHwir;
         byte[]? hwir = candidate?.CopyHwir();
         byte[]? rtl = result.Candidate?.CopyRtl();
         if (written.Certificate is null || written.CertificateSha256 is null ||
@@ -80,14 +81,14 @@ public sealed partial class CSharpHlsCompileService
             {
                 if (written.MemoryMapping is not { } mappingBytes || written.MemoryMappingSha256 is null)
                     throw new InvalidDataException("Missing certified memory mapping.");
-                var digest = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(mappingBytes));
+                string digest = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(mappingBytes));
                 if (digest != written.MemoryMappingSha256)
                     throw new InvalidDataException("Memory mapping differs from its pin.");
-                using var document = JsonDocument.Parse(json);
-                using var buffer = new MemoryStream();
-                using var writer = new Utf8JsonWriter(buffer);
+                using JsonDocument document = JsonDocument.Parse(json);
+                using MemoryStream buffer = new MemoryStream();
+                using Utf8JsonWriter writer = new Utf8JsonWriter(buffer);
                 writer.WriteStartObject();
-                foreach (var property in document.RootElement.EnumerateObject()) property.WriteTo(writer);
+                foreach (JsonProperty property in document.RootElement.EnumerateObject()) property.WriteTo(writer);
                 writer.WriteString("selection", selection);
                 writer.WritePropertyName("memoryMapping");
                 writer.WriteRawValue(mappingBytes);
@@ -98,7 +99,7 @@ public sealed partial class CSharpHlsCompileService
             }
             else
             {
-                var selectedPayload = System.Text.Json.Nodes.JsonNode.Parse(json)!.AsObject();
+                JsonObject selectedPayload = System.Text.Json.Nodes.JsonNode.Parse(json)!.AsObject();
                 selectedPayload["selection"] = selection;
                 json = selectedPayload.ToJsonString(JsonSerializerOptions.Web);
             }

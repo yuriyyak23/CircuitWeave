@@ -21,7 +21,7 @@ internal static partial class TransactionFsmMaterializer
             ImmutableArray<HwPortContract> ports, string clock, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
-            var reservations = ImmutableDictionary<string, FunctionalUnitReservation>.Empty;
+            ImmutableDictionary<string, FunctionalUnitReservation>? reservations = ImmutableDictionary<string, FunctionalUnitReservation>.Empty;
             if (allocation is not null && (!allocation.TryReservations(out _, out reservations) ||
                 !allocation.MatchesChannelPolicy() || !allocation.MatchesLoop(loop) ||
                 !allocation.Banks.SequenceEqual(banks.Select(b => new RamRegisterBank(b.Target, b.Ordinal, b.Elements)))))
@@ -31,14 +31,14 @@ internal static partial class TransactionFsmMaterializer
                 throw new InvalidDataException("RAM phase graph differs from the executable BIR.");
             if (allocation?.MemorySchedule is { } memory)
             {
-                var rows = memory.Accesses.ToDictionary(a => (a.Phase, a.Order));
-                var readCycles = memory.Accesses.Where(a => a.OutputVersion is null)
+                Dictionary<(int Phase, int Order), RamScheduledMemoryAccess> rows = memory.Accesses.ToDictionary(a => (a.Phase, a.Order));
+                Dictionary<(int Phase, int Order), int> readCycles = memory.Accesses.Where(a => a.OutputVersion is null)
                     .ToDictionary(a => (a.Phase, a.Order), a => a.Cycle);
-                foreach (var bank in banks)
-                foreach (var effect in bank.Accesses)
+                foreach (RamBankLayout bank in banks)
+                foreach (RamBankAccess effect in bank.Accesses)
                 {
                     token.ThrowIfCancellationRequested();
-                    if (!rows.Remove((effect.Phase, effect.Order), out var access) ||
+                    if (!rows.Remove((effect.Phase, effect.Order), out RamScheduledMemoryAccess? access) ||
                         access.Bank != bank.Ordinal || access.Region != bank.BackingRegion ||
                         access.InputVersion != effect.InputVersion || access.OutputVersion != effect.OutputVersion ||
                         access.Guard != effect.GuardValueId || access.Address != effect.IndexValue || access.Data != effect.DataValue)
@@ -61,7 +61,7 @@ internal static partial class TransactionFsmMaterializer
             if (allocation is not null &&
                 (allocation.MemorySchedule is not null || allocation.Units.Any(unit => unit.Timing is not null)))
                 RamScheduleProjection.Verify(boundary, orders, allocation, reservations, token);
-            var uses = (allocation?.Units ?? []).SelectMany(u => u.Uses)
+            ImmutableDictionary<string, RamUnitUse> uses = (allocation?.Units ?? []).SelectMany(u => u.Uses)
                 .ToImmutableDictionary(u => u.Result, StringComparer.Ordinal);
             if (uses.Count != reservations.Count || uses.Keys.Any(id => !reservations.ContainsKey(id)))
                 throw new InvalidDataException("Incomplete functional unit binding.");

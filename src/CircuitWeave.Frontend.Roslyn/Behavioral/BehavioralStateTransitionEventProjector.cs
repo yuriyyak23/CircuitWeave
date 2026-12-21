@@ -63,9 +63,9 @@ internal static class BehavioralStateTransitionEventProjector
                 operation is null || string.IsNullOrWhiteSpace(operation.BlockId) ||
                 string.IsNullOrWhiteSpace(operation.TargetId) || string.IsNullOrWhiteSpace(operation.IndexValueId)))
             return BehavioralStateTransitionProjectionResult.Refuse("Invalid memory domain or effect count.");
-        var regions = new HashSet<string>(StringComparer.Ordinal);
-        var memoryTargets = new Dictionary<string, BehavioralMemoryRegionTarget>(StringComparer.Ordinal);
-        foreach (var target in function.MemoryTargets)
+        HashSet<string> regions = new HashSet<string>(StringComparer.Ordinal);
+        Dictionary<string, BehavioralMemoryRegionTarget> memoryTargets = new Dictionary<string, BehavioralMemoryRegionTarget>(StringComparer.Ordinal);
+        foreach (BehavioralMemoryRegionTarget? target in function.MemoryTargets)
             if (target is null || string.IsNullOrWhiteSpace(target.Id) ||
                 string.IsNullOrWhiteSpace(target.BackingRegionId) || target.ElementType is null ||
                 !BehavioralScalarTypeRules.IsCanonical(target.ElementType) || target.ElementCount is < 1 or > 4096 ||
@@ -77,15 +77,15 @@ internal static class BehavioralStateTransitionEventProjector
                 target.InitialElements.Any(bits => !FitsWidth(bits, target.ElementType.Width)) ||
                 !regions.Add(target.BackingRegionId) || !memoryTargets.TryAdd(target.Id, target))
                 return BehavioralStateTransitionProjectionResult.Refuse("Memory target identity, backing region, extent, initial image, or version is invalid.");
-        var pairs = new HashSet<(string, string)>();
-        foreach (var proof in function.MemoryAliasProofs)
+        HashSet<(string, string)> pairs = new HashSet<(string, string)>();
+        foreach (BehavioralMemoryAliasProof proof in function.MemoryAliasProofs)
         {
             if (proof is not { Disposition: BehavioralMemoryAliasDisposition.ProvenDisjoint } ||
                 string.IsNullOrWhiteSpace(proof.LeftTargetId) || string.IsNullOrWhiteSpace(proof.RightTargetId) ||
                 !memoryTargets.ContainsKey(proof.LeftTargetId) || !memoryTargets.ContainsKey(proof.RightTargetId) ||
                 proof.LeftTargetId == proof.RightTargetId)
                 return BehavioralStateTransitionProjectionResult.Refuse("Memory domains lack disjointness evidence.");
-            var pair = string.CompareOrdinal(proof.LeftTargetId, proof.RightTargetId) < 0
+            (string, string) pair = string.CompareOrdinal(proof.LeftTargetId, proof.RightTargetId) < 0
                 ? (proof.LeftTargetId, proof.RightTargetId) : (proof.RightTargetId, proof.LeftTargetId);
             if (!pairs.Add(pair))
                 return BehavioralStateTransitionProjectionResult.Refuse("Duplicate memory alias proof.");
@@ -98,8 +98,8 @@ internal static class BehavioralStateTransitionEventProjector
         if (!blocks.ContainsKey(function.Body.EntryBlock))
             return BehavioralStateTransitionProjectionResult.Refuse("CFG entry block is undefined.");
 
-        var stateReads = new Dictionary<string, BehavioralReadState>(StringComparer.Ordinal);
-        var stateWrites = new List<BehavioralStateEffects>(function.StateCommits.Count);
+        Dictionary<string, BehavioralReadState> stateReads = new Dictionary<string, BehavioralReadState>(StringComparer.Ordinal);
+        List<BehavioralStateEffects> stateWrites = new List<BehavioralStateEffects>(function.StateCommits.Count);
         HashSet<string> writeTargets = new(StringComparer.Ordinal);
         Dictionary<string, BehavioralStateTarget> typedTargets = new(StringComparer.Ordinal);
         foreach (BehavioralStateTarget? target in function.StateTargets)
@@ -180,7 +180,7 @@ internal static class BehavioralStateTransitionEventProjector
                 read.Type != target.Type || read.Version != target.CurrentVersion)
                 return BehavioralStateTransitionProjectionResult.Refuse("State read does not bind to a typed SSA formal.");
 
-        var returnBlocks = blocks.Values.Where(block => block.TerminatorKind == BehavioralTerminatorKind.Return)
+        BehavioralFunctionBodyBlock[] returnBlocks = blocks.Values.Where(block => block.TerminatorKind == BehavioralTerminatorKind.Return)
             .ToArray();
         Dictionary<int, BehavioralFunctionResult> resultsByOrdinal = new();
         HashSet<string> resultNames = new(StringComparer.Ordinal);
@@ -263,23 +263,23 @@ internal static class BehavioralStateTransitionEventProjector
                     "Nonconversion state transition instruction carries conversion metadata.");
         }
 
-        foreach (var operation in function.MemoryOperations)
+        foreach (BehavioralMemoryOperation? operation in function.MemoryOperations)
         {
             if (operation is null || string.IsNullOrWhiteSpace(operation.BlockId) || string.IsNullOrWhiteSpace(operation.TargetId) ||
                 string.IsNullOrWhiteSpace(operation.IndexValueId) || !blocks.ContainsKey(operation.BlockId) || operation.Order < 0 ||
-                !memoryTargets.TryGetValue(operation.TargetId, out var target) ||
-                !valueTypes.TryGetValue(operation.IndexValueId, out var indexType) ||
+                !memoryTargets.TryGetValue(operation.TargetId, out BehavioralMemoryRegionTarget? target) ||
+                !valueTypes.TryGetValue(operation.IndexValueId, out BehavioralScalarType? indexType) ||
                 indexType.Width is < 1 or > 64 || operation is BehavioralMemoryWriteOperation write &&
-                    (string.IsNullOrWhiteSpace(write.ValueId) || !valueTypes.TryGetValue(write.ValueId, out var dataType) || dataType != target.ElementType ||
+                    (string.IsNullOrWhiteSpace(write.ValueId) || !valueTypes.TryGetValue(write.ValueId, out BehavioralScalarType? dataType) || dataType != target.ElementType ||
                      write.InputVersion == int.MaxValue || write.OutputVersion != write.InputVersion + 1) ||
                 operation is not BehavioralMemoryReadOperation and not BehavioralMemoryWriteOperation ||
                 operation is BehavioralMemoryReadOperation read &&
-                    (!valueTypes.TryGetValue(read.ResultValueId, out var resultType) || resultType != target.ElementType ||
-                     read.GuardValueId is { } rg && (!valueTypes.TryGetValue(rg, out var gt) || !gt.IsBoolean ||
-                         read.HoldValueId is not { } hold || !valueTypes.TryGetValue(hold, out var holdType) || holdType != target.ElementType) ||
+                    (!valueTypes.TryGetValue(read.ResultValueId, out BehavioralScalarType? resultType) || resultType != target.ElementType ||
+                     read.GuardValueId is { } rg && (!valueTypes.TryGetValue(rg, out BehavioralScalarType? gt) || !gt.IsBoolean ||
+                         read.HoldValueId is not { } hold || !valueTypes.TryGetValue(hold, out BehavioralScalarType? holdType) || holdType != target.ElementType) ||
                      read.GuardValueId is null && read.HoldValueId is not null) ||
                 operation is BehavioralMemoryWriteOperation guardedWrite && guardedWrite.GuardValueId is { } wg &&
-                    (!valueTypes.TryGetValue(wg, out var wgt) || !wgt.IsBoolean))
+                    (!valueTypes.TryGetValue(wg, out BehavioralScalarType? wgt) || !wgt.IsBoolean))
                 return BehavioralStateTransitionProjectionResult.Refuse("Memory operation has an invalid SSA operand, guard, version, or target.");
         }
         if ((function.MemoryOperations.Count != 0 || function.MemoryPhis.Count != 0) && !TryValidateMemorySsaFlow(function, blocks, memoryTargets,
@@ -299,7 +299,7 @@ internal static class BehavioralStateTransitionEventProjector
                     return BehavioralStateTransitionProjectionResult.Refuse("State write selector is malformed.");
                 BehavioralFunctionBodyBlock? returnBlock = selector.BlockId is null && blocks.Count == 1
                     ? returnBlocks[0]
-                    : selector.BlockId is not null && blocks.TryGetValue(selector.BlockId, out var selected) &&
+                    : selector.BlockId is not null && blocks.TryGetValue(selector.BlockId, out BehavioralFunctionBodyBlock? selected) &&
                       selected.TerminatorKind == BehavioralTerminatorKind.Return ? selected : null;
                 if (returnBlock is null || selector.ResultOrdinal >= returnBlock.ReturnValues.Count ||
                     returnBlock.ReturnValues[selector.ResultOrdinal] != selector.Value ||
@@ -393,10 +393,10 @@ internal static class BehavioralStateTransitionEventProjector
             }
         }
 
-        var projected = ImmutableArray.CreateBuilder<BehavioralStateTransitionBlockEvents>(blocks.Count);
+        ImmutableArray<BehavioralStateTransitionBlockEvents>.Builder projected = ImmutableArray.CreateBuilder<BehavioralStateTransitionBlockEvents>(blocks.Count);
         foreach (BehavioralFunctionBodyBlock block in function.Body.Blocks)
         {
-            var events = ImmutableArray.CreateBuilder<BehavioralStateTransitionEvent>();
+            ImmutableArray<BehavioralStateTransitionEvent>.Builder events = ImmutableArray.CreateBuilder<BehavioralStateTransitionEvent>();
             List<(int Order, BehavioralStateTransitionEvent Event)>? orderedEvents =
                 explicitEffectOrder ? [] : null;
             List<(int Order, BehavioralStateWriteEvent Event)>? orderedWrites =
@@ -407,14 +407,14 @@ internal static class BehavioralStateTransitionEventProjector
                 {
                     if (stateReads.TryGetValue(instruction.Result, out BehavioralReadState? read))
                     {
-                        var readEvent = new BehavioralStateReadEvent(read.State, read.Version, read.Value, read.Type);
+                        BehavioralStateReadEvent readEvent = new BehavioralStateReadEvent(read.State, read.Version, read.Value, read.Type);
                         if (orderedEvents is null) events.Add(readEvent);
                         else orderedEvents.Add((read.EffectOrder!.Value, readEvent));
                     }
                     continue;
                 }
                 if (instruction.Opcode == BehavioralOpcode.Constant) continue;
-                var computeEvent = new BehavioralComputeEvent(instruction.Result, instruction.Opcode,
+                BehavioralComputeEvent computeEvent = new BehavioralComputeEvent(instruction.Result, instruction.Opcode,
                     Array.AsReadOnly(instruction.Operands.ToArray()), instruction.Type)
                     { RomWords = instruction.RomWords };
                 if (orderedEvents is null) events.Add(computeEvent);
@@ -423,7 +423,7 @@ internal static class BehavioralStateTransitionEventProjector
 
             foreach (BehavioralMemoryOperation operation in function.MemoryOperations.Where(operation => operation.BlockId == block.Id))
             {
-                var memoryEvent = new BehavioralMemoryOperationEvent(operation);
+                BehavioralMemoryOperationEvent memoryEvent = new BehavioralMemoryOperationEvent(operation);
                 if (orderedEvents is null) events.Add(memoryEvent);
                 else orderedEvents.Add((operation.Order, memoryEvent));
             }
@@ -532,12 +532,12 @@ internal static class BehavioralStateTransitionEventProjector
             foreach (string successor in successors) predecessors[successor].Add(block.Id);
         }
 
-        var merges = new Dictionary<(string Block, string Target), BehavioralMemoryPhi>();
-        foreach (var phi in function.MemoryPhis)
+        Dictionary<(string Block, string Target), BehavioralMemoryPhi> merges = new Dictionary<(string Block, string Target), BehavioralMemoryPhi>();
+        foreach (BehavioralMemoryPhi? phi in function.MemoryPhis)
         {
             if (phi is null || string.IsNullOrWhiteSpace(phi.BlockId) || string.IsNullOrWhiteSpace(phi.TargetId) ||
-                !predecessors.TryGetValue(phi.BlockId, out var edges) || edges.Count < 2 ||
-                !targets.TryGetValue(phi.TargetId, out var target) || phi.OutputVersion <= target.CurrentVersion ||
+                !predecessors.TryGetValue(phi.BlockId, out HashSet<string>? edges) || edges.Count < 2 ||
+                !targets.TryGetValue(phi.TargetId, out BehavioralMemoryRegionTarget? target) || phi.OutputVersion <= target.CurrentVersion ||
                 phi.IncomingByPredecessor is null || !edges.SetEquals(phi.IncomingByPredecessor.Keys) ||
                 !merges.TryAdd((phi.BlockId, phi.TargetId), phi) ||
                 !definedVersions[phi.TargetId].Add(phi.OutputVersion))
@@ -566,7 +566,7 @@ internal static class BehavioralStateTransitionEventProjector
                 foreach (BehavioralMemoryRegionTarget target in targets.Values)
                 {
                     int[] versions = pred.Select(id => outgoing[id][target.Id]).Distinct().ToArray();
-                    if (merges.TryGetValue((blockId, target.Id), out var phi))
+                    if (merges.TryGetValue((blockId, target.Id), out BehavioralMemoryPhi? phi))
                     {
                         if (versions.Length < 2 || pred.Any(id => phi.IncomingByPredecessor[id] != outgoing[id][target.Id]))
                         {
@@ -629,9 +629,9 @@ internal static class BehavioralStateTransitionEventProjector
             StringComparer.Ordinal);
         foreach (string block in reachable)
             foreach (string successor in Successors(blocks[block])) incoming[successor]++;
-        var ready = new SortedSet<string>(incoming.Where(pair => pair.Value == 0).Select(pair => pair.Key),
+        SortedSet<string> ready = new SortedSet<string>(incoming.Where(pair => pair.Value == 0).Select(pair => pair.Key),
             StringComparer.Ordinal);
-        var ordered = new List<string>(blocks.Count);
+        List<string> ordered = new List<string>(blocks.Count);
         while (ready.Count > 0)
         {
             string current = ready.Min!;
@@ -689,7 +689,7 @@ internal static class BehavioralStateTransitionEventProjector
             dominators.Add(blockId, current);
         }
 
-        var sites = new Dictionary<string, (string BlockId, int Order)>(StringComparer.Ordinal);
+        Dictionary<string, (string BlockId, int Order)> sites = new Dictionary<string, (string BlockId, int Order)>(StringComparer.Ordinal);
         foreach (BehavioralFunctionBodyBlock block in blocks.Values)
             for (int index = 0; index < block.Instructions.Count; index++)
             {
@@ -723,7 +723,7 @@ internal static class BehavioralStateTransitionEventProjector
             foreach ((string predecessor, string incomingValue) in argument.IncomingByPredecessor)
                 if (string.IsNullOrWhiteSpace(incomingValue) ||
                     !valueTypes.TryGetValue(incomingValue, out BehavioralScalarType? incomingType) ||
-                    incomingType != argument.Type || !sites.TryGetValue(incomingValue, out var site) ||
+                    incomingType != argument.Type || !sites.TryGetValue(incomingValue, out (string BlockId, int Order) site) ||
                     !dominators[predecessor].Contains(site.BlockId))
                 {
                     refusal = "Block argument input must be available with the exact type on its named predecessor edge.";
@@ -732,7 +732,7 @@ internal static class BehavioralStateTransitionEventProjector
         }
 
         bool AvailableAt(string value, string blockId, int order) =>
-            sites.TryGetValue(value, out var site) && dominators[blockId].Contains(site.BlockId) &&
+            sites.TryGetValue(value, out (string BlockId, int Order) site) && dominators[blockId].Contains(site.BlockId) &&
             (site.BlockId != blockId || site.Order < order);
 
         foreach (BehavioralMemoryOperation operation in function.MemoryOperations)

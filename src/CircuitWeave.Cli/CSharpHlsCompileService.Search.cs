@@ -41,15 +41,15 @@ public sealed partial class CSharpHlsCompileService
         string producerImageSha256, string producerSourceSnapshotSha256)
     {
         ImmutableArray<string> priorities = [.. order.Split(',')];
-        var (search, selected, compilation) = await domain.CompileRankedRamAsync(memory, store, intent,
+        (RamSynthesisResult? search, RamVariantCheckpoint? selected, CompilationResult<ClockedCompilationOutcome>? compilation) = await domain.CompileRankedRamAsync(memory, store, intent,
             priorities, birCheckpointSha256, _token).ConfigureAwait(false);
         _token.ThrowIfCancellationRequested();
-        var report = search.Report;
+        RamExplorationReport? report = search.Report;
         if (report is not null && (report.BirCheckpointSha256 != birCheckpointSha256 ||
             report.RequestSha256 != requestSha256 || report.SnapshotSha256 != snapshotSha256))
             throw new InvalidDataException("Ranked exploration differs from the requested BIR.");
-        var result = compilation ?? search.BackendFailure?.Failure;
-        var outcome = result?.Outcome ?? CompilerOutcome.Refused;
+        CompilationResult<ClockedCompilationOutcome>? result = compilation ?? search.BackendFailure?.Failure;
+        CompilerOutcome outcome = result?.Outcome ?? CompilerOutcome.Refused;
         if (result is not null && (result.RequestSha256 != requestSha256 || result.SnapshotSha256 != snapshotSha256))
             throw new InvalidDataException("Ranked result identity mismatch.");
         return SearchResponse(outcome, new
@@ -78,13 +78,13 @@ public sealed partial class CSharpHlsCompileService
     {
         List<object> variants = [];
         bool feasible = false;
-        var report = await compiler.ExploreTemporalReportAsync(graph, request, maximumEnabledEdges, _token)
+        TemporalExploration report = await compiler.ExploreTemporalReportAsync(graph, request, maximumEnabledEdges, _token)
             .ConfigureAwait(false);
-        var choices = report.Choices;
+        ImmutableArray<TemporalChoice> choices = report.Choices;
         bool hasChoices = !report.Variants.IsEmpty;
         if (hasChoices)
         {
-            foreach (var (opcode, result) in report.Variants)
+            foreach ((string? opcode, CompilationResult<ClockedCompilationOutcome>? result) in report.Variants)
             {
                 _token.ThrowIfCancellationRequested();
                 if (result.RequestSha256 != request.Constraints.RequestSha256 || result.SnapshotSha256 != request.SnapshotSha256)
@@ -102,7 +102,7 @@ public sealed partial class CSharpHlsCompileService
                 });
             }
         }
-        var outcome = feasible ? CompilerOutcome.CandidateOnly : CompilerOutcome.Refused;
+        CompilerOutcome outcome = feasible ? CompilerOutcome.CandidateOnly : CompilerOutcome.Refused;
         return SearchResponse(outcome, new
         {
             schema = "circuitweave.temporal-structural/v1", status = outcome.ToString(),
@@ -118,8 +118,8 @@ public sealed partial class CSharpHlsCompileService
     private CSharpHlsCompileResponse SearchResponse(CompilerOutcome outcome, object envelope)
     {
         _token.ThrowIfCancellationRequested();
-        var buffer = new byte[RamArchitectureIntent.MaximumReportBytes - Encoding.UTF8.GetByteCount(Environment.NewLine)];
-        using var stream = new MemoryStream(buffer, writable: true);
+        byte[] buffer = new byte[RamArchitectureIntent.MaximumReportBytes - Encoding.UTF8.GetByteCount(Environment.NewLine)];
+        using MemoryStream stream = new MemoryStream(buffer, writable: true);
         try { JsonSerializer.Serialize(stream, envelope, JsonSerializerOptions.Web); }
         catch (NotSupportedException ex)
         {

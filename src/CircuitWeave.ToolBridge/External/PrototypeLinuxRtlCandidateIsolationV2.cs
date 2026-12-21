@@ -145,7 +145,7 @@ public sealed class PrototypeLinuxRtlCandidateIsolationV2
         bool outputMounted = false;
         CandidatePending? pending = null;
         Exception? operationFailure = null;
-        var cleanupFailures = new List<Exception>();
+        List<Exception> cleanupFailures = new List<Exception>();
         try
         {
             RequireRootOwnedDirectory("/run");
@@ -261,7 +261,7 @@ public sealed class PrototypeLinuxRtlCandidateIsolationV2
         if (pending is null || cgroupPath is null)
             throw Refuse("candidate execution did not produce a complete pending result");
 
-        var receipt = new PrototypeLinuxRtlCandidateReceiptV2(
+        PrototypeLinuxRtlCandidateReceiptV2 receipt = new PrototypeLinuxRtlCandidateReceiptV2(
             ReceiptSchema, "CandidateOnly", request.RequestedMode, Mode, request.RunId,
             request.RequestSha256, request.InvocationSha256, request.SourceSha256, request.SelectedSymbolSha256,
             mlirSha256, mlirSnapshot.LongLength, profile.PackageArchiveSha256,
@@ -330,8 +330,8 @@ public sealed class PrototypeLinuxRtlCandidateIsolationV2
 
     private static string ComputeInvocationSha256(PrototypeLinuxRtlCandidateRequestV2 request, byte[] mlirBytes)
     {
-        using var buffer = new MemoryStream();
-        using (var writer = new Utf8JsonWriter(buffer))
+        using MemoryStream buffer = new MemoryStream();
+        using (Utf8JsonWriter writer = new Utf8JsonWriter(buffer))
         {
             writer.WriteStartObject();
             writer.WriteString("schema", CandidateSchema);
@@ -369,7 +369,7 @@ public sealed class PrototypeLinuxRtlCandidateIsolationV2
     private static ToolInvocation BuildLauncherInvocation(PrototypeLinuxRtlCandidateProfileV2 profile,
         string cgroupPath, string inputPath, string outputMount)
     {
-        var args = new List<string> { "-c", LauncherScript, "--", cgroupPath, profile.BubblewrapPath };
+        List<string> args = new List<string> { "-c", LauncherScript, "--", cgroupPath, profile.BubblewrapPath };
         args.AddRange([
             "--die-with-parent", "--new-session", "--unshare-all", "--unshare-net",
             "--clearenv", "--setenv", "HOME", "/tmp", "--setenv", "LANG", "C",
@@ -551,8 +551,8 @@ public sealed class PrototypeLinuxRtlCandidateIsolationV2
 
     private static void VerifyTrustedToolchainTree(string toolchainDirectory)
     {
-        var pending = new Stack<string>();
-        var visited = new HashSet<string>(StringComparer.Ordinal);
+        Stack<string> pending = new Stack<string>();
+        HashSet<string> visited = new HashSet<string>(StringComparer.Ordinal);
         pending.Push(toolchainDirectory);
         while (pending.TryPop(out string? directory))
         {

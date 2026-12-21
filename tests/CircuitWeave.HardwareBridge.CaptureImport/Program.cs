@@ -7,7 +7,7 @@ if (args.Length is < 3 or > 4)
     return 2;
 }
 
-var result = HardwareBridgeCscCaptureImporterV2.Import(args[0], "index.json", args[1], args[2]);
+HardwareBridgeCscCaptureImporterV2.Result result = HardwareBridgeCscCaptureImporterV2.Import(args[0], "index.json", args[1], args[2]);
 if (result.Status != "UnqualifiedByteInventory" || result.Admission != "NotAdmitted" ||
     result.Commands < 1 || result.Inputs < 1 || result.Chunks < 1 ||
     result.ArgvBoundInputs < 1 || result.InputBytes < 1 ||
@@ -71,7 +71,7 @@ void RefuseAlteredChunk()
         File.Copy(Path.Combine(args[0], "index.json"), Path.Combine(scratch, "index.json"));
         string chunkPath = Path.Combine(scratch, "chunk-00000000.bin");
         File.Copy(Path.Combine(args[0], "chunk-00000000.bin"), chunkPath);
-        using (var stream = new FileStream(chunkPath, FileMode.Append, FileAccess.Write, FileShare.None))
+        using (FileStream stream = new FileStream(chunkPath, FileMode.Append, FileAccess.Write, FileShare.None))
             stream.WriteByte(0x5a);
         try
         {
@@ -85,12 +85,12 @@ void RefuseAlteredChunk()
 
 void RefuseCrosswalkMismatch()
 {
-    var inputs = new[]
+    HardwareBridgeCscCaptureImporterV2.Input[] inputs = new[]
     {
         new HardwareBridgeCscCaptureImporterV2.Input("sources/a.cs", "csc-source", "node",
             "C:\\workspace\\src\\a.cs", "primary", 1, new string('a', 64))
     };
-    var commands = new Dictionary<string, (string WorkingDirectory, string[] Argv)>
+    Dictionary<string, (string WorkingDirectory, string[] Argv)> commands = new Dictionary<string, (string WorkingDirectory, string[] Argv)>
     {
         ["node"] = ("C:\\workspace", ["C:\\workspace\\src\\wrong.cs"])
     };
@@ -116,7 +116,7 @@ void VerifyRawToStagedHandoff()
         string output = args.Length == 4 ? Path.GetFullPath(args[3]) : Path.Combine(scratch, "staged-v2");
         // Candidate-only Release selector from the pinned Golden scalar audit. This is
         // a transport fixture selector, not owner-approved Processor scope.
-        var candidateRoots = new[]
+        BridgeRootSelection[] candidateRoots = new[]
         {
             new BridgeRootSelection("YAKSys_Hybrid_CPU.Core.ScalarAluOps", "AddWord",
                 100669492, Array.Empty<string>(), Array.Empty<string>())
@@ -142,7 +142,7 @@ void VerifyRawToStagedHandoff()
             Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
                 File.ReadAllBytes(Path.Combine(output, "csc-closure-profile.json")))).ToLowerInvariant() != staged.CscClosureProfileSha256)
             throw new InvalidOperationException("Core staged V2 independent import or transport crosswalk verification failed.");
-        var stagedInputs = core.Inputs?.ToArray() ??
+        BridgeCapturedInput[] stagedInputs = core.Inputs?.ToArray() ??
             throw new InvalidOperationException("Core V2 importer returned no staged inputs.");
         int stagedCscSources = stagedInputs.Count(x => x.Role == "source");
         int stagedGeneratedSources = stagedInputs.Count(x => x.Role == "generated-source");

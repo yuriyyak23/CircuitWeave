@@ -16,18 +16,18 @@ internal sealed record PackedStateCall(IMethodSymbol Method, int StateOrdinal, P
     // Intermediate versions and path predicates remain in the cloned executable graph.
     internal IEnumerable<(PackedStateFieldBindingV1 Field, PackedStateAccessKindV1 Kind)> BoundaryEffects()
     {
-        var reads = new Dictionary<PackedStateFieldBindingV1, int>();
-        var writes = new Dictionary<PackedStateFieldBindingV1, int>();
-        foreach (var effect in Ssa.Effects)
+        Dictionary<PackedStateFieldBindingV1, int> reads = new Dictionary<PackedStateFieldBindingV1, int>();
+        Dictionary<PackedStateFieldBindingV1, int> writes = new Dictionary<PackedStateFieldBindingV1, int>();
+        foreach (PackedStateEffectV1 effect in Ssa.Effects)
         {
             if (effect.ReadValue is { Version: 0 })
                 reads.TryAdd(effect.Location, effect.Sequence);
             if (effect.Kind == PackedStateAccessKindV1.Write)
                 writes[effect.Location] = effect.Sequence;
         }
-        var used = Ssa.ExecutableInstructions.SelectMany(i => i.Operands).ToHashSet(StringComparer.Ordinal);
-        var ordered = new List<(int Order, PackedStateFieldBindingV1 Field, PackedStateAccessKindV1 Kind)>();
-        foreach (var (field, initial) in Ssa.InitialValues)
+        HashSet<string> used = Ssa.ExecutableInstructions.SelectMany(i => i.Operands).ToHashSet(StringComparer.Ordinal);
+        List<(int Order, PackedStateFieldBindingV1 Field, PackedStateAccessKindV1 Kind)> ordered = new List<(int Order, PackedStateFieldBindingV1 Field, PackedStateAccessKindV1 Kind)>();
+        foreach ((PackedStateFieldBindingV1? field, string? initial) in Ssa.InitialValues)
         {
             if (!Ssa.ExitVersions.TryGetValue(field, out int exit) ||
                 (exit != 0) != writes.ContainsKey(field))
@@ -48,7 +48,7 @@ internal sealed record PackedStateCall(IMethodSymbol Method, int StateOrdinal, P
             if (writes.TryGetValue(field, out int write))
                 ordered.Add((write, field, PackedStateAccessKindV1.Write));
         }
-        foreach (var effect in ordered.OrderBy(e => e.Order).ThenBy(e => e.Field.LeastSignificantBit))
+        foreach ((int Order, PackedStateFieldBindingV1 Field, PackedStateAccessKindV1 Kind) effect in ordered.OrderBy(e => e.Order).ThenBy(e => e.Field.LeastSignificantBit))
             yield return (effect.Field, effect.Kind);
     }
 }

@@ -6,35 +6,35 @@ internal static class TransactionMemoryVersions
     internal static Dictionary<string, TransactionBlockOrder> Check(BehavioralFunctionBoundary boundary, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var body = boundary.Body;
+        BehavioralFunctionBody body = boundary.Body;
         if (body?.Blocks is not { Count: >= 2 and <= 64 } || body.BlockArguments is null ||
             boundary.MemoryTargets is not { Count: >= 1 and <= 4 } ||
             boundary.Parameters.Where((p, i) => p.Ordinal != i || !BehavioralScalarTypeRules.IsCanonical(p.Type)).Any())
             throw new InvalidDataException("Invalid transaction boundary or scalar signature.");
-        var ordinal = body.Blocks.Select((block, index) => (block.Id, index))
+        Dictionary<string, int> ordinal = body.Blocks.Select((block, index) => (block.Id, index))
             .ToDictionary(pair => pair.Id, pair => pair.index, StringComparer.Ordinal);
-        var predecessors = body.Blocks.ToDictionary(block => block.Id,
+        Dictionary<string, HashSet<string>> predecessors = body.Blocks.ToDictionary(block => block.Id,
             _ => new HashSet<string>(StringComparer.Ordinal), StringComparer.Ordinal);
-        foreach (var block in body.Blocks)
-            foreach (var next in new[] { block.TrueTarget, block.FalseTarget }.OfType<string>())
-                if (!predecessors.TryGetValue(next, out var incomingBlocks) || !incomingBlocks.Add(block.Id))
+        foreach (BehavioralFunctionBodyBlock block in body.Blocks)
+            foreach (string next in new[] { block.TrueTarget, block.FalseTarget }.OfType<string>())
+                if (!predecessors.TryGetValue(next, out HashSet<string>? incomingBlocks) || !incomingBlocks.Add(block.Id))
                     throw new InvalidDataException("Unknown or repeated transaction successor.");
-        var targets = boundary.MemoryTargets.Select(target => target.Id).ToHashSet(StringComparer.Ordinal);
-        var states = boundary.MemoryBlockVersions.ToDictionary(row => (row.BlockId, row.TargetId));
-        var phis = boundary.MemoryPhis.ToDictionary(phi => (phi.BlockId, phi.TargetId));
-        var effects = boundary.MemoryOperations.ToLookup(effect => (effect.BlockId, effect.TargetId));
+        HashSet<string> targets = boundary.MemoryTargets.Select(target => target.Id).ToHashSet(StringComparer.Ordinal);
+        Dictionary<(string BlockId, string TargetId), BehavioralMemoryBlockVersion> states = boundary.MemoryBlockVersions.ToDictionary(row => (row.BlockId, row.TargetId));
+        Dictionary<(string BlockId, string TargetId), BehavioralMemoryPhi> phis = boundary.MemoryPhis.ToDictionary(phi => (phi.BlockId, phi.TargetId));
+        ILookup<(string BlockId, string TargetId), BehavioralMemoryOperation> effects = boundary.MemoryOperations.ToLookup(effect => (effect.BlockId, effect.TargetId));
         // The serialized projection preserves the global source order across
         // banks, including both arms of predicated calls. Do not repair a
         // reordered checkpoint by sorting independently for each bank.
-        var lastPosition = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (var effect in boundary.MemoryOperations)
+        Dictionary<string, int> lastPosition = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (BehavioralMemoryOperation effect in boundary.MemoryOperations)
         {
             token.ThrowIfCancellationRequested();
             if (effect.Order <= lastPosition.GetValueOrDefault(effect.BlockId, -1))
                 throw new InvalidDataException("Memory effects differ from the block execution order.");
             lastPosition[effect.BlockId] = effect.Order;
         }
-        var identities = boundary.MemoryVersionIdentities.ToDictionary(id => (id.TargetId, id.Version), id => id.SourceVersionId);
+        Dictionary<(string TargetId, int Version), string> identities = boundary.MemoryVersionIdentities.ToDictionary(id => (id.TargetId, id.Version), id => id.SourceVersionId);
         if (targets.Count != boundary.MemoryTargets.Count ||
             states.Count != targets.Count * body.Blocks.Count ||
             states.Keys.Any(key => !targets.Contains(key.TargetId) || !ordinal.ContainsKey(key.BlockId)) ||
@@ -45,21 +45,21 @@ internal static class TransactionMemoryVersions
             throw new InvalidDataException("Transaction memory versions must bind exact typed blocks and targets.");
 
 
-        foreach (var target in boundary.MemoryTargets)
+        foreach (BehavioralMemoryRegionTarget target in boundary.MemoryTargets)
         {
-            string Source(int version) => identities.TryGetValue((target.Id, version), out var identity) &&
+            string Source(int version) => identities.TryGetValue((target.Id, version), out string? identity) &&
                 !string.IsNullOrWhiteSpace(identity) ? identity :
                     throw new InvalidDataException("Transaction memory version lacks its source identity.");
-            var definitions = new HashSet<int> { target.CurrentVersion };
+            HashSet<int> definitions = new HashSet<int> { target.CurrentVersion };
             if (Source(target.CurrentVersion) != "mem_v0")
                 throw new InvalidDataException("Transaction initial memory version disagrees with source SSA.");
-            foreach (var block in body.Blocks)
+            foreach (BehavioralFunctionBodyBlock block in body.Blocks)
             {
                 token.ThrowIfCancellationRequested();
-                var key = (block.Id, target.Id);
-                var state = states[key];
-                var pred = predecessors[block.Id];
-                var incoming = pred.ToDictionary(id => id, id => states[(id, target.Id)].ExitVersion, StringComparer.Ordinal);
+                (string, string) key = (block.Id, target.Id);
+                BehavioralMemoryBlockVersion state = states[key];
+                HashSet<string> pred = predecessors[block.Id];
+                Dictionary<string, int> incoming = pred.ToDictionary(id => id, id => states[(id, target.Id)].ExitVersion, StringComparer.Ordinal);
                 int current = state.EntryVersion;
                 // Match source SSA even for a read-only bank. A backedge carries a
                 // version through the header, but plain joins with identical versions
@@ -68,7 +68,7 @@ internal static class TransactionMemoryVersions
                 bool needPhi = loopHeader || incoming.Values.Distinct().Skip(1).Any();
                 if (phis.ContainsKey(key) != needPhi)
                     throw new InvalidDataException("Memory phi presence differs from the exact incoming versions.");
-                if (phis.TryGetValue(key, out var phi))
+                if (phis.TryGetValue(key, out BehavioralMemoryPhi? phi))
                 {
                     if (pred.Count < 2 || phi.OutputVersion != current || Source(current) != "mem_phi_" + block.Id ||
                         !definitions.Add(current) || !pred.SetEquals(phi.IncomingByPredecessor.Keys) ||
@@ -81,7 +81,7 @@ internal static class TransactionMemoryVersions
                     throw new InvalidDataException("Memory entry version differs from its predecessor versions.");
 
                 int sequence = 0;
-                foreach (var effect in effects[key])
+                foreach (BehavioralMemoryOperation? effect in effects[key])
                 {
                     if (effect.InputVersion != current)
                         throw new InvalidDataException("Memory effect input version differs from the active version.");
@@ -100,7 +100,7 @@ internal static class TransactionMemoryVersions
             if (!definitions.SetEquals(identities.Keys.Where(id => id.TargetId == target.Id).Select(id => id.Version)))
                 throw new InvalidDataException("Transaction memory has missing or orphan version definitions.");
         }
-        var orders = TransactionFrames.Validate(boundary, predecessors, token);
+        Dictionary<string, TransactionBlockOrder> orders = TransactionFrames.Validate(boundary, predecessors, token);
         BehavioralStateSnapshotTransitionInterpreter.CheckTransactionAddresses(boundary, token);
         return orders;
     }

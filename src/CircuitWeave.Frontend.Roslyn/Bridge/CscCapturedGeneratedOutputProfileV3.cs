@@ -176,7 +176,7 @@ public static class CscCapturedGeneratedOutputProfileV3
             SourceOperand row = profile.SourceOperands[i] ??
                 throw new InvalidDataException("Null V3 source operand row.");
             if (token.CoreRowOrdinal is not int ordinal || row.Ordinal != i ||
-                row.CoreRowOrdinal != ordinal || !files.TryGetValue(ordinal, out var file) ||
+                row.CoreRowOrdinal != ordinal || !files.TryGetValue(ordinal, out CscClosureProfileV1.FileEntry? file) ||
                 file.NodeId != primary.NodeId || file.Kind != "csc-source" ||
                 row.NodeId != file.NodeId || row.LogicalPath != file.LogicalPath ||
                 row.CorePath != file.CorePath || row.Bytes != file.Bytes ||
@@ -187,15 +187,15 @@ public static class CscCapturedGeneratedOutputProfileV3
         if (profile.GeneratedOutputs.Length != generated.Rows.Length ||
             profile.GeneratedOutputs.Length != closure.Generated.Length)
             throw new InvalidDataException("V3 generated rows do not cover the separately audited driver outputs.");
-        var generatedByOrdinal = closure.Generated.ToDictionary(x => x.CoreRowOrdinal);
+        Dictionary<int, CscClosureProfileV1.GeneratedEntry> generatedByOrdinal = closure.Generated.ToDictionary(x => x.CoreRowOrdinal);
         for (int i = 0; i < generated.Rows.Length; i++)
         {
             CscGeneratedSourceOrderV1.Row witness = generated.Rows[i] ??
                 throw new InvalidDataException("Null generated order witness row.");
             GeneratedOutput row = profile.GeneratedOutputs[i] ??
                 throw new InvalidDataException("Null V3 generated output row.");
-            if (!generatedByOrdinal.TryGetValue(witness.CoreRowOrdinal, out var closureRow) ||
-                !files.TryGetValue(witness.CoreRowOrdinal, out var file) ||
+            if (!generatedByOrdinal.TryGetValue(witness.CoreRowOrdinal, out CscClosureProfileV1.GeneratedEntry? closureRow) ||
+                !files.TryGetValue(witness.CoreRowOrdinal, out CscClosureProfileV1.FileEntry? file) ||
                 row.DriverOrdinal != i || row.CoreRowOrdinal != witness.CoreRowOrdinal ||
                 row.NodeId != witness.NodeId || row.NodeId != closureRow.NodeId ||
                 row.LogicalPath != witness.LogicalPath || row.LogicalPath != closureRow.LogicalPath ||
@@ -218,7 +218,7 @@ public static class CscCapturedGeneratedOutputProfileV3
         if (profile.Outputs is null || outputImport is null &&
             profile.Outputs.Length != expectedOutputRoles.Length)
             throw new InvalidDataException("V3 compiler output set does not match required outputs and resource state.");
-        var outputKinds = new Dictionary<string, string>(StringComparer.Ordinal)
+        Dictionary<string, string> outputKinds = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["compiler-pe"] = "compiler-pe",
             ["compiler-pdb"] = "compiler-pdb",
@@ -228,11 +228,11 @@ public static class CscCapturedGeneratedOutputProfileV3
         int compilerOutputCount;
         if (outputImport is null)
         {
-            var outputRoles = new HashSet<string>(StringComparer.Ordinal);
+            HashSet<string> outputRoles = new HashSet<string>(StringComparer.Ordinal);
             foreach (OutputRow row in profile.Outputs)
             {
                 if (row is null || !outputKinds.TryGetValue(row.Role, out string? kind) ||
-                    !outputRoles.Add(row.Role) || !files.TryGetValue(row.CoreRowOrdinal, out var file) ||
+                    !outputRoles.Add(row.Role) || !files.TryGetValue(row.CoreRowOrdinal, out CscClosureProfileV1.FileEntry? file) ||
                     file.NodeId != primary.NodeId || file.Kind != kind || row.NodeId != file.NodeId ||
                     row.LogicalPath != file.LogicalPath || row.CorePath != file.CorePath ||
                     row.Bytes != file.Bytes || !IsSha(row.Sha256) || !EqSha(row.Sha256, file.Sha256))
@@ -256,7 +256,7 @@ public static class CscCapturedGeneratedOutputProfileV3
             foreach (OutputRow row in profile.Outputs)
             {
                 if (row is null || row.Role is not ("compiler-pe" or "compiler-pdb") ||
-                    !files.TryGetValue(row.CoreRowOrdinal, out var file) ||
+                    !files.TryGetValue(row.CoreRowOrdinal, out CscClosureProfileV1.FileEntry? file) ||
                     file.NodeId != primary.NodeId || file.Kind != row.Role || row.NodeId != file.NodeId ||
                     row.LogicalPath != file.LogicalPath || row.CorePath != file.CorePath ||
                     row.Bytes != file.Bytes || !EqSha(row.Sha256, file.Sha256) ||

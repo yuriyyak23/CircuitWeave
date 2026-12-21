@@ -1,3 +1,4 @@
+using CircuitWeave.Frontend.Roslyn.Behavioral;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
@@ -112,8 +113,8 @@ public static class RoslynPackedStateProjection
             if (helperDepth > 12 || !helperStack.Add(method))
                 return Refuse("Packed state helper recursion or depth budget exceeded.");
 
-            var bindings = new List<PackedStateFieldBindingV1>();
-            var ranges = new List<(int Start, int End)>();
+            List<PackedStateFieldBindingV1> bindings = new List<PackedStateFieldBindingV1>();
+            List<(int Start, int End)> ranges = new List<(int Start, int End)>();
             foreach (PackedStateFieldBindingV1? binding in layout.Fields)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -132,8 +133,8 @@ public static class RoslynPackedStateProjection
                 ranges.Add((binding.LeastSignificantBit, end));
             }
 
-            var operations = new List<IOperation>();
-            var pending = new Stack<IOperation>();
+            List<IOperation> operations = new List<IOperation>();
+            Stack<IOperation> pending = new Stack<IOperation>();
             pending.Push(exactBody);
             while (pending.TryPop(out IOperation? operation))
             {
@@ -144,33 +145,33 @@ public static class RoslynPackedStateProjection
                 foreach (IOperation child in operation.ChildOperations.Reverse()) pending.Push(child);
             }
 
-            var aliases = PackedReceiverAliases.Analyze(operations, layout, instanceRoot, cancellationToken);
+            PackedReceiverAliases aliases = PackedReceiverAliases.Analyze(operations, layout, instanceRoot, cancellationToken);
             layout = layout with { Aliases = aliases };
-            var accessBySyntax = new Dictionary<(SyntaxTree Tree, int Start, int Length),
+            Dictionary<(SyntaxTree Tree, int Start, int Length), (PackedStateFieldBindingV1 Binding, bool Read, bool Write)> accessBySyntax = new Dictionary<(SyntaxTree Tree, int Start, int Length),
                 (PackedStateFieldBindingV1 Binding, bool Read, bool Write)>();
-            var stateCalls = new Dictionary<(int Start, int Length), Behavioral.PackedStateCall>();
-            var stateActuals = new HashSet<IOperation>(ReferenceEqualityComparer.Instance);
-            var ownedStateHelpers = new List<IMethodSymbol>();
-            var getterExpressions = new Dictionary<IMethodSymbol, IOperation>(SymbolEqualityComparer.Default);
+            Dictionary<(int Start, int Length), PackedStateCall> stateCalls = new Dictionary<(int Start, int Length), Behavioral.PackedStateCall>();
+            HashSet<IOperation> stateActuals = new HashSet<IOperation>(ReferenceEqualityComparer.Instance);
+            List<IMethodSymbol> ownedStateHelpers = new List<IMethodSymbol>();
+            Dictionary<IMethodSymbol, IOperation> getterExpressions = new Dictionary<IMethodSymbol, IOperation>(SymbolEqualityComparer.Default);
             foreach (IOperation operation in operations)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (operation is ISimpleAssignmentOperation { Target: IPropertyReferenceOperation property } assignment &&
                     PackedStateLocation.Storage(property) is null &&
                     Behavioral.PackedInstanceHelperBinder.IsExactOwnedSetter(property, compilation, isPinned, cancellationToken) &&
-                    Behavioral.PackedInstanceHelperBinder.TryRebaseReceiver(property.Instance, layout, instanceRoot, out var setterFields))
+                    Behavioral.PackedInstanceHelperBinder.TryRebaseReceiver(property.Instance, layout, instanceRoot, out IReadOnlyList<PackedStateFieldBindingV1>? setterFields))
                 {
                     if (++helperBudget[0] > 256)
                         return Refuse("Packed state helper call budget exceeded.");
                     IMethodSymbol setter = property.Property.SetMethod!;
                     SyntaxReference setterSite = setter.DeclaringSyntaxReferences[0];
-                    var setterModel = compilation.GetSemanticModel(setterSite.SyntaxTree);
+                    SemanticModel setterModel = compilation.GetSemanticModel(setterSite.SyntaxTree);
                     SyntaxNode setterSyntax = setterSite.GetSyntax(cancellationToken);
                     if (setterModel.GetOperation(setterSyntax, cancellationToken) is not IMethodBodyOperation setterBody)
                         return Refuse("Owned setter requires an executable source body.");
-                    var setterLayout = new PackedStateLayoutV1(setter.ContainingType, layout.StateParameter,
+                    PackedStateLayoutV1 setterLayout = new PackedStateLayoutV1(setter.ContainingType, layout.StateParameter,
                         layout.PackedWidth, setterFields) { NonNullSelectedPaths = layout.NonNullSelectedPaths };
-                    var nested = AnalyzeCore(compilation, setter, setterBody, setterLayout, isPinned,
+                    PackedStateProjectionResultV1 nested = AnalyzeCore(compilation, setter, setterBody, setterLayout, isPinned,
                         cancellationToken, helperStack, helperDepth + 1, helperBudget, true);
                     helperStack.Remove(setter);
                     if (!nested.Accepted || nested.StateSsa is null)
@@ -183,19 +184,19 @@ public static class RoslynPackedStateProjection
                 }
                 if (operation is IInvocationOperation instanceCall &&
                     Behavioral.PackedInstanceHelperBinder.IsExactOwnedTarget(instanceCall, compilation, isPinned, cancellationToken) &&
-                    Behavioral.PackedInstanceHelperBinder.TryRebase(instanceCall, layout, instanceRoot, out var rebased))
+                    Behavioral.PackedInstanceHelperBinder.TryRebase(instanceCall, layout, instanceRoot, out IReadOnlyList<PackedStateFieldBindingV1>? rebased))
                 {
                     if (++helperBudget[0] > 256)
                         return Refuse("Packed state helper call budget exceeded.");
                     IMethodSymbol helper = instanceCall.TargetMethod;
                     SyntaxReference helperSite = helper.DeclaringSyntaxReferences[0];
-                    var helperModel = compilation.GetSemanticModel(helperSite.SyntaxTree);
+                    SemanticModel helperModel = compilation.GetSemanticModel(helperSite.SyntaxTree);
                     if (helperSite.GetSyntax(cancellationToken) is not MethodDeclarationSyntax helperDeclaration ||
                         helperModel.GetOperation(helperDeclaration, cancellationToken) is not IMethodBodyOperation helperBody)
                         return Refuse("Instance helper requires an exact executable source body.");
-                    var helperLayout = new PackedStateLayoutV1(helper.ContainingType, layout.StateParameter,
+                    PackedStateLayoutV1 helperLayout = new PackedStateLayoutV1(helper.ContainingType, layout.StateParameter,
                         layout.PackedWidth, rebased) { NonNullSelectedPaths = layout.NonNullSelectedPaths };
-                    var nested = AnalyzeCore(compilation, helper, helperBody, helperLayout, isPinned,
+                    PackedStateProjectionResultV1 nested = AnalyzeCore(compilation, helper, helperBody, helperLayout, isPinned,
                         cancellationToken, helperStack, helperDepth + 1, helperBudget, true);
                     helperStack.Remove(helper);
                     if (!nested.Accepted || nested.StateSsa is null)
@@ -236,14 +237,14 @@ public static class RoslynPackedStateProjection
                     int stateOrdinal;
                     INamedTypeSymbol receiverType = layout.StateType;
                     IReadOnlyList<PackedStateFieldBindingV1> helperFields = layout.Fields;
-                    var objects = invocation.Arguments.Where(a => a.Parameter?.Type.TypeKind == TypeKind.Class).ToArray();
-                    var receivers = new List<IParameterSymbol>();
+                    IArgumentOperation[] objects = invocation.Arguments.Where(a => a.Parameter?.Type.TypeKind == TypeKind.Class).ToArray();
+                    List<IParameterSymbol> receivers = new List<IParameterSymbol>();
                     if (objects.Length != 0)
                     {
                         if (!layout.NonNullSelectedPaths || invocation.Instance is not null ||
                             invocation.Arguments.Length != helper.Parameters.Length)
                             return Refuse("The helper requires exact, non-escaping selected object arguments.");
-                        foreach (var actual in objects)
+                        foreach (IArgumentOperation? actual in objects)
                         {
                             cancellationToken.ThrowIfCancellationRequested();
                             if (actual is not { ArgumentKind: ArgumentKind.Explicit,
@@ -251,7 +252,7 @@ public static class RoslynPackedStateProjection
                                 !actual.InConversion.IsIdentity ||
                                 !SymbolEqualityComparer.Default.Equals(actual.Value.Type, formalType) ||
                                 !Behavioral.PackedInstanceHelperBinder.TryRebaseReceiver(actual.Value,
-                                    layout, instanceRoot, out var fields))
+                                    layout, instanceRoot, out IReadOnlyList<PackedStateFieldBindingV1>? fields))
                                 return Refuse("Object argument does not resolve to an exact selected receiver.");
                             // A shared leaf type alone cannot prove aliasing. Require the exact same
                             // caller bindings and the same remaining path under each receiver.
@@ -280,7 +281,7 @@ public static class RoslynPackedStateProjection
                     if (helperSyntax is not MethodDeclarationSyntax helperDeclaration ||
                         helperModel.GetOperation(helperDeclaration, cancellationToken) is not IMethodBodyOperation helperBody)
                         return Refuse("Owned state helper requires one exact executable method body.");
-                    var helperLayout = new PackedStateLayoutV1(receiverType, helper.Parameters[stateOrdinal],
+                    PackedStateLayoutV1 helperLayout = new PackedStateLayoutV1(receiverType, helper.Parameters[stateOrdinal],
                         layout.PackedWidth, helperFields)
                     {
                         NonNullSelectedPaths = layout.NonNullSelectedPaths,
@@ -368,9 +369,9 @@ public static class RoslynPackedStateProjection
                 if (write && binding.Path is { } path && path.Take(path.Count - 1).Any(field => field.IsReadOnly && field.Type.IsValueType))
                     return Refuse("A nested write cannot mutate a readonly state field.");
                 bool read = !write || IsReadModifyWrite(fieldReference);
-                var key = (fieldReference.Syntax.SyntaxTree, fieldReference.Syntax.SpanStart,
+                (SyntaxTree SyntaxTree, int SpanStart, int Length) key = (fieldReference.Syntax.SyntaxTree, fieldReference.Syntax.SpanStart,
                     fieldReference.Syntax.Span.Length);
-                if (accessBySyntax.TryGetValue(key, out var previous))
+                if (accessBySyntax.TryGetValue(key, out (PackedStateFieldBindingV1 Binding, bool Read, bool Write) previous))
                     accessBySyntax[key] = (binding, previous.Read || read, previous.Write || write);
                 else accessBySyntax.Add(key, (binding, read, write));
             }
@@ -382,11 +383,11 @@ public static class RoslynPackedStateProjection
                     item.Value.Read && item.Value.Write ? PackedStateAccessKindV1.ReadWrite :
                     item.Value.Write ? PackedStateAccessKindV1.Write : PackedStateAccessKindV1.Read,
                     item.Key.Tree.FilePath, item.Key.Start, item.Key.Length) { Location = item.Value.Binding.Location }).ToArray();
-            var scalarHelpers = Behavioral.OwnedScalarExpressions.Collect(compilation, exactBody, isPinned,
+            IReadOnlyDictionary<IMethodSymbol, IOperation> scalarHelpers = Behavioral.OwnedScalarExpressions.Collect(compilation, exactBody, isPinned,
                 cancellationToken, stateCalls.Values.Select(c => c.Method)
                     .ToHashSet<IMethodSymbol>(SymbolEqualityComparer.Default));
-            var helpers = new Dictionary<IMethodSymbol, IOperation>(scalarHelpers, SymbolEqualityComparer.Default);
-            foreach (var (symbol, expression) in getterExpressions) helpers.Add(symbol, expression);
+            Dictionary<IMethodSymbol, IOperation> helpers = new Dictionary<IMethodSymbol, IOperation>(scalarHelpers, SymbolEqualityComparer.Default);
+            foreach ((IMethodSymbol? symbol, IOperation? expression) in getterExpressions) helpers.Add(symbol, expression);
             return new(true, null,
                 method.GetDocumentationCommentId() ?? method.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),
                 Array.AsReadOnly(accesses))
@@ -504,7 +505,7 @@ public static class RoslynPackedStateProjection
         IReadOnlyList<PackedStateFieldBindingV1> bindings, IParameterSymbol root, bool instanceRoot = false,
         PackedReceiverAliases? aliases = null)
     {
-        foreach (var binding in bindings)
+        foreach (PackedStateFieldBindingV1 binding in bindings)
             if (PackedStateLocation.TryResolvePrefix(operation, root, binding, out int length, instanceRoot, aliases) &&
                 length > 0 && length < (binding.Path?.Count ?? 1))
                 return true;

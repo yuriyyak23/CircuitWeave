@@ -6,6 +6,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using CircuitWeave.Backend;
 using CircuitWeave.Orchestration;
 using CircuitWeave.Verification;
 
@@ -97,7 +98,7 @@ public static class Ice40Hx8kPreflight
             acceptedFiles.Length != 1)
             return (plan, null, "CW-INT15-RTL-NOT-ACCEPTED");
 
-        var rtl = acceptedFiles[0];
+        RtlSourceFile? rtl = acceptedFiles[0];
         if (rtl is null || rtl.Content is null || rtl.Sha256 is null ||
             !ExternalTargetDescriptorAdapter.IsSha256(rtl.Sha256) ||
             !ValidRtlPath(rtl.Path))
@@ -229,7 +230,7 @@ public static class Ice40Hx8kPreflight
         catch (DecoderFallbackException) { return false; }
         if (content.Length is < 1 or > 65536 || content.Contains('\r'))
             return false;
-        var pads = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> pads = new HashSet<string>(StringComparer.Ordinal);
         string[] lines = content.Split('\n', StringSplitOptions.RemoveEmptyEntries);
         if (lines.Length != ports.Count) return false;
         foreach (string line in lines)
@@ -245,7 +246,7 @@ public static class Ice40Hx8kPreflight
 
     private static string Digest(string version, IEnumerable<string> fields)
     {
-        var text = new StringBuilder();
+        StringBuilder text = new StringBuilder();
         foreach (string field in new[] { version }.Concat(fields))
         {
             int byteCount = Encoding.UTF8.GetByteCount(field);
@@ -270,7 +271,7 @@ public sealed class Ice40Hx8kTargetImplementationProvider(HardwareCompilationRes
         ExternalTargetImplementationRequest request, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var (plan, snapshot, diagnostic) = Ice40Hx8kPreflight.Inspect(request, acceptedCompilation);
+        (ExternalTargetFlowPlan? plan, Ice40PreflightSnapshot? snapshot, string? diagnostic) = Ice40Hx8kPreflight.Inspect(request, acceptedCompilation);
         return Task.FromResult(new ExternalTargetImplementationObservation(null, null, null, null, null)
         {
             Status = snapshot is null ? ExternalTargetImplementationStatus.Blocked :

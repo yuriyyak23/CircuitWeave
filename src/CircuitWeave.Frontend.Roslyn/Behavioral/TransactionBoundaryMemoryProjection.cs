@@ -19,7 +19,7 @@ internal sealed class TransactionBoundaryMemoryProjection
     {
         this.bir = bir;
         this.pinnedSources = pinnedSources;
-        foreach (var region in bir.Regions.OrderBy(r => r.Parameter.Ordinal))
+        foreach (TransactionMemoryRegion? region in bir.Regions.OrderBy(r => r.Parameter.Ordinal))
         {
             if (region.Report.Blocks.Any(b => b.Id == $"b{bir.Entry}") ||
                 region.Report.Blocks.Count != bir.Blocks.Length)
@@ -32,9 +32,9 @@ internal sealed class TransactionBoundaryMemoryProjection
     {
         if (blockId is not null) throw new InvalidDataException("Overlapping memory projection blocks.");
         blockId = id;
-        foreach (var region in regions.Values)
+        foreach (Region region in regions.Values)
         {
-            if (!region.Blocks.TryGetValue(id, out var block))
+            if (!region.Blocks.TryGetValue(id, out HwMemoryEffectBlockV1? block))
                 throw new InvalidDataException("Memory projection lacks the executable CFG block.");
             region.Block = block;
             region.Cursor = 0;
@@ -45,7 +45,7 @@ internal sealed class TransactionBoundaryMemoryProjection
     internal void Read(IOperation element, string index, string result, int order, IParameterSymbol? backing = null,
         string? guard = null, string? hold = null)
     {
-        var (region, row) = Consume(element, HwMemoryAccessKind.Read, backing);
+        (Region? region, HwMemorySsaAccessV1? row) = Consume(element, HwMemoryAccessKind.Read, backing);
         operations.Add(new BehavioralMemoryReadOperation(order, blockId!, region.Id, index,
             region.Numbers[row.VersionBefore], result) { GuardValueId = guard, HoldValueId = hold, Origin = SourceOrigin(element) });
     }
@@ -53,14 +53,14 @@ internal sealed class TransactionBoundaryMemoryProjection
     internal void Write(IOperation element, string index, string value, int order,
         IParameterSymbol? backing = null, string? guard = null)
     {
-        var (region, row) = Consume(element, HwMemoryAccessKind.Write, backing);
+        (Region? region, HwMemorySsaAccessV1? row) = Consume(element, HwMemoryAccessKind.Write, backing);
         operations.Add(new BehavioralMemoryWriteOperation(order, blockId!, region.Id, index,
             region.Numbers[row.VersionBefore], region.Numbers[row.VersionAfter], value) { GuardValueId = guard, Origin = SourceOrigin(element) });
     }
 
     private BehavioralMemoryOrigin SourceOrigin(IOperation element)
     {
-        var syntax = element.Syntax;
+        SyntaxNode syntax = element.Syntax;
         string path = syntax.SyntaxTree.FilePath.Replace('\\', '/');
         if (string.IsNullOrWhiteSpace(path) || syntax.SpanStart < 0 || syntax.Span.Length <= 0 ||
             (long)syntax.SpanStart + syntax.Span.Length > int.MaxValue ||
@@ -74,14 +74,14 @@ internal sealed class TransactionBoundaryMemoryProjection
     {
         backing ??= ((element as IArrayElementReferenceOperation)?.ArrayReference as IParameterReferenceOperation)?.Parameter;
         if (blockId is null || backing is null ||
-            !regions.TryGetValue(backing, out var region) || region.Block is not { } block ||
+            !regions.TryGetValue(backing, out Region? region) || region.Block is not { } block ||
             region.Cursor >= block.Accesses.Count)
             throw new InvalidDataException("Memory operation lacks an exact source binding.");
         int sequence = region.Cursor++;
-        var access = block.Accesses[sequence];
+        HwMemoryAccessV1 access = block.Accesses[sequence];
         string expected = Invocation.AccessId(region.Source.Report.SymbolDigest!, blockId, sequence, element);
         if (access.Kind != kind || access.SequenceOrder != sequence || access.Id != expected ||
-            !region.Rows.TryGetValue(access.Id, out var row) || row.BlockId != blockId ||
+            !region.Rows.TryGetValue(access.Id, out HwMemorySsaAccessV1? row) || row.BlockId != blockId ||
             row.VersionBefore != region.Version || (kind == HwMemoryAccessKind.Read
                 ? row.ObservedVersion != region.Version || row.VersionAfter != region.Version
                 : row.ObservedVersion is not null || row.VersionAfter == region.Version))
@@ -101,8 +101,8 @@ internal sealed class TransactionBoundaryMemoryProjection
     internal BehavioralFunctionBoundary Attach(BehavioralFunctionBoundary boundary)
     {
         if (blockId is not null) throw new InvalidDataException("Unfinished memory projection.");
-        var ordered = regions.Values.OrderBy(region => region.Source.Parameter.Ordinal).ToArray();
-        var elementType = RoslynBehavioralScalarBuilder.ScalarType(
+        Region[] ordered = regions.Values.OrderBy(region => region.Source.Parameter.Ordinal).ToArray();
+        BehavioralScalarType elementType = RoslynBehavioralScalarBuilder.ScalarType(
             ((IArrayTypeSymbol)ordered[0].Source.Parameter.Type).ElementType)!;
         return boundary with
         {
@@ -123,7 +123,7 @@ internal sealed class TransactionBoundaryMemoryProjection
             MemoryBlockVersions = ordered.SelectMany(region => bir.Blocks.Select(block =>
             {
                 string id = block.Ordinal == bir.Entry ? "entry" : "b" + block.Ordinal.ToString(CultureInfo.InvariantCulture);
-                var analysis = region.Source.Report.Analysis;
+                HwMemorySsaAnalysisV1 analysis = region.Source.Report.Analysis;
                 return new BehavioralMemoryBlockVersion(id, region.Id,
                     region.Numbers[analysis.EntryVersions[id]], region.Numbers[analysis.ExitVersions[id]]);
             })).ToImmutableArray(),
@@ -137,7 +137,7 @@ internal sealed class TransactionBoundaryMemoryProjection
         internal Region(TransactionMemoryRegion source)
         {
             Source = source;
-            var analysis = source.Report.Analysis;
+            HwMemorySsaAnalysisV1 analysis = source.Report.Analysis;
             Numbers = analysis.EntryVersions.Values.Concat(analysis.ExitVersions.Values)
                 .Concat(analysis.Accesses.SelectMany(row => new[] { row.VersionBefore, row.VersionAfter }))
                 .Append("mem_v0").Distinct(StringComparer.Ordinal)

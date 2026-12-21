@@ -35,7 +35,7 @@ internal static class PersistentStraightRamMaterializer
             orderedInputPorts.Distinct(StringComparer.Ordinal).Count() != orderedInputPorts.Count)
             return Refuse(projected.Refusal ?? "RAM boundary is not one bounded byte-array read/write transition.");
 
-        var operations = projected.Blocks.SelectMany(block => projected.MemoryEffects(block.BlockId)).ToArray();
+        BehavioralMemoryOperation[] operations = projected.Blocks.SelectMany(block => projected.MemoryEffects(block.BlockId)).ToArray();
         if (operations.Length != 2 || operations.OfType<BehavioralMemoryReadOperation>().ToArray() is not [var read] ||
             operations.OfType<BehavioralMemoryWriteOperation>().ToArray() is not [var write] ||
             read.TargetId != target.Id || write.TargetId != target.Id ||
@@ -44,11 +44,11 @@ internal static class PersistentStraightRamMaterializer
             write.OutputVersion != write.InputVersion + 1)
             return Refuse("RAM BIR effects must contain one guarded read and one guarded write with valid SSA versions.");
 
-        var definitions = boundary.Body.Blocks.SelectMany(block => block.Instructions)
+        Dictionary<string, BehavioralInstruction> definitions = boundary.Body.Blocks.SelectMany(block => block.Instructions)
             .ToDictionary(item => item.Result, StringComparer.Ordinal);
         string Port(string valueId)
         {
-            if (!definitions.TryGetValue(valueId, out var instruction) ||
+            if (!definitions.TryGetValue(valueId, out BehavioralInstruction? instruction) ||
                 instruction.Opcode != BehavioralOpcode.Argument || instruction.ArgumentOrdinal is not int ordinal ||
                 (uint)ordinal >= (uint)orderedInputPorts.Count || string.IsNullOrWhiteSpace(orderedInputPorts[ordinal]))
                 throw new InvalidDataException("RAM BIR input must bind an exact ordered argument ordinal.");
@@ -62,7 +62,7 @@ internal static class PersistentStraightRamMaterializer
                 (target.ReadDuringWrite == HwReadDuringWrite.OldData))
             return Refuse("RAM BIR mask ranges or read/write collision ordering do not match its validated memory contract.");
 
-        var ports = new List<HwPortContract>
+        List<HwPortContract> ports = new List<HwPortContract>
         {
             new(clockPort, HwPortDirection.Input, new(1), HwSignalKind.Clock, clockPort)
         };
@@ -90,8 +90,8 @@ internal static class PersistentStraightRamMaterializer
         }
         ports.Add(new(readDataPort, HwPortDirection.Output, new(8), HwSignalKind.Data, clockPort));
 
-        var nodes = new List<HwNode>();
-        var reserved = orderedInputPorts.Append(clockPort).Append(readDataPort).ToHashSet(StringComparer.Ordinal);
+        List<HwNode> nodes = new List<HwNode>();
+        HashSet<string> reserved = orderedInputPorts.Append(clockPort).Append(readDataPort).ToHashSet(StringComparer.Ordinal);
         string Fresh(string basis)
         {
             string candidate = basis;
@@ -100,26 +100,26 @@ internal static class PersistentStraightRamMaterializer
         }
         int AddressMask(string valueId)
         {
-            if (!definitions.TryGetValue(valueId, out var operation) || operation.Opcode != BehavioralOpcode.BitwiseAnd ||
-                operation.Operands.Count != 2 || !definitions.TryGetValue(operation.Operands[1], out var constant) ||
+            if (!definitions.TryGetValue(valueId, out BehavioralInstruction? operation) || operation.Opcode != BehavioralOpcode.BitwiseAnd ||
+                operation.Operands.Count != 2 || !definitions.TryGetValue(operation.Operands[1], out BehavioralInstruction? constant) ||
                 constant.Opcode != BehavioralOpcode.Constant || constant.ConstantBits is not { } bits ||
                 bits < 0 || bits > int.MaxValue)
                 return -1;
             int mask = checked((int)bits);
-            return definitions.TryGetValue(operation.Operands[0], out var argument) &&
+            return definitions.TryGetValue(operation.Operands[0], out BehavioralInstruction? argument) &&
                 argument.Opcode == BehavioralOpcode.Argument && argument.ArgumentOrdinal is int ordinal &&
                 (uint)ordinal < (uint)orderedInputPorts.Count ? mask : -1;
         }
         bool IsArgumentFor(string valueId, int ordinal)
         {
-            if (!definitions.TryGetValue(valueId, out var operation) || operation.Opcode != BehavioralOpcode.BitwiseAnd ||
-                operation.Operands.Count != 2 || !definitions.TryGetValue(operation.Operands[0], out var argument))
+            if (!definitions.TryGetValue(valueId, out BehavioralInstruction? operation) || operation.Opcode != BehavioralOpcode.BitwiseAnd ||
+                operation.Operands.Count != 2 || !definitions.TryGetValue(operation.Operands[0], out BehavioralInstruction? argument))
                 return false;
             return argument.Opcode == BehavioralOpcode.Argument && argument.ArgumentOrdinal == ordinal;
         }
         string Address(string valueId, int mask, string role)
         {
-            var operation = definitions[valueId];
+            BehavioralInstruction operation = definitions[valueId];
             int ordinal = definitions[operation.Operands[0]].ArgumentOrdinal!.Value;
             string port = orderedInputPorts[ordinal];
             if (mask == target.ElementCount - 1) return port;
@@ -138,18 +138,18 @@ internal static class PersistentStraightRamMaterializer
             string readAddress = Address(read.IndexValueId, readMask, "ram_read");
             string writeAddress = Address(write.IndexValueId, writeMask, "ram_write");
             if (readAddress == writeAddress) return Refuse("RAM BIR requires distinct read and write address inputs.");
-            var memoryContract = new HwMemoryContract(target.ElementCount, target.ElementType.Width,
+            HwMemoryContract memoryContract = new HwMemoryContract(target.ElementCount, target.ElementType.Width,
                 1, 1, 1, target.ReadDuringWrite, clockPort, false);
-            var ram = new HwRam1R1WNode(Fresh("ram_state"), memoryContract, clockPort,
+            HwRam1R1WNode ram = new HwRam1R1WNode(Fresh("ram_state"), memoryContract, clockPort,
                 readAddress, Port(read.GuardValueId), writeAddress, Port(write.ValueId),
                 Port(write.GuardValueId), target.InitialElements.Select(value => (byte)value).ToImmutableArray(), origin);
             nodes.Add(ram);
             nodes.Add(new HwOutputDriveNode(Fresh("ram_read_output"), readDataPort, ram.Id, origin));
-            var contract = new HwHardwareContract(semanticId, HwModuleKind.Memory, ports,
+            HwHardwareContract contract = new HwHardwareContract(semanticId, HwModuleKind.Memory, ports,
                 new(1, 1, clockPort), Memory: memoryContract);
-            var module = new HwModule(moduleName, moduleName, ports, nodes, [], contract, origin,
+            HwModule module = new HwModule(moduleName, moduleName, ports, nodes, [], contract, origin,
                 ClockDomains: [new(clockPort, HwClockEdge.Rising, null)]);
-            var design = new HwDesign("hwir/v0.1", module.Id, [module], toolchain, []);
+            HwDesign design = new HwDesign("hwir/v0.1", module.Id, [module], toolchain, []);
             return new FailClosedHardwareIrValidator().Validate(design, cancellationToken);
         }
         catch (Exception exception) when (exception is ArgumentException or InvalidDataException or

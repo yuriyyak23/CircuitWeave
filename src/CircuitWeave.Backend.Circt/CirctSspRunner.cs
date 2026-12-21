@@ -21,15 +21,15 @@ public static class CirctSspRunner
         string executable = Path.Combine(toolDirectory, "bin", "circt-opt");
         string library = Path.Combine(toolDirectory, "lib", "libCIRCTScheduling.so");
         const string pin = CirctScalarCandidateEmitter.QualifiedCirctOptExecutableSha256;
-        var bridge = new PinnedProcessToolBridge([new("circt-opt", executable, pin)]);
-        await using var libraryFile = File.OpenRead(library);
+        PinnedProcessToolBridge bridge = new PinnedProcessToolBridge([new("circt-opt", executable, pin)]);
+        await using FileStream libraryFile = File.OpenRead(library);
         if (!CryptographicOperations.FixedTimeEquals(await SHA256.HashDataAsync(libraryFile, cancellationToken),
             Convert.FromHexString(SchedulingLibrarySha256)))
             throw new InvalidDataException("CIRCT scheduling library pin mismatch.");
 
         async Task<string> Invoke(IReadOnlyList<string> arguments)
         {
-            var result = await bridge.InvokeAsync(new("circt-opt", arguments, workspace,
+            ToolInvocationResult result = await bridge.InvokeAsync(new("circt-opt", arguments, workspace,
                 TimeSpan.FromMinutes(2), 1_048_576), cancellationToken).ConfigureAwait(false);
             if (!result.Succeeded || result.ToolId != "circt-opt" || result.ExecutableSha256 != pin ||
                 result.Audit is null || !string.IsNullOrWhiteSpace(result.StandardError))
@@ -46,7 +46,7 @@ public static class CirctSspRunner
         bool created = false;
         try
         {
-            await using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+            await using (FileStream stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None,
                 4096, FileOptions.Asynchronous))
             {
                 created = true;

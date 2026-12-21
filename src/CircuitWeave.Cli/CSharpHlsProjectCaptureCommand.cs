@@ -30,7 +30,7 @@ internal static class CSharpHlsProjectCaptureCommand
             string output = Path.GetFullPath(options["--output"]);
             if (!Path.IsPathFullyQualified(options["--output"]) || !Directory.Exists(Path.GetDirectoryName(output)) || File.Exists(output))
                 throw new InvalidDataException("Capture output must be a new file in an existing directory.");
-            var json = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = false };
+            JsonSerializerOptions json = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = false };
             byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(capture, json);
             if (bytes.Length > CSharpHlsRequestReaderV2.MaxRequestBytes)
                 throw new InvalidDataException("Captured project snapshot exceeds the bounded request size.");

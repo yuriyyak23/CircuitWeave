@@ -46,13 +46,13 @@ public sealed partial class BoundedRoslynHardwareFrontend
         {
             return new(false, null, [new("HWI0304", HwDiagnosticSeverity.Error, ex.Message)]);
         }
-        var clock = new HwSequentialClockIntent(transition.ModuleName, transition.ClockPort, HwClockEdge.Rising,
+        HwSequentialClockIntent clock = new HwSequentialClockIntent(transition.ModuleName, transition.ClockPort, HwClockEdge.Rising,
             new(transition.ResetPort, HwResetKind.Synchronous, HwResetPolarity.ActiveHigh, transition.ResetBits),
             transition.EnablePort, null);
         PackedTransitionBinding? binding = null;
         if (packedState is not null)
         {
-            var projection = AnalyzePackedState(packedState, cancellationToken);
+            PackedStateProjectionResultV1 projection = AnalyzePackedState(packedState, cancellationToken);
             binding = new();
             if (!binding.Initialize(projection, packedState, equations.Select(e => e.StateParameter)))
                 return new(false, null, [new("HWI0304", HwDiagnosticSeverity.Error, projection.Refusal ??
@@ -75,7 +75,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
         PackedTransitionBinding? packed = null, string? packedAssembly = null)
     {
         writes = [];
-        var staged = new List<ClockedStateWriteV1>();
+        List<ClockedStateWriteV1> staged = new List<ClockedStateWriteV1>();
         static HwValidationResult Refuse(string reason) =>
             new(false, null, [new("HWI0304", HwDiagnosticSeverity.Error, reason)]);
 
@@ -90,21 +90,21 @@ public sealed partial class BoundedRoslynHardwareFrontend
         RegisterEquationV1[] equations = transition.Equations.ToArray();
         if (equations.Length is < 1 or > 16 || equations.Any(e => e?.Request is null || e.Binding is null))
             return Refuse("Missing or excessive register equations.");
-        var states = new HashSet<string>(StringComparer.Ordinal);
-        var names = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> states = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> names = new HashSet<string>(StringComparer.Ordinal);
         bool Reserve(string name) => !string.IsNullOrWhiteSpace(name) && names.Add(name);
         if (string.IsNullOrWhiteSpace(clock.ModuleId) || !Reserve(clock.ClockPort) ||
             !Reserve(reset.Signal) || !Reserve(enable) ||
             equations.Any(e => !Reserve(e.StateParameter) || !states.Add(e.StateParameter) || !Reserve(e.OutputPort)))
             return Refuse("Clock, reset, enable, register and output identifiers must be distinct.");
 
-        var ports = new List<HwPortContract>
+        List<HwPortContract> ports = new List<HwPortContract>
         {
             new(clock.ClockPort, HwPortDirection.Input, new(1), HwSignalKind.Clock),
             new(reset.Signal, HwPortDirection.Input, new(1), HwSignalKind.Reset),
             new(enable, HwPortDirection.Input, new(1))
         };
-        var nodes = new List<HwNode>();
+        List<HwNode> nodes = new List<HwNode>();
         HwPortContract[]? signature = null;
         HwSourceOrigin? primary = null;
         HwToolchainIdentity? toolchain = null;
@@ -112,7 +112,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
         {
             cancellationToken.ThrowIfCancellationRequested();
             RegisterEquationV1 equation = equations[i];
-            var result = ExtractCore(equation.Request, equation.Binding, false, cancellationToken, out var function);
+            HardwareFrontendResult result = ExtractCore(equation.Request, equation.Binding, false, cancellationToken, out BehavioralFunctionBoundary? function);
             if (result.Admission.Verdict != HwAdmissionVerdict.Admitted || result.CandidateDesign is not { } design)
                 return new(false, null, result.Admission.Diagnostics);
             if (function is null || design.Modules is not [var module] || module.Origin is not { } origin ||
@@ -124,11 +124,11 @@ public sealed partial class BoundedRoslynHardwareFrontend
             if (origin.Repository != primary.Repository || origin.Commit != primary.Commit ||
                 origin.Assembly != primary.Assembly || toolchain != design.Toolchain)
                 return Refuse("Equations must belong to one pinned assembly, revision and toolchain.");
-            var inputsForEquation = module.Ports.Where(p => p.Direction == HwPortDirection.Input).ToArray();
+            HwPortContract[] inputsForEquation = module.Ports.Where(p => p.Direction == HwPortDirection.Input).ToArray();
             if (signature is null)
             {
                 signature = inputsForEquation;
-                foreach (var input in signature.Where(p => !states.Contains(p.Name)))
+                foreach (HwPortContract? input in signature.Where(p => !states.Contains(p.Name)))
                 {
                     if (!Reserve(input.Name)) return Refuse("Data port collides with a state or control identifier.");
                     ports.Add(input);
@@ -140,22 +140,22 @@ public sealed partial class BoundedRoslynHardwareFrontend
             if (packed is not null && (packedAssembly != origin.Assembly ||
                 !packed.Matches(function, signature.Select(p => p.Name).ToArray(), equation.StateParameter)))
                 return Refuse("Packed state SSA differs from the typed next-state equation for " + equation.StateParameter);
-            var bound = BehavioralStateEquation.Bind(function, signature.Select(p => p.Name).ToArray(),
+            BehavioralFunctionBoundary? bound = BehavioralStateEquation.Bind(function, signature.Select(p => p.Name).ToArray(),
                 states, equation.StateParameter);
             if (bound?.StateEffects is not { } effect ||
                 bound.Body.EffectStatus != BehavioralFunctionEffectStatus.ExplicitStateTransition)
                 return Refuse("State equation has no complete typed next-state definition.");
-            var state = signature.SingleOrDefault(p => p.Name == effect.Write.State);
-            var output = module.Ports.Single(p => p.Direction == HwPortDirection.Output);
+            HwPortContract? state = signature.SingleOrDefault(p => p.Name == effect.Write.State);
+            HwPortContract output = module.Ports.Single(p => p.Direction == HwPortDirection.Output);
             if (state is null || state.Type != output.Type || reset.Value?.Length != output.Type.Width ||
                 reset.Value.Any(bit => bit is not ('0' or '1')))
                 return Refuse("State parameter, result and shared synchronous reset must have matching widths and types.");
 
             // Formal state inputs become register outputs. All right-hand sides see the
             // pre-edge values, including mutually dependent equations and hold paths.
-            var signals = signature.Where(p => !states.Contains(p.Name))
+            Dictionary<string, string> signals = signature.Where(p => !states.Contains(p.Name))
                 .ToDictionary(p => p.Name, p => p.Name, StringComparer.Ordinal);
-            foreach (var read in effect.Reads) signals[read.State] = read.State;
+            foreach (BehavioralReadState read in effect.Reads) signals[read.State] = read.State;
             if (module.Nodes.SelectMany(n => n switch
                 {
                     HwOperationNode op => op.Operands,
@@ -171,9 +171,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 while (!names.Add(name)) name += "_";
                 return name;
             }
-            foreach (var node in module.Nodes)
+            foreach (HwNode node in module.Nodes)
                 if (node is not HwOutputDriveNode) signals.Add(node.Id, Fresh(node.Id));
-            foreach (var node in module.Nodes)
+            foreach (HwNode node in module.Nodes)
             {
                 switch (node)
                 {
@@ -208,16 +208,16 @@ public sealed partial class BoundedRoslynHardwareFrontend
             }
         }
 
-        var contract = new HwHardwareContract(transition.SemanticId, HwModuleKind.Clocked, ports,
+        HwHardwareContract contract = new HwHardwareContract(transition.SemanticId, HwModuleKind.Clocked, ports,
             new(1, 1, clock.ClockPort), reset);
-        var composed = new HwModule(clock.ModuleId, clock.ModuleId, ports, nodes, [], contract, primary,
+        HwModule composed = new HwModule(clock.ModuleId, clock.ModuleId, ports, nodes, [], contract, primary,
             ClockDomains: [new(clock.ClockPort, clock.Edge, reset.Signal)]);
-        var candidate = new HwDesign("hwir/v0.1", composed.Id, [composed],
+        HwDesign candidate = new HwDesign("hwir/v0.1", composed.Id, [composed],
             toolchain! with { HardwareLanguageProfile = "hwp-clocked-sync-enable-v1" }, []);
         if (staged.Count != states.Count || staged.Any(w => w.Version != 1 ||
             w.Reads.Any(r => r.Version != 0 || !states.Contains(r.State))))
             return Refuse("The simultaneous current/next state boundary is incomplete.");
-        var validation = new FailClosedHardwareIrValidator().Validate(candidate, cancellationToken);
+        HwValidationResult validation = new FailClosedHardwareIrValidator().Validate(candidate, cancellationToken);
         if (validation.Accepted && validation.Validated is not null) writes = staged.AsReadOnly();
         return validation;
     }

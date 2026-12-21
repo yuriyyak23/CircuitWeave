@@ -41,7 +41,7 @@ public sealed class ClockedCandidate
     internal ClockedCandidate(HwValidatedDesign design, byte[] hwir, TemporalArchitecture? temporal = null)
     {
         Temporal = temporal;
-        var module = design.Design.Modules.Single();
+        HwModule module = design.Design.Modules.Single();
         _ports = [.. module.Ports.Select(port => port.Name)];
         _nodes = [.. module.Nodes.Select(node => node.Id)];
         _diagnostics = [.. design.Diagnostics];
@@ -81,10 +81,10 @@ public sealed class ClockedCandidate
 
     internal HwValidatedDesign OpenPinnedDesign(string artifactSha256)
     {
-        var design = OpenDesign();
+        HwValidatedDesign design = OpenDesign();
         // Serialize verifies the domain-separated validator digest. Artifact pins hash
         // the exact published bytes, without the HWIR identity domain prefix.
-        var bytes = new CanonicalHwirSerializer().Serialize(design);
+        byte[] bytes = new CanonicalHwirSerializer().Serialize(design);
         if (!bytes.AsSpan().SequenceEqual(_hwir) ||
             Convert.ToHexStringLower(SHA256.HashData(bytes)) != artifactSha256)
             throw new InvalidDataException("Clocked design differs from its artifact pin.");
@@ -95,13 +95,13 @@ public sealed class ClockedCandidate
     {
         // Canonical encoding sorts ports and nodes. Preserve declaration order for
         // the emitter, source maps and consumers without retaining mutable lists.
-        var design = new CanonicalHwirSerializer().Deserialize(_hwir);
-        var module = design.Modules.Single();
+        HwDesign design = new CanonicalHwirSerializer().Deserialize(_hwir);
+        HwModule module = design.Modules.Single();
         if (module.Contract is null || !module.Contract.Ports.SequenceEqual(module.Ports))
             throw new InvalidDataException("Clocked contract differs from the frozen module interface.");
-        var ports = module.Ports.ToDictionary(p => p.Name, StringComparer.Ordinal);
-        var nodes = module.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
-        var ordered = _ports.Select(name => ports[name]).ToArray();
+        Dictionary<string, HwPortContract> ports = module.Ports.ToDictionary(p => p.Name, StringComparer.Ordinal);
+        Dictionary<string, HwNode> nodes = module.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
+        HwPortContract[] ordered = _ports.Select(name => ports[name]).ToArray();
         module = module with
         {
             Ports = ordered,
@@ -125,7 +125,7 @@ public sealed class HardwareClockedCompilation(IManagedWorkScheduler managedWork
     {
         token.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(request);
-        var validation = request.Validation;
+        HwValidationResult validation = request.Validation;
         ArgumentNullException.ThrowIfNull(validation);
         if (!validation.Accepted || validation.Validated is not { } design)
             return Task.FromResult(new ClockedCompilationOutcome(null, [.. validation.Diagnostics]));
@@ -148,7 +148,7 @@ public sealed class HardwareClockedCompilation(IManagedWorkScheduler managedWork
         if (request.ExpectedHwirSha256 is { } expected &&
             Convert.ToHexStringLower(SHA256.HashData(bytes)) != expected)
             throw new InvalidDataException("Lowered writeback HWIR differs from the approved replay pin.");
-        var snapshot = new ClockedCandidate(design, bytes);
+        ClockedCandidate snapshot = new ClockedCandidate(design, bytes);
         return managedWork.RunCpuBoundAsync(ct =>
         {
             ct.ThrowIfCancellationRequested();
@@ -161,7 +161,7 @@ public sealed class HardwareClockedCompilation(IManagedWorkScheduler managedWork
             {
                 return new ClockedCompilationOutcome(null, [new(error.Code, HwDiagnosticSeverity.Error, error.Message)]);
             }
-            var check = new FailClosedHardwareIrValidator().Validate(frozen.Design, ct);
+            HwValidationResult check = new FailClosedHardwareIrValidator().Validate(frozen.Design, ct);
             if (!check.Accepted || check.Validated?.CanonicalDigest != frozen.CanonicalDigest)
                 return new ClockedCompilationOutcome(null, [.. check.Diagnostics]);
             ct.ThrowIfCancellationRequested();
@@ -169,7 +169,7 @@ public sealed class HardwareClockedCompilation(IManagedWorkScheduler managedWork
             {
                 try
                 {
-                    var (physical, architecture) = TemporalHardwareMaterializer.Build(frozen, opcode, ct);
+                    (HwDesign? physical, TemporalArchitecture? architecture) = TemporalHardwareMaterializer.Build(frozen, opcode, ct);
                     check = new FailClosedHardwareIrValidator().Validate(physical, ct);
                     if (!check.Accepted || check.Validated is not { } validated)
                         return new ClockedCompilationOutcome(null, [.. check.Diagnostics]);
@@ -202,7 +202,7 @@ public sealed class HardwareClockedCompilation(IManagedWorkScheduler managedWork
         managedWork.RunCpuBoundAsync(ct =>
         {
             ct.ThrowIfCancellationRequested();
-            var design = candidate.OpenDesign();
+            HwValidatedDesign design = candidate.OpenDesign();
             return Emit(candidate, design, [.. design.Diagnostics], ct);
         }, token);
 
@@ -211,7 +211,7 @@ public sealed class HardwareClockedCompilation(IManagedWorkScheduler managedWork
     {
         try
         {
-            var rtl = Encoding.UTF8.GetBytes(emitSystemVerilog(frozen));
+            byte[] rtl = Encoding.UTF8.GetBytes(emitSystemVerilog(frozen));
             ct.ThrowIfCancellationRequested();
             if (rtl.Length == 0)
                 throw new InvalidDataException("Clocked emission returned an empty candidate.");

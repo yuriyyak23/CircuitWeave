@@ -130,7 +130,7 @@ public static class Sky130HdStageReceiptInspector
         Sky130HdStageChainResult Refuse(
             ExternalTargetImplementationStatus status, string code)
         {
-            var receipt = new ExternalTargetImplementationObservation(
+            ExternalTargetImplementationObservation receipt = new ExternalTargetImplementationObservation(
                 null, null, null, null, null)
             {
                 Status = status,
@@ -172,7 +172,7 @@ public static class Sky130HdStageReceiptInspector
             Artifacts = Array.AsReadOnly(report.Artifacts
                 .Select(a => a with { Bytes = a.Bytes.ToArray() }).ToArray())
         };
-        var existing = ExternalTargetReportImporter.InspectSky130Hd(profile, frozen);
+        (ExternalTargetImplementationObservation Receipt, Sky130HdSignoffDisposition Signoff) existing = ExternalTargetReportImporter.InspectSky130Hd(profile, frozen);
         if (existing.Receipt.Status != ExternalTargetImplementationStatus.ReportOnly)
             return new Sky130HdStageChainResult(existing.Receipt, existing.Signoff, null);
 

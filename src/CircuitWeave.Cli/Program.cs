@@ -6,6 +6,7 @@ using CircuitWeave.Visualization.Publishing;
 using CircuitWeave.Contracts;
 using CircuitWeave.HWIR;
 using CircuitWeave.Orchestration;
+using System.Text.Json.Nodes;
 
 
 namespace CircuitWeave.Cli;
@@ -54,7 +55,7 @@ public static class Program
             };
             if (hierarchy)
             {
-                var extended = System.Text.Json.JsonSerializer.SerializeToNode(capability)!.AsObject();
+                JsonObject extended = System.Text.Json.JsonSerializer.SerializeToNode(capability)!.AsObject();
                 extended["maximumHierarchyOccurrences"] = HwirStudioHierarchyProjection.MaximumOccurrences;
                 extended["maximumHierarchyRows"] = HwirStudioHierarchyProjection.MaximumRows;
                 extended["maximumHierarchyDepth"] = HwirStudioHierarchyProjection.MaximumDepth;
@@ -440,7 +441,7 @@ public static class Program
             foldedFormat is "ram-folded-search-v1" or "ram-folded-search-v2")
         {
             bool prefix = foldedFormat == "ram-folded-search-v2";
-            var capability = System.Text.Json.JsonSerializer.SerializeToNode(new
+            JsonObject capability = System.Text.Json.JsonSerializer.SerializeToNode(new
             {
                 schema = prefix ? "circuitweave.ram-folded-search-capabilities/v2" : "circuitweave.ram-folded-search-capabilities/v1",
                 resultSchema = prefix ? CSharpHlsCompileService.RamFoldedSearchSchemaV2 : CSharpHlsCompileService.RamFoldedSearchSchema,

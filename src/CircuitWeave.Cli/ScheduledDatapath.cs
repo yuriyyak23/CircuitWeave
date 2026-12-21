@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using CircuitWeave.Contracts;
 using CircuitWeave.HWIR;
+using CircuitWeave.Orchestration;
 using CircuitWeave.Verification.Scheduling;
 
 namespace CircuitWeave.Cli;
@@ -20,7 +21,7 @@ public sealed record ScheduledDatapathV1(string ProblemDigest, int LatencyCycles
         ScheduleProblemInput problem, ScheduleCertificate certificate, HwSequentialClockIntent clock,
         HashSet<string> names, CancellationToken token, IReadOnlyDictionary<string,string>? outputResets = null)
     {
-        var plan = Orchestration.FixedPipelinePlan.Build(module, projection, problem, certificate, clock,
+        FixedPipelinePlan plan = Orchestration.FixedPipelinePlan.Build(module, projection, problem, certificate, clock,
             names, token, outputResets);
         return new(plan.ProblemDigest, plan.LatencyCycles, plan.Operations, plan.Constants,
             [.. plan.Registers.Select(r => new ScheduledRegisterV1(r.SourceValue, r.Boundary, r.Register))],

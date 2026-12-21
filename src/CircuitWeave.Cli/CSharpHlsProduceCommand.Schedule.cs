@@ -22,11 +22,11 @@ public sealed partial class CSharpHlsCompileService
         out StudioSupplementArtifact? artifact, bool clockedInterfaceOnly = false, byte[]? ownedSchedule = null)
     {
         artifact = null;
-        bool supplied = options.TryGetValue("--schedule", out var path);
+        bool supplied = options.TryGetValue("--schedule", out string? path);
         bool automatic = options.ContainsKey("--schedule-circt") || options.ContainsKey("--resume-schedule");
         if (automatic && !supplied)
             throw new InvalidDataException("Automatic scheduling requires pinned constraints.");
-        if (!options.TryGetValue("--schedule-sha256", out var pin) && !supplied && ownedSchedule is null) return null;
+        if (!options.TryGetValue("--schedule-sha256", out string? pin) && !supplied && ownedSchedule is null) return null;
         if (!Digest(pin) || supplied == (ownedSchedule is not null))
             throw new InvalidDataException("Expected exactly one pinned schedule source.");
         byte[] bytes;
@@ -40,7 +40,7 @@ public sealed partial class CSharpHlsCompileService
         {
             if (path is null || !Path.IsPathFullyQualified(path))
                 throw new InvalidDataException("Expected an absolute schedule path.");
-            using var stream = File.OpenRead(path);
+            using FileStream stream = File.OpenRead(path);
             if (stream.Length is < 1 or > 1024 * 1024)
                 throw new InvalidDataException("Retained schedule exceeds the wire budget.");
             bytes = new byte[(int)stream.Length];
@@ -50,7 +50,7 @@ public sealed partial class CSharpHlsCompileService
         string hash = Sha(bytes);
         if (!StringComparer.OrdinalIgnoreCase.Equals(hash, pin))
             throw new InvalidDataException("Retained schedule pin mismatch.");
-        var schedule = JsonSerializer.Deserialize<RetainedSchedule>(bytes, new JsonSerializerOptions
+        RetainedSchedule? schedule = JsonSerializer.Deserialize<RetainedSchedule>(bytes, new JsonSerializerOptions
         {
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase, MaxDepth = 12,
             AllowDuplicateProperties = false, RespectRequiredConstructorParameters = true,

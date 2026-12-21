@@ -150,7 +150,7 @@ public static class CSharpHlsRequestReaderV2
             return Refuse("CWHLS1001", "Invalid request size or pin.");
         try
         {
-            var reader = new Utf8JsonReader(bytes, new JsonReaderOptions { MaxDepth = 17 });
+            Utf8JsonReader reader = new Utf8JsonReader(bytes, new JsonReaderOptions { MaxDepth = 17 });
             if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject ||
                 !reader.Read() || reader.TokenType != JsonTokenType.PropertyName || !reader.ValueTextEquals("schemaVersion") ||
                 !reader.Read() || reader.TokenType != JsonTokenType.String || !reader.ValueTextEquals(CSharpHlsTransitionV1.Schema))
@@ -167,8 +167,8 @@ public static class CSharpHlsRequestReaderV2
             reader.Skip();
             int size = (int)reader.BytesConsumed - start;
             if (size > 16384) return Refuse("CWHLS1018", "Transition contract exceeds 16 KiB.");
-            var contractBytes = frozen.AsSpan(start, size);
-            var contract = JsonSerializer.Deserialize<CSharpHlsTransitionV1>(contractBytes, Strict);
+            Span<byte> contractBytes = frozen.AsSpan(start, size);
+            CSharpHlsTransitionV1? contract = JsonSerializer.Deserialize<CSharpHlsTransitionV1>(contractBytes, Strict);
             if (contract is null || !contractBytes.SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(contract, Strict)) ||
                 !NextField(ref reader, "requestSha256") || reader.TokenType != JsonTokenType.String)
                 return Refuse("CWHLS1018", "Expected canonical transition and scalar request pin.");
@@ -180,7 +180,7 @@ public static class CSharpHlsRequestReaderV2
             size = (int)reader.BytesConsumed - start;
             if (!reader.Read() || reader.TokenType != JsonTokenType.EndObject || reader.Read())
                 return Refuse("CWHLS1018", "Unexpected transition envelope fields.");
-            var parsed = ReadCore(frozen.AsSpan(start, size), pin, allowStaleCompanionSnapshot: false,
+            CSharpHlsRequestResultV2 parsed = ReadCore(frozen.AsSpan(start, size), pin, allowStaleCompanionSnapshot: false,
                 cancellationToken: cancellationToken);
             if (parsed.Request is not { } request || parsed.Status != "Ready") return parsed;
             if (parsed.Companions is null || parsed.SelectedRoot is null)
@@ -217,11 +217,11 @@ public static class CSharpHlsRequestReaderV2
     {
         if (!Digest(expected) || (long)prefix.Length + graph.Length + suffix.Length > MaxRequestBytes)
             return Refuse("CWHLS1001", "Invalid segmented request.");
-        var first = new Segment(prefix);
-        var last = first.Append(graph).Append(suffix);
-        var bytes = new ReadOnlySequence<byte>(first, 0, last, suffix.Length);
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        foreach (var segment in bytes)
+        Segment first = new Segment(prefix);
+        Segment last = first.Append(graph).Append(suffix);
+        ReadOnlySequence<byte> bytes = new ReadOnlySequence<byte>(first, 0, last, suffix.Length);
+        using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach (ReadOnlyMemory<byte> segment in bytes)
         {
             for (int offset = 0; offset < segment.Length; offset += 65536)
             {
@@ -240,7 +240,7 @@ public static class CSharpHlsRequestReaderV2
         internal Segment(byte[] bytes) => Memory = bytes;
         internal Segment Append(byte[] bytes)
         {
-            var segment = new Segment(bytes) { RunningIndex = RunningIndex + Memory.Length };
+            Segment segment = new Segment(bytes) { RunningIndex = RunningIndex + Memory.Length };
             Next = segment;
             return segment;
         }
@@ -261,11 +261,11 @@ public static class CSharpHlsRequestReaderV2
                 owned = new ReadOnlySequence<byte>(FreezeRequest(requestBytes, expectedSha256, cancellationToken));
             if (owned.IsEmpty)
                 return Refuse("CWHLS1001", "Request size or externally pinned request SHA-256 is invalid.");
-            var (hasNuGetBuildEffectsField, hasProjectEdgeMetadataField, hasFrameworkReferenceProfileField,
-                hasIncomingGlobalPropertiesField) = InspectRequestProperties(owned, cancellationToken, snapshotStart, snapshotLength);
+            (bool hasNuGetBuildEffectsField, bool hasProjectEdgeMetadataField, bool hasFrameworkReferenceProfileField,
+                bool hasIncomingGlobalPropertiesField) = InspectRequestProperties(owned, cancellationToken, snapshotStart, snapshotLength);
             cancellationToken.ThrowIfCancellationRequested();
-            var reader = new Utf8JsonReader(owned, new JsonReaderOptions { MaxDepth = 16 });
-            var request = JsonSerializer.Deserialize<CSharpHlsRequestV2>(ref reader, Strict);
+            Utf8JsonReader reader = new Utf8JsonReader(owned, new JsonReaderOptions { MaxDepth = 16 });
+            CSharpHlsRequestV2? request = JsonSerializer.Deserialize<CSharpHlsRequestV2>(ref reader, Strict);
             if (reader.Read()) throw new JsonException("Trailing request data.");
             cancellationToken.ThrowIfCancellationRequested();
             bool packed = allowPacked && request?.ProfileId == CSharpHlsPackedTransitionV1.Profile;
@@ -276,7 +276,7 @@ public static class CSharpHlsRequestReaderV2
                 request.Intent is null || request.Target is null || request.Toolchain is null || request.SourceIdentity is null ||
                 request.Snapshot.Coverage is not ("ExplicitFilesOnly" or "ProjectEvaluated"))
                 return Refuse("CWHLS1002", "Unsupported request schema, profile, configuration or capture coverage.");
-            var snapshot = request.Snapshot;
+            CSharpHlsSnapshotV1 snapshot = request.Snapshot;
             if (HasMalformedProjectGraph(snapshot.ProjectReferences))
                 return Refuse("CWHLS1002", "ProjectReference graph nodes and child collections must be non-null.");
             bool incomingGlobalPropertiesSchema = request.SchemaVersion == SchemaWithIncomingGlobalProperties;
@@ -467,9 +467,9 @@ public static class CSharpHlsRequestReaderV2
             if ((request.Configuration == "Debug" && !snapshot.Defines.Contains("DEBUG")) ||
                 (request.Configuration == "Release" && !snapshot.Defines.Contains("RELEASE")))
                 return Refuse("CWHLS1013", "Snapshot preprocessor symbols do not include the selected MSBuild configuration.");
-            var sourceRows = snapshot.Sources.Select((f, i) => (f.Path, sources[i], f.Sha256)).ToArray();
-            var metadataRows = snapshot.MetadataReferences.Select((f, i) => (f.Path, metadata[i], f.Sha256)).ToArray();
-            var inputs = new PinnedRoslynCandidateInputs(snapshot.PrimarySourcePath,
+            (string Path, byte[], string Sha256)[] sourceRows = snapshot.Sources.Select((f, i) => (f.Path, sources[i], f.Sha256)).ToArray();
+            (string Path, byte[], string Sha256)[] metadataRows = snapshot.MetadataReferences.Select((f, i) => (f.Path, metadata[i], f.Sha256)).ToArray();
+            PinnedRoslynCandidateInputs inputs = new PinnedRoslynCandidateInputs(snapshot.PrimarySourcePath,
                 snapshot.AssemblyName, sourceRows, metadataRows, snapshot.Defines,
                 request.Configuration, snapshot.TargetFramework, snapshot.ProjectSha256,
                 snapshot.Coverage, snapshot.CompileItemMode, projectReferences, generatedSources,
@@ -524,7 +524,7 @@ public static class CSharpHlsRequestReaderV2
                 return Refuse("CWHLS1009", "Companion SHA-256 mismatch.");
             if (ram)
             {
-                var directRam = CSharpHlsRamTransitionV1.Decode(companionBytes, request, inputs);
+                CSharpHlsRamTransitionV1 directRam = CSharpHlsRamTransitionV1.Decode(companionBytes, request, inputs);
                 return new("Ready", "CWHLS0000", "Pinned RAM transition validated.", inputs,
                     request.Root.MetadataType + "." + request.Root.Member, digest, request) { RamTransition = directRam };
             }
@@ -533,7 +533,7 @@ public static class CSharpHlsRequestReaderV2
                 if (allowPackedElaborationFactory && IsPackedElaborationForFactory(companionBytes))
                     return new("Ready", "CWHLS0000", "Pinned compiler inputs decoded for factory-only packed elaboration.",
                         inputs, request.Root.MetadataType + "." + request.Root.Member, digest, request);
-                var direct = CSharpHlsPackedTransitionV1.Decode(companionBytes, request, inputs);
+                CSharpHlsPackedTransitionV1 direct = CSharpHlsPackedTransitionV1.Decode(companionBytes, request, inputs);
                 return new("Ready", "CWHLS0000", "Pinned packed transition validated.", inputs,
                     direct.Selection.MethodDocumentationId, digest, request) { PackedTransition = direct };
             }
@@ -564,7 +564,7 @@ public static class CSharpHlsRequestReaderV2
 
     private static bool IsPackedElaborationForFactory(byte[] payload)
     {
-        var contract = JsonSerializer.Deserialize<CSharpHlsPackedTransitionV1>(payload,
+        CSharpHlsPackedTransitionV1? contract = JsonSerializer.Deserialize<CSharpHlsPackedTransitionV1>(payload,
             CSharpHlsPackedTransitionV1.Wire);
         return contract?.Schema == CSharpHlsPackedTransitionV1.ElaborationSchema &&
             contract.Selection is { PackedWidth: 0, Fields.Count: 0 } &&
@@ -577,7 +577,7 @@ public static class CSharpHlsRequestReaderV2
     {
         if (rows is null || rows.Count is < 1 || rows.Count > maxRows) throw new ArgumentException("Snapshot row count out of bounds.");
         long total = 0;
-        var result = new byte[rows.Count][];
+        byte[][] result = new byte[rows.Count][];
         for (int i = 0; i < rows.Count; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -599,7 +599,7 @@ public static class CSharpHlsRequestReaderV2
     {
         cancellationToken.ThrowIfCancellationRequested();
         byte[] frozen = new byte[bytes.Length];
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         const int chunkBytes = 64 * 1024;
         for (int offset = 0; offset < bytes.Length; offset += chunkBytes)
         {
@@ -809,8 +809,8 @@ public static class CSharpHlsRequestReaderV2
                 incomingGlobalPropertiesSchema, depth + 1,
                 ref nodeCount, projectIds, ref totalSources, ref totalMetadata, cancellationToken));
         PinnedRoslynProjectNodeV1[] childNodes = decodedChildren.ToArray();
-        var sourceRows = node.Sources.Select((file, index) => new PinnedRoslynProjectFileV1(file.Path, sources[index], file.Sha256)).ToArray();
-        var referenceRows = node.MetadataReferences.Select((file, index) => new PinnedRoslynProjectFileV1(file.Path, metadata[index], file.Sha256)).ToArray();
+        PinnedRoslynProjectFileV1[] sourceRows = node.Sources.Select((file, index) => new PinnedRoslynProjectFileV1(file.Path, sources[index], file.Sha256)).ToArray();
+        PinnedRoslynProjectFileV1[] referenceRows = node.MetadataReferences.Select((file, index) => new PinnedRoslynProjectFileV1(file.Path, metadata[index], file.Sha256)).ToArray();
         return new PinnedRoslynProjectNodeV1(node.ProjectId, node.AssemblyName, sourceRows, referenceRows,
             node.Defines, childNodes, node.ProjectSha256, node.TargetFramework, node.Configuration,
             generatedSources, generatorInputsDigest, node.CompileItemMode,
@@ -1119,7 +1119,7 @@ public static class CSharpHlsRequestReaderV2
             int snapshotStart, int snapshotLength)
     {
         bool buildEffects = false, edgeMetadata = false, framework = false, incoming = false;
-        var reader = new Utf8JsonReader(bytes, new JsonReaderOptions { MaxDepth = 16 });
+        Utf8JsonReader reader = new Utf8JsonReader(bytes, new JsonReaderOptions { MaxDepth = 16 });
         bool snapshotSeen = false;
         bool snapshotComplete = false;
         bool expectSnapshot = false;

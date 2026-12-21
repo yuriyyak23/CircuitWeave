@@ -30,13 +30,13 @@ internal sealed partial class TransactionLocalReceivers
 
     internal TransactionHelperFlow.CallEdge BindCall(IInvocationOperation call)
     {
-        if (calls.TryGetValue(call, out var edge)) return edge;
-        if (!Updates.TryGetValue(call.TargetMethod, out var body) ||
+        if (calls.TryGetValue(call, out TransactionHelperFlow.CallEdge? edge)) return edge;
+        if (!Updates.TryGetValue(call.TargetMethod, out TransactionHelperFlow? body) ||
             call.Arguments.Length != call.TargetMethod.Parameters.Length)
             throw new InvalidDataException("Unbound receiver helper call.");
-        var arguments = TransactionHelperFlow.Actuals(call).ToImmutableArray();
-        var seen = new HashSet<IParameterSymbol>(SymbolEqualityComparer.Default);
-        foreach (var a in arguments)
+        ImmutableArray<IArgumentOperation> arguments = TransactionHelperFlow.Actuals(call).ToImmutableArray();
+        HashSet<IParameterSymbol> seen = new HashSet<IParameterSymbol>(SymbolEqualityComparer.Default);
+        foreach (IArgumentOperation a in arguments)
             if (a.ArgumentKind != ArgumentKind.Explicit || a.Parameter is not { RefKind: RefKind.None } formal ||
                 !SymbolEqualityComparer.Default.Equals(formal.ContainingSymbol, call.TargetMethod) || !seen.Add(formal))
                 throw new InvalidDataException("Ambiguous receiver helper parameter binding.");
@@ -57,7 +57,7 @@ internal sealed partial class TransactionLocalReceivers
 
     internal bool IsViewBinding(ISimpleAssignmentOperation assignment) =>
         assignment is { IsImplicit: true, IsRef: false, Target: ILocalReferenceOperation target } &&
-        views.TryGetValue(target.Local, out var root) &&
+        views.TryGetValue(target.Local, out IParameterSymbol? root) &&
         SymbolEqualityComparer.Default.Equals(root, Backing(assignment.Value));
 
     internal static ISymbol? Symbol(IOperation? op) => op switch
@@ -72,7 +72,7 @@ internal sealed partial class TransactionLocalReceivers
             throw new InvalidDataException("Field is outside the bound receiver storage.");
 
     internal int FieldIndex(IFieldReferenceOperation field) =>
-        Symbol(field.Instance) is { } receiver && Locations.TryGetValue(receiver, out var fields) &&
+        Symbol(field.Instance) is { } receiver && Locations.TryGetValue(receiver, out Dictionary<string, int>? fields) &&
         fields.TryGetValue(field.Field.Name, out int index) &&
         SymbolEqualityComparer.Default.Equals(Slots[index].Field, field.Field) ? index : -1;
     internal bool IsField(IFieldReferenceOperation field) => FieldIndex(field) >= 0;
@@ -84,12 +84,12 @@ internal sealed partial class TransactionLocalReceivers
     internal static TransactionLocalReceivers Collect(Compilation compilation, IMethodSymbol root, IOperation body,
         ImmutableArray<RamReceiverImage> images, Func<SyntaxTree, bool> isPinned, CancellationToken token, IReadOnlyDictionary<int, int>? memoryBackings = null)
     {
-        var result = new TransactionLocalReceivers { owner = root };
+        TransactionLocalReceivers result = new TransactionLocalReceivers { owner = root };
         if (memoryBackings is not null)
-            foreach (var (ordinal, backing) in memoryBackings)
+            foreach ((int ordinal, int backing) in memoryBackings)
                 result.backings.Add(root.Parameters[ordinal], root.Parameters[backing]);
         static InvalidDataException Invalid() => new("RAM receivers require pinned, non-null, nonescaping objects with exact storage identities and bounded field updates.");
-        var storage = new Dictionary<string, (ITypeSymbol Type, Dictionary<string, int> Fields)>(StringComparer.Ordinal);
+        Dictionary<string, (ITypeSymbol Type, Dictionary<string, int> Fields)> storage = new Dictionary<string, (ITypeSymbol Type, Dictionary<string, int> Fields)>(StringComparer.Ordinal);
         void Bind(ISymbol symbol, ITypeSymbol type, string id, RamReceiverImage? image)
         {
             if (type is not INamedTypeSymbol { IsSealed: true, IsRecord: false, IsGenericType: false,
@@ -98,12 +98,12 @@ internal sealed partial class TransactionLocalReceivers
                 owner.GetAttributes().Length != 0 || owner.StaticConstructors.Length != 0 ||
                 owner.GetMembers().Any(m => m is not (IFieldSymbol or IMethodSymbol
                     { MethodKind: MethodKind.Ordinary or MethodKind.Constructor }))) throw Invalid();
-            var fields = owner.GetMembers().OfType<IFieldSymbol>().OrderBy(f => f.Name, StringComparer.Ordinal).ToArray();
+            IFieldSymbol[] fields = owner.GetMembers().OfType<IFieldSymbol>().OrderBy(f => f.Name, StringComparer.Ordinal).ToArray();
             if (fields.Length is < 1 or > 16 || image is not null && image.Fields.Count != fields.Length) throw Invalid();
-            bool alias = storage.TryGetValue(id, out var prior);
+            bool alias = storage.TryGetValue(id, out (ITypeSymbol Type, Dictionary<string, int> Fields) prior);
             if (alias && !SymbolEqualityComparer.Default.Equals(type, prior.Type)) throw Invalid();
-            var indices = alias ? prior.Fields : new Dictionary<string, int>(StringComparer.Ordinal);
-            foreach (var field in fields)
+            Dictionary<string, int> indices = alias ? prior.Fields : new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (IFieldSymbol? field in fields)
             {
                 if (field is not { IsStatic: false, IsReadOnly: false, IsVolatile: false } ||
                     field.Type.SpecialType is not (SpecialType.System_Byte or SpecialType.System_Int32) ||
@@ -129,20 +129,20 @@ internal sealed partial class TransactionLocalReceivers
             result.Locations.Add(symbol, indices);
         }
         if (!images.IsDefault)
-        foreach (var image in images)
+        foreach (RamReceiverImage? image in images)
         {
             if (image is null || (uint)image.ParameterOrdinal >= root.Parameters.Length ||
                 image.StorageId is not { Length: > 0 and <= 64 } || image.Fields is null ||
                 image.StorageId.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '_')) throw Invalid();
-            var p = root.Parameters[image.ParameterOrdinal];
+                IParameterSymbol p = root.Parameters[image.ParameterOrdinal];
             Bind(p, p.Type, "object:" + image.StorageId, image);
         }
-        foreach (var declaration in body.DescendantsAndSelf().OfType<IVariableDeclaratorOperation>())
+        foreach (IVariableDeclaratorOperation declaration in body.DescendantsAndSelf().OfType<IVariableDeclaratorOperation>())
         {
             token.ThrowIfCancellationRequested();
             if (MemoryType(declaration.Symbol.Type))
             {
-                var backing = result.Backing(declaration.Initializer?.Value);
+                IParameterSymbol backing = result.Backing(declaration.Initializer?.Value);
                 if (declaration.Symbol.RefKind != RefKind.None ||
                     !SymbolEqualityComparer.Default.Equals(backing.ContainingSymbol, root)) throw Invalid();
                 result.views.Add(declaration.Symbol, backing);
@@ -150,7 +150,7 @@ internal sealed partial class TransactionLocalReceivers
             }
             if (declaration.Symbol.Type.TypeKind != TypeKind.Class) continue;
             if (declaration.Symbol.RefKind != RefKind.None) throw Invalid();
-            if (Symbol(declaration.Initializer?.Value) is { } source && result.Locations.TryGetValue(source, out var existing))
+            if (Symbol(declaration.Initializer?.Value) is { } source && result.Locations.TryGetValue(source, out Dictionary<string, int>? existing))
                 result.Locations.Add(declaration.Symbol, existing);
             else if (declaration.Initializer?.Value is IObjectCreationOperation
                 { Constructor.IsImplicitlyDeclared: true, Arguments.Length: 0, Initializer: null } creation &&
@@ -159,7 +159,7 @@ internal sealed partial class TransactionLocalReceivers
             else throw Invalid();
         }
         if (result.views.Count != 0)
-        foreach (var use in body.DescendantsAndSelf().OfType<ILocalReferenceOperation>())
+        foreach (ILocalReferenceOperation use in body.DescendantsAndSelf().OfType<ILocalReferenceOperation>())
         {
             token.ThrowIfCancellationRequested();
             if (!result.IsView(use.Local)) continue;
@@ -179,12 +179,12 @@ internal sealed partial class TransactionLocalReceivers
         if (result.Locations.Count == 0) return result;
         // A receiver may be hidden below conversions, conditionals, or argument wrappers.
         // Inspect every reference to a bound identity and admit only the uses modeled below.
-        var active = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+        HashSet<IMethodSymbol> active = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
         bool BoundType(ITypeSymbol? type) => type?.TypeKind == TypeKind.Class &&
             result.Slots.Any(slot => SymbolEqualityComparer.Default.Equals(slot.Field.ContainingType, type));
 
         bool MemoryType(ITypeSymbol? type) => type is IArrayTypeSymbol { IsSZArray: true, ElementType.SpecialType: SpecialType.System_Byte };
-        foreach (var op in body.DescendantsAndSelf())
+        foreach (IOperation op in body.DescendantsAndSelf())
         {
             token.ThrowIfCancellationRequested();
             if (Symbol(op) is not { } symbol || !result.Locations.ContainsKey(symbol)) continue;
@@ -225,10 +225,10 @@ internal sealed partial class TransactionLocalReceivers
                     p.IsOptional || p.IsParams || !BoundType(p.Type) && !MemoryType(p.Type) && RoslynBehavioralScalarBuilder.ScalarType(p.Type) is null) ||
                 method.DeclaringSyntaxReferences is not [var site] || !isPinned(site.SyntaxTree) ||
                 site.GetSyntax(token) is not MethodDeclarationSyntax syntax) throw Invalid();
-            var model = compilation.GetSemanticModel(site.SyntaxTree);
+            SemanticModel model = compilation.GetSemanticModel(site.SyntaxTree);
             if (!SymbolEqualityComparer.Default.Equals(model.GetDeclaredSymbol(syntax, token), method) ||
                 model.GetOperation(syntax, token) is not IMethodBodyOperation { BlockBody: { } block }) throw Invalid();
-            var aliases = new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
+            HashSet<ILocalSymbol> aliases = new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
             bool ObjectReference(IOperation? value) => value switch
             {
                 IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance } =>
@@ -240,7 +240,7 @@ internal sealed partial class TransactionLocalReceivers
             };
             if (block.DescendantsAndSelf().Count() > 512) throw Invalid();
             result.CollectSpans(block, compilation, token);
-            foreach (var operation in block.DescendantsAndSelf())
+            foreach (IOperation operation in block.DescendantsAndSelf())
             {
                 token.ThrowIfCancellationRequested();
                 if (operation is IVariableDeclaratorOperation alias && BoundType(alias.Symbol.Type))
@@ -265,11 +265,11 @@ internal sealed partial class TransactionLocalReceivers
                         BoundType(a.Parameter.Type) && (!ObjectReference(a.Value) ||
                             !SymbolEqualityComparer.Default.Equals(a.Parameter.Type, a.Value.Type))))) throw Invalid();
             }
-            var flow = TransactionHelperFlow.Build(block, token,
+            TransactionHelperFlow flow = TransactionHelperFlow.Build(block, token,
                 (local, first, end) => result.inductionRanges.Add(local, (first, end)));
             if (flow.HasInvalidFallthrough(method.ReturnsVoid)) throw Invalid();
             result.Updates.Add(method, flow);
-            foreach (var nested in block.DescendantsAndSelf().OfType<IInvocationOperation>())
+            foreach (IInvocationOperation nested in block.DescendantsAndSelf().OfType<IInvocationOperation>())
             {
                 if (result.spanSlices.Contains(nested)) continue;
                 CollectMethod(nested.TargetMethod, nested.Instance!.Type, depth + 1);

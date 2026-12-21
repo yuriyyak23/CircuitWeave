@@ -147,7 +147,7 @@ public sealed partial class HardwareCompiler
         HardwareMemoryBirRequest input, CompilerStageStore store, string hwirCheckpoint,
         CancellationToken token = default)
     {
-        var baseline = await PipelineRamWritebackCoreAsync(input, store, hwirCheckpoint, "dedicated",
+        RamWritebackCandidate baseline = await PipelineRamWritebackCoreAsync(input, store, hwirCheckpoint, "dedicated",
             true, null, false, token, bindBirSchedule: true, fullBirSchedule: true, headerFusion: HeaderFusionMode.Analyze)
             .ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
@@ -285,12 +285,12 @@ public sealed partial class HardwareCompiler
             (!RamAllocationPlan.SupportsTemporalUnit(opcode) || RamAllocationPlan.UnitTiming(opcode) is not null))
             throw new InvalidDataException("Expected a dedicated or combinational shared RAM selection.");
         token.ThrowIfCancellationRequested();
-        var stages = persistentMemory ?? throw new InvalidDataException("A persistent RAM frontend is required.");
+        PersistentHardwareMemoryStages stages = persistentMemory ?? throw new InvalidDataException("A persistent RAM frontend is required.");
         if (bindSharedSchedule && !IsSharedWritebackSelection(selection))
             throw new InvalidDataException("Shared writeback requires an explicit combinational allocation without staged ports.");
         if (certified && !bindSharedSchedule && opcode is not null)
             throw new InvalidDataException("Certified writeback requires an exact dedicated HWIR checkpoint.");
-        var saved = await stages.ResumePhysicalAsync(input, snapshot, request, store, hwirCheckpoint, opcode, token,
+        MemoryBirCheckpointResult saved = await stages.ResumePhysicalAsync(input, snapshot, request, store, hwirCheckpoint, opcode, token,
             requireHwir: certified)
             .ConfigureAwait(false);
         if (saved.CheckpointSha256 != hwirCheckpoint || saved.ReplayedHwirSha256 is not { } parent ||
@@ -301,14 +301,14 @@ public sealed partial class HardwareCompiler
             saved.ReferenceState is not { } reference || saved.Validation.Validated is not { } original ||
             original.Design.Modules is not [var module] || !RamArchitectureMetrics.MatchesPlan(module, allocation))
             throw new InvalidDataException("Expected the exact register-bank HWIR checkpoint for this allocation.");
-        var loop = reference.LoopBound;
+        RamLoopBound loop = reference.LoopBound;
         if (!loop.NestedLoops.IsDefault || loop.Latches.Skip(1).Any() ||
             loop.Phases.Single(p => p.Block == loop.Latch).FalseTarget is not null)
             throw new InvalidDataException("Writeback overlap requires a single unconditional latch.");
         int latch = loop.Phases.Single(p => p.Block == loop.Latch).Phase;
         int header = loop.Phases.Single(p => p.Block == loop.Header).Phase;
         string pc = $"cw_pc_{latch}";
-        var lookup = module.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
+        Dictionary<string, HwNode> lookup = module.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
         if (latch == header || !lookup.ContainsKey($"cw_edge_{latch}_{header}") ||
             lookup.Keys.Count(k => k.StartsWith($"cw_edge_{latch}_", StringComparison.Ordinal)) != 1 ||
             lookup.Keys.Concat(module.Ports.Select(p => p.Name)).Any(k => k.StartsWith("cw_wb_", StringComparison.Ordinal)))
@@ -321,9 +321,9 @@ public sealed partial class HardwareCompiler
             !SameWritebackControl(latchControl, headerControl)))
             throw new InvalidDataException("Writeback requires the same enabled-edge and reset contract at latch and header.");
 
-        var targets = ImmutableArray.CreateBuilder<string>();
-        var writtenBanks = new HashSet<int>();
-        foreach (var bank in allocation.Banks)
+        ImmutableArray<string>.Builder targets = ImmutableArray.CreateBuilder<string>();
+        HashSet<int> writtenBanks = new HashSet<int>();
+        foreach (RamRegisterBank bank in allocation.Banks)
         for (int i = 0; i < bank.Elements; i++)
         {
             token.ThrowIfCancellationRequested();
@@ -340,10 +340,10 @@ public sealed partial class HardwareCompiler
             writtenBanks.Add(bank.Ordinal);
         }
         if (targets.Count == 0) throw new InvalidDataException("No latch writes to pipeline.");
-        var plan = new RamWritebackPlan(allocation.BirSha256, architecture, hwirCheckpoint, parent,
+        RamWritebackPlan plan = new RamWritebackPlan(allocation.BirSha256, architecture, hwirCheckpoint, parent,
             latch, header, targets.ToImmutable());
         // The parent architecture and HWIR pins already bind the selected units.
-        var planPin = CompilerStageGraph.Hash(plan.Schema, plan);
+        string planPin = CompilerStageGraph.Hash(plan.Schema, plan);
         RamWritebackScheduleCertificate? certificate = null;
         RamWritebackScheduleCertificate? headerFusionSchedule = null;
         RamWritebackSchedule.VerifiedHeaderFusionPlacement? verifiedHeaderFusion = null;
@@ -386,7 +386,7 @@ public sealed partial class HardwareCompiler
                     plan, reference, allocation, headerFusionSchedule, token);
                 if (headerFusion == HeaderFusionMode.Materialize)
                 {
-                    var fused = verifiedHeaderFusion.Certificate;
+                    RamWritebackScheduleCertificate fused = verifiedHeaderFusion.Certificate;
                     RamWritebackSchedule.RequirePendingImagePlacement(fused, writtenBanks, token);
                     string foldedSchema = bindSharedSchedule
                         ? "circuitweave.ram-writeback-certificate/v8" : "circuitweave.ram-writeback-certificate/v6";
@@ -397,7 +397,7 @@ public sealed partial class HardwareCompiler
                 }
             }
         }
-        var validation = LowerWriteback(original.Design, module, lookup, plan, certificate, writtenBanks,
+        HwValidationResult validation = LowerWriteback(original.Design, module, lookup, plan, certificate, writtenBanks,
             bindBirSchedule, token);
         if (headerFusion == HeaderFusionMode.Materialize)
         {
@@ -416,8 +416,8 @@ public sealed partial class HardwareCompiler
         if (certified && validation.Validated is { } lowered &&
             (original.TransactionFsm is not { } originalTiming || lowered.TransactionFsm != originalTiming))
             throw new InvalidDataException("Writeback lowering changed the admitted transaction timing or handshake.");
-        var invocation = Guid.NewGuid();
-        var outcome = await clocked.CompileAsync(new(validation, emitRtl && !includeMapping)
+        Guid invocation = Guid.NewGuid();
+        ClockedCompilationOutcome outcome = await clocked.CompileAsync(new(validation, emitRtl && !includeMapping)
             { ExpectedHwirSha256 = expectedLoweredHwirSha256 }, token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
         byte[]? mapping = null;
@@ -472,22 +472,22 @@ public sealed partial class HardwareCompiler
     private static void VerifyWritebackController(RamLoopBound loop, Dictionary<string, HwNode> nodes,
         CancellationToken token)
     {
-        var phases = loop.Phases.ToDictionary(phase => phase.Block, StringComparer.Ordinal);
+        Dictionary<string, RamControlPhase> phases = loop.Phases.ToDictionary(phase => phase.Block, StringComparer.Ordinal);
         string Pc(int phase) => FormattableString.Invariant($"cw_pc_{phase}");
-        var bit = new HwBitVectorType(1);
-        var latch = (HwRegisterNode)nodes[Pc(phases[loop.Latch].Phase)];
-        var incoming = loop.Phases.Select(phase => phase.Phase).Prepend(0)
+        HwBitVectorType bit = new HwBitVectorType(1);
+        HwRegisterNode latch = (HwRegisterNode)nodes[Pc(phases[loop.Latch].Phase)];
+        Dictionary<int, HashSet<string>> incoming = loop.Phases.Select(phase => phase.Phase).Prepend(0)
             .ToDictionary(phase => phase, _ => new HashSet<string>(StringComparer.Ordinal));
 
         VerifyUnconditional(ReadEdge(0, phases[loop.Entry].Phase));
-        foreach (var phase in loop.Phases)
+        foreach (RamControlPhase phase in loop.Phases)
         {
             token.ThrowIfCancellationRequested();
             int target = phase.TrueTarget is { } successor ? phases[successor].Phase : 0;
-            var taken = ReadEdge(phase.Phase, target);
+            HwMuxNode taken = ReadEdge(phase.Phase, target);
             if (phase.FalseTarget is { } alternative)
             {
-                var other = ReadEdge(phase.Phase, phases[alternative].Phase);
+                HwMuxNode other = ReadEdge(phase.Phase, phases[alternative].Phase);
                 if (nodes.GetValueOrDefault(other.WhenTrue) is not HwOperationNode { Opcode: "not", Operands: [var input] } invert ||
                     input != taken.WhenTrue || invert.ResultType != bit)
                     throw new InvalidDataException("The RAM branch edges must use complementary predicates.");
@@ -495,7 +495,7 @@ public sealed partial class HardwareCompiler
             else VerifyUnconditional(taken);
         }
 
-        foreach (var (phase, expected) in incoming)
+        foreach ((int phase, HashSet<string>? expected) in incoming)
         {
             token.ThrowIfCancellationRequested();
             if (nodes.GetValueOrDefault(Pc(phase)) is not HwRegisterNode register ||
@@ -504,8 +504,8 @@ public sealed partial class HardwareCompiler
                 throw new InvalidDataException("Certified RAM phases must advance on the same enabled edge.");
 
             // Match the complete OR of transitions driving the state register.
-            var pending = new Stack<string>();
-            var seen = new HashSet<string>(StringComparer.Ordinal);
+            Stack<string> pending = new Stack<string>();
+            HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);
             pending.Push(register.NextValue);
             while (pending.TryPop(out string? current))
             {
@@ -548,13 +548,13 @@ public sealed partial class HardwareCompiler
             RamWritebackSchedule.RequirePendingImagePlacement(certificate, writtenBanks, token);
         else if (bindBirSchedule)
             throw new InvalidDataException("BIR-bound lowering requires a verified writeback certificate.");
-        var targets = plan.Registers.ToHashSet(StringComparer.Ordinal);
+        HashSet<string> targets = plan.Registers.ToHashSet(StringComparer.Ordinal);
         string Read(string id) => targets.Contains(id) ? "cw_wb_visible_" + id : id;
         const string pending = "cw_wb_pending";
-        var nodes = new List<HwNode>();
-        var latch = (HwRegisterNode)lookup[$"cw_pc_{plan.LatchPhase}"];
+        List<HwNode> nodes = new List<HwNode>();
+        HwRegisterNode latch = (HwRegisterNode)lookup[$"cw_pc_{plan.LatchPhase}"];
         nodes.Add(latch with { Id = pending, NextValue = latch.Id });
-        foreach (var node in module.Nodes)
+        foreach (HwNode node in module.Nodes)
         {
             token.ThrowIfCancellationRequested();
             if (node is HwRegisterNode reg && targets.Contains(reg.Id))

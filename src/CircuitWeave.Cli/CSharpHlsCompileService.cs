@@ -165,7 +165,7 @@ public sealed partial class CSharpHlsCompileService
         if (input.Options is null || reopenedBytes is null && string.IsNullOrWhiteSpace(input.RequestPath) ||
             string.IsNullOrWhiteSpace(input.Workspace) || !Digest(input.RequestSha256))
             return new(CompilerOutcome.Refused, "Expected the request, SHA-256 pin and workspace.", true);
-        var optional = new Dictionary<string, string>(input.Options, StringComparer.Ordinal);
+        Dictionary<string, string> optional = new Dictionary<string, string>(input.Options, StringComparer.Ordinal);
         if (optional.Values.Any(value => value is null))
             return new(CompilerOutcome.Refused, "Missing option value.", true);
         if (optional.Keys.Any(key => key is not ("--ram-cooperative-stop-file" or "--ram-candidate-pin-format" or "--expected-manifest-sha256" or "--require-missing-manifest" or "--ram-prefix-budget-ms" or "--writeback-hwir-sha256" or "--studio-graph-format" or "--fixed-binding-format" or "--root-sandbox-request" or "--root-sandbox-request-sha256" or "--generator-attestation-public-key" or "--generator-attestation-public-key-sha256" or
@@ -175,7 +175,7 @@ public sealed partial class CSharpHlsCompileService
             return new(CompilerOutcome.Refused, null, true);
         try
         {
-            var response = await new CSharpHlsCompileService(token).ExecuteAsync(input, optional, reopenedBytes, borrowed).ConfigureAwait(false);
+            CSharpHlsCompileResponse response = await new CSharpHlsCompileService(token).ExecuteAsync(input, optional, reopenedBytes, borrowed).ConfigureAwait(false);
             if (response.Outcome == CompilerOutcome.CandidateOnly &&
                 response.Publication != (optional.ContainsKey("--stop-after") ? PublicationOutcome.NotRun : PublicationOutcome.Committed))
                 return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new
@@ -200,14 +200,14 @@ public sealed partial class CSharpHlsCompileService
         string scheduleInputSha256, string producerImageSha256, string producerSourceSnapshotSha256,
         string? mappingFormat = null)
     {
-        var wire = new JsonSerializerOptions(JsonSerializerOptions.Web);
+        JsonSerializerOptions wire = new JsonSerializerOptions(JsonSerializerOptions.Web);
         wire.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter());
-        var diagnostics = result.Diagnostics.Take(32).Select(d => d with
+        HwDiagnostic[] diagnostics = result.Diagnostics.Take(32).Select(d => d with
         {
             Message = d.Message.Length > 1024 ? d.Message[..1024] : d.Message,
             SourcePath = d.SourcePath is { Length: > 512 } ? null : d.SourcePath
         }).ToArray();
-        var bindings = mappingFormat is not null && result.PhysicalBindings is { } physical
+        byte[]? bindings = mappingFormat is not null && result.PhysicalBindings is { } physical
             ? mappingFormat == "scalar-mapping-v4"
                 ? physical.EncodeCompositionV4(result.RequestSha256, result.SnapshotSha256, graph.BirId)
                 : physical.EncodeCompositionV3(result.RequestSha256, result.SnapshotSha256, graph.BirId)
@@ -228,8 +228,8 @@ public sealed partial class CSharpHlsCompileService
             publication = "NotRun", verification = "NotRun", manifestSha256 = (string?)null
         }, wire);
         // Hash exactly the embedded UTF-8 object, without the enclosing envelope or newline.
-        using var buffer = new MemoryStream();
-        using (var writer = new Utf8JsonWriter(buffer))
+        using MemoryStream buffer = new MemoryStream();
+        using (Utf8JsonWriter writer = new Utf8JsonWriter(buffer))
         {
             writer.WriteStartObject();
             writer.WriteString("schema", ScalarStageSchema);
@@ -246,7 +246,7 @@ public sealed partial class CSharpHlsCompileService
     private static async Task<byte[]> ReadRequestAsync(string path, CancellationToken token, int maximum = CSharpHlsRequestReaderV2.MaxRequestBytes)
     {
         token.ThrowIfCancellationRequested();
-        using var input = new FileStream(Path.GetFullPath(path), FileMode.Open, FileAccess.Read, FileShare.Read,
+        using FileStream input = new FileStream(Path.GetFullPath(path), FileMode.Open, FileAccess.Read, FileShare.Read,
             bufferSize: 64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
         long length = input.Length;
         if (length < 1 || length > maximum)
@@ -266,8 +266,8 @@ public sealed partial class CSharpHlsCompileService
     {
         if (!Path.IsPathFullyQualified(graphPath) || !Digest(expected))
             throw new InvalidDataException("Expected a host-selected graph path and independent request pin.");
-        var wire = await ReadRequestAsync(path, token, 5 * 1024 * 1024).ConfigureAwait(false);
-        var envelope = JsonSerializer.Deserialize<SnapshotEnvelope>(wire, new JsonSerializerOptions
+        byte[] wire = await ReadRequestAsync(path, token, 5 * 1024 * 1024).ConfigureAwait(false);
+        SnapshotEnvelope? envelope = JsonSerializer.Deserialize<SnapshotEnvelope>(wire, new JsonSerializerOptions
         {
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase, MaxDepth = 3, AllowDuplicateProperties = false,
             RespectRequiredConstructorParameters = true,
@@ -280,8 +280,8 @@ public sealed partial class CSharpHlsCompileService
             envelope.GraphBytes > CSharpHlsRequestReaderV2.MaxRequestBytes - envelope.Prefix.Length - envelope.Suffix.Length)
             throw new InvalidDataException("Snapshot envelope identity or budget mismatch.");
         byte[] owned = new byte[envelope.GraphBytes];
-        var graph = owned.AsMemory();
-        using var stream = new FileStream(graphPath, FileMode.Open, FileAccess.Read, FileShare.Read,
+        Memory<byte> graph = owned.AsMemory();
+        using FileStream stream = new FileStream(graphPath, FileMode.Open, FileAccess.Read, FileShare.Read,
             65536, FileOptions.Asynchronous | FileOptions.SequentialScan);
         if (stream.Length != graph.Length) throw new InvalidDataException("Snapshot graph length mismatch.");
         await stream.ReadExactlyAsync(graph, token).ConfigureAwait(false);
@@ -299,7 +299,7 @@ public sealed partial class CSharpHlsCompileService
         bool hasAllImageIdentity = imageNames.All(optional.ContainsKey);
         string[] policyOptions = ["--validation-mode", "--run-policy-session", "--run-policy-result"];
         string? policyPin = optional.GetValueOrDefault("--run-policy-session-sha256");
-        bool policyFormat = optional.TryGetValue("--run-policy-format", out var runPolicyFormat);
+        bool policyFormat = optional.TryGetValue("--run-policy-format", out string? runPolicyFormat);
         bool hasAnyPolicyOption = policyFormat || policyOptions.Any(optional.ContainsKey) || optional.ContainsKey("--run-policy-session-sha256");
         if (hasAnyPolicyOption && (policyFormat &&
             (runPolicyFormat is not ("refusal-v3" or CSharpHlsAppliedRunV1.Format) || policyPin is null) ||
@@ -414,14 +414,14 @@ public sealed partial class CSharpHlsCompileService
             format is not ("ram-structural-v3" or "ram-structural-v4" or "ram-structural-v5" or "ram-folded-search-v2") ||
             !Digest(optional.GetValueOrDefault("--resume-stage")) || !optional.ContainsKey("--stage-store")))
             return new(CompilerOutcome.Refused, "Interrupted search reporting requires a pinned v3/v4 RAM search and a supported millisecond budget.", true);
-        bool compatible = optional.TryGetValue("--resume-compatible", out var prefix);
+        bool compatible = optional.TryGetValue("--resume-compatible", out string? prefix);
         if (hasAnyPolicyOption && (stageV2 || elastic || optional.ContainsKey("--elastic-stages") || optional.ContainsKey("--elastic-module") || compatible || rankedPublication || extendedSearch || temporalSearch ||
             optional.GetValueOrDefault("--architecture") == "ram-variants" || optional.ContainsKey("--temporal-unit") ||
             optional.ContainsKey("--ram-priorities") || optional.ContainsKey("--temporal-max-edges")))
             return PolicyRefusal(optional.GetValueOrDefault("--validation-mode"), "InvalidPolicyRequest",
                 "The policy session does not cover compatible resume, temporal-unit overrides, architecture search or ranking.");
         int outputStages = 0;
-        if (optional.TryGetValue("--resume-elastic", out var elasticPin) &&
+        if (optional.TryGetValue("--resume-elastic", out string? elasticPin) &&
             (!persistentElastic || !Digest(elasticPin) || optional.ContainsKey("--resume-stage") ||
              optional.ContainsKey("--resume-schedule") || compatible) ||
             persistentElastic && !optional.ContainsKey("--stage-store"))
@@ -467,11 +467,11 @@ public sealed partial class CSharpHlsCompileService
         string? architectureUnit = optional.GetValueOrDefault("--architecture-unit");
         if (extendedSearch && architectureUnit is { Length: > 8192 })
             return new(CompilerOutcome.Refused, "RAM policy list exceeds the bounded search envelope.", true);
-        var capacitySearch = architecture == "ram-variants" ? RamCapacitySearch.Parse(architectureUnit) : null;
+        RamCapacitySearch? capacitySearch = architecture == "ram-variants" ? RamCapacitySearch.Parse(architectureUnit) : null;
         string[]? capacities = architecture == "ram-variants" && capacitySearch is null
             ? (architectureUnit ?? HardwareCompiler.DefaultRamVariantCapacity).Split('/')
             : null;
-        var requestedBudget = RamPhysicalBudget.Parse(optional.GetValueOrDefault("--ram-operator-budget"));
+        RamPhysicalBudget? requestedBudget = RamPhysicalBudget.Parse(optional.GetValueOrDefault("--ram-operator-budget"));
         if (optional.ContainsKey("--ram-operator-budget") && (requestedBudget is null || architecture != "ram-variants" ||
             optional.GetValueOrDefault("--stop-after") != (ranked ? "rtl" : "hwir")))
             return new(CompilerOutcome.Refused, "RAM operator budgets require an HWIR search or ranked RTL preview.", true);
@@ -569,7 +569,7 @@ public sealed partial class CSharpHlsCompileService
             if (hasAnyPolicyOption)
                 return await RefuseUnestablishedPolicyAsync(optional, requestSha256, parsed.SnapshotDigest!,
                     producerImageSha256, producerSourceSnapshotSha256, request.ProfileId).ConfigureAwait(false);
-            var bridgeIdentity = ReadBridgeIdentity(optional, bytes, request, transition is not null, segmented, borrowed is not null);
+            (string Snapshot, string? Graph, string? Scalar)? bridgeIdentity = ReadBridgeIdentity(optional, bytes, request, transition is not null, segmented, borrowed is not null);
             if (borrowed is not null && (borrowed.ApprovedScalarRequestSha256 is not { } scalarPin ||
                 request.Snapshot.TargetFramework != borrowed.ApprovedTargetFramework ||
                 request.Configuration != borrowed.ApprovedConfiguration ||
@@ -579,7 +579,7 @@ public sealed partial class CSharpHlsCompileService
                     schema = "circuitweave.project-reuse-refusal/v1", status = "Refused", code = "CWHLS3001",
                     reasonCode = "Stale", hasFreshCscEvidence = false, publication = "NotRun", verification = "NotRun"
                 }), true);
-            var captureSupplements = ReadCaptureReceipt(optional, requestSha256, request, bridgeIdentity);
+            StudioSupplementArtifact[] captureSupplements = ReadCaptureReceipt(optional, requestSha256, request, bridgeIdentity);
             bool hasGeneratorAttestations = request.Snapshot.GeneratorAttestation is not null ||
                 ContainsProjectAttestations(request.Snapshot.ProjectReferences);
             if (sandboxPath is not null && request.Snapshot.GeneratorAttestation is null)
@@ -590,7 +590,7 @@ public sealed partial class CSharpHlsCompileService
             {
                 if (!signedOptions || !schemaSupportsGeneratorAttestations)
                     throw new GeneratorAdmissionException("CWHLS1017: request schema with generator attestations requires the externally pinned public key and key id.");
-                var rootRequests = new Dictionary<string, ReadOnlyMemory<byte>>(StringComparer.OrdinalIgnoreCase);
+                Dictionary<string, ReadOnlyMemory<byte>> rootRequests = new Dictionary<string, ReadOnlyMemory<byte>>(StringComparer.OrdinalIgnoreCase);
                 if (sandboxPath is not null)
                 {
                     try
@@ -686,7 +686,7 @@ public sealed partial class CSharpHlsCompileService
                     throw new InvalidDataException("Compatible resume requires exact semantic,BIR stage keys, fixed constraints, HB retention and a schedule, hwir or rtl stop.");
                 compatibleBir = ScalarResumePrefix.Parse(prefix).Bir;
             }
-            var schedule = ReadSchedule(optional, requestSha256, out var scheduleArtifact,
+            RetainedSchedule? schedule = ReadSchedule(optional, requestSha256, out StudioSupplementArtifact? scheduleArtifact,
                 clockedInterfaceOnly: alternateArchitecture, ownedSchedule: inputSpec.OwnedSchedule);
             if (!alternateArchitecture && optional.ContainsKey("--architecture") && schedule is null)
                 throw new InvalidDataException("Explicit fixed-pipeline selection requires a pinned schedule.");
@@ -727,9 +727,9 @@ public sealed partial class CSharpHlsCompileService
                 transition is not null || isolatedRtl))
                 throw new InvalidDataException("A retained schedule requires a scalar pinned root.");
             borrowed?.RequireIdentity(request.CaptureSha256, bridgeIdentity?.Snapshot, bridgeIdentity?.Graph);
-            using var retainedStages = borrowed ?? HardwareBridgeStageRetention.Open(optional, stagePath, requestSha256,
+            using HardwareBridgeStageRetention? retainedStages = borrowed ?? HardwareBridgeStageRetention.Open(optional, stagePath, requestSha256,
                 request.CaptureSha256, bridgeIdentity?.Snapshot, bridgeIdentity?.Graph, _token);
-            var checkpointStore = stagePath is null ? null : retainedStages is null
+            CompilerStageStore? checkpointStore = stagePath is null ? null : retainedStages is null
                 ? new CompilerStageStore(stagePath)
                 : new CompilerStageStore(stagePath, retainedStages.CommitRetained, retainedStages.OpenRetained)
                 { FindWorkspaceCheckpoints = retainedStages.FindCheckpoints, RequireRetainedOwnership = true,
@@ -737,17 +737,17 @@ public sealed partial class CSharpHlsCompileService
             if (retainedStages is not null && optional.ContainsKey("--bridge-collect"))
                 checkpointStore!.CollectRetainedCopies(retainedStages.WithRetained, _token);
 
-            using var managedWork = new BoundedManagedWorkScheduler(1);
-            var frontend = new BoundedRoslynHardwareFrontend(parsed.Inputs);
-            var domain = new HardwareCompiler(requestSha256, parsed.SnapshotDigest!, frontend, managedWork,
+            using BoundedManagedWorkScheduler managedWork = new BoundedManagedWorkScheduler(1);
+            BoundedRoslynHardwareFrontend frontend = new BoundedRoslynHardwareFrontend(parsed.Inputs);
+            HardwareCompiler domain = new HardwareCompiler(requestSha256, parsed.SnapshotDigest!, frontend, managedWork,
                 new ClockedRegisterSystemVerilogEmitter().Emit);
             if (parsed.RamTransition is { } ram)
             {
-                bool emit = optional.TryGetValue("--clocked-rtl", out var mode);
+                bool emit = optional.TryGetValue("--clocked-rtl", out string? mode);
                 if (isolatedRtl || optional.ContainsKey("--packed-state") || optional.ContainsKey("--packed-state-sha256") ||
                     emit && mode != "CandidateOnly")
                     throw new InvalidDataException("A bounded RAM request accepts only optional managed CandidateOnly RTL.");
-                var memory = new HardwareMemoryBirRequest(ram.ToSource(request), intent.ModuleName, intent.SemanticId,
+                HardwareMemoryBirRequest memory = new HardwareMemoryBirRequest(ram.ToSource(request), intent.ModuleName, intent.SemanticId,
                     ram.ClockPort, ram.ReadDataPort, ram.InitialBytes, ram.AdditionalImagesByOrdinal(),
                     ram.AdditionalImages is { Count: > 0 } && ram.MemoryAliasing == "disjoint"
                         ? HardwareMemoryAliasing.Disjoint : HardwareMemoryAliasing.Unspecified, toolchain)
@@ -769,7 +769,7 @@ public sealed partial class CSharpHlsCompileService
                 {
                     string parentHwirCheckpoint = stageResume!.ToLowerInvariant();
                     string? writebackSelection = dedicatedFullBirWriteback ? "dedicated" : sharedWriteback ? architectureUnit : null;
-                    var written = (fullBirWriteback, sharedWriteback, birBoundWriteback, writebackPin) switch
+                    RamWritebackCandidate written = (fullBirWriteback, sharedWriteback, birBoundWriteback, writebackPin) switch
                     {
                         (true, true, _, null) when sharedMappingWriteback => await domain.PipelineSharedRamWritebackHeaderFusionMappingAsync(memory,
                             checkpointStore!, parentHwirCheckpoint, architectureUnit!, _token).ConfigureAwait(false),
@@ -832,7 +832,7 @@ public sealed partial class CSharpHlsCompileService
                                         RamArchitectureIntent.MaximumSeconds * 1000), optional.GetValueOrDefault("--ram-cooperative-stop-file")).ConfigureAwait(false);
                             if (prefixBudget is int milliseconds)
                             {
-                                var searchResult = await domain.SynthesizeRamAsync(memory, checkpointStore!, intentV3,
+                                RamSynthesisResult searchResult = await domain.SynthesizeRamAsync(memory, checkpointStore!, intentV3,
                                     stageResume!.ToLowerInvariant(), TimeSpan.FromMilliseconds(milliseconds), _token).ConfigureAwait(false);
                                 if (searchResult.Report is { } completed)
                                     return StructuralReport(completed, intentV3, domain.MemoryMetrics,
@@ -850,15 +850,15 @@ public sealed partial class CSharpHlsCompileService
                             try
                             {
                                 long started = System.Diagnostics.Stopwatch.GetTimestamp();
-                                var architectureReport = await domain.ExploreRamArchitecturesAsync(memory, checkpointStore!,
+                                RamExplorationReport architectureReport = await domain.ExploreRamArchitecturesAsync(memory, checkpointStore!,
                                     intentV3, stageResume?.ToLowerInvariant(), _token).ConfigureAwait(false);
                                 if (foldedSearch)
                                 {
-                                    var remaining = TimeSpan.FromSeconds(RamArchitectureIntent.MaximumSeconds) -
+                                    TimeSpan remaining = TimeSpan.FromSeconds(RamArchitectureIntent.MaximumSeconds) -
                                         System.Diagnostics.Stopwatch.GetElapsedTime(started);
                                     if (remaining <= TimeSpan.Zero)
                                         throw new TimeoutException("Folded RAM search exceeded its time budget.");
-                                    var alternatives = await domain.ExploreFoldedRamAlternativesAsync(memory, checkpointStore!,
+                                    System.Collections.Immutable.ImmutableArray<RamFoldedSearchRow> alternatives = await domain.ExploreFoldedRamAlternativesAsync(memory, checkpointStore!,
                                         architectureReport, remaining, _token).ConfigureAwait(false);
                                     return StructuralReport(architectureReport, intentV3, domain.MemoryMetrics,
                                         checkpointStore!.Metrics, includePortLineage, includeComparison, alternatives);
@@ -872,7 +872,7 @@ public sealed partial class CSharpHlsCompileService
                                 { status = "SearchExhausted", reasonCode = "timeBudgetExceeded", publication = "NotRun" }), true);
                             }
                         }
-                        var reportPayload = await domain.ExploreRamStructureAsync(memory, checkpointStore!,
+                        RamExplorationReport reportPayload = await domain.ExploreRamStructureAsync(memory, checkpointStore!,
                             stageResume?.ToLowerInvariant(), _token, capacities, capacitySearch, requestedBudget).ConfigureAwait(false);
                         object wireReport = format == "ram-structural-v2" ? new
                         {
@@ -921,7 +921,7 @@ public sealed partial class CSharpHlsCompileService
                             failure.ArchitectureCheckpoint, failure.HwirCheckpoint, failure.Selection)
                             with { RamBatchFailure = failure };
                     }
-                    var variants = exploration.Variants;
+                    System.Collections.Immutable.ImmutableArray<RamVariantCheckpoint> variants = exploration.Variants;
                     if (requestedBudget is not null)
                     {
                         // v5 publications require the base triple. A budget can remove any or all rows.
@@ -938,26 +938,26 @@ public sealed partial class CSharpHlsCompileService
                                 publication = "NotRun", verification = "NotRun"
                             }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
                     }
-                    var publications = new List<JsonElement>(variants.Length);
-                    var invocation = Guid.NewGuid();
+                    List<JsonElement> publications = new List<JsonElement>(variants.Length);
+                    Guid invocation = Guid.NewGuid();
                     string? setManifestSha256 = null;
-                    using var pending = new PendingRamGeneration();
+                    using PendingRamGeneration pending = new PendingRamGeneration();
                     if (stopAfter is null)
                     {
                         string workspace = Path.GetFullPath(inputSpec.Workspace);
                         if ((File.GetAttributes(workspace) & FileAttributes.ReparsePoint) != 0)
                             throw new InvalidDataException("RAM variant set workspace cannot be a reparse point.");
                         string generation = pending.Create(workspace, invocation);
-                        foreach (var item in variants)
+                        foreach (RamVariantCheckpoint item in variants)
                         {
                             _token.ThrowIfCancellationRequested();
-                            var variantOutcome = item.Candidate ?? throw new InvalidDataException("Missing RAM variant candidate.");
+                            CompilationResult<ClockedCompilationOutcome> variantOutcome = item.Candidate ?? throw new InvalidDataException("Missing RAM variant candidate.");
                             string suffix = item.Selection.Replace(',', '-');
                             string variantWorkspace = Path.Combine(generation, suffix);
-                            var folder = Directory.CreateDirectory(variantWorkspace);
+                            DirectoryInfo folder = Directory.CreateDirectory(variantWorkspace);
                             if ((folder.Attributes & FileAttributes.ReparsePoint) != 0)
                                 throw new InvalidDataException("RAM variant workspace cannot be a reparse point.");
-                            var response = await PublishTransitionAsync(variantOutcome, null, [], request, parsed, requestSha256,
+                            CSharpHlsCompileResponse response = await PublishTransitionAsync(variantOutcome, null, [], request, parsed, requestSha256,
                                 producerImageSha256, producerSourceSnapshotSha256, variantWorkspace, captureSupplements,
                                 true, null, null, memoryBirCheckpointSha256: item.BirCheckpointSha256,
                                 ramBirSha256: item.BirSha256, ramSharedOpcode: variantOutcome.Profile.Allocation!.Opcode,
@@ -980,7 +980,7 @@ public sealed partial class CSharpHlsCompileService
                         producerSourceSnapshotSha256, companionSha256 = request.Companion.Sha256,
                         variants, publications, publication = stopAfter is null ? "Committed" : "NotRun", verification = "NotRun"
                     };
-                    var wire = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+                    JsonSerializerOptions wire = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
                     if (setManifest is null)
                         return new(CompilerOutcome.CandidateOnly, JsonSerializer.Serialize(report, wire));
 
@@ -1002,10 +1002,10 @@ public sealed partial class CSharpHlsCompileService
                 }
                 if (exactPublication)
                 {
-                    var approval = rankedPublication ? await ReadRankedApprovalAsync(optional, requestSha256,
+                    RankedApproval? approval = rankedPublication ? await ReadRankedApprovalAsync(optional, requestSha256,
                         parsed.SnapshotDigest!, producerImageSha256, producerSourceSnapshotSha256,
                         stageResume!.ToLowerInvariant(), architectureUnit!).ConfigureAwait(false) : null;
-                    var (selected, exact) = approval is null
+                    (MemoryBirCheckpointResult? selected, CompilationResult<ClockedCompilationOutcome>? exact) = approval is null
                         ? await domain.CompileExactRamAsync(memory, checkpointStore!, stageResume!.ToLowerInvariant(),
                             RamStagedPolicy.Parse(architectureUnit)!.Value, _token).ConfigureAwait(false)
                         : await domain.CompileSelectedRamAsync(memory, checkpointStore!, approval.Selected, _token)
@@ -1033,7 +1033,7 @@ public sealed partial class CSharpHlsCompileService
                 }
                 if (stopAfter is { } terminal)
                 {
-                    var saved = await domain.CompileMemoryBirAsync(memory, checkpointStore!,
+                    MemoryBirCheckpointResult saved = await domain.CompileMemoryBirAsync(memory, checkpointStore!,
                         stageResume?.ToLowerInvariant(), _token, terminal, architectureUnit,
                         selectCompatibleBir: alternateArchitecture).ConfigureAwait(false);
                     if (!saved.Validation.Accepted)
@@ -1058,7 +1058,7 @@ public sealed partial class CSharpHlsCompileService
                     }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
                 }
 
-                var (checkpoint, outcome) = await domain.CompileRamAsync(memory, emit, checkpointStore,
+                (MemoryBirCheckpointResult? checkpoint, CompilationResult<ClockedCompilationOutcome>? outcome) = await domain.CompileRamAsync(memory, emit, checkpointStore,
                     stageResume?.ToLowerInvariant(), architectureUnit, architecture == "fsm", alternateArchitecture,
                     _token).ConfigureAwait(false);
                 RequirePublishedDepth(outcome.Profile.Allocation is not null || checkpoint?.ReferenceState is not null);
@@ -1072,16 +1072,16 @@ public sealed partial class CSharpHlsCompileService
             }
             if (parsed.PackedTransition is { } direct)
             {
-                bool emit = optional.TryGetValue("--clocked-rtl", out var mode);
+                bool emit = optional.TryGetValue("--clocked-rtl", out string? mode);
                 if (isolatedRtl || optional.ContainsKey("--packed-state") || optional.ContainsKey("--packed-state-sha256") ||
                     emit && mode != "CandidateOnly")
                     throw new InvalidDataException("Direct packed transitions accept only optional managed CandidateOnly RTL.");
-                var clock = new HwSequentialClockIntent(direct.ModuleName, direct.ClockPort, HwClockEdge.Rising,
+                HwSequentialClockIntent clock = new HwSequentialClockIntent(direct.ModuleName, direct.ClockPort, HwClockEdge.Rising,
                     new(direct.ResetPort, HwResetKind.Synchronous, HwResetPolarity.ActiveHigh, direct.ResetBits ?? string.Empty),
                     direct.EnablePort, null);
-                var validation = frontend.ExtractPackedClockedTransition(
+                HwValidationResult validation = frontend.ExtractPackedClockedTransition(
                     direct.Selection, direct.OutputPorts, direct.SemanticId, clock, toolchain,
-                    request.SourceIdentity.Repository, request.SourceIdentity.Commit, out var directWrites, _token,
+                    request.SourceIdentity.Repository, request.SourceIdentity.Commit, out IReadOnlyList<ClockedStateWriteV1>? directWrites, _token,
                     registerControls: direct.RegisterControls, returnPort: direct.ReturnPort,
                     expectedReturnType: request.Root.ReturnType);
                 return await CompleteTransitionAsync(domain, validation, null, directWrites, request, parsed, requestSha256,
@@ -1121,27 +1121,27 @@ public sealed partial class CSharpHlsCompileService
                     .SingleOrDefault(o => o.RootId == selectedRoot.RootId)?.Code ?? resolution.Code,
                     selectedRoot = selectedRoot.RootId, rootResolution, diagnostics = resolution.Diagnostics }));
             }
-            var packed = ReadPackedState(optional, transition is not null, ref captureSupplements);
-            bool emitClocked = optional.TryGetValue("--clocked-rtl", out var clockedMode);
+            PackedStateSelectionV1? packed = ReadPackedState(optional, transition is not null, ref captureSupplements);
+            bool emitClocked = optional.TryGetValue("--clocked-rtl", out string? clockedMode);
             if (emitClocked && ((transition is null && schedule is null) || clockedMode != "CandidateOnly" || isolatedRtl))
                 throw new InvalidDataException("Clocked RTL requires CandidateOnly and an explicit transition or retained schedule without scalar isolation options.");
             if (transition is not null)
             {
                 if (isolatedRtl) throw new InvalidDataException("Prototype CIRCT isolation supports scalar requests only.");
-                var clocked = frontend.ExtractClockedTransition(
-                    transition, companionSet, resolution, selectedRoot.RootId, toolchain, out var writes, _token, packedState: packed);
+                HwValidationResult clocked = frontend.ExtractClockedTransition(
+                    transition, companionSet, resolution, selectedRoot.RootId, toolchain, out IReadOnlyList<ClockedStateWriteV1>? writes, _token, packedState: packed);
                 if (transitionStage)
                 {
-                    var transitionResult = await domain.CompileAsync(new ClockedCompilationRequest(clocked, emitClocked), _token)
+                    CompilationResult<ClockedCompilationOutcome> transitionResult = await domain.CompileAsync(new ClockedCompilationRequest(clocked, emitClocked), _token)
                         .ConfigureAwait(false);
                     _token.ThrowIfCancellationRequested();
                     if (transitionResult.Outcome != CompilerOutcome.CandidateOnly)
                         return ClockedFailure(transitionResult, requestSha256, parsed.SnapshotDigest!) with { TransitionStage = transitionResult };
-                    var candidate = transitionResult.Profile.Candidate;
+                    ClockedCandidate? candidate = transitionResult.Profile.Candidate;
                     if (candidate is null || candidate.HwirSha256 != transitionResult.HwirSha256 ||
                         emitClocked != (candidate.RtlSha256 is not null) || transitionResult.ManifestSha256 is not null)
                         throw new InvalidDataException("Incomplete transition stage.");
-                    var payload = JsonSerializer.Serialize(new
+                    string payload = JsonSerializer.Serialize(new
                     {
                         schema = "circuitweave.transition-stage-result/v1", status = "CandidateOnly",
                         stage = stopAfter.ToString(), transitionResult.Invocation, transitionResult.RequestSha256, transitionResult.SnapshotSha256,
@@ -1158,10 +1158,10 @@ public sealed partial class CSharpHlsCompileService
             HardwareSourceRequest sourceRequest = parsed.Inputs.CreateRequest(toolchain, parsed.RootSelector!);
             if (schedule is not null)
             {
-                var sources = new List<ScheduleRootSource>
+                List<ScheduleRootSource> sources = new List<ScheduleRootSource>
                     { new(sourceRequest, binding) };
-                var roots = new HashSet<string>(StringComparer.Ordinal) { selectedRoot.RootId };
-                foreach (var additional in schedule.AdditionalResults ?? [])
+                HashSet<string> roots = new HashSet<string>(StringComparer.Ordinal) { selectedRoot.RootId };
+                foreach (ScheduledOutput additional in schedule.AdditionalResults ?? [])
                 {
                     _token.ThrowIfCancellationRequested();
                     if (!roots.Add(additional.RootId) ||
@@ -1198,45 +1198,45 @@ public sealed partial class CSharpHlsCompileService
                     if (emitAlternate && alternateMode != "CandidateOnly" || isolatedRtl ||
                         optional.ContainsKey("--packed-state") || optional.ContainsKey("--packed-state-sha256"))
                         throw new InvalidDataException("Temporal and FSM variants accept only optional managed CandidateOnly RTL.");
-                    var interfaceConstraints = new HardwareScheduleRequest(schedule.RequestSha256,
+                    HardwareScheduleRequest interfaceConstraints = new HardwareScheduleRequest(schedule.RequestSha256,
                         schedule.ClockPort, schedule.ResetPort, schedule.EnablePort, schedule.OutputResetBits,
                         0, [], [], []);
-                    var interfaceVariantRequest = new HardwareVariantRequest(interfaceConstraints,
+                    HardwareVariantRequest interfaceVariantRequest = new HardwareVariantRequest(interfaceConstraints,
                         schedule.ModuleName, request.Intent.SemanticId, parsed.SnapshotDigest!,
                         new HwTargetDescription(request.Target.Name, request.Target.Family, request.Target.Backend,
                             ToolchainDigest: request.Toolchain.CirctExecutableSha256),
                         producerImageSha256, producerSourceSnapshotSha256,
                         "CandidateOnly", emitAlternate, null);
-                    var selector = new HardwareClockedVariantSelection(
+                    HardwareClockedVariantSelection selector = new HardwareClockedVariantSelection(
                         architecture == "temporal" ? HardwareClockedVariantKind.Temporal : HardwareClockedVariantKind.TransactionFsm,
                         architectureUnit);
-                    var clockedCompiler = domain.Variants(null);
+                    HardwareVariantCompiler clockedCompiler = domain.Variants(null);
                     if (temporalSearch)
                         return await TemporalAsync(clockedCompiler, graph, interfaceVariantRequest, temporalEdges!.Value,
                             optional["--schedule-sha256"].ToLowerInvariant()).ConfigureAwait(false);
-                    var outcome = (await clockedCompiler.CompileArchitectureAsync(graph, interfaceVariantRequest,
+                    CompilationResult<ClockedCompilationOutcome> outcome = (await clockedCompiler.CompileArchitectureAsync(graph, interfaceVariantRequest,
                         selector, _token).ConfigureAwait(false)).Clocked!;
                     return await PublishScalarClockedVariantAsync(outcome, graph, request, parsed, requestSha256,
                         producerImageSha256, producerSourceSnapshotSha256, inputSpec.Workspace,
                         [.. captureSupplements, scheduleArtifact!]).ConfigureAwait(false);
                 }
-                var constraints = new HardwareScheduleRequest(schedule.RequestSha256, schedule.ClockPort,
+                HardwareScheduleRequest constraints = new HardwareScheduleRequest(schedule.RequestSha256, schedule.ClockPort,
                     schedule.ResetPort, schedule.EnablePort, schedule.OutputResetBits, schedule.PeriodPicoseconds,
                     [.. schedule.Timing], [.. schedule.Resources], [.. schedule.AdditionalResults ?? []]);
-                bool automatic = optional.TryGetValue("--schedule-circt", out var toolDirectory);
+                bool automatic = optional.TryGetValue("--schedule-circt", out string? toolDirectory);
                 async Task<ScheduleCertificate> Solve(ScheduleProblemInput problem, CancellationToken ct)
                 {
                     if (!OperatingSystem.IsLinux() || !Path.IsPathFullyQualified(toolDirectory!) ||
                         !Path.IsPathFullyQualified(inputSpec.Workspace) || !Directory.Exists(inputSpec.Workspace))
                         throw new InvalidDataException("CIRCT scheduling needs a pinned Linux tool directory and absolute workspace.");
-                    var plan = await CSharpHlsScheduling.ScheduleProblemAsync(problem, toolDirectory!,
+                    CSharpHlsScheduleV1 plan = await CSharpHlsScheduling.ScheduleProblemAsync(problem, toolDirectory!,
                         inputSpec.Workspace, dedicatedPipeline: true, cancellationToken: ct).ConfigureAwait(false);
                     return plan.Certificate;
                 }
-                var compiler = domain.Variants(
+                HardwareVariantCompiler compiler = domain.Variants(
                     automatic ? Solve : null, storePath is null ? null : new ScheduleStageStore(storePath),
                     resume?.ToLowerInvariant(), checkpointStore, checkpointAddress);
-                var variantRequest = new HardwareVariantRequest(constraints, schedule.ModuleName,
+                HardwareVariantRequest variantRequest = new HardwareVariantRequest(constraints, schedule.ModuleName,
                     request.Intent.SemanticId, parsed.SnapshotDigest!, new HwTargetDescription(request.Target.Name,
                         request.Target.Family, request.Target.Backend, ToolchainDigest: request.Toolchain.CirctExecutableSha256),
                     producerImageSha256, producerSourceSnapshotSha256,
@@ -1245,8 +1245,8 @@ public sealed partial class CSharpHlsCompileService
                 CompilationResult<HardwareVariantResult>? alternate = null;
                 if (compare)
                 {
-                    var results = new List<CompilationResult<HardwareVariantResult>>(2);
-                    await foreach (var item in compiler.CompileVariantsAsync(graph,
+                    List<CompilationResult<HardwareVariantResult>> results = new List<CompilationResult<HardwareVariantResult>>(2);
+                    await foreach (CompilationResult<HardwareVariantResult>? item in compiler.CompileVariantsAsync(graph,
                         [variantRequest, variantRequest with { DedicatedForwarding = !schedule.DedicatedForwarding }],
                         _token).ConfigureAwait(false))
                     {
@@ -1256,7 +1256,7 @@ public sealed partial class CSharpHlsCompileService
                     }
                     variant = results[0];
                     alternate = results[1];
-                    var invalidated = variant.Profile.Stages.InvalidatedBy(alternate.Profile.Stages);
+                    System.Collections.Immutable.ImmutableArray<CompilerStep> invalidated = variant.Profile.Stages.InvalidatedBy(alternate.Profile.Stages);
                     if (!invalidated.SequenceEqual(variant.Profile.Stages.Keys
                             .Where(key => key.Step is CompilerStep.Architecture or CompilerStep.Hwir or CompilerStep.Rtl).Select(key => key.Step)) ||
                         variant.Profile.ArchitectureId == alternate.Profile.ArchitectureId ||
@@ -1273,11 +1273,11 @@ public sealed partial class CSharpHlsCompileService
                 if (stageV2 || persistentElastic && variant.Outcome is CompilerOutcome.BackendFailed or CompilerOutcome.Refused)
                 {
                     _token.ThrowIfCancellationRequested();
-                    var stageResult = variant.OpenStageResult(stopAfter!.Value, requestSha256, parsed.SnapshotDigest!,
+                    CompilerStageResult stageResult = variant.OpenStageResult(stopAfter!.Value, requestSha256, parsed.SnapshotDigest!,
                         checkpointStore is not null);
                     if (compatibleBir is not null)
                     {
-                        var returnedPrefix = ScalarResumePrefix.FromStages(stageResult.Graph);
+                        ScalarResumePrefix returnedPrefix = ScalarResumePrefix.FromStages(stageResult.Graph);
                         if (returnedPrefix.SemanticStageSha256 != compatibleBir.Dependencies[0] ||
                             returnedPrefix.BirStageSha256 != compatibleBir.Digest ||
                             scheduleArtifact!.Sha256 != optional.GetValueOrDefault("--schedule-sha256")?.ToLowerInvariant())
@@ -1341,14 +1341,14 @@ public sealed partial class CSharpHlsCompileService
                     graph, includeFixedBindings: includeFixedBindings, includeScheduledGraph: includeStudioGraph).ConfigureAwait(false);
             }
 
-            var primary = await domain.CompileAsync(sourceRequest, binding, _token).ConfigureAwait(false);
-            var result = primary.Profile.Frontend;
+            CompilationResult<HardwareRootCompilation> primary = await domain.CompileAsync(sourceRequest, binding, _token).ConfigureAwait(false);
+            HardwareFrontendResult result = primary.Profile.Frontend;
             if (primary.Outcome == CompilerOutcome.NeedsContract)
             {
                 return new(CompilerOutcome.NeedsContract, JsonSerializer.Serialize(new { status = "NeedsContract", code = "CWHLS2001",
                     diagnostics = result.Admission.Diagnostics, snapshotDigest = parsed.SnapshotDigest, rootResolution }));
             }
-            var validated = primary.Profile.Validation!;
+            HwValidationResult validated = primary.Profile.Validation!;
             if (!validated.Accepted || validated.Validated is null)
             {
                 return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS2002", diagnostics = validated.Diagnostics }));
@@ -1373,8 +1373,8 @@ public sealed partial class CSharpHlsCompileService
                     publication = "NotRun", verification = "NotRun"
                 }), true);
             }
-            var bindingById = resolution.Bindings.ToDictionary(b => b.BindingId, StringComparer.Ordinal);
-            var symbolOutcomeById = (resolution.RootOutcomes ?? Array.Empty<CSharpHlsRootResolutionOutcomeV1>())
+            Dictionary<string, HardwareBindingEntry> bindingById = resolution.Bindings.ToDictionary(b => b.BindingId, StringComparer.Ordinal);
+            Dictionary<string, CSharpHlsRootResolutionOutcomeV1> symbolOutcomeById = (resolution.RootOutcomes ?? Array.Empty<CSharpHlsRootResolutionOutcomeV1>())
                 .ToDictionary(o => o.RootId, StringComparer.Ordinal);
             List<CSharpHlsDesignIndexEntryV1> designIndexEntries = [];
             List<StudioSupplementArtifact> designArtifacts = [];
@@ -1405,7 +1405,7 @@ public sealed partial class CSharpHlsCompileService
                     continue;
                 }
 
-                var rootCompilation = primary;
+                CompilationResult<HardwareRootCompilation> rootCompilation = primary;
                 HardwareFrontendResult rootResult;
                 HwValidatedDesign rootValidated;
                 if (rootBinding.BindingId == binding.BindingId)
@@ -1418,7 +1418,7 @@ public sealed partial class CSharpHlsCompileService
                     string selector = rootBinding.Source.Type + "." + rootBinding.Source.Member + "(" +
                         string.Join(",", rootBinding.Source.ParameterTypes) + "):" + rootBinding.Source.ReturnType;
                     HardwareSourceRequest rootRequest = parsed.Inputs.CreateRequest(toolchain, selector);
-                    var secondary = await domain.CompileAsync(rootRequest, rootBinding, _token).ConfigureAwait(false);
+                    CompilationResult<HardwareRootCompilation> secondary = await domain.CompileAsync(rootRequest, rootBinding, _token).ConfigureAwait(false);
                     rootCompilation = secondary;
                     rootResult = secondary.Profile.Frontend;
                     rootSourceDependencies[companionRoot.RootId] = rootResult.OwnedBodySourcePaths ?? [];
@@ -1435,7 +1435,7 @@ public sealed partial class CSharpHlsCompileService
                             SourceHwirMappings: []));
                         continue;
                     }
-                    var rootValidation = secondary.Profile.Validation!;
+                    HwValidationResult rootValidation = secondary.Profile.Validation!;
                     if (!rootValidation.Accepted || rootValidation.Validated is null)
                     {
                         string detail = string.Join(" | ", rootValidation.Diagnostics.Take(
@@ -1456,7 +1456,7 @@ public sealed partial class CSharpHlsCompileService
                     ? rtlAttempt : EmitSelectedRootRtl(rootValidated, request.Toolchain);
                 rootRtlAttempts[companionRoot.RootId] = rootRtlAttempt;
                 rootValidatedDesigns[companionRoot.RootId] = rootValidated;
-                var (canonicalHwir, canonicalHwirSha256) = rootCompilation.CopyRootArtifact(requestSha256, parsed.SnapshotDigest!);
+                (byte[]? canonicalHwir, string? canonicalHwirSha256) = rootCompilation.CopyRootArtifact(requestSha256, parsed.SnapshotDigest!);
                 (string Status, CSharpHlsSourceHwirMappingV1[] Rows, int Omitted) sourceHwirMap =
                     BuildSourceHwirMappings(request, rootValidated, rootResult.SourceMaps, canonicalHwir, canonicalHwirSha256,
                     new CSharpHlsSourceHwirRootIdentityV1(companionRoot.SourcePath,
@@ -1558,7 +1558,7 @@ public sealed partial class CSharpHlsCompileService
             designArtifacts.Add(new(CSharpHlsRtlLocationMapCodecV1.ArtifactId,
                 StudioArtifactKind.CandidateRunProvenance, CSharpHlsRtlLocationMapCodecV1.FileName,
                 rtlLocationMapBytes, Sha(rtlLocationMapBytes)));
-            var designIndex = new CSharpHlsDesignIndexV1(CSharpHlsDesignIndexCodecV1.Schema,
+            CSharpHlsDesignIndexV1 designIndex = new CSharpHlsDesignIndexV1(CSharpHlsDesignIndexCodecV1.Schema,
                 parsed.SnapshotDigest!, request.Companion.Sha256, binding.BindingId,
                 designIndexEntries.Select(entry => entry with
                 { SourceHwirMappings = entry.SourceHwirMappings ?? [] }).ToArray());
@@ -1647,7 +1647,7 @@ public sealed partial class CSharpHlsCompileService
             StudioSupplementArtifact atomicReceiptArtifact = new(
                 CSharpHlsAtomicProducerReceiptCodecV5.ArtifactId, StudioArtifactKind.CandidateRunProvenance,
                 CSharpHlsAtomicProducerReceiptCodecV5.FileName, atomicReceiptBytes, atomicReceiptSha);
-            var publication = new StudioCompilerPublicationRequest("csharp-hls-" + intent.SemanticId,
+            StudioCompilerPublicationRequest publication = new StudioCompilerPublicationRequest("csharp-hls-" + intent.SemanticId,
                 "C# HLS candidate " + intent.ModuleName, "csharp-hls-" + parsed.SnapshotDigest![..12],
                 validated.Validated, new HwTargetDescription(request.Target.Name, request.Target.Family,
                     request.Target.Backend, ToolchainDigest: anyRtlCandidate
@@ -1737,7 +1737,7 @@ public sealed partial class CSharpHlsCompileService
                 selectedRtlArtifactId is null ? null : placeholderSha, placeholderSha, placeholderSha));
             string PrepareResponse(CSharpHlsCompilationResult compiled)
             {
-                var receipt = compiled.Publication;
+                StudioPublicationReceipt receipt = compiled.Publication;
                 object receiptPayload = CreateReceiptPayload(compiled.ArtifactSha("hwir"), compiled.ArtifactSha("source-map"),
                     compiled.ArtifactSha("csharp-hls-design-index"), compiled.ArtifactSha("csharp-hls-source-classification"),
                     selectedRtlArtifactId is null ? null : compiled.ArtifactSha(selectedRtlArtifactId),
@@ -1988,8 +1988,8 @@ public sealed partial class CSharpHlsCompileService
         string projectGraphSha256 = Sha(projectGraphBytes);
         if (generatedSources.Length != generatedByPath.Count)
             throw new InvalidDataException("Generated-source inventory does not match the frozen project snapshot files.");
-        using var inventoryStream = new MemoryStream();
-        using (var writer = new Utf8JsonWriter(inventoryStream))
+        using MemoryStream inventoryStream = new MemoryStream();
+        using (Utf8JsonWriter writer = new Utf8JsonWriter(inventoryStream))
         {
             writer.WriteStartObject();
             writer.WriteString("schema", "circuitweave.source-coverage-index/v1");
@@ -2081,7 +2081,7 @@ public sealed partial class CSharpHlsCompileService
                     writer.WriteString("accessibility", method.Accessibility); writer.WriteBoolean("isStatic", method.IsStatic);
                     writer.WritePropertyName("locations"); writer.WriteStartArray();
                     string methodPath = SourceDisplayPath(request.Snapshot.SourceRoot, method.RelativePath);
-                    var locations = new List<(int Line, int Column)>();
+                    List<(int Line, int Column)> locations = new List<(int Line, int Column)>();
                     int signatureStart = method.MemberId.IndexOf('(');
                     string methodPrefix = method.MemberId.StartsWith("M:", StringComparison.Ordinal)
                         ? method.MemberId[2..(signatureStart < 0 ? method.MemberId.Length : signatureStart)] : "";
@@ -2108,8 +2108,8 @@ public sealed partial class CSharpHlsCompileService
         }
         byte[] inventory = inventoryStream.ToArray();
         string inventorySha = Convert.ToHexString(SHA256.HashData(inventory)).ToLowerInvariant();
-        using var capturedStream = new MemoryStream();
-        using (var writer = new Utf8JsonWriter(capturedStream))
+        using MemoryStream capturedStream = new MemoryStream();
+        using (Utf8JsonWriter writer = new Utf8JsonWriter(capturedStream))
         {
             writer.WriteStartObject(); writer.WriteString("schema", "circuitweave.captured-sources/v1");
             writer.WriteString("inventorySha256", inventorySha); writer.WritePropertyName("files"); writer.WriteStartArray();

@@ -8,6 +8,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.FlowAnalysis;
 using Microsoft.CodeAnalysis.Operations;
+using Microsoft.CodeAnalysis.Text;
 
 namespace CircuitWeave.Frontend.Roslyn;
 
@@ -90,7 +91,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                 source.SourceDigest is not { Length: 64 } || source.SymbolDigest is not { Length: 64 })
                 return Refuse("RAM extraction requires a pinned source, explicit bounded initial image, identities and the bounded RAM profile.", source?.Path);
 
-            var owner = inputs.CompileSourceNodes(cancellationToken).SingleOrDefault(node =>
+            RoslynProjectCompilationNode? owner = inputs.CompileSourceNodes(cancellationToken).SingleOrDefault(node =>
                 node.Compilation.AssemblyName == source.Assembly && node.PinnedTrees.ContainsKey(source.Path));
             if (owner is null || owner.Compilation.GetDiagnostics(cancellationToken)
                 .Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error))
@@ -108,10 +109,10 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
             if (!grouped && !sharedRoot && aliasing != (additionalImages.Count == 0 ? HardwareMemoryAliasing.Unspecified : HardwareMemoryAliasing.Disjoint))
                 return Refuse("Multiple RAM images require explicit disjoint memory semantics.", source.Path);
             SyntaxNode exactDeclaration = method.DeclaringSyntaxReferences.Single().GetSyntax(cancellationToken);
-            var rootBody = exactDeclaration is MethodDeclarationSyntax
+            IMethodBodyOperation? rootBody = exactDeclaration is MethodDeclarationSyntax
                 ? owner.Compilation.GetSemanticModel(exactDeclaration.SyntaxTree)
                     .GetOperation(exactDeclaration, cancellationToken) as IMethodBodyOperation : null;
-            var rootGraph = rootBody is null ? null : ControlFlowGraph.Create(rootBody, cancellationToken);
+            ControlFlowGraph? rootGraph = rootBody is null ? null : ControlFlowGraph.Create(rootBody, cancellationToken);
             IInvocationOperation? forwardedCall = null;
             IOperation? continuationStart = null;
             // Peel pure scalar continuations. Keep the call as the first evaluated
@@ -165,7 +166,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                 owner.Compilation.GetSemanticModel(callee.SyntaxTree).GetOperation(callee, cancellationToken)
                     is IMethodBodyOperation calleeBody)
             {
-                var tailGraph = ControlFlowGraph.Create(calleeBody, cancellationToken);
+                ControlFlowGraph tailGraph = ControlFlowGraph.Create(calleeBody, cancellationToken);
                 if (tailGraph.Blocks.Any(b => b.FallThroughSuccessor?.Destination?.Ordinal <= b.Ordinal ||
                     b.ConditionalSuccessor?.Destination?.Ordinal <= b.Ordinal))
                 {
@@ -189,9 +190,9 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                     return Refuse("The RAM backing contract must cover exactly the byte-array formals.", source.Path);
                 if (sharedRoot && cyclicMemories.Length >= 2)
                     memoryBackings = cyclicMemories.ToDictionary(p => p.Ordinal, _ => cyclicMemories[0].Ordinal);
-                var representatives = cyclicMemories.Where(p =>
+                IParameterSymbol[] representatives = cyclicMemories.Where(p =>
                     memoryBackings is null || memoryBackings[p.Ordinal] == p.Ordinal).ToArray();
-                var admittedMemoryParameters = new HashSet<IParameterSymbol>(cyclicMemories, SymbolEqualityComparer.Default);
+                HashSet<IParameterSymbol> admittedMemoryParameters = new HashSet<IParameterSymbol>(cyclicMemories, SymbolEqualityComparer.Default);
                 if (!method.IsStatic || method.IsAsync || method.IsGenericMethod || method.IsAbstract ||
                     method.IsVirtual || method.IsOverride || method.ReturnsByRef || method.ReturnsByRefReadonly ||
                     method.MethodKind != MethodKind.Ordinary || method.ReturnType.SpecialType is not (SpecialType.System_Byte or SpecialType.System_Int32) ||
@@ -210,15 +211,15 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                         .Concat(method.ContainingAssembly.GetAttributes()).Any(attribute =>
                             attribute.AttributeClass?.Name is "HwIgnoreAttribute" or "HardwareIgnoreAttribute"))
                     return Refuse("Cyclic RAM requires one to four exact byte-array images and an ordinary byte- or int-returning method with by-value scalar controls.", source.Path);
-                var sources = new SortedDictionary<string, string>(StringComparer.Ordinal);
-                var validatedTrees = new HashSet<SyntaxTree>();
+                SortedDictionary<string, string> sources = new SortedDictionary<string, string>(StringComparer.Ordinal);
+                HashSet<SyntaxTree> validatedTrees = new HashSet<SyntaxTree>();
                 bool PinSource(SyntaxTree tree)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     if (validatedTrees.Contains(tree)) return true;
                     string path = tree.FilePath.Replace('\\', '/');
                     if (!owner.Compilation.ContainsSyntaxTree(tree) || sources.ContainsKey(path) ||
-                        !owner.PinnedTrees.TryGetValue(path, out var pin) ||
+                        !owner.PinnedTrees.TryGetValue(path, out string? pin) ||
                         RoslynHardwareSymbolFingerprint.ComputeSourceDigest(tree) != pin) return false;
                     validatedTrees.Add(tree);
                     sources.Add(path, pin);
@@ -226,26 +227,26 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                 }
                 if (!PinSource(cyclicSyntax.SyntaxTree) || !PinSource(rootBody.Syntax.SyntaxTree))
                     return Refuse("Missing or stale RAM root or tail helper source pin.", source.Path);
-                var receivers = Behavioral.TransactionLocalReceivers.Collect(owner.Compilation, method, rootBody,
+                TransactionLocalReceivers receivers = Behavioral.TransactionLocalReceivers.Collect(owner.Compilation, method, rootBody,
                     receiverImages, PinSource, cancellationToken, memoryBackings);
-                var helpers = Behavioral.OwnedScalarExpressions.Collect(owner.Compilation, rootBody,
+                IReadOnlyDictionary<IMethodSymbol, IOperation> helpers = Behavioral.OwnedScalarExpressions.Collect(owner.Compilation, rootBody,
                     PinSource, cancellationToken, receivers.Updates.Keys.ToHashSet<IMethodSymbol>(SymbolEqualityComparer.Default));
                 if (helpers.Keys.Any(helper => !SymbolEqualityComparer.Default.Equals(helper.ContainingType,
                         method.ContainingType) || helper.ContainingType.StaticConstructors.Any(c => !c.IsImplicitlyDeclared)))
                     return Refuse("RAM helpers must be pure scalar methods of the same pinned type.", source.Path);
-                var cyclicRegions = new List<Behavioral.TransactionMemoryRegion>(cyclicMemories.Length);
+                List<TransactionMemoryRegion> cyclicRegions = new List<Behavioral.TransactionMemoryRegion>(cyclicMemories.Length);
                 ControlFlowGraph? cyclicGraph = rootGraph;
                 for (int index = 0; index < representatives.Length; index++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     IParameterSymbol cyclicMemory = representatives[index];
                     ReadOnlyMemory<byte> image = index == 0 ? initialBytes : additionalImages[cyclicMemory.Ordinal];
-                    var cyclicRegion = new HwMemoryRegionV1(cyclicMemory.Name, (ulong)image.Length,
+                    HwMemoryRegionV1 cyclicRegion = new HwMemoryRegionV1(cyclicMemory.Name, (ulong)image.Length,
                         representatives.Where(other => !SymbolEqualityComparer.Default.Equals(other, cyclicMemory))
                             .Select(other => other.Name).ToHashSet(StringComparer.Ordinal));
-                    var cyclicView = new HwMemoryViewV1(cyclicMemory.Name + ".view", cyclicRegion.Id, 0, cyclicRegion.Extent);
+                    HwMemoryViewV1 cyclicView = new HwMemoryViewV1(cyclicMemory.Name + ".view", cyclicRegion.Id, 0, cyclicRegion.Extent);
                     SourceMemorySsaReportV1 cyclicReport = AnalyzeResolvedMemory(exact, owner.Compilation,
-                        cyclicMemory.Ordinal, cyclicRegion, cyclicView, cancellationToken, out var regionGraph,
+                        cyclicMemory.Ordinal, cyclicRegion, cyclicView, cancellationToken, out ControlFlowGraph? regionGraph,
                         admittedMemoryParameters, cyclicGraph, helpers, receivers, forwardedCall);
                     if (!cyclicReport.Analysis.Accepted || regionGraph is null)
                         return new(false, null, cyclicReport.Analysis.Diagnostics);
@@ -257,7 +258,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                 Behavioral.TransactionFsmBir? bir = Behavioral.TransactionFsmBir.Build(cyclicGraph!,
                     method, cyclicRegions, out string? refusal, cancellationToken, memoryBackings);
                 if (bir is null) return Refuse(refusal ?? "Cyclic RAM control flow is unsupported.", source.Path);
-                var cyclicLine = cyclicSyntax.GetLocation().GetLineSpan().StartLinePosition;
+                LinePosition cyclicLine = cyclicSyntax.GetLocation().GetLineSpan().StartLinePosition;
                 HwSourceOrigin cyclicOrigin = new(source.Repository, source.Commit, source.Path.Replace('\\', '/'),
                     source.Assembly ?? inputs.AssemblyName,
                     method.ContainingType.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat), method.Name,
@@ -323,7 +324,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                 return Refuse("RAM body must contain one guarded write and one bounded read/hold result.", source.Path);
             SemanticModel model = owner.Compilation.GetSemanticModel(syntax.SyntaxTree);
 
-            var statements = syntax.Body.Statements;
+            SyntaxList<StatementSyntax> statements = syntax.Body.Statements;
             bool localMerge = statements.Count == 4;
             IfStatementSyntax? writeIf = localMerge
                 ? statements[2] as IfStatementSyntax
@@ -343,10 +344,10 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                     writeIf?.SpanStart, writeIf?.Span.Length);
 
             int depth = initialBytes.Length;
-            var region = new HwMemoryRegionV1(memory.Name, (ulong)depth);
-            var view = new HwMemoryViewV1("array", region.Id, 0, region.Extent);
-            var report = AnalyzeResolvedMemory(exact, owner.Compilation, memory.Ordinal, region, view,
-                cancellationToken, out var graph, null, rootGraph);
+            HwMemoryRegionV1 region = new HwMemoryRegionV1(memory.Name, (ulong)depth);
+            HwMemoryViewV1 view = new HwMemoryViewV1("array", region.Id, 0, region.Extent);
+            SourceMemorySsaReportV1 report = AnalyzeResolvedMemory(exact, owner.Compilation, memory.Ordinal, region, view,
+                cancellationToken, out ControlFlowGraph? graph, null, rootGraph);
             if (!report.Analysis.Accepted || graph is null)
                 return new(false, null, report.Analysis.Diagnostics);
             IParameterSymbol? readEnable = null, previousValue = null, writeValue = writeValueRef.Parameter;
@@ -356,7 +357,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
             {
                 if (syntax.Body.Statements[1] is IfStatementSyntax)
                 {
-                    if (!TryReturnSelection(graph, writeAssignment, out var predicate, out var onTrue, out var onFalse) ||
+                    if (!TryReturnSelection(graph, writeAssignment, out IOperation? predicate, out IOperation? onTrue, out IOperation? onFalse) ||
                         !BindSelection(predicate, onTrue, onFalse, out readEnable, out readElement, out previousValue))
                         return Refuse("RAM return paths must select one array read or the unchanged hold value.", source.Path);
                 }
@@ -437,7 +438,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
             if (source.Path is null || source.Path.Length == 0)
                 return Refuse("RAM source path is absent.");
 
-            var reserved = new HashSet<string>(StringComparer.Ordinal) { clockPort, readDataPort };
+            HashSet<string> reserved = new HashSet<string>(StringComparer.Ordinal) { clockPort, readDataPort };
             if (reserved.Count != 2) return Refuse("Clock and read-data port names must be distinct.", source.Path);
             IParameterSymbol[] dataParameters = method.Parameters.Where(parameter =>
                 !SymbolEqualityComparer.Default.Equals(parameter, memory) &&
@@ -448,7 +449,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                 return Refuse("RAM input names collide with controls or the five bound data inputs.", source.Path);
 
             int addressWidth = System.Numerics.BitOperations.Log2((uint)depth);
-            var ports = dataParameters.Select(parameter => new HwPortContract(parameter.Name,
+            List<HwPortContract> ports = dataParameters.Select(parameter => new HwPortContract(parameter.Name,
                 HwPortDirection.Input,
                 SymbolEqualityComparer.Default.Equals(parameter, readAddress) ||
                 SymbolEqualityComparer.Default.Equals(parameter, writeAddress)
@@ -462,19 +463,19 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
 
             List<HwNode> nodes = [];
             string identityDigest = exact.SymbolDigest;
-            var line = syntax.GetLocation().GetLineSpan().StartLinePosition;
+            LinePosition line = syntax.GetLocation().GetLineSpan().StartLinePosition;
             HwSourceOrigin origin = new(source.Repository, source.Commit, source.Path.Replace('\\', '/'),
                 source.Assembly ?? inputs.AssemblyName,
                 method.ContainingType.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat), method.Name,
                 identityDigest, HwSourceRole.Primary, line.Line + 1, line.Character + 1,
                 syntax.SpanStart, syntax.Span.Length);
-            var effects = report.Blocks.SelectMany(block => block.Accesses).ToArray();
+            HwMemoryAccessV1[] effects = report.Blocks.SelectMany(block => block.Accesses).ToArray();
             if (effects.Length != 2 || effects.Count(access => access.Kind == HwMemoryAccessKind.Read) != 1)
                 return Refuse("The executable RAM graph requires one guarded write and one read.", source.Path);
             string readId = effects.Single(access => access.Kind == HwMemoryAccessKind.Read).Id;
             string writeId = effects.Single(access => access.Kind == HwMemoryAccessKind.Write).Id;
-            var load = report.Analysis.Accesses.Single(access => access.AccessId == readId);
-            var store = report.Analysis.Accesses.Single(access => access.AccessId == writeId);
+            HwMemorySsaAccessV1 load = report.Analysis.Accesses.Single(access => access.AccessId == readId);
+            HwMemorySsaAccessV1 store = report.Analysis.Accesses.Single(access => access.AccessId == writeId);
             bool readAfterWrite = load.DependencePredecessorAccessIds.Contains(writeId, StringComparer.Ordinal);
             bool writeAfterRead = store.DependencePredecessorAccessIds.Contains(readId, StringComparer.Ordinal);
             HwReadDuringWrite collision = readAfterWrite
@@ -483,18 +484,18 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                 readAfterWrite != load.ReachingWriteAccessIds.Contains(writeId, StringComparer.Ordinal) ||
                 readPrecedesWrite != writeAfterRead)
                 return Refuse("RAM source order and memory SSA disagree on collision behavior.", source.Path);
-            var intType = new BehavioralScalarType("int", 32, true, false);
-            var byteType = new BehavioralScalarType("byte", 8, false, false);
-            var boolType = new BehavioralScalarType("bool", 1, false, true);
-            var birOrigin = new BehavioralOrigin(source.Path, syntax.SpanStart, syntax.Span.Length);
-            var parameters = method.Parameters.Where(parameter => parameter.Ordinal != memory.Ordinal).ToArray();
-            var instructions = new List<BehavioralInstruction>();
-            var argumentIds = new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default);
+            BehavioralScalarType intType = new BehavioralScalarType("int", 32, true, false);
+            BehavioralScalarType byteType = new BehavioralScalarType("byte", 8, false, false);
+            BehavioralScalarType boolType = new BehavioralScalarType("bool", 1, false, true);
+            BehavioralOrigin birOrigin = new BehavioralOrigin(source.Path, syntax.SpanStart, syntax.Span.Length);
+            IParameterSymbol[] parameters = method.Parameters.Where(parameter => parameter.Ordinal != memory.Ordinal).ToArray();
+            List<BehavioralInstruction> instructions = new List<BehavioralInstruction>();
+            Dictionary<IParameterSymbol, string> argumentIds = new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default);
             int order = 0;
             for (int i = 0; i < parameters.Length; i++)
             {
-                var parameter = parameters[i];
-                var type = parameter.Type.SpecialType == SpecialType.System_Int32 ? intType :
+                IParameterSymbol parameter = parameters[i];
+                BehavioralScalarType type = parameter.Type.SpecialType == SpecialType.System_Int32 ? intType :
                     parameter.Type.SpecialType == SpecialType.System_Boolean ? boolType : byteType;
                 string id = "ram_arg_" + i;
                 argumentIds.Add(parameter, id);
@@ -511,18 +512,18 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
             }
             string readIndex = Address(readAddress!, readMask, "read");
             string writeIndex = Address(writeAddress!, writeMask, "write");
-            var memoryTarget = new BehavioralMemoryRegionTarget(view.Id, region.Id, byteType, depth, 0, 0)
+            BehavioralMemoryRegionTarget memoryTarget = new BehavioralMemoryRegionTarget(view.Id, region.Id, byteType, depth, 0, 0)
             {
                 InitialElements = initialBytes.ToArray().Select(value => (ulong)value).ToImmutableArray(),
                 ReadDuringWrite = collision
             };
-            var writeEffect = new BehavioralMemoryWriteOperation(readAfterWrite ? order : order + 1,
+            BehavioralMemoryWriteOperation writeEffect = new BehavioralMemoryWriteOperation(readAfterWrite ? order : order + 1,
                 "entry", memoryTarget.Id, writeIndex, 0, 1, argumentIds[writeValue])
                 { GuardValueId = argumentIds[writeEnableSymbol] };
-            var readEffect = new BehavioralMemoryReadOperation(readAfterWrite ? order + 1 : order,
+            BehavioralMemoryReadOperation readEffect = new BehavioralMemoryReadOperation(readAfterWrite ? order + 1 : order,
                 "entry", memoryTarget.Id, readIndex, readAfterWrite ? 1 : 0, "ram_read_result")
                 { GuardValueId = argumentIds[readEnable], HoldValueId = argumentIds[previousValue] };
-            var boundary = new BehavioralFunctionBoundary(exact.SymbolDigest, source.SourceDigest!,
+            BehavioralFunctionBoundary boundary = new BehavioralFunctionBoundary(exact.SymbolDigest, source.SourceDigest!,
                 parameters.Select((parameter, i) => new BehavioralFunctionParameter(i,
                     instructions[i].Type)).ToArray(),
                 [new(0, readDataPort, byteType)], [new(0, "entry", readEffect.ResultValueId)],
@@ -540,16 +541,16 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
             {
                 // Preserve the actual store and join identities from the source
                 // CFG. The BIR version numbers name these exact definitions.
-                var sourcePhi = report.Analysis.Phis.SingleOrDefault(item => item.Id == load.VersionBefore);
+                HwMemoryVersionPhiV1? sourcePhi = report.Analysis.Phis.SingleOrDefault(item => item.Id == load.VersionBefore);
                 string storeBlock = store.BlockId;
                 if (sourcePhi is null || sourcePhi.IncomingByPredecessor.Count != 2 ||
-                    !sourcePhi.IncomingByPredecessor.TryGetValue(storeBlock, out var updated) ||
+                    !sourcePhi.IncomingByPredecessor.TryGetValue(storeBlock, out string? updated) ||
                     updated != store.VersionAfter ||
-                    !sourcePhi.IncomingByPredecessor.TryGetValue("entry", out var bypass) ||
+                    !sourcePhi.IncomingByPredecessor.TryGetValue("entry", out string? bypass) ||
                     bypass != store.VersionBefore || bypass != report.Analysis.EntryVersions["entry"])
                     return Refuse("Guarded RAM load requires a join of the exact store and bypass versions.", source.Path);
                 string join = sourcePhi.BlockId;
-                var phi = new BehavioralMemoryPhi(join, memoryTarget.Id, 2,
+                BehavioralMemoryPhi phi = new BehavioralMemoryPhi(join, memoryTarget.Id, 2,
                     ImmutableDictionary<string, int>.Empty.Add("entry", 0).Add(storeBlock, 1));
                 boundary = boundary with
                 {
@@ -567,10 +568,10 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                         readEffect with { BlockId = join, InputVersion = phi.OutputVersion }]
                 };
             }
-            var projected = BehavioralStateTransitionEventProjector.Project(boundary);
+            BehavioralStateTransitionProjectionResult projected = BehavioralStateTransitionEventProjector.Project(boundary);
             if (!projected.Accepted) return Refuse(projected.Refusal ?? "Memory BIR validation refused.", source.Path);
             // Physical 1R/1W is a restriction of this backend, not of the interpreter.
-            var ordered = projected.Blocks.SelectMany(block => projected.MemoryEffects(block.BlockId)).ToArray();
+            BehavioralMemoryOperation[] ordered = projected.Blocks.SelectMany(block => projected.MemoryEffects(block.BlockId)).ToArray();
             if (ordered.Length != 2 ||
                 (ordered[0] is BehavioralMemoryReadOperation) != (collision == HwReadDuringWrite.OldData) ||
                 ordered.OfType<BehavioralMemoryReadOperation>().ToArray() is not [var physicalRead] ||
@@ -589,10 +590,10 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
             }
 
             // Materialize the same validated memory effects and SSA address expressions.
-            var definitions = boundary.Body.Blocks.SelectMany(block => block.Instructions).ToDictionary(item => item.Result, StringComparer.Ordinal);
+            Dictionary<string, BehavioralInstruction> definitions = boundary.Body.Blocks.SelectMany(block => block.Instructions).ToDictionary(item => item.Result, StringComparer.Ordinal);
             string ArgumentPort(string id)
             {
-                var argument = definitions[id];
+                BehavioralInstruction argument = definitions[id];
                 if (argument.Opcode != BehavioralOpcode.Argument || argument.ArgumentOrdinal is not int ordinal)
                     throw new InvalidOperationException("Memory BIR port must bind an exact source formal.");
                 return parameters[ordinal].Name;
@@ -604,8 +605,8 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
             }
             string BindMaskedAddress(string id, string role)
             {
-                var operation = definitions[id];
-                var constant = definitions[operation.Operands[1]];
+                BehavioralInstruction operation = definitions[id];
+                BehavioralInstruction constant = definitions[operation.Operands[1]];
                 int mask = checked((int)constant.ConstantBits!.Value);
                 string port = ArgumentPort(operation.Operands[0]);
                 if (mask == depth - 1) return port;
@@ -688,12 +689,12 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
         ISimpleAssignmentOperation store, ILocalSymbol result)
     {
         // Local lifetime regions may put initialization in a separate block.
-        var blocks = graph.Blocks;
+        ImmutableArray<BasicBlock> blocks = graph.Blocks;
         if (blocks.Length is not (7 or 8) || blocks.Any(block => !block.IsReachable) ||
             blocks[0].FallThroughSuccessor?.Destination is not { } init ||
             init.Operations is not [ISimpleAssignmentOperation { Target: ILocalReferenceOperation local }] ||
             !SymbolEqualityComparer.Default.Equals(local.Local, result)) return false;
-        var readGuard = init.ConditionKind == ControlFlowConditionKind.None ? init.FallThroughSuccessor?.Destination : init;
+        BasicBlock? readGuard = init.ConditionKind == ControlFlowConditionKind.None ? init.FallThroughSuccessor?.Destination : init;
         return readGuard is { ConditionKind: ControlFlowConditionKind.WhenFalse } &&
             (readGuard == init || readGuard.Operations.IsEmpty) &&
             readGuard.FallThroughSuccessor?.Destination is { } loadBlock &&
@@ -720,7 +721,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
         out IOperation predicate, out IOperation onTrue, out IOperation onFalse)
     {
         predicate = onTrue = onFalse = null!;
-        var exit = graph.Blocks[^1];
+        BasicBlock exit = graph.Blocks[^1];
         if (graph.Blocks.Length != 7 || graph.Blocks.Any(block => !block.IsReachable) ||
             graph.Blocks[0].FallThroughSuccessor?.Destination is not { } writeGuard ||
             writeGuard.ConditionKind != ControlFlowConditionKind.WhenFalse ||

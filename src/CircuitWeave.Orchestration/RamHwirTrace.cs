@@ -1,3 +1,4 @@
+using System.Numerics;
 using CircuitWeave.Contracts;
 using CircuitWeave.Frontend;
 using CircuitWeave.HWIR;
@@ -19,12 +20,12 @@ public sealed class RamHwirTrace
     public RamExecutionState Reference { get; private set; }
 
     /// <summary>Read a frozen register value at the last successfully compared edge.</summary>
-    public HwScalarValue Register(string id) => state.TryGetValue(id, out var value)
+    public HwScalarValue Register(string id) => state.TryGetValue(id, out HwScalarValue? value)
         ? value : throw new ArgumentException("Unknown RAM register.", nameof(id));
 
     public RamHwirTrace(CompilationResult<ClockedCompilationOutcome> compilation)
     {
-        var (candidate, design) = compilation.OpenClockedPublication(compilation.RequestSha256, compilation.SnapshotSha256);
+        (ClockedCandidate? candidate, HwValidatedDesign? design) = compilation.OpenClockedPublication(compilation.RequestSha256, compilation.SnapshotSha256);
         if (compilation.Profile is not { Allocation: { } allocation, Execution: { Phase: 0, EnabledEdges: 0 } execution } ||
             candidate.TransactionTiming is not { } timing || design.Design.Modules is not [var module])
             throw new InvalidDataException("Expected a pinned RAM transaction at reset.");
@@ -38,7 +39,7 @@ public sealed class RamHwirTrace
             throw new InvalidDataException("Unsupported register controls for RAM trace.");
         inputs = [.. module.Ports.Where(p => p.Direction == HwPortDirection.Input &&
             p.Name != timing.ClockPort && p.Name != timing.EnablePort && p.Name != "reset")];
-        var drives = module.Nodes.OfType<HwOutputDriveNode>();
+        IEnumerable<HwOutputDriveNode> drives = module.Nodes.OfType<HwOutputDriveNode>();
         valid = drives.Single(d => d.OutputPort == timing.CompletionPort).Value;
         result = drives.Single(d => d.OutputPort != timing.CompletionPort).Value;
         state = Reset();
@@ -56,18 +57,18 @@ public sealed class RamHwirTrace
         for (int i = 0; !reset && enable && i < inputs.Length; i++)
             if (inputs[i].Type.Width < 64 && (arguments[i] >> inputs[i].Type.Width) != 0)
                 throw new ArgumentOutOfRangeException(nameof(arguments), $"Input {inputs[i].Name} exceeds its declared width.");
-        var reference = Reference.RisingEdge(reset, enable, arguments, token);
-        var next = state;
+        RamExecutionState reference = Reference.RisingEdge(reset, enable, arguments, token);
+        Dictionary<string, HwScalarValue> next = state;
         if (reset) next = Reset();
         else if (enable)
         {
-            var values = new Dictionary<string, HwScalarValue>(state, StringComparer.Ordinal);
+            Dictionary<string, HwScalarValue> values = new Dictionary<string, HwScalarValue>(state, StringComparer.Ordinal);
             for (int i = 0; i < inputs.Length; i++)
                 values.Add(inputs[i].Name, new(inputs[i].Type, arguments[i]));
 
             HwScalarValue Read(string id, int depth)
             {
-                if (values.TryGetValue(id, out var value)) return value;
+                if (values.TryGetValue(id, out HwScalarValue? value)) return value;
                 token.ThrowIfCancellationRequested();
                 if (depth > 512) throw new InvalidDataException("RAM expression depth limit exceeded.");
                 value = nodes[id] switch
@@ -87,7 +88,7 @@ public sealed class RamHwirTrace
             for (int i = 0; i < inputs.Length; i++)
             {
                 string id = $"cw_arg_{i}";
-                var sampled = Reference.Phase == 0 ? values[inputs[i].Name] : state[id];
+                HwScalarValue sampled = Reference.Phase == 0 ? values[inputs[i].Name] : state[id];
                 if (next[id].Type != sampled.Type || next[id].Bits != sampled.Bits)
                     throw new InvalidDataException($"Input {inputs[i].Name} sample or hold differs at phase {Reference.Phase}.");
             }
@@ -98,7 +99,7 @@ public sealed class RamHwirTrace
                 !Read(mux.Condition, 0).Bits.IsZero;
             if (plan.MemorySchedule is { } ports)
             {
-                foreach (var load in ports.Accesses)
+                foreach (RamScheduledMemoryAccess load in ports.Accesses)
                 {
                     if (load.OutputVersion is not null) continue;
                     token.ThrowIfCancellationRequested();
@@ -120,11 +121,11 @@ public sealed class RamHwirTrace
                         throw new InvalidDataException($"RAM value {name} differs on {wire} at commit of {block}.");
                 }
                 if (plan.MemorySchedule is { } schedule)
-                    foreach (var read in schedule.Accesses)
+                    foreach (RamScheduledMemoryAccess read in schedule.Accesses)
                         if (read.Phase == Reference.Phase && read.OutputVersion is null)
                             CompareValue(read.Data, read.ReadRegister());
-                foreach (var lane in plan.Units)
-                    foreach (var use in lane.Uses)
+                foreach (RamSharedUnit lane in plan.Units)
+                    foreach (RamUnitUse use in lane.Uses)
                         if (use.Phase == Reference.Phase)
                         {
                             CompareValue(use.Result, lane.OutputWire());
@@ -133,21 +134,21 @@ public sealed class RamHwirTrace
                             CompareValue(use.Right, lane.StagePrefix() + "_rhs");
                         }
             }
-            foreach (var unit in plan.Units.Where(u => u.Timing is not null))
+            foreach (RamSharedUnit? unit in plan.Units.Where(u => u.Timing is not null))
             {
                 string stem = unit.StagePrefix();
                 string output = unit.OutputWire();
-                var lhs = state[stem + "_lhs"].Bits;
-                var rhs = state[stem + "_rhs"].Bits;
+                BigInteger lhs = state[stem + "_lhs"].Bits;
+                BigInteger rhs = state[stem + "_rhs"].Bits;
                 if (nodes.GetValueOrDefault(stem + "_lhs") is not HwRegisterNode lhsRegister ||
                     nodes.GetValueOrDefault(stem + "_rhs") is not HwRegisterNode rhsRegister ||
 
                     nodes.GetValueOrDefault(output) is not HwRegisterNode outputRegister)
                     throw new InvalidDataException("Staged FU register binding is incomplete.");
-                var mask = (System.Numerics.BigInteger.One << unit.Width) - 1;
-                var low = (System.Numerics.BigInteger.One << (unit.Width / 2)) - 1;
+                BigInteger mask = (System.Numerics.BigInteger.One << unit.Width) - 1;
+                BigInteger low = (System.Numerics.BigInteger.One << (unit.Width / 2)) - 1;
                 bool issue = false, partial = false, commit = false;
-                foreach (var use in unit.Uses)
+                foreach (RamUnitUse use in unit.Uses)
                 {
                     int launch = plan.IssuePhase(use);
                     issue |= Reference.Phase == launch;
@@ -166,7 +167,7 @@ public sealed class RamHwirTrace
                 CheckRegister(stem + "_rhs", issue ? Read(Operand(true), 0).Bits : rhs);
                 if (unit.Timing!.ResultLatency == 2)
                 {
-                    var value = unit.Opcode switch
+                    BigInteger value = unit.Opcode switch
                     {
                         "add" => lhs + rhs, "sub" => lhs - rhs, "mul" => lhs * rhs,
                         _ => throw new InvalidDataException("Unknown registered RAM operator.")
@@ -199,12 +200,12 @@ public sealed class RamHwirTrace
             if (values[id].Bits != bits)
                 throw new InvalidDataException($"RAM mismatch on {id} at enabled edge {expected.EnabledEdges}.");
         }
-        foreach (var phase in expected.Phases) Match($"cw_pc_{phase.Phase}", expected.Phase == phase.Phase ? 1UL : 0UL);
-        foreach (var bank in plan.Banks)
+        foreach (RamExecutionPhase phase in expected.Phases) Match($"cw_pc_{phase.Phase}", expected.Phase == phase.Phase ? 1UL : 0UL);
+        foreach (RamRegisterBank bank in plan.Banks)
             for (int i = 0; i < bank.Elements; i++)
                 Match($"cw_mem_{bank.Ordinal}_{i}", expected.Logical.Banks[bank.Target].Elements[i]);
         Match(valid, expected.Logical.OutValid ? 1UL : 0UL);
-        foreach (var (id, bits) in expected.Logical.CommittedFields)
+        foreach ((string? id, ulong bits) in expected.Logical.CommittedFields)
             Match($"cw_state_{expected.Logical.FieldOrdinals[id]}", bits);
         // The registered result holds its last committed bits across stalls, relaunch and busy phases.
         Match(result, expected.Logical.ResultBits);

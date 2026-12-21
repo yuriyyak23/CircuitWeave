@@ -36,7 +36,7 @@ public sealed partial class HardwareCompiler
         HardwareMemoryBirRequest input, CompilerStageStore store, RamExplorationReport baseline,
         TimeSpan budget, CancellationToken token = default)
     {
-        var progress = await ExploreFoldedRamAlternativesWithPrefixAsync(input, store, baseline, budget, token)
+        RamFoldedSearchProgress progress = await ExploreFoldedRamAlternativesWithPrefixAsync(input, store, baseline, budget, token)
             .ConfigureAwait(false);
         if (progress.Cancelled) throw new OperationCanceledException(token);
         if (!progress.IsComplete) throw new TimeoutException("Folded RAM search exceeded its time budget.");
@@ -64,11 +64,11 @@ public sealed partial class HardwareCompiler
             throw new InvalidDataException("Folded search requires one bounded admitted RAM report.");
 
         if (token.IsCancellationRequested) return new([], false, true);
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+        using CancellationTokenSource limit = CancellationTokenSource.CreateLinkedTokenSource(token);
         long started = System.Diagnostics.Stopwatch.GetTimestamp();
         limit.CancelAfter(budget);
-        var cancellation = limit.Token;
-        var rows = ImmutableArray.CreateBuilder<RamFoldedSearchRow>(baseline.Variants.Length);
+        CancellationToken cancellation = limit.Token;
+        ImmutableArray<RamFoldedSearchRow>.Builder rows = ImmutableArray.CreateBuilder<RamFoldedSearchRow>(baseline.Variants.Length);
 
         void CheckBudget()
         {
@@ -87,10 +87,10 @@ public sealed partial class HardwareCompiler
 
         try
         {
-            foreach (var variant in baseline.Variants)
+            foreach (RamVariantCheckpoint variant in baseline.Variants)
             {
                 CheckBudget();
-                var row = baseline.StructuralRows.Single(r => r.Selection == variant.Selection);
+                RamStructuralRow row = baseline.StructuralRows.Single(r => r.Selection == variant.Selection);
                 if (variant.BirCheckpointSha256 != baseline.BirCheckpointSha256 ||
                     variant.BirSha256 != baseline.BirSha256 || baseline.Loop.BirSha256 != baseline.BirSha256 ||
                     row.Allocation is not { } allocation || allocation.BirSha256 != baseline.BirSha256 ||
@@ -103,8 +103,8 @@ public sealed partial class HardwareCompiler
 
                 // Reopen the exact parent even for unsupported allocations. A report is
                 // descriptive metadata and cannot establish checkpoint authority.
-                var stages = persistentMemory ?? throw new InvalidDataException("A persistent RAM frontend is required.");
-                var parent = await stages.ResumePhysicalAsync(input, snapshot, request, store,
+                PersistentHardwareMemoryStages stages = persistentMemory ?? throw new InvalidDataException("A persistent RAM frontend is required.");
+                MemoryBirCheckpointResult parent = await stages.ResumePhysicalAsync(input, snapshot, request, store,
                     variant.HwirCheckpointSha256, variant.Selection == "dedicated" ? null : variant.Selection,
                     cancellation, requireHwir: true).ConfigureAwait(false);
                 if (parent.CheckpointSha256 != variant.HwirCheckpointSha256 ||
@@ -115,7 +115,7 @@ public sealed partial class HardwareCompiler
                     parent.Allocation is not { } retained ||
                     retained.BirSha256 != baseline.BirSha256 || retained.Opcode != allocation.Opcode)
                     throw new InvalidDataException("Folded search parent differs from the admitted RAM report.");
-                var result = new RamFoldedSearchRow(variant.Selection, variant.HwirCheckpointSha256,
+                RamFoldedSearchRow result = new RamFoldedSearchRow(variant.Selection, variant.HwirCheckpointSha256,
                     variant.HwirSha256, variant.ArchitectureCheckpointSha256, RamFoldedDisposition.UnsupportedAllocation);
                 bool dedicated = variant.Selection == "dedicated";
                 if (retained.MemorySchedule is not null || retained.Units.IsDefault ||
@@ -128,7 +128,7 @@ public sealed partial class HardwareCompiler
                 }
 
                 // Check the supported control shape before invoking the materializer.
-                var loop = parent.ReferenceState?.LoopBound ?? throw new InvalidDataException("Missing retained RAM loop.");
+                RamLoopBound loop = parent.ReferenceState?.LoopBound ?? throw new InvalidDataException("Missing retained RAM loop.");
                 if (loop.BirSha256 != baseline.BirSha256)
                     throw new InvalidDataException("Retained loop differs from the admitted BIR.");
                 if (!SupportsFoldedLoop(loop, cancellation))
@@ -143,11 +143,11 @@ public sealed partial class HardwareCompiler
                     continue;
                 }
                 int headerPhase = loop.Phases.Single(p => p.Block == loop.Header).Phase;
-                var reference = parent.ReferenceState!;
-                var branches = reference.GetPhaseBranches(cancellation);
-                var transfers = reference.GetPhaseTransfers(cancellation);
-                var operations = reference.GetPhaseOperations(cancellation);
-                var banks = reference.BankLayouts;
+                IRamTransactionState reference = parent.ReferenceState!;
+                ImmutableArray<RamPhaseBranch> branches = reference.GetPhaseBranches(cancellation);
+                ImmutableArray<RamPhaseTransfer> transfers = reference.GetPhaseTransfers(cancellation);
+                ImmutableArray<RamPhaseOperation> operations = reference.GetPhaseOperations(cancellation);
+                ImmutableArray<RamBankLayout> banks = reference.BankLayouts;
                 if (banks.Length > 4 || banks.Sum(bank => (long)bank.Accesses.Length) > 512 ||
                     operations.Length > 1024 || transfers.Length > 16384)
                 {
@@ -169,7 +169,7 @@ public sealed partial class HardwareCompiler
                 bool replayStarted = false;
                 try
                 {
-                    var candidate = await PipelineRamWritebackCoreAsync(input, store, variant.HwirCheckpointSha256,
+                    RamWritebackCandidate candidate = await PipelineRamWritebackCoreAsync(input, store, variant.HwirCheckpointSha256,
                         variant.Selection, true, null, false, cancellation, bindBirSchedule: true,
                         bindSharedSchedule: !dedicated, fullBirSchedule: true,
                         headerFusion: HeaderFusionMode.Materialize, includeMapping: true, reportProfileRefusal: true)
@@ -197,7 +197,7 @@ public sealed partial class HardwareCompiler
                     // Replay the actual lowering with the retained certificate and HWIR pins.
                     // Replay also binds the memory mapping pin.
                     replayStarted = true;
-                    var replay = dedicated
+                    RamWritebackCandidate replay = dedicated
                         ? await ReplayRamWritebackHeaderFusionMappingAsync(input, store, variant.HwirCheckpointSha256,
                             certPin, lowered.HwirSha256, mappingPin, false, cancellation).ConfigureAwait(false)
                         : await ReplaySharedRamWritebackHeaderFusionMappingAsync(input, store, variant.HwirCheckpointSha256,
@@ -245,17 +245,17 @@ public sealed partial class HardwareCompiler
         if (!loop.HasCanonicalLoop() || !loop.NestedLoops.IsDefault || loop.Latches.Count() != 1 ||
             !loop.Banks.Any(bank => bank.WriteCount > 0))
             return false;
-        var phases = loop.Phases.ToDictionary(p => p.Block, StringComparer.Ordinal);
-        if (!phases.TryGetValue(loop.Header, out var header) || header.TrueTarget is null ||
-            header.FalseTarget is null || !phases.TryGetValue(loop.Latch, out var latch) ||
+        Dictionary<string, RamControlPhase> phases = loop.Phases.ToDictionary(p => p.Block, StringComparer.Ordinal);
+        if (!phases.TryGetValue(loop.Header, out RamControlPhase? header) || header.TrueTarget is null ||
+            header.FalseTarget is null || !phases.TryGetValue(loop.Latch, out RamControlPhase? latch) ||
             latch.TrueTarget != loop.Header || latch.FalseTarget is not null || loop.Header == loop.Latch)
             return false;
-        var seen = new HashSet<string>(StringComparer.Ordinal) { loop.Header };
+        HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal) { loop.Header };
         string? current = header.TrueTarget;
         while (current != loop.Latch)
         {
             token.ThrowIfCancellationRequested();
-            if (current is null || !seen.Add(current) || !phases.TryGetValue(current, out var phase) ||
+            if (current is null || !seen.Add(current) || !phases.TryGetValue(current, out RamControlPhase? phase) ||
                 phase.FalseTarget is not null)
                 return false;
             current = phase.TrueTarget;
@@ -268,23 +268,23 @@ public sealed partial class HardwareCompiler
     {
         if (parent.Validation.Validated?.Design.Modules is not [var module])
             throw new InvalidDataException("Missing retained RAM module.");
-        var nodes = module.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
+        Dictionary<string, HwNode> nodes = module.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
         int latch = loop.Phases.Single(p => p.Block == loop.Latch).Phase;
         string pc = $"cw_pc_{latch}";
         int header = loop.Phases.Single(p => p.Block == loop.Header).Phase;
-        var banks = parent.ReferenceState?.BankLayouts
+        ImmutableArray<RamBankLayout> banks = parent.ReferenceState?.BankLayouts
             ?? throw new InvalidDataException("Missing retained RAM bank layouts.");
         // Folding removes the separate header edge. The current materializer
         // requires all memory accesses to be outside the header and writes at the latch.
-        foreach (var bank in banks)
-        foreach (var access in bank.Accesses)
+        foreach (RamBankLayout bank in banks)
+        foreach (RamBankAccess access in bank.Accesses)
         {
             token.ThrowIfCancellationRequested();
             if (access.Phase == header || access.IsWrite && access.Phase != latch)
                 return false;
         }
         bool writes = false;
-        foreach (var bank in allocation.Banks)
+        foreach (RamRegisterBank bank in allocation.Banks)
         for (int i = 0; i < bank.Elements; i++)
         {
             token.ThrowIfCancellationRequested();

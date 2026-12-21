@@ -108,7 +108,7 @@ public sealed record FunctionalUnitReservation(string ResourceId, int Capacity, 
             for (long cycle = earliest; cycle <= last; cycle++)
             {
                 token.ThrowIfCancellationRequested();
-                var key = (pool.ResourceId, period is int modulus ? cycle % modulus : cycle);
+                (string ResourceId, long) key = (pool.ResourceId, period is int modulus ? cycle % modulus : cycle);
                 int first = pool.ReservedCycles == 1 ? firstFree.GetValueOrDefault(key) : 0;
                 for (int lane = first; lane < pool.Capacity; lane++)
                 {
@@ -134,7 +134,7 @@ public sealed record FunctionalUnitReservation(string ResourceId, int Capacity, 
                 launch > LastRepresentableLaunch(binding) ||
                 !TryReserve(binding, launch, out _, token)) return false;
             bool wasRegistered = descriptors.ContainsKey(descriptor.ResourceId);
-            var previousDomain = timeDomain;
+            ResourceTimeDomain? previousDomain = timeDomain;
             Register(descriptor);
             bool accepted = false;
             try

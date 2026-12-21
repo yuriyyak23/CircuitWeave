@@ -62,7 +62,7 @@ internal static class CSharpHlsSourceHwirMappingValidatorV1
                 source.Bytes is null || !OriginMatches(row, origin, source.AssemblyName))
                 return Unmapped(rows.Count, omitted);
 
-            if (!files.TryGetValue(row.SourcePath, out var file))
+            if (!files.TryGetValue(row.SourcePath, out (string Sha, SourceText Text) file))
             {
                 string sha = Sha256(source.Bytes);
                 if (!string.Equals(sha, row.SourceSha256, StringComparison.OrdinalIgnoreCase))

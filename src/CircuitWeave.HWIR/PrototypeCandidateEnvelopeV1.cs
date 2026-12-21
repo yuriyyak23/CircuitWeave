@@ -25,7 +25,7 @@ public static class PrototypeCandidateEnvelopeV1Codec
         string sourceSnapshotSha256, string requestSha256, string producerIdentity)
     {
         ArgumentNullException.ThrowIfNull(candidate);
-        var envelope = new PrototypeCandidateEnvelopeV1(Schema, "CandidateOnly",
+        PrototypeCandidateEnvelopeV1 envelope = new PrototypeCandidateEnvelopeV1(Schema, "CandidateOnly",
             candidate.CandidateDesignDigest, sourceSnapshotSha256, requestSha256,
             producerIdentity, "NotEstablished", "NotRun");
         Validate(envelope);
@@ -35,8 +35,8 @@ public static class PrototypeCandidateEnvelopeV1Codec
     public static byte[] Serialize(PrototypeCandidateEnvelopeV1 envelope)
     {
         Validate(envelope);
-        using var stream = new MemoryStream();
-        using (var writer = new Utf8JsonWriter(stream))
+        using MemoryStream stream = new MemoryStream();
+        using (Utf8JsonWriter writer = new Utf8JsonWriter(stream))
         {
             writer.WriteStartObject();
             writer.WriteString("schema", envelope.Schema);
@@ -57,13 +57,13 @@ public static class PrototypeCandidateEnvelopeV1Codec
         if (bytes.Length is 0 or > MaxBytes) throw Refuse("Envelope size is outside bounds.");
         try
         {
-            using var document = JsonDocument.Parse(bytes.ToArray(), new JsonDocumentOptions { MaxDepth = 4 });
-            var root = document.RootElement;
+            using JsonDocument document = JsonDocument.Parse(bytes.ToArray(), new JsonDocumentOptions { MaxDepth = 4 });
+            JsonElement root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object || root.EnumerateObject().Count() != 8)
                 throw Refuse("Envelope must contain exactly eight properties.");
-            string Read(string name) => root.TryGetProperty(name, out var value) &&
+            string Read(string name) => root.TryGetProperty(name, out JsonElement value) &&
                 value.ValueKind == JsonValueKind.String ? value.GetString()! : throw Refuse($"Missing {name}.");
-            var result = new PrototypeCandidateEnvelopeV1(Read("schema"), Read("status"),
+            PrototypeCandidateEnvelopeV1 result = new PrototypeCandidateEnvelopeV1(Read("schema"), Read("status"),
                 Read("candidateDesignDigest"), Read("sourceSnapshotSha256"), Read("requestSha256"),
                 Read("producerIdentity"), Read("sourceRevision"), Read("canonicalHwirStatus"));
             Validate(result);

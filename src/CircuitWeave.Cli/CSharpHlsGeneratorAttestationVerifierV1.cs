@@ -19,16 +19,16 @@ internal static class CSharpHlsGeneratorAttestationVerifierV1
             root.GeneratorAttestation, root.Sources);
         const int maximum = CircuitWeave.Frontend.Roslyn.RoslynProjectGraphOwnedClosureAnalyzer.MaxProjectNodes;
         int remaining = maximum;
-        var pending = new Queue<CSharpHlsProjectNodeSnapshotV1>();
+        Queue<CSharpHlsProjectNodeSnapshotV1> pending = new Queue<CSharpHlsProjectNodeSnapshotV1>();
         void Enqueue(IReadOnlyList<CSharpHlsProjectNodeSnapshotV1> children)
         {
             if (children.Count > remaining)
                 throw new InvalidDataException("Generator receipt graph exceeds the project-node limit.");
             remaining -= children.Count;
-            foreach (var child in children) pending.Enqueue(child);
+            foreach (CSharpHlsProjectNodeSnapshotV1 child in children) pending.Enqueue(child);
         }
         Enqueue(root.ProjectReferences ?? []);
-        while (pending.TryDequeue(out var node))
+        while (pending.TryDequeue(out CSharpHlsProjectNodeSnapshotV1? node))
         {
             token.ThrowIfCancellationRequested();
             if (node is null || node.ProjectReferences is null)
@@ -42,7 +42,7 @@ internal static class CSharpHlsGeneratorAttestationVerifierV1
     // Mirrors the captured-request writer. A structural check alone cannot authorize execution.
     internal static bool HasExactReceiptCoverage(CSharpHlsSnapshotV1 snapshot, CancellationToken token = default)
     {
-        var receipts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> receipts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         return Nodes(snapshot, token).All(node => Covered(node, receipts));
     }
 
@@ -67,7 +67,7 @@ internal static class CSharpHlsGeneratorAttestationVerifierV1
         if (snapshot.GeneratorAttestation is not { } signed ||
             !string.Equals(signed.RequestDocumentSha256, expectedSha256, StringComparison.OrdinalIgnoreCase))
             return false;
-        var request = RoslynGeneratorSandboxRequestJsonV2.Read(bytes, expectedSha256);
+        RoslynGeneratorSandboxRequest request = RoslynGeneratorSandboxRequestJsonV2.Read(bytes, expectedSha256);
         token.ThrowIfCancellationRequested();
         return request.RequestDigest == signed.RequestDigest;
     }
@@ -86,24 +86,24 @@ internal static class CSharpHlsGeneratorAttestationVerifierV1
         {
             if (requestsByExternalSha256 is null ||
                 HasUnconfirmedAnalyzerOutputs(snapshot, trust, pinnedCapture: true, token)) return true;
-            var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            HashSet<string> used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (Node node in Nodes(snapshot, token))
             {
                 token.ThrowIfCancellationRequested();
                 if (node.Attestation is not { } signed) continue;
                 string pin = signed.RequestDocumentSha256;
-                if (!used.Add(pin) || !requestsByExternalSha256.TryGetValue(pin, out var bytes) ||
+                if (!used.Add(pin) || !requestsByExternalSha256.TryGetValue(pin, out ReadOnlyMemory<byte> bytes) ||
                     bytes.Length is < 2 or > RoslynGeneratorSandboxRequestJsonV2.MaximumDocumentBytes) return true;
                 // The codec independently hashes the supplied document against the
                 // external pin before its contents are used.
-                var request = RoslynGeneratorSandboxRequestJsonV2.Read(bytes.Span, pin);
+                RoslynGeneratorSandboxRequest request = RoslynGeneratorSandboxRequestJsonV2.Read(bytes.Span, pin);
                 if (request.RequestDigest != signed.RequestDigest) return true;
-                var generated = (node.Outputs ?? []).Select(row => row.Path).ToHashSet(StringComparer.Ordinal);
-                var sources = node.Files.Where(file => !generated.Contains(file.Path)).ToArray();
+                HashSet<string> generated = (node.Outputs ?? []).Select(row => row.Path).ToHashSet(StringComparer.Ordinal);
+                CSharpHlsSnapshotFileV1[] sources = node.Files.Where(file => !generated.Contains(file.Path)).ToArray();
                 if (generated.Count != (node.Outputs?.Count ?? 0) ||
                     sources.Length + generated.Count != node.Files.Count) return true;
-                var project = node.Project;
-                var compilation = project is null ? snapshot with { Sources = sources } :
+                CSharpHlsProjectNodeSnapshotV1? project = node.Project;
+                CSharpHlsSnapshotV1 compilation = project is null ? snapshot with { Sources = sources } :
                     new CSharpHlsSnapshotV1(snapshot.Coverage, project.AssemblyName, "", sources,
                         project.MetadataReferences, project.Defines, project.SourceRoot,
                         GeneratorInputs: project.GeneratorInputs, LanguageVersion: project.LanguageVersion,
@@ -128,9 +128,9 @@ internal static class CSharpHlsGeneratorAttestationVerifierV1
         {
             token.ThrowIfCancellationRequested();
             if (snapshot is null) return true;
-            var receipts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            HashSet<string> receipts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             byte[]? key = trust?.PublicKeyPem is { Length: > 0 and <= 16384 } bytes ? bytes.ToArray() : null;
-            foreach (var node in Nodes(snapshot, token))
+            foreach (Node node in Nodes(snapshot, token))
             {
                 token.ThrowIfCancellationRequested();
                 if (pinnedCapture && !Covered(node, receipts)) return true;
@@ -142,9 +142,9 @@ internal static class CSharpHlsGeneratorAttestationVerifierV1
                 if (key is null || trust is not { KeyId.Length: > 0 and <= 128, PublicKeySha256.Length: 64 } ||
                     node.Files is null || node.Outputs is { Count: > CSharpHlsGeneratedSourceManifestV1.MaxSources } ||
                     signed.GeneratedSourceCount != (node.Outputs?.Count ?? 0)) return true;
-                var outputs = node.Outputs ?? [];
+                IReadOnlyList<CSharpHlsGeneratedSourceV1> outputs = node.Outputs ?? [];
                 if (outputs.Any(row => row is null) || node.Files.Any(row => row is null)) return true;
-                var observation = node.Observation;
+                CSharpHlsGeneratorObservationV1? observation = node.Observation;
                 if (outputs.Count == 0)
                 {
                     if (observation is not { GeneratedSourceCount: 0 }) return true;
@@ -152,35 +152,35 @@ internal static class CSharpHlsGeneratorAttestationVerifierV1
                 else
                 {
                     if (observation is not null) return true;
-                    var first = outputs[0];
+                    CSharpHlsGeneratedSourceV1 first = outputs[0];
                     observation = new(first.InputSnapshotSha256, first.SandboxRequestSha256, outputs.Count,
                         first.Evidence, first.Execution);
                 }
                 if (observation.InputSnapshotSha256 != signed.InputSnapshotSha256 ||
                     observation.SandboxRequestSha256 != signed.RequestDigest) return true;
-                var files = node.Files.ToDictionary(f => f.Path, StringComparer.Ordinal);
+                Dictionary<string, CSharpHlsSnapshotFileV1> files = node.Files.ToDictionary(f => f.Path, StringComparer.Ordinal);
                 if (node.Inputs?.Analyzers is not { Count: > 0 } captured) return true;
-                var analyzers = new Dictionary<string, string>(StringComparer.Ordinal);
-                foreach (var analyzer in captured)
+                Dictionary<string, string> analyzers = new Dictionary<string, string>(StringComparer.Ordinal);
+                foreach (CSharpHlsSnapshotFileV1? analyzer in captured)
                 {
                     token.ThrowIfCancellationRequested();
                     if (analyzer is null || string.IsNullOrEmpty(analyzer.Path) ||
                         !analyzers.TryAdd(analyzer.Path, analyzer.Sha256)) return true;
                 }
-                var entries = new List<CSharpHlsGeneratedSourceEntryV1>(outputs.Count);
-                foreach (var row in outputs.OrderBy(r => r.Path, StringComparer.Ordinal))
+                List<CSharpHlsGeneratedSourceEntryV1> entries = new List<CSharpHlsGeneratedSourceEntryV1>(outputs.Count);
+                foreach (CSharpHlsGeneratedSourceV1? row in outputs.OrderBy(r => r.Path, StringComparer.Ordinal))
                 {
                     token.ThrowIfCancellationRequested();
                     if (row.InputSnapshotSha256 != observation.InputSnapshotSha256 ||
                         row.SandboxRequestSha256 != observation.SandboxRequestSha256 ||
                         row.Evidence != observation.Evidence || row.Execution != observation.Execution ||
-                        !files.TryGetValue(row.Path, out var file) || file.Sha256 != row.Sha256 ||
-                        file.Base64 is null || !analyzers.TryGetValue(row.AnalyzerPath, out var pin) ||
+                        !files.TryGetValue(row.Path, out CSharpHlsSnapshotFileV1? file) || file.Sha256 != row.Sha256 ||
+                        file.Base64 is null || !analyzers.TryGetValue(row.AnalyzerPath, out string? pin) ||
                         pin != row.AnalyzerSha256) return true;
                     entries.Add(new(row.Path, row.HintName, row.GeneratorTypeIdentity, row.AnalyzerPath,
                         row.AnalyzerSha256, row.Sha256, file.Base64));
                 }
-                var manifest = new CSharpHlsGeneratedSourceManifestV1(CSharpHlsGeneratedSourceManifestV1.SchemaId,
+                CSharpHlsGeneratedSourceManifestV1 manifest = new CSharpHlsGeneratedSourceManifestV1(CSharpHlsGeneratedSourceManifestV1.SchemaId,
                     observation.InputSnapshotSha256, observation.SandboxRequestSha256, observation.Evidence,
                     observation.Execution, entries);
                 token.ThrowIfCancellationRequested();

@@ -84,7 +84,7 @@ public sealed class HwSequentialIntentPreflight
             return new(HwSequentialIntentStatus.Refused, errors);
         }
 
-        var structure = new HardwareIrStructuralPreflight().Check(design, cancellationToken);
+        HwStructuralPreflightResult structure = new HardwareIrStructuralPreflight().Check(design, cancellationToken);
         if (!structure.WellFormed)
         {
             errors.AddRange(structure.Diagnostics);
@@ -117,7 +117,7 @@ public sealed class HwSequentialIntentPreflight
                 cancellationToken.ThrowIfCancellationRequested();
                 string current = pending.Pop();
                 if (!reachable.Add(current)) continue;
-                foreach (var inst in modules[current].Instances)
+                foreach (HwInstanceNode inst in modules[current].Instances)
                     pending.Push(inst.ModuleReference);
             }
             if (reachable.Count != modules.Count)
@@ -181,8 +181,8 @@ public sealed class HwSequentialIntentPreflight
             }
         }
 
-        var clocks = new Dictionary<string, HwSequentialClockIntent>(StringComparer.Ordinal);
-        foreach (var item in intent.Clocks)
+        Dictionary<string, HwSequentialClockIntent> clocks = new Dictionary<string, HwSequentialClockIntent>(StringComparer.Ordinal);
+        foreach (HwSequentialClockIntent item in intent.Clocks)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (!clocks.TryAdd(item.ModuleId, item))
@@ -194,9 +194,9 @@ public sealed class HwSequentialIntentPreflight
         foreach (HwModule module in design.Modules)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var registers = module.Nodes.OfType<HwRegisterNode>().ToArray();
-            var memories = module.Nodes.OfType<HwMemoryNode>().ToArray();
-            var channels = module.Nodes.OfType<HwChannelNode>().ToArray();
+            HwRegisterNode[] registers = module.Nodes.OfType<HwRegisterNode>().ToArray();
+            HwMemoryNode[] memories = module.Nodes.OfType<HwMemoryNode>().ToArray();
+            HwChannelNode[] channels = module.Nodes.OfType<HwChannelNode>().ToArray();
             bool stateful = registers.Length != 0 || memories.Length != 0 || channels.Length != 0;
             if (!stateful)
             {
@@ -204,7 +204,7 @@ public sealed class HwSequentialIntentPreflight
                     Fail("CW-INT13-006", "Clock intent supplied for a module without stateful nodes.");
                 continue;
             }
-            if (!clocks.TryGetValue(module.Id, out var clock))
+            if (!clocks.TryGetValue(module.Id, out HwSequentialClockIntent? clock))
             {
                 Fail("CW-INT13-006", "Stateful module has no explicit clock intent: " + module.Id);
                 continue;
@@ -235,7 +235,7 @@ public sealed class HwSequentialIntentPreflight
                 memories.Any(m => m.Origin is null) ||
                 channels.Any(c => c.Origin is null))
                 Fail("CW-INT13-023", "Stateful module/node requires source-origin metadata (not source-byte proof).");
-            foreach (var register in registers)
+            foreach (HwRegisterNode? register in registers)
             {
                 if (register.Clock != clock.ClockPort ||
                     register.Enable != clock.EnablePort ||
@@ -253,9 +253,9 @@ public sealed class HwSequentialIntentPreflight
                     Fail("CW-INT13-011", "Register " + register.Id +
                         " has a mismatched next-state clock/reset/enable/initialization policy.");
             }
-            foreach (var memory in memories)
+            foreach (HwMemoryNode? memory in memories)
             {
-                var bindings = intent.Memories.Where(x => x.ModuleId == module.Id &&
+                HwSequentialMemoryIntent[] bindings = intent.Memories.Where(x => x.ModuleId == module.Id &&
                     x.MemoryNodeId == memory.Id).ToArray();
                 if (bindings.Length != 1)
                 {
@@ -310,19 +310,19 @@ public sealed class HwSequentialIntentPreflight
                             mapped == b.ReadDataPort)))
                     Fail("CW-INT13-021", "RAM read output is bypass-driven; hwir/v0.1 lacks an explicit memory read-result node.");
             }
-            foreach (var channel in channels)
+            foreach (HwChannelNode? channel in channels)
             {
-                var bindings = intent.Channels.Where(x => x.ModuleId == module.Id &&
+                HwSequentialChannelIntent[] bindings = intent.Channels.Where(x => x.ModuleId == module.Id &&
                     x.ChannelNodeId == channel.Id).ToArray();
                 if (bindings.Length != 1)
                 {
                     Fail("CW-INT13-014", "Each ready-valid channel requires one explicit port binding.");
                     continue;
                 }
-                var b = bindings[0];
-                var valid = module.Ports.FirstOrDefault(p => p.Name == b.ValidPort);
-                var ready = module.Ports.FirstOrDefault(p => p.Name == b.ReadyPort);
-                var payload = module.Ports.FirstOrDefault(p => p.Name == b.PayloadPort);
+                HwSequentialChannelIntent b = bindings[0];
+                HwPortContract? valid = module.Ports.FirstOrDefault(p => p.Name == b.ValidPort);
+                HwPortContract? ready = module.Ports.FirstOrDefault(p => p.Name == b.ReadyPort);
+                HwPortContract? payload = module.Ports.FirstOrDefault(p => p.Name == b.PayloadPort);
                 if (channel.Valid != b.ValidPort || channel.Ready != b.ReadyPort ||
                     channel.ClockDomain != clock.ClockPort ||
                     valid?.Type != new HwBitVectorType(1) ||
@@ -335,12 +335,12 @@ public sealed class HwSequentialIntentPreflight
                     Fail("CW-INT13-015", "Ready-valid direction/payload/hold contract is incomplete or ambiguous.");
             }
         }
-        foreach (var binding in intent.Memories)
-            if (!modules.TryGetValue(binding.ModuleId, out var m) ||
+        foreach (HwSequentialMemoryIntent binding in intent.Memories)
+            if (!modules.TryGetValue(binding.ModuleId, out HwModule? m) ||
                 !m.Nodes.OfType<HwMemoryNode>().Any(n => n.Id == binding.MemoryNodeId))
                 Fail("CW-INT13-012", "Orphaned memory port binding.");
-        foreach (var binding in intent.Channels)
-            if (!modules.TryGetValue(binding.ModuleId, out var m) ||
+        foreach (HwSequentialChannelIntent binding in intent.Channels)
+            if (!modules.TryGetValue(binding.ModuleId, out HwModule? m) ||
                 !m.Nodes.OfType<HwChannelNode>().Any(n => n.Id == binding.ChannelNodeId))
                 Fail("CW-INT13-014", "Orphaned ready-valid binding.");
 

@@ -39,7 +39,7 @@ public static class GeneratedOutputSetV1
         // reads only generated-output staging paths; other input roles remain the
         // responsibility of CscExecutionInventoryV1.Audit.
         byte[] inventoryBytes = ReadPinned(inventoryPath, inventorySha256, MaxManifest, "Inventory");
-        var inventory = Deserialize<CscExecutionInventoryV1.Inventory>(inventoryBytes);
+        CscExecutionInventoryV1.Inventory inventory = Deserialize<CscExecutionInventoryV1.Inventory>(inventoryBytes);
         byte[] setBytes = ReadPinned(setManifestPath, setManifestSha256, MaxManifest, "Generated-set manifest");
         string inventoryFull = CscExecutionInventoryV1.SafeAbsolute(inventoryPath, directory: false);
         string setFull = CscExecutionInventoryV1.SafeAbsolute(setManifestPath, directory: false);
@@ -54,11 +54,11 @@ public static class GeneratedOutputSetV1
             throw new InvalidDataException("Invalid pinned inventory schema or count.");
         if (inventory.Entries.Any(e => e is null || e.Ordinal < 0 || e.Ordinal >= inventory.Entries.Length))
             throw new InvalidDataException("Null or out-of-range pinned inventory row.");
-        var expectedRows = inventory.Entries.Where(e => e.Role == "generated-output").ToArray();
+        CscExecutionInventoryV1.Entry[] expectedRows = inventory.Entries.Where(e => e.Role == "generated-output").ToArray();
         if (expectedRows.Length == 0 || set.Entries.Length != expectedRows.Length)
             throw new InvalidDataException("Generated-output set cardinality differs from inventory roles.");
-        var seenOrdinals = new HashSet<int>();
-        var seenPaths = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<int> seenOrdinals = new HashSet<int>();
+        HashSet<string> seenPaths = new HashSet<string>(StringComparer.Ordinal);
         long total = 0;
         for (int i = 0; i < set.Entries.Length; i++)
         {
@@ -83,10 +83,10 @@ public static class GeneratedOutputSetV1
 
         // Enumerate only the separately sealed workspace snapshot. OriginalPath values
         // and any live compiler/model paths are intentionally not consulted here.
-        var files = new HashSet<string>(StringComparer.Ordinal);
-        var pending = new Stack<(string Path, int Depth)>(); pending.Push((snapshot, 0));
+        HashSet<string> files = new HashSet<string>(StringComparer.Ordinal);
+        Stack<(string Path, int Depth)> pending = new Stack<(string Path, int Depth)>(); pending.Push((snapshot, 0));
         int directories = 0;
-        while (pending.TryPop(out var node))
+        while (pending.TryPop(out (string Path, int Depth) node))
         {
             foreach (string child in Directory.EnumerateFileSystemEntries(node.Path))
             {
@@ -105,19 +105,19 @@ public static class GeneratedOutputSetV1
                     throw new InvalidDataException("Invalid or colliding file in generated snapshot.");
             }
         }
-        var expectedPaths = set.Entries.Select(e => e.Path).ToHashSet(StringComparer.Ordinal);
+        HashSet<string> expectedPaths = set.Entries.Select(e => e.Path).ToHashSet(StringComparer.Ordinal);
         if (!files.SetEquals(expectedPaths)) throw new InvalidDataException("Generated snapshot has missing or extra files.");
 
         foreach (Item row in set.Entries)
         {
             string file = Path.Combine(snapshot, row.Path.Replace('/', Path.DirectorySeparatorChar));
-            using var stream = CscExecutionInventoryV1.OpenRegular(CscExecutionInventoryV1.SafeAbsolute(file, directory: false));
+            using FileStream stream = CscExecutionInventoryV1.OpenRegular(CscExecutionInventoryV1.SafeAbsolute(file, directory: false));
             if (stream.Length != row.Bytes || HashExact(stream, row.Bytes) != row.Sha256 || stream.Length != row.Bytes)
                 throw new InvalidDataException("Generated snapshot bytes differ from pinned set: " + row.Path);
         }
-        var after = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> after = new HashSet<string>(StringComparer.Ordinal);
         pending.Push((snapshot, 0)); directories = 0;
-        while (pending.TryPop(out var node))
+        while (pending.TryPop(out (string Path, int Depth) node))
             foreach (string child in Directory.EnumerateFileSystemEntries(node.Path))
             {
                 FileAttributes attributes = File.GetAttributes(child);
@@ -136,7 +136,7 @@ public static class GeneratedOutputSetV1
         foreach (Item row in set.Entries)
         {
             string file = Path.Combine(snapshot, row.Path.Replace('/', Path.DirectorySeparatorChar));
-            using var stream = CscExecutionInventoryV1.OpenRegular(CscExecutionInventoryV1.SafeAbsolute(file, directory: false));
+            using FileStream stream = CscExecutionInventoryV1.OpenRegular(CscExecutionInventoryV1.SafeAbsolute(file, directory: false));
             if (stream.Length != row.Bytes || HashExact(stream, row.Bytes) != row.Sha256 || stream.Length != row.Bytes)
                 throw new InvalidDataException("Generated snapshot bytes changed during audit: " + row.Path);
             VerifyRoleStage(root, inventory.Entries[row.InventoryOrdinal]);
@@ -151,7 +151,7 @@ public static class GeneratedOutputSetV1
     private static void VerifyRoleStage(string root, CscExecutionInventoryV1.Entry role)
     {
         string stagedPath = Path.Combine(root, role.Path.Replace('/', Path.DirectorySeparatorChar));
-        using var staged = CscExecutionInventoryV1.OpenRegular(CscExecutionInventoryV1.SafeAbsolute(stagedPath, directory: false));
+        using FileStream staged = CscExecutionInventoryV1.OpenRegular(CscExecutionInventoryV1.SafeAbsolute(stagedPath, directory: false));
         if (staged.Length != role.Bytes || HashExact(staged, role.Bytes) != role.Sha256 || staged.Length != role.Bytes)
             throw new InvalidDataException("Generated role staging bytes differ from pinned inventory: " + role.Path);
     }
@@ -165,7 +165,7 @@ public static class GeneratedOutputSetV1
     private static byte[] ReadPinned(string path, string sha, int limit, string label)
     {
         CscExecutionInventoryV1.SafeAbsolute(path, directory: false);
-        using var stream = CscExecutionInventoryV1.OpenRegular(path);
+        using FileStream stream = CscExecutionInventoryV1.OpenRegular(path);
         if (stream.Length is < 1 || stream.Length > limit) throw new InvalidDataException(label + " byte budget exceeded.");
         byte[] bytes = new byte[(int)stream.Length]; stream.ReadExactly(bytes);
         if (stream.ReadByte() != -1 || Hash(bytes) != sha) throw new InvalidDataException(label + " differs from external pin.");
@@ -173,7 +173,7 @@ public static class GeneratedOutputSetV1
     }
     private static string HashExact(Stream stream, long length)
     {
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         byte[] buffer = new byte[65536]; long remaining = length;
         while (remaining > 0)
         {
@@ -187,8 +187,8 @@ public static class GeneratedOutputSetV1
     private static void CheckDuplicates(JsonElement e)
     {
         if (e.ValueKind == JsonValueKind.Object)
-        { var names = new HashSet<string>(StringComparer.Ordinal); foreach (var p in e.EnumerateObject()) { if (!names.Add(p.Name)) throw new InvalidDataException("Duplicate JSON field."); CheckDuplicates(p.Value); } }
-        else if (e.ValueKind == JsonValueKind.Array) foreach (var x in e.EnumerateArray()) CheckDuplicates(x);
+        { HashSet<string> names = new HashSet<string>(StringComparer.Ordinal); foreach (JsonProperty p in e.EnumerateObject()) { if (!names.Add(p.Name)) throw new InvalidDataException("Duplicate JSON field."); CheckDuplicates(p.Value); } }
+        else if (e.ValueKind == JsonValueKind.Array) foreach (JsonElement x in e.EnumerateArray()) CheckDuplicates(x);
     }
     private static bool IsSha(string? value) => value is { Length: 64 } && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
     private static bool SamePath(string left, string right) => string.Equals(left, right,

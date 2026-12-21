@@ -24,13 +24,13 @@ public sealed partial class CSharpHlsCompileService
                 throw new InvalidOperationException("Prototype RTL dispatch requires Linux isolation.");
             string runId = options["--prototype-rtl-run-id"];
             string profilePin = options["--prototype-rtl-profile-sha256"].ToLowerInvariant();
-            using var stream = File.OpenRead(options["--prototype-rtl-profile"]);
+            using FileStream stream = File.OpenRead(options["--prototype-rtl-profile"]);
             if (stream.Length is < 1 or > PrototypeLinuxRtlCandidateProfileV2.MaximumProfileBytes)
                 throw new InvalidDataException("Invalid isolation profile length.");
             byte[] profileBytes = new byte[(int)stream.Length];
             stream.ReadExactly(profileBytes);
             if (stream.ReadByte() != -1) throw new InvalidDataException("Isolation profile changed.");
-            var profile = PrototypeLinuxRtlCandidateProfileV2.Read(profileBytes, profilePin);
+            PrototypeLinuxRtlCandidateProfileV2 profile = PrototypeLinuxRtlCandidateProfileV2.Read(profileBytes, profilePin);
             if (toolchain.CirctExecutableSha256 != profile.EmitterSha256 ||
                 toolchain.CirctExecutablePath != Path.Combine(profile.ToolchainDirectory, "bin", "firtool"))
                 throw new InvalidDataException("Request and isolation profile must pin the same firtool.");
@@ -38,9 +38,9 @@ public sealed partial class CSharpHlsCompileService
                 Sha(System.Text.Encoding.UTF8.GetBytes(runId + "\n" + requestPin)));
             _token.ThrowIfCancellationRequested();
             dispatched = true;
-            var emission = await new CirctCliBackend().EmitIsolatedPrototypeCandidateAsync(design, profileBytes,
+            CirctIsolatedCandidateDispatchResult emission = await new CirctCliBackend().EmitIsolatedPrototypeCandidateAsync(design, profileBytes,
                 profilePin, runId, requestPin, sourcePin, symbolPin, directory, _token).ConfigureAwait(false);
-            var request = parsed.Request!;
+            CSharpHlsRequestV2 request = parsed.Request!;
             string snapshotPin = parsed.SnapshotDigest!;
             byte[] rtl = System.Text.Encoding.UTF8.GetBytes(emission.Rtl.Content);
             if (Sha(rtl) != emission.Receipt.OutputSha256 || emission.Qualification != "CandidateOnly")

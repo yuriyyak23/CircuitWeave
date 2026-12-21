@@ -22,16 +22,16 @@ internal static class BehavioralStateEquation
         if (target is null || target.CurrentVersion == int.MaxValue) return null;
         Dictionary<string, BehavioralStateTarget> targetsById = targets.ToDictionary(item => item.Id,
             StringComparer.Ordinal);
-        var bound = Bind(function, parameters, targetIds, destination);
+        BehavioralFunctionBoundary? bound = Bind(function, parameters, targetIds, destination);
         if (bound?.StateEffects is not { } effects || effects.Write.Type != target.Type) return null;
-        var typedReads = new List<BehavioralReadState>(effects.Reads.Count);
+        List<BehavioralReadState> typedReads = new List<BehavioralReadState>(effects.Reads.Count);
         foreach (BehavioralReadState read in effects.Reads)
         {
             if (!targetsById.TryGetValue(read.State, out BehavioralStateTarget? readTarget) ||
                 read.Type != readTarget.Type) return null;
             typedReads.Add(read with { Version = readTarget.CurrentVersion });
         }
-        var advanced = effects with
+        BehavioralStateEffects advanced = effects with
         {
             Reads = Array.AsReadOnly(typedReads.ToArray()),
             Write = effects.Write with { Version = target.NextVersion },
@@ -56,11 +56,11 @@ internal static class BehavioralStateEquation
             !states.Contains(destination) || function.Selectors.Count == 0) return null;
         int target = Array.IndexOf(parameters, destination);
         if (target < 0 || function.Parameters[target].Type != result.Type) return null;
-        var reads = new List<BehavioralReadState>();
+        List<BehavioralReadState> reads = new List<BehavioralReadState>();
         HashSet<int> seenArgumentOrdinals = [];
-        foreach (var block in function.Body.Blocks)
+        foreach (BehavioralFunctionBodyBlock block in function.Body.Blocks)
         {
-            foreach (var instruction in block.Instructions)
+            foreach (BehavioralInstruction instruction in block.Instructions)
             {
                 if (instruction.Opcode != BehavioralOpcode.Argument) continue;
                 if (block.Id != function.Body.EntryBlock || instruction.Operands.Count != 0 ||
@@ -109,25 +109,25 @@ internal static class BehavioralStateEquation
             values.Results.Count == 0 || values.Parameters.Count != dataCount + values.Results.Count ||
             values.Selectors.Count != values.Results.Count || block.ReturnValues.Count != values.Results.Count)
             throw new InvalidDataException("A packed edge requires one pure, ordered multi-result datapath.");
-        var definitions = block.Instructions.ToDictionary(i => i.Result, StringComparer.Ordinal);
-        var effects = new List<BehavioralStateEffects>();
+        Dictionary<string, BehavioralInstruction> definitions = block.Instructions.ToDictionary(i => i.Result, StringComparer.Ordinal);
+        List<BehavioralStateEffects> effects = new List<BehavioralStateEffects>();
         for (int i = 0; i < values.Results.Count; i++)
         {
             token.ThrowIfCancellationRequested();
-            var result = values.Results[i];
-            var selector = values.Selectors[i];
+            BehavioralFunctionResult result = values.Results[i];
+            BehavioralFunctionResultSelector selector = values.Selectors[i];
             if (result.Ordinal != i || selector.ResultOrdinal != i || selector.BlockId is not null ||
                 selector.Value != block.ReturnValues[i] || values.Parameters[dataCount + i].Type != result.Type ||
-                !definitions.TryGetValue(selector.Value, out var output) || output.Type != result.Type)
+                !definitions.TryGetValue(selector.Value, out BehavioralInstruction? output) || output.Type != result.Type)
                 throw new InvalidDataException("State result and current-state formal have different signatures.");
-            var pending = new Stack<string>();
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            var reads = new List<BehavioralReadState>();
+            Stack<string> pending = new Stack<string>();
+            HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);
+            List<BehavioralReadState> reads = new List<BehavioralReadState>();
             pending.Push(selector.Value);
-            while (pending.TryPop(out var id))
+            while (pending.TryPop(out string? id))
             {
                 if (!seen.Add(id)) continue;
-                if (!definitions.TryGetValue(id, out var value))
+                if (!definitions.TryGetValue(id, out BehavioralInstruction? value))
                     throw new InvalidDataException("State expression has an undefined operand.");
                 if (value.Opcode == BehavioralOpcode.Argument)
                 {
@@ -193,8 +193,8 @@ internal static class BehavioralStateEquation
             !body.Blocks.Any(block => block.Id == body.EntryBlock))
             throw new InvalidDataException("A packed state edge requires one bounded pure CFG with a defined entry.");
 
-        var blocks = body.Blocks.ToDictionary(block => block.Id, StringComparer.Ordinal);
-        var predecessors = blocks.Keys.ToDictionary(id => id, _ => new HashSet<string>(StringComparer.Ordinal),
+        Dictionary<string, BehavioralFunctionBodyBlock> blocks = body.Blocks.ToDictionary(block => block.Id, StringComparer.Ordinal);
+        Dictionary<string, HashSet<string>> predecessors = blocks.Keys.ToDictionary(id => id, _ => new HashSet<string>(StringComparer.Ordinal),
             StringComparer.Ordinal);
         foreach (BehavioralFunctionBodyBlock block in body.Blocks)
         {
@@ -218,15 +218,15 @@ internal static class BehavioralStateEquation
                 incoming.Add(block.Id);
             }
         }
-        var returnBlocks = body.Blocks.Where(block => block.TerminatorKind == BehavioralTerminatorKind.Return).ToArray();
+        BehavioralFunctionBodyBlock[] returnBlocks = body.Blocks.Where(block => block.TerminatorKind == BehavioralTerminatorKind.Return).ToArray();
         if (returnBlocks.Length == 0 || predecessors[body.EntryBlock].Count != 0 || body.Blocks.Any(block => block.Id != body.EntryBlock &&
                 predecessors[block.Id].Count == 0))
             throw new InvalidDataException("Packed state CFG requires reachable returns and no orphan blocks.");
 
         // Acyclic CFG is required until loop-carried state and recurrence semantics have their own slice.
-        var indegree = predecessors.ToDictionary(pair => pair.Key, pair => pair.Value.Count, StringComparer.Ordinal);
-        var ready = new Queue<string>(indegree.Where(pair => pair.Value == 0).Select(pair => pair.Key));
-        var topological = new List<string>(blocks.Count);
+        Dictionary<string, int> indegree = predecessors.ToDictionary(pair => pair.Key, pair => pair.Value.Count, StringComparer.Ordinal);
+        Queue<string> ready = new Queue<string>(indegree.Where(pair => pair.Value == 0).Select(pair => pair.Key));
+        List<string> topological = new List<string>(blocks.Count);
         while (ready.TryDequeue(out string? current))
         {
             topological.Add(current);
@@ -239,8 +239,8 @@ internal static class BehavioralStateEquation
             foreach (string successor in successors)
                 if (--indegree[successor] == 0) ready.Enqueue(successor);
         }
-        var reachable = new HashSet<string>(StringComparer.Ordinal);
-        var reachability = new Queue<string>([body.EntryBlock]);
+        HashSet<string> reachable = new HashSet<string>(StringComparer.Ordinal);
+        Queue<string> reachability = new Queue<string>([body.EntryBlock]);
         while (reachability.TryDequeue(out string? current))
             if (reachable.Add(current))
             {
@@ -255,7 +255,7 @@ internal static class BehavioralStateEquation
         if (topological.Count != blocks.Count || reachable.Count != blocks.Count)
             throw new InvalidDataException("Packed state CFG contains an unreachable block or cycle.");
 
-        var definitions = new Dictionary<string, (BehavioralInstruction Instruction, string BlockId)>(StringComparer.Ordinal);
+        Dictionary<string, (BehavioralInstruction Instruction, string BlockId)> definitions = new Dictionary<string, (BehavioralInstruction Instruction, string BlockId)>(StringComparer.Ordinal);
         foreach (BehavioralFunctionBodyBlock block in body.Blocks)
             foreach (BehavioralInstruction instruction in block.Instructions)
                 if (instruction is null || string.IsNullOrWhiteSpace(instruction.Result) || instruction.Type is null ||
@@ -263,7 +263,7 @@ internal static class BehavioralStateEquation
                     instruction.Operands.Any(string.IsNullOrWhiteSpace) ||
                     !definitions.TryAdd(instruction.Result, (instruction, block.Id)))
                     throw new InvalidDataException("Packed state CFG has a malformed or duplicate SSA definition.");
-        var blockArguments = new Dictionary<string, BehavioralBlockArgument>(StringComparer.Ordinal);
+        Dictionary<string, BehavioralBlockArgument> blockArguments = new Dictionary<string, BehavioralBlockArgument>(StringComparer.Ordinal);
         foreach (BehavioralBlockArgument argument in body.BlockArguments)
             if (argument is null || string.IsNullOrWhiteSpace(argument.Id) || argument.Type is null ||
                 !BehavioralScalarTypeRules.IsCanonical(argument.Type) ||
@@ -275,7 +275,7 @@ internal static class BehavioralStateEquation
                 !predecessors[argument.BlockId].SetEquals(argument.IncomingByPredecessor.Keys))
                 throw new InvalidDataException("Packed state CFG has an invalid block argument or predecessor map.");
 
-        var entryArguments = new Dictionary<int, string>();
+        Dictionary<int, string> entryArguments = new Dictionary<int, string>();
         foreach (BehavioralFunctionBodyBlock block in body.Blocks)
             foreach (BehavioralInstruction instruction in block.Instructions.Where(item => item.Opcode == BehavioralOpcode.Argument))
                 if (block.Id != body.EntryBlock || instruction.Operands.Count != 0 ||
@@ -287,12 +287,12 @@ internal static class BehavioralStateEquation
         if (!entryArguments.Keys.ToHashSet().SetEquals(Enumerable.Range(0, values.Parameters.Count)))
             throw new InvalidDataException("Packed state CFG does not define every ordered formal argument.");
 
-        var selectorsByResult = new BehavioralFunctionResultSelector[values.Results.Count][];
+        BehavioralFunctionResultSelector[][] selectorsByResult = new BehavioralFunctionResultSelector[values.Results.Count][];
         foreach (BehavioralFunctionResult result in values.Results)
         {
             if (result.Ordinal < 0 || result.Ordinal >= values.Results.Count || values.Results[result.Ordinal] != result)
                 throw new InvalidDataException("Packed state result ordinals must be ordered and contiguous.");
-            var selectors = values.Selectors.Where(selector => selector.ResultOrdinal == result.Ordinal).ToArray();
+            BehavioralFunctionResultSelector[] selectors = values.Selectors.Where(selector => selector.ResultOrdinal == result.Ordinal).ToArray();
             if (selectors.Length != returnBlocks.Length || selectors.Any(selector => selector is null ||
                     string.IsNullOrWhiteSpace(selector.Value)) ||
                 selectors.Select(selector => selector.BlockId ?? (blocks.Count == 1 ? body.EntryBlock : null))
@@ -307,7 +307,7 @@ internal static class BehavioralStateEquation
                     returnBlock.ReturnValues[selector.ResultOrdinal] != selector.Value)
                     throw new InvalidDataException("Packed result selector does not match its return site's ordered value.");
                 string value = selector.Value;
-                BehavioralScalarType? actualType = definitions.TryGetValue(value, out var definition)
+                BehavioralScalarType? actualType = definitions.TryGetValue(value, out (BehavioralInstruction Instruction, string BlockId) definition)
                     ? definition.Instruction.Type
                     : blockArguments.TryGetValue(value, out BehavioralBlockArgument? phi) ? phi.Type : null;
                 if (actualType != result.Type)
@@ -318,12 +318,12 @@ internal static class BehavioralStateEquation
         if (values.Selectors.Count != values.Results.Count * returnBlocks.Length)
             throw new InvalidDataException("Packed state boundary contains extra or missing result selectors.");
 
-        var valueTypeById = definitions.ToDictionary(pair => pair.Key, pair => pair.Value.Instruction.Type,
+        Dictionary<string, BehavioralScalarType> valueTypeById = definitions.ToDictionary(pair => pair.Key, pair => pair.Value.Instruction.Type,
             StringComparer.Ordinal);
         foreach ((string id, BehavioralBlockArgument argument) in blockArguments)
             valueTypeById.Add(id, argument.Type);
 
-        var availableAtExit = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        Dictionary<string, HashSet<string>> availableAtExit = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         foreach (string blockId in topological)
         {
             BehavioralFunctionBodyBlock block = blocks[blockId];
@@ -376,23 +376,23 @@ internal static class BehavioralStateEquation
                 throw new InvalidDataException("Packed state terminator uses an unavailable value or invalid condition.");
             availableAtExit.Add(blockId, available);
         }
-        var typedCommits = new List<BehavioralStateEffects>(targets.Count);
+        List<BehavioralStateEffects> typedCommits = new List<BehavioralStateEffects>(targets.Count);
         Dictionary<string, int> targetOrdinalById = targets.Select((target, ordinal) => (target.Id, ordinal))
             .ToDictionary(item => item.Id, item => item.ordinal, StringComparer.Ordinal);
         for (int resultOrdinal = 0; resultOrdinal < targets.Count; resultOrdinal++)
         {
             token.ThrowIfCancellationRequested();
             BehavioralStateTarget target = targets[resultOrdinal];
-            var readsByValue = new Dictionary<string, BehavioralReadState>(StringComparer.Ordinal);
-            var work = new Stack<(string BlockId, string Value)>();
+            Dictionary<string, BehavioralReadState> readsByValue = new Dictionary<string, BehavioralReadState>(StringComparer.Ordinal);
+            Stack<(string BlockId, string Value)> work = new Stack<(string BlockId, string Value)>();
             foreach (BehavioralFunctionResultSelector selector in selectorsByResult[resultOrdinal])
                 work.Push((selector.BlockId ?? body.EntryBlock, selector.Value));
-            var visitedValues = new HashSet<(string BlockId, string Value)>();
-            while (work.TryPop(out var use))
+            HashSet<(string BlockId, string Value)> visitedValues = new HashSet<(string BlockId, string Value)>();
+            while (work.TryPop(out (string BlockId, string Value) use))
             {
                 token.ThrowIfCancellationRequested();
                 if (!visitedValues.Add(use)) continue;
-                if (definitions.TryGetValue(use.Value, out var definition))
+                if (definitions.TryGetValue(use.Value, out (BehavioralInstruction Instruction, string BlockId) definition))
                 {
                     BehavioralInstruction instruction = definition.Instruction;
                     if (instruction.Opcode == BehavioralOpcode.Argument)
@@ -425,14 +425,14 @@ internal static class BehavioralStateEquation
                 }
                 else throw new InvalidDataException("Packed state result depends on an undefined SSA value.");
             }
-            var incoming = selectorsByResult[resultOrdinal];
+            BehavioralFunctionResultSelector[] incoming = selectorsByResult[resultOrdinal];
             BehavioralReadState[] orderedReads = readsByValue.Values
                 .OrderBy(read => targetOrdinalById[read.State]).ToArray();
             typedCommits.Add(new(Array.AsReadOnly(orderedReads),
                 new(target.Id, target.NextVersion, target.Type, Array.AsReadOnly(incoming)))
                 { Target = target });
         }
-        var bound = WithLocalEventOrder(values with
+        BehavioralFunctionBoundary bound = WithLocalEventOrder(values with
         {
             Body = body with { EffectStatus = BehavioralFunctionEffectStatus.ExplicitStateTransition },
             StateCommits = Array.AsReadOnly(typedCommits.ToArray()),

@@ -79,8 +79,8 @@ public static class CSharpHlsCscRuntimeImageBundleV1Reader
                 images.Count != observedCount || observedCount > MaximumImages)
                 throw new InvalidDataException("Bundle inventory does not exactly cover the untruncated load observation.");
 
-            var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var seenIdentityPath = new HashSet<string>(StringComparer.Ordinal);
+            HashSet<string> seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            HashSet<string> seenIdentityPath = new HashSet<string>(StringComparer.Ordinal);
             long totalBytes = 0;
             for (int i = 0; i < observedCount; i++)
             {
@@ -143,7 +143,7 @@ public static class CSharpHlsCscRuntimeImageBundleV1Reader
     {
         if (element.ValueKind == JsonValueKind.Object)
         {
-            var names = new HashSet<string>(StringComparer.Ordinal);
+            HashSet<string> names = new HashSet<string>(StringComparer.Ordinal);
             foreach (JsonProperty property in element.EnumerateObject())
             {
                 if (!names.Add(property.Name)) throw new InvalidDataException(label + " contains duplicate properties.");
@@ -156,8 +156,8 @@ public static class CSharpHlsCscRuntimeImageBundleV1Reader
     private static void Closed(JsonElement obj, string[] fields, string label)
     {
         if (obj.ValueKind != JsonValueKind.Object) throw new InvalidDataException(label + " must be an object.");
-        var allowed = new HashSet<string>(fields, StringComparer.Ordinal);
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> allowed = new HashSet<string>(fields, StringComparer.Ordinal);
+        HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (JsonProperty p in obj.EnumerateObject())
             if (!allowed.Contains(p.Name) || !seen.Add(p.Name)) throw new InvalidDataException(label + " has an unknown or duplicate field.");
         if (seen.Count != allowed.Count) throw new InvalidDataException(label + " is missing a required field.");

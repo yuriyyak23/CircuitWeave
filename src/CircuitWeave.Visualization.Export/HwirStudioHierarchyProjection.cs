@@ -23,7 +23,7 @@ public static class HwirStudioHierarchyProjection
     public static StudioGraphSnapshot ProjectGraph(HwDesign design, string projectId, string title,
         CancellationToken token = default)
     {
-        var graph = new HwirStudioGraphProjector().Project(design, projectId, title, token);
+        StudioGraphSnapshot graph = new HwirStudioGraphProjector().Project(design, projectId, title, token);
         return graph with { SchemaVersion = StudioVisualizationSchemas.GraphV2,
             Hierarchy = ProjectValidated(design, token) };
     }
@@ -31,17 +31,17 @@ public static class HwirStudioHierarchyProjection
     internal static StudioHierarchy ProjectValidated(HwDesign design, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var modules = design.Modules.ToDictionary(module => module.Id, StringComparer.Ordinal);
+        Dictionary<string, HwModule> modules = design.Modules.ToDictionary(module => module.Id, StringComparer.Ordinal);
         if (!modules.ContainsKey(design.TopModule)) throw Invalid("Missing top module.");
-        var instances = new List<StudioHierarchyInstance>();
-        var ports = new List<StudioHierarchyPortBinding>();
-        var channels = new List<StudioHierarchyChannel>();
-        var paths = new HashSet<string>(StringComparer.Ordinal);
-        var pending = new Stack<(string[] Segments, string Module, string? Parent, string? Instance, string? Ip)>();
+        List<StudioHierarchyInstance> instances = new List<StudioHierarchyInstance>();
+        List<StudioHierarchyPortBinding> ports = new List<StudioHierarchyPortBinding>();
+        List<StudioHierarchyChannel> channels = new List<StudioHierarchyChannel>();
+        HashSet<string> paths = new HashSet<string>(StringComparer.Ordinal);
+        Stack<(string[] Segments, string Module, string? Parent, string? Instance, string? Ip)> pending = new Stack<(string[] Segments, string Module, string? Parent, string? Instance, string? Ip)>();
         pending.Push(([design.TopModule], design.TopModule, null, null, null));
         string top = PathId([design.TopModule]);
 
-        while (pending.TryPop(out var occurrence))
+        while (pending.TryPop(out (string[] Segments, string Module, string? Parent, string? Instance, string? Ip) occurrence))
         {
             token.ThrowIfCancellationRequested();
             string path = PathId(occurrence.Segments);
@@ -49,12 +49,12 @@ public static class HwirStudioHierarchyProjection
                 throw Invalid("Duplicate or excessive instance paths.");
             instances.Add(new(path, occurrence.Parent, occurrence.Module, occurrence.Instance, occurrence.Ip));
             if (occurrence.Ip is not null) continue;
-            if (!modules.TryGetValue(occurrence.Module, out var module)) throw Invalid("Missing instance module.");
-            var signals = new Dictionary<string, string>(StringComparer.Ordinal);
-            var clockAndResetPorts = new HashSet<string>(StringComparer.Ordinal);
-            var instanceOutputTargets = new HashSet<string>(StringComparer.Ordinal);
-            var driven = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var port in module.Ports)
+            if (!modules.TryGetValue(occurrence.Module, out HwModule? module)) throw Invalid("Missing instance module.");
+            Dictionary<string, string> signals = new Dictionary<string, string>(StringComparer.Ordinal);
+            HashSet<string> clockAndResetPorts = new HashSet<string>(StringComparer.Ordinal);
+            HashSet<string> instanceOutputTargets = new HashSet<string>(StringComparer.Ordinal);
+            HashSet<string> driven = new HashSet<string>(StringComparer.Ordinal);
+            foreach (HwPortContract port in module.Ports)
             {
                 token.ThrowIfCancellationRequested();
                 if (port.Direction is not (HwPortDirection.Input or HwPortDirection.Output))
@@ -65,7 +65,7 @@ public static class HwirStudioHierarchyProjection
                 if (port.Direction == HwPortDirection.Output && port.Kind is not (HwSignalKind.Clock or HwSignalKind.Reset))
                     instanceOutputTargets.Add(port.Name);
             }
-            foreach (var node in module.Nodes.Where(node => node is not HwInstanceNode))
+            foreach (HwNode? node in module.Nodes.Where(node => node is not HwInstanceNode))
             {
                 token.ThrowIfCancellationRequested();
                 if (!signals.TryAdd(node.Id, $"hwir:{module.Id}:{node.Id}")) throw Invalid("Duplicate signal.");
@@ -75,7 +75,7 @@ public static class HwirStudioHierarchyProjection
             string Signal(string id) => signals.TryGetValue(id, out string? signal) ? signal :
                 throw Invalid("Unresolved parent signal.");
 
-            foreach (var channel in module.Nodes.OfType<HwChannelNode>().OrderBy(node => node.Id, StringComparer.Ordinal))
+            foreach (HwChannelNode? channel in module.Nodes.OfType<HwChannelNode>().OrderBy(node => node.Id, StringComparer.Ordinal))
             {
                 token.ThrowIfCancellationRequested();
                 if (string.IsNullOrWhiteSpace(channel.ClockDomain) || channel.PayloadType.Width <= 0)
@@ -88,10 +88,10 @@ public static class HwirStudioHierarchyProjection
 
             // HWIR may list the same instance in Nodes and Instances. The graph
             // projector has already checked that duplicate declarations agree.
-            var children = module.Instances.Concat(module.Nodes.OfType<HwInstanceNode>())
+            HwInstanceNode[] children = module.Instances.Concat(module.Nodes.OfType<HwInstanceNode>())
                 .GroupBy(instance => instance.Id, StringComparer.Ordinal).Select(group => group.First())
                 .OrderBy(instance => instance.Id, StringComparer.Ordinal).ToArray();
-            foreach (var child in children)
+            foreach (HwInstanceNode? child in children)
             {
                 token.ThrowIfCancellationRequested();
                 if (occurrence.Segments.Length >= MaximumDepth) throw Invalid("Instance depth exceeds the limit.");
@@ -101,7 +101,7 @@ public static class HwirStudioHierarchyProjection
                 if (external == modules.ContainsKey(child.ModuleReference)) throw Invalid("Ambiguous instance target.");
                 if (external)
                 {
-                    foreach (var (pin, local) in child.PortConnections.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+                    foreach ((string? pin, string? local) in child.PortConnections.OrderBy(pair => pair.Key, StringComparer.Ordinal))
                     {
                         token.ThrowIfCancellationRequested();
                         ports.Add(new(path, childPath, pin, Signal(local), "ExternalContractUnavailable",
@@ -111,9 +111,9 @@ public static class HwirStudioHierarchyProjection
                 }
                 else
                 {
-                    var target = modules[child.ModuleReference];
+                    HwModule target = modules[child.ModuleReference];
                     if (child.PortConnections.Count != target.Ports.Count) throw Invalid("Incomplete instance port mapping.");
-                    foreach (var port in target.Ports.OrderBy(port => port.Name, StringComparer.Ordinal))
+                    foreach (HwPortContract? port in target.Ports.OrderBy(port => port.Name, StringComparer.Ordinal))
                     {
                         token.ThrowIfCancellationRequested();
                         if (!child.PortConnections.TryGetValue(port.Name, out string? local))
@@ -135,7 +135,7 @@ public static class HwirStudioHierarchyProjection
                 pending.Push((segments, child.ModuleReference, path, child.Id, child.IpBindingId));
             }
         }
-        var hierarchy = new StudioHierarchy("StructuralOnly", top, instances.OrderBy(row => row.InstancePathId, StringComparer.Ordinal).ToArray(),
+        StudioHierarchy hierarchy = new StudioHierarchy("StructuralOnly", top, instances.OrderBy(row => row.InstancePathId, StringComparer.Ordinal).ToArray(),
             ports.OrderBy(row => row.InstancePathId, StringComparer.Ordinal).ThenBy(row => row.PortId, StringComparer.Ordinal).ToArray(),
             channels.OrderBy(row => row.InstancePathId, StringComparer.Ordinal).ThenBy(row => row.LogicalNodeId, StringComparer.Ordinal).ToArray());
         token.ThrowIfCancellationRequested();

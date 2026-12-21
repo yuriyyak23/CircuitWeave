@@ -147,8 +147,8 @@ public static class CscCapturedOutputManifestProducerV1
         if (primaryRows.Length != (hasWin32ResourceOutput ? 4 : 3))
             Refuse("Primary output inventory must contain exactly PE, PDB, refout and any declared resource output.");
 
-        var mapped = new List<BridgeV4OutputManifestV1.Output>(primaryRows.Length);
-        var seenRoles = new HashSet<string>(StringComparer.Ordinal);
+        List<BridgeV4OutputManifestV1.Output> mapped = new List<BridgeV4OutputManifestV1.Output>(primaryRows.Length);
+        HashSet<string> seenRoles = new HashSet<string>(StringComparer.Ordinal);
         string? peSha = null;
         foreach (OutputRow row in primaryRows)
         {
@@ -351,7 +351,7 @@ public static class CscCapturedOutputManifestProducerV1
     {
         if (element.ValueKind == JsonValueKind.Object)
         {
-            var names = new HashSet<string>(StringComparer.Ordinal);
+            HashSet<string> names = new HashSet<string>(StringComparer.Ordinal);
             foreach (JsonProperty property in element.EnumerateObject())
             {
                 if (!names.Add(property.Name)) Refuse("Duplicate JSON property " + property.Name + ".");
@@ -365,8 +365,8 @@ public static class CscCapturedOutputManifestProducerV1
     private static void ExactShape(JsonElement element, params string[] fields)
     {
         if (element.ValueKind != JsonValueKind.Object) Refuse("Expected a JSON object.");
-        var allowed = new HashSet<string>(fields, StringComparer.Ordinal);
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> allowed = new HashSet<string>(fields, StringComparer.Ordinal);
+        HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (JsonProperty property in element.EnumerateObject())
             if (!allowed.Contains(property.Name) || !seen.Add(property.Name)) Refuse("Unknown/duplicate JSON field " + property.Name + ".");
         if (seen.Count != fields.Length) Refuse("Required JSON field is missing.");

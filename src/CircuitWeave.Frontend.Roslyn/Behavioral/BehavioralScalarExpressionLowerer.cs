@@ -71,7 +71,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
                 if (captureReference.IsInitialization)
                     throw new BehavioralExpressionRefusalException(
                         "Flow-capture initialization through an out argument is unsupported.");
-                if (!captures.TryGetValue(captureReference.Id, out var captured))
+                if (!captures.TryGetValue(captureReference.Id, out (string Value, BehavioralScalarType Type) captured))
                     throw new BehavioralExpressionRefusalException(
                         "Flow-capture reference is unavailable in the current CFG block state.");
                 if (RoslynBehavioralScalarBuilder.ScalarType(captureReference.Type) != captured.Type)
@@ -139,7 +139,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
 
     private string LowerConstantLookup(IArrayElementReferenceOperation read, BehavioralScalarType type)
     {
-        if (!OwnedConstantLookup.TryBind(read, constantTables, out var index, out var entries, out int maximumIndex,
+        if (!OwnedConstantLookup.TryBind(read, constantTables, out IOperation? index, out IReadOnlyList<IOperation>? entries, out int maximumIndex,
                 cancellationToken) ||
             RoslynBehavioralScalarBuilder.ScalarType(index.Type) is not { } addressType)
             throw new BehavioralExpressionRefusalException(
@@ -148,7 +148,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
         string Constant(IOperation entry) => emit(BehavioralOpcode.Constant, [], type, entry,
             ConstantBits(entry.ConstantValue.Value!, type), null, null);
 
-        if (OwnedConstantLookup.IntegerConstant(index, out var fixedIndex))
+        if (OwnedConstantLookup.IntegerConstant(index, out BigInteger fixedIndex))
             return Constant(entries[(int)fixedIndex]);
 
         // Lower the address once. A balanced tree keeps the lookup depth logarithmic.
@@ -156,7 +156,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
         if (emitRom is not null)
             return emitRom(address, type, read, entries.Take(maximumIndex + 1).Select(entry =>
                 ConstantBits(entry.ConstantValue.Value!, type)).ToImmutableArray());
-        var predicateType = new BehavioralScalarType("bool", 1, false, true);
+        BehavioralScalarType predicateType = new BehavioralScalarType("bool", 1, false, true);
         string Build(int first, int last)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -188,7 +188,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
             activeMethods?.Contains(method) == true)
             throw new BehavioralExpressionRefusalException("Call target is outside the exact owned bounded pure-helper closure.");
 
-        if (!ownedExpressions.TryGetValue(method, out var expression) || chargeExpansion is null)
+        if (!ownedExpressions.TryGetValue(method, out IOperation? expression) || chargeExpansion is null)
             throw new BehavioralExpressionRefusalException("Call target has no exact owned helper expression.");
         chargeExpansion();
 
@@ -207,7 +207,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
             throw new BehavioralExpressionRefusalException("Optional or omitted helper arguments are unsupported.");
 
         // Evaluate in source argument order, then bind the converted values by exact parameter ordinal.
-        var bound = new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default);
+        Dictionary<IParameterSymbol, string> bound = new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default);
         foreach (IArgumentOperation argument in actuals.OrderBy(argument => argument.Syntax.SpanStart))
         {
             IParameterSymbol parameter = argument.Parameter!;
@@ -223,12 +223,12 @@ internal sealed class BehavioralScalarExpressionLowerer(
             RoslynBehavioralScalarBuilder.ScalarType(expression.Type) != RoslynBehavioralScalarBuilder.ScalarType(resultType))
             throw new BehavioralExpressionRefusalException("Owned helper must have one scalar expression return with the exact result type.");
 
-        var active = activeMethods ?? new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+        HashSet<IMethodSymbol> active = activeMethods ?? new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
         active.Add(method);
         try
         {
             // A helper can only see its own formals. Capture IDs are local to the caller's CFG.
-            var nested = new BehavioralScalarExpressionLowerer(emit, new(SymbolEqualityComparer.Default),
+            BehavioralScalarExpressionLowerer nested = new BehavioralScalarExpressionLowerer(emit, new(SymbolEqualityComparer.Default),
                 bound, cancellationToken, null, ownedExpressions, expansionDepth + 1, active, chargeExpansion,
                 // Getter analysis proves a single field read on this. Resolve it at the caller's site.
                 stateValues: method.IsStatic ? null : getterSite is null ? stateValues : _ => stateValues!(getterSite),

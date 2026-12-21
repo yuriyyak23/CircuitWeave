@@ -307,7 +307,7 @@ if (Environment.GetEnvironmentVariable("CW_RUN_8080_OFFLINE_RESTORE") == "1")
     Console.WriteLine("APP_CONTAINER_8080_RUN_ARTIFACTS " + runArtifactsDirectory);
 }
 
-var lease = WindowsAppContainerProcessHostV1.CreateFreshSandbox();
+WindowsAppContainerProcessHostV1.SandboxLease lease = WindowsAppContainerProcessHostV1.CreateFreshSandbox();
 string root = lease.Path;
 string privateRootAcl = GetDirectoryAclSddl(root);
 string currentUserSid = WindowsIdentity.GetCurrent().User?.Value ?? throw new InvalidDataException("Current user SID missing.");
@@ -347,14 +347,14 @@ try
     string probeResult = Path.Combine(output, "probe-result.json");
     outputJunction = Path.Combine(app, "authorized-output-junction");
     CreateJunction(outputJunction, output);
-    var baseRequest = Request(lease, "appcontainer-probe", assembly, probeResult, outside, port, tools, app, output, temp, localAppData, userProfile);
-    var declaredGrantDigests = WindowsAppContainerProcessHostV1.ComputeGrantSetSha256(baseRequest);
-    var reverseGrantDigests = WindowsAppContainerProcessHostV1.ComputeGrantSetSha256(baseRequest with
+    WindowsAppContainerProcessHostV1.Request baseRequest = Request(lease, "appcontainer-probe", assembly, probeResult, outside, port, tools, app, output, temp, localAppData, userProfile);
+    (string ReadGrantSetSha256, string WriteGrantSetSha256) declaredGrantDigests = WindowsAppContainerProcessHostV1.ComputeGrantSetSha256(baseRequest);
+    (string ReadGrantSetSha256, string WriteGrantSetSha256) reverseGrantDigests = WindowsAppContainerProcessHostV1.ComputeGrantSetSha256(baseRequest with
     {
         ReadRoots = baseRequest.ReadRoots.Reverse().ToImmutableArray(),
         WriteRoots = baseRequest.WriteRoots.Reverse().ToImmutableArray()
     });
-    var normalizedGrantDigests = WindowsAppContainerProcessHostV1.ComputeGrantSetSha256(baseRequest with
+    (string ReadGrantSetSha256, string WriteGrantSetSha256) normalizedGrantDigests = WindowsAppContainerProcessHostV1.ComputeGrantSetSha256(baseRequest with
     {
         ReadRoots = baseRequest.ReadRoots.Select(grant => new WindowsAppContainerProcessHostV1.DirectoryGrant(
             grant.Path.Replace('\\', '/').ToLowerInvariant())).ToImmutableArray(),
@@ -365,7 +365,7 @@ try
         declaredGrantDigests.ReadGrantSetSha256 == declaredGrantDigests.WriteGrantSetSha256 ||
         declaredGrantDigests.ReadGrantSetSha256.Length != 64 || declaredGrantDigests.WriteGrantSetSha256.Length != 64)
         throw new InvalidOperationException("Grant-set digests are not order-independent, normalized, SHA-256, or direction-separated.");
-    var changedReadGrant = WindowsAppContainerProcessHostV1.ComputeGrantSetSha256(baseRequest with
+    (string ReadGrantSetSha256, string WriteGrantSetSha256) changedReadGrant = WindowsAppContainerProcessHostV1.ComputeGrantSetSha256(baseRequest with
     {
         ReadRoots = baseRequest.ReadRoots.SetItem(0,
             new WindowsAppContainerProcessHostV1.DirectoryGrant(baseRequest.ReadRoots[0].Path + "-changed"))
@@ -398,7 +398,7 @@ try
     Console.WriteLine("PASS AppContainer can inspect the exact private sandbox-root attributes but cannot list it; root DACL is restored.");
     string identityMarker = Path.Combine(output, "suspended-child-identity.json");
     WindowsAppContainerProcessHostV1.SuspendedChildIdentity? observedIdentity = null;
-    var identityRequest = baseRequest with
+    WindowsAppContainerProcessHostV1.Request identityRequest = baseRequest with
     {
         Arguments = ["appcontainer-identity-probe", identityMarker],
         DirectoryJunctions = [new("app/authorized-output-junction", "output")],
@@ -414,7 +414,7 @@ try
         }
     };
     WindowsAppContainerProcessHostV1.Result identityRun = WindowsAppContainerProcessHostV1.Run(identityRequest);
-    var identityDeclaredGrantDigests = WindowsAppContainerProcessHostV1.ComputeGrantSetSha256(identityRequest);
+    (string ReadGrantSetSha256, string WriteGrantSetSha256) identityDeclaredGrantDigests = WindowsAppContainerProcessHostV1.ComputeGrantSetSha256(identityRequest);
     if (identityRun.Status != "CandidateOnly" || !identityRun.IsSuccessfulIsolatedCandidate() || identityRun.ExitCode != 0 || !File.Exists(identityMarker) ||
         observedIdentity is null || !identityRun.AppContainerProfileDeleted || !identityRun.JobClosed ||
         !identityRun.AclsRestored || identityRun.ProcessId != observedIdentity.ProcessId ||
@@ -470,7 +470,7 @@ try
             string.Join(" | ", callbackFailureRun.Diagnostics) + " | result=" + JsonSerializer.Serialize(callbackFailureRun));
     Console.WriteLine("PASS throwing identity hook prevented resume and terminated/cleaned the assigned child.");
 
-    var ungrantedNuGetCache = baseRequest with
+    WindowsAppContainerProcessHostV1.Request ungrantedNuGetCache = baseRequest with
     {
         Environment = baseRequest.Environment.Add("NUGET_PACKAGES", Path.GetTempPath())
     };
@@ -479,7 +479,7 @@ try
         ungrantedNuGetCacheResult.AppContainerProfileDeleted)
         throw new InvalidOperationException("Out-of-sandbox NUGET_PACKAGES environment path was not refused before process creation.");
     Console.WriteLine("PASS NUGET_PACKAGES environment path outside explicit sandbox read grants refused before launch.");
-    var ungrantedProgramFiles = baseRequest with
+    WindowsAppContainerProcessHostV1.Request ungrantedProgramFiles = baseRequest with
     {
         Environment = baseRequest.Environment.Add("PROGRAMFILES(X86)", Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86))
     };
@@ -492,7 +492,7 @@ try
     File.WriteAllBytes(externalStartupHook, [0x4D, 0x5A]);
     try
     {
-        var ungrantedStartupHook = baseRequest with
+        WindowsAppContainerProcessHostV1.Request ungrantedStartupHook = baseRequest with
         {
             Environment = baseRequest.Environment.Add("DOTNET_STARTUP_HOOKS", externalStartupHook)
         };
@@ -505,7 +505,7 @@ try
         Console.WriteLine("PASS DOTNET_STARTUP_HOOKS path outside explicit read grants refused before launch.");
     }
     finally { if (File.Exists(externalStartupHook)) File.Delete(externalStartupHook); }
-    var request = baseRequest with
+    WindowsAppContainerProcessHostV1.Request request = baseRequest with
     {
         DirectoryJunctions = [new("app/authorized-output-junction", "output")],
         Environment = baseRequest.Environment.Add("CW_PROBE_JUNCTION_OUTPUT", outputJunction)
@@ -551,7 +551,7 @@ try
     if (alteredJunctionTarget.Status != "Refused" || alteredJunctionTarget.Diagnostics.All(message => !message.Contains("exact declared sandbox target", StringComparison.Ordinal)))
         throw new InvalidOperationException("Junction resolving to an undeclared target was not refused.");
     Console.WriteLine("PASS junction with altered target refused.");
-    var overlappingGrants = request with { ReadRoots = [new(tools), new(app), new(output)] };
+    WindowsAppContainerProcessHostV1.Request overlappingGrants = request with { ReadRoots = [new(tools), new(app), new(output)] };
     WindowsAppContainerProcessHostV1.Result overlap = WindowsAppContainerProcessHostV1.Run(overlappingGrants);
     if (overlap.Status != "Refused" || overlap.Diagnostics.All(message => !message.Contains("pairwise disjoint", StringComparison.Ordinal)))
         throw new InvalidOperationException("Overlapping read/write grant roots were not refused: " + string.Join(" | ", overlap.Diagnostics));
@@ -565,7 +565,7 @@ try
     File.WriteAllText(neighboringFile, "must remain read-only", Encoding.ASCII);
     string neighboringBefore = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(neighboringFile)));
     string fileProbeResult = Path.Combine(output, "file-write-probe.json");
-    var fileProbeRequest = Request(lease, "appcontainer-file-write-probe", assembly,
+    WindowsAppContainerProcessHostV1.Request fileProbeRequest = Request(lease, "appcontainer-file-write-probe", assembly,
         fileProbeResult, fileGrant, port, tools, app, output, temp, localAppData, userProfile) with
     {
         DirectoryJunctions = [new("app/authorized-output-junction", "output")],
@@ -582,7 +582,7 @@ try
     Console.WriteLine("PASS exact-file ACL grant was refused before child launch; source and neighboring bytes stayed unchanged.");
 
     string fileFailureResult = Path.Combine(output, "file-write-failure-probe.json");
-    var fileFailureRequest = Request(lease, "appcontainer-file-write-fail-probe", assembly,
+    WindowsAppContainerProcessHostV1.Request fileFailureRequest = Request(lease, "appcontainer-file-write-fail-probe", assembly,
         fileFailureResult, fileGrant, port, tools, app, output, temp, localAppData, userProfile) with
     {
         DirectoryJunctions = [new("app/authorized-output-junction", "output")],
@@ -731,12 +731,12 @@ try
     {
     string stagedSdkRoot = Path.Combine(root, "staged-sdk-closure");
     Directory.CreateDirectory(stagedSdkRoot);
-    var sdkPins = new List<CscOfflineRestoreClosureStagerV1.FilePin>();
+        List<CscOfflineRestoreClosureStagerV1.FilePin> sdkPins = new List<CscOfflineRestoreClosureStagerV1.FilePin>();
     void PinFile(string sourcePath, string stagePath, string group)
     {
         string full = Path.GetFullPath(sourcePath);
         string sourceRelative = Path.GetRelativePath(Path.GetPathRoot(full)!, full).Replace('\\', '/');
-        var info = new FileInfo(full);
+            FileInfo info = new FileInfo(full);
         sdkPins.Add(new(group, sourceRelative, stagePath.Replace('\\', '/'), info.Length,
             Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(full)))));
     }
@@ -773,7 +773,7 @@ try
     string seedPackage = Directory.EnumerateFiles(packageCache, "*.nupkg", SearchOption.AllDirectories).First();
     PinFile(seedPackage, "nuget/packages/.synthetic-seed/" + Path.GetFileName(seedPackage), "nuget-package");
     long pinnedBytes = sdkPins.Sum(pin => pin.Bytes);
-    var sdkManifestPin = new CscOfflineRestoreClosureStagerV1.Manifest(CscOfflineRestoreClosureStagerV1.Schema,
+        CscOfflineRestoreClosureStagerV1.Manifest sdkManifestPin = new CscOfflineRestoreClosureStagerV1.Manifest(CscOfflineRestoreClosureStagerV1.Schema,
         "CandidateOfflineRestoreClosurePin", sdkVersion, Environment.Version.ToString(), "x64", "nuget/packages",
         sdkPins.ToImmutableArray(), pinnedBytes);
     byte[] sdkManifestBytes = JsonSerializer.SerializeToUtf8Bytes(sdkManifestPin);
@@ -822,7 +822,7 @@ try
     File.WriteAllText(Path.Combine(restoreProject, "NuGet.Config"),
         "<configuration><packageSources><clear /><add key=\"pinned-local\" value=\"" +
         System.Security.SecurityElement.Escape(syntheticOfflineFeed) + "\" /></packageSources></configuration>", new UTF8Encoding(false));
-    var restoreRequest = new WindowsAppContainerProcessHostV1.Request(lease,
+        WindowsAppContainerProcessHostV1.Request restoreRequest = new WindowsAppContainerProcessHostV1.Request(lease,
         Path.Combine(stagedSdkRoot, "dotnet.exe"),
         ["restore", Path.Combine(restoreProject, "RestoreProbe.csproj"), "--configfile", Path.Combine(restoreProject, "NuGet.Config"),
             "--verbosity", "minimal", "-p:BaseIntermediateOutputPath=" + restoreObj + Path.DirectorySeparatorChar,
@@ -1151,7 +1151,7 @@ try
             throw new InvalidDataException("Copied 8080 source bytes differ from the frozen source snapshot.");
         string offlineFeed = Path.Combine(restoreProject, "offline-feed");
         Directory.CreateDirectory(offlineFeed);
-        var offlineReferencePackages = new[]
+            object[] offlineReferencePackages = new[]
         {
             CopyPinnedPackage("microsoft.windowsdesktop.app.ref.11.0.1.nupkg",
                 "c6f63f756af9193f02d737782aca51a7c503a34c8d37bdad50099bd159239a26", offlineFeed),
@@ -1207,7 +1207,7 @@ try
             PersistArtifactTo(Path.Combine(runArtifactsDirectory, "emu8080.Core.csproj"), File.ReadAllBytes(projectPath));
         }
         string requestSha256 = Convert.ToHexStringLower(SHA256.HashData(receiptRequest));
-        var projectRestoreRequest = new WindowsAppContainerProcessHostV1.Request(lease,
+            WindowsAppContainerProcessHostV1.Request projectRestoreRequest = new WindowsAppContainerProcessHostV1.Request(lease,
             Path.Combine(stagedSdkRoot, "dotnet.exe"), projectArgs.ToImmutableArray(), stagedSdkRoot,
             ImmutableDictionary<string, string>.Empty
                 .Add("DOTNET_ROOT", stagedSdkRoot).Add("DOTNET_ROOT_X64", stagedSdkRoot)
@@ -1341,7 +1341,7 @@ if (targetInputCaptureVersion is not ("1" or "2"))
             cscProbeDirectory = Path.Combine(output, "csc-launch-probe");
             Directory.CreateDirectory(cscProbeDirectory);
             string[] probeFiles = ["CscLaunchProbe.exe", "CscLaunchProbe.dll", "CscLaunchProbe.deps.json", "CscLaunchProbe.runtimeconfig.json"];
-            var probePins = new List<object>();
+                List<object> probePins = new List<object>();
             foreach (string name in probeFiles)
             {
                 string source = Path.Combine(probeInputRoot, name);
@@ -1423,7 +1423,7 @@ if (targetInputCaptureVersion is not ("1" or "2"))
             buildArgumentList.Add("-p:ReportAnalyzer=true");
         }
         string[] buildArgs = buildArgumentList.ToArray();
-        var buildRootGlobals = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            SortedDictionary<string, string> buildRootGlobals = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < buildArgs.Length; i++)
         {
             string argument = buildArgs[i];
@@ -1817,8 +1817,8 @@ if (targetInputCaptureVersion is not ("1" or "2"))
                     throw new InvalidDataException("Generated-output receipt does not join the exact pinned Csc launch and response.");
                 EnsureNoReparsePath(captureDirectoryFromReceipt);
                 JsonElement[] captureFileRows = captureRoot.GetProperty("files").EnumerateArray().ToArray();
-                var acceptedRows = new List<(string path, long bytes, string sha256)>();
-                var acceptedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    List<(string path, long bytes, string sha256)> acceptedRows = new List<(string path, long bytes, string sha256)>();
+                    HashSet<string> acceptedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 long acceptedBytes = 0;
                 string persistedCaptureRoot = Path.Combine(runArtifactsDirectory ?? throw new InvalidDataException(
                     "Run artifacts directory is required to preserve generated-output receipt evidence."), "csc-generated-output");
@@ -1872,7 +1872,7 @@ if (targetInputCaptureVersion is not ("1" or "2"))
                 generatedManifestSha256 = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
                     generatedRows.Select(row => new { row.path, row.bytes, row.sha256 }))));
                 if (!string.IsNullOrWhiteSpace(generatedDestination))
-                    foreach (var row in generatedRows)
+                    foreach ((string path, long bytes, string sha256) row in generatedRows)
                         PersistArtifactTo(Path.Combine(generatedDestination, row.path.Replace('/', Path.DirectorySeparatorChar)),
                             File.ReadAllBytes(Path.Combine(persistedCaptureRoot, row.path.Replace('/', Path.DirectorySeparatorChar))));
             }
@@ -2011,7 +2011,7 @@ if (targetInputCaptureVersion is not ("1" or "2"))
         string cscInputsDestination = Get8080DirectoryDestination("CW_8080_CSC_INPUTS_DEST", "csc-inputs") ?? string.Empty;
         if (!string.IsNullOrWhiteSpace(cscInputsDestination))
             PersistArtifactTo(Path.Combine(cscInputsDestination, "csc-command-line.txt"), cscCommandBytes);
-        var sourceInputRows = new List<(string Path, byte[] Bytes, string Sha256)>();
+            List<(string Path, byte[] Bytes, string Sha256)> sourceInputRows = new List<(string Path, byte[] Bytes, string Sha256)>();
         foreach (string sourceArgument in cscArgv.Skip(1).Where(argument =>
                      argument.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) &&
                      !argument.StartsWith("/", StringComparison.Ordinal) && !argument.StartsWith("-", StringComparison.Ordinal)))
@@ -2033,8 +2033,8 @@ if (targetInputCaptureVersion is not ("1" or "2"))
         }
         if (sourceInputRows.Count == 0 || sourceInputRows.Select(row => row.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != sourceInputRows.Count)
             throw new InvalidDataException("Csc source input rows are empty or duplicate.");
-        var sdkPinByStagePath = sdkPins.ToDictionary(pin => pin.StageRelativePath, StringComparer.OrdinalIgnoreCase);
-        var metadataInputRows = new List<(string Path, byte[] Bytes, string Sha256)>();
+            Dictionary<string, CscOfflineRestoreClosureStagerV1.FilePin> sdkPinByStagePath = sdkPins.ToDictionary(pin => pin.StageRelativePath, StringComparer.OrdinalIgnoreCase);
+            List<(string Path, byte[] Bytes, string Sha256)> metadataInputRows = new List<(string Path, byte[] Bytes, string Sha256)>();
         foreach (string? referenceArgument in cscArgv.Skip(1).Select(argument => GetOptionValue(argument, "/reference:")))
         {
             if (referenceArgument is null) continue;
@@ -2042,7 +2042,7 @@ if (targetInputCaptureVersion is not ("1" or "2"))
             if (!IsPathUnder(referencePath, stagedSdkRoot))
                 throw new InvalidDataException("Csc metadata reference is outside the frozen SDK closure: " + referencePath);
             string stageRelativePath = Path.GetRelativePath(stagedSdkRoot, referencePath).Replace('\\', '/');
-            if (!sdkPinByStagePath.TryGetValue(stageRelativePath, out var metadataPin))
+            if (!sdkPinByStagePath.TryGetValue(stageRelativePath, out CscOfflineRestoreClosureStagerV1.FilePin? metadataPin))
                 throw new InvalidDataException("Csc metadata reference is absent from the external SDK closure manifest: " + stageRelativePath);
             byte[] metadataBytes = File.ReadAllBytes(referencePath);
             string metadataSha256 = Convert.ToHexStringLower(SHA256.HashData(metadataBytes));
@@ -2053,7 +2053,7 @@ if (targetInputCaptureVersion is not ("1" or "2"))
             if (!string.IsNullOrWhiteSpace(cscInputsDestination))
                 PersistArtifactTo(Path.Combine(cscInputsDestination, metadataPath.Replace('/', Path.DirectorySeparatorChar)), metadataBytes);
         }
-        var analyzerInputRows = new List<(string Path, byte[] Bytes, string Sha256)>();
+            List<(string Path, byte[] Bytes, string Sha256)> analyzerInputRows = new List<(string Path, byte[] Bytes, string Sha256)>();
         foreach (string? analyzerArgument in cscArgv.Skip(1).Select(argument => GetOptionValue(argument, "/analyzer:")))
         {
             if (analyzerArgument is null) continue;
@@ -2061,7 +2061,7 @@ if (targetInputCaptureVersion is not ("1" or "2"))
             if (!IsPathUnder(analyzerPath, stagedSdkRoot))
                 throw new InvalidDataException("Csc analyzer is outside the frozen SDK closure: " + analyzerPath);
             string stageRelativePath = Path.GetRelativePath(stagedSdkRoot, analyzerPath).Replace('\\', '/');
-            if (!sdkPinByStagePath.TryGetValue(stageRelativePath, out var analyzerPin))
+            if (!sdkPinByStagePath.TryGetValue(stageRelativePath, out CscOfflineRestoreClosureStagerV1.FilePin? analyzerPin))
                 throw new InvalidDataException("Csc analyzer is absent from the external SDK closure manifest: " + stageRelativePath);
             byte[] analyzerBytes = File.ReadAllBytes(analyzerPath);
             string analyzerSha256 = Convert.ToHexStringLower(SHA256.HashData(analyzerBytes));
@@ -2309,9 +2309,9 @@ if (targetInputCaptureVersion is not ("1" or "2"))
         string sdkProjectCaptureObservationSha256 = Convert.ToHexStringLower(SHA256.HashData(sdkProjectCaptureObservationBytes));
         if (runArtifactsDirectory is not null)
             PersistArtifactTo(Path.Combine(runArtifactsDirectory, "sdk-project-capture-observation.json"), sdkProjectCaptureObservationBytes);
-        var sourceRowsForRoslyn = sourceInputRows.Select(row => (row.Path, row.Bytes, row.Sha256)).ToArray();
-        var metadataRowsForRoslyn = metadataInputRows.Select(row => (row.Path, row.Bytes, row.Sha256)).ToArray();
-        var pinnedRoslynInputs = new PinnedRoslynCandidateInputs("Utils.cs", "emu8080.Core",
+            (string Path, byte[] Bytes, string Sha256)[] sourceRowsForRoslyn = sourceInputRows.Select(row => (row.Path, row.Bytes, row.Sha256)).ToArray();
+            (string Path, byte[] Bytes, string Sha256)[] metadataRowsForRoslyn = metadataInputRows.Select(row => (row.Path, row.Bytes, row.Sha256)).ToArray();
+            PinnedRoslynCandidateInputs pinnedRoslynInputs = new PinnedRoslynCandidateInputs("Utils.cs", "emu8080.Core",
             sourceRowsForRoslyn, metadataRowsForRoslyn, cscDefines, "Release", "net" + Environment.Version.Major + ".0",
             Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(projectPath))), "ProjectEvaluated", "SdkDefaults",
             nullableMode: "disable", implicitUsingsMode: "disable",
@@ -2325,7 +2325,7 @@ if (targetInputCaptureVersion is not ("1" or "2"))
                     "8080-getvalue-u8-u8-candidate", "get_value_u8_u8", "candidate.scalar.byte-pair-compose", 16),
                 _ => throw new InvalidDataException("CW_8080_TARGET_SELECTOR must be GetLow or GetValue.")
             };
-        var roslynToolchain = new HwToolchainIdentity(sdkVersion, "15.0", "hwp-scalar-v1", "circt",
+            HwToolchainIdentity roslynToolchain = new HwToolchainIdentity(sdkVersion, "15.0", "hwp-scalar-v1", "circt",
             typeof(Microsoft.CodeAnalysis.CSharp.CSharpCompilation).Assembly.GetName().Version!.ToString());
         HardwareSourceRequest roslynRequest = pinnedRoslynInputs.CreateRequest(roslynToolchain, selector);
         HardwareBindingEntry roslynBinding = new()
@@ -2384,7 +2384,7 @@ if (targetInputCaptureVersion is not ("1" or "2"))
         PrototypeCandidateHandoffV2 prototypeHandoff = PrototypeCandidateHandoffV2Codec.Create(
             validated8080.Validated, prototypeBinding);
         byte[] prototypeHandoffBytes = PrototypeCandidateHandoffV2Codec.Serialize(prototypeHandoff);
-        var decodedPrototypeHandoff = PrototypeCandidateHandoffV2Codec.Deserialize(prototypeHandoffBytes);
+            (PrototypeCandidateHandoffV2 Handoff, HwPrototypeValidatedDesign Candidate, PrototypeCandidateBindingV2 Binding) decodedPrototypeHandoff = PrototypeCandidateHandoffV2Codec.Deserialize(prototypeHandoffBytes);
         if (decodedPrototypeHandoff.Handoff != prototypeHandoff ||
             decodedPrototypeHandoff.Candidate.CandidateDesignDigest != prototypeBinding.CandidateDesignDigest ||
             decodedPrototypeHandoff.Binding != prototypeBinding ||
@@ -2725,7 +2725,7 @@ if (targetInputCaptureVersion is not ("1" or "2"))
                     ["sha256"] = cscRuntimeImageBundle.ManifestSha256
                 };
                 runManifest = JsonSerializer.SerializeToUtf8Bytes(v7);
-                var targetPins = new CSharpHlsSameRunTargetInputsPinsV1(Path.GetFileName(runArtifactsDirectory),
+                    CSharpHlsSameRunTargetInputsPinsV1 targetPins = new CSharpHlsSameRunTargetInputsPinsV1(Path.GetFileName(runArtifactsDirectory),
                     Convert.ToHexStringLower(SHA256.HashData(runManifest)), runManifest.Length,
                     sdkProjectCaptureSha256!, sdkProjectCaptureBytes.Length,
                     Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(projectAssets))), checked((int)new FileInfo(projectAssets).Length),
@@ -2736,7 +2736,7 @@ if (targetInputCaptureVersion is not ("1" or "2"))
                         File.ReadAllBytes(projectAssets), cscInputsManifestBytes, targetInputSidecarBytes,
                         cscRuntimeImageBundle.ManifestBytes, cscManagedAssemblyObservationBytes, cscRuntimeLoadJoinBytes,
                         targetInputCapturedImages, cscRuntimeImageBundle.Images, targetPins,
-                        out var sameRunTargetResult, out string targetInputRefusal)
+                        out CSharpHlsSameRunTargetInputsResultV1? sameRunTargetResult, out string targetInputRefusal)
                     : CSharpHlsSameRunTargetInputsV1Reader.TryReadV2(runManifest, sdkProjectCaptureBytes,
                         File.ReadAllBytes(projectAssets), cscInputsManifestBytes, targetInputSidecarBytes,
                         cscRuntimeImageBundle.ManifestBytes, cscManagedAssemblyObservationBytes, cscRuntimeLoadJoinBytes,
@@ -2790,7 +2790,7 @@ if (targetInputCaptureVersion is not ("1" or "2"))
         "/reference:\"" + Path.Combine(references, "System.Console.dll") + "\"",
         "\"" + cscSource + "\""
     ], new UTF8Encoding(false));
-    var cscRequest = new WindowsAppContainerProcessHostV1.Request(lease,
+    WindowsAppContainerProcessHostV1.Request cscRequest = new WindowsAppContainerProcessHostV1.Request(lease,
         Path.Combine(compilerDirectory, "csc.exe"), ["@" + response], workspace,
         ImmutableDictionary<string, string>.Empty
             .Add("DOTNET_ROOT", tools).Add("DOTNET_ROOT_X64", tools)
@@ -2823,7 +2823,7 @@ if (targetInputCaptureVersion is not ("1" or "2"))
         "/reference:\"" + Path.Combine(references, "System.Console.dll") + "\"",
         "\"" + cscSource + "\""
     ], new UTF8Encoding(false));
-    var exactCscRequest = new WindowsAppContainerProcessHostV1.Request(lease,
+    WindowsAppContainerProcessHostV1.Request exactCscRequest = new WindowsAppContainerProcessHostV1.Request(lease,
         Path.Combine(compilerDirectory, "csc.exe"), ["@" + exactCscResponse], workspace,
         ImmutableDictionary<string, string>.Empty
             .Add("DOTNET_ROOT", tools).Add("DOTNET_ROOT_X64", tools)
@@ -2858,15 +2858,15 @@ if (targetInputCaptureVersion is not ("1" or "2"))
     listener = new TcpListener(IPAddress.Loopback, 0);
     listener.Start();
     port = ((IPEndPoint)listener.LocalEndpoint).Port;
-    var aliasPolicyRequest = Request(lease, "appcontainer-alias-probe", assembly,
+    WindowsAppContainerProcessHostV1.Request aliasPolicyRequest = Request(lease, "appcontainer-alias-probe", assembly,
         aliasPolicyResult, outside, port, tools, app, output, temp, localAppData, userProfile) with
     {
         WorkingDirectory = aliasPolicyPath,
         ExternalWorkingDirectoryAlias = new(aliasPolicyPath, "app/cwd-alias-project"),
         DirectoryJunctions = [new("app/authorized-output-junction", "output")]
     };
-    var aliasGrantDigests = WindowsAppContainerProcessHostV1.ComputeGrantSetSha256(aliasPolicyRequest);
-    var noAliasGrantDigests = WindowsAppContainerProcessHostV1.ComputeGrantSetSha256(
+    (string ReadGrantSetSha256, string WriteGrantSetSha256) aliasGrantDigests = WindowsAppContainerProcessHostV1.ComputeGrantSetSha256(aliasPolicyRequest);
+    (string ReadGrantSetSha256, string WriteGrantSetSha256) noAliasGrantDigests = WindowsAppContainerProcessHostV1.ComputeGrantSetSha256(
         aliasPolicyRequest with { ExternalWorkingDirectoryAlias = null });
     if (aliasGrantDigests.ReadGrantSetSha256 == noAliasGrantDigests.ReadGrantSetSha256 ||
         aliasGrantDigests.WriteGrantSetSha256 != noAliasGrantDigests.WriteGrantSetSha256)
@@ -2922,7 +2922,7 @@ if (targetInputCaptureVersion is not ("1" or "2"))
     Console.WriteLine("PASS external CWD alias timeout terminated the job, removed the junction, and restored ACLs.");
 
     string sleepMarker = Path.Combine(output, "sleep-probe.json");
-    var timeout = WindowsAppContainerProcessHostV1.Run(Request(lease, "appcontainer-sleep-probe", assembly,
+    WindowsAppContainerProcessHostV1.Result timeout = WindowsAppContainerProcessHostV1.Run(Request(lease, "appcontainer-sleep-probe", assembly,
         sleepMarker, outside, port, tools, app, output, temp, localAppData, userProfile) with
     {
         TimeoutSeconds = 2,
@@ -2935,8 +2935,8 @@ if (targetInputCaptureVersion is not ("1" or "2"))
         throw new InvalidOperationException("AppContainer timeout or cleanup failed: " + string.Join(" | ", timeout.Diagnostics));
     Console.WriteLine("PASS AppContainer timeout terminates the job and restores profile/ACLs.");
 
-    using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
-    var cancelled = WindowsAppContainerProcessHostV1.Run(Request(lease, "appcontainer-sleep-probe", assembly,
+    using CancellationTokenSource cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
+    WindowsAppContainerProcessHostV1.Result cancelled = WindowsAppContainerProcessHostV1.Run(Request(lease, "appcontainer-sleep-probe", assembly,
         Path.Combine(output, "cancel-probe.json"), outside, port, tools, app, output, temp, localAppData, userProfile)
         with
         {
@@ -2993,7 +2993,7 @@ static bool HasPrivateSandboxAcl(string path, string expectedOwnerSid)
     SecurityIdentifier system = new(WellKnownSidType.LocalSystemSid, null);
     AuthorizationRuleCollection rules = security.GetAccessRules(includeExplicit: true, includeInherited: true,
         targetType: typeof(SecurityIdentifier));
-    var actual = rules.Cast<FileSystemAccessRule>().ToArray();
+    FileSystemAccessRule[] actual = rules.Cast<FileSystemAccessRule>().ToArray();
     return security.AreAccessRulesProtected && security.GetOwner(typeof(SecurityIdentifier)).Equals(expectedOwner) &&
         actual.Length == 2 && actual.All(rule => rule.AccessControlType == AccessControlType.Allow &&
             rule.FileSystemRights == FileSystemRights.FullControl &&
@@ -3066,7 +3066,7 @@ static int ExactFileGrantPolicyProbe()
             throw new InvalidOperationException("Current test executable path is unavailable.");
         string application = Path.Combine(read, Path.GetFileName(currentExecutable));
         File.Copy(currentExecutable, application);
-        var request = new WindowsAppContainerProcessHostV1.Request(lease,
+        WindowsAppContainerProcessHostV1.Request request = new WindowsAppContainerProcessHostV1.Request(lease,
             application, [], read, ImmutableDictionary<string, string>.Empty,
             [new(read)], [new(write), new(temp), new(local), new(profile)],
             5, 256L << 20)
@@ -3232,8 +3232,8 @@ static int Probe(string mode, string[] probeArgs)
 
 static bool IsLoopbackDenied(int port)
 {
-    using var client = new TcpClient();
-    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+    using TcpClient client = new TcpClient();
+    using CancellationTokenSource timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
     try
     {
         client.ConnectAsync(IPAddress.Loopback, port, timeout.Token).AsTask().GetAwaiter().GetResult();
@@ -3351,7 +3351,7 @@ static string FindPinnedSdkRepositoryRoot(string startDirectory)
 
 static string ResolveDotnetSdkVersion(string host, string workingDirectory)
 {
-    using var process = new Process
+    using Process process = new Process
     {
         StartInfo = new ProcessStartInfo(host, "--version")
         {
@@ -3440,7 +3440,7 @@ static bool IsOrdinaryTree(string root)
 
 static void CreateJunction(string link, string target)
 {
-    var start = new ProcessStartInfo("cmd.exe")
+    ProcessStartInfo start = new ProcessStartInfo("cmd.exe")
     {
         Arguments = "/d /c mklink /J \"" + link + "\" \"" + target + "\"",
         UseShellExecute = false,
@@ -3546,7 +3546,7 @@ static class GeneratedOutputCaptureReceiptFixtures
                 JsonSerializer.Serialize(resultRecord)
             ], new UTF8Encoding(false));
             JoinProbeJsonl(receiptPath, probeJsonlPath, executable, executableSha, generatedRoot, captureBase);
-            var cli = new ProcessStartInfo("dotnet")
+            ProcessStartInfo cli = new ProcessStartInfo("dotnet")
             {
                 UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
                 CreateNoWindow = true
@@ -3626,7 +3626,7 @@ static class GeneratedOutputCaptureReceiptFixtures
             throw new InvalidDataException("Generated-output receipt does not join the exact pinned Csc launch and response.");
 
         JsonElement[] rows = receipt.GetProperty("files").EnumerateArray().ToArray();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         long totalBytes = 0;
         foreach (JsonElement row in rows)
         {

@@ -35,7 +35,7 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
         if (value is not IBinaryOperation { IsLifted: false, OperatorMethod: null } op) return null;
         if (op.OperatorKind is not (BinaryOperatorKind.LessThan or BinaryOperatorKind.LessThanOrEqual or
             BinaryOperatorKind.GreaterThan or BinaryOperatorKind.GreaterThanOrEqual)) return null;
-        var (left, right) = op.OperatorKind is BinaryOperatorKind.GreaterThan or BinaryOperatorKind.GreaterThanOrEqual
+        (IOperation? left, IOperation? right) = op.OperatorKind is BinaryOperatorKind.GreaterThan or BinaryOperatorKind.GreaterThanOrEqual
             ? (op.RightOperand, op.LeftOperand) : (op.LeftOperand, op.RightOperand);
         bool inclusive = op.OperatorKind is BinaryOperatorKind.LessThanOrEqual or BinaryOperatorKind.GreaterThanOrEqual;
         // A decreasing address needs a proved nonnegative floor. Dynamic signed
@@ -79,8 +79,8 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
         mask = 0;
         if (value is not IBinaryOperation { OperatorKind: BinaryOperatorKind.And,
             OperatorMethod: null, IsLifted: false, Type.SpecialType: SpecialType.System_Int32 } andOp) return false;
-        var source = andOp.LeftOperand;
-        var literal = andOp.RightOperand;
+        IOperation source = andOp.LeftOperand;
+        IOperation literal = andOp.RightOperand;
         if (source.ConstantValue.HasValue) (source, literal) = (literal, source);
         if (literal.ConstantValue is not { HasValue: true, Value: int n } || n < 0 ||
             source is not (IParameterReferenceOperation { Parameter: { RefKind: RefKind.None,
@@ -114,12 +114,12 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
         if (Comparison(conditionBlock.BranchValue) is not { } comparison) return -1;
         // Roslyn stores branch and return expressions outside BasicBlock.Operations.
         // A write there cannot be a standalone latch step or a preheader definition.
-        var branchWrites = new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
-        foreach (var block in blocks)
+        HashSet<ILocalSymbol> branchWrites = new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
+        foreach (BasicBlock block in blocks)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (block.BranchValue is not { } branch) continue;
-            foreach (var operation in branch.DescendantsAndSelf())
+            foreach (IOperation operation in branch.DescendantsAndSelf())
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (StepTarget(operation) is { } target) branchWrites.Add(target.Local);
@@ -127,12 +127,12 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
         }
         if (comparison.Counter is ILocalReferenceOperation counter && branchWrites.Contains(counter.Local))
             return -1;
-        var limit = comparison.Limit;
+        IOperation limit = comparison.Limit;
         // Follow unique reaching definitions on the single-entry prefix only.
         // This is a source-side candidate. Derive independently proves every
         // incoming SSA edge (including the backedge) before materialization.
-        var prefix = conditionBlock.Predecessors.Where(p => p.Source.Ordinal < conditionBlock.Ordinal).ToArray();
-        var visitedLimits = new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
+        ControlFlowBranch[] prefix = conditionBlock.Predecessors.Where(p => p.Source.Ordinal < conditionBlock.Ordinal).ToArray();
+        HashSet<ILocalSymbol> visitedLimits = new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
         while (limit is ILocalReferenceOperation { Local: { RefKind: RefKind.None,
                    Type.SpecialType: SpecialType.System_Int32 } local } && visitedLimits.Add(local))
         {
@@ -145,7 +145,7 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                     SymbolEqualityComparer.Default.Equals(update.Local, local) ||
                 op is IIncrementOrDecrementOperation { Target: ILocalReferenceOperation step } &&
                     SymbolEqualityComparer.Default.Equals(step.Local, local)))) return -1;
-            var definitions = blocks.SelectMany(b => b.Operations.SelectMany(op => op.DescendantsAndSelf())
+            (BasicBlock Block, IOperation Value)[] definitions = blocks.SelectMany(b => b.Operations.SelectMany(op => op.DescendantsAndSelf())
                 .OfType<ISimpleAssignmentOperation>()
                 .Where(a => a is { IsRef: false, Target: ILocalReferenceOperation target } &&
                     SymbolEqualityComparer.Default.Equals(target.Local, local))
@@ -154,15 +154,15 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
             // All paths reaching the loop must pass through the definition.
             // The only permitted cycle is the separately checked latch.
             if (prefix.Length != 1) return -1;
-            var pending = new Stack<BasicBlock>();
+            Stack<BasicBlock> pending = new Stack<BasicBlock>();
             pending.Push(prefix[0].Source);
-            var visited = new HashSet<BasicBlock>();
-            while (pending.TryPop(out var current))
+            HashSet<BasicBlock> visited = new HashSet<BasicBlock>();
+            while (pending.TryPop(out BasicBlock? current))
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (current == definition.Block || !visited.Add(current)) continue;
                 if (current.Predecessors.IsEmpty) return -1;
-                foreach (var edge in current.Predecessors)
+                foreach (ControlFlowBranch edge in current.Predecessors)
                 {
                     if (edge.Source.Ordinal >= current.Ordinal) return -1;
                     pending.Push(edge.Source);
@@ -195,8 +195,8 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
             BasicBlock[] blocks = graph.Blocks.Where(b => b.Kind == BasicBlockKind.Block).OrderBy(b => b.Ordinal).ToArray();
             if (blocks.Length is < 1 or > 64 || graph.Blocks.Any(b => b.Kind is not (BasicBlockKind.Entry or BasicBlockKind.Exit or BasicBlockKind.Block)))
             { refusal = "CFG exceeds the transaction BIR block limit or contains unsupported regions."; return null; }
-            var blockSet = blocks.ToHashSet();
-            var backEdges = new List<(BasicBlock Source, BasicBlock Target)>();
+            HashSet<BasicBlock> blockSet = blocks.ToHashSet();
+            List<(BasicBlock Source, BasicBlock Target)> backEdges = new List<(BasicBlock Source, BasicBlock Target)>();
             foreach (BasicBlock b in blocks)
             foreach (ControlFlowBranch? edge in new[] { b.FallThroughSuccessor, b.ConditionalSuccessor })
                 if (edge?.Destination is { } target && blockSet.Contains(target) && target.Ordinal <= b.Ordinal)
@@ -214,11 +214,11 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
             { refusal = "CFG entry does not target an executable block."; return null; }
             string MemoryId(int ordinal) => ordinal == entry &&
                 !regions[0].Report.Blocks.Any(b => b.Id == $"b{ordinal}") ? "entry" : $"b{ordinal}";
-            var allSteps = new List<IOperation>();
-            var headers = new Dictionary<string, string[]>(StringComparer.Ordinal);
-            var counters = new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
+            List<IOperation> allSteps = new List<IOperation>();
+            Dictionary<string, string[]> headers = new Dictionary<string, string[]>(StringComparer.Ordinal);
+            HashSet<ILocalSymbol> counters = new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
             long segments = 1;
-            foreach (var group in backEdges.GroupBy(e => e.Target).OrderBy(g => g.Key.Ordinal))
+            foreach (IGrouping<BasicBlock, (BasicBlock Source, BasicBlock Target)>? group in backEdges.GroupBy(e => e.Target).OrderBy(g => g.Key.Ordinal))
             {
                 BasicBlock conditionBlock = group.Key;
                 if (Comparison(conditionBlock.BranchValue) is not { Counter: ILocalReferenceOperation counter })
@@ -264,13 +264,13 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                         SymbolEqualityComparer.Default.Equals(incremented.Local, inductionSymbol)) &&
                     !(group.Any(e => e.Source == b) && AtStep(op)))))
                 { refusal = "Induction local has an unsupported or additional mutation."; return null; }
-                var steps = group.Select(e => e.Source.Operations.SelectMany(Flatten).Where(AtStep).ToArray()).ToArray();
+                IOperation[][] steps = group.Select(e => e.Source.Operations.SelectMany(Flatten).Where(AtStep).ToArray()).ToArray();
                 if (steps.Any(row => row.Length != 1) ||
                     steps.Select(row => SignedStride(row[0], inductionSymbol)).Distinct().Count() != 1)
                 { refusal = "Each latch must perform the same standalone induction step."; return null; }
-                var step = steps[0][0];
+                IOperation step = steps[0][0];
                 int start = InitialValue(preheaders[0].Source.Operations.SelectMany(Flatten).Single(IsInitializer));
-                var comparison = Comparison(conditionBlock.BranchValue)!.Value;
+                (IOperation Counter, IOperation Limit, bool Inclusive, bool Descending) comparison = Comparison(conditionBlock.BranchValue)!.Value;
                 int stride = SignedStride(step, inductionSymbol);
                 if ((stride < 0) != comparison.Descending)
                 { refusal = "Induction step does not progress towards the proved limit."; return null; }
@@ -290,7 +290,7 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
             int bound = (int)segments - 1;
             if (!ValidateRegions(graph, method, regions, entry, headers,
                     cancellationToken, memoryBackings, out refusal)) return null;
-            var result = ImmutableArray.CreateBuilder<TransactionBlock>(blocks.Length);
+            ImmutableArray<TransactionBlock>.Builder result = ImmutableArray.CreateBuilder<TransactionBlock>(blocks.Length);
             foreach (BasicBlock b in blocks)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -317,9 +317,9 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
         CancellationToken cancellationToken, IReadOnlyDictionary<int, int>? memoryBackings, out string? refusal)
     {
         refusal = null;
-        var parameters = new HashSet<IParameterSymbol>(SymbolEqualityComparer.Default);
-        var ordinals = new HashSet<int>();
-        var regionIds = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<IParameterSymbol> parameters = new HashSet<IParameterSymbol>(SymbolEqualityComparer.Default);
+        HashSet<int> ordinals = new HashSet<int>();
+        HashSet<string> regionIds = new HashSet<string>(StringComparer.Ordinal);
         string? symbolDigest = null;
         int[] memoryOrdinals = method.Parameters.Where(parameter => parameter.Type is IArrayTypeSymbol
             { IsSZArray: true, ElementType.SpecialType: SpecialType.System_Byte }).Select(parameter => parameter.Ordinal).ToArray();
@@ -356,11 +356,11 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
             if (first is null || first.Kind != BasicBlockKind.Block)
             { refusal = "CFG has no executable entry for memory topology validation."; return false; }
             bool explicitEntry = first.Predecessors.Length > 1;
-            var ids = sourceBlocks.ToDictionary(b => b, b => !explicitEntry && ReferenceEquals(b, first)
+            Dictionary<BasicBlock, string> ids = sourceBlocks.ToDictionary(b => b, b => !explicitEntry && ReferenceEquals(b, first)
                 ? "entry" : "b" + b.Ordinal.ToString(System.Globalization.CultureInfo.InvariantCulture));
-            var expectedPred = ids.Values.ToDictionary(id => id, _ => new HashSet<string>(StringComparer.Ordinal), StringComparer.Ordinal);
-            var expectedSucc = ids.Values.ToDictionary(id => id, _ => new HashSet<string>(StringComparer.Ordinal), StringComparer.Ordinal);
-            var exits = new HashSet<BasicBlock>();
+            Dictionary<string, HashSet<string>> expectedPred = ids.Values.ToDictionary(id => id, _ => new HashSet<string>(StringComparer.Ordinal), StringComparer.Ordinal);
+            Dictionary<string, HashSet<string>> expectedSucc = ids.Values.ToDictionary(id => id, _ => new HashSet<string>(StringComparer.Ordinal), StringComparer.Ordinal);
+            HashSet<BasicBlock> exits = new HashSet<BasicBlock>();
             foreach (BasicBlock block in sourceBlocks)
             foreach (ControlFlowBranch? edge in new[] { block.FallThroughSuccessor, block.ConditionalSuccessor })
             {
@@ -396,7 +396,7 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                 foreach (BasicBlock block in exits.Where(b => expectedSucc[ids[b]].Count != 0))
                     expectedSucc[ids[block]].Add("exit");
             }
-            var reportBlocks = report.Blocks.ToDictionary(b => b.Id, StringComparer.Ordinal);
+            Dictionary<string, HwMemoryEffectBlockV1> reportBlocks = report.Blocks.ToDictionary(b => b.Id, StringComparer.Ordinal);
             if (reportBlocks.Count != report.Blocks.Count || reportBlocks.Count != expectedPred.Count ||
                 expectedPred.Keys.Any(id => !reportBlocks.ContainsKey(id)) ||
                 expectedPred.Any(pair => !reportBlocks[pair.Key].Predecessors.ToHashSet(StringComparer.Ordinal).SetEquals(pair.Value)) ||
@@ -405,7 +405,7 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                 !report.Analysis.ExitVersions.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(expectedPred.Keys))
             { refusal = "Memory SSA topology does not exactly match the Roslyn CFG, including synthetic entry and exit blocks."; return false; }
 
-            var phis = report.Analysis.Phis.ToDictionary(phi => phi.BlockId, StringComparer.Ordinal);
+            Dictionary<string, HwMemoryVersionPhiV1> phis = report.Analysis.Phis.ToDictionary(phi => phi.BlockId, StringComparer.Ordinal);
             if (phis.Count != report.Analysis.Phis.Count || phis.Values.Any(phi => !reportBlocks.ContainsKey(phi.BlockId)))
             { refusal = "Memory SSA contains duplicate or orphan phi nodes."; return false; }
             foreach (string id in expectedPred.Keys)
@@ -417,9 +417,9 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                 bool needsPhi = isLoopHeader || incomingVersions.Length > 1;
                 if (needsPhi)
                 {
-                    if (!phis.TryGetValue(id, out var phi) ||
+                    if (!phis.TryGetValue(id, out HwMemoryVersionPhiV1? phi) ||
                         !phi.IncomingByPredecessor.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(preds) ||
-                        phi.IncomingByPredecessor.Any(pair => !report.Analysis.ExitVersions.TryGetValue(pair.Key, out var actual) || actual != pair.Value) ||
+                        phi.IncomingByPredecessor.Any(pair => !report.Analysis.ExitVersions.TryGetValue(pair.Key, out string? actual) || actual != pair.Value) ||
                         !StringComparer.Ordinal.Equals(report.Analysis.EntryVersions[id], phi.Id))
                     { refusal = "A memory join phi does not bind exactly every predecessor's actual exit version."; return false; }
                 }
@@ -434,16 +434,16 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                 phis.Values.Any(phi => phi.Id != "mem_phi_" + phi.BlockId))
             { refusal = "Memory SSA has an invalid initial or phi version."; return false; }
 
-            var versionsByAccess = report.Analysis.Accesses.ToDictionary(access => access.AccessId, StringComparer.Ordinal);
-            foreach (var block in report.Blocks)
+            Dictionary<string, HwMemorySsaAccessV1> versionsByAccess = report.Analysis.Accesses.ToDictionary(access => access.AccessId, StringComparer.Ordinal);
+            foreach (HwMemoryEffectBlockV1 block in report.Blocks)
             {
                 string current = report.Analysis.EntryVersions[block.Id];
-                foreach (var effect in block.Accesses.OrderBy(effect => effect.SequenceOrder))
+                foreach (HwMemoryAccessV1? effect in block.Accesses.OrderBy(effect => effect.SequenceOrder))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     bool write = effect.Kind == HwMemoryAccessKind.Write;
                     string next = write ? "mem_write_" + effect.Id : current;
-                    if (!versionsByAccess.Remove(effect.Id, out var access) ||
+                    if (!versionsByAccess.Remove(effect.Id, out HwMemorySsaAccessV1? access) ||
                         access.BlockId != block.Id || access.VersionBefore != current || access.VersionAfter != next ||
                         access.ObservedVersion != (write ? null : current))
                     { refusal = "Memory SSA access versions do not match the ordered effects."; return false; }
@@ -454,12 +454,12 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
             }
             if (versionsByAccess.Count != 0)
             { refusal = "Memory SSA contains unbound effects."; return false; }
-            foreach (var (headerId, latchIds) in headers)
-            if (!expectedPred.TryGetValue(headerId, out var headerPreds) ||
-                !phis.TryGetValue(headerId, out var loopPhi) ||
+            foreach ((string? headerId, string[]? latchIds) in headers)
+            if (!expectedPred.TryGetValue(headerId, out HashSet<string>? headerPreds) ||
+                !phis.TryGetValue(headerId, out HwMemoryVersionPhiV1? loopPhi) ||
                 latchIds.Any(latch => !headerPreds.Contains(latch) ||
-                    !loopPhi.IncomingByPredecessor.TryGetValue(latch, out var incoming) ||
-                    !report.Analysis.ExitVersions.TryGetValue(latch, out var version) || incoming != version))
+                    !loopPhi.IncomingByPredecessor.TryGetValue(latch, out string? incoming) ||
+                    !report.Analysis.ExitVersions.TryGetValue(latch, out string? version) || incoming != version))
             { refusal = "Loop header phi does not bind every exact latch exit version."; return false; }
         }
         return true;

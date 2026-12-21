@@ -1,4 +1,5 @@
 using CircuitWeave.Contracts;
+using CircuitWeave.Frontend;
 using CircuitWeave.HWIR;
 
 namespace CircuitWeave.Orchestration;
@@ -12,20 +13,20 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
     {
         ArgumentNullException.ThrowIfNull(candidates);
         // Freeze costs before comparing: callers may supply mutable lists.
-        var inventory = new List<(string Selection, IReadOnlyList<int> Costs)>();
-        foreach (var row in candidates)
+        List<(string Selection, IReadOnlyList<int> Costs)> inventory = new List<(string Selection, IReadOnlyList<int> Costs)>();
+        foreach ((string Selection, IReadOnlyList<int> Costs) row in candidates)
         {
             if (inventory.Count >= RamCapacitySearch.MaximumPairs + RamExplorationCapabilities.Current.BaseSelections.Length || row.Costs is null ||
                 row.Costs.Count is < 1 or > 32)
                 throw new ArgumentException("Pareto inventory exceeds its bounds or has no costs.", nameof(candidates));
-            var costs = row.Costs.Take(33).ToArray();
+            int[] costs = row.Costs.Take(33).ToArray();
             if (costs.Length != row.Costs.Count || costs.Length is < 1 or > 32)
                 throw new ArgumentException("Inconsistent Pareto cost dimensions.", nameof(candidates));
             if (costs.Any(cost => cost < 0))
                 throw new ArgumentException("Structural costs must be nonnegative.", nameof(candidates));
             inventory.Add((row.Selection, costs));
         }
-        var rows = inventory.ToArray();
+        (string Selection, IReadOnlyList<int> Costs)[] rows = inventory.ToArray();
         if (rows.Any(row => string.IsNullOrWhiteSpace(row.Selection) || row.Costs is null) ||
             rows.Select(row => row.Selection).Distinct(StringComparer.Ordinal).Count() != rows.Length ||
             rows.Select(row => row.Costs.Count).Distinct().Count() > 1)
@@ -51,8 +52,8 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
     internal static IReadOnlyList<T> Frontier<T>(IEnumerable<T> rows, Func<T, T, bool> dominates,
         CancellationToken token)
     {
-        var frontier = new List<T>();
-        foreach (var row in rows)
+        List<T> frontier = new List<T>();
+        foreach (T? row in rows)
         {
             token.ThrowIfCancellationRequested();
             if (frontier.Any(other => dominates(other, row))) continue;
@@ -81,7 +82,7 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
         if (!plan.TryReservations(out _) || !plan.MatchesChannelPolicy() || plan.Banks.IsDefaultOrEmpty ||
             !Matches(module, plan.Opcode, out int units, out int muxes) || units != plan.Units.Length)
             return false;
-        var nodes = module.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
+        Dictionary<string, HwNode> nodes = module.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
         int phases = plan.PhysicalPhaseCount() + 1;
         if (nodes.Keys.Count(id => id.StartsWith("cw_pc_", StringComparison.Ordinal)) != phases)
             return false;
@@ -92,20 +93,20 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
 
         if (plan.MemorySchedule is { } ports)
         {
-            var reads = ports.Accesses.Where(a => a.OutputVersion is null).ToArray();
+            RamScheduledMemoryAccess[] reads = ports.Accesses.Where(a => a.OutputVersion is null).ToArray();
             if (nodes.Keys.Count(id => id.StartsWith("cw_read_", StringComparison.Ordinal)) != reads.Length) return false;
-            foreach (var read in reads)
+            foreach (RamScheduledMemoryAccess? read in reads)
                 if (nodes.GetValueOrDefault(read.ReadRegister()) is not HwRegisterNode capture ||
                     capture.Type != new HwBitVectorType(8) || capture.Reset?.Value != "00000000" ||
                     nodes.GetValueOrDefault(capture.NextValue) is not HwMuxNode hold ||
                     hold.WhenFalse != capture.Id || hold.Condition != $"cw_pc_{plan.LaunchPhase(read.Phase) + read.Cycle}")
                     return false;
         }
-        var targets = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> targets = new HashSet<string>(StringComparer.Ordinal);
         long cells = 0;
         for (int ordinal = 0; ordinal < plan.Banks.Length; ordinal++)
         {
-            var bank = plan.Banks[ordinal];
+            RamRegisterBank? bank = plan.Banks[ordinal];
             if (bank is null || bank.Ordinal != ordinal || bank.Elements <= 0 ||
                 string.IsNullOrWhiteSpace(bank.Target) || !targets.Add(bank.Target))
                 return false;
@@ -120,7 +121,7 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
             return false;
         for (int lane = 0; lane < plan.Units.Length; lane++)
         {
-            var unit = plan.Units[lane];
+            RamSharedUnit unit = plan.Units[lane];
             string prefix = plan.Units.Length == 1 ? "cw_ram_share_operand_" : $"cw_ram_share_operand_{lane}_";
             if (unit.Uses.IsDefaultOrEmpty ||
                 unit.Id != (lane == 0 ? "cw_ram_shared_fu" : $"cw_ram_shared_fu_{lane}") ||
@@ -129,7 +130,7 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
                 if (unit.Uses[depth].LeftMux != $"{prefix}0_{depth}" ||
                     unit.Uses[depth].RightMux != $"{prefix}1_{depth}") return false;
         }
-        foreach (var unit in plan.Units)
+        foreach (RamSharedUnit unit in plan.Units)
         {
             if (unit.Uses.IsDefault || unit.Uses.Length < (unit.Timing is null ? 2 : 1) ||
                 nodes.GetValueOrDefault(unit.Id) is not HwOperationNode op ||
@@ -166,7 +167,7 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
             else if (unit.Timing is not null) return false;
             for (int i = 1; i < unit.Uses.Length; i++)
             {
-                var use = unit.Uses[i];
+                RamUnitUse use = unit.Uses[i];
                 if (use.LeftMux is null || use.RightMux is null ||
                     nodes.GetValueOrDefault(use.LeftMux) is not HwMuxNode left ||
                     nodes.GetValueOrDefault(use.RightMux) is not HwMuxNode right ||
@@ -185,7 +186,7 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
         HwOperationNode multiply, HwRegisterNode result)
     {
         string prefix = unit.StagePrefix() + "_";
-        var bits = multiply.ResultType;
+        HwBitVectorType bits = multiply.ResultType;
 
         int half = bits.Width / 2;
         bool Operation(string id, string opcode, HwBitVectorType type, params string[] inputs) =>
@@ -242,7 +243,7 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
     internal static bool Matches(HwModule module, string? opcode, out int units, out int muxes)
     {
         const string unit = "cw_ram_shared_fu", operand = "cw_ram_share_operand_";
-        var nodes = module.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
+        Dictionary<string, HwNode> nodes = module.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
         units = nodes.Keys.Count(id => id == unit || id.StartsWith(unit + "_", StringComparison.Ordinal));
         muxes = nodes.Keys.Count(id => id.StartsWith(operand, StringComparison.Ordinal));
         bool sized = CircuitWeave.Frontend.RamAllocationPlan.TryChannelCounts(opcode, out int add, out int mul);
@@ -257,7 +258,7 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
             if (nodes.GetValueOrDefault(id) is not HwOperationNode op || (sized || (registered ?? opcode) == "add,mul" ? op.Opcode is not ("add" or "mul") : op.Opcode != (opcode == "mul3" ? "mul" : registered ?? opcode)) ||
                 op.Overflow != HwOverflowMode.Wrap || op.Faults != HwFaultSemantics.None ||
                 op.Operands is not [var left, var right]) return false;
-            var steeringType = op.ResultType;
+            HwBitVectorType steeringType = op.ResultType;
             if (registered is not null)
             {
                 string Source(string wire) => nodes.GetValueOrDefault(wire) is HwRegisterNode reg &&
@@ -285,7 +286,7 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
                 right = OperandRoot("rhs");
             }
             string prefix = units == 1 ? operand : $"{operand}{i}_";
-            var phases = new HashSet<string>(StringComparer.Ordinal);
+            HashSet<string> phases = new HashSet<string>(StringComparer.Ordinal);
             // Single-use registered lanes sample both operands directly. Their
             // launch guard is one PC register, never a shared-lane OR reduction.
             if ((registered is not null || opcode == "mul3") &&

@@ -45,20 +45,20 @@ public sealed record RamArchitectureIntent(ImmutableArray<RamStagedPolicy> Polic
             ((long)capacities.MulMax - capacities.MulMin + 1);
         if ((pairs + registered.Length) * (ports.Length + 1L) + ports.Length > RamCapacitySearch.MaximumPairs)
             throw new InvalidDataException("Joint resource search exceeds the policy budget.");
-        var channels = ImmutableArray.CreateBuilder<RamChannelCapacity>();
+        ImmutableArray<RamChannelCapacity>.Builder channels = ImmutableArray.CreateBuilder<RamChannelCapacity>();
         for (long add = capacities.AddMin; add <= capacities.AddMax; add++)
             for (long mul = capacities.MulMin; mul <= capacities.MulMax; mul++)
                 channels.Add(new((int)add, (int)mul));
-        var staged = ImmutableArray.CreateBuilder<RamStagedPolicy>();
-        foreach (var op in registered.Order()) staged.Add(new(null, op));
-        foreach (var policy in ports.OrderBy(p => p.WritePorts))
+        ImmutableArray<RamStagedPolicy>.Builder staged = ImmutableArray.CreateBuilder<RamStagedPolicy>();
+        foreach (RamRegisteredOperations op in registered.Order()) staged.Add(new(null, op));
+        foreach (RamMemoryPortPolicy? policy in ports.OrderBy(p => p.WritePorts))
         {
             staged.Add(new(policy, RamRegisteredOperations.None));
-            foreach (var op in registered.Order()) staged.Add(new(policy, op));
-            foreach (var pair in channels)
+            foreach (RamRegisteredOperations op in registered.Order()) staged.Add(new(policy, op));
+            foreach (RamChannelCapacity pair in channels)
                 staged.Add(new(policy, RamRegisteredOperations.None, pair.Add, pair.Mul));
         }
-        var result = new RamArchitectureIntent(staged.ToImmutable(), channels.ToImmutable(), budget,
+        RamArchitectureIntent result = new RamArchitectureIntent(staged.ToImmutable(), channels.ToImmutable(), budget,
             maximumEnabledEdges, maximumInitiationInterval);
         _ = result.Selections();
         return result;
@@ -68,9 +68,9 @@ public sealed record RamArchitectureIntent(ImmutableArray<RamStagedPolicy> Polic
     {
         if (selections.Count is < 1 or > RamCapacitySearch.MaximumPairs)
             throw new InvalidDataException("Invalid RAM selection count.");
-        var staged = ImmutableArray.CreateBuilder<RamStagedPolicy>();
-        var channels = ImmutableArray.CreateBuilder<RamChannelCapacity>();
-        foreach (var selection in selections)
+        ImmutableArray<RamStagedPolicy>.Builder staged = ImmutableArray.CreateBuilder<RamStagedPolicy>();
+        ImmutableArray<RamChannelCapacity>.Builder channels = ImmutableArray.CreateBuilder<RamChannelCapacity>();
+        foreach (string? selection in selections)
         {
             if (selection is null || selection.StartsWith("v2-", StringComparison.Ordinal))
                 throw new InvalidDataException("Expected a v3 channel pair or staged policy.");
@@ -78,7 +78,7 @@ public sealed record RamArchitectureIntent(ImmutableArray<RamStagedPolicy> Polic
             else if (RamAllocationPlan.TryChannelCounts(selection, out int add, out int mul)) channels.Add(new(add, mul));
             else throw new InvalidDataException("Unsupported RAM architecture policy.");
         }
-        var intent = new RamArchitectureIntent(staged.ToImmutable(), channels.ToImmutable(), budget);
+        RamArchitectureIntent intent = new RamArchitectureIntent(staged.ToImmutable(), channels.ToImmutable(), budget);
         _ = intent.Selections();
         return intent;
     }
@@ -86,8 +86,8 @@ public sealed record RamArchitectureIntent(ImmutableArray<RamStagedPolicy> Polic
     /// <summary>Digest of the validated, ordered search constraints.</summary>
     public string IntentSha256()
     {
-        var selections = Selections();
-        var bytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
+        ImmutableArray<string> selections = Selections();
+        byte[] bytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new
         {
             schema = "circuitweave.ram-parent-intent/v1",
             executionModel = ExecutionModel,

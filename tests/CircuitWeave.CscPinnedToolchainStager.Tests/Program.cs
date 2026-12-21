@@ -46,14 +46,14 @@ File.WriteAllBytes(Path.Combine(sourceRoot, "dotnet.exe"), hostBytes);
 Directory.CreateDirectory(Path.Combine(sourceRoot, "shared", "runtime"));
 File.WriteAllBytes(Path.Combine(sourceRoot, "shared", "runtime", "coreclr.dll"), runtimeBytes);
 
-var rows = new[]
+CscPinnedToolchainStagerV1.ToolchainFile[] rows = new[]
 {
     Row("host", "dotnet.exe", "dotnet.exe", hostBytes),
     Row("runtime", "shared/runtime/coreclr.dll", "shared/Microsoft.NETCore.App/11.0.0/coreclr.dll", runtimeBytes)
 };
 byte[] manifestBytes = SerializeManifest(rows);
 string manifestSha = Sha(manifestBytes);
-var first = CscPinnedToolchainStagerV1.Stage(Request(manifestBytes, manifestSha, sourceRoot, sandboxRoot, firstDestination));
+CscPinnedToolchainStagerV1.Result first = CscPinnedToolchainStagerV1.Stage(Request(manifestBytes, manifestSha, sourceRoot, sandboxRoot, firstDestination));
 Console.WriteLine("FIRST_RESULT " + JsonSerializer.Serialize(first));
 Must(first.Status == "CandidateOnly" && first.FileCount == rows.Length &&
     first.TotalBytes == hostBytes.Length + runtimeBytes.Length &&
@@ -64,7 +64,7 @@ Must(File.ReadAllBytes(Path.Combine(firstDestination, "dotnet.exe")).SequenceEqu
     File.ReadAllBytes(Path.Combine(firstDestination, "shared", "Microsoft.NETCore.App", "11.0.0", "coreclr.dll"))
         .SequenceEqual(runtimeBytes), "manifest staging paths preserve pinned bytes");
 
-var second = CscPinnedToolchainStagerV1.Stage(Request(manifestBytes, manifestSha, sourceRoot, sandboxRoot, secondDestination));
+CscPinnedToolchainStagerV1.Result second = CscPinnedToolchainStagerV1.Stage(Request(manifestBytes, manifestSha, sourceRoot, sandboxRoot, secondDestination));
 Must(second.Status == "CandidateOnly" &&
     CscPinnedToolchainStagerV1.SerializeReceipt(first).SequenceEqual(CscPinnedToolchainStagerV1.SerializeReceipt(second)) &&
     CscPinnedToolchainStagerV1.SerializeReceipt(first).SequenceEqual(CscPinnedToolchainStagerV1.SerializeReceipt(first)),
@@ -73,7 +73,7 @@ Must(second.Status == "CandidateOnly" &&
 string alteredDestination = Path.Combine(sandboxRoot, "altered-pin");
 Directory.CreateDirectory(alteredDestination);
 byte[] alteredPinManifest = SerializeManifest([rows[0] with { Sha256 = new string('0', 64) }]);
-var alteredPin = CscPinnedToolchainStagerV1.Stage(Request(alteredPinManifest, Sha(alteredPinManifest),
+CscPinnedToolchainStagerV1.Result alteredPin = CscPinnedToolchainStagerV1.Stage(Request(alteredPinManifest, Sha(alteredPinManifest),
     sourceRoot, sandboxRoot, alteredDestination));
 Must(alteredPin.Status == "Refused" && alteredPin.SourcePinsVerified == "NotPassed" &&
     !Directory.EnumerateFileSystemEntries(alteredDestination).Any(),
@@ -82,7 +82,7 @@ Must(alteredPin.Status == "Refused" && alteredPin.SourcePinsVerified == "NotPass
 string missingDestination = Path.Combine(sandboxRoot, "missing-source");
 Directory.CreateDirectory(missingDestination);
 byte[] missingManifest = SerializeManifest([Row("host", "missing.dll", "missing.dll", hostBytes)]);
-var missing = CscPinnedToolchainStagerV1.Stage(Request(missingManifest, Sha(missingManifest),
+CscPinnedToolchainStagerV1.Result missing = CscPinnedToolchainStagerV1.Stage(Request(missingManifest, Sha(missingManifest),
     sourceRoot, sandboxRoot, missingDestination));
 Must(missing.Status == "Refused" && missing.SourcePinsVerified == "NotPassed" &&
     !Directory.EnumerateFileSystemEntries(missingDestination).Any(),
@@ -91,7 +91,7 @@ Must(missing.Status == "Refused" && missing.SourcePinsVerified == "NotPassed" &&
 string duplicateDestination = Path.Combine(sandboxRoot, "duplicate-path");
 Directory.CreateDirectory(duplicateDestination);
 byte[] duplicateManifest = SerializeManifest([rows[0], rows[1] with { StageRelativePath = rows[0].StageRelativePath }]);
-var duplicate = CscPinnedToolchainStagerV1.Stage(Request(duplicateManifest, Sha(duplicateManifest),
+CscPinnedToolchainStagerV1.Result duplicate = CscPinnedToolchainStagerV1.Stage(Request(duplicateManifest, Sha(duplicateManifest),
     sourceRoot, sandboxRoot, duplicateDestination));
 Must(duplicate.Status == "Refused" && duplicate.Diagnostics.Any(message => message.Contains("duplicate", StringComparison.OrdinalIgnoreCase)),
     "duplicate destination paths are refused");
@@ -99,14 +99,14 @@ Must(duplicate.Status == "Refused" && duplicate.Diagnostics.Any(message => messa
 string escapeDestination = Path.Combine(sandboxRoot, "escape-path");
 Directory.CreateDirectory(escapeDestination);
 byte[] escapeManifest = SerializeManifest([Row("host", "dotnet.exe", "../outside.exe", hostBytes)]);
-var escape = CscPinnedToolchainStagerV1.Stage(Request(escapeManifest, Sha(escapeManifest),
+CscPinnedToolchainStagerV1.Result escape = CscPinnedToolchainStagerV1.Stage(Request(escapeManifest, Sha(escapeManifest),
     sourceRoot, sandboxRoot, escapeDestination));
 Must(escape.Status == "Refused" && !Directory.EnumerateFileSystemEntries(escapeDestination).Any(),
     "destination traversal path is refused without creating external files");
 
 string badManifestHashDestination = Path.Combine(sandboxRoot, "bad-manifest-hash");
 Directory.CreateDirectory(badManifestHashDestination);
-var badManifestHash = CscPinnedToolchainStagerV1.Stage(Request(manifestBytes, new string('a', 64),
+CscPinnedToolchainStagerV1.Result badManifestHash = CscPinnedToolchainStagerV1.Stage(Request(manifestBytes, new string('a', 64),
     sourceRoot, sandboxRoot, badManifestHashDestination));
 Must(badManifestHash.Status == "Refused" && badManifestHash.SourcePinsVerified == "NotPassed" &&
     !Directory.EnumerateFileSystemEntries(badManifestHashDestination).Any(),
@@ -115,7 +115,7 @@ Must(badManifestHash.Status == "Refused" && badManifestHash.SourcePinsVerified =
 string sourceEscapeDestination = Path.Combine(sandboxRoot, "source-escape");
 Directory.CreateDirectory(sourceEscapeDestination);
 byte[] sourceEscapeManifest = SerializeManifest([Row("host", "../dotnet.exe", "dotnet.exe", hostBytes)]);
-var sourceEscape = CscPinnedToolchainStagerV1.Stage(Request(sourceEscapeManifest, Sha(sourceEscapeManifest),
+CscPinnedToolchainStagerV1.Result sourceEscape = CscPinnedToolchainStagerV1.Stage(Request(sourceEscapeManifest, Sha(sourceEscapeManifest),
     sourceRoot, sandboxRoot, sourceEscapeDestination));
 Must(sourceEscape.Status == "Refused" && !Directory.EnumerateFileSystemEntries(sourceEscapeDestination).Any(),
     "source traversal path is refused before copy");

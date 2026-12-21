@@ -1,7 +1,9 @@
 using System.Collections.Immutable;
+using CircuitWeave.Frontend.Roslyn.Behavioral;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.FlowAnalysis;
 using Microsoft.CodeAnalysis.Operations;
+using Microsoft.CodeAnalysis.Text;
 using Behavioral = CircuitWeave.Frontend.Roslyn.Behavioral;
 
 namespace CircuitWeave.Frontend.Roslyn;
@@ -22,26 +24,26 @@ internal static class PackedStateExecutableGraph
             fieldBindings.Select(field => field.Location).Distinct().Count() != fieldBindings.Count)
             throw new InvalidOperationException("Packed state fields must have one stable formal order.");
 
-        var instructions = ImmutableArray.CreateBuilder<Behavioral.BehavioralInstruction>();
-        var initial = ImmutableDictionary.CreateBuilder<PackedStateFieldBindingV1, string>();
-        var stateVersions = new Dictionary<PackedStateFieldBindingV1, Dictionary<int, string>>();
-        var blockValues = new Dictionary<int, Dictionary<PackedStateFieldBindingV1, string>>();
-        var localExits = new Dictionary<int, Dictionary<ILocalSymbol, string>>();
-        var tableExits = new Dictionary<int, Dictionary<ILocalSymbol, IArrayCreationOperation>>();
-        var loweredWrites = new Dictionary<int, PackedStateEffectV1>();
-        var blockVersions = new Dictionary<int, Dictionary<PackedStateFieldBindingV1, int>>();
-        var blockGuards = new Dictionary<int, string?>();
-        var edgeGuards = new Dictionary<Edge, string?>();
-        var argumentValues = new Dictionary<int, string>();
+        ImmutableArray<BehavioralInstruction>.Builder instructions = ImmutableArray.CreateBuilder<Behavioral.BehavioralInstruction>();
+        ImmutableDictionary<PackedStateFieldBindingV1, string>.Builder initial = ImmutableDictionary.CreateBuilder<PackedStateFieldBindingV1, string>();
+        Dictionary<PackedStateFieldBindingV1, Dictionary<int, string>> stateVersions = new Dictionary<PackedStateFieldBindingV1, Dictionary<int, string>>();
+        Dictionary<int, Dictionary<PackedStateFieldBindingV1, string>> blockValues = new Dictionary<int, Dictionary<PackedStateFieldBindingV1, string>>();
+        Dictionary<int, Dictionary<ILocalSymbol, string>> localExits = new Dictionary<int, Dictionary<ILocalSymbol, string>>();
+        Dictionary<int, Dictionary<ILocalSymbol, IArrayCreationOperation>> tableExits = new Dictionary<int, Dictionary<ILocalSymbol, IArrayCreationOperation>>();
+        Dictionary<int, PackedStateEffectV1> loweredWrites = new Dictionary<int, PackedStateEffectV1>();
+        Dictionary<int, Dictionary<PackedStateFieldBindingV1, int>> blockVersions = new Dictionary<int, Dictionary<PackedStateFieldBindingV1, int>>();
+        Dictionary<int, string?> blockGuards = new Dictionary<int, string?>();
+        Dictionary<Edge, string?> edgeGuards = new Dictionary<Edge, string?>();
+        Dictionary<int, string> argumentValues = new Dictionary<int, string>();
         string? returnValue = null;
-        var returnType = method.ReturnsVoid ? null :
+        BehavioralScalarType? returnType = method.ReturnsVoid ? null :
             Behavioral.RoslynBehavioralScalarBuilder.ScalarType(method.ReturnType) ??
             throw new InvalidOperationException("Packed results require a built-in scalar return type.");
-        var returnValues = new Dictionary<int, string>();
-        var joins = ssa.Joins.GroupBy(join => join.Block).ToDictionary(group => group.Key, group => group.ToArray());
-        var effects = ssa.Effects.GroupBy(effect => effect.Block)
+        Dictionary<int, string> returnValues = new Dictionary<int, string>();
+        Dictionary<int, PackedStatePhiV1[]> joins = ssa.Joins.GroupBy(join => join.Block).ToDictionary(group => group.Key, group => group.ToArray());
+        Dictionary<int, PackedStateEffectV1[]> effects = ssa.Effects.GroupBy(effect => effect.Block)
             .ToDictionary(group => group.Key, group => group.OrderBy(effect => effect.Sequence).ToArray());
-        var boolean = cfg.Blocks.FirstOrDefault(block =>
+        BehavioralScalarType boolean = cfg.Blocks.FirstOrDefault(block =>
                 block.ConditionKind != ControlFlowConditionKind.None && block.BranchValue?.Type is not null)
             is { } conditional && Behavioral.RoslynBehavioralScalarBuilder.ScalarType(conditional.BranchValue!.Type)
             is { IsBoolean: true, Width: 1 } conditionType
@@ -61,16 +63,16 @@ internal static class PackedStateExecutableGraph
                 throw new InvalidOperationException("Packed executable instruction budget exceeded.");
         }
 
-        foreach (var (binding, index) in fieldBindings.Select((binding, index) => (binding, index)))
+        foreach ((PackedStateFieldBindingV1? binding, int index) in fieldBindings.Select((binding, index) => (binding, index)))
         {
             token.ThrowIfCancellationRequested();
             if (Behavioral.RoslynBehavioralScalarBuilder.ScalarType(binding.Field.Type) is not { } type)
                 throw new InvalidOperationException("Packed state input is not a supported scalar.");
             string value = $"packed.state.{binding.Location.StorageName}.0";
             // An implicit hold has no field-read syntax. Anchor it to the owning method.
-            var firstRead = ssa.Effects.FirstOrDefault(e => e.ReadValue is { Version: 0 } &&
+            PackedStateEffectV1? firstRead = ssa.Effects.FirstOrDefault(e => e.ReadValue is { Version: 0 } &&
                 e.Location == binding.Location);
-            var origin = firstRead is null ? Origin(body) : new Behavioral.BehavioralOrigin(
+            BehavioralOrigin origin = firstRead is null ? Origin(body) : new Behavioral.BehavioralOrigin(
                 body.Syntax.SyntaxTree.FilePath, firstRead.SpanStart, firstRead.ReadValue!.Source.Syntax.Span.Length);
             Reserve();
             instructions.Add(new(value, Behavioral.BehavioralOpcode.Argument, [], type, null, origin,
@@ -79,7 +81,7 @@ internal static class PackedStateExecutableGraph
             initial.Add(binding.Location, value);
             stateVersions.Add(binding.Location, new Dictionary<int, string> { [0] = value });
         }
-        foreach (var parameter in method.Parameters)
+        foreach (IParameterSymbol parameter in method.Parameters)
         {
             if (parameter.RefKind != RefKind.None ||
                 Behavioral.RoslynBehavioralScalarBuilder.ScalarType(parameter.Type) is not { } parameterType)
@@ -137,7 +139,7 @@ internal static class PackedStateExecutableGraph
             ValidateBlock(block);
             int[] predecessors = block.Predecessors.Select(edge => edge.Source.Ordinal).Distinct().ToArray();
             // All fields at a join share the same predecessor guards.
-            var incomingPathTerms = predecessors.Select(predecessor =>
+            string?[] incomingPathTerms = predecessors.Select(predecessor =>
                 Combine(Behavioral.BehavioralOpcode.BitwiseAnd, blockGuards[predecessor],
                     edgeGuards.GetValueOrDefault(new(predecessor, block.Ordinal)), block.BranchValue ?? body)).ToArray();
             if (block.Kind == BasicBlockKind.Exit && returnType is not null)
@@ -149,7 +151,7 @@ internal static class PackedStateExecutableGraph
                     throw new InvalidOperationException("Every packed exit path must return a guarded scalar value.");
                 for (int i = 0; i < predecessors.Length; i++)
                 {
-                    if (!returnValues.TryGetValue(predecessors[i], out var incoming))
+                    if (!returnValues.TryGetValue(predecessors[i], out string? incoming))
                         throw new InvalidOperationException("Missing packed result for an exit predecessor.");
                     if (returnValue is null) returnValue = incoming;
                     else if (returnValue != incoming)
@@ -157,8 +159,8 @@ internal static class PackedStateExecutableGraph
                             [incomingPathTerms[i]!, incoming, returnValue], returnType, body);
                 }
             }
-            var current = new Dictionary<PackedStateFieldBindingV1, string>();
-            var versions = new Dictionary<PackedStateFieldBindingV1, int>();
+            Dictionary<PackedStateFieldBindingV1, string> current = new Dictionary<PackedStateFieldBindingV1, string>();
+            Dictionary<PackedStateFieldBindingV1, int> versions = new Dictionary<PackedStateFieldBindingV1, int>();
             foreach (PackedStateFieldBindingV1 field in stateVersions.Keys)
             {
                 if (predecessors.Length == 0)
@@ -171,10 +173,10 @@ internal static class PackedStateExecutableGraph
                 int firstVersion = blockVersions[predecessors[0]][field];
                 string firstValue = blockValues[predecessors[0]][field];
                 int[] incomingVersions = predecessors.Select(predecessor => blockVersions[predecessor][field]).ToArray();
-                if (joins.TryGetValue(block.Ordinal, out var blockJoins) &&
+                if (joins.TryGetValue(block.Ordinal, out PackedStatePhiV1[]? blockJoins) &&
                     blockJoins.SingleOrDefault(join => join.Location == field) is { } phi)
                 {
-                    var incoming = predecessors.Select((predecessor, index) =>
+                    (string Value, string? Guard)[] incoming = predecessors.Select((predecessor, index) =>
                         (Value: blockValues[predecessor][field], Guard: incomingPathTerms[index])).ToArray();
                     if (incoming.Any(item => item.Guard is null) && incoming.Length != 1)
                         throw new InvalidOperationException("Packed state join has overlapping unconditional paths.");
@@ -215,15 +217,15 @@ internal static class PackedStateExecutableGraph
                 blockGuards.Add(block.Ordinal, path);
             }
 
-            var locals = new Dictionary<ILocalSymbol, string>(SymbolEqualityComparer.Default);
-            var tables = new Dictionary<ILocalSymbol, IArrayCreationOperation>(SymbolEqualityComparer.Default);
+            Dictionary<ILocalSymbol, string> locals = new Dictionary<ILocalSymbol, string>(SymbolEqualityComparer.Default);
+            Dictionary<ILocalSymbol, IArrayCreationOperation> tables = new Dictionary<ILocalSymbol, IArrayCreationOperation>(SymbolEqualityComparer.Default);
             if (predecessors.Length != 0)
             {
-                foreach (var (local, table) in tableExits[predecessors[0]])
-                    if (predecessors.All(p => tableExits[p].TryGetValue(local, out var incoming) &&
+                foreach ((ILocalSymbol? local, IArrayCreationOperation? table) in tableExits[predecessors[0]])
+                    if (predecessors.All(p => tableExits[p].TryGetValue(local, out IArrayCreationOperation? incoming) &&
                         ReferenceEquals(incoming, table)))
                         tables.Add(local, table);
-                foreach (var (local, first) in localExits[predecessors[0]])
+                foreach ((ILocalSymbol? local, string? first) in localExits[predecessors[0]])
                 {
                     if (predecessors.Any(p => !localExits[p].ContainsKey(local))) continue;
                     string value = first;
@@ -241,32 +243,32 @@ internal static class PackedStateExecutableGraph
                 }
             }
 
-            var writes = effects.GetValueOrDefault(block.Ordinal, [])
+            PackedStateEffectV1[] writes = effects.GetValueOrDefault(block.Ordinal, [])
                 .Where(e => e.Kind == PackedStateAccessKindV1.Write).ToArray();
-            var writeEffects = writes.Where(e => e.CallStart is null).ToDictionary(e => e.SpanStart);
-            var callWrites = writes.Where(e => e.CallStart.HasValue).ToLookup(e => e.CallStart.GetValueOrDefault());
+            Dictionary<int, PackedStateEffectV1> writeEffects = writes.Where(e => e.CallStart is null).ToDictionary(e => e.SpanStart);
+            ILookup<int, PackedStateEffectV1> callWrites = writes.Where(e => e.CallStart.HasValue).ToLookup(e => e.CallStart.GetValueOrDefault());
             int expectedCallWrites = writes.Length - writeEffects.Count;
             int committedCallWrites = 0;
-            foreach (var statement in block.Operations)
+            foreach (IOperation statement in block.Operations)
             {
-                var operation = statement is IExpressionStatementOperation expression ? expression.Operation : statement;
-                var span = operation.Syntax.Span;
-                if (stateCalls.TryGetValue((span.Start, span.Length), out var helper) &&
+                IOperation operation = statement is IExpressionStatementOperation expression ? expression.Operation : statement;
+                TextSpan span = operation.Syntax.Span;
+                if (stateCalls.TryGetValue((span.Start, span.Length), out PackedStateCall? helper) &&
                     (operation is IInvocationOperation && !helper.IsSetter ||
                      operation is ISimpleAssignmentOperation && helper.IsSetter))
                 {
                     ChargeExpansion();
-                    var arguments = new Dictionary<int, string>();
+                    Dictionary<int, string> arguments = new Dictionary<int, string>();
                     if (operation is ISimpleAssignmentOperation setter)
                     {
-                        var rhs = PackedStateSsaBuilder.LowerAssignedValue(setter.Value, current, sites,
+                        (IReadOnlyList<BehavioralInstruction> Instructions, string Result) rhs = PackedStateSsaBuilder.LowerAssignedValue(setter.Value, current, sites,
                             graphSequence++, token, locals, ownedExpressions, ChargeExpansion, tables);
                         Append(rhs.Instructions);
                         arguments.Add(0, rhs.Result);
                     }
                     else if (operation is IInvocationOperation invocation)
                     {
-                        foreach (var argument in invocation.Arguments.OrderBy(a => a.Syntax.SpanStart))
+                        foreach (IArgumentOperation? argument in invocation.Arguments.OrderBy(a => a.Syntax.SpanStart))
                         {
                             if (argument.Parameter is not { } formal ||
                                 (uint)formal.Ordinal >= helper.Method.Parameters.Length ||
@@ -277,7 +279,7 @@ internal static class PackedStateExecutableGraph
                                 Behavioral.RoslynBehavioralScalarBuilder.ScalarType(formal.Type) is not { } argumentType ||
                                 Behavioral.RoslynBehavioralScalarBuilder.ScalarType(argument.Value.Type) != argumentType)
                                 throw new InvalidOperationException("Packed helper value argument type does not match.");
-                            var rhs = PackedStateSsaBuilder.LowerAssignedValue(argument.Value, current, sites,
+                            (IReadOnlyList<BehavioralInstruction> Instructions, string Result) rhs = PackedStateSsaBuilder.LowerAssignedValue(argument.Value, current, sites,
                                 graphSequence++, token, locals, ownedExpressions, ChargeExpansion, tables);
                             Append(rhs.Instructions);
                             arguments.Add(formal.Ordinal, rhs.Result);
@@ -287,11 +289,11 @@ internal static class PackedStateExecutableGraph
                     // Alias initial state to the actual caller values. Clone all other
                     // definitions under fresh ids, preserving helper source provenance.
                     string prefix = $"packed.call.{graphSequence++}.";
-                    var remap = new Dictionary<string, string>(StringComparer.Ordinal);
-                    foreach (var (stateField, initialValue) in helper.Ssa.InitialValues)
+                    Dictionary<string, string> remap = new Dictionary<string, string>(StringComparer.Ordinal);
+                    foreach ((PackedStateFieldBindingV1? stateField, string? initialValue) in helper.Ssa.InitialValues)
                         remap.Add(initialValue, current[stateField]);
                     int definition = 0;
-                    foreach (var instruction in helper.Ssa.ExecutableInstructions)
+                    foreach (BehavioralInstruction instruction in helper.Ssa.ExecutableInstructions)
                     {
                         token.ThrowIfCancellationRequested();
                         if (instruction.Opcode == Behavioral.BehavioralOpcode.Argument)
@@ -299,7 +301,7 @@ internal static class PackedStateExecutableGraph
                             if (!remap.ContainsKey(instruction.Result))
                             {
                                 if (instruction.ArgumentOrdinal is not int ordinal ||
-                                    !arguments.TryGetValue(ordinal, out var actual))
+                                    !arguments.TryGetValue(ordinal, out string? actual))
                                     throw new InvalidOperationException("Packed helper argument is unbound.");
                                 remap.Add(instruction.Result, actual);
                             }
@@ -314,7 +316,7 @@ internal static class PackedStateExecutableGraph
                         });
                         remap.Add(instruction.Result, value);
                     }
-                    foreach (var callEffect in callWrites[span.Start])
+                    foreach (PackedStateEffectV1? callEffect in callWrites[span.Start])
                     {
                         string value = remap[helper.Ssa.ExitValues[callEffect.Location]];
                         Commit(callEffect, value, []);
@@ -339,7 +341,7 @@ internal static class PackedStateExecutableGraph
                         Behavioral.RoslynBehavioralScalarBuilder.ScalarType(local.Local.Type) is not { } type ||
                         Behavioral.RoslynBehavioralScalarBuilder.ScalarType(assignment.Value.Type) != type)
                         throw new InvalidOperationException("Local assignment requires one non-ref scalar of the exact RHS type.");
-                    var rhs = PackedStateSsaBuilder.LowerAssignedValue(assignment.Value, current, sites,
+                    (IReadOnlyList<BehavioralInstruction> Instructions, string Result) rhs = PackedStateSsaBuilder.LowerAssignedValue(assignment.Value, current, sites,
                         graphSequence++, token, locals, ownedExpressions, ChargeExpansion, tables);
                     Append(rhs.Instructions);
                     locals[local.Local] = rhs.Result;
@@ -350,7 +352,7 @@ internal static class PackedStateExecutableGraph
                 {
                     if (updated.Local.RefKind != RefKind.None || !locals.ContainsKey(updated.Local))
                         throw new InvalidOperationException("A local update requires a defined scalar value.");
-                    var rhs = PackedStateSsaBuilder.LowerAssignedValue(localUpdate, current, sites, graphSequence++, token,
+                    (IReadOnlyList<BehavioralInstruction> Instructions, string Result) rhs = PackedStateSsaBuilder.LowerAssignedValue(localUpdate, current, sites, graphSequence++, token,
                         locals, ownedExpressions, ChargeExpansion, tables);
                     Append(rhs.Instructions);
                     locals[updated.Local] = rhs.Result;
@@ -363,10 +365,10 @@ internal static class PackedStateExecutableGraph
                     _ => null
                 };
                 if (target is not (IFieldReferenceOperation or IPropertyReferenceOperation) ||
-                    !writeEffects.Remove(target.Syntax.SpanStart, out var effect) ||
+                    !writeEffects.Remove(target.Syntax.SpanStart, out PackedStateEffectV1? effect) ||
                     effect.AssignedValue is not { } assigned)
                     throw new InvalidOperationException("Expected one standalone local assignment or packed-state update.");
-                var lowered = PackedStateSsaBuilder.LowerAssignedValue(assigned.Source, current, sites,
+                (IReadOnlyList<BehavioralInstruction> Instructions, string Result) lowered = PackedStateSsaBuilder.LowerAssignedValue(assigned.Source, current, sites,
                     graphSequence++, token, locals, ownedExpressions, ChargeExpansion, tables);
                 Append(lowered.Instructions);
                 Commit(effect, lowered.Result, lowered.Instructions);
@@ -397,9 +399,9 @@ internal static class PackedStateExecutableGraph
             {
                 if (block.BranchValue is null)
                     throw new InvalidOperationException("Conditional block has no branch expression.");
-                var lowered = PackedStateSsaBuilder.LowerAssignedValue(block.BranchValue,
+                (IReadOnlyList<BehavioralInstruction> Instructions, string Result) lowered = PackedStateSsaBuilder.LowerAssignedValue(block.BranchValue,
                     current, sites, graphSequence++, token, locals, ownedExpressions, ChargeExpansion, tables);
-                var branchType = Behavioral.RoslynBehavioralScalarBuilder.ScalarType(block.BranchValue.Type);
+                BehavioralScalarType? branchType = Behavioral.RoslynBehavioralScalarBuilder.ScalarType(block.BranchValue.Type);
                 if (branchType is not { IsBoolean: true, Width: 1 } ||
                     lowered.Instructions.Count != 0 && lowered.Instructions[^1].Type != branchType)
                     throw new InvalidOperationException("Packed branch predicate did not lower to Boolean BIR.");
@@ -415,7 +417,7 @@ internal static class PackedStateExecutableGraph
                     block.FallThroughSuccessor?.Destination?.Kind != BasicBlockKind.Exit ||
                     Behavioral.RoslynBehavioralScalarBuilder.ScalarType(block.BranchValue.Type) != returnType)
                     throw new InvalidOperationException("Packed return edge does not match the declared scalar result.");
-                var returned = PackedStateSsaBuilder.LowerAssignedValue(block.BranchValue, current, sites,
+                (IReadOnlyList<BehavioralInstruction> Instructions, string Result) returned = PackedStateSsaBuilder.LowerAssignedValue(block.BranchValue, current, sites,
                     graphSequence++, token, locals, ownedExpressions, ChargeExpansion, tables);
                 Append(returned.Instructions);
                 returnValues.Add(block.Ordinal, returned.Result);
@@ -430,7 +432,7 @@ internal static class PackedStateExecutableGraph
                 if (edge?.Destination is not { } destination ||
                     edge.Semantics is not (ControlFlowBranchSemantics.Regular or ControlFlowBranchSemantics.Return))
                     return;
-                var edgeKey = new Edge(block.Ordinal, destination.Ordinal);
+                Edge edgeKey = new Edge(block.Ordinal, destination.Ordinal);
                 if (edgeGuards.ContainsKey(edgeKey)) return;
                 if (block.ConditionKind == ControlFlowConditionKind.None ||
                     block.ConditionalSuccessor?.Destination?.Ordinal ==
@@ -444,7 +446,7 @@ internal static class PackedStateExecutableGraph
 
         void Append(IEnumerable<Behavioral.BehavioralInstruction> values)
         {
-            foreach (var instruction in values)
+            foreach (BehavioralInstruction instruction in values)
             {
                 if (instruction.Opcode == Behavioral.BehavioralOpcode.Argument &&
                     instruction.ArgumentOrdinal is int ordinal)
@@ -469,7 +471,7 @@ internal static class PackedStateExecutableGraph
             }
         }
 
-        var finalValues = blockValues[cfg.Blocks[^1].Ordinal];
+        Dictionary<PackedStateFieldBindingV1, string> finalValues = blockValues[cfg.Blocks[^1].Ordinal];
         foreach (PackedStateFieldBindingV1 field in stateVersions.Keys)
             if (!finalValues.ContainsKey(field))
                 throw new InvalidOperationException("Packed transition exit is missing a field value.");
@@ -497,18 +499,18 @@ internal static class PackedStateExecutableGraph
 
         void ValidateBlock(BasicBlock block)
         {
-            foreach (var statement in block.Operations)
+            foreach (IOperation statement in block.Operations)
             {
-                var operation = statement is IExpressionStatementOperation expression ? expression.Operation : statement;
-                var span = operation.Syntax.Span;
-                bool stateCall = stateCalls.TryGetValue((span.Start, span.Length), out var call) &&
+                IOperation operation = statement is IExpressionStatementOperation expression ? expression.Operation : statement;
+                TextSpan span = operation.Syntax.Span;
+                bool stateCall = stateCalls.TryGetValue((span.Start, span.Length), out PackedStateCall? call) &&
                     (operation is IInvocationOperation && !call.IsSetter ||
                      operation is ISimpleAssignmentOperation && call.IsSetter);
                 if (!stateCall && operation is not
                     (ISimpleAssignmentOperation or ICompoundAssignmentOperation or IIncrementOrDecrementOperation))
                     throw new InvalidOperationException("Only explicit state updates are permitted as packed statements.");
             }
-            var pending = new Stack<IOperation>(block.Operations);
+            Stack<IOperation> pending = new Stack<IOperation>(block.Operations);
             while (pending.TryPop(out IOperation? operation))
             {
                 token.ThrowIfCancellationRequested();
@@ -517,7 +519,7 @@ internal static class PackedStateExecutableGraph
                     IVariableDeclarationGroupOperation or IFlowCaptureOperation or IFlowCaptureReferenceOperation or
                     IThrowOperation or IAwaitOperation or IAnonymousFunctionOperation or ILocalFunctionOperation)
                     throw new InvalidOperationException("Packed transition contains an operation outside the executable scalar profile.");
-                bool boundSetter = stateCalls.TryGetValue((operation.Syntax.SpanStart, operation.Syntax.Span.Length), out var setterCall) &&
+                bool boundSetter = stateCalls.TryGetValue((operation.Syntax.SpanStart, operation.Syntax.Span.Length), out PackedStateCall? setterCall) &&
                     setterCall.IsSetter && operation is ISimpleAssignmentOperation;
                 if (!boundSetter && operation is IAssignmentOperation assignment &&
                     assignment is not ISimpleAssignmentOperation { Target: ILocalReferenceOperation } &&
@@ -550,7 +552,7 @@ internal static class PackedStateExecutableGraph
                     if (boundSetter && operation is ISimpleAssignmentOperation setter && ReferenceEquals(child, setter.Target))
                         continue;
                     if (operation is IInvocationOperation invocation && ReferenceEquals(invocation.Instance, child) &&
-                        stateCalls.TryGetValue((invocation.Syntax.SpanStart, invocation.Syntax.Span.Length), out var bound) &&
+                        stateCalls.TryGetValue((invocation.Syntax.SpanStart, invocation.Syntax.Span.Length), out PackedStateCall? bound) &&
                         bound.HasInstanceReceiver && SymbolEqualityComparer.Default.Equals(bound.Method, invocation.TargetMethod))
                         continue;
                     if (operation is IPropertyReferenceOperation property && ReferenceEquals(property.Instance, child) &&
@@ -563,7 +565,7 @@ internal static class PackedStateExecutableGraph
             }
             if (block.BranchValue is { } branch)
             {
-                var pendingBranch = new Stack<IOperation>();
+                Stack<IOperation> pendingBranch = new Stack<IOperation>();
                 pendingBranch.Push(branch);
                 while (pendingBranch.TryPop(out IOperation? operation))
                 {

@@ -27,7 +27,7 @@ public sealed class ScheduleStageStore
         if (!Path.IsPathFullyQualified(directory) || !Directory.Exists(directory))
             throw new InvalidDataException("An existing private absolute schedule store is required.");
         this.directory = Path.GetFullPath(directory);
-        for (var parent = new DirectoryInfo(this.directory); parent is not null; parent = parent.Parent)
+        for (DirectoryInfo? parent = new DirectoryInfo(this.directory); parent is not null; parent = parent.Parent)
             if (parent.Attributes.HasFlag(FileAttributes.ReparsePoint))
                 throw new InvalidDataException("Linked schedule store directories are forbidden.");
     }
@@ -44,7 +44,7 @@ public sealed class ScheduleStageStore
         token.ThrowIfCancellationRequested();
         if (File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))
             throw new InvalidDataException("Linked stage entry.");
-        using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using FileStream input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         if (input.Length is < 1 or > MaximumBytes) throw new InvalidDataException("Schedule entry exceeds budget.");
         byte[] bytes = new byte[(int)input.Length];
         for (int offset = 0; offset < bytes.Length; offset += 65536)
@@ -59,8 +59,8 @@ public sealed class ScheduleStageStore
 
     internal ScheduleCertificate Open(string key, string bir, string problem, CancellationToken token)
     {
-        var bytes = Read(Location(key), token);
-        var entry = JsonSerializer.Deserialize<Entry>(bytes, Options);
+        byte[] bytes = Read(Location(key), token);
+        Entry? entry = JsonSerializer.Deserialize<Entry>(bytes, Options);
         if (entry is not { Schema: Schema, Certificate: { } certificate } || entry.Key != key ||
             entry.Bir != bir || certificate.ProblemDigest != problem ||
             !bytes.AsSpan().SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(entry, Options)))
@@ -76,10 +76,10 @@ public sealed class ScheduleStageStore
             key.Dependencies is not [var parent] || !CompilerStageGraph.Digest(parent))
             throw new InvalidDataException("A schedule entry requires one canonical BIR parent.");
         string path = Location(key.Digest);
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(new Entry(Schema, key.Digest,
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(new Entry(Schema, key.Digest,
             key.Dependencies.Single(), certificate), Options);
         if (bytes.Length > MaximumBytes) throw new InvalidDataException("Schedule entry exceeds budget.");
-        using var gate = CompilerStageStore.AcquireWriter(Path.Combine(directory, ".cw-schedule.lock"), token);
+        using FileStream gate = CompilerStageStore.AcquireWriter(Path.Combine(directory, ".cw-schedule.lock"), token);
         token.ThrowIfCancellationRequested();
         if (File.Exists(path))
         {
@@ -90,7 +90,7 @@ public sealed class ScheduleStageStore
         const int maximumEntries = 1024;
         long remaining = (long)maximumEntries * MaximumBytes - bytes.Length;
         int count = 0;
-        foreach (var file in new DirectoryInfo(directory).EnumerateFiles("*.cw-schedule"))
+        foreach (FileInfo file in new DirectoryInfo(directory).EnumerateFiles("*.cw-schedule"))
         {
             token.ThrowIfCancellationRequested();
             if (file.Attributes.HasFlag(FileAttributes.ReparsePoint) || file.Length is < 1 or > MaximumBytes)
@@ -108,7 +108,7 @@ public sealed class ScheduleStageStore
         bool owned = false;
         try
         {
-            using (var output = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (FileStream output = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
                 owned = true;
                 token.ThrowIfCancellationRequested();

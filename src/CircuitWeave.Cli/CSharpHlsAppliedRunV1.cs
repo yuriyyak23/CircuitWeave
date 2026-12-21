@@ -32,7 +32,7 @@ internal static class CSharpHlsAppliedRunV1
             decision.CanonicalDecision.Length is < 1 or > MaximumBytes ||
             Digest(ownedSession) != pins.SessionSha256 || Digest(decision.CanonicalDecision) != decision.PolicySha256 ||
             !Policy.TryResolveBound(ownedSession, ownedResult, mode, pins.RequestSha256, pins.SnapshotSha256,
-                expected.ProducerId, expected.SemanticProfile, out var resolution, out _) ||
+                expected.ProducerId, expected.SemanticProfile, out Policy.Resolution? resolution, out _) ||
             resolution is null || resolution.Session != expected || resolution.EffectiveMode != mode ||
             !resolution.Result.Checks.SequenceEqual(decision.Checks.Select(x => (x.Id, x.Reason, x.Outcome))) ||
             !resolution.Result.Stages.Any(stage => stage is ("Hwir", Policy.StageOutcome.Passed)) ||

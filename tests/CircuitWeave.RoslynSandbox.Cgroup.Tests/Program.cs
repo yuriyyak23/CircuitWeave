@@ -70,7 +70,7 @@ try
     byte[] attestationBytes = JsonSerializer.SerializeToUtf8Bytes(hostAttestation);
     File.WriteAllBytes(attestationPath, attestationBytes);
     string attestationSha = Convert.ToHexString(SHA256.HashData(attestationBytes)).ToLowerInvariant();
-    var loadedAttestation = CgroupV2HostBudgetAttestationLoader.LoadPinned(attestationPath,
+    (CgroupV2HostBudgetAttestation Attestation, string Sha256) loadedAttestation = CgroupV2HostBudgetAttestationLoader.LoadPinned(attestationPath,
         attestationSha, attestedHierarchy, delegatedRoot, "fixture-host", "cgroup:[12345]", now, TimeSpan.FromMinutes(1));
     Check(loadedAttestation.Sha256 == attestationSha && loadedAttestation.Attestation.CoversHiddenAncestors &&
         loadedAttestation.Attestation.ExclusiveBudget,

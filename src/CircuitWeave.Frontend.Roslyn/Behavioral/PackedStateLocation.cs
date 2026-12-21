@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
@@ -18,7 +19,7 @@ internal sealed class PackedReceiverAliases
         while (true)
         {
             if (operation is IParenthesizedOperation group) operation = group.Operand;
-            else if (operation is ILocalReferenceOperation local && values.TryGetValue(local.Local, out var value))
+            else if (operation is ILocalReferenceOperation local && values.TryGetValue(local.Local, out IOperation? value))
                 operation = value;
             else return operation;
         }
@@ -26,16 +27,16 @@ internal sealed class PackedReceiverAliases
 
     internal bool IsInitializer(IOperation operation) =>
         operation.Parent is IVariableInitializerOperation { Parent: IVariableDeclaratorOperation declaration } &&
-        values.TryGetValue(declaration.Symbol, out var value) && ReferenceEquals(operation, value);
+        values.TryGetValue(declaration.Symbol, out IOperation? value) && ReferenceEquals(operation, value);
 
     internal static PackedReceiverAliases Analyze(IEnumerable<IOperation> operations, PackedStateLayoutV1 layout,
         bool instanceRoot, CancellationToken token)
     {
-        var aliases = new PackedReceiverAliases();
+        PackedReceiverAliases aliases = new PackedReceiverAliases();
         if (!layout.NonNullSelectedPaths) return aliases;
-        foreach (var formal in layout.ReceiverFormals)
+        foreach (IParameterSymbol formal in layout.ReceiverFormals)
             aliases._receiverFormals.Add(formal);
-        foreach (var declaration in operations.OfType<IVariableDeclaratorOperation>())
+        foreach (IVariableDeclaratorOperation declaration in operations.OfType<IVariableDeclaratorOperation>())
         {
             token.ThrowIfCancellationRequested();
             if (declaration.Symbol is not { RefKind: RefKind.None, Type.TypeKind: TypeKind.Class } local ||
@@ -45,7 +46,7 @@ internal sealed class PackedReceiverAliases
                     binding, out int length, instanceRoot, aliases) && length < (binding.Path?.Count ?? 1)))
                 aliases.values.Add(local, value);
         }
-        foreach (var reference in operations.OfType<ILocalReferenceOperation>())
+        foreach (ILocalReferenceOperation reference in operations.OfType<ILocalReferenceOperation>())
         {
             token.ThrowIfCancellationRequested();
             if (!aliases.Contains(reference.Local)) continue;
@@ -70,7 +71,7 @@ internal static class PackedStateLocation
 {
     internal static IFieldSymbol? FindStorage(INamedTypeSymbol receiver, string name)
     {
-        var members = receiver.GetMembers(name);
+        ImmutableArray<ISymbol> members = receiver.GetMembers(name);
         if (members is [IFieldSymbol field] && !field.IsImplicitlyDeclared)
             return field;
         if (members is not [IPropertySymbol property] || property.IsStatic || property.IsIndexer ||
@@ -114,7 +115,7 @@ internal static class PackedStateLocation
         bool instanceRoot = false, PackedReceiverAliases? aliases = null)
     {
         binding = null;
-        foreach (var candidate in bindings)
+        foreach (PackedStateFieldBindingV1 candidate in bindings)
         {
             IReadOnlyList<IFieldSymbol> path = candidate.Path ?? [candidate.Field];
             IOperation? current = operation;
@@ -152,7 +153,7 @@ internal static class PackedStateLocation
         prefixLength = 0;
         IReadOnlyList<IFieldSymbol> path = binding.Path ?? [binding.Field];
         IOperation? current = aliases is null ? operation : aliases.Resolve(operation);
-        var reversed = new List<IFieldSymbol>();
+        List<IFieldSymbol> reversed = new List<IFieldSymbol>();
         while (current is not null && !IsRoot(current, root, instanceRoot, aliases))
         {
             IFieldSymbol? field = Storage(current);

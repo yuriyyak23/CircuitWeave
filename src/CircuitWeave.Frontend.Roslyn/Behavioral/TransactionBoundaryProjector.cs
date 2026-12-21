@@ -34,14 +34,14 @@ internal static class TransactionBoundaryProjector
         string previous, Func<IOperation, string> lower,
         Func<BehavioralOpcode, IReadOnlyList<string>, BehavioralScalarType, IOperation, BigInteger?, int?, BehavioralConversionKind?, string> emit)
     {
-        var promoted = Scalar(update.Value.Type);
+        BehavioralScalarType promoted = Scalar(update.Value.Type);
         string left = emit(BehavioralOpcode.Convert, [previous], promoted, update, null, null, BehavioralConversionKind.ZeroExtend);
         string value = emit(opcode, [left, lower(update.Value)], promoted, update, null, null, null);
         return emit(BehavioralOpcode.Convert, [value], Scalar(update.Target.Type), update, null, null, BehavioralConversionKind.Truncate);
     }
 
     internal static BehavioralOpcode? UpdateOpcode(BinaryOperatorKind kind) =>
-        BehavioralScalarOperationRules.TryGetBinaryOpcode(kind, out var opcode) &&
+        BehavioralScalarOperationRules.TryGetBinaryOpcode(kind, out BehavioralOpcode opcode) &&
         opcode is BehavioralOpcode.Add or BehavioralOpcode.Subtract or BehavioralOpcode.Multiply or
             BehavioralOpcode.BitwiseAnd or BehavioralOpcode.BitwiseOr or BehavioralOpcode.BitwiseXor
             ? opcode : null;
@@ -51,8 +51,8 @@ internal static class TransactionBoundaryProjector
         IOperation? continuationStart)
     {
         string BlockId(int ordinal) => ordinal == bir.Entry ? "entry" : $"b{ordinal.ToString(CultureInfo.InvariantCulture)}";
-        var predecessors = bir.Blocks.ToDictionary(b => b.Ordinal, _ => new SortedSet<int>());
-        foreach (var block in bir.Blocks)
+        Dictionary<int, SortedSet<int>> predecessors = bir.Blocks.ToDictionary(b => b.Ordinal, _ => new SortedSet<int>());
+        foreach (TransactionBlock block in bir.Blocks)
         {
             if (block.OnTrue is int yes) predecessors[yes].Add(block.Ordinal);
             if (block.OnFalse is int no) predecessors[no].Add(block.Ordinal);
@@ -70,20 +70,20 @@ internal static class TransactionBoundaryProjector
             }).OfType<ILocalSymbol>().Where(local => !receivers.Locations.ContainsKey(local) && !receivers.IsView(local)).Distinct<ILocalSymbol>(SymbolEqualityComparer.Default)
             .OrderBy(local => local.DeclaringSyntaxReferences.FirstOrDefault()?.Span.Start ?? int.MaxValue)
             .ToArray();
-        var slots = receivers.Slots;
+        List<TransactionLocalReceivers.Slot> slots = receivers.Slots;
         int total = locals.Length + slots.Count;
         BehavioralScalarType SlotType(int index) =>
             Scalar(index < locals.Length ? locals[index].Type : slots[index - locals.Length].Field.Type);
-        var targets = new List<BehavioralStateTarget>();
-        var reads = new List<BehavioralReadState>();
-        var commits = new List<BehavioralStateEffects>();
-        var captureTypes = new Dictionary<CaptureId, BehavioralScalarType>();
-        var captureOrder = new List<CaptureId>();
-        var captureDefinitions = bir.Blocks.ToDictionary(block => block.Ordinal, _ => new HashSet<CaptureId>());
-        foreach (var block in bir.Blocks)
-        foreach (var capture in block.Operations.SelectMany(op => op.DescendantsAndSelf()).OfType<IFlowCaptureOperation>())
+        List<BehavioralStateTarget> targets = new List<BehavioralStateTarget>();
+        List<BehavioralReadState> reads = new List<BehavioralReadState>();
+        List<BehavioralStateEffects> commits = new List<BehavioralStateEffects>();
+        Dictionary<CaptureId, BehavioralScalarType> captureTypes = new Dictionary<CaptureId, BehavioralScalarType>();
+        List<CaptureId> captureOrder = new List<CaptureId>();
+        Dictionary<int, HashSet<CaptureId>> captureDefinitions = bir.Blocks.ToDictionary(block => block.Ordinal, _ => new HashSet<CaptureId>());
+        foreach (TransactionBlock block in bir.Blocks)
+        foreach (IFlowCaptureOperation capture in block.Operations.SelectMany(op => op.DescendantsAndSelf()).OfType<IFlowCaptureOperation>())
         {
-            var type = Scalar(capture.Value.Type);
+                BehavioralScalarType type = Scalar(capture.Value.Type);
             if (captureTypes.TryAdd(capture.Id, type)) captureOrder.Add(capture.Id);
             else if (captureTypes[capture.Id] != type)
                 throw new InvalidDataException("Transaction capture definitions disagree about their type.");
@@ -91,16 +91,16 @@ internal static class TransactionBoundaryProjector
         }
         // A capture is an incoming SSA value only if every path defines it.
         // Start from the top of the must-definition lattice, with entry empty.
-        var captureInputs = bir.Blocks.ToDictionary(block => block.Ordinal, block =>
+        Dictionary<int, HashSet<CaptureId>> captureInputs = bir.Blocks.ToDictionary(block => block.Ordinal, block =>
             block.Ordinal == bir.Entry ? new HashSet<CaptureId>() : captureOrder.ToHashSet());
         bool changed;
         do
         {
             ct.ThrowIfCancellationRequested();
             changed = false;
-            foreach (var block in bir.Blocks.Where(block => block.Ordinal != bir.Entry))
+            foreach (TransactionBlock? block in bir.Blocks.Where(block => block.Ordinal != bir.Entry))
             {
-                var input = captureInputs[block.Ordinal];
+                HashSet<CaptureId> input = captureInputs[block.Ordinal];
                 int previousCount = input.Count;
                 foreach (int pred in predecessors[block.Ordinal])
                     input.RemoveWhere(id => !captureInputs[pred].Contains(id) && !captureDefinitions[pred].Contains(id));
@@ -109,19 +109,19 @@ internal static class TransactionBoundaryProjector
         } while (changed);
         string CapturePhi(int ordinal, int capture) => $"capture_{BlockId(ordinal)}_{capture}";
         string Phi(int ordinal, int local) => $"phi_{BlockId(ordinal)}_{local}";
-        var parameters = method.Parameters.Where(p => !receivers.Locations.ContainsKey(p) && !bir.Regions.Any(r =>
+        IParameterSymbol[] parameters = method.Parameters.Where(p => !receivers.Locations.ContainsKey(p) && !bir.Regions.Any(r =>
             SymbolEqualityComparer.Default.Equals(r.Parameter, receivers.Canonical(p)))).ToArray();
-        var ordinals = new Dictionary<IParameterSymbol, int>(SymbolEqualityComparer.Default);
+        Dictionary<IParameterSymbol, int> ordinals = new Dictionary<IParameterSymbol, int>(SymbolEqualityComparer.Default);
         for (int i = 0; i < parameters.Length; i++) ordinals.Add(parameters[i], i);
         if (forwardedCall is not null)
             for (int i = 0; i < parameters.Length; i++)
                 ordinals.Add(selectedRoot.Parameters[parameters[i].Ordinal], i);
-        var blocks = new List<BehavioralFunctionBodyBlock>();
-        var selectors = new List<BehavioralFunctionResultSelector>();
-        var exits = new Dictionary<int, string[]>();
-        var captureExits = new Dictionary<int, Dictionary<CaptureId, (string Value, BehavioralScalarType Type)>>();
-        var memory = new TransactionBoundaryMemoryProjection(bir, pinnedSources);
-        using var tailFrame = forwardedCall is null ? null : memory.Invocation.Enter(forwardedCall);
+        List<BehavioralFunctionBodyBlock> blocks = new List<BehavioralFunctionBodyBlock>();
+        List<BehavioralFunctionResultSelector> selectors = new List<BehavioralFunctionResultSelector>();
+        Dictionary<int, string[]> exits = new Dictionary<int, string[]>();
+        Dictionary<int, Dictionary<CaptureId, (string Value, BehavioralScalarType Type)>> captureExits = new Dictionary<int, Dictionary<CaptureId, (string Value, BehavioralScalarType Type)>>();
+        TransactionBoundaryMemoryProjection memory = new TransactionBoundaryMemoryProjection(bir, pinnedSources);
+        using IDisposable? tailFrame = forwardedCall is null ? null : memory.Invocation.Enter(forwardedCall);
         int nextValue = 0, expansions = 0;
         void ChargeHelper()
         {
@@ -129,21 +129,21 @@ internal static class TransactionBoundaryProjector
         }
         string Fresh() => "tx_v" + (nextValue++).ToString(CultureInfo.InvariantCulture);
 
-        foreach (var block in bir.Blocks)
+        foreach (TransactionBlock block in bir.Blocks)
         {
             ct.ThrowIfCancellationRequested();
             string id = BlockId(block.Ordinal);
             memory.Begin(id);
-            var instructions = new List<BehavioralInstruction>();
-            var values = new Dictionary<ILocalSymbol, string>(SymbolEqualityComparer.Default);
-            var arguments = new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default);
-            var captures = new Dictionary<CaptureId, (string Value, BehavioralScalarType Type)>();
+            List<BehavioralInstruction> instructions = new List<BehavioralInstruction>();
+            Dictionary<ILocalSymbol, string> values = new Dictionary<ILocalSymbol, string>(SymbolEqualityComparer.Default);
+            Dictionary<IParameterSymbol, string> arguments = new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default);
+            Dictionary<CaptureId, (string Value, BehavioralScalarType Type)> captures = new Dictionary<CaptureId, (string Value, BehavioralScalarType Type)>();
             for (int i = 0; i < captureOrder.Count; i++)
                 if (captureInputs[block.Ordinal].Contains(captureOrder[i]))
                     captures.Add(captureOrder[i], (CapturePhi(block.Ordinal, i), captureTypes[captureOrder[i]]));
             int order = 0;
-            var location = method.DeclaringSyntaxReferences.Single().GetSyntax(ct);
-            var source = new BehavioralOrigin(location.SyntaxTree.FilePath, location.SpanStart, location.Span.Length);
+            SyntaxNode location = method.DeclaringSyntaxReferences.Single().GetSyntax(ct);
+            BehavioralOrigin source = new BehavioralOrigin(location.SyntaxTree.FilePath, location.SpanStart, location.Span.Length);
             string Emit(BehavioralOpcode opcode, IReadOnlyList<string> operands, BehavioralScalarType type,
                 IOperation operation, BigInteger? bits, int? ordinal, BehavioralConversionKind? conversion)
             {
@@ -155,7 +155,7 @@ internal static class TransactionBoundaryProjector
                     ordinal, conversion) { EffectOrder = order++ });
                 return result;
             }
-            var fields = new string[slots.Count];
+            string[] fields = new string[slots.Count];
             for (int i = 0; i < total; i++)
             {
                 string value = Phi(block.Ordinal, i);
@@ -185,7 +185,7 @@ internal static class TransactionBoundaryProjector
                 memory.Read(element, index, result, order++, backing, guard, hold);
                 return result;
             }
-            var composer = new TransactionHelperComposer(receivers, fields, Emit, ChargeHelper, ct, memory.Invocation,
+            TransactionHelperComposer composer = new TransactionHelperComposer(receivers, fields, Emit, ChargeHelper, ct, memory.Invocation,
                 ReadBank,
                 (array, backing, index, data, guard) => memory.Write(array, index, data, order++, backing, guard));
             BehavioralScalarExpressionLowerer? lowerer = null;
@@ -208,8 +208,8 @@ internal static class TransactionBoundaryProjector
                 // Its post-increment value fits int even at the inclusive upper bound.
                 if (bir.IsProvedInductionStep(operation))
                 {
-                    var local = TransactionFsmBir.StepTarget(operation)!.Local;
-                    var inductionType = Scalar(local.Type);
+                    ILocalSymbol local = TransactionFsmBir.StepTarget(operation)!.Local;
+                    BehavioralScalarType inductionType = Scalar(local.Type);
                     int delta = TransactionFsmBir.SignedStride(operation, local);
                     string stride = Emit(BehavioralOpcode.Constant, [], inductionType, operation,
                         new BigInteger(Math.Abs(delta)), null, null);
@@ -225,7 +225,7 @@ internal static class TransactionBoundaryProjector
                     case ISimpleAssignmentOperation viewBinding when receivers.IsViewBinding(viewBinding):
                         break;
                     case ISimpleAssignmentOperation { IsImplicit: true, Target: ILocalReferenceOperation created } init
-                        when receivers.Locations.TryGetValue(created.Local, out var owned):
+                        when receivers.Locations.TryGetValue(created.Local, out Dictionary<string, int>? owned):
                         if (init.Value is IObjectCreationOperation)
                             foreach (int slot in owned.Values)
                                 fields[slot] = Emit(BehavioralOpcode.Constant, [], Scalar(slots[slot].Field.Type),
@@ -240,7 +240,7 @@ internal static class TransactionBoundaryProjector
                     case ICompoundAssignmentOperation { Target: ILocalReferenceOperation accumulator } update
                         when LocalUpdate(update) is { } opcode:
                     {
-                        if (!values.TryGetValue(accumulator.Local, out var previous))
+                        if (!values.TryGetValue(accumulator.Local, out string? previous))
                             throw new InvalidDataException("Missing accumulator value before local update.");
                         string delta = Lower(update.Value);
                         values[accumulator.Local] = Emit(opcode, [previous, delta], Scalar(accumulator.Local.Type),
@@ -253,10 +253,10 @@ internal static class TransactionBoundaryProjector
                     case ICompoundAssignmentOperation { Target: IArrayElementReferenceOperation element } compound
                         when BankUpdate(compound) is { } opcode:
                     {
-                        var bank = receivers.Backing(element.ArrayReference);
-                        var index = Address(element);
-                        var previous = ReadBank(element, bank, index, null);
-                        var updated = UpdateByte(compound, opcode, previous, Lower, Emit);
+                            IParameterSymbol bank = receivers.Backing(element.ArrayReference);
+                            string index = Address(element);
+                            string previous = ReadBank(element, bank, index, null);
+                            string updated = UpdateByte(compound, opcode, previous, Lower, Emit);
                         memory.Write(element, index, updated, order++, bank);
                         break;
                     }
@@ -266,7 +266,7 @@ internal static class TransactionBoundaryProjector
                         break;
                     case IIncrementOrDecrementOperation { Kind: OperationKind.Increment, IsChecked: false,
                         OperatorMethod: null, Target: ILocalReferenceOperation target }:
-                        var type = Scalar(target.Local.Type);
+                        BehavioralScalarType type = Scalar(target.Local.Type);
                         string one = Emit(BehavioralOpcode.Constant, [], type, operation, BigInteger.One, null, null);
                         values[target.Local] = Emit(BehavioralOpcode.Add, [values[target.Local], one], type,
                             operation, null, null, null);
@@ -275,7 +275,7 @@ internal static class TransactionBoundaryProjector
                         values[declaration.Symbol] = Lower(initializer);
                         break;
                     case IVariableDeclarationGroupOperation or IVariableDeclarationOperation:
-                        foreach (var child in operation.ChildOperations) Statement(child);
+                        foreach (IOperation child in operation.ChildOperations) Statement(child);
                         break;
                     case IFlowCaptureOperation capture:
                         captures[capture.Id] = (Lower(capture.Value), Scalar(capture.Value.Type));
@@ -284,7 +284,7 @@ internal static class TransactionBoundaryProjector
                         throw new InvalidDataException($"Unsupported transaction operation {operation.Kind}.");
                 }
             }
-            foreach (var operation in block.Operations) Statement(operation);
+            foreach (IOperation operation in block.Operations) Statement(operation);
 
             string? branch = block.BranchValue is { } branchValue ? Lower(branchValue) : null;
             if (block.IsReturn && branch is not null && forwardedCall is not null)
@@ -295,8 +295,8 @@ internal static class TransactionBoundaryProjector
                     UpdateOpcode(continuation.OperatorKind) is { } opcode)
                 {
                     ct.ThrowIfCancellationRequested();
-                    var type = Scalar(continuation.Type);
-                    var rhs = continuation.RightOperand;
+                    BehavioralScalarType type = Scalar(continuation.Type);
+                    IOperation rhs = continuation.RightOperand;
                     string operand = rhs.ConstantValue is { HasValue: true, Value: int literal }
                         ? Emit(BehavioralOpcode.Constant, [], type, rhs, new BigInteger(unchecked((uint)literal)), null, null)
                         : Emit(BehavioralOpcode.Argument, [], type, rhs, null, null, null);
@@ -306,7 +306,7 @@ internal static class TransactionBoundaryProjector
                 if (current.Parent is not IReturnOperation)
                     throw new InvalidDataException("Cyclic helper continuation did not reach the selected return.");
             }
-            var frozen = instructions.AsReadOnly();
+            ReadOnlyCollection<BehavioralInstruction> frozen = instructions.AsReadOnly();
             if (block.IsReturn && branch is not null)
             {
                 selectors.Add(new(0, id, branch));
@@ -314,7 +314,7 @@ internal static class TransactionBoundaryProjector
                 for (int i = 0; i < slots.Count; i++)
                 {
                     if (slots[i].Initial is null) continue;
-                    var target = targets[next];
+                    BehavioralStateTarget target = targets[next];
                     commits.Add(new([reads[next]], new(target.Id, 1, target.Type, [new(next, id, fields[i])]))
                         { Target = target });
                     next++;
@@ -332,14 +332,14 @@ internal static class TransactionBoundaryProjector
             exits.Add(block.Ordinal, locals.Select(local => values[local]).Concat(fields).ToArray());
         }
 
-        var blockArguments = new List<BehavioralBlockArgument>();
-        foreach (var block in bir.Blocks.Where(block => block.Ordinal != bir.Entry))
+        List<BehavioralBlockArgument> blockArguments = new List<BehavioralBlockArgument>();
+        foreach (TransactionBlock? block in bir.Blocks.Where(block => block.Ordinal != bir.Entry))
             for (int i = 0; i < total; i++)
                 blockArguments.Add(new(Phi(block.Ordinal, i), BlockId(block.Ordinal), SlotType(i),
                     new ReadOnlyDictionary<string, string>(predecessors[block.Ordinal].ToDictionary(
                         BlockId, pred => exits[pred][i], StringComparer.Ordinal))));
 
-        foreach (var block in bir.Blocks.Where(block => block.Ordinal != bir.Entry))
+        foreach (TransactionBlock? block in bir.Blocks.Where(block => block.Ordinal != bir.Entry))
             for (int i = 0; i < captureOrder.Count; i++)
             {
                 CaptureId capture = captureOrder[i];
@@ -352,12 +352,12 @@ internal static class TransactionBoundaryProjector
         string semanticSha = pinnedSources[rootPath];
         if (pinnedSources.Count > 1)
         {
-            using var bytes = new MemoryStream();
-            using (var writer = new BinaryWriter(bytes, Encoding.UTF8, leaveOpen: true))
+            using MemoryStream bytes = new MemoryStream();
+            using (BinaryWriter writer = new BinaryWriter(bytes, Encoding.UTF8, leaveOpen: true))
             {
                 writer.Write("circuitweave.transaction-source-closure/v1");
                 writer.Write(rootPath);
-                foreach (var (path, digest) in pinnedSources)
+                foreach ((string? path, string? digest) in pinnedSources)
                 {
                     writer.Write(path);
                     writer.Write(digest);

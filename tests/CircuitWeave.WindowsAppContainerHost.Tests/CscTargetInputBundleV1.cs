@@ -15,7 +15,7 @@ public static class CscTargetInputBundleV1
         ArgumentException.ThrowIfNullOrWhiteSpace(receiptPath);
         string fullReceiptPath = Path.GetFullPath(receiptPath);
         EnsureNoReparsePath(fullReceiptPath);
-        var receiptInfo = new FileInfo(fullReceiptPath);
+        FileInfo receiptInfo = new FileInfo(fullReceiptPath);
         if (!receiptInfo.Exists || receiptInfo.Length is < 2 or > MaximumReceiptBytes)
             throw new InvalidDataException("HB target-input receipt is missing, empty, or oversized.");
         receiptBytes = File.ReadAllBytes(fullReceiptPath);
@@ -91,7 +91,7 @@ public static class CscTargetInputBundleV1
             if (total > MaximumTotalImageBytes) throw new InvalidDataException("HB target-input image bundle exceeds the total byte limit.");
             string source = ResolveImagePath(captureRoot, capturedPath);
             EnsureNoReparsePath(source);
-            var info = new FileInfo(source);
+            FileInfo info = new FileInfo(source);
             if (!info.Exists || info.Length != pin.Length) throw new InvalidDataException("HB captured image is missing or its byte length changed: " + capturedPath);
             byte[] bytes = File.ReadAllBytes(source);
             if (bytes.Length != pin.Length || Sha(bytes) != pin.Sha256)

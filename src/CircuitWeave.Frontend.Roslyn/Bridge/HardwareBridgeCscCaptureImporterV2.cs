@@ -68,8 +68,8 @@ public static class HardwareBridgeCscCaptureImporterV2
         JsonElement commands = root.GetProperty("commands");
         if (commands.ValueKind != JsonValueKind.Array || commands.GetArrayLength() is < 1 or > MaxCommands)
             throw new InvalidDataException("Csc command inventory is missing or outside bounds.");
-        var commandRoles = new Dictionary<string, string>(StringComparer.Ordinal);
-        var commandArguments = new Dictionary<string, (string WorkingDirectory, string[] Argv)>(StringComparer.Ordinal);
+        Dictionary<string, string> commandRoles = new Dictionary<string, string>(StringComparer.Ordinal);
+        Dictionary<string, (string WorkingDirectory, string[] Argv)> commandArguments = new Dictionary<string, (string WorkingDirectory, string[] Argv)>(StringComparer.Ordinal);
         string? previousCommand = null;
         foreach (JsonElement command in commands.EnumerateArray())
         {
@@ -103,11 +103,11 @@ public static class HardwareBridgeCscCaptureImporterV2
         JsonElement entries = root.GetProperty("entries");
         if (entries.ValueKind != JsonValueKind.Array || entries.GetArrayLength() is < 1 or > MaxRows)
             throw new InvalidDataException("Csc input inventory is missing or outside bounds.");
-        var inventory = new List<Input>(entries.GetArrayLength());
-        var seenChunks = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var seenRows = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var expectedFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { relativeIndex };
-        var verifiedChunks = new List<(string Path, string Sha, long Bytes)>();
+        List<Input> inventory = new List<Input>(entries.GetArrayLength());
+        HashSet<string> seenChunks = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> seenRows = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> expectedFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { relativeIndex };
+        List<(string Path, string Sha, long Bytes)> verifiedChunks = new List<(string Path, string Sha, long Bytes)>();
         string indexDirectoryRelative = Path.GetDirectoryName(relativeIndex)?.Replace('\\', '/') ?? "";
         string indexDirectoryFull = Path.GetDirectoryName(indexPath)!;
         string? previousRow = null;
@@ -143,7 +143,7 @@ public static class HardwareBridgeCscCaptureImporterV2
             if (parts.ValueKind != JsonValueKind.Array || parts.GetArrayLength() > MaxChunks ||
                 (bytes == 0 ? parts.GetArrayLength() != 0 : parts.GetArrayLength() == 0))
                 throw new InvalidDataException("Csc input chunk list is missing or outside bounds.");
-            using var fileHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            using IncrementalHash fileHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             long fileBytes = 0;
             foreach (JsonElement part in parts.EnumerateArray())
             {
@@ -178,7 +178,7 @@ public static class HardwareBridgeCscCaptureImporterV2
 
         int argvBoundInputs = VerifyArgvInputCrosswalk(inventory, commandArguments, cancellationToken);
 
-        var actualFiles = Directory.EnumerateFiles(indexDirectoryFull, "*", SearchOption.TopDirectoryOnly)
+        HashSet<string> actualFiles = Directory.EnumerateFiles(indexDirectoryFull, "*", SearchOption.TopDirectoryOnly)
             .Select(path => Path.GetRelativePath(workspace, path).Replace('\\', '/'))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (Directory.EnumerateDirectories(indexDirectoryFull, "*", SearchOption.TopDirectoryOnly).Any() ||
@@ -196,13 +196,13 @@ public static class HardwareBridgeCscCaptureImporterV2
         IReadOnlyDictionary<string, (string WorkingDirectory, string[] Argv)> commands,
         CancellationToken cancellationToken)
     {
-        var indexedInputs = new Dictionary<(string Node, string Kind, string Path), Queue<int>>();
+        Dictionary<(string Node, string Kind, string Path), Queue<int>> indexedInputs = new Dictionary<(string Node, string Kind, string Path), Queue<int>>();
         for (int i = 0; i < inventory.Count; i++)
         {
             Input input = inventory[i];
             if (!IsArgvInputKind(input.Kind)) continue;
             string path = NormalizeObservedPath(input.ObservedPath);
-            var key = (input.NodeId, input.Kind, path);
+            (string NodeId, string Kind, string path) key = (input.NodeId, input.Kind, path);
             if (!indexedInputs.TryGetValue(key, out Queue<int>? rows))
                 indexedInputs.Add(key, rows = new Queue<int>());
             rows.Enqueue(i);
@@ -221,7 +221,7 @@ public static class HardwareBridgeCscCaptureImporterV2
                     continue;
                 }
                 string normalized = NormalizeArgumentPath(candidatePath, workingDirectory);
-                var key = (nodeId, kind, normalized);
+                (string nodeId, string kind, string normalized) key = (nodeId, kind, normalized);
                 if (!indexedInputs.TryGetValue(key, out Queue<int>? rows) || rows.Count == 0)
                     throw new InvalidDataException("Csc argv file operand has no matching independently captured input row.");
                 _ = rows.Dequeue();
@@ -322,7 +322,7 @@ public static class HardwareBridgeCscCaptureImporterV2
         }
         else throw new InvalidDataException("Malformed Windows absolute path in Csc capture.");
 
-        var segments = new List<string>();
+        List<string> segments = new List<string>();
         foreach (string segment in remainder.Split('/', StringSplitOptions.RemoveEmptyEntries))
         {
             if (segment == ".") continue;
@@ -340,7 +340,7 @@ public static class HardwareBridgeCscCaptureImporterV2
     private static byte[] ReadBounded(string path, int maximum, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+        using FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
             65_536, FileOptions.SequentialScan);
         if (stream.Length is < 1 || stream.Length > maximum) throw new InvalidDataException("Capture index exceeds byte bound.");
         byte[] bytes = new byte[checked((int)stream.Length)];
@@ -352,9 +352,9 @@ public static class HardwareBridgeCscCaptureImporterV2
     private static string HashFile(string path, IncrementalHash fileHash,
         CancellationToken cancellationToken, out long total)
     {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+        using FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
             65_536, FileOptions.SequentialScan);
-        using var chunkHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        using IncrementalHash chunkHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         byte[] buffer = ArrayPool<byte>.Shared.Rent(65_536);
         total = 0;
         long expectedLength = stream.Length;
@@ -378,7 +378,7 @@ public static class HardwareBridgeCscCaptureImporterV2
 
     private static byte[] CanonicalizeWithoutProperty(JsonElement source, string excluded)
     {
-        var builder = new StringBuilder("{");
+        StringBuilder builder = new StringBuilder("{");
         bool first = true;
         foreach (JsonProperty property in source.EnumerateObject().Where(p => p.Name != excluded).OrderBy(p => p.Name, StringComparer.Ordinal))
         {
@@ -394,7 +394,7 @@ public static class HardwareBridgeCscCaptureImporterV2
 
     private static byte[] Canonicalize(JsonElement element)
     {
-        var builder = new StringBuilder();
+        StringBuilder builder = new StringBuilder();
         AppendCanonical(builder, element);
         return Encoding.UTF8.GetBytes(builder.ToString());
     }
@@ -476,7 +476,7 @@ public static class HardwareBridgeCscCaptureImporterV2
     {
         if (element.ValueKind == JsonValueKind.Object)
         {
-            var names = new HashSet<string>(StringComparer.Ordinal);
+            HashSet<string> names = new HashSet<string>(StringComparer.Ordinal);
             foreach (JsonProperty property in element.EnumerateObject())
             {
                 if (!names.Add(property.Name)) throw new InvalidDataException("Duplicate JSON property is not allowed.");

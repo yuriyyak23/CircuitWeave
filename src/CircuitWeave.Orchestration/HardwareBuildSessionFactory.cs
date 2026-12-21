@@ -32,13 +32,13 @@ public sealed class HardwareBuildSessionFactory : IHardwareBuildSessionFactory
         Directory.CreateDirectory(leaf);
         try
         {
-            var session = new HardwareBuildSession(sessionId, leaf, toolchain,
+            HardwareBuildSession session = new HardwareBuildSession(sessionId, leaf, toolchain,
                 sourceInputsDigest, bindingsLockDigest, targetDigest);
             session.Validate();
             byte[] receipt = CanonicalReceipt(session);
             string sha = Hash(receipt);
             string marker = Path.Combine(leaf, Marker);
-            using (var stream = new FileStream(marker, FileMode.CreateNew, FileAccess.Write,
+            using (FileStream stream = new FileStream(marker, FileMode.CreateNew, FileAccess.Write,
                        FileShare.None, 4096, FileOptions.WriteThrough))
             {
                 stream.Write(receipt);
@@ -71,7 +71,7 @@ public sealed class HardwareBuildSessionFactory : IHardwareBuildSessionFactory
         string marker = Path.Combine(session.WorkspaceRoot, Marker);
         if (!File.Exists(marker) || (File.GetAttributes(marker) & FileAttributes.ReparsePoint) != 0)
             throw new InvalidOperationException("CWO0803: Session receipt missing or linked.");
-        var info = new FileInfo(marker);
+        FileInfo info = new FileInfo(marker);
         if (info.Length is <= 0 or > 8192)
             throw new InvalidOperationException("CWO0803: Invalid session receipt size.");
         byte[] expected = CanonicalReceipt(session);
@@ -95,7 +95,7 @@ public sealed class HardwareBuildSessionFactory : IHardwareBuildSessionFactory
         string marker = Path.Combine(workspace, Marker);
         if (!File.Exists(marker) || (File.GetAttributes(marker) & FileAttributes.ReparsePoint) != 0)
             throw new InvalidOperationException("CWO0803: Pinned session marker missing or linked.");
-        var size = new FileInfo(marker).Length;
+        long size = new FileInfo(marker).Length;
         if (size is <= 0 or > 8192)
             throw new InvalidOperationException("CWO0803: Pinned marker size is out of bounds.");
         byte[] bytes = File.ReadAllBytes(marker);
@@ -121,7 +121,7 @@ public sealed class HardwareBuildSessionFactory : IHardwareBuildSessionFactory
         HwToolchainIdentity toolchain = root.GetProperty("Toolchain")
             .Deserialize<HwToolchainIdentity>() ??
             throw new InvalidOperationException("CWO0803: Missing pinned toolchain identity.");
-        var session = new HardwareBuildSession(
+        HardwareBuildSession session = new HardwareBuildSession(
             root.GetProperty("SessionId").GetString() ??
                 throw new InvalidOperationException("CWO0803: Missing session ID."),
             root.GetProperty("WorkspaceRoot").GetString() ??

@@ -11,17 +11,17 @@ internal static class TransactionLoopBound
     internal static RamLoopBound Derive(BehavioralFunctionBoundary boundary, string pin, int? maximum)
     {
         static InvalidDataException Invalid() => new("Transaction BIR does not establish the declared loop bound.");
-        var body = boundary.Body;
+        BehavioralFunctionBody body = boundary.Body;
         if (body.Blocks.Count is < 2 or > 64 || body.Blocks[0].Id != body.EntryBlock)
             throw Invalid();
-        var blocks = body.Blocks.ToDictionary(b => b.Id, StringComparer.Ordinal);
-        var orderedPhases = body.Blocks.Select((b, i) => new RamControlPhase(b.Id, i + 1, b.TrueTarget, b.FalseTarget))
+        Dictionary<string, BehavioralFunctionBodyBlock> blocks = body.Blocks.ToDictionary(b => b.Id, StringComparer.Ordinal);
+        ImmutableArray<RamControlPhase> orderedPhases = body.Blocks.Select((b, i) => new RamControlPhase(b.Id, i + 1, b.TrueTarget, b.FalseTarget))
             .ToImmutableArray();
-        var phases = orderedPhases.ToDictionary(p => p.Block, StringComparer.Ordinal);
-        var predecessors = blocks.Keys.ToDictionary(id => id, _ => new HashSet<string>(StringComparer.Ordinal));
-        var back = new List<(string From, string To)>();
+        Dictionary<string, RamControlPhase> phases = orderedPhases.ToDictionary(p => p.Block, StringComparer.Ordinal);
+        Dictionary<string, HashSet<string>> predecessors = blocks.Keys.ToDictionary(id => id, _ => new HashSet<string>(StringComparer.Ordinal));
+        List<(string From, string To)> back = new List<(string From, string To)>();
         int returns = 0;
-        foreach (var b in body.Blocks)
+        foreach (BehavioralFunctionBodyBlock b in body.Blocks)
         {
             switch (b.TerminatorKind)
             {
@@ -36,33 +36,33 @@ internal static class TransactionLoopBound
             }
             foreach (string next in new[] { b.TrueTarget, b.FalseTarget }.OfType<string>())
             {
-                if (!predecessors.TryGetValue(next, out var incoming) || !incoming.Add(b.Id)) throw Invalid();
+                if (!predecessors.TryGetValue(next, out HashSet<string>? incoming) || !incoming.Add(b.Id)) throw Invalid();
                 if (phases[next].Phase <= phases[b.Id].Phase) back.Add((b.Id, next));
             }
         }
         if (returns != 1 || back.Count == 0 || back.Any(e => e.From == e.To || e.To == body.EntryBlock) ||
             predecessors.Any(p => p.Key != body.EntryBlock && p.Value.Count == 0)) throw Invalid();
-        var groups = back.GroupBy(e => e.To).OrderBy(g => phases[g.Key].Phase).ToArray();
+        IGrouping<string, (string From, string To)>[] groups = back.GroupBy(e => e.To).OrderBy(g => phases[g.Key].Phase).ToArray();
         RamLoopBound Prove(List<(string From, string To)> back)
         {
             if (predecessors[back[0].To].Except(back.Select(e => e.From)).Count() != 1) throw Invalid();
-            var latches = back.Select(e => blocks[e.From]).OrderBy(b => phases[b.Id].Phase).ToArray();
+            BehavioralFunctionBodyBlock[] latches = back.Select(e => blocks[e.From]).OrderBy(b => phases[b.Id].Phase).ToArray();
             string preheader = predecessors[back[0].To].Single(id => !latches.Any(l => l.Id == id));
-            var header = blocks[back[0].To];
-            var latch = latches[0];
+            BehavioralFunctionBodyBlock header = blocks[back[0].To];
+            BehavioralFunctionBodyBlock latch = latches[0];
             if (header.TerminatorKind != BehavioralTerminatorKind.ConditionalBranch ||
                 header.TrueTarget is null || header.FalseTarget is null)
                 throw Invalid();
 
             // The comparison true edge must dominate all latches, including nested paths.
-            var reachable = new HashSet<string>();
-            var pendingBlocks = new Stack<string>();
+            HashSet<string> reachable = new HashSet<string>();
+            Stack<string> pendingBlocks = new Stack<string>();
             pendingBlocks.Push(body.EntryBlock);
-            while (pendingBlocks.TryPop(out var id))
+            while (pendingBlocks.TryPop(out string? id))
             {
                 if (!reachable.Add(id)) continue;
                 if (latches.Any(l => l.Id == id)) throw Invalid();
-                var block = blocks[id];
+                BehavioralFunctionBodyBlock block = blocks[id];
                 if (id != header.Id && block.TrueTarget is {} yes) pendingBlocks.Push(yes);
                 if (block.FalseTarget is {} no) pendingBlocks.Push(no);
             }
@@ -70,28 +70,28 @@ internal static class TransactionLoopBound
 
             BehavioralInstruction Definition(BehavioralFunctionBodyBlock block, string id) =>
                 block.Instructions.SingleOrDefault(i => i.Result == id) ?? throw Invalid();
-            var comparison = Definition(header, header.Condition ?? throw Invalid());
+            BehavioralInstruction comparison = Definition(header, header.Condition ?? throw Invalid());
             if (comparison.Opcode is not (BehavioralOpcode.LessThan or BehavioralOpcode.LessThanOrEqual or
                     BehavioralOpcode.GreaterThan or BehavioralOpcode.GreaterThanOrEqual) || comparison.Operands is not [var left, var right] ||
                 !comparison.Type.IsBoolean || comparison.Type.Width != 1 ||
                 comparison.Type.ClrType is not ("bool" or "global::System.Boolean")) throw Invalid();
             if (comparison.Opcode is BehavioralOpcode.GreaterThan or BehavioralOpcode.GreaterThanOrEqual)
                 (left, right) = (right, left);
-            var arguments = body.BlockArguments.ToDictionary(p => (p.BlockId, p.Id));
+            Dictionary<(string BlockId, string Id), BehavioralBlockArgument> arguments = body.BlockArguments.ToDictionary(p => (p.BlockId, p.Id));
             bool descending = !arguments.ContainsKey((header.Id, left));
             if (descending) (left, right) = (right, left);
-            if (!arguments.TryGetValue((header.Id, left), out var induction) ||
+            if (!arguments.TryGetValue((header.Id, left), out BehavioralBlockArgument? induction) ||
                 induction.Type is not { Width: 32, IsSigned: true } ||
                 induction.Type.ClrType is not ("int" or "global::System.Int32") ||
                 !predecessors[header.Id].SetEquals(induction.IncomingByPredecessor.Keys)) throw Invalid();
-            var initial = Definition(blocks[preheader], induction.IncomingByPredecessor[preheader]);
-            var increment = Definition(latch, induction.IncomingByPredecessor[latch.Id]);
+            BehavioralInstruction initial = Definition(blocks[preheader], induction.IncomingByPredecessor[preheader]);
+            BehavioralInstruction increment = Definition(latch, induction.IncomingByPredecessor[latch.Id]);
             if (initial.Opcode != BehavioralOpcode.Constant || initial.ConstantBits is not { } start ||
                 start < 0 || start > RamLoopBound.IterationLimit ||
                 initial.Type != induction.Type || initial.EffectOrder is null ||
                 increment.Opcode != (descending ? BehavioralOpcode.Subtract : BehavioralOpcode.Add) || increment.Type != induction.Type ||
                 increment.Operands is not [var carried, var oneId]) throw Invalid();
-            var one = Definition(latch, oneId);
+            BehavioralInstruction one = Definition(latch, oneId);
             if (one.Opcode != BehavioralOpcode.Constant || one.ConstantBits is not { } stride ||
                 stride < 1 || stride > RamLoopBound.IterationLimit ||
                 one.Type != induction.Type || increment.EffectOrder is null || one.EffectOrder is null ||
@@ -99,7 +99,7 @@ internal static class TransactionLoopBound
                 throw Invalid();
 
             // Prove that the increment consumes the unchanged induction value on every path.
-            var seen = new HashSet<(string, string)>();
+            HashSet<(string, string)> seen = new HashSet<(string, string)>();
             void CheckCarry(string block, string id, string expected)
             {
                 if (block == header.Id)
@@ -108,42 +108,42 @@ internal static class TransactionLoopBound
                     return;
                 }
                 if (!seen.Add((block, id))) return;
-                if (!arguments.TryGetValue((block, id), out var phi) || phi.Type != induction.Type ||
+                if (!arguments.TryGetValue((block, id), out BehavioralBlockArgument? phi) || phi.Type != induction.Type ||
                     phi.IncomingByPredecessor.Count == 0 ||
                     !predecessors[block].SetEquals(phi.IncomingByPredecessor.Keys)) throw Invalid();
-                foreach (var incoming in phi.IncomingByPredecessor) CheckCarry(incoming.Key, incoming.Value, expected);
+                foreach (KeyValuePair<string, string> incoming in phi.IncomingByPredecessor) CheckCarry(incoming.Key, incoming.Value, expected);
             }
-            foreach (var edgeLatch in latches)
+            foreach (BehavioralFunctionBodyBlock? edgeLatch in latches)
             {
-                var step = Definition(edgeLatch, induction.IncomingByPredecessor[edgeLatch.Id]);
+                BehavioralInstruction step = Definition(edgeLatch, induction.IncomingByPredecessor[edgeLatch.Id]);
                 if (step.Opcode != increment.Opcode || step.Type != induction.Type ||
                     step.Operands is not [var prior, var amount] || step.EffectOrder is null) throw Invalid();
-                var constant = Definition(edgeLatch, amount);
+                BehavioralInstruction constant = Definition(edgeLatch, amount);
                 if (constant.Opcode != BehavioralOpcode.Constant || constant.ConstantBits != stride ||
                     constant.Type != induction.Type || constant.EffectOrder is null ||
                     constant.EffectOrder >= step.EffectOrder) throw Invalid();
                 seen.Clear();
                 CheckCarry(edgeLatch.Id, prior, induction.Id);
             }
-            var owner = header;
-            if (arguments.TryGetValue((header.Id, right), out var invariant))
+            BehavioralFunctionBodyBlock owner = header;
+            if (arguments.TryGetValue((header.Id, right), out BehavioralBlockArgument? invariant))
             {
                 if (invariant.Type != induction.Type ||
                     !predecessors[header.Id].SetEquals(invariant.IncomingByPredecessor.Keys)) throw Invalid();
                 seen.Clear();
-                foreach (var edgeLatch in latches)
+                foreach (BehavioralFunctionBodyBlock? edgeLatch in latches)
                 {
                     seen.Clear();
                     CheckCarry(edgeLatch.Id, invariant.IncomingByPredecessor[edgeLatch.Id], invariant.Id);
                 }
-                var pending = new Stack<(string Block, string Value)>();
+                Stack<(string Block, string Value)> pending = new Stack<(string Block, string Value)>();
                 pending.Push((preheader, invariant.IncomingByPredecessor[preheader]));
                 seen.Clear();
                 (string Block, string Value)? origin = null;
-                while (pending.TryPop(out var item))
+                while (pending.TryPop(out (string Block, string Value) item))
                 {
                     if (!seen.Add(item)) continue;
-                    if (!arguments.TryGetValue(item, out var forwarding))
+                    if (!arguments.TryGetValue(item, out BehavioralBlockArgument? forwarding))
                     {
                         if (origin is { } prior && prior != item) throw Invalid();
                         origin = item;
@@ -151,7 +151,7 @@ internal static class TransactionLoopBound
                     }
                     if (forwarding.Type != induction.Type || predecessors[item.Block].Count == 0 ||
                         !predecessors[item.Block].SetEquals(forwarding.IncomingByPredecessor.Keys)) throw Invalid();
-                    foreach (var (pred, value) in forwarding.IncomingByPredecessor)
+                    foreach ((string? pred, string? value) in forwarding.IncomingByPredecessor)
                     {
                         // Follow outer-loop phis too. The visited pair set terminates cycles;
                         // every non-phi path must still reach the same definition.
@@ -162,7 +162,7 @@ internal static class TransactionLoopBound
                 owner = blocks[sourceValue.Block];
                 right = sourceValue.Value;
             }
-            var bound = Definition(owner, right);
+            BehavioralInstruction bound = Definition(owner, right);
             if (bound.Type != induction.Type || comparison.EffectOrder is null || bound.EffectOrder is null ||
                 owner == header && bound.EffectOrder >= comparison.EffectOrder) throw Invalid();
             int? input = null;
@@ -191,13 +191,13 @@ internal static class TransactionLoopBound
             }
             else if (bound is { Opcode: BehavioralOpcode.BitwiseAnd, Operands: [var first, var second] })
             {
-                var masked = Definition(owner, first);
-                var literal = Definition(owner, second);
+                BehavioralInstruction masked = Definition(owner, first);
+                BehavioralInstruction literal = Definition(owner, second);
                 if (masked.Opcode == BehavioralOpcode.Constant) (masked, literal) = (literal, masked);
                 if (masked.Type != induction.Type) throw Invalid();
                 if (masked is { Opcode: BehavioralOpcode.Convert, Operands: [var operand] })
                 {
-                    var narrow = Definition(owner, operand);
+                    BehavioralInstruction narrow = Definition(owner, operand);
                     if (narrow.Type.Width != 8 || masked.ConversionKind != (narrow.Type.IsSigned
                             ? BehavioralConversionKind.SignExtend : BehavioralConversionKind.ZeroExtend))
                         throw Invalid();
@@ -213,23 +213,23 @@ internal static class TransactionLoopBound
             }
             else throw Invalid();
             if (descending && (owner != header || bound.Opcode != BehavioralOpcode.Constant)) throw Invalid();
-            var range = RamInductionRange.FromComparison((int)start, descending ? -(int)stride : (int)stride, iterations,
+            RamInductionRange range = RamInductionRange.FromComparison((int)start, descending ? -(int)stride : (int)stride, iterations,
                 comparison.Opcode is BehavioralOpcode.LessThanOrEqual or BehavioralOpcode.GreaterThanOrEqual);
             iterations = range.Trips(blocks.Count);
             if (iterations == 0) throw Invalid();
             int derivedMaximum = RamLoopBound.EdgeCeiling(iterations, blocks.Count);
 
-            var bankPhis = new Dictionary<string, BehavioralMemoryPhi>(StringComparer.Ordinal);
-            foreach (var phi in boundary.MemoryPhis.Where(phi => phi.BlockId == header.Id))
+            Dictionary<string, BehavioralMemoryPhi> bankPhis = new Dictionary<string, BehavioralMemoryPhi>(StringComparer.Ordinal);
+            foreach (BehavioralMemoryPhi? phi in boundary.MemoryPhis.Where(phi => phi.BlockId == header.Id))
                 if (!predecessors[header.Id].SetEquals(phi.IncomingByPredecessor.Keys) ||
                     !bankPhis.TryAdd(phi.TargetId, phi))
                     throw Invalid();
             if (bankPhis.Count != boundary.MemoryTargets.Count)
                 throw Invalid();
-            var banks = boundary.MemoryTargets.Select(t =>
+            ImmutableArray<RamLoopBank> banks = boundary.MemoryTargets.Select(t =>
             {
-                if (!bankPhis.TryGetValue(t.Id, out var phi)) throw Invalid();
-                var effects = boundary.MemoryOperations.Where(e => e.TargetId == t.Id);
+                if (!bankPhis.TryGetValue(t.Id, out BehavioralMemoryPhi? phi)) throw Invalid();
+                IEnumerable<BehavioralMemoryOperation> effects = boundary.MemoryOperations.Where(e => e.TargetId == t.Id);
                 // Multi-latch transactions carry the selected predecessor's exact
                 // memory version in RamLatchBinding. Keep the legacy summary field
                 // aligned with the first deterministic latch for older readers.
@@ -245,9 +245,9 @@ internal static class TransactionLoopBound
                 orderedPhases, banks)
                 { Induction = start == 0 && range.Stride == 1 ? null : range, LatchBindings = bindings };
         }
-        var proofs = groups.Select(g => Prove(g.ToList())).ToArray();
+        RamLoopBound[] proofs = groups.Select(g => Prove(g.ToList())).ToArray();
         long extent = 1;
-        foreach (var proof in proofs)
+        foreach (RamLoopBound? proof in proofs)
         {
             extent = checked(extent * (proof.MaximumIterations + 1L));
             if (extent > RamLoopBound.LogicalEdgeLimit) throw Invalid();

@@ -79,9 +79,9 @@ internal sealed class RoslynBehavioralMultiResultBuilder(int maxInstructions = 2
 
         string source = declaration.SyntaxTree.GetText(cancellationToken).ToString();
         string semanticTextHash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(source)));
-        var instructions = new List<BehavioralInstruction>();
-        var locals = new Dictionary<ILocalSymbol, string>(SymbolEqualityComparer.Default);
-        var arguments = new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default);
+        List<BehavioralInstruction> instructions = new List<BehavioralInstruction>();
+        Dictionary<ILocalSymbol, string> locals = new Dictionary<ILocalSymbol, string>(SymbolEqualityComparer.Default);
+        Dictionary<IParameterSymbol, string> arguments = new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default);
         string Fresh() => "v" + instructions.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
         BehavioralOrigin Origin(IOperation operation) => new(declaration.SyntaxTree.FilePath ?? "",
             operation.Syntax.SpanStart, operation.Syntax.Span.Length);
@@ -95,10 +95,10 @@ internal sealed class RoslynBehavioralMultiResultBuilder(int maxInstructions = 2
             return id;
         }
 
-        var expressionLowerer = new BehavioralScalarExpressionLowerer(Emit, locals, arguments, cancellationToken);
+        BehavioralScalarExpressionLowerer expressionLowerer = new BehavioralScalarExpressionLowerer(Emit, locals, arguments, cancellationToken);
         try
         {
-            var outputs = new List<BehavioralMultiResultOutput>(tuple.TupleElements.Length);
+            List<BehavioralMultiResultOutput> outputs = new List<BehavioralMultiResultOutput>(tuple.TupleElements.Length);
             for (int i = 0; i < tuple.TupleElements.Length; i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -106,9 +106,9 @@ internal sealed class RoslynBehavioralMultiResultBuilder(int maxInstructions = 2
                 string value = expressionLowerer.Lower(tupleOperation.Elements[i]);
                 outputs.Add(new(i, tuple.TupleElements[i].Name, type, value));
             }
-            var parameters = method.Parameters.Select(parameter => RoslynBehavioralScalarBuilder.ScalarType(parameter.Type)!).ToArray();
+            BehavioralScalarType[] parameters = method.Parameters.Select(parameter => RoslynBehavioralScalarBuilder.ScalarType(parameter.Type)!).ToArray();
             string exactSymbol = method.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-            var function = new BehavioralMultiResultFunction(exactSymbol, semanticTextHash, parameters,
+            BehavioralMultiResultFunction function = new BehavioralMultiResultFunction(exactSymbol, semanticTextHash, parameters,
                 instructions.ToArray(), outputs.ToArray());
             if (!new BehavioralMultiResultIrValidator(maxInstructions, maxResults).Validate(function, out string? reason))
                 return Refuse(reason ?? "Multi-result graph validation failed.");

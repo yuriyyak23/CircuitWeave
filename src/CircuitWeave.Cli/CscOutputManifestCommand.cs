@@ -62,7 +62,7 @@ public static class CscOutputManifestCommand
         if (args.Length < 2 || args[0] != "bridge" || args[1] != "produce-csc-output-manifest" ||
             (args.Length - 2) % 2 != 0)
             throw new ArgumentException("Expected bridge produce-csc-output-manifest followed by flag/value pairs.");
-        var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        Dictionary<string, string> values = new Dictionary<string, string>(StringComparer.Ordinal);
         for (int i = 2; i < args.Length; i += 2)
         {
             string name = args[i];
@@ -108,7 +108,7 @@ public static class CscOutputManifestCommand
 
     private static byte[] ReadPinned(string path, int maxBytes, string expectedSha, string name)
     {
-        var info = new FileInfo(path);
+        FileInfo info = new FileInfo(path);
         if (!info.Exists || info.Length is < 1 || info.Length > maxBytes)
             throw new InvalidDataException(name + " is missing or outside its byte bound.");
         byte[] bytes = File.ReadAllBytes(path);
@@ -119,7 +119,7 @@ public static class CscOutputManifestCommand
 
     private static void WriteNewFile(string path, byte[] bytes)
     {
-        using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        using FileStream stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         stream.Write(bytes);
         stream.Flush(flushToDisk: true);
     }

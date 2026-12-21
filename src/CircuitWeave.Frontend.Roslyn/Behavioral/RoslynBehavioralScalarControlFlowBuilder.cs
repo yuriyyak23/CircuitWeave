@@ -62,16 +62,16 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
             if (sourceBlocks.Length is < 1 or > 64 || !sourceBlocks.Contains(firstBlock))
                 return Refuse("Roslyn CFG exceeds the 64-block pure branch-return budget.");
 
-            var sourceIds = new Dictionary<BasicBlock, string>();
+            Dictionary<BasicBlock, string> sourceIds = new Dictionary<BasicBlock, string>();
             foreach (BasicBlock block in sourceBlocks)
                 sourceIds.Add(block, ReferenceEquals(block, firstBlock)
                     ? "entry"
                     : "b" + block.Ordinal.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
-            var plans = new Dictionary<BasicBlock,
+            Dictionary<BasicBlock, (BehavioralTerminatorKind Kind, BasicBlock? TrueTarget, BasicBlock? FalseTarget, IOperation? Value)> plans = new Dictionary<BasicBlock,
                 (BehavioralTerminatorKind Kind, BasicBlock? TrueTarget, BasicBlock? FalseTarget, IOperation? Value)>();
-            var expectedPredecessors = sourceBlocks.ToDictionary(block => block, _ => new List<BasicBlock>());
-            var returnBlocks = new List<BasicBlock>();
+            Dictionary<BasicBlock, List<BasicBlock>> expectedPredecessors = sourceBlocks.ToDictionary(block => block, _ => new List<BasicBlock>());
+            List<BasicBlock> returnBlocks = new List<BasicBlock>();
             int edgeCount = 0;
             foreach (BasicBlock block in sourceBlocks)
             {
@@ -146,9 +146,9 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
 
             // Fold Roslyn Entry's sole regular edge into the BIR entry, then prove the
             // remaining pure graph is reachable and acyclic before lowering any values.
-            var reachable = new HashSet<BasicBlock>();
-            var active = new HashSet<BasicBlock>();
-            var visited = new HashSet<BasicBlock>();
+            HashSet<BasicBlock> reachable = new HashSet<BasicBlock>();
+            HashSet<BasicBlock> active = new HashSet<BasicBlock>();
+            HashSet<BasicBlock> visited = new HashSet<BasicBlock>();
             bool Visit(BasicBlock block)
             {
                 if (!active.Add(block)) return false;
@@ -158,7 +158,7 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                     return true;
                 }
                 reachable.Add(block);
-                var plan = plans[block];
+                (BehavioralTerminatorKind Kind, BasicBlock? TrueTarget, BasicBlock? FalseTarget, IOperation? Value) plan = plans[block];
                 if (plan.Kind == BehavioralTerminatorKind.Branch && plan.TrueTarget is { } branchTarget && !Visit(branchTarget))
                     return false;
                 if (plan.Kind == BehavioralTerminatorKind.ConditionalBranch &&
@@ -261,20 +261,20 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                 return block.ConditionKind == ControlFlowConditionKind.WhenTrue
                     ? (conditional, fallthrough) : (fallthrough, conditional);
             }
-            var rootTargets = Targets(root);
+            (BasicBlock True, BasicBlock False) rootTargets = Targets(root);
             BasicBlock[] rootChildren = [rootTargets.True, rootTargets.False];
             if (rootChildren.Distinct().Count() != 2 || rootChildren.Any(child => !sourceBlocks.Contains(child)) ||
                 rootChildren.Count(child => ReferenceEquals(child, nested)) != 1)
                 return Refuse("The entry condition must select one direct assignment leaf and one nested condition.");
             BasicBlock directLeaf = rootChildren.Single(child => !ReferenceEquals(child, nested));
-            var nestedTargets = Targets(nested);
+            (BasicBlock True, BasicBlock False) nestedTargets = Targets(nested);
             BasicBlock[] leaves = [directLeaf, nestedTargets.True, nestedTargets.False];
             if (leaves.Distinct().Count() != 3 || leaves.Any(leaf => !sourceBlocks.Contains(leaf) ||
                 leaf == root || leaf == nested || leaf == join))
                 return Refuse("Nested condition must lead to two distinct assignment leaves.");
 
             ILocalSymbol? mergedLocal = null;
-            var assignments = new Dictionary<BasicBlock, ISimpleAssignmentOperation>();
+            Dictionary<BasicBlock, ISimpleAssignmentOperation> assignments = new Dictionary<BasicBlock, ISimpleAssignmentOperation>();
             foreach (BasicBlock leaf in leaves)
             {
                 if (leaf.Kind != BasicBlockKind.Block || leaf.Operations.Length != 1 || leaf.BranchValue is not null ||
@@ -296,7 +296,7 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
             if (!SymbolEqualityComparer.Default.Equals(returnedLocal.Local, mergedLocal))
                 return Refuse("The common return must use the exact local assigned on all three paths.");
 
-            var expectedPredecessors = sourceBlocks.ToDictionary(block => block, _ => new HashSet<BasicBlock>());
+            Dictionary<BasicBlock, HashSet<BasicBlock>> expectedPredecessors = sourceBlocks.ToDictionary(block => block, _ => new HashSet<BasicBlock>());
             expectedPredecessors[root].Add(entry);
             expectedPredecessors[nested].Add(root);
             foreach (BasicBlock leaf in leaves)
@@ -313,8 +313,8 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
             if (exit.Predecessors.Length != 1 || !ReferenceEquals(exit.Predecessors[0].Source, join))
                 return Refuse("The common join must be the sole return edge to Roslyn Exit.");
 
-            var reachable = new HashSet<BasicBlock>();
-            var active = new HashSet<BasicBlock>();
+            HashSet<BasicBlock> reachable = new HashSet<BasicBlock>();
+            HashSet<BasicBlock> active = new HashSet<BasicBlock>();
             bool Visit(BasicBlock block)
             {
                 if (!active.Add(block)) return false;
@@ -416,7 +416,7 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
 
             ISimpleAssignmentOperation[] ReadAssignments(BasicBlock block)
             {
-                var result = new List<ISimpleAssignmentOperation>();
+                List<ISimpleAssignmentOperation> result = new List<ISimpleAssignmentOperation>();
                 foreach (IOperation operation in block.Operations)
                 {
                     if (operation is not IExpressionStatementOperation
@@ -432,8 +432,8 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
 
             ISimpleAssignmentOperation[] trueAssignments = ReadAssignments(trueBlock);
             ISimpleAssignmentOperation[] falseAssignments = ReadAssignments(falseBlock);
-            var referencedLocals = new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
-            var pending = new Stack<IOperation>();
+            HashSet<ILocalSymbol> referencedLocals = new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
+            Stack<IOperation> pending = new Stack<IOperation>();
             pending.Push(returnOperation);
             while (pending.TryPop(out IOperation? operation))
             {
@@ -460,7 +460,7 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
 
             static HashSet<ILocalSymbol> AssignedLocals(IEnumerable<ISimpleAssignmentOperation> assignments)
             {
-                var assigned = new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
+                HashSet<ILocalSymbol> assigned = new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
                 foreach (ISimpleAssignmentOperation assignment in assignments)
                     assigned.Add(((ILocalReferenceOperation)assignment.Target).Local);
                 return assigned;
@@ -498,7 +498,7 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
 
             BehavioralBasicBlock sharedJoin = sharedFunction.Blocks.Single(block => block.Id == trueJoinId);
             string returnValue = sharedJoin.Terminator.ReturnValue!;
-            var liveValues = new HashSet<string>(StringComparer.Ordinal) { returnValue };
+            HashSet<string> liveValues = new HashSet<string>(StringComparer.Ordinal) { returnValue };
             foreach (BehavioralInstruction instruction in sharedJoin.Instructions.Reverse())
                 if (liveValues.Contains(instruction.Result))
                     foreach (string operand in instruction.Operands) liveValues.Add(operand);
@@ -507,7 +507,7 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
             if (liveSharedArguments.Length > mergedLocals.Length)
                 return Refuse("Shared CFG result did not preserve the fixed-diamond live-merge profile.");
 
-            var compatibilityIds = new Dictionary<string, string>(StringComparer.Ordinal)
+            Dictionary<string, string> compatibilityIds = new Dictionary<string, string>(StringComparer.Ordinal)
             {
                 [sharedEntry.Id] = "entry",
                 [sharedTrue.Id] = "true",
@@ -531,7 +531,7 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                     IncomingByPredecessor = argument.IncomingByPredecessor.ToDictionary(
                         pair => compatibilityIds[pair.Key], pair => pair.Value, StringComparer.Ordinal)
                 }).ToArray();
-            var compatibilityFunction = sharedFunction with
+            BehavioralScalarControlFlowFunction compatibilityFunction = sharedFunction with
             {
                 EntryBlock = "entry",
                 Blocks = compatibilityBlocks,
@@ -567,7 +567,7 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
         if (boundary.Results.Count != 1)
             return BehavioralControlFlowIrResult.Refuse("BIRCFG0001",
                 "Scalar CFG adapter requires exactly one result.");
-        var blocks = boundary.Body.Blocks.Select(block =>
+        BehavioralBasicBlock[] blocks = boundary.Body.Blocks.Select(block =>
         {
             string? returnValue = block.TerminatorKind == BehavioralTerminatorKind.Return
                 ? block.ReturnValues.SingleOrDefault() : null;
@@ -579,7 +579,7 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                 string.IsNullOrWhiteSpace(block.Terminator.ReturnValue)))
             return BehavioralControlFlowIrResult.Refuse("BIRCFG0001",
                 "Scalar CFG adapter requires one value at each return site.");
-        var function = new BehavioralScalarControlFlowFunction(boundary.ExactSymbol,
+        BehavioralScalarControlFlowFunction function = new BehavioralScalarControlFlowFunction(boundary.ExactSymbol,
             boundary.SemanticTextSha256, boundary.Body.EntryBlock,
             boundary.Parameters.Select(parameter => parameter.Type).ToArray(), blocks,
             boundary.Body.BlockArguments, boundary.Results[0].Type);
@@ -665,13 +665,13 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                 exit.ConditionalSuccessor is not null)
                 return Refuse("Roslyn entry/exit topology or 64-block budget is outside the bounded profile.");
 
-            var sourceSet = sourceBlocks.ToHashSet();
+            HashSet<BasicBlock> sourceSet = sourceBlocks.ToHashSet();
             if (!sourceSet.Contains(firstBlock))
                 return Refuse("Roslyn entry must lead to an ordinary source block.");
-            var plans = new Dictionary<BasicBlock, (BehavioralTerminatorKind Kind,
+            Dictionary<BasicBlock, (BehavioralTerminatorKind Kind, BasicBlock? TrueTarget, BasicBlock? FalseTarget, IOperation? Value)> plans = new Dictionary<BasicBlock, (BehavioralTerminatorKind Kind,
                 BasicBlock? TrueTarget, BasicBlock? FalseTarget, IOperation? Value)>();
-            var expectedPredecessors = sourceBlocks.ToDictionary(block => block, _ => new HashSet<BasicBlock>());
-            var expectedExitPredecessors = new HashSet<BasicBlock>();
+            Dictionary<BasicBlock, HashSet<BasicBlock>> expectedPredecessors = sourceBlocks.ToDictionary(block => block, _ => new HashSet<BasicBlock>());
+            HashSet<BasicBlock> expectedExitPredecessors = new HashSet<BasicBlock>();
             int edgeCount = 0;
             foreach (BasicBlock block in sourceBlocks)
             {
@@ -741,22 +741,22 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                     : "Roslyn exit predecessors do not exactly match direct scalar return blocks.");
 
             // Prove the source CFG is a reachable DAG before constructing SSA values.
-            var pendingPredecessors = sourceBlocks.ToDictionary(block => block, block => expectedPredecessors[block].Count);
-            var ready = new SortedSet<BasicBlock>(Comparer<BasicBlock>.Create((left, right) =>
+            Dictionary<BasicBlock, int> pendingPredecessors = sourceBlocks.ToDictionary(block => block, block => expectedPredecessors[block].Count);
+            SortedSet<BasicBlock> ready = new SortedSet<BasicBlock>(Comparer<BasicBlock>.Create((left, right) =>
             {
                 return left.Ordinal.CompareTo(right.Ordinal);
             }));
             pendingPredecessors[firstBlock] = 0;
             foreach (BasicBlock block in sourceBlocks)
                 if (pendingPredecessors[block] == 0) ready.Add(block);
-            var topological = new List<BasicBlock>(sourceBlocks.Length);
+            List<BasicBlock> topological = new List<BasicBlock>(sourceBlocks.Length);
             while (ready.Count != 0)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 BasicBlock block = ready.Min!;
                 ready.Remove(block);
                 topological.Add(block);
-                var plan = plans[block];
+                (BehavioralTerminatorKind Kind, BasicBlock? TrueTarget, BasicBlock? FalseTarget, IOperation? Value) plan = plans[block];
                 IEnumerable<BasicBlock> targets = plan.Kind switch
                 {
                     BehavioralTerminatorKind.Branch => [plan.TrueTarget!],
@@ -768,7 +768,7 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
             }
             if (topological.Count != sourceBlocks.Length || topological[0] != firstBlock)
                 return Refuse("CFG must be fully reachable and acyclic; backedges are outside this profile.");
-            var canReachReturn = new HashSet<BasicBlock>(expectedExitPredecessors);
+            HashSet<BasicBlock> canReachReturn = new HashSet<BasicBlock>(expectedExitPredecessors);
             foreach (BasicBlock block in topological.AsEnumerable().Reverse())
                 if (plans[block].Kind != BehavioralTerminatorKind.Return &&
                     (plans[block].TrueTarget is { } firstTarget && canReachReturn.Contains(firstTarget) ||
@@ -777,17 +777,17 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
             if (canReachReturn.Count != sourceBlocks.Length)
                 return Refuse("Every reachable CFG block must lead to a direct return.");
 
-            var ids = sourceBlocks.ToDictionary(block => block, block => ReferenceEquals(block, firstBlock)
+            Dictionary<BasicBlock, string> ids = sourceBlocks.ToDictionary(block => block, block => ReferenceEquals(block, firstBlock)
                 ? "entry" : "b" + block.Ordinal.ToString(System.Globalization.CultureInfo.InvariantCulture));
             string semanticText = declaration.SyntaxTree.GetText(cancellationToken).ToString();
             string semanticTextSha256 = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(semanticText)));
-            var instructionsByBlock = sourceBlocks.ToDictionary(block => block, _ => new List<BehavioralInstruction>());
-            var blockArguments = new List<BehavioralBlockArgument>();
-            var allInstructions = new List<BehavioralInstruction>();
-            var parameterValues = new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default);
+            Dictionary<BasicBlock, List<BehavioralInstruction>> instructionsByBlock = sourceBlocks.ToDictionary(block => block, _ => new List<BehavioralInstruction>());
+            List<BehavioralBlockArgument> blockArguments = new List<BehavioralBlockArgument>();
+            List<BehavioralInstruction> allInstructions = new List<BehavioralInstruction>();
+            Dictionary<IParameterSymbol, string> parameterValues = new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default);
             BasicBlock activeSourceBlock = firstBlock;
             int nextIdentity = 0;
-            var reservedPorts = method.Parameters.Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
+            HashSet<string> reservedPorts = method.Parameters.Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
             string ValueId(string prefix, int ordinal)
             {
                 string id = prefix + ordinal.ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -802,7 +802,7 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                 if (allInstructions.Count >= maxInstructions)
                     throw new ControlFlowRefusalException("CFG instruction budget exceeded.");
                 string id = ValueId("v", nextIdentity++);
-                var instruction = new BehavioralInstruction(id, opcode, operands, type, constant, Origin(syntax),
+                BehavioralInstruction instruction = new BehavioralInstruction(id, opcode, operands, type, constant, Origin(syntax),
                     argumentOrdinal, conversionKind);
                 instructionsByBlock[activeSourceBlock].Add(instruction);
                 allInstructions.Add(instruction);
@@ -816,7 +816,7 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                 ImmutableArray<BigInteger> words)
             {
                 string value = Emit(BehavioralOpcode.RomRead, [address], type, operation.Syntax);
-                var instruction = allInstructions[^1] with { RomWords = words };
+                BehavioralInstruction instruction = allInstructions[^1] with { RomWords = words };
                 allInstructions[^1] = instruction;
                 instructionsByBlock[activeSourceBlock][^1] = instruction;
                 return value;
@@ -832,17 +832,17 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                     argumentOrdinal: parameter.Ordinal));
             }
 
-            var valuesAtExit = new Dictionary<BasicBlock, Dictionary<ILocalSymbol, string>>();
-            var capturesAtExit = new Dictionary<BasicBlock,
+            Dictionary<BasicBlock, Dictionary<ILocalSymbol, string>> valuesAtExit = new Dictionary<BasicBlock, Dictionary<ILocalSymbol, string>>();
+            Dictionary<BasicBlock, Dictionary<CaptureId, (string Value, BehavioralScalarType Type)>> capturesAtExit = new Dictionary<BasicBlock,
                 Dictionary<CaptureId, (string Value, BehavioralScalarType Type)>>();
-            var terminatorsByBlock = new Dictionary<BasicBlock, BehavioralTerminator>();
-            var returnValuesByBlock = new Dictionary<BasicBlock, string[]>();
+            Dictionary<BasicBlock, BehavioralTerminator> terminatorsByBlock = new Dictionary<BasicBlock, BehavioralTerminator>();
+            Dictionary<BasicBlock, string[]> returnValuesByBlock = new Dictionary<BasicBlock, string[]>();
             foreach (BasicBlock block in topological)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 activeSourceBlock = block;
-                var current = new Dictionary<ILocalSymbol, string>(SymbolEqualityComparer.Default);
-                var currentCaptures = new Dictionary<CaptureId, (string Value, BehavioralScalarType Type)>();
+                Dictionary<ILocalSymbol, string> current = new Dictionary<ILocalSymbol, string>(SymbolEqualityComparer.Default);
+                Dictionary<CaptureId, (string Value, BehavioralScalarType Type)> currentCaptures = new Dictionary<CaptureId, (string Value, BehavioralScalarType Type)>();
                 BasicBlock[] predecessors = expectedPredecessors[block].OrderBy(source => source.Ordinal).ToArray();
                 if (!ReferenceEquals(block, firstBlock))
                 {
@@ -850,8 +850,8 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                         return Refuse("A reachable non-entry block unexpectedly has no predecessor.");
                     if (predecessors.Length == 1)
                     {
-                        foreach (var pair in valuesAtExit[predecessors[0]]) current.Add(pair.Key, pair.Value);
-                        foreach (var pair in capturesAtExit[predecessors[0]]) currentCaptures.Add(pair.Key, pair.Value);
+                        foreach (KeyValuePair<ILocalSymbol, string> pair in valuesAtExit[predecessors[0]]) current.Add(pair.Key, pair.Value);
+                        foreach (KeyValuePair<CaptureId, (string Value, BehavioralScalarType Type)> pair in capturesAtExit[predecessors[0]]) currentCaptures.Add(pair.Key, pair.Value);
                     }
                     else
                     {
@@ -874,10 +874,10 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                                 !SymbolEqualityComparer.Default.Equals(local.ContainingSymbol, method))
                                 return Refuse("A merged local must be an exact method-owned scalar value.");
                             string id = ValueId("merge", blockArguments.Count);
-                            var incoming = new Dictionary<string, string>(StringComparer.Ordinal);
+                            Dictionary<string, string> incoming = new Dictionary<string, string>(StringComparer.Ordinal);
                             for (int index = 0; index < predecessors.Length; index++)
                                 incoming.Add(ids[predecessors[index]], incomingValues[index]);
-                            var argument = new BehavioralBlockArgument(id, ids[block], type, incoming);
+                            BehavioralBlockArgument argument = new BehavioralBlockArgument(id, ids[block], type, incoming);
                             blockArguments.Add(argument);
                             if (blockArguments.Count > maxInstructions)
                                 return Refuse("CFG block-argument budget exceeded.");
@@ -904,7 +904,7 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                                 continue;
                             }
                             string id = ValueId("merge", blockArguments.Count);
-                            var incoming = new Dictionary<string, string>(StringComparer.Ordinal);
+                            Dictionary<string, string> incoming = new Dictionary<string, string>(StringComparer.Ordinal);
                             for (int index = 0; index < predecessors.Length; index++)
                                 incoming.Add(ids[predecessors[index]], incomingCaptures[index].Value);
                             blockArguments.Add(new BehavioralBlockArgument(id, ids[block],
@@ -1021,7 +1021,7 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                         if (!current.TryGetValue(compoundTarget.Local, out string? priorValue))
                             return Refuse("Compound assignment local must be definitely assigned before use.");
                         string rightValue = Lower(compoundAssignment.Value);
-                        if (!BehavioralScalarOperationRules.TryGetBinaryOpcode(compoundAssignment.OperatorKind, out var opcode) ||
+                        if (!BehavioralScalarOperationRules.TryGetBinaryOpcode(compoundAssignment.OperatorKind, out BehavioralOpcode opcode) ||
                             !BehavioralScalarOperationRules.HasValidSignature(opcode, [compoundType, compoundType], compoundType))
                             return Refuse("Compound assignment lacks a typed scalar operation.");
                         current[compoundTarget.Local] = EmitOperation(opcode,
@@ -1053,7 +1053,7 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                             operation.Kind + "/" + operation.GetType().Name + " at " + operation.Syntax + "."
                         : "CFG statements must be pure scalar local declarations or exact local assignments.");
                 }
-                var plan = plans[block];
+                (BehavioralTerminatorKind Kind, BasicBlock? TrueTarget, BasicBlock? FalseTarget, IOperation? Value) plan = plans[block];
                 string? condition = plan.Kind == BehavioralTerminatorKind.ConditionalBranch ? Lower(plan.Value!) : null;
                 string[] returnValues = [];
                 if (plan.Kind == BehavioralTerminatorKind.Return)
@@ -1086,17 +1086,17 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                 capturesAtExit.Add(block, currentCaptures);
             }
 
-            var bodyBlocks = topological.Select(block =>
+            BehavioralFunctionBodyBlock[] bodyBlocks = topological.Select(block =>
             {
                 BehavioralTerminator terminator = terminatorsByBlock[block];
                 return new BehavioralFunctionBodyBlock(ids[block], instructionsByBlock[block],
                     terminator.Kind, terminator.Condition, terminator.TrueTarget, terminator.FalseTarget,
                     returnValuesByBlock.TryGetValue(block, out string[]? returnValues) ? returnValues : []);
             }).ToArray();
-            var selectors = bodyBlocks.Where(block => block.TerminatorKind == BehavioralTerminatorKind.Return)
+            BehavioralFunctionResultSelector[] selectors = bodyBlocks.Where(block => block.TerminatorKind == BehavioralTerminatorKind.Return)
                 .SelectMany(block => block.ReturnValues.Select((value, ordinal) =>
                     new BehavioralFunctionResultSelector(ordinal, bodyBlocks.Length == 1 ? null : block.Id, value))).ToArray();
-            var boundary = new BehavioralFunctionBoundary(
+            BehavioralFunctionBoundary boundary = new BehavioralFunctionBoundary(
                 method.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), semanticTextSha256,
                 method.Parameters.Select((parameter, ordinal) => new BehavioralFunctionParameter(ordinal,
                     RoslynBehavioralScalarBuilder.ScalarType(parameter.Type)!)).ToArray(),

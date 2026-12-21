@@ -61,7 +61,7 @@ public static class HardwareBuildReplayInspector
         if (!File.Exists(receiptFile) ||
             (File.GetAttributes(receiptFile) & FileAttributes.ReparsePoint) != 0)
             throw new InvalidOperationException("CWO0815: Missing or linked pinned stage receipt.");
-        var length = new FileInfo(receiptFile).Length;
+        long length = new FileInfo(receiptFile).Length;
         if (length is <= 0 or > MaxReceiptBytes)
             throw new InvalidOperationException("CWO0815: Stage receipt size is out of bounds.");
         byte[] observed = File.ReadAllBytes(receiptFile);
@@ -103,7 +103,7 @@ public static class HardwareBuildReplayInspector
         if (stageArray.ValueKind != JsonValueKind.Array ||
             stageArray.GetArrayLength() != OrderedStages.Length)
             throw new InvalidOperationException("CWO0815: Stage sequence does not match P08.");
-        var statuses = new CompilationStageStatus[OrderedStages.Length];
+        CompilationStageStatus[] statuses = new CompilationStageStatus[OrderedStages.Length];
         for (int i = 0; i < OrderedStages.Length; i++)
         {
             JsonElement stage = stageArray[i];
@@ -133,7 +133,7 @@ public static class HardwareBuildReplayInspector
         JsonElement artifacts = root.GetProperty("artifacts");
         if (artifacts.ValueKind != JsonValueKind.Array || artifacts.GetArrayLength() > 128)
             throw new InvalidOperationException("CWO0815: Unbounded stage artifacts.");
-        var uniquePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> uniquePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (JsonElement artifact in artifacts.EnumerateArray())
         {
             if (!Exactly(artifact, ["Path", "Sha256"]))
@@ -150,7 +150,7 @@ public static class HardwareBuildReplayInspector
         // The metadata contains hash assertions, not all original bytes, a
         // signed verifier attestation, or the source policy/options. Therefore
         // even an exact replay can never authorize skipping compilation or proof.
-        var invalidated = new List<string>();
+        List<string> invalidated = new List<string>();
         if (!string.Equals(pinnedSession.SourceInputsDigest, currentSourceInputsDigest, StringComparison.Ordinal))
             invalidated.Add("sourceInputs");
         if (!string.Equals(pinnedSession.BindingsLockDigest, currentBindingsLockDigest, StringComparison.Ordinal))

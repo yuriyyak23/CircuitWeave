@@ -57,7 +57,7 @@ public static class GeneratedSourceOrderCommand
         if (args.Length < 2 || args[0] != "bridge" || args[1] != "produce-csc-generated-order" ||
             (args.Length - 2) % 2 != 0)
             throw new ArgumentException("Expected bridge produce-csc-generated-order followed by flag/value pairs.");
-        var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        Dictionary<string, string> values = new Dictionary<string, string>(StringComparer.Ordinal);
         for (int i = 2; i < args.Length; i += 2)
         {
             string name = args[i];
@@ -101,7 +101,7 @@ public static class GeneratedSourceOrderCommand
 
     private static byte[] ReadPinned(string path, int maximumBytes, string expectedSha, string name)
     {
-        var info = new FileInfo(path);
+        FileInfo info = new FileInfo(path);
         if (!info.Exists || info.Length < 1 || info.Length > maximumBytes)
             throw new InvalidDataException(name + " is missing or outside its byte bound.");
         byte[] bytes = File.ReadAllBytes(path);
@@ -112,7 +112,7 @@ public static class GeneratedSourceOrderCommand
 
     private static void WriteNewFile(string path, byte[] bytes)
     {
-        using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        using FileStream stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         stream.Write(bytes);
         stream.Flush(flushToDisk: true);
     }

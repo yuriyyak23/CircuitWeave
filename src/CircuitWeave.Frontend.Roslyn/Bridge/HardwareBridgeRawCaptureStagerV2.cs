@@ -71,8 +71,8 @@ public static class HardwareBridgeRawCaptureStagerV2
 
         try
         {
-            var stagedRows = new List<StagedRow>(raw.Inventory.Count);
-            var transportRows = new List<TransportRow>(raw.Inventory.Count);
+            List<StagedRow> stagedRows = new List<StagedRow>(raw.Inventory.Count);
+            List<TransportRow> transportRows = new List<TransportRow>(raw.Inventory.Count);
             long copiedBytes = 0;
             int rowIndex = 0;
             foreach (JsonElement row in rawRows.EnumerateArray())
@@ -118,7 +118,7 @@ public static class HardwareBridgeRawCaptureStagerV2
                 throw new InvalidDataException("Staged byte total differs from the verified raw capture.");
 
             stagedRows.Sort((a, b) => string.CompareOrdinal(a.Path, b.Path));
-            var transportByPath = transportRows.ToDictionary(x => x.StagedPath, StringComparer.Ordinal);
+            Dictionary<string, TransportRow> transportByPath = transportRows.ToDictionary(x => x.StagedPath, StringComparer.Ordinal);
             TransportRow[] orderedTransportRows = stagedRows.Select((row, ordinal) =>
             {
                 if (!transportByPath.TryGetValue(row.Path, out TransportRow? transport))
@@ -203,7 +203,7 @@ public static class HardwareBridgeRawCaptureStagerV2
         IReadOnlyList<TransportRow> transportRows, string coreIndexSha, string coreClosureSha,
         CancellationToken cancellationToken)
     {
-        var files = stagedRows.Select((row, ordinal) =>
+        CscClosureProfileV1.FileEntry[] files = stagedRows.Select((row, ordinal) =>
         {
             TransportRow transport = transportRows[ordinal];
             if (transport.CoreRowOrdinal != ordinal || transport.StagedPath != row.Path ||
@@ -214,20 +214,20 @@ public static class HardwareBridgeRawCaptureStagerV2
                 transport.SourceRole, transport.RawLogicalPath, transport.ObservedPath,
                 transport.StagedPath, transport.Role, transport.Bytes, transport.Sha256);
         }).ToArray();
-        var byArgvInput = new Dictionary<(string Node, string Kind, string Path), Queue<int>>();
+        Dictionary<(string Node, string Kind, string Path), Queue<int>> byArgvInput = new Dictionary<(string Node, string Kind, string Path), Queue<int>>();
         foreach (TransportRow row in transportRows)
         {
             if (!IsProfileArgvKind(row.Kind)) continue;
             string path = HardwareBridgeCscCaptureImporterV2.NormalizeObservedPath(row.ObservedPath);
-            var key = (row.NodeId, row.Kind, path);
+            (string NodeId, string Kind, string path) key = (row.NodeId, row.Kind, path);
             if (!byArgvInput.TryGetValue(key, out Queue<int>? ordinals))
                 byArgvInput.Add(key, ordinals = new Queue<int>());
             ordinals.Enqueue(row.CoreRowOrdinal);
         }
 
         JsonElement rawCommands = rawIndex.GetProperty("commands");
-        var commands = new List<CscClosureProfileV1.Command>(rawCommands.GetArrayLength());
-        var toolchains = new List<CscClosureProfileV1.Toolchain>(rawCommands.GetArrayLength());
+        List<CscClosureProfileV1.Command> commands = new List<CscClosureProfileV1.Command>(rawCommands.GetArrayLength());
+        List<CscClosureProfileV1.Toolchain> toolchains = new List<CscClosureProfileV1.Toolchain>(rawCommands.GetArrayLength());
         foreach (JsonElement command in rawCommands.EnumerateArray())
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -236,7 +236,7 @@ public static class HardwareBridgeRawCaptureStagerV2
             string? generatorOutput = command.GetProperty("generatorOutputDirectory").ValueKind == JsonValueKind.Null
                 ? null : command.GetProperty("generatorOutputDirectory").GetString();
             string[] argv = command.GetProperty("argv").EnumerateArray().Select(x => x.GetString()!).ToArray();
-            var tokens = new CscClosureProfileV1.CommandToken[argv.Length];
+            CscClosureProfileV1.CommandToken[] tokens = new CscClosureProfileV1.CommandToken[argv.Length];
             for (int ordinal = 0; ordinal < argv.Length; ordinal++)
             {
                 string token = argv[ordinal];
@@ -248,7 +248,7 @@ public static class HardwareBridgeRawCaptureStagerV2
                 }
                 string normalized = HardwareBridgeCscCaptureImporterV2.NormalizeArgumentPath(
                     candidatePath, workingDirectory);
-                var key = (nodeId, rawKind, normalized);
+                (string nodeId, string rawKind, string normalized) key = (nodeId, rawKind, normalized);
                 if (!byArgvInput.TryGetValue(key, out Queue<int>? matches) || matches.Count == 0)
                     throw new InvalidDataException("Raw Csc argv has no one-to-one staged profile row.");
                 tokens[ordinal] = new(ordinal, token, ProfileTokenKind(rawKind), matches.Dequeue());
@@ -265,10 +265,10 @@ public static class HardwareBridgeRawCaptureStagerV2
         }
         if (byArgvInput.Values.Any(q => q.Count != 0))
             throw new InvalidDataException("Raw Csc profile generation left captured argv rows unbound.");
-        var generated = files.Where(x => x.Kind == "generator-source")
+        CscClosureProfileV1.GeneratedEntry[] generated = files.Where(x => x.Kind == "generator-source")
             .Select(x => new CscClosureProfileV1.GeneratedEntry(x.NodeId, x.CoreRowOrdinal,
                 x.LogicalPath, x.CorePath, x.Bytes, x.Sha256)).ToArray();
-        var profile = new CscClosureProfileV1.Profile(CscClosureProfileV1.Schema,
+        CscClosureProfileV1.Profile profile = new CscClosureProfileV1.Profile(CscClosureProfileV1.Schema,
             "candidate-only", raw.CaptureRootSha256, raw.IndexSha256, coreIndexSha.ToLowerInvariant(),
             coreClosureSha.ToLowerInvariant(), commands.ToArray(), files, generated, toolchains.ToArray(),
             new("NotEstablished", "NotEstablished", "NotAdmitted"));
@@ -298,7 +298,7 @@ public static class HardwareBridgeRawCaptureStagerV2
     private static byte[] ReadPinnedIndex(string path, string expectedSha, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+        using FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
             65_536, FileOptions.SequentialScan);
         if (stream.Length is < 1 or > HardwareBridgeCscCaptureImporterV2.MaxIndexBytes)
             throw new InvalidDataException("Raw index exceeds byte bound after verification.");
@@ -312,8 +312,8 @@ public static class HardwareBridgeRawCaptureStagerV2
     private static void CopyAndVerifyRawRow(string workspace, string indexDirectory, JsonElement row,
         string destination, long expectedBytes, string expectedSha, CancellationToken token)
     {
-        using var fullHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        using var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        using IncrementalHash fullHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        using FileStream output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         long total = 0;
         foreach (JsonElement chunk in row.GetProperty("chunks").EnumerateArray())
         {
@@ -323,9 +323,9 @@ public static class HardwareBridgeRawCaptureStagerV2
             string fullChunk = OwnedFileReader.Resolve(workspace, relativeChunk);
             long expectedChunkBytes = chunk.GetProperty("bytes").GetInt64();
             string expectedChunkSha = chunk.GetProperty("sha256").GetString()!.ToLowerInvariant();
-            using var input = new FileStream(fullChunk, FileMode.Open, FileAccess.Read, FileShare.Read,
+            using FileStream input = new FileStream(fullChunk, FileMode.Open, FileAccess.Read, FileShare.Read,
                 65_536, FileOptions.SequentialScan);
-            using var chunkHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            using IncrementalHash chunkHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             byte[] buffer = new byte[65_536];
             long chunkBytes = 0;
             int count;
@@ -352,13 +352,13 @@ public static class HardwareBridgeRawCaptureStagerV2
     private static List<StagedChunk> WriteJsonlChunks(string workspace, IReadOnlyList<StagedRow> rows,
         out byte[] closureBytes, CancellationToken token)
     {
-        var chunks = new List<StagedChunk>();
-        using var closure = new MemoryStream();
+        List<StagedChunk> chunks = new List<StagedChunk>();
+        using MemoryStream closure = new MemoryStream();
         for (int start = 0; start < rows.Count; start += RowsPerChunk)
         {
             token.ThrowIfCancellationRequested();
             StagedRow[] batch = rows.Skip(start).Take(RowsPerChunk).ToArray();
-            using var bytes = new MemoryStream();
+            using MemoryStream bytes = new MemoryStream();
             foreach (StagedRow row in batch)
             {
                 byte[] line = JsonSerializer.SerializeToUtf8Bytes(row);
@@ -384,7 +384,7 @@ public static class HardwareBridgeRawCaptureStagerV2
 
     private static void WriteNew(string path, byte[] bytes)
     {
-        using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        using FileStream stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         stream.Write(bytes);
         stream.Flush(flushToDisk: true);
     }

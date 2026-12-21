@@ -36,8 +36,8 @@ internal static class LinuxPublicationIdentity
             (value.Mode & 0xf000) == 0x8000 && value.Inode != 0 && value.Size == (ulong)length;
         try
         {
-            if (ReadDescriptor(proposal.SafeFileHandle, "", AtEmptyPath, Required, out var source) != 0 ||
-                ReadPath(AtCurrentDirectory, pointer, AtSymlinkNoFollow, Required, out var installed) != 0)
+            if (ReadDescriptor(proposal.SafeFileHandle, "", AtEmptyPath, Required, out Stat source) != 0 ||
+                ReadPath(AtCurrentDirectory, pointer, AtSymlinkNoFollow, Required, out Stat installed) != 0)
             {
                 int errno = Marshal.GetLastPInvokeError();
                 if (errno is 4 or 11) // EINTR, EAGAIN: no identity was returned.

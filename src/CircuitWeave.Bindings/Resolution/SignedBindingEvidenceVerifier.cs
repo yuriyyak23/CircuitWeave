@@ -108,7 +108,7 @@ public sealed class SignedBindingEvidenceVerifier : IIndependentBindingEvidenceV
         HwEvidenceReference reference, IndependentBindingEvidence evidence)
     {
         if (binding is null || bindingLock is null || reference is null ||
-            evidence is null || !files.TryGetValue(reference.EvidenceId, out var location))
+            evidence is null || !files.TryGetValue(reference.EvidenceId, out BindingEvidenceAuthorityFiles? location))
             return null;
         try
         {

@@ -23,9 +23,9 @@ public static partial class CSharpHlsScheduling
         string toolDirectory, string workspace, CancellationToken cancellationToken = default,
         bool dedicatedPipeline = false)
     {
-        var built = frontend.BuildStraightLineScheduleProblem(request, binding, clockDomain,
+        ScheduleProblemBuildResult built = frontend.BuildStraightLineScheduleProblem(request, binding, clockDomain,
             periodPicoseconds, timing, resources, cancellationToken);
-        var problem = built.Problem ?? throw new InvalidDataException(built.Refusal);
+        ScheduleProblemInput problem = built.Problem ?? throw new InvalidDataException(built.Refusal);
         return await ScheduleProblemAsync(problem, toolDirectory, workspace, dedicatedPipeline, cancellationToken);
     }
 
@@ -33,23 +33,23 @@ public static partial class CSharpHlsScheduling
         string toolDirectory, string workspace, bool dedicatedPipeline, CancellationToken cancellationToken = default)
     {
         string digest = problem.ComputeDigest();
-        var operations = problem.Operations;
+        ImmutableArray<ScheduleOperationProfile> operations = problem.Operations;
         if (operations.Any(op => op.RequiredResourceId is null || op.ResourceOccupancyCycles != 1 ||
             op.ResultLatencyCycles is not (>= 0 and <= 1_000_000)) ||
             problem.Resources.Any(resource => resource.Capacity > 128 || resource.IssueIntervalCycles != 1))
             throw new InvalidDataException("SSP requires unit issue interval, single-cycle occupancy and bounded latency.");
 
-        var resourceIndex = problem.Resources.Select((r, i) => (r.Id, i))
+        Dictionary<string, int> resourceIndex = problem.Resources.Select((r, i) => (r.Id, i))
             .ToDictionary(row => row.Id, row => row.i, StringComparer.Ordinal);
         if (dedicatedPipeline && (problem.Resources.Any(resource => resource.IssueIntervalCycles != 1) ||
             operations.GroupBy(op => op.RequiredResourceId!, StringComparer.Ordinal)
                 .Any(group => group.Count() > problem.Resources[resourceIndex[group.Key]].Capacity)))
             throw new InvalidDataException("Fixed II=1 requires a dedicated instance for each operation.");
-        var index = operations.Select((op, i) => (op.Id, i))
+        Dictionary<string, int> index = operations.Select((op, i) => (op.Id, i))
             .ToDictionary(row => row.Id, row => row.i, StringComparer.Ordinal);
-        var inputs = problem.Dependences.ToLookup(d => d.ConsumerId, d => index[d.ProducerId]);
+        ILookup<string, int> inputs = problem.Dependences.ToLookup(d => d.ConsumerId, d => index[d.ProducerId]);
         string instanceHeader = $"ssp.instance @cw_{digest} of \"SharedOperatorsProblem\" {{";
-        var text = new StringBuilder("module {\n  ").Append(instanceHeader).Append("\n    library {\n");
+        StringBuilder text = new StringBuilder("module {\n  ").Append(instanceHeader).Append("\n    library {\n");
         for (int i = 0; i < operations.Length; i++)
             text.Append(CultureInfo.InvariantCulture, $"      operator_type @T{i} [latency<{operations[i].ResultLatencyCycles}>]\n");
         text.Append("    }\n    resource {\n");
@@ -58,7 +58,7 @@ public static partial class CSharpHlsScheduling
         text.Append("    }\n    graph {\n");
         for (int i = 0; i < operations.Length; i++)
         {
-            var op = operations[i];
+            ScheduleOperationProfile op = operations[i];
             string args = string.Join(", ", inputs[op.Id].Select(p => "%" + p.ToString(CultureInfo.InvariantCulture)));
             int resource = resourceIndex[op.RequiredResourceId!];
             text.Append(CultureInfo.InvariantCulture, $"      %{i} = operation<@T{i}> @O{i}({args}) uses[@R{resource}]\n");
@@ -68,11 +68,11 @@ public static partial class CSharpHlsScheduling
         cancellationToken.ThrowIfCancellationRequested();
 
         // Bind times by operator identity, never by printed order or SSA numbering.
-        var start = new Dictionary<int, int>();
-        var pattern = new Regex(@"^\s*%[0-9]+\s*=\s*operation<@T([0-9]+)>\s+@O([0-9]+)\([^()]*\)\s+uses\[@R([0-9]+)\]\s+\[t<([0-9]+)>\]\s*$",
+        Dictionary<int, int> start = new Dictionary<int, int>();
+        Regex pattern = new Regex(@"^\s*%[0-9]+\s*=\s*operation<@T([0-9]+)>\s+@O([0-9]+)\([^()]*\)\s+uses\[@R([0-9]+)\]\s+\[t<([0-9]+)>\]\s*$",
             RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
         int instances = 0;
-        using var lines = new StringReader(output);
+        using StringReader lines = new StringReader(output);
         while (lines.ReadLine() is { } line)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -86,7 +86,7 @@ public static partial class CSharpHlsScheduling
             if (!line.Contains("operation<", StringComparison.Ordinal)) continue;
             if (instances == 0)
                 throw new InvalidDataException("SSP operation precedes the scheduling instance.");
-            var match = pattern.Match(line);
+            Match match = pattern.Match(line);
             if (!match.Success || !int.TryParse(match.Groups[2].Value, CultureInfo.InvariantCulture, out int i) ||
                 i >= operations.Length || match.Groups[1].Value != match.Groups[2].Value ||
                 match.Groups[3].Value != resourceIndex[operations[i].RequiredResourceId!].ToString(CultureInfo.InvariantCulture) ||
@@ -98,24 +98,24 @@ public static partial class CSharpHlsScheduling
 
         // SSP limits aggregate issue counts. Assign interchangeable physical instances
         // deterministically within each cycle and check the original problem independently.
-        var calendar = new FunctionalUnitReservation.Calendar(dedicatedPipeline ? 1 : problem.InitiationInterval);
-        var assignments = ImmutableArray.CreateBuilder<ScheduleAssignment>(operations.Length);
+        FunctionalUnitReservation.Calendar calendar = new FunctionalUnitReservation.Calendar(dedicatedPipeline ? 1 : problem.InitiationInterval);
+        ImmutableArray<ScheduleAssignment>.Builder assignments = ImmutableArray.CreateBuilder<ScheduleAssignment>(operations.Length);
         for (int i = 0; i < operations.Length; i++)
         {
             string resource = operations[i].RequiredResourceId!;
             // Concurrent transactions overlap across cycles of a fixed II=1 pipeline.
             cancellationToken.ThrowIfCancellationRequested();
-            var pool = problem.Resources[resourceIndex[resource]];
-            var binding = new FunctionalUnitReservation(resource, pool.Capacity, 0,
+            ScheduleResourceCapacity pool = problem.Resources[resourceIndex[resource]];
+            FunctionalUnitReservation binding = new FunctionalUnitReservation(resource, pool.Capacity, 0,
                 operations[i].ResultLatencyCycles!.Value, operations[i].ResourceOccupancyCycles,
                 pool.IssueIntervalCycles, dedicatedPipeline ? 1 : problem.InitiationInterval);
-            var descriptor = new ResourceDescriptor(resource, ResourceKind.FunctionalUnit,
+            ResourceDescriptor descriptor = new ResourceDescriptor(resource, ResourceKind.FunctionalUnit,
                 ResourceTimeDomain.ClockCycles, resource, pool.Capacity);
             if (!calendar.TryPlace(binding, descriptor, start[i], start[i], cancellationToken, out _, out int instance))
                 throw new InvalidDataException("No free physical instance for the returned SSP assignment.");
             assignments.Add(new(operations[i].Id, start[i], resource, instance));
         }
-        var certificate = new ScheduleCertificate(digest, assignments.MoveToImmutable());
+        ScheduleCertificate certificate = new ScheduleCertificate(digest, assignments.MoveToImmutable());
         return CheckedSchedule(problem, certificate, cancellationToken);
     }
 
@@ -123,14 +123,14 @@ public static partial class CSharpHlsScheduling
         ScheduleCertificate certificate, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var check = ScheduleCertificateVerifier.Verify(problem, certificate);
+        ScheduleCertificateCheck check = ScheduleCertificateVerifier.Verify(problem, certificate);
         if (!check.Feasible) throw new InvalidDataException(check.Refusal);
         return ProjectVerifiedSchedule(problem, certificate);
     }
 
     private static CSharpHlsScheduleV1 ProjectVerifiedSchedule(ScheduleProblemInput problem, ScheduleCertificate certificate)
     {
-        var stages = certificate.Assignments.GroupBy(a => a.StartCycle).OrderBy(g => g.Key)
+        ImmutableArray<ScheduledStageV1> stages = certificate.Assignments.GroupBy(a => a.StartCycle).OrderBy(g => g.Key)
             .Select(g => new ScheduledStageV1(g.Key, g.Select(a => a.OperationId).ToImmutableArray())).ToImmutableArray();
         return new(problem, certificate, stages);
     }

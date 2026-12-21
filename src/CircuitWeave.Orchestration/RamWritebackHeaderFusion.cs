@@ -1,5 +1,7 @@
 using CircuitWeave.Contracts;
+using CircuitWeave.Frontend;
 using CircuitWeave.HWIR;
+using CircuitWeave.Verification.Scheduling;
 
 namespace CircuitWeave.Orchestration;
 
@@ -14,8 +16,8 @@ internal static class RamWritebackHeaderFusion
     {
         token.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(placement);
-        var plan = placement.Plan;
-        var certificate = placement.Certificate;
+        RamWritebackPlan plan = placement.Plan;
+        RamWritebackScheduleCertificate certificate = placement.Certificate;
         static InvalidDataException Invalid() => new("Unsupported RAM header-fusion HWIR or phase transfer.");
         if (pendingImage.Design.Modules is not [var module] || module.Instances.Count != 0)
             throw Invalid();
@@ -25,9 +27,9 @@ internal static class RamWritebackHeaderFusion
         static RamFoldedNodeBudgetException NodeBudgetExceeded() => new();
         if (generatedNodeBudget < 1)
             throw NodeBudgetExceeded();
-        var original = module.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
-        var loop = placement.Loop;
-        var branches = placement.Branches.Where(b => b.HeaderFusionEligible).ToArray();
+        Dictionary<string, HwNode> original = module.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
+        RamLoopBound loop = placement.Loop;
+        RamPhaseBranch[] branches = placement.Branches.Where(b => b.HeaderFusionEligible).ToArray();
         if (branches is not [var branch] || branch.Phase != plan.HeaderPhase ||
             loop.Phases.Single(p => p.Block == loop.Header).Phase != plan.HeaderPhase ||
             loop.Phases.Single(p => p.Block == loop.Latch).Phase != plan.LatchPhase)
@@ -35,7 +37,7 @@ internal static class RamWritebackHeaderFusion
         int header = plan.HeaderPhase, latch = plan.LatchPhase;
         int preheader = loop.Phases.Single(p => p.Block == loop.Preheader).Phase;
         int yes = branch.TruePhase, no = branch.FalsePhase;
-        var phases = loop.Phases.ToDictionary(p => p.Block, StringComparer.Ordinal);
+        Dictionary<string, RamControlPhase> phases = loop.Phases.ToDictionary(p => p.Block, StringComparer.Ordinal);
         if (new[] { header, latch, preheader, yes, no }.Distinct().Count() != 5 ||
             loop.Phases.Single(p => p.Phase == header).TrueTarget != loop.Phases.Single(p => p.Phase == yes).Block ||
             loop.Phases.Single(p => p.Phase == header).FalseTarget != loop.Phases.Single(p => p.Phase == no).Block ||
@@ -43,11 +45,11 @@ internal static class RamWritebackHeaderFusion
             loop.Phases.Single(p => p.Phase == latch).FalseTarget is not null)
             throw Invalid();
         int interval = certificate.InitiationInterval;
-        var placements = new Dictionary<string, int>(StringComparer.Ordinal)
+        Dictionary<string, int> placements = new Dictionary<string, int>(StringComparer.Ordinal)
         {
             [FormattableString.Invariant($"phase:{header}")] = interval - 1
         };
-        var current = loop.Phases.Single(p => p.Phase == yes);
+        RamControlPhase? current = loop.Phases.Single(p => p.Phase == yes);
         for (int cycle = 0; ; cycle++)
         {
             token.ThrowIfCancellationRequested();
@@ -63,7 +65,7 @@ internal static class RamWritebackHeaderFusion
                 !phases.TryGetValue(target, out current))
                 throw Invalid();
         }
-        foreach (var assignment in certificate.Schedule.Assignments)
+        foreach (ScheduleAssignment assignment in certificate.Schedule.Assignments)
         {
             token.ThrowIfCancellationRequested();
             if (assignment.OperationId.StartsWith("phase:", StringComparison.Ordinal) &&
@@ -73,7 +75,7 @@ internal static class RamWritebackHeaderFusion
         }
         if (placements.Count != 0) throw Invalid();
 
-        var bit = new HwBitVectorType(1);
+        HwBitVectorType bit = new HwBitVectorType(1);
         static string Edge(int from, int to) => FormattableString.Invariant($"cw_edge_{from}_{to}");
         static string Pc(int phase) => FormattableString.Invariant($"cw_pc_{phase}");
         HwMuxNode ReadEdge(int from, int to)
@@ -84,9 +86,9 @@ internal static class RamWritebackHeaderFusion
                 throw Invalid();
             return e;
         }
-        var taken = ReadEdge(header, yes);
-        var other = ReadEdge(header, no);
-        var back = ReadEdge(latch, header);
+        HwMuxNode taken = ReadEdge(header, yes);
+        HwMuxNode other = ReadEdge(header, no);
+        HwMuxNode back = ReadEdge(latch, header);
         _ = ReadEdge(preheader, header);
         if (original.GetValueOrDefault(other.WhenTrue) is not HwOperationNode
             { Opcode: "not", Operands: [var predicate] } inverse || predicate != taken.WhenTrue ||
@@ -96,18 +98,18 @@ internal static class RamWritebackHeaderFusion
         if (original.ContainsKey(Edge(latch, yes)) || original.ContainsKey(Edge(latch, no)))
             throw Invalid();
 
-        var transfers = placement.Transfers;
+        System.Collections.Immutable.ImmutableArray<RamPhaseTransfer> transfers = placement.Transfers;
         if (transfers.IsDefault) throw Invalid();
-        var incoming = loop.Phases.Select(phase => phase.Phase).Prepend(0)
+        Dictionary<int, HashSet<int>> incoming = loop.Phases.Select(phase => phase.Phase).Prepend(0)
             .ToDictionary(phase => phase, _ => new HashSet<int>());
-        var expectedEdges = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> expectedEdges = new HashSet<string>(StringComparer.Ordinal);
         void AdmitEdge(int from, int to)
         {
             if (!incoming[to].Add(from) || !expectedEdges.Add(Edge(from, to))) throw Invalid();
             _ = ReadEdge(from, to);
         }
         AdmitEdge(0, phases[loop.Entry].Phase);
-        foreach (var phase in loop.Phases)
+        foreach (RamControlPhase phase in loop.Phases)
         {
             token.ThrowIfCancellationRequested();
             AdmitEdge(phase.Phase, phase.TrueTarget is { } target ? phases[target].Phase : 0);
@@ -120,11 +122,11 @@ internal static class RamWritebackHeaderFusion
         // A phi must be exactly the original guarded mux chain, with one arm per CFG predecessor.
         string PhiInput(int ordinal, int target, int from)
         {
-            if (ordinal < 0 || !incoming.TryGetValue(target, out var predecessors) || !predecessors.Contains(from))
+            if (ordinal < 0 || !incoming.TryGetValue(target, out HashSet<int>? predecessors) || !predecessors.Contains(from))
                 throw Invalid();
             string id = FormattableString.Invariant($"cw_phi_{ordinal}");
             if (original.GetValueOrDefault(id) is not HwRegisterNode reg) throw Invalid();
-            var required = predecessors.Select(p => Edge(p, target)).ToHashSet(StringComparer.Ordinal);
+            HashSet<string> required = predecessors.Select(p => Edge(p, target)).ToHashSet(StringComparer.Ordinal);
             string cursor = reg.NextValue;
             string? selected = null;
             while (cursor != id)
@@ -139,16 +141,16 @@ internal static class RamWritebackHeaderFusion
             return required.Count == 0 && selected is not null ? selected : throw Invalid();
         }
 
-        var headerTransfers = transfers.Where(t => t.ConsumerPhase == header && t.ProducerPhase == latch).ToArray();
-        var substitutions = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var transfer in headerTransfers)
+        RamPhaseTransfer[] headerTransfers = transfers.Where(t => t.ConsumerPhase == header && t.ProducerPhase == latch).ToArray();
+        Dictionary<string, string> substitutions = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (RamPhaseTransfer? transfer in headerTransfers)
         {
             token.ThrowIfCancellationRequested();
             if (transfer.ArgumentOrdinal is not int ordinal ||
                 !substitutions.TryAdd(FormattableString.Invariant($"cw_phi_{ordinal}"), PhiInput(ordinal, header, latch)))
                 throw Invalid();
         }
-        var headerOrdinals = transfers.Where(t => t.ConsumerPhase == header).Select(t => t.ArgumentOrdinal).ToHashSet();
+        HashSet<int?> headerOrdinals = transfers.Where(t => t.ConsumerPhase == header).Select(t => t.ArgumentOrdinal).ToHashSet();
         if (headerOrdinals.Count != substitutions.Count || headerOrdinals.Contains(null)) throw Invalid();
 
         // Keep the original latch pulse for the initial-entry phi capture and all pending-image logic.
@@ -156,8 +158,8 @@ internal static class RamWritebackHeaderFusion
         if (original.ContainsKey(pulse)) throw Invalid();
         string oldEdge = Edge(latch, header);
         string Rename(string id) => id == oldEdge ? pulse : id;
-        var result = new List<HwNode>();
-        foreach (var node in module.Nodes)
+        List<HwNode> result = new List<HwNode>();
+        foreach (HwNode node in module.Nodes)
         {
             token.ThrowIfCancellationRequested();
             result.Add(node switch
@@ -173,14 +175,14 @@ internal static class RamWritebackHeaderFusion
             });
         }
 
-        var memo = new Dictionary<string, string>(StringComparer.Ordinal);
-        var active = new HashSet<string>(StringComparer.Ordinal);
-        var sharedLogic = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var unit in placement.Allocation.Units)
+        Dictionary<string, string> memo = new Dictionary<string, string>(StringComparer.Ordinal);
+        HashSet<string> active = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> sharedLogic = new HashSet<string>(StringComparer.Ordinal);
+        foreach (RamSharedUnit unit in placement.Allocation.Units)
         {
             token.ThrowIfCancellationRequested();
             sharedLogic.Add(unit.Id);
-            foreach (var use in unit.Uses)
+            foreach (RamUnitUse use in unit.Uses)
             {
                 if (use.LeftMux is { } left) sharedLogic.Add(left);
                 if (use.RightMux is { } right) sharedLogic.Add(right);
@@ -209,7 +211,7 @@ internal static class RamWritebackHeaderFusion
                     translated = id;
                     break;
                 case HwOperationNode op when op.Faults == HwFaultSemantics.None:
-                    var operands = op.Operands.Select(v => Translate(v, depth + 1)).ToArray();
+                    string[] operands = op.Operands.Select(v => Translate(v, depth + 1)).ToArray();
                     translated = Fresh();
                     result.Add(op with { Id = translated, Operands = operands });
                     break;
@@ -233,9 +235,9 @@ internal static class RamWritebackHeaderFusion
         result.Add(new HwMuxNode(Edge(latch, yes), Pc(latch), test, back.WhenFalse, bit));
         result.Add(new HwMuxNode(Edge(latch, no), Pc(latch), notTest, back.WhenFalse, bit));
 
-        var successorTransfers = transfers.Where(t => t.ProducerPhase == header &&
+        RamPhaseTransfer[] successorTransfers = transfers.Where(t => t.ProducerPhase == header &&
             (t.ConsumerPhase == yes || t.ConsumerPhase == no)).ToArray();
-        foreach (var transfer in successorTransfers)
+        foreach (RamPhaseTransfer? transfer in successorTransfers)
         {
             token.ThrowIfCancellationRequested();
             if (transfer.ArgumentOrdinal is not int ordinal) throw Invalid();
@@ -253,7 +255,7 @@ internal static class RamWritebackHeaderFusion
         // Rebuild only affected state reductions using the exact new incoming edge set.
         foreach (int target in new[] { header, yes, no })
         {
-            var edgeIds = incoming[target].Select(from => Edge(from, target))
+            List<string> edgeIds = incoming[target].Select(from => Edge(from, target))
                 .Where(id => id != oldEdge)
                 .Order(StringComparer.Ordinal).ToList();
             if (target != header) edgeIds.Add(Edge(latch, target));

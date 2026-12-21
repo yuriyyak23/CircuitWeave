@@ -36,7 +36,7 @@ public static class PrototypeCandidateHandoffV2Codec
         byte[] candidateBytes = PrototypeCandidatePayloadV1Codec.Serialize(
             PrototypeCandidatePayloadV1Codec.Create(candidate));
         byte[] bindingBytes = PrototypeCandidateBindingV2Codec.Serialize(binding);
-        var handoff = new PrototypeCandidateHandoffV2(Schema, "CandidateOnly",
+        PrototypeCandidateHandoffV2 handoff = new PrototypeCandidateHandoffV2(Schema, "CandidateOnly",
             Sha256(candidateBytes), Sha256(bindingBytes), Convert.ToBase64String(candidateBytes),
             Convert.ToBase64String(bindingBytes));
         Validate(handoff);
@@ -46,8 +46,8 @@ public static class PrototypeCandidateHandoffV2Codec
     public static byte[] Serialize(PrototypeCandidateHandoffV2 handoff)
     {
         Validate(handoff);
-        using var stream = new MemoryStream();
-        using (var writer = new Utf8JsonWriter(stream))
+        using MemoryStream stream = new MemoryStream();
+        using (Utf8JsonWriter writer = new Utf8JsonWriter(stream))
         {
             writer.WriteStartObject();
             writer.WriteString("schema", handoff.Schema);
@@ -67,13 +67,13 @@ public static class PrototypeCandidateHandoffV2Codec
         if (bytes.Length is 0 or > MaxEnvelopeBytes) throw Refuse("Handoff size is outside bounds.");
         try
         {
-            using var document = JsonDocument.Parse(bytes.ToArray(), new JsonDocumentOptions { MaxDepth = 4 });
-            var root = document.RootElement;
+            using JsonDocument document = JsonDocument.Parse(bytes.ToArray(), new JsonDocumentOptions { MaxDepth = 4 });
+            JsonElement root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object || root.EnumerateObject().Count() != 6)
                 throw Refuse("Handoff must contain exactly six properties.");
-            string Read(string name) => root.TryGetProperty(name, out var value) &&
+            string Read(string name) => root.TryGetProperty(name, out JsonElement value) &&
                 value.ValueKind == JsonValueKind.String ? value.GetString()! : throw Refuse($"Missing {name}.");
-            var handoff = new PrototypeCandidateHandoffV2(Read("schema"), Read("status"),
+            PrototypeCandidateHandoffV2 handoff = new PrototypeCandidateHandoffV2(Read("schema"), Read("status"),
                 Read("candidatePayloadSha256"), Read("sourceBindingSha256"),
                 Read("candidatePayloadBase64"), Read("sourceBindingBase64"));
             Validate(handoff);
@@ -82,8 +82,8 @@ public static class PrototypeCandidateHandoffV2Codec
 
             byte[] candidateBytes = Convert.FromBase64String(handoff.CandidatePayloadBase64);
             byte[] bindingBytes = Convert.FromBase64String(handoff.SourceBindingBase64);
-            var candidateResult = PrototypeCandidatePayloadV1Codec.Deserialize(candidateBytes);
-            var binding = PrototypeCandidateBindingV2Codec.Deserialize(bindingBytes);
+            (PrototypeCandidatePayloadV1 Artifact, HwPrototypeValidatedDesign Candidate) candidateResult = PrototypeCandidatePayloadV1Codec.Deserialize(candidateBytes);
+            PrototypeCandidateBindingV2 binding = PrototypeCandidateBindingV2Codec.Deserialize(bindingBytes);
             if (binding.Status != "CandidateOnly" || binding.SourceRevision != "NotEstablished" ||
                 binding.CanonicalHwirStatus != "NotRun" ||
                 candidateResult.Candidate.CandidateDesignDigest != binding.CandidateDesignDigest)

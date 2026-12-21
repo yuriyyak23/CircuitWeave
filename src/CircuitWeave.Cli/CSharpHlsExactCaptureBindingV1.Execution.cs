@@ -28,7 +28,7 @@ internal static partial class CSharpHlsExactCaptureBindingV1
         value is { Length: <= 128 } && value.StartsWith("S-1-15-2-", StringComparison.Ordinal) &&
         value.Split('-') is { Length: 11 } parts && parts.Skip(4).All(part =>
             uint.TryParse(part, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture,
-                out var number) && number.ToString(System.Globalization.CultureInfo.InvariantCulture) == part);
+                out uint number) && number.ToString(System.Globalization.CultureInfo.InvariantCulture) == part);
 
     private sealed record Deployment(string AssemblyFullName, Guid AssemblyMvid, string AssemblySha256,
         string RuntimeVersion, string ProcessArchitecture, string CoreLibSha256, string ProcessImageSha256);
@@ -76,13 +76,13 @@ internal static partial class CSharpHlsExactCaptureBindingV1
         static T Parse<T>(byte[] bytes) where T : class =>
             JsonSerializer.Deserialize<T>(bytes, ObserverJson) ?? throw Invalid("missing document");
         long reviewStart = System.Diagnostics.Stopwatch.GetTimestamp();
-        var openedUtc = DateTimeOffset.UtcNow;
-        var bytes = ReadPinned(options["--execution-evidence"], options["--execution-evidence-sha256"],
+        DateTimeOffset openedUtc = DateTimeOffset.UtcNow;
+        byte[] bytes = ReadPinned(options["--execution-evidence"], options["--execution-evidence-sha256"],
             1024 * 1024, "execution statement");
-        var key = ReadPinned(options["--observer-public-key"], options["--observer-public-key-sha256"],
+        byte[] key = ReadPinned(options["--observer-public-key"], options["--observer-public-key-sha256"],
             1024, "observer key");
-        var signature = ReadBounded(options["--observer-signature"], 64, "observer signature");
-        using var verifier = ECDsa.Create();
+        byte[] signature = ReadBounded(options["--observer-signature"], 64, "observer signature");
+        using ECDsa verifier = ECDsa.Create();
         verifier.ImportSubjectPublicKeyInfo(key, out int consumed);
         if (consumed != key.Length || signature.Length != 64 ||
             verifier.ExportParameters(false).Curve.Oid.Value != "1.2.840.10045.3.1.7" ||
@@ -96,9 +96,9 @@ internal static partial class CSharpHlsExactCaptureBindingV1
         bool scoped = options.ContainsKey("--observer-attempt-id");
         if (scoped)
         {
-            var signed = Parse<ScopedStatement>(bytes);
+            ScopedStatement signed = Parse<ScopedStatement>(bytes);
             if (signed.IsolationReceiptSchema != "hardwarebridge/isolation-receipt/v1" ||
-                signed.Scope is not { } scope || !Guid.TryParseExact(options["--observer-attempt-id"], "D", out var attempt) ||
+                signed.Scope is not { } scope || !Guid.TryParseExact(options["--observer-attempt-id"], "D", out Guid attempt) ||
                 attempt == Guid.Empty || scope.AttemptId != attempt ||
                 !Pin(scope.SessionSha256) || scope.SessionSha256 != options["--observer-session-sha256"] ||
                 !Pin(scope.SelectionSha256) || scope.SelectionSha256 != options["--observer-selection-sha256"] ||
@@ -110,9 +110,9 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                 signed.Binding, signed.Raw, signed.SdkClosureComplete, signed.Admission);
         }
         else statement = Parse<Statement>(bytes);
-        var c = statement.Challenge;
-        var i = statement.Interval;
-        var binding = statement.Binding;
+        Challenge c = statement.Challenge;
+        Interval i = statement.Interval;
+        JsonElement binding = statement.Binding;
         if (statement.Schema != (scoped ? "hardwarebridge/execution-evidence/v2" : "hardwarebridge/execution-evidence/v1") ||
             statement is not { SdkClosureComplete: false,
                 Admission: "NotAdmitted", Raw.Length: > 0 and <= 4096 } ||
@@ -134,16 +134,16 @@ internal static partial class CSharpHlsExactCaptureBindingV1
             i.EvaluationStartedUtc >= i.EvaluationFinishedUtc || i.EvaluationFinishedUtc >= i.ObservationFinishedUtc ||
             i.ObservationFinishedUtc > openedUtc || openedUtc >= c.EndUtc)
             throw Invalid("observation window");
-        using var evaluated = JsonDocument.Parse(graph);
-        var closure = evaluated.RootElement.GetProperty("sdkImportClosure");
+        using JsonDocument evaluated = JsonDocument.Parse(graph);
+        JsonElement closure = evaluated.RootElement.GetProperty("sdkImportClosure");
         if (closure.GetProperty("environmentSha256").GetString() != c.EnvironmentSha256)
             throw Invalid("evaluation environment");
-        var nodes = binding.GetProperty("nodes").EnumerateArray().ToArray();
-        var keys = nodes.Select(n => n.GetProperty("nodeKey").GetString()!).ToArray();
+        JsonElement[] nodes = binding.GetProperty("nodes").EnumerateArray().ToArray();
+        string[] keys = nodes.Select(n => n.GetProperty("nodeKey").GetString()!).ToArray();
         // HB emits targetArtifact only on first use, including across launches.
         // Consume in writer order so a later row cannot satisfy an earlier receipt.
-        var sizes = new Dictionary<string, long>(StringComparer.Ordinal);
-        var rawBuffer = new byte[65536];
+        Dictionary<string, long> sizes = new Dictionary<string, long>(StringComparer.Ordinal);
+        byte[] rawBuffer = new byte[65536];
         int cursor = 0;
         long total = 0;
         const int MiB = 1024 * 1024;
@@ -159,12 +159,12 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                 if ((total += row.ByteLength) > 1024L * MiB) throw Invalid("raw byte budget");
                 if (scoped)
                 {
-                    using var stream = new FileStream(Artifact(row.Sha256), FileMode.Open, FileAccess.Read, FileShare.Read);
+                    using FileStream stream = new FileStream(Artifact(row.Sha256), FileMode.Open, FileAccess.Read, FileShare.Read);
                     if (stream.Length != row.ByteLength) throw Invalid("raw length for " + role);
-                    using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                    using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
                     for (long remaining = row.ByteLength; remaining > 0;)
                     {
-                        var block = rawBuffer.AsSpan(0, (int)Math.Min(remaining, rawBuffer.Length));
+                        Span<byte> block = rawBuffer.AsSpan(0, (int)Math.Min(remaining, rawBuffer.Length));
                         stream.ReadExactly(block);
                         hash.AppendData(block);
                         remaining -= block.Length;
@@ -180,21 +180,21 @@ internal static partial class CSharpHlsExactCaptureBindingV1
         T Document<T>(string option, string role, string pin, int limit) where T : class
         {
             long length = Require(role, pin);
-            var data = ReadPinned(options[option], pin, limit, role);
+            byte[] data = ReadPinned(options[option], pin, limit, role);
             if (data.Length != length) throw Invalid(role);
             return Parse<T>(data);
         }
         string Field(string name) => binding.GetProperty(name).GetString() ?? throw Invalid(name);
         string manifest = Field("runManifestSha256");
-        var observer = Document<Observer>("--observer-interval", "observerInterval", i.ObserverIntervalSha256, 16 * MiB);
+        Observer observer = Document<Observer>("--observer-interval", "observerInterval", i.ObserverIntervalSha256, 16 * MiB);
         Require("executor", c.ExecutorSha256);
         Require("runManifest", manifest, limit: 16);
         Require("sdkInputManifest", Field("manifestSha256"), limit: 2);
         Require("capture", Field("captureSha256"));
         Require("fileSystemTrace", i.FileSystemTraceSha256);
         Require("runtimeTrace", i.RuntimeTraceSha256, limit: 64);
-        var receipt = Document<Isolation>("--isolation-receipt", "isolationReceipt", i.IsolationReceiptSha256, 4 * MiB);
-        var source = Document<Observation>("--source-observation", "sourceObservation", i.SourceObservationSha256, 4 * MiB);
+        Isolation receipt = Document<Isolation>("--isolation-receipt", "isolationReceipt", i.IsolationReceiptSha256, 4 * MiB);
+        Observation source = Document<Observation>("--source-observation", "sourceObservation", i.SourceObservationSha256, 4 * MiB);
         if (i.GeneratorRequestPinsSha256 != options.GetValueOrDefault("--generator-request-pins-sha256")?.ToLowerInvariant())
             throw Invalid("generator request inventory");
         if (i.GeneratorRequestPinsSha256 is { } generator) Require("generatorRequestPins", generator, limit: 32);
@@ -226,15 +226,15 @@ internal static partial class CSharpHlsExactCaptureBindingV1
             observer.FileSystemTraceSha256 != i.FileSystemTraceSha256 || observer.RuntimeTraceSha256 != i.RuntimeTraceSha256 ||
             observer.IsolationReceiptSha256 != i.IsolationReceiptSha256)
             throw Invalid("observer interval");
-        var launches = observer.Nodes.ToDictionary(n => n.NodeKey, StringComparer.Ordinal);
-        var children = observer.Nodes.Select(n => n.ChildProcessKey).ToHashSet();
+        Dictionary<string, Launch> launches = observer.Nodes.ToDictionary(n => n.NodeKey, StringComparer.Ordinal);
+        HashSet<ulong> children = observer.Nodes.Select(n => n.ChildProcessKey).ToHashSet();
         if (children.Count != nodes.Length || children.Contains(0) || children.Contains(observer.EvaluatorProcessKey))
             throw Invalid("process coverage");
-        foreach (var node in nodes)
+        foreach (JsonElement node in nodes)
         {
             string Value(string name) => node.GetProperty(name).GetString() ?? throw Invalid(name);
             string id = Value("nodeKey");
-            if (!launches.Remove(id, out var launch) || launch.LaunchRunId != Value("launchRunId") ||
+            if (!launches.Remove(id, out Launch? launch) || launch.LaunchRunId != Value("launchRunId") ||
                 launch.ResponseSha256 != Value("responseSha256") ||
                 launch.TargetInputReceiptSha256 != Value("targetInputReceiptSha256") ||
                 launch.ParentProcessKey == 0 || launch.ParentProcessKey == observer.EvaluatorProcessKey ||
@@ -249,25 +249,25 @@ internal static partial class CSharpHlsExactCaptureBindingV1
             long targetLength = Require("targetReceipt", targetPin, id, 2);
             if (scoped || cursor < statement.Raw.Length && statement.Raw[cursor]?.Role == "targetArtifact")
             {
-                var target = ReadPinned(Artifact(targetPin), targetPin, 2 * MiB, "target receipt");
+                byte[] target = ReadPinned(Artifact(targetPin), targetPin, 2 * MiB, "target receipt");
                 if (target.LongLength != targetLength) throw Invalid("target receipt length");
-                using var document = JsonDocument.Parse(target, new JsonDocumentOptions { AllowDuplicateProperties = false });
+                using JsonDocument document = JsonDocument.Parse(target, new JsonDocumentOptions { AllowDuplicateProperties = false });
                 void CheckArtifact(JsonElement item, string? expected = null)
                 {
-                    var digest = item.GetProperty("sha256").GetString();
+                    string? digest = item.GetProperty("sha256").GetString();
                     if (digest is null || !Pin(digest) || expected is not null && expected != digest)
                         throw Invalid("target artifact pin");
                     if (!sizes.TryGetValue(digest, out long length))
                         length = Require("targetArtifact", digest, id, 128);
                     if (length != item.GetProperty("byteLength").GetInt64()) throw Invalid("target artifact length");
                 }
-                var boundary = document.RootElement;
+                JsonElement boundary = document.RootElement;
                 CheckArtifact(boundary.GetProperty("producerIdentity"));
                 CheckArtifact(boundary.GetProperty("project"), Value("projectSha256"));
                 CheckArtifact(boundary.GetProperty("projectAssets"), Value("assetsSha256"));
-                foreach (var phase in boundary.GetProperty("targets").EnumerateArray())
-                    foreach (var item in phase.GetProperty("items").EnumerateArray()) CheckArtifact(item);
-                foreach (var analyzer in boundary.GetProperty("cscInvocation").GetProperty("analyzerRoots").EnumerateArray())
+                foreach (JsonElement phase in boundary.GetProperty("targets").EnumerateArray())
+                    foreach (JsonElement item in phase.GetProperty("items").EnumerateArray()) CheckArtifact(item);
+                foreach (JsonElement analyzer in boundary.GetProperty("cscInvocation").GetProperty("analyzerRoots").EnumerateArray())
                     CheckArtifact(analyzer);
             }
             string observationPin = Value("observationSha256");
@@ -275,12 +275,12 @@ internal static partial class CSharpHlsExactCaptureBindingV1
             string? imagePath = null;
             if (scoped)
             {
-                var observation = ReadPinned(Artifact(observationPin), observationPin, 2 * MiB, "Csc file observation");
+                byte[] observation = ReadPinned(Artifact(observationPin), observationPin, 2 * MiB, "Csc file observation");
                 if (observation.LongLength != observationLength) throw Invalid("observation length");
-                using var document = JsonDocument.Parse(observation, new JsonDocumentOptions { AllowDuplicateProperties = false });
-                var observed = document.RootElement;
-                var run = observed.GetProperty("run");
-                var child = observed.GetProperty("child");
+                using JsonDocument document = JsonDocument.Parse(observation, new JsonDocumentOptions { AllowDuplicateProperties = false });
+                JsonElement observed = document.RootElement;
+                JsonElement run = observed.GetProperty("run");
+                JsonElement child = observed.GetProperty("child");
                 imagePath = child.GetProperty("imagePath").GetString();
                 if (observed.GetProperty("schema").GetString() != "circuitweave.csharp-hls-csc-fileio-etw-observation/v2" ||
                     observed.GetProperty("qualification").GetString() != "DiagnosticOnly" ||
@@ -309,10 +309,10 @@ internal static partial class CSharpHlsExactCaptureBindingV1
             string logPin = Value("cscLogSha256");
             long logLength = Require("launchLog", logPin, id, 4);
             if (!scoped) continue;
-            var receiptBytes = ReadPinned(Artifact(generated.Sha256), generated.Sha256, 32 * MiB, "generated receipt");
+            byte[] receiptBytes = ReadPinned(Artifact(generated.Sha256), generated.Sha256, 32 * MiB, "generated receipt");
             if (receiptBytes.LongLength != generatedLength) throw Invalid("generated receipt length");
-            using var receiptDoc = JsonDocument.Parse(receiptBytes, new JsonDocumentOptions { AllowDuplicateProperties = false });
-            var generatedReceipt = receiptDoc.RootElement;
+            using JsonDocument receiptDoc = JsonDocument.Parse(receiptBytes, new JsonDocumentOptions { AllowDuplicateProperties = false });
+            JsonElement generatedReceipt = receiptDoc.RootElement;
             if (generatedReceipt.GetProperty("schema").GetString() != "hybridcpu.csc-generated-output-capture/v1" ||
                 generatedReceipt.GetProperty("qualification").GetString() != "DiagnosticOnly" ||
                 generatedReceipt.GetProperty("admission").GetString() != "NotAdmitted" ||
@@ -321,15 +321,15 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                 generatedReceipt.GetProperty("executableSha256").GetString() != c.CompilerSha256 ||
                 generatedReceipt.GetProperty("responseSha256").GetString() != launch.ResponseSha256)
                 throw Invalid("generated receipt launch identity");
-            var log = ReadPinned(Artifact(logPin), logPin, 4 * MiB, "launch log");
+            byte[] log = ReadPinned(Artifact(logPin), logPin, 4 * MiB, "launch log");
             if (log.LongLength != logLength) throw Invalid("launch log length");
-            using var lines = new StringReader(new UTF8Encoding(false, true).GetString(log));
-            var previous = i.EvaluationFinishedUtc;
+            using StringReader lines = new StringReader(new UTF8Encoding(false, true).GetString(log));
+            DateTimeOffset previous = i.EvaluationFinishedUtc;
             for (int line = 0; line < 3; line++)
             {
-                using var entry = JsonDocument.Parse(lines.ReadLine() ?? throw Invalid("short launch log"),
+                using JsonDocument entry = JsonDocument.Parse(lines.ReadLine() ?? throw Invalid("short launch log"),
                     new JsonDocumentOptions { AllowDuplicateProperties = false });
-                var record = entry.RootElement;
+                JsonElement record = entry.RootElement;
                 string kind = line switch { 0 => "launch", 1 => "response-snapshot", _ => "result" };
                 if (record.GetProperty("schema").GetString() != "hybridcpu.csc-launch-probe/v1" ||
                     record.GetProperty("record").GetString() != kind ||
@@ -339,7 +339,7 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                     record.GetProperty("responseBytes").GetInt64() != responseLength) ||
                     line == 1 && !record.GetProperty("sourceHeldReadOnlyUntilChildExit").GetBoolean())
                     throw Invalid("launch response snapshot");
-                var timestamp = record.GetProperty("timestampUtc").GetDateTimeOffset();
+                DateTimeOffset timestamp = record.GetProperty("timestampUtc").GetDateTimeOffset();
                 if (timestamp.Offset != TimeSpan.Zero || timestamp < previous || timestamp > i.ObservationFinishedUtc)
                     throw Invalid("launch timestamp");
                 previous = timestamp;
@@ -369,16 +369,16 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                     record.GetProperty("verifiedAppContainerSid").GetString() != options["--observer-appcontainer-sid"] ||
                     !record.GetProperty("childProcessTreeExitConfirmed").GetBoolean())
                     throw Invalid("scoped compiler completion");
-                var files = generatedReceipt.GetProperty("files");
-                var pins = record.GetProperty("generatedOutputPins");
+                JsonElement files = generatedReceipt.GetProperty("files");
+                JsonElement pins = record.GetProperty("generatedOutputPins");
                 if (files.GetArrayLength() != pins.GetArrayLength()) throw Invalid("generated output count");
                 int index = 0;
-                var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var file in files.EnumerateArray())
+                HashSet<string> paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (JsonElement file in files.EnumerateArray())
                 {
-                    var item = pins[index++];
-                    var path = item.GetProperty("path").GetString();
-                    var digest = item.GetProperty("sha256").GetString();
+                    JsonElement item = pins[index++];
+                    string? path = item.GetProperty("path").GetString();
+                    string? digest = item.GetProperty("sha256").GetString();
                     long length = item.GetProperty("bytes").GetInt64();
                     if (string.IsNullOrWhiteSpace(path) || !IsPortableArtifactPath(path) || !paths.Add(path) ||
                         file.GetProperty("path").GetString()?.Replace('\\', '/') != path ||
@@ -386,15 +386,15 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                         digest is null || !Pin(digest) || file.GetProperty("sha256").GetString() != digest)
                         throw Invalid("generated file inventory");
                 }
-                var roles = new HashSet<string>(StringComparer.Ordinal);
-                var outputs = record.GetProperty("compilerOutputPins");
+                HashSet<string> roles = new HashSet<string>(StringComparer.Ordinal);
+                JsonElement outputs = record.GetProperty("compilerOutputPins");
                 if (outputs.GetArrayLength() is < 1 or > 2) throw Invalid("compiler output count");
                 int ordinal = 0;
                 string? previousOutput = null;
-                foreach (var output in outputs.EnumerateArray())
+                foreach (JsonElement output in outputs.EnumerateArray())
                 {
-                    var role = output.GetProperty("role").GetString();
-                    var path = output.GetProperty("path").GetString();
+                    string? role = output.GetProperty("role").GetString();
+                    string? path = output.GetProperty("path").GetString();
                     if (output.EnumerateObject().Count() != 4 || role is not ("out" or "refout") ||
                         !roles.Add(role) || string.IsNullOrWhiteSpace(path) || !IsPortableArtifactPath(path) || !paths.Add(path) ||
                         string.CompareOrdinal(previousOutput, path) >= 0)
@@ -411,7 +411,7 @@ internal static partial class CSharpHlsExactCaptureBindingV1
         }
         if (launches.Count != 0 || cursor != statement.Raw.Length) throw Invalid("unexpected execution records");
         CheckObserverInventory(closure, observer, i);
-        var finishedUtc = DateTimeOffset.UtcNow;
+        DateTimeOffset finishedUtc = DateTimeOffset.UtcNow;
         if (finishedUtc < openedUtc || finishedUtc >= c.EndUtc ||
             System.Diagnostics.Stopwatch.GetElapsedTime(reviewStart) >= c.EndUtc - openedUtc)
             throw Invalid("expired challenge or clock rollback");
@@ -422,22 +422,22 @@ internal static partial class CSharpHlsExactCaptureBindingV1
         static InvalidDataException Invalid() => new("Unpinned or incomplete HB observer inventory.");
         static string PathOf(JsonElement row) => row.GetProperty("path").GetString() ?? throw Invalid();
         static string Digest(JsonElement row) => row.GetProperty("sha256").GetString() ?? throw Invalid();
-        var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-        var files = closure.GetProperty("files").EnumerateArray().ToDictionary(PathOf, Digest, comparer);
-        var directories = closure.GetProperty("directoryMembership").EnumerateArray().ToDictionary(PathOf, Digest, comparer);
-        var ancestors = closure.GetProperty("ancestorProbes").EnumerateArray()
+        StringComparer comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        Dictionary<string, string> files = closure.GetProperty("files").EnumerateArray().ToDictionary(PathOf, Digest, comparer);
+        Dictionary<string, string> directories = closure.GetProperty("directoryMembership").EnumerateArray().ToDictionary(PathOf, Digest, comparer);
+        Dictionary<string, bool> ancestors = closure.GetProperty("ancestorProbes").EnumerateArray()
             .ToDictionary(PathOf, x => x.GetProperty("exists").GetBoolean(), comparer);
-        var images = observer.LoadedImages.ToHashSet(comparer);
-        var runtime = closure.GetProperty("runtime");
+        HashSet<string> images = observer.LoadedImages.ToHashSet(comparer);
+        JsonElement runtime = closure.GetProperty("runtime");
         if (images.Count != observer.LoadedImages.Length || images.Any(path => !files.ContainsKey(path)) ||
             !images.Contains(runtime.GetProperty("processPath").GetString()!) ||
             runtime.GetProperty("assemblies").EnumerateArray().Any(a =>
                 !images.Contains(PathOf(a)) || files[PathOf(a)] != Digest(a)))
             throw Invalid();
         long sequence = -1;
-        var previous = interval.EvaluationStartedUtc;
-        var enumerated = new HashSet<string>(comparer);
-        foreach (var probe in observer.Probes)
+        DateTimeOffset previous = interval.EvaluationStartedUtc;
+        HashSet<string> enumerated = new HashSet<string>(comparer);
+        foreach (Probe? probe in observer.Probes)
         {
             if (probe is null || probe.ProcessKey != observer.EvaluatorProcessKey || probe.Sequence <= sequence ||
                 probe.TimestampUtc.Offset != TimeSpan.Zero || probe.TimestampUtc < previous ||
@@ -450,11 +450,11 @@ internal static partial class CSharpHlsExactCaptureBindingV1
             {
                 case ("Open", "Missing") when probe.Sha256 is null && !files.ContainsKey(probe.Path) &&
                     !directories.ContainsKey(probe.Path):
-                case ("Open", "Present") when files.TryGetValue(probe.Path, out var pin) && probe.Sha256 == pin:
+                case ("Open", "Present") when files.TryGetValue(probe.Path, out string? pin) && probe.Sha256 == pin:
                     if (ancestors.Remove(probe.Path, out bool exists) && exists != (probe.Result == "Present"))
                         throw Invalid();
                     break;
-                case ("Enumerate", "Present") when directories.TryGetValue(probe.Path, out var directory) &&
+                case ("Enumerate", "Present") when directories.TryGetValue(probe.Path, out string? directory) &&
                     probe.Sha256 == directory:
                     enumerated.Add(probe.Path);
                     break;

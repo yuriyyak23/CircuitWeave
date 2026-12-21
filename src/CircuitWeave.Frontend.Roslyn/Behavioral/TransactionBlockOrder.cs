@@ -8,10 +8,10 @@ internal sealed record TransactionBlockOrder(
     internal static TransactionBlockOrder Create(BehavioralFunctionBodyBlock block,
         IEnumerable<BehavioralMemoryOperation> memory)
     {
-        var instructions = block.Instructions.ToDictionary(
+        Dictionary<int, BehavioralInstruction> instructions = block.Instructions.ToDictionary(
             i => i.EffectOrder ?? throw new InvalidDataException("Cyclic BIR requires exact instruction order."));
-        var effects = memory.ToDictionary(effect => effect.Order);
-        var order = instructions.Keys.Concat(effects.Keys).Order().ToArray();
+        Dictionary<int, BehavioralMemoryOperation> effects = memory.ToDictionary(effect => effect.Order);
+        int[] order = instructions.Keys.Concat(effects.Keys).Order().ToArray();
         if (order.Distinct().Count() != order.Length || order.Any(i => i < 0))
             throw new InvalidDataException("Cyclic BIR instruction/effect order overlaps.");
         return new(instructions, effects, order);

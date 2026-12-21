@@ -26,12 +26,12 @@ public static class CSharpHlsCompanionResolverV1
         string selectedRootId, PinnedRoslynCandidateInputs inputs, HwToolchainIdentity toolchain)
     {
         transition.Validate(companions, selectedRootId);
-        var bindings = resolution.Bindings.ToDictionary(b => b.BindingId, StringComparer.Ordinal);
+        Dictionary<string, HardwareBindingEntry> bindings = resolution.Bindings.ToDictionary(b => b.BindingId, StringComparer.Ordinal);
         return transition.Results.Select(row =>
         {
-            if (!bindings.TryGetValue(row.RootId, out var binding))
+            if (!bindings.TryGetValue(row.RootId, out HardwareBindingEntry? binding))
                 throw new InvalidDataException("Unresolved transition equation: " + row.RootId);
-            var source = binding.Source;
+            HardwareBindingSource source = binding.Source;
             string selector = source.Type + "." + source.Member + "(" +
                 string.Join(",", source.ParameterTypes) + "):" + source.ReturnType;
             return new RegisterEquationV1(row.StateParameter, row.OutputPort,
@@ -245,8 +245,8 @@ public static class CSharpHlsCompanionResolverV1
             RoslynProjectCompilationNode[] compilationNodes = graph?.Nodes.ToArray() ??
                 [new RoslynProjectCompilationNode(rootCompilation, inputs.SourcePins())];
             Dictionary<string, string> sourceAssemblies = inputs.SourceAssemblyPins();
-            var bindings = new List<HardwareBindingEntry>();
-            var outcomes = new List<CSharpHlsRootResolutionOutcomeV1>();
+            List<HardwareBindingEntry> bindings = new List<HardwareBindingEntry>();
+            List<CSharpHlsRootResolutionOutcomeV1> outcomes = new List<CSharpHlsRootResolutionOutcomeV1>();
             foreach (CSharpHlsCompanionRootV1 root in companions.Roots)
             {
                 token.ThrowIfCancellationRequested();

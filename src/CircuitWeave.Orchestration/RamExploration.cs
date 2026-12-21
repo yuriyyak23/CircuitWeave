@@ -67,29 +67,29 @@ public sealed record RamExplorationReport(string RequestSha256, string SnapshotS
     /// reopen checkpoints, establish authority or import verification evidence.</summary>
     public byte[] EncodeMemoryPlan(string selection)
     {
-        var variant = Variants.Single(v => v.Selection == selection);
-        var row = StructuralRows.Single(r => r.Selection == selection);
+        RamVariantCheckpoint variant = Variants.Single(v => v.Selection == selection);
+        RamStructuralRow row = StructuralRows.Single(r => r.Selection == selection);
         if (variant.BirCheckpointSha256 != BirCheckpointSha256 || variant.BirSha256 != BirSha256 ||
             Loop.BirSha256 != BirSha256 || MemorySsa?.BirSha256 != BirSha256 ||
             row.Allocation is not { } plan ||
             (plan.Opcode ?? "dedicated") != selection || !plan.MatchesLoop(Loop))
             throw new InvalidDataException("RAM selection does not share the report's bounded BIR.");
-        var versions = MemorySsa.Blocks.ToDictionary(v => (v.Block, v.Target));
-        foreach (var header in Loop.AllLoops())
+        Dictionary<(string Block, string Target), RamBlockMemory> versions = MemorySsa.Blocks.ToDictionary(v => (v.Block, v.Target));
+        foreach (RamLoopBound header in Loop.AllLoops())
         {
-            var latches = header.Latches.ToArray();
+            string[] latches = header.Latches.ToArray();
             for (int i = 0; i < header.Banks.Length; i++)
             {
-                var bank = header.Banks[i];
+                RamLoopBank bank = header.Banks[i];
                 if (Banks.Length != header.Banks.Length || Banks[i].Target != bank.Target ||
-                    !versions.TryGetValue((header.Header, bank.Target), out var state) ||
+                    !versions.TryGetValue((header.Header, bank.Target), out RamBlockMemory? state) ||
                     state.EntryVersion != bank.HeaderVersion || state.PhiInputs is not { } inputs ||
                     inputs.Count != latches.Length + 1)
                     throw new InvalidDataException("RAM memory phi differs from the selected loop.");
                 void RequireInput(string block, int expected)
                 {
                     if (!inputs.TryGetValue(block, out int actual) || actual != expected ||
-                        !versions.TryGetValue((block, bank.Target), out var source) || source.ExitVersion != actual)
+                        !versions.TryGetValue((block, bank.Target), out RamBlockMemory? source) || source.ExitVersion != actual)
                         throw new InvalidDataException("RAM memory phi differs from its predecessor.");
                 }
                 RequireInput(header.Preheader, bank.PreheaderVersion);
@@ -143,7 +143,7 @@ public static class RamStructuralComparison
     {
         ArgumentNullException.ThrowIfNull(rows);
         int maximumRows = RamCapacitySearch.MaximumPairs + RamExplorationCapabilities.Current.BaseSelections.Length;
-        var bounded = rows.Take(maximumRows + 1).ToArray();
+        RamStructuralRow[] bounded = rows.Take(maximumRows + 1).ToArray();
         if (bounded.Length > maximumRows || bounded.Any(r => r is null ||
                 string.IsNullOrWhiteSpace(r.Selection) || r.Metrics is null || r.Timing is null ||
                 r.Selection != (r.Metrics.SharedOpcode ?? "dedicated") ||
@@ -162,7 +162,7 @@ public static class RamStructuralComparison
         ImmutableArray<string> priorities)
     {
         ArgumentNullException.ThrowIfNull(report);
-        var columns = ValidatePriorities(priorities);
+        Dictionary<string, int> columns = ValidatePriorities(priorities);
         return RankValidated(report, priorities, columns);
     }
 
@@ -171,7 +171,7 @@ public static class RamStructuralComparison
         if (priorities.IsDefaultOrEmpty || priorities.Length > Objectives.Length ||
             priorities.Distinct(StringComparer.Ordinal).Count() != priorities.Length)
             throw new ArgumentException("Expected distinct structural objectives.", nameof(priorities));
-        var columns = Objectives.Select((metric, index) => (metric.Name, index))
+        Dictionary<string, int> columns = Objectives.Select((metric, index) => (metric.Name, index))
             .ToDictionary(pair => pair.Name, pair => pair.index, StringComparer.Ordinal);
         if (priorities.Any(name => name is null || !columns.ContainsKey(name)))
             throw new ArgumentException("Unknown structural objective.", nameof(priorities));
@@ -182,12 +182,12 @@ public static class RamStructuralComparison
     private static ImmutableArray<RamStructuralRow> RankValidated(RamExplorationReport report,
         ImmutableArray<string> priorities, Dictionary<string, int> columns)
     {
-        var rows = report.StructuralRows;
+        ImmutableArray<RamStructuralRow> rows = report.StructuralRows;
         if (rows.IsDefault || report.Variants.IsDefault || report.Infeasible.IsDefault ||
             rows.Length != report.Variants.Length ||
             !HardwareBuildSession.IsSha256(report.BirSha256))
             throw new InvalidDataException("Incomplete RAM comparison.");
-        var requested = report.RequestedSelections;
+        ImmutableArray<string> requested = report.RequestedSelections;
         int baseCount = RamExplorationCapabilities.Current.BaseSelections.Length;
         if (requested.IsDefaultOrEmpty || requested.Length > RamCapacitySearch.MaximumPairs + baseCount ||
             requested.Distinct(StringComparer.Ordinal).Count() != requested.Length ||
@@ -203,20 +203,20 @@ public static class RamStructuralComparison
         {
             // Legacy requests always prepend the base implementations to
             // the caller's distinct channel pairs. Explicit pairs retain caller order.
-            var pairs = requested.Skip(baseCount).ToArray();
+            string[] pairs = requested.Skip(baseCount).ToArray();
             if (pairs.Length == 0 || !HardwareCompiler.ValidRamVariantCapacities(pairs) ||
                 !requested.SequenceEqual(HardwareCompiler.RamVariantSelections(pairs)) ||
                 report.Search is { } search && (!search.Valid ||
                     !pairs.SequenceEqual(search.Policies())))
                 throw new InvalidDataException("RAM inventory differs from the legacy request.");
         }
-        var positions = requested.Select((selection, index) => (selection, index))
+        Dictionary<string, int> positions = requested.Select((selection, index) => (selection, index))
             .ToDictionary(item => item.selection, item => item.index, StringComparer.Ordinal);
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);
         void CheckOrder(IEnumerable<string> selections)
         {
             int previous = -1;
-            foreach (var selection in selections)
+            foreach (string? selection in selections)
             {
                 if (selection is null || !positions.TryGetValue(selection, out int index) ||
                     index <= previous || !seen.Add(selection))
@@ -228,13 +228,13 @@ public static class RamStructuralComparison
             throw new InvalidDataException("Missing RAM outcome.");
         CheckOrder(rows.Select(row => row.Selection));
         CheckOrder(report.Infeasible.Select(item => item.Selection));
-        var actual = Pareto(rows);
+        RamStructuralPareto actual = Pareto(rows);
         if (report.Pareto is not { } claimed || claimed.Objectives.IsDefault || claimed.Selections.IsDefault ||
             claimed.Direction != actual.Direction || !claimed.Objectives.SequenceEqual(actual.Objectives) ||
             !claimed.Selections.SequenceEqual(actual.Selections))
             throw new InvalidDataException("RAM frontier differs from the structural rows.");
-        var front = actual.Selections.ToHashSet(StringComparer.Ordinal);
-        foreach (var (row, variant) in rows.Zip(report.Variants))
+        HashSet<string> front = actual.Selections.ToHashSet(StringComparer.Ordinal);
+        foreach ((RamStructuralRow? row, RamVariantCheckpoint? variant) in rows.Zip(report.Variants))
             if (variant is null || variant.Selection != row.Selection || variant.BirSha256 != report.BirSha256 ||
                 variant.BirCheckpointSha256 != report.BirCheckpointSha256 || variant.Metrics != row.Metrics ||
                 variant.HwirSha256 != row.Metrics.HwirSha256 || row.Metrics.BirSha256 != report.BirSha256 ||
@@ -252,10 +252,10 @@ public static class RamStructuralComparison
         if (rows.IsDefaultOrEmpty || rows.Length > RamCapacitySearch.MaximumPairs + RamExplorationCapabilities.Current.BaseSelections.Length ||
             claimed is null || claimed.Objectives.IsDefault || claimed.Selections.IsDefault || selected is null)
             throw new InvalidDataException("Missing ranked inventory.");
-        var columns = ValidatePriorities(priorities);
-        var actual = Pareto(rows);
+        Dictionary<string, int> columns = ValidatePriorities(priorities);
+        RamStructuralPareto actual = Pareto(rows);
         // Every row participates in dominance, even when it loses the tie break.
-        foreach (var row in rows)
+        foreach (RamStructuralRow row in rows)
             if (row.Timing.MinimumEnabledEdges < 1 ||
                 row.Timing.MinimumEnabledEdges > row.Timing.MaximumEnabledEdges ||
                 row.DeclaredInitiationIntervalCeilingEnabledEdges != row.Timing.MaximumEnabledEdges ||
@@ -267,7 +267,7 @@ public static class RamStructuralComparison
         if (claimed.Direction != actual.Direction || !claimed.Selections.SequenceEqual(actual.Selections) ||
             !claimed.Objectives.SequenceEqual(actual.Objectives))
             throw new InvalidDataException("Ranked frontier differs from the structural rows.");
-        var first = OrderFront(rows, priorities, columns, actual.Selections.ToHashSet(StringComparer.Ordinal)).First();
+        RamStructuralRow first = OrderFront(rows, priorities, columns, actual.Selections.ToHashSet(StringComparer.Ordinal)).First();
         if (!HardwareBuildSession.IsSha256(selected.BirCheckpointSha256) ||
             !HardwareBuildSession.IsSha256(selected.ArchitectureCheckpointSha256) ||
             !HardwareBuildSession.IsSha256(selected.HwirCheckpointSha256) ||
@@ -283,10 +283,10 @@ public static class RamStructuralComparison
     private static ImmutableArray<RamStructuralRow> OrderFront(ImmutableArray<RamStructuralRow> rows,
         ImmutableArray<string> priorities, Dictionary<string, int> columns, HashSet<string> front)
     {
-        var candidates = rows.Where(row => front.Contains(row.Selection))
+        IEnumerable<(RamStructuralRow Row, IReadOnlyList<int> Costs)> candidates = rows.Where(row => front.Contains(row.Selection))
             .Select(row => (Row: row, row.Costs));
-        var ordered = candidates.OrderBy(item => item.Costs[columns[priorities[0]]]);
-        foreach (var priority in priorities.Skip(1))
+        IOrderedEnumerable<(RamStructuralRow Row, IReadOnlyList<int> Costs)> ordered = candidates.OrderBy(item => item.Costs[columns[priorities[0]]]);
+        foreach (string? priority in priorities.Skip(1))
             ordered = ordered.ThenBy(item => item.Costs[columns[priority]]);
         return [.. ordered.ThenBy(item => item.Row.Selection, StringComparer.Ordinal).Select(item => item.Row)];
     }
@@ -306,13 +306,13 @@ public static class RamStructuralComparison
             plan.BirSha256 != bir || !plan.MatchesLoop(loop) || !plan.TryReservations(out _) ||
             certificate.SharedUnits.IsDefault)
             throw new InvalidDataException("Invalid RAM comparison inputs.");
-        var codec = new CanonicalHwirSerializer();
-        var validation = new FailClosedHardwareIrValidator().Validate(codec.Deserialize(hwirBytes.ToArray()), token);
+        CanonicalHwirSerializer codec = new CanonicalHwirSerializer();
+        HwValidationResult validation = new FailClosedHardwareIrValidator().Validate(codec.Deserialize(hwirBytes.ToArray()), token);
         if (!validation.Accepted || validation.Validated is not { TransactionFsm: { } transaction } design ||
             !hwirBytes.SequenceEqual(codec.Serialize(design)))
             throw new InvalidDataException("Expected canonical validated transaction HWIR.");
-        var timing = TransactionFsmTiming.From(transaction);
-        var derived = RamControlBinding.Derive(loop, design, timing, request, snapshot, hwir, rtl, metrics, plan, canonicalOnly: true);
+        TransactionFsmTiming timing = TransactionFsmTiming.From(transaction);
+        RamControlBinding derived = RamControlBinding.Derive(loop, design, timing, request, snapshot, hwir, rtl, metrics, plan, canonicalOnly: true);
         if (!derived.SharedUnits.SequenceEqual(certificate.SharedUnits) ||
             derived != (certificate with { SharedUnits = derived.SharedUnits }))
             throw new InvalidDataException("RAM control certificate differs from physical bindings.");
@@ -325,11 +325,11 @@ public static class RamStructuralComparison
         string request, string snapshot, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        var (candidate, design) = result.OpenClockedPublication(request, snapshot);
+        (ClockedCandidate? candidate, HwValidatedDesign? design) = result.OpenClockedPublication(request, snapshot);
         if (result.Profile.Allocation is not { } plan || result.Profile.LoopBound is not { } witness ||
             candidate.TransactionTiming is not { } timing)
             throw new InvalidDataException("Expected a complete physical RAM candidate.");
-        var row = Measure(plan.Opcode ?? "dedicated", design.Design, plan, witness, timing);
+        RamStructuralRow row = Measure(plan.Opcode ?? "dedicated", design.Design, plan, witness, timing);
         token.ThrowIfCancellationRequested();
         return row;
     }
@@ -341,7 +341,7 @@ public static class RamStructuralComparison
             module.Id != design.TopModule || module.Instances.Count != 0 || module.Nodes.OfType<HwInstanceNode>().Any())
             throw new InvalidDataException("RAM lineage requires a single top-level module without child instances.");
         if (selection != (plan.Opcode ?? "dedicated") || !plan.MatchesLoop(binding.Loop) ||
-            !plan.TryReservations(out var reservations) || module.Contract?.Timing is not { } contract ||
+            !plan.TryReservations(out ImmutableArray<RamUnitReservation> reservations) || module.Contract?.Timing is not { } contract ||
             timing.MaximumEnabledEdges != plan.MaximumEnabledEdges(binding.Loop.MaximumEnabledEdges) ||
             contract.LatencyCycles != timing.MaximumEnabledEdges || contract.InitiationInterval != timing.MaximumEnabledEdges)
             throw new InvalidDataException("RAM selection or declared timing differs from its allocation.");
@@ -353,7 +353,7 @@ public static class RamStructuralComparison
             MemoryReservations = plan.MemorySchedule is not { } schedule ? null :
                 [.. plan.Banks.Select(bank =>
                 {
-                    var accesses = schedule.Accesses.Where(a => a.Bank == bank.Ordinal).ToArray();
+                    global::CircuitWeave.Frontend.RamScheduledMemoryAccess[] accesses = schedule.Accesses.Where(a => a.Bank == bank.Ordinal).ToArray();
                     return new RamBankReservations(bank.Ordinal, bank.Target, 1, schedule.Policy.WritePorts,
                         accesses.Count(a => a.OutputVersion is null),
                         accesses.Where(a => a.OutputVersion.HasValue).Select(a => a.Lane + 1).DefaultIfEmpty().Max(),

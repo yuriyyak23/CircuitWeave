@@ -21,11 +21,11 @@ internal static class RamPortLineage
 {
     internal static ImmutableArray<RamPortLineageSelection> Build(RamExplorationReport report, CancellationToken token)
     {
-        var result = ImmutableArray.CreateBuilder<RamPortLineageSelection>();
-        foreach (var variant in report.Variants)
+        ImmutableArray<RamPortLineageSelection>.Builder result = ImmutableArray.CreateBuilder<RamPortLineageSelection>();
+        foreach (RamVariantCheckpoint variant in report.Variants)
         {
             token.ThrowIfCancellationRequested();
-            var row = report.StructuralRows.Single(r => r.Selection == variant.Selection);
+            RamStructuralRow row = report.StructuralRows.Single(r => r.Selection == variant.Selection);
             if (variant.BirSha256 != report.BirSha256 || variant.BirCheckpointSha256 != report.BirCheckpointSha256 ||
                 row.Allocation is not { } plan || plan.BirSha256 != report.BirSha256 ||
                 !plan.MatchesLoop(report.Loop) || (plan.Opcode ?? "dedicated") != variant.Selection ||
@@ -42,18 +42,18 @@ internal static class RamPortLineage
             }
             if (schedule.Accesses.IsDefault || plan.Banks.IsDefault || report.Banks.Length != plan.Banks.Length)
                 throw new InvalidDataException("Incomplete RAM port lineage.");
-            var accesses = report.Banks.SelectMany(bank => bank.Accesses.Select(access => (bank, access)))
+            Dictionary<(int Ordinal, int Phase, int Order), (RamBankLayout bank, RamBankAccess access)> accesses = report.Banks.SelectMany(bank => bank.Accesses.Select(access => (bank, access)))
                 .ToDictionary(item => (item.bank.Ordinal, item.access.Phase, item.access.Order));
             if (accesses.Count != schedule.Accesses.Length)
                 throw new InvalidDataException("RAM port access inventory differs.");
-            var rows = ImmutableArray.CreateBuilder<RamPortLineageRow>();
+            ImmutableArray<RamPortLineageRow>.Builder rows = ImmutableArray.CreateBuilder<RamPortLineageRow>();
             bool missing = false;
-            var seen = new HashSet<(int, int, int)>();
-            foreach (var access in schedule.Accesses)
+            HashSet<(int, int, int)> seen = new HashSet<(int, int, int)>();
+            foreach (RamScheduledMemoryAccess access in schedule.Accesses)
             {
                 token.ThrowIfCancellationRequested();
-                var key = (access.Bank, access.Phase, access.Order);
-                if (!seen.Add(key) || !accesses.TryGetValue(key, out var item) ||
+                (int Bank, int Phase, int Order) key = (access.Bank, access.Phase, access.Order);
+                if (!seen.Add(key) || !accesses.TryGetValue(key, out (RamBankLayout bank, RamBankAccess access) item) ||
                     access.Bank < 0 || access.Bank >= plan.Banks.Length ||
                     item.bank.Ordinal != access.Bank || item.bank.Target != plan.Banks[access.Bank].Target ||
                     item.bank.BackingRegion != access.Region || item.access.IndexValue != access.Address ||

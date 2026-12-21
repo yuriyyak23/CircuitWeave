@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Security.Cryptography;
 using System.Text;
 using CircuitWeave.Contracts;
@@ -238,7 +239,7 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
                         value.Kind == HwSignalKind.Data && value.Type == new HwBitVectorType(32, HwSignedness.Signed)) != 1)
                         return false;
                     if (!System.Numerics.BigInteger.TryParse(constant.BitPattern,
-                        System.Globalization.NumberStyles.BinaryNumber, null, out var bits)) return false;
+                        System.Globalization.NumberStyles.BinaryNumber, null, out BigInteger bits)) return false;
                     return bits >= 0 && bits < memory!.Depth;
                 }
                 bool powerOfTwo = memory is { Depth: >= 2 and <= 4096 } &&

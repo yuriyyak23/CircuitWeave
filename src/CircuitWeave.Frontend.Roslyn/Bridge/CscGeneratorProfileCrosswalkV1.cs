@@ -33,10 +33,10 @@ public static class CscGeneratorProfileCrosswalkV1
             .OrderBy(token => token.Ordinal).Select(token => token.Token).ToArray();
         string? Option(string prefix) => options.LastOrDefault(x => x.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))?[prefix.Length..];
         bool Has(string value) => options.Any(x => x.Equals(value, StringComparison.OrdinalIgnoreCase));
-        var diagnostics = ImmutableArray.CreateBuilder<string>();
-        var relevant = ImmutableArray.CreateBuilder<string>();
-        var pathMaps = ImmutableArray.CreateBuilder<string>();
-        var emitter = ImmutableArray.CreateBuilder<string>();
+        ImmutableArray<string>.Builder diagnostics = ImmutableArray.CreateBuilder<string>();
+        ImmutableArray<string>.Builder relevant = ImmutableArray.CreateBuilder<string>();
+        ImmutableArray<string>.Builder pathMaps = ImmutableArray.CreateBuilder<string>();
+        ImmutableArray<string>.Builder emitter = ImmutableArray.CreateBuilder<string>();
 
         string? target = Option("/target:");
         string? output = Option("/out:");
@@ -125,7 +125,7 @@ public static class CscGeneratorProfileCrosswalkV1
     {
         string[] entries = value.Split(';', StringSplitOptions.None);
         if (entries.Length is < 1 or > 64) return false;
-        var prefixes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> prefixes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (string entry in entries)
         {
             int equals = entry.IndexOf('=');

@@ -81,11 +81,11 @@ public static class CscClosureProfileV1
             profile.Toolchains is not { Length: >= 1 and <= 100 } || profile.Toolchains.Any(x => x is null))
             throw new InvalidDataException("Profile collections exceed supported bounds or are absent.");
 
-        var rows = imported.Inputs;
+        IReadOnlyList<BridgeCapturedInput> rows = imported.Inputs;
         if (profile.Files.Length != rows.Count)
             throw new InvalidDataException("Profile does not cover every imported Core row exactly once.");
-        var fileRows = new HashSet<int>();
-        var corePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        HashSet<int> fileRows = new HashSet<int>();
+        HashSet<string> corePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < profile.Files.Length; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -112,7 +112,7 @@ public static class CscClosureProfileV1
                 !IsSha(toolchain.CompilerSha256) || !IsSha(toolchain.ProjectSha256) ||
                 toolchain.AssetsSha256 is not null && !IsSha(toolchain.AssetsSha256))
                 throw new InvalidDataException("Malformed or unpinned Csc toolchain identity.");
-        var argvBoundRows = new HashSet<int>();
+        HashSet<int> argvBoundRows = new HashSet<int>();
         foreach (Command command in profile.Commands)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -158,7 +158,7 @@ public static class CscClosureProfileV1
                 !argvBoundRows.Contains(i))
                 throw new InvalidDataException("Csc input row is not bound from an ordered argv operand.");
         }
-        var generatedOrdinals = new HashSet<int>();
+        HashSet<int> generatedOrdinals = new HashSet<int>();
         foreach (GeneratedEntry generated in profile.Generated)
         {
             if (generated is null || generated.CoreRowOrdinal < 0 || generated.CoreRowOrdinal >= rows.Count ||
@@ -278,7 +278,7 @@ public static class CscClosureProfileV1
         }
         else throw new InvalidDataException("Malformed Windows absolute path in Csc profile.");
 
-        var segments = new List<string>();
+        List<string> segments = new List<string>();
         foreach (string segment in remainder.Split('/', StringSplitOptions.RemoveEmptyEntries))
         {
             if (segment == ".") continue;
@@ -309,7 +309,7 @@ public static class CscClosureProfileV1
         {
             if (element.ValueKind == JsonValueKind.Object)
             {
-                var fields = new HashSet<string>(StringComparer.Ordinal);
+                HashSet<string> fields = new HashSet<string>(StringComparer.Ordinal);
                 foreach (JsonProperty property in element.EnumerateObject())
                 { if (!fields.Add(property.Name)) throw new InvalidDataException("Duplicate sidecar property."); Visit(property.Value); }
             }

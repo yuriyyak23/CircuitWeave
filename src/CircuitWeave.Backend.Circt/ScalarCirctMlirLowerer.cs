@@ -59,7 +59,7 @@ public sealed class ScalarCirctMlirLowerer : IHardwareMlirLowerer
         HwDesign canonicalSnapshot;
         try
         {
-            var serializer = new CanonicalHwirSerializer();
+            CanonicalHwirSerializer serializer = new CanonicalHwirSerializer();
             canonicalBytes = serializer.Serialize(strictValidated);
             canonicalSnapshot = serializer.Deserialize(canonicalBytes);
         }
@@ -149,24 +149,24 @@ public sealed class ScalarCirctMlirLowerer : IHardwareMlirLowerer
         if (candidate.Design.Modules.Count != 1 || candidate.Design.Modules[0].Nodes.Count > 257 ||
             orderedPorts.Count is < 3 or > 16 || candidate.Design.Modules[0].Ports.Count != orderedPorts.Count)
             Refuse("HWC0702", "Expected one bounded synthetic module.");
-        var ports = orderedPorts.ToArray();
-        var inputs = ports.TakeWhile(p => p.Direction == HwPortDirection.Input).ToArray();
-        var outputs = ports.Skip(inputs.Length).ToArray();
+        HwPortContract[] ports = orderedPorts.ToArray();
+        HwPortContract[] inputs = ports.TakeWhile(p => p.Direction == HwPortDirection.Input).ToArray();
+        HwPortContract[] outputs = ports.Skip(inputs.Length).ToArray();
         if (inputs.Length == 0 || outputs.Length < 2 || outputs.Any(p => p.Direction != HwPortDirection.Output) ||
             !candidate.Design.Modules[0].Ports.SequenceEqual(ports))
             Refuse("HWC0702", "Ordered synthetic port signature mismatch.");
 
-        var serializer = new CanonicalHwirSerializer();
+        CanonicalHwirSerializer serializer = new CanonicalHwirSerializer();
         HwDesign snapshot;
         try { snapshot = serializer.Deserialize(serializer.Serialize(candidate)); }
         catch (HwCanonicalException ex)
         {
             throw new CirctScalarCandidateException("HWC0701", "Invalid synthetic snapshot: " + ex.Code);
         }
-        var check = new FailClosedHardwareIrValidator().Validate(snapshot, cancellationToken);
+        HwValidationResult check = new FailClosedHardwareIrValidator().Validate(snapshot, cancellationToken);
         if (!check.Accepted || check.Validated is null || check.Validated.CanonicalDigest != candidate.CanonicalDigest)
             Refuse("HWC0701", "Stale synthetic HWIR digest.");
-        var top = snapshot.Modules.Single();
+        HwModule top = snapshot.Modules.Single();
         if (top.Name != expectedTop || top.Id != snapshot.TopModule || !SafeName(top.Name) ||
             top.Origin?.Repository != "synthetic-only" ||
             top.Contract is not { Kind: HwModuleKind.Combinational, Reset: null, Memory: null,
@@ -186,11 +186,11 @@ public sealed class ScalarCirctMlirLowerer : IHardwareMlirLowerer
             }))
             Refuse("HWC0702", "Unsupported synthetic combinational module.");
 
-        var byPort = top.Nodes.OfType<HwOutputDriveNode>().ToDictionary(d => d.OutputPort, StringComparer.Ordinal);
+        Dictionary<string, HwOutputDriveNode> byPort = top.Nodes.OfType<HwOutputDriveNode>().ToDictionary(d => d.OutputPort, StringComparer.Ordinal);
         if (byPort.Count != outputs.Length || outputs.Any(p => !byPort.ContainsKey(p.Name)))
             Refuse("HWC0702", "One explicit driver per output required.");
         // Normalize muxes only in the private emission view. Hash the original snapshot.
-        var view = top with { Nodes = top.Nodes.Select(n => n is HwMuxNode m
+        HwModule view = top with { Nodes = top.Nodes.Select(n => n is HwMuxNode m
             ? new HwOperationNode(m.Id, "mux", [m.Condition, m.WhenTrue, m.WhenFalse], m.ResultType)
             : n).ToArray() };
         return WriteCombinational(check.Validated, view, inputs, outputs,
@@ -257,7 +257,7 @@ public sealed class ScalarCirctMlirLowerer : IHardwareMlirLowerer
         string canonicalHwirSha;
         try
         {
-            var serializer = new CanonicalHwirSerializer();
+            CanonicalHwirSerializer serializer = new CanonicalHwirSerializer();
             canonicalHwirSha = synthetic
                 ? Convert.ToHexStringLower(SHA256.HashData(serializer.Serialize(candidate)))
                 : serializer.ComputeSha256(candidate.Design);
@@ -429,9 +429,9 @@ public sealed class ScalarCirctMlirLowerer : IHardwareMlirLowerer
             ids.Add(operation.Id, id);
         }
 
-        var values = drives.Select(d => ids.TryGetValue(d.Value, out string? id) ? id :
+        IEnumerable<string> values = drives.Select(d => ids.TryGetValue(d.Value, out string? id) ? id :
             throw new CirctScalarCandidateException("HWC0703", "Missing explicit output value."));
-        var widths = outputs.Select(p => $"i{p.Type.Width}");
+        IEnumerable<string> widths = outputs.Select(p => $"i{p.Type.Width}");
         text.AppendLine($"    hw.output {string.Join(", ", values)} : {string.Join(", ", widths)}{(synthetic ? "" : Location(drives[0].Origin))}");
         text.AppendLine($"  }}{(synthetic ? "" : Location(module.Origin))}");
         text.AppendLine("}");

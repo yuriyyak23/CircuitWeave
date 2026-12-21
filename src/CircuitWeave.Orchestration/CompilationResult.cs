@@ -25,7 +25,7 @@ public sealed record CompilerPublication<T>(PublicationOutcome Outcome, T? Resul
         try
         {
             token.ThrowIfCancellationRequested();
-            var committed = await commit(token).ConfigureAwait(false);
+            T? committed = await commit(token).ConfigureAwait(false);
             // Cancellation cannot retract a completed atomic swap.
             return new(PublicationOutcome.Committed, committed, null);
         }
@@ -176,7 +176,7 @@ public sealed record CompilationResult<TProfile>(
             RequestSha256 != expectedRequest || SnapshotSha256 != expectedSnapshot ||
             Artifacts.IsDefaultOrEmpty)
             throw new InvalidDataException("Expected an unpublished backend failure for the admitted inputs.");
-        var partial = Profile switch
+        ClockedCandidate partial = Profile switch
         {
             ClockedCompilationOutcome { Outcome: CompilerOutcome.BackendFailed, Candidate: null,
                 PartialHwir: { RtlSha256: null } value } => value,
@@ -186,7 +186,7 @@ public sealed record CompilationResult<TProfile>(
         RequireClockedEvidence(partial);
         if (HwirSha256 != partial.HwirSha256)
             throw new InvalidDataException("Partial HWIR differs from its compilation result.");
-        var design = partial.OpenPinnedDesign(partial.HwirSha256);
+        HwValidatedDesign design = partial.OpenPinnedDesign(partial.HwirSha256);
         RequireRamLineage(partial, design);
         return design;
     }
@@ -198,13 +198,13 @@ public sealed record CompilationResult<TProfile>(
         if (Invocation == Guid.Empty || ManifestSha256 is not null || RequestSha256 != expectedRequest ||
             SnapshotSha256 != expectedSnapshot || Artifacts.IsDefaultOrEmpty)
             throw new InvalidDataException("Expected an unpublished result of the admitted request and snapshot.");
-        var candidate = Profile switch
+        ClockedCandidate candidate = Profile switch
         {
             ClockedCompilationOutcome { Outcome: CompilerOutcome.CandidateOnly, PartialHwir: null, Candidate: { } value } => value,
             HardwareVariantResult { StopAfter: null, PartialHwir: null, Candidate: { } value } => value,
             _ => throw new InvalidDataException("Missing clocked publication candidate.")
         };
-        var design = RequireCandidateDesign(_ => candidate);
+        HwValidatedDesign design = RequireCandidateDesign(_ => candidate);
         RequireClockedEvidence(candidate);
         RequireRamLineage(candidate, design);
         return (candidate, design);
@@ -234,7 +234,7 @@ public sealed record CompilationResult<TProfile>(
             throw new InvalidDataException("Clocked artifact inventory differs from the domain result.");
 
         bool failedEmission = Outcome == CompilerOutcome.BackendFailed;
-        var stages = Enum.GetValues<CompilationStage>();
+        CompilationStage[] stages = Enum.GetValues<CompilationStage>();
         if (Stages.IsDefault || Stages.Length != stages.Length || Stages.Any(s => s is null) ||
             !Stages.Select(s => s.Stage).SequenceEqual(stages) ||
             Stages[(int)CompilationStage.SourceAdmission].Status != CompilationStageStatus.Completed ||

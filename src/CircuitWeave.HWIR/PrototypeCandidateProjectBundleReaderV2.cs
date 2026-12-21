@@ -36,7 +36,7 @@ public static class PrototypeCandidateProjectBundleReaderV2
         Safe(pins.SelectedSourcePath); Safe(pins.RtlPath);
         try
         {
-            using var doc = JsonDocument.Parse(bytes.ToArray(), new JsonDocumentOptions { MaxDepth = 12 });
+            using JsonDocument doc = JsonDocument.Parse(bytes.ToArray(), new JsonDocumentOptions { MaxDepth = 12 });
             JsonElement root = doc.RootElement;
             Obj(root, "schema", "qualification", "requestedMode", "effectiveMode", "run", "sourceRevision", "sourceInventory", "selectedDeclaration", "designSet", "rtl", "sourceToRtl");
             if (S(root,"schema") != Schema || S(root,"qualification") != "CandidateOnly" || S(root,"requestedMode") != "Prototype" || S(root,"effectiveMode") != "Prototype") throw Refuse("Unsupported schema, qualification, or mode.");
@@ -44,7 +44,7 @@ public static class PrototypeCandidateProjectBundleReaderV2
             string runId=S(run,"runId"), request=H(run,"requestSha256"), csc=H(run,"cscCaptureSha256"), handoff=H(run,"candidateHandoffSha256"), producer=S(run,"producerId"), producerSha=H(run,"producerSha256");
             if (runId!=pins.RunId || request!=pins.RequestSha256 || csc!=pins.CscCaptureSha256 || handoff!=pins.CandidateHandoffSha256 || producer!=pins.ProducerId || producerSha!=pins.ProducerSha256) throw Refuse("Run pins mismatch.");
             if (S(root,"sourceRevision")!="NotEstablished" || S(root,"sourceToRtl")!="Unmapped") throw Refuse("Prototype source revision or lineage promotion refused.");
-            var sources=ReadSources(P(root,"sourceInventory"));
+            IReadOnlyList<PrototypeCandidateProjectBundleSourceFileV1> sources =ReadSources(P(root,"sourceInventory"));
             JsonElement decl=P(root,"selectedDeclaration"); Obj(decl,"sourcePath","sourceSha256","declaringType","methodSignature","symbolSha256","rootModule");
             string sourcePath=S(decl,"sourcePath"), sourceSha=H(decl,"sourceSha256"); Safe(sourcePath);
             if (sourcePath!=pins.SelectedSourcePath || sourceSha!=pins.SelectedSourceSha256 || S(decl,"declaringType")!=pins.DeclaringType || S(decl,"methodSignature")!=pins.MethodSignature || H(decl,"symbolSha256")!=pins.SelectedSymbolSha256) throw Refuse("Owned declaration pins mismatch.");
@@ -52,7 +52,7 @@ public static class PrototypeCandidateProjectBundleReaderV2
             JsonElement design=P(root,"designSet"); Obj(design,"topModule","innerHwirBase64","rawHwirSha256","canonicalHwirSha256","candidateDesignDigest","candidatePayloadBase64");
             string top=S(design,"topModule"), raw=H(design,"rawHwirSha256"), canonical=H(design,"canonicalHwirSha256"), candidateDigest=H(design,"candidateDesignDigest");
             byte[] inner=B64(design,"innerHwirBase64",8*1024*1024); if (Sha(inner)!=raw) throw Refuse("Raw HWIR digest mismatch.");
-            var decoded=PrototypeCandidatePayloadV1Codec.Deserialize(B64(design,"candidatePayloadBase64",12*1024*1024));
+            (PrototypeCandidatePayloadV1 Artifact, HwPrototypeValidatedDesign Candidate) decoded =PrototypeCandidatePayloadV1Codec.Deserialize(B64(design,"candidatePayloadBase64",12*1024*1024));
             byte[] payloadInner=Convert.FromBase64String(decoded.Artifact.PayloadBase64);
             if (!inner.AsSpan().SequenceEqual(payloadInner) || decoded.Artifact.PayloadSha256!=raw || decoded.Artifact.CandidateDesignDigest!=candidateDigest || decoded.Candidate.CandidateDesignDigest!=candidateDigest || decoded.Candidate.Design.TopModule!=top || S(decl,"rootModule")!=top) throw Refuse("Candidate payload, raw bytes, top, or validator digest mismatch.");
             if (new CanonicalHwirSerializer().ComputeSha256(decoded.Candidate.Design)!=canonical || canonical==raw || canonical==candidateDigest || raw==candidateDigest) throw Refuse("HWIR digest domains mismatch.");
@@ -72,19 +72,19 @@ public static class PrototypeCandidateProjectBundleReaderV2
     {
         Obj(inventory,"files"); JsonElement files=P(inventory,"files");
         if(files.ValueKind!=JsonValueKind.Array||files.GetArrayLength() is <1 or >256)throw Refuse("Source inventory count outside bounds.");
-        var result=new List<PrototypeCandidateProjectBundleSourceFileV1>();var paths=new HashSet<string>(StringComparer.Ordinal);int total=0;
-        foreach(var f in files.EnumerateArray())
+        List<PrototypeCandidateProjectBundleSourceFileV1> result =new List<PrototypeCandidateProjectBundleSourceFileV1>(); HashSet<string> paths =new HashSet<string>(StringComparer.Ordinal);int total=0;
+        foreach(JsonElement f in files.EnumerateArray())
         {
             Obj(f,"path","byteLength","sha256","contentBase64");string path=S(f,"path");Safe(path);if(!paths.Add(path))throw Refuse("Duplicate source path.");
             int length=I(f,"byteLength");if(length is <1 or >4*1024*1024)throw Refuse("Source file size outside bounds.");byte[] b=B64(f,"contentBase64",4*1024*1024);string sha=H(f,"sha256");
             if(b.Length!=length||Sha(b)!=sha)throw Refuse("Source file byte/hash mismatch.");total=checked(total+b.Length);if(total>16*1024*1024)throw Refuse("Source inventory too large.");result.Add(new(path,length,sha,b));
         }
         return result;
-    }    private static void Obj(JsonElement e,params string[] names){if(e.ValueKind!=JsonValueKind.Object)throw Refuse("Expected object.");var a=e.EnumerateObject().Select(x=>x.Name).ToArray();if(a.Distinct(StringComparer.Ordinal).Count()!=a.Length||!a.ToHashSet(StringComparer.Ordinal).SetEquals(names))throw Refuse("Unknown, duplicate, or missing field.");}
-    private static JsonElement P(JsonElement e,string n)=>e.TryGetProperty(n,out var v)?v:throw Refuse("Missing "+n+".");
+    }    private static void Obj(JsonElement e,params string[] names){if(e.ValueKind!=JsonValueKind.Object)throw Refuse("Expected object."); string[] a =e.EnumerateObject().Select(x=>x.Name).ToArray();if(a.Distinct(StringComparer.Ordinal).Count()!=a.Length||!a.ToHashSet(StringComparer.Ordinal).SetEquals(names))throw Refuse("Unknown, duplicate, or missing field.");}
+    private static JsonElement P(JsonElement e,string n)=>e.TryGetProperty(n,out JsonElement v)?v:throw Refuse("Missing "+n+".");
     private static string S(JsonElement e,string n)=>P(e,n).ValueKind==JsonValueKind.String && P(e,n).GetString() is {Length:>0} s?s:throw Refuse("Invalid string "+n+".");
     private static int I(JsonElement e,string n)=>P(e,n).TryGetInt32(out int v)?v:throw Refuse("Invalid integer "+n+".");
-    private static string H(JsonElement e,string n){var x=S(e,n);Digest(x);return x;}
+    private static string H(JsonElement e,string n){ string x =S(e,n);Digest(x);return x;}
     private static void Digest(string x){if(x is null||x.Length!=64||x.Any(c=>!(c is >= '0' and <= '9' or >= 'a' and <= 'f')))throw Refuse("Invalid SHA-256.");}
     private static byte[] B64(JsonElement e,string n,int max){string x=S(e,n);if(x.Length>((max+2L)/3)*4)throw Refuse("Encoded data over limit.");byte[] b=Convert.FromBase64String(x);if(b.Length>max||Convert.ToBase64String(b)!=x)throw Refuse("Noncanonical or oversized base64.");return b;}
     private static string Sha(ReadOnlySpan<byte>b)=>Convert.ToHexStringLower(SHA256.HashData(b));

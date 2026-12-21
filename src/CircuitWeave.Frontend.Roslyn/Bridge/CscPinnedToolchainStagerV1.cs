@@ -77,8 +77,8 @@ public static class CscPinnedToolchainStagerV1
     {
         ArgumentNullException.ThrowIfNull(request);
         string? manifestSha = null;
-        var diagnostics = ImmutableArray.CreateBuilder<string>();
-        var staged = ImmutableArray.CreateBuilder<StagedFile>();
+        ImmutableArray<string>.Builder diagnostics = ImmutableArray.CreateBuilder<string>();
+        ImmutableArray<StagedFile>.Builder staged = ImmutableArray.CreateBuilder<StagedFile>();
         long totalBytes = 0;
         bool sourcePinsVerified = false;
         bool destinationPinsVerified = false;
@@ -107,13 +107,13 @@ public static class CscPinnedToolchainStagerV1
             if (Directory.EnumerateFileSystemEntries(destinationRoot).Any())
                 throw new InvalidDataException("Toolchain destination must be fresh and empty.");
 
-            var planned = new List<(ToolchainFile File, string Source, string Destination)>();
+            List<(ToolchainFile File, string Source, string Destination)> planned = new List<(ToolchainFile File, string Source, string Destination)>();
             foreach (ToolchainFile file in manifest.Files)
             {
                 string source = SafeUnder(sourceRoot, file.SourceRelativePath);
                 string destination = SafeUnder(destinationRoot, file.StageRelativePath);
                 EnsureNoReparsePath(source, sourceRoot);
-                var info = new FileInfo(source);
+                FileInfo info = new FileInfo(source);
                 if (!info.Exists || (info.Attributes & FileAttributes.ReparsePoint) != 0)
                     throw new FileNotFoundException("Pinned toolchain source is missing or is a reparse point.", source);
                 if (info.Length != file.Bytes || !FixedHex(HashFile(source), file.Sha256))
@@ -200,8 +200,8 @@ public static class CscPinnedToolchainStagerV1
             manifest.Files.IsDefaultOrEmpty || manifest.Files.Length > MaximumFiles || manifest.TotalBytes < 0)
             throw new InvalidDataException("Toolchain manifest schema, SDK identity, or bounded file set is invalid.");
 
-        var sourcePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var stagePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> sourcePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> stagePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         totalBytes = 0;
         foreach (ToolchainFile file in manifest.Files)
         {

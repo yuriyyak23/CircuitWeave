@@ -55,7 +55,7 @@ public static class Ice40RawReportImporter
         // Recheck the current input snapshot instead of taking a mutable and
         // caller-fabricated plan/filelist digest at face value. The Coordinator
         // itself, not this importer, owns functional RTL acceptance.
-        var (plan, snapshot, diagnostic) = Ice40Hx8kPreflight.Inspect(request, compilation);
+        (ExternalTargetFlowPlan? plan, Ice40PreflightSnapshot? snapshot, string? diagnostic) = Ice40Hx8kPreflight.Inspect(request, compilation);
         ExternalTargetImplementationObservation Deny(
             ExternalTargetImplementationStatus status, string code) =>
             new(null, null, null, null, null)
@@ -147,7 +147,7 @@ public static class Ice40RawReportImporter
             a.Role, a.RelativePath, a.SizeBytes.ToString(CultureInfo.InvariantCulture),
             a.Sha256
         })));
-        var receipt = new Ice40RawReportReceipt(digest,
+        Ice40RawReportReceipt receipt = new Ice40RawReportReceipt(digest,
             Array.AsReadOnly(identities), achieved, required);
 
         // Fmax describes only nextpnr's reported clock domain; no independent

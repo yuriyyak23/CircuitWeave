@@ -14,7 +14,7 @@ internal static class PackedInstanceHelperBinder
         bool instanceRoot, out IReadOnlyList<PackedStateFieldBindingV1> fields)
     {
         fields = [];
-        var prefix = new List<IFieldSymbol>();
+        List<IFieldSymbol> prefix = new List<IFieldSymbol>();
         IOperation? current = layout.Aliases?.Resolve(receiver) ?? receiver;
         while (current is not null)
         {
@@ -39,8 +39,8 @@ internal static class PackedInstanceHelperBinder
         }
         if (!PackedStateLocation.IsRoot(current, layout.StateParameter, instanceRoot, layout.Aliases)) return false;
         prefix.Reverse();
-        var rebased = new List<PackedStateFieldBindingV1>();
-        foreach (var binding in layout.Fields)
+        List<PackedStateFieldBindingV1> rebased = new List<PackedStateFieldBindingV1>();
+        foreach (PackedStateFieldBindingV1 binding in layout.Fields)
         {
             IReadOnlyList<IFieldSymbol> path = binding.Path ?? [binding.Field];
             if (path.Count <= prefix.Count || prefix.Where((field, index) =>

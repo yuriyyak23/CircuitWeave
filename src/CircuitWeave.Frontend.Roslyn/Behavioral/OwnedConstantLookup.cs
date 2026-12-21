@@ -35,13 +35,13 @@ internal static class OwnedConstantLookup
         index = null!;
         elements = [];
         maximumIndex = -1;
-        var source = Unwrap(read.ArrayReference);
-        var creation = source as IArrayCreationOperation;
+        IOperation source = Unwrap(read.ArrayReference);
+        IArrayCreationOperation? creation = source as IArrayCreationOperation;
         if (source is ILocalReferenceOperation local && tables is not null)
             tables.TryGetValue(local.Local, out creation);
         if (source is IFieldReferenceOperation field)
             creation = ReadPrivateTable(field, cancellationToken);
-        if (!TryReadTable(creation, out var array, out var values) ||
+        if (!TryReadTable(creation, out IArrayTypeSymbol? array, out IReadOnlyList<IOperation>? values) ||
             read.Indices is not [var address] ||
             !SymbolEqualityComparer.Default.Equals(read.Type, array.ElementType) ||
             !TryUpperBound(address, out BigInteger bound) || bound >= values.Count)
@@ -57,8 +57,8 @@ internal static class OwnedConstantLookup
     private static IArrayCreationOperation? ReadPrivateTable(IFieldReferenceOperation reference,
         CancellationToken cancellationToken)
     {
-        var field = reference.Field;
-        var owner = field.ContainingType;
+        IFieldSymbol field = reference.Field;
+        INamedTypeSymbol owner = field.ContainingType;
         if (reference.SemanticModel is not { } model || !field.IsStatic || field.IsVolatile ||
             field.DeclaredAccessibility != Accessibility.Private || field.IsImplicitlyDeclared ||
             field.Type is not IArrayTypeSymbol || owner.ContainingType is not null || !owner.IsStatic ||
@@ -76,12 +76,12 @@ internal static class OwnedConstantLookup
             return null;
 
         int remaining = 65536;
-        foreach (var syntax in declaration.DescendantNodes())
+        foreach (SyntaxNode syntax in declaration.DescendantNodes())
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (--remaining < 0) return null;
             if (syntax is not IdentifierNameSyntax name || name.Identifier.ValueText != field.Name) continue;
-            var symbol = model.GetSymbolInfo(name, cancellationToken);
+            SymbolInfo symbol = model.GetSymbolInfo(name, cancellationToken);
             if (symbol.Symbol is null) return null;
             if (!SymbolEqualityComparer.Default.Equals(symbol.Symbol, field)) continue;
             ExpressionSyntax access = name.Parent is MemberAccessExpressionSyntax member && member.Name == name
@@ -111,7 +111,7 @@ internal static class OwnedConstantLookup
         if (creation is not { Type: IArrayTypeSymbol { Rank: 1, IsSZArray: true } type,
                 DimensionSizes: [var length], Initializer.ElementValues: { Length: >= 1 and <= 256 } values } ||
             RoslynBehavioralScalarBuilder.ScalarType(type.ElementType) is null ||
-            !IntegerConstant(length, out var size) || size != values.Length ||
+            !IntegerConstant(length, out BigInteger size) || size != values.Length ||
             values.Any(value => !value.ConstantValue.HasValue || value.ConstantValue.Value is null ||
                 !SymbolEqualityComparer.Default.Equals(value.Type, type.ElementType)))
             return false;
@@ -147,7 +147,7 @@ internal static class OwnedConstantLookup
         if (operation is IConversionOperation { OperatorMethod: null } conversion &&
             (conversion.Conversion.IsIdentity ||
              BehavioralScalarOperationRules.TryGetBuiltInConversion(conversion, out _, out _, out _)) &&
-            TryUpperBound(conversion.Operand, out var inner, depth + 1) &&
+            TryUpperBound(conversion.Operand, out BigInteger inner, depth + 1) &&
             inner < (BigInteger.One << (type.Width - (type.IsSigned ? 1 : 0))))
         {
             bound = inner;

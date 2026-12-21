@@ -8,15 +8,15 @@ internal static class TransactionFsmValidator
         out HwTransactionFsmInterface? transactionInterface)
     {
         transactionInterface = null;
-        var regs = module.Nodes.OfType<HwRegisterNode>().ToArray();
+        HwRegisterNode[] regs = module.Nodes.OfType<HwRegisterNode>().ToArray();
         if (regs.FirstOrDefault()?.Enable is not { } enable ||
             regs.Any(r => r.Enable != enable || r.EnablePolicy != HwRegisterEnablePolicy.ResetDominatesHold))
             return "Transaction FSM requires one shared enable and reset priority.";
-        var nodes = module.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
-        var bit = new HwBitVectorType(1);
-        var pcs = regs.Where(r => r.Id.StartsWith("cw_pc_", StringComparison.Ordinal)).ToArray();
+        Dictionary<string, HwNode> nodes = module.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
+        HwBitVectorType bit = new HwBitVectorType(1);
+        HwRegisterNode[] pcs = regs.Where(r => r.Id.StartsWith("cw_pc_", StringComparison.Ordinal)).ToArray();
         if (pcs.Length is < 3 or > 129) return "Invalid transaction FSM state count.";
-        var index = Enumerable.Range(0, pcs.Length).ToDictionary(i => $"cw_pc_{i}");
+        Dictionary<string, int> index = Enumerable.Range(0, pcs.Length).ToDictionary(i => $"cw_pc_{i}");
         if (pcs.Any(r => !index.ContainsKey(r.Id) || r.Type != bit ||
             r.Reset?.Value != (r.Id == "cw_pc_0" ? "1" : "0")))
             return "The idle state must own the only reset token.";
@@ -26,7 +26,7 @@ internal static class TransactionFsmValidator
             nodes.GetValueOrDefault(first) is HwOperationNode { Opcode: "not", Operands: [var input] } &&
             input == second;
 
-        var edges = new Dictionary<(int From, int To), HwMuxNode>();
+        Dictionary<(int From, int To), HwMuxNode> edges = new Dictionary<(int From, int To), HwMuxNode>();
         foreach (HwNode node in module.Nodes.Where(n => n.Id.StartsWith("cw_edge_", StringComparison.Ordinal)))
         {
             token.ThrowIfCancellationRequested();
@@ -40,19 +40,19 @@ internal static class TransactionFsmValidator
                 return "A transaction edge must be guarded by its exact source state.";
         }
 
-        foreach (var pc in pcs)
+        foreach (HwRegisterNode? pc in pcs)
         {
             token.ThrowIfCancellationRequested();
             int i = index[pc.Id];
-            var outgoing = edges.Where(e => e.Key.From == i).Select(e => e.Value.WhenTrue).ToArray();
+            string[] outgoing = edges.Where(e => e.Key.From == i).Select(e => e.Value.WhenTrue).ToArray();
             if (!(outgoing is [var only] && Constant(only, "1")) &&
                 (i == 0 || outgoing is not [var a, var b] || !(Complement(a, b) || Complement(b, a))))
                 return "A transaction state requires one unconditional edge or two complementary guards.";
-            var incoming = edges.Where(e => e.Key.To == i).Select(e => e.Value.Id).ToHashSet(StringComparer.Ordinal);
-            var pending = new Stack<string>();
-            var visited = new HashSet<string>(StringComparer.Ordinal);
+            HashSet<string> incoming = edges.Where(e => e.Key.To == i).Select(e => e.Value.Id).ToHashSet(StringComparer.Ordinal);
+            Stack<string> pending = new Stack<string>();
+            HashSet<string> visited = new HashSet<string>(StringComparer.Ordinal);
             pending.Push(pc.NextValue);
-            while (pending.TryPop(out var id))
+            while (pending.TryPop(out string? id))
             {
                 if (!visited.Add(id)) return "Transaction PC reduction repeats a node.";
                 if (incoming.Remove(id)) continue;
@@ -65,7 +65,7 @@ internal static class TransactionFsmValidator
             if (incoming.Count != 0) return "Transaction PC reduction omitted an incoming edge.";
         }
 
-        var exits = edges.Where(e => e.Key.To == 0).ToArray();
+        KeyValuePair<(int From, int To), HwMuxNode>[] exits = edges.Where(e => e.Key.To == 0).ToArray();
         if (exits.Length != 1 || exits[0].Key.From == 0 || !Constant(exits[0].Value.WhenTrue, "1") ||
             edges.Keys.Count(e => e.From == exits[0].Key.From) != 1 ||
             nodes.GetValueOrDefault("cw_done") is not HwRegisterNode { Type: var doneType, Reset.Value: "0" } done ||
@@ -76,7 +76,7 @@ internal static class TransactionFsmValidator
             module.Nodes.OfType<HwOutputDriveNode>().Count(d =>
                 d.OutputPort == HwClockedProfiles.ValidOutput && d.Value == done.Id) != 1)
             return "out_valid must be driven by the completion register.";
-        foreach (var drive in module.Nodes.OfType<HwOutputDriveNode>().Where(d => d.OutputPort != HwClockedProfiles.ValidOutput))
+        foreach (HwOutputDriveNode? drive in module.Nodes.OfType<HwOutputDriveNode>().Where(d => d.OutputPort != HwClockedProfiles.ValidOutput))
             if (nodes.GetValueOrDefault(drive.Value) is not HwRegisterNode output ||
                 nodes.GetValueOrDefault(output.NextValue) is not HwMuxNode mux ||
                 mux.Condition != done.NextValue || mux.WhenFalse != output.Id)
@@ -94,8 +94,8 @@ internal static class TransactionFsmValidator
         // terminal-to-idle edge, and reject a declared bound shorter than that path.
         int launch = edges.Keys.Single(e => e.From == 0).To;
         int terminal = exits[0].Key.From;
-        var distance = new Dictionary<int, int> { [launch] = 1 };
-        var queue = new Queue<int>();
+        Dictionary<int, int> distance = new Dictionary<int, int> { [launch] = 1 };
+        Queue<int> queue = new Queue<int>();
         queue.Enqueue(launch);
         while (queue.TryDequeue(out int current))
         {

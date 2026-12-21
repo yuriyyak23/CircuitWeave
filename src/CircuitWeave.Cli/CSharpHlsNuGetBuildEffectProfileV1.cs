@@ -66,7 +66,7 @@ public static class CSharpHlsNuGetBuildEffectProfileCodecV1
 
     public static CSharpHlsNuGetBuildAssetPinV1 Pin(string packageVersion)
     {
-        if (!KnownPackages.TryGetValue(packageVersion, out var known))
+        if (!KnownPackages.TryGetValue(packageVersion, out (string ArchiveSha256, string ArchiveSha512, string PropsSha256, string TargetsSha256) known))
             throw new InvalidDataException("Microsoft.CodeAnalysis.Analyzers build assets are outside the exact pinned no-added-input profile: " + packageVersion);
         return new("Microsoft.CodeAnalysis.Analyzers", packageVersion, known.ArchiveSha256,
             known.ArchiveSha512, known.PropsSha256, known.TargetsSha256);
@@ -78,7 +78,7 @@ public static class CSharpHlsNuGetBuildEffectProfileCodecV1
             profile.Status != Status || profile.Packages is null || profile.Packages.Count != 1 ||
             profile.Packages.Any(package => package is null ||
                 package.PackageId != "Microsoft.CodeAnalysis.Analyzers" ||
-                !KnownPackages.TryGetValue(package.PackageVersion, out var known) ||
+                !KnownPackages.TryGetValue(package.PackageVersion, out (string ArchiveSha256, string ArchiveSha512, string PropsSha256, string TargetsSha256) known) ||
                 package.ArchiveSha256 != known.ArchiveSha256 || package.ArchiveSha512 != known.ArchiveSha512 ||
                 package.PropsSha256 != known.PropsSha256 || package.TargetsSha256 != known.TargetsSha256) ||
             profile.Packages.Select(package => package.PackageVersion).Distinct(StringComparer.Ordinal).Count() != profile.Packages.Count ||

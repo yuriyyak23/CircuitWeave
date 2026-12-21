@@ -94,12 +94,12 @@ public sealed class PrototypeLinuxRtlCandidateVerifierV1
         string calculated = ComputeInvocationSha256(request, rtl, tb);
         if (calculated != request.InvocationSha256 || !ValidSha(request.RequestSha256) || !ValidSha(request.SourceSha256) || !ValidSha(request.SelectedSymbolSha256))
             throw Refuse("invocation or upstream pins differ from exact bytes");
-        var (compile, simulate) = await RunIsolatedAsync(profile, rtl, tb, null, cancellationToken)
+        (ToolInvocationResult? compile, ToolInvocationResult? simulate) = await RunIsolatedAsync(profile, rtl, tb, null, cancellationToken)
             .ConfigureAwait(false);
         string icarusOut = compile.StandardOutput, icarusErr = compile.StandardError;
         string vvpOut = simulate.StandardOutput, vvpErr = simulate.StandardError;
         int icarusExit = compile.ExitCode, vvpExit = simulate.ExitCode;
-        var receipt = new PrototypeLinuxRtlCandidateVerificationReceiptV1("circuitweave.linux-rtl-candidate-verification-receipt/v1", "CandidateOnly", Mode, Mode, request.RunId, request.RequestSha256, calculated, request.SourceSha256, request.SelectedSymbolSha256, Sha(rtl), rtl.Length, Sha(tb), tb.Length, iverilogSha256, vvpSha256, Sha(Encoding.UTF8.GetBytes(icarusOut)), Sha(Encoding.UTF8.GetBytes(icarusErr)), Sha(Encoding.UTF8.GetBytes(vvpOut)), Sha(Encoding.UTF8.GetBytes(vvpErr)), icarusOut, icarusErr, vvpOut, vvpErr, icarusExit, vvpExit, "PopulatedZeroAndRemoved", "cgroup-v2+bubblewrap", profileSha, "PASS-GETLOW-65536");
+        PrototypeLinuxRtlCandidateVerificationReceiptV1 receipt = new PrototypeLinuxRtlCandidateVerificationReceiptV1("circuitweave.linux-rtl-candidate-verification-receipt/v1", "CandidateOnly", Mode, Mode, request.RunId, request.RequestSha256, calculated, request.SourceSha256, request.SelectedSymbolSha256, Sha(rtl), rtl.Length, Sha(tb), tb.Length, iverilogSha256, vvpSha256, Sha(Encoding.UTF8.GetBytes(icarusOut)), Sha(Encoding.UTF8.GetBytes(icarusErr)), Sha(Encoding.UTF8.GetBytes(vvpOut)), Sha(Encoding.UTF8.GetBytes(vvpErr)), icarusOut, icarusErr, vvpOut, vvpErr, icarusExit, vvpExit, "PopulatedZeroAndRemoved", "cgroup-v2+bubblewrap", profileSha, "PASS-GETLOW-65536");
         Publish(profile, request.CandidateOutputDirectory, rtl, tb, receipt);
         return receipt;
     }
@@ -112,7 +112,7 @@ public sealed class PrototypeLinuxRtlCandidateVerifierV1
         ReadOnlyMemory<byte> bench, ReadOnlyMemory<byte> vectors, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var profile = PrototypeLinuxRtlCandidateVerifierProfileV1.Read(exactProfile.Span, profileSha256);
+        PrototypeLinuxRtlCandidateVerifierProfileV1 profile = PrototypeLinuxRtlCandidateVerifierProfileV1.Read(exactProfile.Span, profileSha256);
         if (vectors.Length != 131_072 * 9 || rtl.Length is < 1 or > 1_048_576 || bench.Length is < 1 or > 16_384)
             throw Refuse("synthetic replay input outside bounds");
         return RunIsolatedAsync(profile, rtl.ToArray(), bench.ToArray(), vectors.ToArray(), cancellationToken);
@@ -178,8 +178,8 @@ public sealed class PrototypeLinuxRtlCandidateVerifierV1
                 File.ReadAllText(Path.Combine(cgroup, "memory.swap.max")).Trim() != "0" ||
                 File.ReadAllText(Path.Combine(cgroup, "pids.max")).Trim() != profile.MaximumProcesses.ToString(System.Globalization.CultureInfo.InvariantCulture))
                 throw Refuse("cgroup limits did not read back exactly");
-            var bridge = new PinnedProcessToolBridge([new("cw-rtl-verifier-launcher-v1", profile.LauncherPath, profile.LauncherSha256)], new ToolBridgeSecurityOptions { MaxConcurrentProcesses = 1, MaximumTimeout = TimeSpan.FromMilliseconds(profile.WallMilliseconds + 5000), AllowedEnvironmentKeys = ["LANG", "LC_ALL"] });
-            var args = new List<string> { "-c", Launch, "--", cgroup, profile.BubblewrapPath,
+            PinnedProcessToolBridge bridge = new PinnedProcessToolBridge([new("cw-rtl-verifier-launcher-v1", profile.LauncherPath, profile.LauncherSha256)], new ToolBridgeSecurityOptions { MaxConcurrentProcesses = 1, MaximumTimeout = TimeSpan.FromMilliseconds(profile.WallMilliseconds + 5000), AllowedEnvironmentKeys = ["LANG", "LC_ALL"] });
+            List<string> args = new List<string> { "-c", Launch, "--", cgroup, profile.BubblewrapPath,
                 "--die-with-parent", "--new-session", "--unshare-all", "--unshare-net", "--clearenv", "--setenv", "HOME", "/tmp", "--setenv", "LANG", "C", "--setenv", "LC_ALL", "C",
                 "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
                 "--ro-bind", input, "/input", "--bind", output, "/output", "--size", "67108864", "--tmpfs", "/tmp", "--proc", "/proc", "--dev", "/dev", "--chdir", "/output", "--",
@@ -191,7 +191,7 @@ public sealed class PrototypeLinuxRtlCandidateVerifierV1
             if (!execution.Succeeded) throw Refuse("Icarus failed or exceeded bounded capture");
             RequireEmptyCgroup(cgroup);
             // Reuse the empty bounded cgroup with a fresh bubblewrap namespace for VVP.
-            var vvpArgs = new List<string> { "-c", Launch, "--", cgroup, profile.BubblewrapPath, "--die-with-parent", "--new-session", "--unshare-all", "--unshare-net", "--clearenv", "--setenv", "HOME", "/tmp", "--setenv", "LANG", "C", "--setenv", "LC_ALL", "C", "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64", "--ro-bind", input, "/input", "--bind", output, "/output", "--size", "67108864", "--tmpfs", "/tmp", "--proc", "/proc", "--dev", "/dev", "--chdir", vectors is null ? "/output" : "/input", "--", profile.VvpPath, "-n", "/output/sim.vvp" };
+            List<string> vvpArgs = new List<string> { "-c", Launch, "--", cgroup, profile.BubblewrapPath, "--die-with-parent", "--new-session", "--unshare-all", "--unshare-net", "--clearenv", "--setenv", "HOME", "/tmp", "--setenv", "LANG", "C", "--setenv", "LC_ALL", "C", "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64", "--ro-bind", input, "/input", "--bind", output, "/output", "--size", "67108864", "--tmpfs", "/tmp", "--proc", "/proc", "--dev", "/dev", "--chdir", vectors is null ? "/output" : "/input", "--", profile.VvpPath, "-n", "/output/sim.vvp" };
             execution = await bridge.InvokeAsync(new("cw-rtl-verifier-launcher-v1", vvpArgs, "/", TimeSpan.FromMilliseconds(profile.WallMilliseconds), 8192, new Dictionary<string,string> { ["LANG"]="C", ["LC_ALL"]="C" }), cancellationToken).ConfigureAwait(false);
             RequireEmptyCgroup(cgroup);
             if (vectors is null && (!execution.Succeeded || !execution.StandardOutput.Contains("CW_RTL_PASS vectors=65536", StringComparison.Ordinal))) throw Refuse("RTL simulation failed the exact 65,536-vector oracle");
@@ -199,7 +199,7 @@ public sealed class PrototypeLinuxRtlCandidateVerifierV1
         }
         finally
         {
-            var cleanupErrors = new List<Exception>();
+            List<Exception> cleanupErrors = new List<Exception>();
             if (cgroupCreated)
             {
                 try
@@ -227,7 +227,7 @@ public sealed class PrototypeLinuxRtlCandidateVerifierV1
     }
     public static string ComputeInvocationSha256(PrototypeLinuxRtlCandidateVerificationRequestV1 request) =>
         ComputeInvocationSha256(request, request.CandidateSystemVerilog, Encoding.UTF8.GetBytes(Bench));
-    private static void VerifyTool(string path,string pin) { LinuxTrustedExecutablePolicy.RequireTrustedExecutable(path); using var f=File.OpenRead(path); if(Convert.ToHexStringLower(SHA256.HashData(f))!=pin) throw Refuse("tool hash mismatch"); }
+    private static void VerifyTool(string path,string pin) { LinuxTrustedExecutablePolicy.RequireTrustedExecutable(path); using FileStream f =File.OpenRead(path); if(Convert.ToHexStringLower(SHA256.HashData(f))!=pin) throw Refuse("tool hash mismatch"); }
     private static bool IsCgroupEmpty(string path) => File.Exists(Path.Combine(path,"cgroup.events")) && File.ReadAllLines(Path.Combine(path,"cgroup.events")).Any(x=>x.Trim()=="populated 0");
     private static void RequireEmptyCgroup(string path) { if (!IsCgroupEmpty(path)) throw Refuse("tool left a process in its cgroup"); }
     private static void Publish(PrototypeLinuxRtlCandidateVerifierProfileV1 p,string target,byte[] rtl,byte[] tb,object receipt) { RequireTrustedDirectory(p.CandidateOutputRoot); if (Path.GetDirectoryName(target) != p.CandidateOutputRoot || Directory.Exists(target) || File.Exists(target)) throw Refuse("refusing to overwrite or escape candidate output root"); string stage=Path.Combine(p.CandidateOutputRoot,".verify-"+Guid.NewGuid().ToString("N")); Directory.CreateDirectory(stage); try { File.WriteAllBytes(Path.Combine(stage,"candidate.sv"),rtl); File.WriteAllBytes(Path.Combine(stage,"testbench.sv"),tb); File.WriteAllBytes(Path.Combine(stage,"verification-receipt.json"),JsonSerializer.SerializeToUtf8Bytes(receipt,new JsonSerializerOptions{WriteIndented=true,PropertyNamingPolicy=JsonNamingPolicy.CamelCase})); if(Directory.Exists(target)||File.Exists(target)) throw Refuse("target appeared before atomic move"); Directory.Move(stage,target); } catch { if(Directory.Exists(stage)) Directory.Delete(stage,true); throw; } }

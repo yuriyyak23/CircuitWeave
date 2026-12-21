@@ -8,8 +8,8 @@ internal sealed record CheckpointDesign(byte[] Bytes, string[] Ports, string[] N
 {
     internal static CheckpointDesign Capture(HwDesign design)
     {
-        var module = RequireModule(design);
-        var codec = new CanonicalHwirSerializer();
+        HwModule module = RequireModule(design);
+        CanonicalHwirSerializer codec = new CanonicalHwirSerializer();
         return new(codec.Serialize(new HwValidatedDesign(design, codec.ComputeSha256(design), [])),
             module.Ports.Select(port => port.Name).ToArray(), module.Nodes.Select(node => node.Id).ToArray());
     }
@@ -18,10 +18,10 @@ internal sealed record CheckpointDesign(byte[] Bytes, string[] Ports, string[] N
     {
         if (Bytes is not { Length: > 0 } || Ports is null || Nodes is null)
             throw new InvalidDataException("Missing checkpoint design.");
-        var design = new CanonicalHwirSerializer().Deserialize(Bytes);
-        var module = RequireModule(design);
-        var ports = Restore(Ports, module.Ports, port => port.Name);
-        var nodes = Restore(Nodes, module.Nodes, node => node.Id);
+        HwDesign design = new CanonicalHwirSerializer().Deserialize(Bytes);
+        HwModule module = RequireModule(design);
+        HwPortContract[] ports = Restore(Ports, module.Ports, port => port.Name);
+        HwNode[] nodes = Restore(Nodes, module.Nodes, node => node.Id);
         return design with { Modules = [module with
         {
             Ports = ports, Nodes = nodes, Contract = module.Contract! with { Ports = ports }
@@ -39,7 +39,7 @@ internal sealed record CheckpointDesign(byte[] Bytes, string[] Ports, string[] N
 
     private static T[] Restore<T>(string[] order, IReadOnlyList<T> rows, Func<T, string> id)
     {
-        var byId = rows.ToDictionary(id, StringComparer.Ordinal);
+        Dictionary<string, T> byId = rows.ToDictionary(id, StringComparer.Ordinal);
         if (order.Length != rows.Count || order.Any(key => key is null || !byId.ContainsKey(key)) ||
             order.Distinct(StringComparer.Ordinal).Count() != rows.Count)
             throw new InvalidDataException("Invalid checkpoint declaration order.");

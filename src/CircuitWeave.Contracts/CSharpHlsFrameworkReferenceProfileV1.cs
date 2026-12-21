@@ -45,7 +45,7 @@ public static class CSharpHlsFrameworkReferenceProfileCodecV1
     public static string ComputeReferenceClosureSha256(IEnumerable<(string Path, string Sha256)> references)
     {
         ArgumentNullException.ThrowIfNull(references);
-        var ordered = references.OrderBy(reference => reference.Path, StringComparer.Ordinal).ToArray();
+        (string Path, string Sha256)[] ordered = references.OrderBy(reference => reference.Path, StringComparer.Ordinal).ToArray();
         StringBuilder canonical = new(ClosureDomain);
         foreach ((string path, string sha256) in ordered)
         {

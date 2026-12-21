@@ -44,8 +44,8 @@ public static class ScheduleProblemBuilder
             return ScheduleProblemBuildResult.Reject("Missing exact BIR identity.");
         string sourcePrefix = BehavioralScheduleProjectionV1.OperationPrefix(projection.SymbolDigest,
             projection.TypedBodyDigest, projection.BehavioralDigest);
-        var expectedOperations = new List<BehavioralScheduleOperationV1>(projection.Operations.Count);
-        var knownValues = new HashSet<string>(projection.InputValueIds, StringComparer.Ordinal);
+        List<BehavioralScheduleOperationV1> expectedOperations = new List<BehavioralScheduleOperationV1>(projection.Operations.Count);
+        HashSet<string> knownValues = new HashSet<string>(projection.InputValueIds, StringComparer.Ordinal);
         if (knownValues.Count != projection.InputValueIds.Count)
             return ScheduleProblemBuildResult.Reject("Schedule projection input identities are duplicated.");
 
@@ -95,12 +95,12 @@ public static class ScheduleProblemBuilder
             timingBindings.Count > MaxOperations || resources.Count > MaxResources)
             return ScheduleProblemBuildResult.Reject("Copied scheduling inputs exceed their bounded sizes.");
 
-        var knownInputs = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> knownInputs = new HashSet<string>(StringComparer.Ordinal);
         foreach (string? input in inputValueIds)
             if (!Identity(input) || !knownInputs.Add(input!))
                 return ScheduleProblemBuildResult.Reject("Input value identities must be valid and unique.");
 
-        var bindingsBySignature = new Dictionary<string, ScheduleOperationTimingBinding>(StringComparer.Ordinal);
+        Dictionary<string, ScheduleOperationTimingBinding> bindingsBySignature = new Dictionary<string, ScheduleOperationTimingBinding>(StringComparer.Ordinal);
         foreach (ScheduleOperationTimingBinding? binding in timingBindings)
         {
             if (binding is null || !SignatureValid(binding.Signature) ||
@@ -114,15 +114,15 @@ public static class ScheduleProblemBuilder
                 return ScheduleProblemBuildResult.Reject("Timing/resource bindings must be known, explicit, valid, and unique per operation signature.");
         }
 
-        var resourceRows = new Dictionary<string, ScheduleResourceCapacity>(StringComparer.Ordinal);
+        Dictionary<string, ScheduleResourceCapacity> resourceRows = new Dictionary<string, ScheduleResourceCapacity>(StringComparer.Ordinal);
         foreach (ScheduleResourceCapacity? resource in resources)
             if (resource is null || !Identity(resource.Id) || resource.Capacity < 1 ||
                 resource.IssueIntervalCycles is < 1 or > 32 || !resourceRows.TryAdd(resource.Id, resource))
                 return ScheduleProblemBuildResult.Reject("Resources require unique identities, positive capacity, and issue interval in [1, 32].");
 
-        var operationIds = new HashSet<string>(StringComparer.Ordinal);
-        var resultProducers = new Dictionary<string, string>(StringComparer.Ordinal);
-        var operationOrdinals = new Dictionary<string, int>(StringComparer.Ordinal);
+        HashSet<string> operationIds = new HashSet<string>(StringComparer.Ordinal);
+        Dictionary<string, string> resultProducers = new Dictionary<string, string>(StringComparer.Ordinal);
+        Dictionary<string, int> operationOrdinals = new Dictionary<string, int>(StringComparer.Ordinal);
         for (int ordinal = 0; ordinal < operations.Count; ordinal++)
         {
             BehavioralScheduleOperationV1? operation = operations[ordinal];
@@ -136,8 +136,8 @@ public static class ScheduleProblemBuilder
             operationOrdinals.Add(operation.OperationId, ordinal);
         }
 
-        var profiles = new List<ScheduleOperationProfile>(operations.Count);
-        var profilesById = new Dictionary<string, ScheduleOperationProfile>(StringComparer.Ordinal);
+        List<ScheduleOperationProfile> profiles = new List<ScheduleOperationProfile>(operations.Count);
+        Dictionary<string, ScheduleOperationProfile> profilesById = new Dictionary<string, ScheduleOperationProfile>(StringComparer.Ordinal);
         foreach (BehavioralScheduleOperationV1 operation in operations)
         {
             if (!bindingsBySignature.TryGetValue(operation.Signature, out ScheduleOperationTimingBinding? binding))
@@ -151,8 +151,8 @@ public static class ScheduleProblemBuilder
             profilesById.Add(profile.Id, profile);
         }
 
-        var dependenceRows = new List<ScheduleDependence>();
-        var uniqueEdges = new HashSet<(string Producer, string Consumer)>();
+        List<ScheduleDependence> dependenceRows = new List<ScheduleDependence>();
+        HashSet<(string Producer, string Consumer)> uniqueEdges = new HashSet<(string Producer, string Consumer)>();
         foreach (BehavioralScheduleOperationV1 operation in operations)
         {
             foreach (string operand in operation.OperandValueIds)
@@ -176,7 +176,7 @@ public static class ScheduleProblemBuilder
         if (dependenceRows.Count > MaxDependences)
             return ScheduleProblemBuildResult.Reject("Value-dependence graph exceeds the bounded edge count.");
 
-        var immutableProblem = new ScheduleProblemInput(clockDomain, clockPeriodPicoseconds, null,
+        ScheduleProblemInput immutableProblem = new ScheduleProblemInput(clockDomain, clockPeriodPicoseconds, null,
             profiles.ToImmutableArray(), dependenceRows.ToImmutableArray(), resources.ToImmutableArray());
         return new(immutableProblem, null);
     }

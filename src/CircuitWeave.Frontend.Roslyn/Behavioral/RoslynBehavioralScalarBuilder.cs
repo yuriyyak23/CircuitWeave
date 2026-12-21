@@ -40,9 +40,9 @@ internal sealed class RoslynBehavioralScalarBuilder(int maxInstructions = 256, i
 
         string source = declaration.SyntaxTree.GetText(cancellationToken).ToString();
         string semanticTextHash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(source)));
-        var instructions = new List<BehavioralInstruction>();
-        var locals = new Dictionary<ILocalSymbol, string>(SymbolEqualityComparer.Default);
-        var arguments = new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default);
+        List<BehavioralInstruction> instructions = new List<BehavioralInstruction>();
+        Dictionary<ILocalSymbol, string> locals = new Dictionary<ILocalSymbol, string>(SymbolEqualityComparer.Default);
+        Dictionary<IParameterSymbol, string> arguments = new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default);
         string Fresh() => "v" + instructions.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
         BehavioralOrigin Origin(IOperation op) => new(declaration.SyntaxTree.FilePath ?? "", op.Syntax.SpanStart, op.Syntax.Span.Length);
         BehavioralIrResult Refuse(string why) => BehavioralIrResult.Refuse("BIR0005", why);
@@ -62,7 +62,7 @@ internal sealed class RoslynBehavioralScalarBuilder(int maxInstructions = 256, i
             instructions[^1] = instructions[^1] with { RomWords = words };
             return value;
         }
-        var expressionLowerer = new BehavioralScalarExpressionLowerer(Emit, locals, arguments,
+        BehavioralScalarExpressionLowerer expressionLowerer = new BehavioralScalarExpressionLowerer(Emit, locals, arguments,
             cancellationToken, emitRom: EmitRom);
         string Lower(IOperation operation) => expressionLowerer.Lower(operation);
 
@@ -128,7 +128,7 @@ internal sealed class RoslynBehavioralScalarBuilder(int maxInstructions = 256, i
     private static bool ArgumentsMatchSignature(IReadOnlyList<BehavioralInstruction> instructions,
         IReadOnlyList<BehavioralScalarType> parameters)
     {
-        var seen = new HashSet<int>();
+        HashSet<int> seen = new HashSet<int>();
         foreach (BehavioralInstruction argument in instructions.Where(i => i.Opcode == BehavioralOpcode.Argument))
         {
             if (argument.ArgumentOrdinal is not int ordinal || ordinal < 0 || ordinal >= parameters.Count ||

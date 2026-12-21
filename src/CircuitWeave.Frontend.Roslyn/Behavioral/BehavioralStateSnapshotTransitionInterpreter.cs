@@ -47,11 +47,11 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
              function.MemoryTargets.Any(target => !memorySnapshot.ContainsKey(target.Id))))
             return Refuse("The memory snapshot must contain exactly the declared logical targets.");
 
-        var memories = ImmutableDictionary.CreateBuilder<string, BehavioralMemorySnapshotValue>(StringComparer.Ordinal);
+        ImmutableDictionary<string, BehavioralMemorySnapshotValue>.Builder memories = ImmutableDictionary.CreateBuilder<string, BehavioralMemorySnapshotValue>(StringComparer.Ordinal);
         foreach (BehavioralMemoryRegionTarget target in function.MemoryTargets)
         {
             BehavioralMemorySnapshotValue value;
-            if (memorySnapshot is not null && memorySnapshot.TryGetValue(target.Id, out var supplied)) value = supplied;
+            if (memorySnapshot is not null && memorySnapshot.TryGetValue(target.Id, out BehavioralMemorySnapshotValue? supplied)) value = supplied;
             else if (!target.InitialElements.IsDefaultOrEmpty)
                 value = new(target.BackingRegionId, target.CurrentVersion,
                     System.Collections.Immutable.ImmutableArray.CreateRange(target.InitialElements));
@@ -63,16 +63,16 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 return Refuse("A memory snapshot does not match the typed logical region, version, extent, or element width.");
         }
         ImmutableDictionary<string, BehavioralMemorySnapshotValue> initialMemories = memories.ToImmutable();
-        var changedAddresses = new HashSet<(string Target, int Address)>();
+        HashSet<(string Target, int Address)> changedAddresses = new HashSet<(string Target, int Address)>();
         // SSA names are local to one invocation. Only writes advance the
         // persistent snapshot version. A phi selects an edge without a write.
-        var memoryVersions = function.MemoryTargets.ToDictionary(t => t.Id, t => t.CurrentVersion,
+        Dictionary<string, int> memoryVersions = function.MemoryTargets.ToDictionary(t => t.Id, t => t.CurrentVersion,
             StringComparer.Ordinal);
-        var memoryPhis = function.MemoryPhis.ToLookup(phi => phi.BlockId, StringComparer.Ordinal);
+        ILookup<string, BehavioralMemoryPhi> memoryPhis = function.MemoryPhis.ToLookup(phi => phi.BlockId, StringComparer.Ordinal);
         int dataCount = dataArguments.Count;
-        var blocks = function.Body.Blocks.ToDictionary(block => block.Id, StringComparer.Ordinal);
-        var phis = function.Body.BlockArguments.ToLookup(argument => argument.BlockId, StringComparer.Ordinal);
-        var types = new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal);
+        Dictionary<string, BehavioralFunctionBodyBlock> blocks = function.Body.Blocks.ToDictionary(block => block.Id, StringComparer.Ordinal);
+        ILookup<string, BehavioralBlockArgument> phis = function.Body.BlockArguments.ToLookup(argument => argument.BlockId, StringComparer.Ordinal);
+        Dictionary<string, BehavioralScalarType> types = new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal);
         foreach (BehavioralBlockArgument phi in function.Body.BlockArguments)
             if (phi is null || !types.TryAdd(phi.Id, phi.Type))
                 return Refuse("The typed BIR contains a duplicate or malformed phi value.");
@@ -83,13 +83,13 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             if (!types.TryAdd(read.ResultValueId,
                     function.MemoryTargets.Single(target => target.Id == read.TargetId).ElementType))
                 return Refuse("The typed BIR contains a duplicate memory-read SSA definition.");
-        var values = new Dictionary<string, ulong>(StringComparer.Ordinal);
+        Dictionary<string, ulong> values = new Dictionary<string, ulong>(StringComparer.Ordinal);
         BehavioralMemoryOperation[] blockMemoryOperations = [];
         int nextMemoryOperation = 0;
         string? ApplyMemory(BehavioralMemoryOperation operation)
         {
             BehavioralMemoryRegionTarget target = function.MemoryTargets.Single(item => item.Id == operation.TargetId);
-            if (!memories.TryGetValue(operation.TargetId, out var memory) ||
+            if (!memories.TryGetValue(operation.TargetId, out BehavioralMemorySnapshotValue? memory) ||
                 !values.TryGetValue(operation.IndexValueId, out ulong indexBits) ||
                 indexBits >= (ulong)target.ElementCount)
                 return "A memory operation address or target is unavailable or outside the declared bounds.";
@@ -136,7 +136,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 {
                     if (!values.TryGetValue(write.ValueId, out ulong data))
                         return "A memory write data value is unavailable.";
-                    var elements = memory.Elements.ToBuilder();
+                    ImmutableArray<ulong>.Builder elements = memory.Elements.ToBuilder();
                     elements[address] = data;
                     memories[write.TargetId] = memory with { Version = outputVersion, Elements = elements.ToImmutable() };
                     changedAddresses.Add((write.TargetId, address));
@@ -154,7 +154,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             if (!blocks.TryGetValue(current, out BehavioralFunctionBodyBlock? block))
                 return Refuse("A BIR control-flow edge targets an unknown block.");
 
-            foreach (var phi in memoryPhis[current])
+            foreach (BehavioralMemoryPhi? phi in memoryPhis[current])
             {
                 if (predecessor is null || !phi.IncomingByPredecessor.TryGetValue(predecessor, out int selected) ||
                     memoryVersions[phi.TargetId] != selected)
@@ -176,7 +176,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                        blockMemoryOperations[nextMemoryOperation].Order < effectOrder)
                     if (ApplyMemory(blockMemoryOperations[nextMemoryOperation++]) is { } memoryError)
                         return Refuse(memoryError);
-                var operandTypes = new List<BehavioralScalarType>(instruction.Operands.Count);
+                List<BehavioralScalarType> operandTypes = new List<BehavioralScalarType>(instruction.Operands.Count);
                 foreach (string operandId in instruction.Operands)
                 {
                     if (!types.TryGetValue(operandId, out BehavioralScalarType? operandType))
@@ -260,7 +260,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 {
                     if (block.ReturnValues.Count != function.Results.Count)
                         return Refuse("A selected BIR return has an incomplete result tuple.");
-                    var results = new BehavioralStateResultValue[function.Results.Count];
+                        BehavioralStateResultValue[] results = new BehavioralStateResultValue[function.Results.Count];
                     for (int ordinal = 0; ordinal < results.Length; ordinal++)
                     {
                         BehavioralFunctionResult result = function.Results[ordinal];

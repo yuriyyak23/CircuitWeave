@@ -81,7 +81,7 @@ public sealed partial class HardwareCompiler
         byte[] owned = checkpoint.ToArray();
         if (Convert.ToHexStringLower(SHA256.HashData(owned)) != expectedSha256)
             throw new InvalidDataException("Elastic plan pin mismatch.");
-        var lowered = await clocked.LowerElasticAsync(compilation, request, snapshot, wrapperModule, token, outputStages)
+        ElasticPipelineCandidate lowered = await clocked.LowerElasticAsync(compilation, request, snapshot, wrapperModule, token, outputStages)
             .ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
         if (lowered.HandshakePlan is not { } plan || !owned.AsSpan().SequenceEqual(plan.EncodeCheckpoint()))
@@ -172,7 +172,7 @@ public sealed partial class HardwareCompiler
         if (requireFsm && analysis.Validation.Accepted && analysis.Fsm is null &&
             analysis.Validation.Validated?.Design.Toolchain.HardwareLanguageProfile != HwClockedProfiles.TransactionFsm)
             throw new InvalidDataException("Explicit FSM RAM architecture requires a cyclic transaction FSM analysis.");
-        var result = await Variants(null).CompileRamAsync(analysis, emitRtl, token, temporalUnit)
+        CompilationResult<ClockedCompilationOutcome> result = await Variants(null).CompileRamAsync(analysis, emitRtl, token, temporalUnit)
             .ConfigureAwait(false);
         return (saved, result);
     }
@@ -189,7 +189,7 @@ public sealed partial class HardwareCompiler
         CompileExactRamAsync(HardwareMemoryBirRequest input, CompilerStageStore store, string checkpoint,
             RamStagedPolicy policy, CancellationToken token = default)
     {
-        var saved = await ResumeRamPhysicalAsync(input, store, checkpoint, policy, token).ConfigureAwait(false);
+        MemoryBirCheckpointResult saved = await ResumeRamPhysicalAsync(input, store, checkpoint, policy, token).ConfigureAwait(false);
         if (checkpoint != saved.ArchitectureCheckpointSha256 && checkpoint != saved.CheckpointSha256)
             throw new InvalidDataException("Exact resume replaced the selected physical checkpoint.");
         return (saved, await CompilePhysicalAsync(Variants(null), saved, policy.Selection(), true, token)
@@ -209,8 +209,8 @@ public sealed partial class HardwareCompiler
             selected.Selection != "dedicated" && !RamAllocationPlan.SupportsTemporalUnit(selected.Selection))
             throw new InvalidDataException("Expected an HWIR-only RAM exploration selection.");
         string? opcode = selected.Selection == "dedicated" ? null : selected.Selection;
-        var stages = persistentMemory ?? throw new InvalidDataException("The RAM frontend cannot retain typed BIR.");
-        var saved = await stages.ResumePhysicalAsync(input, snapshot, request, store,
+        PersistentHardwareMemoryStages stages = persistentMemory ?? throw new InvalidDataException("The RAM frontend cannot retain typed BIR.");
+        MemoryBirCheckpointResult saved = await stages.ResumePhysicalAsync(input, snapshot, request, store,
             selected.HwirCheckpointSha256, opcode, token).ConfigureAwait(false);
         if (saved.CheckpointSha256 != selected.HwirCheckpointSha256 ||
             saved.ArchitectureCheckpointSha256 != selected.ArchitectureCheckpointSha256 ||
@@ -224,7 +224,7 @@ public sealed partial class HardwareCompiler
         if (saved.ReplayedHwirSha256 is not { } hwir || selected.HwirSha256 != hwir ||
             selected.Metrics != RamArchitectureMetrics.Read(module, selected.BirSha256, hwir, opcode))
             throw new InvalidDataException("Exploration metrics or HWIR pin differ from the selected design.");
-        var result = await CompilePhysicalAsync(Variants(null), saved, opcode, true, token).ConfigureAwait(false);
+        CompilationResult<ClockedCompilationOutcome> result = await CompilePhysicalAsync(Variants(null), saved, opcode, true, token).ConfigureAwait(false);
         return (saved, result);
     }
 
@@ -242,7 +242,7 @@ public sealed partial class HardwareCompiler
             saved.ReferenceState?.BirSha256 != bir || !saved.Validation.Accepted ||
             saved.Validation.Validated is not { } design)
             throw new InvalidDataException("Expected the complete retained transaction and physical stage chain.");
-        var result = await compiler.CompileRamAsync(new(saved.Validation) { RetainedAllocation = allocation },
+        CompilationResult<ClockedCompilationOutcome> result = await compiler.CompileRamAsync(new(saved.Validation) { RetainedAllocation = allocation },
             emitRtl, token, opcode, bir, saved.ReferenceState).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
         if (saved.ReplayedHwirSha256 is { } replayed &&
@@ -251,7 +251,7 @@ public sealed partial class HardwareCompiler
             throw new InvalidDataException("Backend result lost the selected HWIR identity.");
         if (result.Outcome == CompilerOutcome.CandidateOnly)
         {
-            var (candidate, reopened) = result.OpenClockedPublication(request, snapshot);
+            (ClockedCandidate? candidate, HwValidatedDesign? reopened) = result.OpenClockedPublication(request, snapshot);
             if (!ReferenceEquals(result.Profile.Allocation, allocation) ||
                 reopened.CanonicalDigest != design.CanonicalDigest ||
                 candidate.HwirSha256 != result.HwirSha256 || emitRtl != (candidate.RtlSha256 is not null) ||
@@ -323,7 +323,7 @@ public sealed partial class HardwareCompiler
         CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(intent);
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+        using CancellationTokenSource limit = CancellationTokenSource.CreateLinkedTokenSource(token);
         limit.CancelAfter(TimeSpan.FromSeconds(RamArchitectureIntent.MaximumSeconds));
         try
         {
@@ -364,10 +364,10 @@ public sealed partial class HardwareCompiler
         try { selections = intent.Selections(); }
         catch (InvalidDataException) { return new(RamSynthesisStatus.Unsupported, "unsupportedPolicy"); }
 
-        var prefix = ImmutableArray.CreateBuilder<RamVariantCheckpoint>();
+        ImmutableArray<RamVariantCheckpoint>.Builder prefix = ImmutableArray.CreateBuilder<RamVariantCheckpoint>();
         int completedSelections = 0;
         RamInterruptedSearchIdentity? admittedIdentity = null;
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+        using CancellationTokenSource limit = CancellationTokenSource.CreateLinkedTokenSource(token);
         limit.CancelAfter(searchBudget);
         ValueTask RecordCandidate(RamVariantCheckpoint candidate,
             CompilationResult<ClockedCompilationOutcome> _, CancellationToken cancellation)
@@ -388,10 +388,10 @@ public sealed partial class HardwareCompiler
 
         try
         {
-            var search = await ExploreCoreAsync(input, store, birCheckpoint, limit.Token, false, null, null,
+            RamVariantSearchResult search = await ExploreCoreAsync(input, store, birCheckpoint, limit.Token, false, null, null,
                 intent.OperatorBudget, true, intent, RecordCandidate, count => completedSelections = count,
                 identity => admittedIdentity = identity).ConfigureAwait(false);
-            var report = search.Report ?? throw new InvalidDataException("Missing RAM architecture report.");
+            RamExplorationReport report = search.Report ?? throw new InvalidDataException("Missing RAM architecture report.");
             limit.Token.ThrowIfCancellationRequested();
             if (!report.Variants.IsEmpty) return new(RamSynthesisStatus.Feasible, "candidateFound", report);
             // Resource minima apply only to the selected implementations. A failed
@@ -419,17 +419,17 @@ public sealed partial class HardwareCompiler
         ImmutableArray<string> priorities, string? birCheckpoint = null, CancellationToken token = default)
     {
         RamStructuralComparison.ValidatePriorities(priorities);
-        var search = await SynthesizeRamAsync(input, store, intent, birCheckpoint, token).ConfigureAwait(false);
+        RamSynthesisResult search = await SynthesizeRamAsync(input, store, intent, birCheckpoint, token).ConfigureAwait(false);
         if (search.Status != RamSynthesisStatus.Feasible) return (search, null, null);
-        var report = search.Report ?? throw new InvalidDataException("Feasible search omitted its physical rows.");
-        var winner = RamStructuralComparison.Rank(report, priorities).First();
-        var selected = report.Variants.Single(row => row.Selection == winner.Selection);
+        RamExplorationReport report = search.Report ?? throw new InvalidDataException("Feasible search omitted its physical rows.");
+        RamStructuralRow winner = RamStructuralComparison.Rank(report, priorities).First();
+        RamVariantCheckpoint selected = report.Variants.Single(row => row.Selection == winner.Selection);
         try
         {
-            var (_, compilation) = await CompileSelectedRamAsync(input, store, selected, token).ConfigureAwait(false);
+            (MemoryBirCheckpointResult _, CompilationResult<ClockedCompilationOutcome>? compilation) = await CompileSelectedRamAsync(input, store, selected, token).ConfigureAwait(false);
             if (compilation.Outcome == CompilerOutcome.BackendFailed)
             {
-                var failure = new RamVariantBackendException(selected.Selection, compilation,
+                RamVariantBackendException failure = new RamVariantBackendException(selected.Selection, compilation,
                     selected.BirCheckpointSha256, selected.ArchitectureCheckpointSha256, selected.HwirCheckpointSha256);
                 return (new(RamSynthesisStatus.BackendFailed, "backendFailed", report, failure), selected, compilation);
             }
@@ -456,33 +456,33 @@ public sealed partial class HardwareCompiler
         token.ThrowIfCancellationRequested();
         if (capacities is { Count: > RamCapacitySearch.MaximumPairs })
             throw new InvalidDataException("Too many explicit RAM capacity pairs.");
-        var rejected = ImmutableArray.CreateBuilder<RamInfeasibleSelection>();
+        ImmutableArray<RamInfeasibleSelection>.Builder rejected = ImmutableArray.CreateBuilder<RamInfeasibleSelection>();
         if (search is not null && (capacities is not null || !search.Valid))
             throw new InvalidDataException("Invalid RAM capacity search.");
-        var selections = intent is not null ? intent.Selections() : search is null
+        ImmutableArray<string> selections = intent is not null ? intent.Selections() : search is null
             ? RamVariantSelections(capacities ?? [DefaultRamVariantCapacity])
             : RamVariantSelections(search.Policies().ToArray());
         if (birCheckpoint is not null && !HardwareBuildSession.IsSha256(birCheckpoint))
             throw new InvalidDataException("RAM variant selection requires a pinned BIR checkpoint.");
-        var memoryStages = persistentMemory ?? throw new InvalidDataException("The RAM frontend cannot retain typed BIR.");
-        var index = new PersistentHardwareMemoryStages.VariantIndex();
-        var common = await memoryStages.DiscoverBatchAsync(input, snapshot, request, store, index, token, birCheckpoint)
+        PersistentHardwareMemoryStages memoryStages = persistentMemory ?? throw new InvalidDataException("The RAM frontend cannot retain typed BIR.");
+        PersistentHardwareMemoryStages.VariantIndex index = new PersistentHardwareMemoryStages.VariantIndex();
+        MemoryBirCheckpointResult common = await memoryStages.DiscoverBatchAsync(input, snapshot, request, store, index, token, birCheckpoint)
             .ConfigureAwait(false);
         birCheckpoint ??= common.BirCheckpointSha256;
         if (birCheckpoint is null || common.BirCheckpointSha256 != birCheckpoint || common.BirSha256 is not { } bir ||
             common.ReferenceState?.BirSha256 != bir || !common.Validation.Accepted)
             throw new InvalidDataException("Expected an admitted cyclic BIR with reference execution.");
 
-        if (!index.Opened.TryGetValue(birCheckpoint, out var validatedBir))
+        if (!index.Opened.TryGetValue(birCheckpoint, out (CompilerStageGraph Graph, byte[] Payload) validatedBir))
             throw new InvalidDataException("Batch discovery omitted the admitted BIR envelope.");
         if (onBirAdmitted is not null && intent is not null)
             onBirAdmitted(new(request, snapshot, birCheckpoint, bir, intent.IntentSha256()));
-        var batch = new PersistentHardwareMemoryStages.BatchBir(birCheckpoint, validatedBir.Graph, validatedBir.Payload,
+        PersistentHardwareMemoryStages.BatchBir batch = new PersistentHardwareMemoryStages.BatchBir(birCheckpoint, validatedBir.Graph, validatedBir.Payload,
             budget, index, common.ReferenceState, allowMissingBase, intent);
-        var compiler = Variants(null);
-        var structural = ImmutableArray.CreateBuilder<RamStructuralRow>();
-        var achieved = ImmutableArray.CreateBuilder<RamOperatorUsage>();
-        var rows = ImmutableArray.CreateBuilder<RamVariantCheckpoint>(selections.Length);
+        HardwareVariantCompiler compiler = Variants(null);
+        ImmutableArray<RamStructuralRow>.Builder structural = ImmutableArray.CreateBuilder<RamStructuralRow>();
+        ImmutableArray<RamOperatorUsage>.Builder achieved = ImmutableArray.CreateBuilder<RamOperatorUsage>();
+        ImmutableArray<RamVariantCheckpoint>.Builder rows = ImmutableArray.CreateBuilder<RamVariantCheckpoint>(selections.Length);
         foreach (string selection in selections)
         {
             onSelectionCompleted?.Invoke(rows.Count + rejected.Count);
@@ -530,7 +530,7 @@ public sealed partial class HardwareCompiler
                 }
             }
             else throw new InvalidDataException("RAM budget accounting requires validated HWIR.");
-            var result = await CompilePhysicalAsync(compiler, saved, opcode, emitRtl, token).ConfigureAwait(false);
+            CompilationResult<ClockedCompilationOutcome> result = await CompilePhysicalAsync(compiler, saved, opcode, emitRtl, token).ConfigureAwait(false);
             if (result.Outcome == CompilerOutcome.BackendFailed)
             {
                 throw new RamVariantBackendException(selection, result, birCheckpoint, architecture, hwir)
@@ -541,9 +541,9 @@ public sealed partial class HardwareCompiler
             }
             if (result.Outcome != CompilerOutcome.CandidateOnly)
                 throw new InvalidDataException("RAM variant refused: " + string.Join(", ", result.Diagnostics.Select(d => d.Message)));
-            var candidate = result.Profile.Candidate!;
-            var witness = result.Profile.LoopBound!;
-            var measured = RamStructuralComparison.Measure(selection, validated.Design, allocation,
+            ClockedCandidate candidate = result.Profile.Candidate!;
+            RamControlBinding witness = result.Profile.LoopBound!;
+            RamStructuralRow measured = RamStructuralComparison.Measure(selection, validated.Design, allocation,
                 witness, candidate.TransactionTiming ?? throw new InvalidDataException("Missing RAM timing."));
             if (measured.PhysicalOperators != required)
                 throw new InvalidDataException("Candidate and checkpoint physical counts differ.");
@@ -579,10 +579,10 @@ public sealed partial class HardwareCompiler
         }
         onSelectionCompleted?.Invoke(rows.Count + rejected.Count);
         token.ThrowIfCancellationRequested();
-        var feasible = rows.ToImmutable();
-        var infeasible = rejected.ToImmutable();
-        var measurements = structural.ToImmutable();
-        var report = new RamExplorationReport(request, snapshot, birCheckpoint, bir, search, selections,
+        ImmutableArray<RamVariantCheckpoint> feasible = rows.ToImmutable();
+        ImmutableArray<RamInfeasibleSelection> infeasible = rejected.ToImmutable();
+        ImmutableArray<RamStructuralRow> measurements = structural.ToImmutable();
+        RamExplorationReport report = new RamExplorationReport(request, snapshot, birCheckpoint, bir, search, selections,
             budget, common.ReferenceState.LoopBound, common.ReferenceState.BankLayouts, common.ReferenceState.FieldLayouts,
             feasible, measurements, infeasible, RamStructuralComparison.Pareto(measurements))
             { Intent = intent, MemorySsa = common.ReferenceState.MemorySsa };
@@ -604,11 +604,11 @@ public sealed partial class HardwareCompiler
         CompilerStageStore store, string resumeSha256, CancellationToken token = default)
     {
         RequireRoots(roots);
-        var entry = store.Open(resumeSha256, token);
-        var payload = HardwareVariantCompiler.ReadCheckpoint(entry.Graph, entry.Payload);
+        (CompilerStageGraph Graph, byte[] Payload) entry = store.Open(resumeSha256, token);
+        HardwareVariantCompiler.Checkpoint payload = HardwareVariantCompiler.ReadCheckpoint(entry.Graph, entry.Payload);
         if (payload.Semantic is not { Length: > 0 } retained)
             throw new InvalidDataException("Exact resume requires a retained semantic payload. Request fresh analysis explicitly.");
-        var graph = SemanticCheckpointCodec.Decode(retained, roots, token);
+        HardwareSemanticGraph graph = SemanticCheckpointCodec.Decode(retained, roots, token);
         HardwareVariantCompiler.RequirePrefix(HardwareVariantCompiler.SemanticStages(graph), entry.Graph);
         graph.Resume = (store.InstanceIdentity, resumeSha256, entry.Graph, payload);
         token.ThrowIfCancellationRequested();
@@ -630,18 +630,18 @@ public sealed partial class HardwareCompiler
             !HardwareBuildSession.IsSha256(parent) || !HardwareBuildSession.IsSha256(bir.Digest))
             throw new InvalidDataException("Expected a single-parent scalar BIR key.");
         CompilerStageGraph semantic = new([new(CompilerStep.Semantic, parent, []), bir]);
-        var matches = store.Discover(semantic, CompilerStep.Bir, token)
+        (string Address, CompilerStageGraph Graph, byte[] Payload)[] matches = store.Discover(semantic, CompilerStep.Bir, token)
             .Where(item => item.Graph.Keys[^1].Step == CompilerStep.Bir).Take(2).ToArray();
         token.ThrowIfCancellationRequested();
         if (matches.Length > 1)
             throw new InvalidDataException("Compatible scalar BIR discovery is ambiguous.");
         if (matches.Length == 0) return null;
-        var match = matches[0];
-        var checkpoint = HardwareVariantCompiler.ReadCheckpoint(match.Graph, match.Payload);
+        (string Address, CompilerStageGraph Graph, byte[] Payload) match = matches[0];
+        HardwareVariantCompiler.Checkpoint checkpoint = HardwareVariantCompiler.ReadCheckpoint(match.Graph, match.Payload);
         HardwareVariantCompiler.RequirePrefix(semantic, match.Graph);
         if (checkpoint.Semantic is not { Length: > 0 } retained)
             throw new InvalidDataException("Discovered scalar BIR has no semantic checkpoint.");
-        var recovered = SemanticCheckpointCodec.Decode(retained, roots, token);
+        HardwareSemanticGraph recovered = SemanticCheckpointCodec.Decode(retained, roots, token);
         HardwareVariantCompiler.RequirePrefix(HardwareVariantCompiler.SemanticStages(recovered), match.Graph);
         recovered.Resume = (store.InstanceIdentity, match.Address, match.Graph, checkpoint);
         token.ThrowIfCancellationRequested();
@@ -668,9 +668,9 @@ public sealed partial class HardwareCompiler
     {
         if (source.SourceInputsDigest != snapshot)
             throw new InvalidDataException("Scalar source differs from the admitted snapshot.");
-        var run = Guid.NewGuid();
-        var root = await scalar.CompileAsync(source, binding, token).ConfigureAwait(false);
-        var diagnostics = root.Frontend.Admission.Diagnostics.Concat(root.Validation?.Diagnostics ?? []);
+        Guid run = Guid.NewGuid();
+        HardwareRootCompilation root = await scalar.CompileAsync(source, binding, token).ConfigureAwait(false);
+        IEnumerable<HwDiagnostic> diagnostics = root.Frontend.Admission.Diagnostics.Concat(root.Validation?.Diagnostics ?? []);
         string? digest = null;
         byte[]? bytes = null;
         ImmutableArray<CompilerArtifact> artifacts = [];
@@ -688,8 +688,8 @@ public sealed partial class HardwareCompiler
     public async Task<CompilationResult<ClockedCompilationOutcome>> CompileAsync(
         ClockedCompilationRequest input, CancellationToken token = default)
     {
-        var run = Guid.NewGuid();
-        var result = await clocked.CompileAsync(input, token).ConfigureAwait(false);
+        Guid run = Guid.NewGuid();
+        ClockedCompilationOutcome result = await clocked.CompileAsync(input, token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
         return ClockedResult(run, request, snapshot, input.Validation, result);
     }
@@ -699,7 +699,7 @@ public sealed partial class HardwareCompiler
     {
         // A backend refusal cannot retract a validated design. Keep the HWIR pin and
         // bytes available for diagnostics without populating the publication candidate.
-        var candidate = result.Outcome switch
+        ClockedCandidate? candidate = result.Outcome switch
         {
             CompilerOutcome.BackendFailed when result.Candidate is null &&
                 result.PartialHwir is { RtlSha256: null } partial => partial,
@@ -709,7 +709,7 @@ public sealed partial class HardwareCompiler
                 when result.Candidate is null && result.PartialHwir is null => null,
             _ => throw new InvalidDataException("Inconsistent clocked result and retained HWIR.")
         };
-        var artifacts = ImmutableArray.CreateBuilder<CompilerArtifact>();
+        ImmutableArray<CompilerArtifact>.Builder artifacts = ImmutableArray.CreateBuilder<CompilerArtifact>();
         if (candidate is not null)
         {
             artifacts.Add(new("transition-design", "HardwareIr", "transition.hwir.json",
@@ -726,7 +726,7 @@ public sealed partial class HardwareCompiler
     private static ImmutableArray<CompilationStageRecord> Stages(HwValidationResult? validation, bool rtl, bool backendFailed = false) =>
         [.. Enum.GetValues<CompilationStage>().Select(step =>
         {
-            var status = step switch
+            CompilationStageStatus status = step switch
             {
                 CompilationStage.SourceAdmission when validation is null => CompilationStageStatus.Refused,
                 CompilationStage.SourceAdmission => CompilationStageStatus.Completed,

@@ -183,7 +183,7 @@ internal static class CSharpHlsAttachRtlLineageCommand
                 {
                     // A filesystem can install the directory and lose the acknowledgement.
                     // Inspect the exact proposed dataset once. Never repeat the move.
-                    using var recovery = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                    using CancellationTokenSource recovery = new CancellationTokenSource(TimeSpan.FromSeconds(15));
                     try
                     {
                         ConfirmInstalledAttachment(outputRoot, newManifestBytes, snapshotDigest, artifacts, recovery.Token);
@@ -262,7 +262,7 @@ internal static class CSharpHlsAttachRtlLineageCommand
 
     private static bool MatchesEntries(string directory, IEnumerable<string> expected, CancellationToken token)
     {
-        var remaining = expected.ToHashSet(StringComparer.Ordinal);
+        HashSet<string> remaining = expected.ToHashSet(StringComparer.Ordinal);
         foreach (string entry in Directory.EnumerateFileSystemEntries(directory))
         {
             token.ThrowIfCancellationRequested();
@@ -881,7 +881,7 @@ internal static class CSharpHlsAttachRtlLineageCommand
     private static JsonObject? FindManifestArtifact(JsonArray rows, string id) => rows.Select(n => n!.AsObject()).SingleOrDefault(a => GetString(a, "id") == id);
     private static JsonObject ParseObject(byte[] bytes, string label) => JsonNode.Parse(bytes) as JsonObject ?? throw new InvalidDataException(label + " is not a JSON object.");
     private static byte[] CanonicalJson(JsonNode node) => JsonSerializer.SerializeToUtf8Bytes(node, new JsonSerializerOptions { WriteIndented = false });
-    private static byte[] ReadBounded(string path, int max) { var fi = new FileInfo(path); if (!fi.Exists || fi.Length < 1 || fi.Length > max) throw new InvalidDataException("File size outside bound: " + path); return File.ReadAllBytes(path); }
+    private static byte[] ReadBounded(string path, int max) { FileInfo fi = new FileInfo(path); if (!fi.Exists || fi.Length < 1 || fi.Length > max) throw new InvalidDataException("File size outside bound: " + path); return File.ReadAllBytes(path); }
     private static string GetString(JsonObject obj, string name) => obj[name]?.GetValue<string>() ?? throw new InvalidDataException("Missing string field: " + name);
     private static string Sha(byte[] b) => Convert.ToHexString(SHA256.HashData(b)).ToLowerInvariant();
     private static void Digest(string? value, string name) { if (value is not { Length: 64 } || value.Any(c => c is not (>= '0' and <= '9' or >= 'a' and <= 'f'))) throw new InvalidDataException("Malformed SHA-256: " + name); }

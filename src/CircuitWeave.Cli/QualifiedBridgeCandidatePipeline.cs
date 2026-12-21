@@ -9,6 +9,7 @@ using CircuitWeave.Backend;
 using CircuitWeave.Bindings;
 using CircuitWeave.Bindings.Resolution;
 using CircuitWeave.Contracts;
+using CircuitWeave.Frontend;
 using CircuitWeave.Frontend.Roslyn;
 using CircuitWeave.Frontend.Roslyn.Bridge;
 using CircuitWeave.Orchestration;
@@ -73,7 +74,7 @@ public static class QualifiedBridgeCandidatePipeline
             [
                 "--timeout-seconds", "--csc-profile", "--csc-profile-sha256", .. v3Options, .. v4SpecificOptions
             ];
-            var options = new Dictionary<string, string>(StringComparer.Ordinal);
+            Dictionary<string, string> options = new Dictionary<string, string>(StringComparer.Ordinal);
             for (int i = 2; i < args.Length; i += 2)
                 if (i + 1 >= args.Length || !required.Contains(args[i], StringComparer.Ordinal) &&
                         !optional.Contains(args[i], StringComparer.Ordinal) ||
@@ -106,7 +107,7 @@ public static class QualifiedBridgeCandidatePipeline
                 ? int.Parse(seconds, System.Globalization.CultureInfo.InvariantCulture) : 120;
             if (timeout is < 1 or > 3600)
                 throw new InvalidDataException("CW-R3: timeout outside 1..3600 seconds.");
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(timeout));
+            using CancellationTokenSource cts = new CancellationTokenSource(TimeSpan.FromSeconds(timeout));
             if (suppliedV4SpecificOptions.Length > 0)
                 return AuditV4TransportAndRefuse(options, cts.Token);
             if (suppliedV3SpecificOptions.Length > 0)
@@ -573,8 +574,8 @@ public static class QualifiedBridgeCandidatePipeline
         }
 
         string assembly = options["--assembly-name"];
-        var sourceRows = imported.Inputs.Where(x => x.Role is "source" or "owned-body").ToArray();
-        var referenceRows = imported.Inputs.Where(x => x.Role == "metadata-only").ToArray();
+        BridgeCapturedInput[] sourceRows = imported.Inputs.Where(x => x.Role is "source" or "owned-body").ToArray();
+        BridgeCapturedInput[] referenceRows = imported.Inputs.Where(x => x.Role == "metadata-only").ToArray();
         if (assembly.Length is < 1 or > 128 || manifest.Bindings.Any(b =>
                 b.Source.Assembly != assembly ||
                 !sourceRows.Any(x => x.Role == "source" && x.RelativePath == b.Source.Path)))
@@ -596,17 +597,17 @@ public static class QualifiedBridgeCandidatePipeline
         byte[] peBytes = Child(workspace, One(imported.Inputs, "compiler-pe"));
         byte[] pdbBytes = Child(workspace, One(imported.Inputs, "compiler-pdb"));
         RequireMethodDefs(imported.Roots, peBytes);
-        var capture = new RoslynIndependentBindingCapture(manifest, untrustedRequest.Target,
+        RoslynIndependentBindingCapture capture = new RoslynIndependentBindingCapture(manifest, untrustedRequest.Target,
             assembly, sources, references, peBytes, pdbBytes,
             untrustedRequest.Source.Toolchain.RoslynVersion ?? "", profile);
-        var verifier = new RoslynIndependentBindingSourceVerifier(capture);
-        var resolver = new HardwareBindingResolver(verifier);
-        var actualClosures = new Dictionary<string, HwSourceClosure>(StringComparer.Ordinal);
-        var ownedDigests = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        RoslynIndependentBindingSourceVerifier verifier = new RoslynIndependentBindingSourceVerifier(capture);
+        HardwareBindingResolver resolver = new HardwareBindingResolver(verifier);
+        Dictionary<string, HwSourceClosure> actualClosures = new Dictionary<string, HwSourceClosure>(StringComparer.Ordinal);
+        HashSet<string> ownedDigests = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (HardwareBindingEntry b in manifest.Bindings)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var verified = verifier.Capture(b, cancellationToken);
+            IndependentBindingSourceVerification verified = verifier.Capture(b, cancellationToken);
             actualClosures.Add(b.BindingId, verified.Closure);
             ownedDigests.UnionWith(verified.OwnedBodyReferences.Select(a => a.Sha256));
         }
@@ -618,13 +619,13 @@ public static class QualifiedBridgeCandidatePipeline
                 : [resolver.Resolve(selected, actualClosures[selected.BindingId], cancellationToken)];
         HardwareBindingLockCodec.RequireCurrent(locked, manifest, resolutions, untrustedRequest.Target);
 
-        var inputs = profile is null
+        PinnedRoslynCandidateInputs inputs = profile is null
             ? new PinnedRoslynCandidateInputs(sources[0].RelativePath, assembly,
                 sources[0].Bytes.ToArray(), references[0].Bytes.ToArray())
             : new PinnedRoslynCandidateInputs(capture, selected.Source.Path);
         string selector = selected.Source.Type + "." + selected.Source.Member + "(" +
             string.Join(",", selected.Source.ParameterTypes) + "):" + selected.Source.ReturnType;
-        var sourceRequest = inputs.CreateRequest(untrustedRequest.Source.Toolchain, selector);
+        HardwareSourceRequest sourceRequest = inputs.CreateRequest(untrustedRequest.Source.Toolchain, selector);
         if (JsonSerializer.Serialize(untrustedRequest.Source) != JsonSerializer.Serialize(sourceRequest))
             throw new InvalidDataException("CW-R3: captured Csc/sourceInputsDigest/root selector stale.");
         string sourcePin = inputs.ComputeInputsDigest(untrustedRequest.Source.Toolchain);
@@ -655,7 +656,7 @@ public static class QualifiedBridgeCandidatePipeline
                 live.IndexSha256 != imported.IndexSha256)
                 throw new InvalidDataException("CW-R3: live source/reference/PE/PDB closure drift.");
             // Repeat independent semantic verification, including every parent of a multi-lock.
-            var again = manifest.Bindings.Select(b => resolver.Resolve(
+            BindingResolutionResult[] again = manifest.Bindings.Select(b => resolver.Resolve(
                 b, verifier.Capture(b, cancellationToken).Closure, cancellationToken)).ToArray();
             HardwareBindingLockCodec.RequireCurrent(locked, manifest, again, untrustedRequest.Target);
             if (inputs.ComputeInputsDigest(untrustedRequest.Source.Toolchain) != sourcePin ||
@@ -665,7 +666,7 @@ public static class QualifiedBridgeCandidatePipeline
         }
 
         CheckLive();
-        using var host = ProductionCompilerComposition.CreateQualified(inputs, verifier);
+        using ProductionCompilerComposition host = ProductionCompilerComposition.CreateQualified(inputs, verifier);
         HardwareBuildSession session = host.SessionFactory.Create(options["--sessions-root"],
             untrustedRequest.Source.Toolchain, sourcePin, lockPin, targetPin);
         HardwareCompilationRequest request = untrustedRequest with
@@ -690,7 +691,7 @@ public static class QualifiedBridgeCandidatePipeline
     {
         if (node.ValueKind == JsonValueKind.Object)
         {
-            var names = new HashSet<string>(StringComparer.Ordinal);
+            HashSet<string> names = new HashSet<string>(StringComparer.Ordinal);
             foreach (JsonProperty property in node.EnumerateObject())
             {
                 if (!names.Add(property.Name))
@@ -711,7 +712,7 @@ public static class QualifiedBridgeCandidatePipeline
         if (!profiled)
             return rows.Select(row => new RoslynBindingCapturedFile(row.RelativePath, Child(workspace, row))).ToArray();
 
-        var byPath = rows.ToDictionary(row => row.RelativePath, StringComparer.Ordinal);
+        Dictionary<string, BridgeCapturedInput> byPath = rows.ToDictionary(row => row.RelativePath, StringComparer.Ordinal);
         if (orderedPaths is null || orderedPaths.Count != rows.Length ||
             orderedPaths.Any(path => path is null || !byPath.ContainsKey(path)) ||
             orderedPaths.Distinct(StringComparer.Ordinal).Count() != rows.Length)
@@ -724,7 +725,7 @@ public static class QualifiedBridgeCandidatePipeline
     {
         if (roots.Any(root => root.TypeArguments.Count != 0 || root.MethodArguments.Count != 0))
             throw new InvalidDataException("CW-R3: generic roots are outside the scalar profile.");
-        using var image = new PEReader(new MemoryStream(pe, writable: false));
+        using PEReader image = new PEReader(new MemoryStream(pe, writable: false));
         MetadataReader metadata = image.GetMetadataReader();
         string TypeName(TypeDefinitionHandle handle)
         {
@@ -734,7 +735,7 @@ public static class QualifiedBridgeCandidatePipeline
             if (!declaring.IsNil)
             {
                 // Bound nested type traversal even for malformed or cyclic metadata.
-                var nested = new List<string> { name };
+                List<string> nested = new List<string> { name };
                 while (!declaring.IsNil)
                 {
                     if (nested.Count > 32)
@@ -837,7 +838,7 @@ public static class QualifiedBridgeCandidatePipeline
 
     private static byte[] ReadBounded(string path, int maximumBytes, long? exactBytes = null)
     {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+        using FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
             65_536, FileOptions.SequentialScan);
         long size = stream.Length;
         if (size < 1 || size > maximumBytes || exactBytes is long exact && size != exact)

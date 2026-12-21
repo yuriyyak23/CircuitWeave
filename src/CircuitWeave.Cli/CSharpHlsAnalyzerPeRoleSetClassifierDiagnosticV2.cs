@@ -51,14 +51,14 @@ public static class CSharpHlsAnalyzerPeRoleSetClassifierDiagnosticV2
 
         try
         {
-            using var resolver = new Resolver(pinnedClosure, observedAliases);
+            using Resolver resolver = new Resolver(pinnedClosure, observedAliases);
             using AssemblyImage root = new(image.ToArray());
             if (!root.Valid)
                 return Unknown(path, actualSha, "MalformedOrNonManagedPE");
             if (root.Metadata.TypeDefinitions.Count > MaximumTypeDefinitionsPerImage)
                 return Refused(path, actualSha, "TypeDefinitionLimitExceeded");
 
-            var state = new WalkState();
+            WalkState state = new WalkState();
             foreach (TypeDefinitionHandle type in root.Metadata.TypeDefinitions)
             {
                 if (state.Steps >= MaximumTraversalSteps)
@@ -202,7 +202,7 @@ public static class CSharpHlsAnalyzerPeRoleSetClassifierDiagnosticV2
         string foundAssemblyIdentity = string.Empty;
         string foundFullName = string.Empty;
         string foundFailure = string.Empty;
-        var active = new HashSet<TypeReferenceHandle>();
+        HashSet<TypeReferenceHandle> active = new HashSet<TypeReferenceHandle>();
         bool success = Visit(handle, 0);
         assemblyIdentity = foundAssemblyIdentity;
         fullName = foundFullName;

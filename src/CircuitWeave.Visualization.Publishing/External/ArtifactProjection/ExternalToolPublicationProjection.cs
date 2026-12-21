@@ -366,10 +366,10 @@ internal static class ExternalProjectionRules
     {
         if (batch.FormalRuns is null || batch.FormalRuns.Count > 16)
             throw Refuse("EXT1411", "Invalid formal candidate inventory.");
-        var ids = batch.Artifacts.Select((a, i) => (a, id: $"ext14-{i:D3}"))
+        Dictionary<string, ExternalRawPublicationArtifact> ids = batch.Artifacts.Select((a, i) => (a, id: $"ext14-{i:D3}"))
             .ToDictionary(x => x.id, x => x.a, StringComparer.Ordinal);
-        var scopes = new HashSet<string>(StringComparer.Ordinal);
-        var result = new List<ExternalFormalRunCandidate>();
+        HashSet<string> scopes = new HashSet<string>(StringComparer.Ordinal);
+        List<ExternalFormalRunCandidate> result = new List<ExternalFormalRunCandidate>();
         foreach (ExternalFormalRunCandidate? candidate in batch.FormalRuns)
         {
             if (candidate is null || candidate.SchemaVersion != "cwstudio.formal-run-candidate/v1" ||
@@ -400,7 +400,7 @@ internal static class ExternalProjectionRules
                 candidate.HwirDigest != batch.HwirDigest || candidate.TargetDigest != batch.TargetDigest ||
                 candidate.ToolchainDigest != batch.ToolchainDigest)
                 throw Refuse("EXT1411", "Formal candidate compile identity mismatch.");
-            if (!ids.TryGetValue(candidate.ReportArtifactId, out var report) ||
+            if (!ids.TryGetValue(candidate.ReportArtifactId, out ExternalRawPublicationArtifact? report) ||
                 report.Identity.Role != candidate.ToolId + "-report" || report.Tool.ToolId != candidate.ToolId ||
                 report.Tool.Version != candidate.ToolVersion || report.Tool.ExecutableSha256 != candidate.ToolExecutableSha256 ||
                 report.Identity.ProofScopeId != candidate.ProofScopeId || report.Identity.Sha256 != candidate.ReportSha256 ||
@@ -418,8 +418,8 @@ internal static class ExternalProjectionRules
             { throw Refuse("EXT1411", "Formal report must contain toolId and proofScopeId."); }
             ValidateLinks(candidate.ReferenceRtlArtifacts, batch.Rtl, "reference RTL");
             ValidateLinks(candidate.ImplementationRtlArtifacts, batch.Rtl, "implementation RTL");
-            foreach (var witness in candidate.Witnesses)
-                if (witness is null || !ids.TryGetValue(witness.ArtifactId, out var w) ||
+            foreach (ExternalFormalWitnessLink? witness in candidate.Witnesses)
+                if (witness is null || !ids.TryGetValue(witness.ArtifactId, out ExternalRawPublicationArtifact? w) ||
                     w.Identity.Role is not ("vcd" or "fst") || w.Identity.Sha256 != witness.Sha256 ||
                     w.ByteLength != witness.ByteLength || !candidate.PropertyIds.Contains(witness.PropertyId, StringComparer.Ordinal))
                     throw Refuse("EXT1411", "Witness is not linked to a pinned waveform/property.");
@@ -435,7 +435,7 @@ internal static class ExternalProjectionRules
             IReadOnlyList<ExternalRtlPublicationPin> rtl, string label)
         {
             if (links is null || links.Count is < 1 or > 16) throw Refuse("EXT1411", "Missing " + label + ".");
-            foreach (var link in links)
+            foreach (ExternalFormalArtifactLink? link in links)
             {
                 if (link is null || !int.TryParse(link.ArtifactId.Replace("rtl-", ""), out int i) ||
                     i < 0 || i >= rtl.Count || link.ArtifactId != $"rtl-{i:D3}" || rtl[i].Sha256 != link.Sha256)

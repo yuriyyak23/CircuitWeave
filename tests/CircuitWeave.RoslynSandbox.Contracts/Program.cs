@@ -44,7 +44,7 @@ Check(Encoding.UTF8.GetString(frozen.Bytes) == "class A {}", "blob copies input 
 byte[] escaped = frozen.Bytes;
 escaped[0] = 0;
 Check(Encoding.UTF8.GetString(frozen.Bytes) == "class A {}", "blob getter returns a copy");
-using (var copiedToStream = new MemoryStream())
+using (MemoryStream copiedToStream = new MemoryStream())
 {
     frozen.WriteTo(copiedToStream);
     Check(Encoding.UTF8.GetString(copiedToStream.ToArray()) == "class A {}", "blob writes frozen bytes without exposing mutable backing storage");
@@ -96,7 +96,7 @@ try { _ = RoslynGeneratorSandboxRequestJsonV1.SerializeCanonical(transportReques
 catch (InvalidOperationException) { legacyTransportRefusedDependency = true; }
 Check(legacyTransportRefusedDependency,
     "legacy v1 transport refuses to silently drop analyzer dependency inputs");
-var recordingHost = new RecordingSandboxHost();
+RecordingSandboxHost recordingHost = new RecordingSandboxHost();
 bool requestReachedHost = false;
 try { _ = await recordingHost.ExecuteDocumentAsync(transportDocument, Sha(transportDocument)); }
 catch (NotSupportedException) { requestReachedHost = true; }

@@ -29,7 +29,7 @@ internal static class CSharpHlsSemanticRequestCommand
             }
             foreach (string required in new[] { "--capture", "--capture-sha256", "--context", "--output" })
                 if (!options.ContainsKey(required)) throw new ArgumentException("Missing option " + required + ".");
-            if (!CSharpHlsGeneratorAttestationTrustReaderV1.TryRead(options, out var generatorTrust, out string? trustError))
+            if (!CSharpHlsGeneratorAttestationTrustReaderV1.TryRead(options, out CSharpHlsGeneratorAttestationTrustV1? generatorTrust, out string? trustError))
             {
                 Console.Error.WriteLine(JsonSerializer.Serialize(new { status = "Refused", code = "CWHLS1017", message = trustError }));
                 return 2;
@@ -45,7 +45,7 @@ internal static class CSharpHlsSemanticRequestCommand
             if (contextBytes.Length is < 1 or > CSharpHlsSemanticRequestFactoryV1.MaxSemanticContextBytes)
                 throw new InvalidDataException("Semantic context must be between 1 byte and 12 MiB.");
             CSharpHlsSemanticRequestFactoryV1.RejectDuplicateProperties(contextBytes);
-            using var contextDocument = JsonDocument.Parse(contextBytes, new JsonDocumentOptions { MaxDepth = 16 });
+            using JsonDocument contextDocument = JsonDocument.Parse(contextBytes, new JsonDocumentOptions { MaxDepth = 16 });
             bool direct = contextDocument.RootElement.ValueKind == JsonValueKind.Object &&
                 contextDocument.RootElement.TryGetProperty("packedTransition", out _);
             bool ram = contextDocument.RootElement.ValueKind == JsonValueKind.Object &&
@@ -59,13 +59,13 @@ internal static class CSharpHlsSemanticRequestCommand
                     : JsonSerializer.Deserialize<CSharpHlsSemanticRequestContextV1>(contextBytes, StrictJson))
                 ?? throw new InvalidDataException("Semantic context is empty.");
             CSharpHlsSemanticRequestFactoryResultV1 result;
-            if (options.TryGetValue("--transition", out var path))
+            if (options.TryGetValue("--transition", out string? path))
             {
                 if (!Path.IsPathFullyQualified(path))
                     throw new ArgumentException("Transition path must be absolute.");
                 byte[] contract = ReadBoundedFile(path, 16384, "transition");
                 CSharpHlsSemanticRequestFactoryV1.RejectDuplicateProperties(contract);
-                var transition = JsonSerializer.Deserialize<CSharpHlsTransitionV1>(contract, StrictJson)
+                CSharpHlsTransitionV1 transition = JsonSerializer.Deserialize<CSharpHlsTransitionV1>(contract, StrictJson)
                     ?? throw new InvalidDataException("Missing transition contract.");
                 result = CSharpHlsSemanticRequestFactoryV1.CreateTransition(capture, options["--capture-sha256"],
                     context, transition, generatorTrust);
@@ -82,7 +82,7 @@ internal static class CSharpHlsSemanticRequestCommand
             string? directory = Path.GetDirectoryName(output);
             if (directory is null || !Directory.Exists(directory) || File.Exists(output))
                 throw new InvalidDataException("Request output must be a new file in an existing directory.");
-            var header = new Utf8JsonReader(result.RequestBytes);
+            Utf8JsonReader header = new Utf8JsonReader(result.RequestBytes);
             if (!header.Read() || !header.Read() || !header.ValueTextEquals("schemaVersion") || !header.Read())
                 throw new InvalidDataException("Missing generated request schema.");
             string? schemaVersion = header.GetString();

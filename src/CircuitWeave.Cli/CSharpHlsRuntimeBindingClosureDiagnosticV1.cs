@@ -129,7 +129,7 @@ public static class CSharpHlsRuntimeBindingClosureDiagnosticV1
                     continue;
                 }
 
-                var targets = new List<(CSharpHlsRuntimeBindingEvent Event, CSharpHlsRuntimeBindingImage? Image)>();
+                List<(CSharpHlsRuntimeBindingEvent Event, CSharpHlsRuntimeBindingImage? Image)> targets = new List<(CSharpHlsRuntimeBindingEvent Event, CSharpHlsRuntimeBindingImage? Image)>();
                 foreach (CSharpHlsRuntimeBindingEvent e in successful)
                 {
                     if (!ContextEquals(e.RequesterContext, sourceContext))

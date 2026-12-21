@@ -28,7 +28,7 @@ public static class PrototypeCandidatePayloadV1Codec
     {
         byte[] payload = CanonicalHwirCodec.EncodePrototypeCandidate(candidate);
         if (payload.Length > MaxPayloadBytes) throw Refuse("Candidate payload exceeds bounds.");
-        var result = new PrototypeCandidatePayloadV1(Schema, "CandidateOnly", PayloadEncoding,
+        PrototypeCandidatePayloadV1 result = new PrototypeCandidatePayloadV1(Schema, "CandidateOnly", PayloadEncoding,
             candidate.CandidateDesignDigest, Sha256(payload), "NotEstablished",
             Convert.ToBase64String(payload));
         Validate(result);
@@ -38,8 +38,8 @@ public static class PrototypeCandidatePayloadV1Codec
     public static byte[] Serialize(PrototypeCandidatePayloadV1 artifact)
     {
         Validate(artifact);
-        using var stream = new MemoryStream();
-        using (var writer = new Utf8JsonWriter(stream))
+        using MemoryStream stream = new MemoryStream();
+        using (Utf8JsonWriter writer = new Utf8JsonWriter(stream))
         {
             writer.WriteStartObject();
             writer.WriteString("schema", artifact.Schema);
@@ -60,13 +60,13 @@ public static class PrototypeCandidatePayloadV1Codec
         if (bytes.Length is 0 or > MaxEnvelopeBytes) throw Refuse("Candidate envelope size is outside bounds.");
         try
         {
-            using var document = JsonDocument.Parse(bytes.ToArray(), new JsonDocumentOptions { MaxDepth = 4 });
-            var root = document.RootElement;
+            using JsonDocument document = JsonDocument.Parse(bytes.ToArray(), new JsonDocumentOptions { MaxDepth = 4 });
+            JsonElement root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object || root.EnumerateObject().Count() != 7)
                 throw Refuse("Candidate envelope must contain exactly seven properties.");
-            string Read(string name) => root.TryGetProperty(name, out var value) &&
+            string Read(string name) => root.TryGetProperty(name, out JsonElement value) &&
                 value.ValueKind == JsonValueKind.String ? value.GetString()! : throw Refuse($"Missing {name}.");
-            var artifact = new PrototypeCandidatePayloadV1(Read("schema"), Read("status"),
+            PrototypeCandidatePayloadV1 artifact = new PrototypeCandidatePayloadV1(Read("schema"), Read("status"),
                 Read("payloadEncoding"), Read("candidateDesignDigest"), Read("payloadSha256"),
                 Read("sourceRevision"), Read("payloadBase64"));
             Validate(artifact);

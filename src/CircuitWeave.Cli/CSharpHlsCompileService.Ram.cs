@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Security.Cryptography;
 using CircuitWeave.Frontend;
 using CircuitWeave.Orchestration;
+using System.Collections.Immutable;
 
 namespace CircuitWeave.Cli;
 
@@ -19,8 +20,8 @@ public sealed partial class CSharpHlsCompileService
         HardwareMemoryBirRequest input, CompilerStageStore store, RamArchitectureIntent intent,
         string birCheckpoint, TimeSpan budget, string? stopFile)
     {
-        using var searchStop = CancellationTokenSource.CreateLinkedTokenSource(_token);
-        using var monitorStop = new CancellationTokenSource();
+        using CancellationTokenSource searchStop = CancellationTokenSource.CreateLinkedTokenSource(_token);
+        using CancellationTokenSource monitorStop = new CancellationTokenSource();
         bool StopRequested() => stopFile is not null && File.Exists(stopFile);
         async Task WatchStopFileAsync()
         {
@@ -39,12 +40,12 @@ public sealed partial class CSharpHlsCompileService
             }
             catch (OperationCanceledException) when (monitorStop.IsCancellationRequested) { }
         }
-        var monitor = WatchStopFileAsync();
+        Task monitor = WatchStopFileAsync();
         try
         {
-            var searchToken = searchStop.Token;
+            CancellationToken searchToken = searchStop.Token;
             long start = System.Diagnostics.Stopwatch.GetTimestamp();
-            var result = await compiler.SynthesizeRamAsync(input, store, intent, birCheckpoint, budget, searchToken).ConfigureAwait(false);
+            RamSynthesisResult result = await compiler.SynthesizeRamAsync(input, store, intent, birCheckpoint, budget, searchToken).ConfigureAwait(false);
             if (result.Report is not { } baseline)
             {
                 if (result.InterruptedIdentity is not null)
@@ -58,8 +59,8 @@ public sealed partial class CSharpHlsCompileService
                 throw new InvalidDataException("Missing admitted RAM search result.");
             }
 
-            var remaining = budget - System.Diagnostics.Stopwatch.GetElapsedTime(start);
-            var progress = remaining <= TimeSpan.Zero || baseline.Variants.IsEmpty
+            TimeSpan remaining = budget - System.Diagnostics.Stopwatch.GetElapsedTime(start);
+            RamFoldedSearchProgress progress = remaining <= TimeSpan.Zero || baseline.Variants.IsEmpty
                 ? new RamFoldedSearchProgress([], baseline.Variants.IsEmpty)
                 : await compiler.ExploreFoldedRamAlternativesWithPrefixAsync(input, store, baseline, remaining, searchToken).ConfigureAwait(false);
             bool fullyCompleted = progress.IsComplete && progress.Rows.Length == baseline.Variants.Length;
@@ -72,7 +73,7 @@ public sealed partial class CSharpHlsCompileService
             try
             {
                 bool cancelled = WasCancelled();
-                var response = Encode(cancelled);
+                CSharpHlsCompileResponse response = Encode(cancelled);
                 return !cancelled && WasCancelled() ? Encode(cancelled: true) : response;
             }
             catch (OperationCanceledException) when (searchToken.IsCancellationRequested)
@@ -88,8 +89,8 @@ public sealed partial class CSharpHlsCompileService
     private static CSharpHlsCompileResponse InterruptedRamSearch(RamSynthesisResult result, RamArchitectureIntent intent,
         bool includeScheduleIdentity)
     {
-        var identity = result.InterruptedIdentity ?? throw new InvalidDataException("Missing interrupted RAM identity.");
-        var requested = intent.Selections();
+        RamInterruptedSearchIdentity identity = result.InterruptedIdentity ?? throw new InvalidDataException("Missing interrupted RAM identity.");
+        ImmutableArray<string> requested = intent.Selections();
         bool cancelled = result.Status == RamSynthesisStatus.Cancelled;
         if ((!cancelled && result.Status != RamSynthesisStatus.SearchExhausted) ||
             result.Reason != (cancelled ? "callerCancelled" : "timeBudgetExceeded") ||
@@ -98,7 +99,7 @@ public sealed partial class CSharpHlsCompileService
             identity.ParentIntentSha256 != intent.IntentSha256())
             throw new InvalidDataException("Interrupted RAM search differs from the admitted intent.");
         int previous = -1;
-        foreach (var row in result.InterruptedPrefix)
+        foreach (RamVariantCheckpoint row in result.InterruptedPrefix)
         {
             int index = requested.IndexOf(row.Selection);
             if (index <= previous || index >= completed || row.BirSha256 != identity.BirSha256 ||
@@ -106,7 +107,7 @@ public sealed partial class CSharpHlsCompileService
                 throw new InvalidDataException("Interrupted RAM search contains a foreign or incomplete checkpoint.");
             previous = index;
         }
-        var payload = JsonSerializer.Serialize(new
+        string payload = JsonSerializer.Serialize(new
         {
             schema = includeScheduleIdentity ? RamSearchPrefixSchemaV2 : RamSearchPrefixSchema,
             status = result.Status.ToString(), reasonCode = result.Reason,
@@ -152,17 +153,17 @@ public sealed partial class CSharpHlsCompileService
             targetMeasurements = "NotRun", compiler, store
         };
         // Keep the complete record (including WriteLine) within the negotiated limit.
-        var buffer = new byte[RamArchitectureIntent.MaximumReportBytes - Encoding.UTF8.GetByteCount(Environment.NewLine)];
-        using var stream = new MemoryStream(buffer, writable: true);
+        byte[] buffer = new byte[RamArchitectureIntent.MaximumReportBytes - Encoding.UTF8.GetByteCount(Environment.NewLine)];
+        using MemoryStream stream = new MemoryStream(buffer, writable: true);
         try
         {
-            var options = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+            JsonSerializerOptions options = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
             if (includeComparison)
             {
                 var rows = report.Variants.Select(variant =>
                 {
                     encodeToken.ThrowIfCancellationRequested();
-                    var row = report.StructuralRows.Single(r => r.Selection == variant.Selection);
+                    RamStructuralRow row = report.StructuralRows.Single(r => r.Selection == variant.Selection);
                     if (variant.BirSha256 != report.BirSha256 || variant.BirCheckpointSha256 != report.BirCheckpointSha256 ||
                         row.Allocation is not { } allocation || allocation.BirSha256 != report.BirSha256 ||
                         (allocation.Opcode ?? "dedicated") != variant.Selection || !allocation.MatchesLoop(report.Loop))

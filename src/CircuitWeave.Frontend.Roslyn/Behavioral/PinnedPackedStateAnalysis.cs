@@ -44,12 +44,12 @@ public sealed partial class BoundedRoslynHardwareFrontend
             selector.MethodDocumentationId is not { Length: > 2 and <= 2048 } ||
             !selector.MethodDocumentationId.StartsWith("M:", StringComparison.Ordinal) ||
             string.IsNullOrWhiteSpace(selector.SourcePath) || string.IsNullOrWhiteSpace(selector.AssemblyName) ||
-            !inputs.SourcePins().TryGetValue(selector.SourcePath, out var pin) ||
+            !inputs.SourcePins().TryGetValue(selector.SourcePath, out string? pin) ||
             !string.Equals(pin, selector.SourceSha256, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Automatic layout requires empty fields, zero width, a pinned source and exact method identity.");
         try
         {
-            var matches = inputs.CompileSourceNodes(cancellationToken)
+            IMethodSymbol[] matches = inputs.CompileSourceNodes(cancellationToken)
                 .Where(node => node.Compilation.AssemblyName == selector.AssemblyName &&
                     node.PinnedTrees.ContainsKey(selector.SourcePath))
                 .SelectMany(node => ResolvePackedMethods(node.Compilation, selector)).Take(2).ToArray();
@@ -58,25 +58,25 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 method.Parameters[selector.StateOrdinal].Type is not INamedTypeSymbol stateType ||
                 method.Parameters[selector.StateOrdinal].RefKind != selector.StateRefKind)
                 throw new InvalidDataException("Automatic layout could not resolve one exact state parameter.");
-            var slices = new List<PackedStateSliceV1>();
+            List<PackedStateSliceV1> slices = new List<PackedStateSliceV1>();
             int offset = 0, visitedMembers = 0;
-            var visited = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
+            HashSet<INamedTypeSymbol> visited = new HashSet<INamedTypeSymbol>(SymbolEqualityComparer.Default);
             if (!Visit(stateType, "", 0))
                 throw new InvalidDataException("State contains unsupported, recursive, ambiguous or non-scalar storage.");
             if (slices.Count == 0)
                 throw new InvalidDataException("State has no supported scalar storage.");
-            var expanded = selector with { PackedWidth = offset, Fields = slices.AsReadOnly() };
-            var result = AnalyzePackedState(expanded, cancellationToken);
+            PackedStateSelectionV1 expanded = selector with { PackedWidth = offset, Fields = slices.AsReadOnly() };
+            PackedStateProjectionResultV1 result = AnalyzePackedState(expanded, cancellationToken);
             if (!result.Accepted)
                 throw new InvalidDataException(result.Refusal ?? "Inferred state layout was rejected by the packed-state analyzer.");
             if (observableFields is null || result.StateSsa is not { } ssa) return expanded;
-            var required = ssa.Effects.Select(effect => effect.Location.StorageName)
+            HashSet<string> required = ssa.Effects.Select(effect => effect.Location.StorageName)
                 .ToHashSet(StringComparer.Ordinal);
             required.UnionWith(observableFields);
             if (required.Count == 0) return expanded;
-            var selected = new List<PackedStateSliceV1>();
+            List<PackedStateSliceV1> selected = new List<PackedStateSliceV1>();
             int width = 0;
-            foreach (var slice in slices)
+            foreach (PackedStateSliceV1 slice in slices)
             {
                 if (!required.Remove(slice.FieldName)) continue;
                 selected.Add(slice with { LeastSignificantBit = width });
@@ -85,8 +85,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
             if (required.Count != 0)
                 throw new InvalidDataException("A requested state location is missing from the inferred layout.");
             if (selected.Count == slices.Count) return expanded;
-            var compact = expanded with { Fields = selected.AsReadOnly(), PackedWidth = width };
-            var projected = AnalyzePackedState(compact, cancellationToken);
+            PackedStateSelectionV1 compact = expanded with { Fields = selected.AsReadOnly(), PackedWidth = width };
+            PackedStateProjectionResultV1 projected = AnalyzePackedState(compact, cancellationToken);
             if (!projected.Accepted || projected.StateSsa is not { } reduced ||
                 !ssa.Effects.Select(Identity).SequenceEqual(reduced.Effects.Select(Identity)))
                 throw new InvalidDataException(projected.Refusal ?? "State projection changed ordered storage effects.");
@@ -107,12 +107,12 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     return false;
                 // A computed accessor is behavior, not another register. Its body is
                 // admitted separately when read or written by the selected method.
-                var members = type.GetMembers().OfType<IFieldSymbol>()
+                ISymbol[] members = type.GetMembers().OfType<IFieldSymbol>()
                     .Where(field => !field.IsStatic && !Ignored(field))
                     .Select(field => field.AssociatedSymbol ?? field)
                     .Where(member => !Ignored(member))
                     .OrderBy(member => member.Name, StringComparer.Ordinal).ToArray();
-                foreach (var member in members)
+                foreach (ISymbol? member in members)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     if (++visitedMembers > 4096)
@@ -173,16 +173,16 @@ public sealed partial class BoundedRoslynHardwareFrontend
             selection.ReceiverDomain is not (null or PackedStateSelectionV1.NonNullSelectedPaths) ||
             selection.StateRefKind == RefKind.None && selection.ReceiverDomain != PackedStateSelectionV1.NonNullSelectedPaths ||
             string.IsNullOrWhiteSpace(selection.SourcePath) ||
-            !inputs.SourcePins().TryGetValue(selection.SourcePath, out var sourceHash) ||
+            !inputs.SourcePins().TryGetValue(selection.SourcePath, out string? sourceHash) ||
             !string.Equals(sourceHash, selection.SourceSha256, StringComparison.OrdinalIgnoreCase))
             return Reject("Missing pinned source, explicit field layout or exact by-reference method selector.");
         try
         {
-            var owner = inputs.CompileSourceNodes(cancellationToken).SingleOrDefault(n =>
+            RoslynProjectCompilationNode? owner = inputs.CompileSourceNodes(cancellationToken).SingleOrDefault(n =>
                 n.Compilation.AssemblyName == selection.AssemblyName && n.PinnedTrees.ContainsKey(selection.SourcePath));
             if (owner is null || owner.Compilation.GetDiagnostics(cancellationToken).Any(d =>
                 d.Severity == DiagnosticSeverity.Error)) return Reject("A single compilable source owner is required.");
-            var matches = ResolvePackedMethods(owner.Compilation, selection).Take(2).ToArray();
+            IMethodSymbol[] matches = ResolvePackedMethods(owner.Compilation, selection).Take(2).ToArray();
             if (matches is not [var method] || !method.IsStatic || method.MethodKind != MethodKind.Ordinary ||
                 method.ContainingType.IsGenericType || method.IsVararg || method.IsExtern ||
                 method.PartialDefinitionPart is not null || method.PartialImplementationPart is not null ||
@@ -207,12 +207,12 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 a.AttributeClass?.ToDisplayString() == "CircuitWeave.Contracts.HwIgnoreAttribute");
             if (Ignored(method) || Ignored(method.ContainingType) || Ignored(type) || method.Parameters.Any(Ignored))
                 return Reject("Hardware exclusion on the selected method, parameter or state type.");
-            var fields = new List<PackedStateFieldBindingV1>();
-            foreach (var slice in selection.Fields.ToArray())
+            List<PackedStateFieldBindingV1> fields = new List<PackedStateFieldBindingV1>();
+            foreach (PackedStateSliceV1? slice in selection.Fields.ToArray())
             {
                 if (slice is null || string.IsNullOrWhiteSpace(slice.FieldName))
                     return Reject("Each slice must name a source field path.");
-                var path = new List<IFieldSymbol>();
+                List<IFieldSymbol> path = new List<IFieldSymbol>();
                 INamedTypeSymbol receiver = type;
                 string[] segments = slice.FieldName.Split('.');
                 foreach (string segment in segments)
@@ -238,7 +238,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     is not IMethodBodyOperation body)
                 return Reject("The selected source method has no owned Roslyn body.");
             // Preserve source ordinals and reject any use, including a capture in a nested body.
-            foreach (var reference in body.DescendantsAndSelf().OfType<IParameterReferenceOperation>())
+            foreach (IParameterReferenceOperation reference in body.DescendantsAndSelf().OfType<IParameterReferenceOperation>())
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (!SymbolEqualityComparer.Default.Equals(reference.Parameter, state) &&

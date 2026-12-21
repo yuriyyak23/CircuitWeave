@@ -24,8 +24,8 @@ internal static class TemporalValidator
                 port.Direction == HwPortDirection.Input && port.Type == new HwBitVectorType(1)) != 1)
             return "Temporal FSM enable must be a unique one-bit data input.";
 
-        var nodes = module.Nodes.ToDictionary(node => node.Id, StringComparer.Ordinal);
-        var phases = registers.Where(register => register.Id.StartsWith("cw_phase_", StringComparison.Ordinal))
+        Dictionary<string, HwNode> nodes = module.Nodes.ToDictionary(node => node.Id, StringComparer.Ordinal);
+        Dictionary<string, HwRegisterNode> phases = registers.Where(register => register.Id.StartsWith("cw_phase_", StringComparison.Ordinal))
             .ToDictionary(register => register.Id, StringComparer.Ordinal);
         if (phases.Count != latency || Enumerable.Range(0, latency)
                 .Any(index => !phases.ContainsKey($"cw_phase_{index}")))
@@ -94,20 +94,20 @@ internal static class TemporalValidator
                 .Distinct(StringComparer.Ordinal).Count() != samples.Length)
             return "Temporal sample registers must capture distinct data inputs.";
 
-        var slotPhases = slots.ToDictionary(slot => slot.Id,
+        Dictionary<string, int> slotPhases = slots.ToDictionary(slot => slot.Id,
             slot => int.Parse(slot.Id.AsSpan("cw_slot_".Length), System.Globalization.CultureInfo.InvariantCulture),
             StringComparer.Ordinal);
 
         bool Available(string root, int phase)
         {
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            var pending = new Stack<string>();
+            HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);
+            Stack<string> pending = new Stack<string>();
             pending.Push(root);
             while (pending.TryPop(out string? signal))
             {
                 token.ThrowIfCancellationRequested();
                 if (!seen.Add(signal)) continue;
-                if (!nodes.TryGetValue(signal, out var node) || phases.ContainsKey(signal) ||
+                if (!nodes.TryGetValue(signal, out HwNode? node) || phases.ContainsKey(signal) ||
                     signal == "cw_done" || signal == unit.Id ||
                     slotPhases.TryGetValue(signal, out int issue) && issue >= phase)
                     return false;
@@ -154,7 +154,7 @@ internal static class TemporalValidator
             module.Nodes.OfType<HwOutputDriveNode>().Any(drive =>
                 drive.OutputPort != HwClockedProfiles.ValidOutput && drive.Value == register.Id)).ToArray();
         HwOutputDriveNode[] drives = module.Nodes.OfType<HwOutputDriveNode>().ToArray();
-        var outputPorts = module.Ports.Where(port => port.Direction == HwPortDirection.Output &&
+        HwPortContract[] outputPorts = module.Ports.Where(port => port.Direction == HwPortDirection.Output &&
             port.Kind == HwSignalKind.Data && port.Name != HwClockedProfiles.ValidOutput).ToArray();
         if (drives.Length != outputPorts.Length + 1 ||
             outputPorts.Length == 0)
@@ -175,7 +175,7 @@ internal static class TemporalValidator
                 return $"Temporal output '{output.Name}' must be a register updated on the last phase and otherwise held.";
         }
 
-        var outputRegisterIds = outputRegisters.Select(register => register.Id).ToHashSet(StringComparer.Ordinal);
+        HashSet<string> outputRegisterIds = outputRegisters.Select(register => register.Id).ToHashSet(StringComparer.Ordinal);
         foreach (HwRegisterNode state in registers.Where(register => !phases.ContainsKey(register.Id) &&
                      register.Id != "cw_done" && !register.Id.StartsWith("cw_slot_", StringComparison.Ordinal) &&
                      !register.Id.StartsWith("cw_sample_", StringComparison.Ordinal) &&

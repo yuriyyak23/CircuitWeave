@@ -62,7 +62,7 @@ public static class BridgeOutputCaptureCommand
 
             BridgeV4OutputManifestV1.Manifest manifest = BridgeV4OutputManifestV1.Parse(
                 manifestBytes, o.ManifestSha, o.CaptureIndexSha, o.CaptureRootSha, profile);
-            var rows = new List<OutputRow>(manifest.Outputs.Length);
+            List<OutputRow> rows = new List<OutputRow>(manifest.Outputs.Length);
             foreach (BridgeV4OutputManifestV1.Output output in manifest.Outputs)
             {
                 string logical = LogicalPath(output.LogicalPath);
@@ -175,7 +175,7 @@ public static class BridgeOutputCaptureCommand
         string[] names = ["--base-workspace", "--base-index", "--base-index-sha256", "--base-closure-sha256",
             "--csc-profile", "--csc-profile-sha256", "--capture-root-sha256", "--capture-index-sha256",
             "--manifest", "--manifest-sha256", "--output-workspace", "--output-index", "--output-witness"];
-        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        Dictionary<string, string> map = new Dictionary<string, string>(StringComparer.Ordinal);
         for (int i = 2; i < args.Length; i += 2)
         {
             if (i + 1 >= args.Length || !names.Contains(args[i], StringComparer.Ordinal) ||
@@ -205,7 +205,7 @@ public static class BridgeOutputCaptureCommand
         JsonElement chunks = doc.RootElement.GetProperty("Chunks");
         if (chunks.ValueKind != JsonValueKind.Array || chunks.GetArrayLength() is < 1 or > BridgeSegmentIndexImporterV2.MaxChunks)
             throw new InvalidDataException("Base V2 chunk inventory is invalid.");
-        var result = new List<BaseChunk>();
+        List<BaseChunk> result = new List<BaseChunk>();
         foreach (JsonElement chunk in chunks.EnumerateArray())
         {
             string path = LogicalPath(chunk.GetProperty("Path").GetString() ?? string.Empty);
@@ -222,7 +222,7 @@ public static class BridgeOutputCaptureCommand
     private static void CopyBaseWorkspace(string sourceRoot, string outputRoot,
         IReadOnlyList<BridgeCapturedInput> inputs, IReadOnlyList<BaseChunk> chunks)
     {
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         long total = 0;
         foreach (BridgeCapturedInput item in inputs)
         {
@@ -247,14 +247,14 @@ public static class BridgeOutputCaptureCommand
 
     private static string ChooseChunkPath(IReadOnlyList<BaseChunk> chunks, IReadOnlyList<OutputRow> outputs)
     {
-        var occupied = chunks.Select(x => x.Path).Concat(outputs.Select(x => x.Path)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> occupied = chunks.Select(x => x.Path).Concat(outputs.Select(x => x.Path)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (occupied.Contains(ChunkPath)) throw new InvalidDataException("V4 chunk path collides with an existing Core input/output.");
         return ChunkPath;
     }
 
     private static byte[] SerializeRows(IReadOnlyList<OutputRow> rows)
     {
-        using var stream = new MemoryStream();
+        using MemoryStream stream = new MemoryStream();
         foreach (OutputRow row in rows)
         {
             byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(row);
@@ -279,8 +279,8 @@ public static class BridgeOutputCaptureCommand
         if (before.Length != expectedBytes) throw new InvalidDataException("Pinned source length changed before copy.");
         string target = WorkspacePath(outputRoot, logical);
         CreateParents(outputRoot, Path.GetDirectoryName(target)!);
-        using var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read, BufferSize, FileOptions.SequentialScan);
-        using var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None, BufferSize, FileOptions.SequentialScan);
+        using FileStream input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read, BufferSize, FileOptions.SequentialScan);
+        using FileStream output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None, BufferSize, FileOptions.SequentialScan);
         using IncrementalHash hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         byte[] buffer = new byte[BufferSize];
         long total = 0;
@@ -311,7 +311,7 @@ public static class BridgeOutputCaptureCommand
     private static void WriteNewFile(string path, byte[] bytes)
     {
         CheckNoReparse(path, requireLeaf: false);
-        using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        using FileStream stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         stream.Write(bytes);
         stream.Flush(flushToDisk: true);
     }
@@ -321,7 +321,7 @@ public static class BridgeOutputCaptureCommand
         RequireHash(expectedSha, label);
         string file = ExistingFile(path);
         CheckNoReparse(file, requireLeaf: true);
-        var info = new FileInfo(file);
+        FileInfo info = new FileInfo(file);
         if (info.Length is < 1 || info.Length > limit) throw new InvalidDataException(label + " is empty or exceeds its limit.");
         byte[] bytes = File.ReadAllBytes(file);
         if (bytes.LongLength != info.Length || !Sha(bytes).Equals(expectedSha, StringComparison.OrdinalIgnoreCase))
@@ -388,7 +388,7 @@ public static class BridgeOutputCaptureCommand
         string? parent = exists && Directory.Exists(full) ? full : Path.GetDirectoryName(full);
         while (!string.IsNullOrEmpty(parent) && Directory.Exists(parent))
         {
-            var directory = new DirectoryInfo(parent);
+            DirectoryInfo directory = new DirectoryInfo(parent);
             if ((directory.Attributes & FileAttributes.ReparsePoint) != 0) throw new InvalidDataException("Linked path ancestor is forbidden: " + parent);
             string? next = directory.Parent?.FullName;
             if (next == parent) break;

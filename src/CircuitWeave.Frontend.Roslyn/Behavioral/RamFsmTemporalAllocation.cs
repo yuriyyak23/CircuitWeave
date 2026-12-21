@@ -11,12 +11,12 @@ internal static class RamFsmTemporalAllocation
     internal static void VerifyBindings(IReadOnlyDictionary<string, HwNode> dedicated,
         IEnumerable<HwNode> lowered, RamAllocationPlan plan, CancellationToken token)
     {
-        var physical = lowered.ToDictionary(node => node.Id, StringComparer.Ordinal);
-        var outputs = plan.Units.SelectMany(unit => unit.Uses.Select(use => (use.OriginalNode,
+        Dictionary<string, HwNode> physical = lowered.ToDictionary(node => node.Id, StringComparer.Ordinal);
+        Dictionary<string, string> outputs = plan.Units.SelectMany(unit => unit.Uses.Select(use => (use.OriginalNode,
             Wire: unit.OutputWire())))
             .ToDictionary(pair => pair.OriginalNode, pair => pair.Wire, StringComparer.Ordinal);
         static InvalidDataException Invalid() => new("Shared RAM wiring differs from the scheduled operation.");
-        foreach (var unit in plan.Units)
+        foreach (RamSharedUnit unit in plan.Units)
         {
             token.ThrowIfCancellationRequested();
 
@@ -42,7 +42,7 @@ internal static class RamFsmTemporalAllocation
             }
             for (int i = 1; i <= unit.Uses.Length; i++)
             {
-                var use = unit.Uses[i % unit.Uses.Length];
+                RamUnitUse use = unit.Uses[i % unit.Uses.Length];
                 if (physical.ContainsKey(use.OriginalNode) ||
                     dedicated.GetValueOrDefault(use.OriginalNode) is not HwOperationNode { Operands: [var a, var b] })
                     throw Invalid();
@@ -72,11 +72,11 @@ internal static class RamFsmTemporalAllocation
             HwOutputDriveNode drive => [drive.Value],
             _ => []
         };
-        foreach (var (id, prior) in dedicated)
+        foreach ((string? id, HwNode? prior) in dedicated)
         {
             token.ThrowIfCancellationRequested();
             if (outputs.ContainsKey(id)) continue;
-            if (!physical.TryGetValue(id, out var current) ||
+            if (!physical.TryGetValue(id, out HwNode? current) ||
                 !Inputs(prior).Select(wire => outputs.GetValueOrDefault(wire, wire)).SequenceEqual(Inputs(current)))
                 throw Invalid();
 
@@ -97,16 +97,16 @@ internal static class RamFsmTemporalAllocation
 
     internal static void Apply(List<HwNode> nodes, RamAllocationPlan plan, string clock, string enable, HwResetContract reset, CancellationToken token)
     {
-        var byId = nodes.ToDictionary(node => node.Id, StringComparer.Ordinal);
-        var additions = new List<HwNode>();
-        var replacements = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var unit in plan.Units)
+        Dictionary<string, HwNode> byId = nodes.ToDictionary(node => node.Id, StringComparer.Ordinal);
+        List<HwNode> additions = new List<HwNode>();
+        Dictionary<string, string> replacements = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (RamSharedUnit unit in plan.Units)
         {
             token.ThrowIfCancellationRequested();
-            var type = new HwBitVectorType(unit.Width, unit.Signed ? HwSignedness.Signed : HwSignedness.Unsigned);
+            HwBitVectorType type = new HwBitVectorType(unit.Width, unit.Signed ? HwSignedness.Signed : HwSignedness.Unsigned);
             string opcode = unit.Opcode ?? plan.Opcode ?? throw new InvalidDataException("Missing FU opcode.");
-            var operations = new List<HwOperationNode>();
-            foreach (var use in unit.Uses)
+            List<HwOperationNode> operations = new List<HwOperationNode>();
+            foreach (RamUnitUse use in unit.Uses)
             {
                 if (byId.GetValueOrDefault(use.OriginalNode) is not HwOperationNode op ||
                     op.Opcode != opcode || op.ResultType != type || op.Operands.Count != 2 ||
@@ -121,7 +121,7 @@ internal static class RamFsmTemporalAllocation
                 string value = operations[0].Operands[index];
                 for (int i = operations.Count - 1; i >= 1; i--)
                 {
-                    var use = unit.Uses[i];
+                    RamUnitUse use = unit.Uses[i];
                     string id = (index == 0 ? use.LeftMux : use.RightMux)
                         ?? throw new InvalidDataException("Missing phase operand selector.");
                     additions.Add(new HwMuxNode(id, $"cw_pc_{(unit.Timing is null ? use.Phase : plan.IssuePhase(use))}", operations[i].Operands[index], value, type));
@@ -138,8 +138,8 @@ internal static class RamFsmTemporalAllocation
         void RegisteredUnit(RamSharedUnit unit, string left, string right, HwBitVectorType type)
         {
             string prefix = unit.StagePrefix();
-            var bits = type with { Signedness = HwSignedness.Unsigned };
-            var bit = new HwBitVectorType(1);
+            HwBitVectorType bits = type with { Signedness = HwSignedness.Unsigned };
+            HwBitVectorType bit = new HwBitVectorType(1);
             string Name(string suffix) => $"{prefix}_{suffix}";
             string Op(string suffix, string opcode, HwBitVectorType output, params string[] args)
             {
@@ -191,8 +191,8 @@ internal static class RamFsmTemporalAllocation
             throw new InvalidDataException("RAM allocation collides with an existing node.");
         string Map(string id) => replacements.GetValueOrDefault(id, id);
 
-        var rewritten = new List<HwNode>(nodes.Count - replacements.Count + additions.Count);
-        foreach (var node in nodes)
+        List<HwNode> rewritten = new List<HwNode>(nodes.Count - replacements.Count + additions.Count);
+        foreach (HwNode node in nodes)
         {
             token.ThrowIfCancellationRequested();
             if (replacements.ContainsKey(node.Id)) continue;
@@ -208,7 +208,7 @@ internal static class RamFsmTemporalAllocation
             });
         }
         // Steering can consume a shared multiplier through a direct data edge.
-        foreach (var node in additions)
+        foreach (HwNode node in additions)
             rewritten.Add(node is HwMuxNode mux
                 ? mux with { WhenTrue = Map(mux.WhenTrue), WhenFalse = Map(mux.WhenFalse) }
                 : node is HwOperationNode op ? op with { Operands = op.Operands.Select(Map).ToArray() } : node);

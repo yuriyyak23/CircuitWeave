@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -64,9 +65,9 @@ try
     byte[] samePointer = await File.ReadAllBytesAsync(result1.StableManifestPath);
     using (JsonDocument proposedDocument = JsonDocument.Parse(samePointer))
     {
-        var proposed = JsonSerializer.Deserialize<StudioProjectManifest>(samePointer,
+        StudioProjectManifest proposed = JsonSerializer.Deserialize<StudioProjectManifest>(samePointer,
             StudioVisualizationJson.Options) ?? throw new InvalidDataException("Published manifest fixture is missing.");
-        var reconcile = typeof(StudioSnapshotPublisher).GetMethod("ConfirmPointerAfterMoveErrorAsync",
+        MethodInfo reconcile = typeof(StudioSnapshotPublisher).GetMethod("ConfirmPointerAfterMoveErrorAsync",
             System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
         bool uncertain = false;
         try

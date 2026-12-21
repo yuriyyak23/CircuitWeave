@@ -154,8 +154,8 @@ internal sealed record CSharpHlsNetStandardReferenceClosureV1(
                 Path.GetFullPath(referenceDirectory), PathComparison)))
             throw new InvalidDataException("SDK ReferencePath selection differs from the exact NETStandard.Library archive closure.");
 
-        var profile = CSharpHlsFrameworkReferenceProfileCodecV1.Create(assetsSha256);
-        var pins = new List<(string Path, string Sha256)>
+        CSharpHlsFrameworkReferenceProfileV1 profile = CSharpHlsFrameworkReferenceProfileCodecV1.Create(assetsSha256);
+        List<(string Path, string Sha256)> pins = new List<(string Path, string Sha256)>
         {
             (assetsPath, assetsSha256), (archivePath, archiveSha256),
             (sidecarPath, Sha256File(sidecarPath)), (metadataPath, Sha256File(metadataPath)),

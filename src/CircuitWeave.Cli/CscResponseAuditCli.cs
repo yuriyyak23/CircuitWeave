@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -28,7 +29,7 @@ internal static class CscResponseAuditCli
         {
             if (!OperatingSystem.IsWindows())
                 throw new InvalidDataException("CW-RSP01: Windows Csc response path semantics are required.");
-            var values = new Dictionary<string, string>(StringComparer.Ordinal);
+            Dictionary<string, string> values = new Dictionary<string, string>(StringComparer.Ordinal);
             string[] required = ["--workspace", "--manifest", "--manifest-sha256", "--origin-map",
                 "--origin-map-sha256", "--tool", "--tool-sha256", "--dotnet", "--dotnet-sha256",
                 "--roslyn-sha256", "--csharp-sha256", "--execution-manifest",
@@ -89,7 +90,7 @@ internal static class CscResponseAuditCli
             if (inheritedComPlus.Length != 0)
                 throw new InvalidDataException("CW-RSP01: process injection/runtime environment is set: " + inheritedComPlus[0] + ".");
 
-            var start = new ProcessStartInfo(dotnet)
+            ProcessStartInfo start = new ProcessStartInfo(dotnet)
             {
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
@@ -112,9 +113,9 @@ internal static class CscResponseAuditCli
             start.Environment["DOTNET_ROLL_FORWARD"] = "Disable";
             start.Environment["DOTNET_ROLL_FORWARD_TO_PRERELEASE"] = "0";
 
-            using var process = new Process { StartInfo = start };
+            using Process process = new Process { StartInfo = start };
             if (!process.Start()) throw new InvalidOperationException("CW-RSP01: SDK audit process did not start.");
-            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+            using CancellationTokenSource timeout = new CancellationTokenSource(TimeSpan.FromMinutes(5));
             Task<string> stdoutTask = ReadBoundedAsync(process.StandardOutput, timeout.Token);
             Task<string> stderrTask = ReadBoundedAsync(process.StandardError, timeout.Token);
             _ = stdoutTask.ContinueWith(task => KillIfRunning(process), CancellationToken.None,
@@ -174,7 +175,7 @@ internal static class CscResponseAuditCli
     private static async Task<string> ReadBoundedAsync(StreamReader reader, CancellationToken cancellationToken)
     {
         char[] buffer = new char[8192];
-        var result = new System.Text.StringBuilder();
+        StringBuilder result = new System.Text.StringBuilder();
         while (true)
         {
             int read = await reader.ReadAsync(buffer.AsMemory(), cancellationToken).ConfigureAwait(false);
@@ -200,7 +201,7 @@ internal static class CscResponseAuditCli
 
     private static ExecutionBundle ReadExecutionBundle(string path, string expectedSha)
     {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         if (stream.Length is < 1 or > MaxExecutionManifest)
             throw new InvalidDataException("CW-RSP01: execution manifest exceeds byte budget.");
         byte[] bytes = new byte[(int)stream.Length];
@@ -294,11 +295,11 @@ internal static class CscResponseAuditCli
     private static void VerifyFile(string path, string expected, long limit, string error)
     {
         Canonical(path, directory: false);
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         long length = stream.Length;
         if (length is < 1 || length > limit)
             throw new InvalidDataException("CW-RSP01: pinned file size is outside budget.");
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         byte[] buffer = new byte[64 * 1024];
         long remaining = length;
         while (remaining > 0)
@@ -320,7 +321,7 @@ internal static class CscResponseAuditCli
     {
         if (node.ValueKind == JsonValueKind.Object)
         {
-            var fields = new HashSet<string>(StringComparer.Ordinal);
+            HashSet<string> fields = new HashSet<string>(StringComparer.Ordinal);
             foreach (JsonProperty property in node.EnumerateObject())
             {
                 if (!fields.Add(property.Name)) throw new InvalidDataException("CW-RSP01: duplicate execution manifest property.");

@@ -80,9 +80,9 @@ public static class CSharpHlsGeneratedOutputCaptureReceiptDiagnosticReaderV2
                 throw new InvalidDataException("Generated files inventory is missing or exceeds the file-count limit.");
             string bundleRoot = Path.GetFullPath(expected.RunBundleDirectory);
             EnsureNoReparsePath(bundleRoot);
-            var seenRelativePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var seenCapturedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var results = new List<CSharpHlsGeneratedOutputFileV2>(files.GetArrayLength());
+            HashSet<string> seenRelativePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            HashSet<string> seenCapturedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            List<CSharpHlsGeneratedOutputFileV2> results = new List<CSharpHlsGeneratedOutputFileV2>(files.GetArrayLength());
             long totalBytes = 0;
             foreach (JsonElement file in files.EnumerateArray())
             {
@@ -100,7 +100,7 @@ public static class CSharpHlsGeneratedOutputCaptureReceiptDiagnosticReaderV2
                 string sha = Hash(file, "sha256");
                 string physicalPath = ResolveBundlePath(bundleRoot, capturedRelative);
                 EnsureNoReparsePath(physicalPath);
-                var info = new FileInfo(physicalPath);
+                FileInfo info = new FileInfo(physicalPath);
                 if (!info.Exists || info.Length != length)
                     throw new InvalidDataException("Captured generated source is missing or its byte length changed: " + relativeFile);
                 using FileStream stream = new(physicalPath, FileMode.Open, FileAccess.Read, FileShare.Read);
@@ -186,7 +186,7 @@ public static class CSharpHlsGeneratedOutputCaptureReceiptDiagnosticReaderV2
     {
         if (element.ValueKind == JsonValueKind.Object)
         {
-            var names = new HashSet<string>(StringComparer.Ordinal);
+            HashSet<string> names = new HashSet<string>(StringComparer.Ordinal);
             foreach (JsonProperty property in element.EnumerateObject())
                 if (!names.Add(property.Name) || HasDuplicateProperties(property.Value)) return true;
         }
@@ -198,7 +198,7 @@ public static class CSharpHlsGeneratedOutputCaptureReceiptDiagnosticReaderV2
     private static void Closed(JsonElement value, params string[] allowed)
     {
         if (value.ValueKind != JsonValueKind.Object) throw new InvalidDataException("Expected a JSON object.");
-        var names = new HashSet<string>(allowed, StringComparer.Ordinal);
+        HashSet<string> names = new HashSet<string>(allowed, StringComparer.Ordinal);
         int count = 0;
         foreach (JsonProperty property in value.EnumerateObject())
         {

@@ -79,15 +79,15 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
         if (module.Id != design.TopModule || module.Contract.Timing.LatencyCycles != report.LatencyEnabledEdges ||
             module.Contract.Timing.InitiationInterval != report.InitiationIntervalEnabledEdges)
             throw new InvalidDataException("Materialized fixed-pipeline identity or timing differs from the binding report.");
-        var nodes = module.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
-        var ports = module.Ports.ToDictionary(p => p.Name, StringComparer.Ordinal);
+        Dictionary<string, HwNode> nodes = module.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
+        Dictionary<string, HwPortContract> ports = module.Ports.ToDictionary(p => p.Name, StringComparer.Ordinal);
         if (module.Contract.Reset?.Signal != report.Reset || module.Contract.Timing.ClockDomain != report.Clock ||
-            !ports.TryGetValue(report.Enable, out var enable) || enable.Direction != HwPortDirection.Input ||
+            !ports.TryGetValue(report.Enable, out HwPortContract? enable) || enable.Direction != HwPortDirection.Input ||
             enable.Type.Width != 1)
             throw new InvalidDataException("Materialized fixed-pipeline controls differ from the binding report.");
         // Compare against the exact rewritten nodes installed by Emit. Source operations
         // may alias a representative, and lowering may also introduce auxiliary nodes.
-        var expectedLogic = Constants.Cast<HwNode>().Concat(Operations).Concat(RomReads).Concat(Multiplexers)
+        Dictionary<string, HwNode> expectedLogic = Constants.Cast<HwNode>().Concat(Operations).Concat(RomReads).Concat(Multiplexers)
             .ToDictionary(n => n.Id, StringComparer.Ordinal);
         static bool SameLogic(HwNode expected, HwNode actual) => (expected, actual) switch
         {
@@ -104,17 +104,17 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
         };
         if (module.Nodes.Count(n => n is HwConstantNode or HwOperationNode or HwRomReadNode or HwMuxNode) != expectedLogic.Count)
             throw new InvalidDataException("Materialized logic inventory differs from the fixed plan.");
-        foreach (var expected in expectedLogic.Values)
+        foreach (HwNode expected in expectedLogic.Values)
         {
             token.ThrowIfCancellationRequested();
-            if (!nodes.TryGetValue(expected.Id, out var actual) || !SameLogic(expected, actual))
+            if (!nodes.TryGetValue(expected.Id, out HwNode? actual) || !SameLogic(expected, actual))
                 throw new InvalidDataException("Materialized logic differs from the fixed plan: " + expected.Id);
         }
-        foreach (var binding in report.Operations)
+        foreach (FixedOperationBinding binding in report.Operations)
         {
             token.ThrowIfCancellationRequested();
             if (binding.PhysicalNode != PhysicalNode(binding.LogicalValue) ||
-                !nodes.TryGetValue(binding.PhysicalNode, out var node) ||
+                !nodes.TryGetValue(binding.PhysicalNode, out HwNode? node) ||
                 node is not (HwOperationNode or HwMuxNode or HwRomReadNode))
                 throw new InvalidDataException("A scheduled physical operation is missing from materialized HWIR.");
         }
@@ -123,12 +123,12 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
         for (int i = 0; i < Registers.Length; i++)
         {
             token.ThrowIfCancellationRequested();
-            var expected = Registers[i];
-            var binding = report.Forwarding[i];
-            var reg = expected.Register;
+            PipelineRegister expected = Registers[i];
+            FixedRegisterBinding binding = report.Forwarding[i];
+            HwRegisterNode reg = expected.Register;
             if (binding.Id != reg.Id || binding.SourceValue != expected.SourceValue || binding.Boundary != expected.Boundary ||
                 binding.NextValue != reg.NextValue || binding.Width != reg.Type.Width || binding.ResetBits != reg.Reset?.Value ||
-                !nodes.TryGetValue(reg.Id, out var actual) || actual is not HwRegisterNode materialized ||
+                !nodes.TryGetValue(reg.Id, out HwNode? actual) || actual is not HwRegisterNode materialized ||
                 materialized.Type != reg.Type || materialized.Clock != reg.Clock || materialized.Clock != report.Clock ||
                 materialized.NextValue != reg.NextValue || materialized.Enable != reg.Enable || materialized.Enable != report.Enable ||
                 materialized.Reset != reg.Reset || materialized.Reset?.Signal != report.Reset ||
@@ -137,7 +137,7 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
         }
         if (report.OutputValues.Length != Outputs.Length || report.Roots.Length != Outputs.Length)
             throw new InvalidDataException("Materialized output inventory differs from the admitted roots.");
-        var expectedOutputs = Outputs.Select(o => o.OutputPort).ToHashSet(StringComparer.Ordinal);
+        HashSet<string> expectedOutputs = Outputs.Select(o => o.OutputPort).ToHashSet(StringComparer.Ordinal);
         if (design.Toolchain.HardwareLanguageProfile == HwClockedProfiles.FixedPipeline)
             expectedOutputs.Add(HwClockedProfiles.ValidOutput);
         if (!expectedOutputs.SetEquals(module.Ports.Where(p => p.Direction == HwPortDirection.Output).Select(p => p.Name)) ||
@@ -146,12 +146,12 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
         for (int i = 0; i < Outputs.Length; i++)
         {
             token.ThrowIfCancellationRequested();
-            var output = Outputs[i];
-            var root = report.Roots[i];
+            HwOutputDriveNode output = Outputs[i];
+            ScheduledRootImplementation root = report.Roots[i];
             if (root.Interface.Output.Name != output.OutputPort || root.OutputDriver != output.Id ||
                 root.OutputSignal != output.Value || report.OutputValues[i] != output.Value ||
-                !ports.TryGetValue(output.OutputPort, out var port) || port != root.Interface.Output ||
-                port.Direction != HwPortDirection.Output || !nodes.TryGetValue(output.Id, out var node) ||
+                !ports.TryGetValue(output.OutputPort, out HwPortContract? port) || port != root.Interface.Output ||
+                port.Direction != HwPortDirection.Output || !nodes.TryGetValue(output.Id, out HwNode? node) ||
                 node is not HwOutputDriveNode driver || driver.OutputPort != output.OutputPort || driver.Value != output.Value ||
                 module.Nodes.OfType<HwOutputDriveNode>().Count(d => d.OutputPort == output.OutputPort) != 1)
                 throw new InvalidDataException("A materialized output differs from its admitted root binding.");
@@ -167,13 +167,13 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
         bool dedicatedForwarding, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var assignments = certificate.Assignments.ToDictionary(a => a.OperationId, StringComparer.Ordinal);
-        var operations = ImmutableArray.CreateBuilder<FixedOperationBinding>();
-        foreach (var op in projection.Operations)
+        Dictionary<string, ScheduleAssignment> assignments = certificate.Assignments.ToDictionary(a => a.OperationId, StringComparer.Ordinal);
+        ImmutableArray<FixedOperationBinding>.Builder operations = ImmutableArray.CreateBuilder<FixedOperationBinding>();
+        foreach (BehavioralScheduleOperationV1 op in projection.Operations)
         {
             token.ThrowIfCancellationRequested();
-            var issue = assignments[op.OperationId];
-            var unit = Reservations[op.OperationId];
+            ScheduleAssignment issue = assignments[op.OperationId];
+            FunctionalUnitReservation unit = Reservations[op.OperationId];
             operations.Add(new(op.OperationId, op.Signature, op.ResultValueId, PhysicalNode(op.ResultValueId),
                 issue, unit, unit.ReadyCycle(issue.StartCycle)));
         }
@@ -187,7 +187,7 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
 
     internal static void ValidateSchedule(ScheduleProblemInput problem, ScheduleCertificate certificate)
     {
-        var check = ScheduleCertificateVerifier.Verify(problem, certificate);
+        ScheduleCertificateCheck check = ScheduleCertificateVerifier.Verify(problem, certificate);
         if (!check.Feasible) throw new InvalidDataException(check.Refusal);
         if (problem.InitiationInterval is not (null or 1) || problem.Dependences.Any(edge => edge.IterationDistance != 0))
             throw new InvalidDataException("Fixed lowering cannot implement periodic feedback or a non-unit II.");
@@ -204,20 +204,20 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
         HashSet<string> names, CancellationToken token, IReadOnlyDictionary<string,string>? outputResets = null, bool dedicatedForwarding = false)
     {
         ValidateSchedule(problem, certificate);
-        var starts = certificate.Assignments.ToDictionary(a => a.OperationId, a => a.StartCycle, StringComparer.Ordinal);
+        Dictionary<string, int> starts = certificate.Assignments.ToDictionary(a => a.OperationId, a => a.StartCycle, StringComparer.Ordinal);
         // Model registered result latency by explicit forwarding after a single-cycle
         // combinational implementation. This never relaxes the clock period check.
-        var capacities = problem.Resources.ToDictionary(r => r.Id, StringComparer.Ordinal);
-        var assignments = certificate.Assignments.ToDictionary(a => a.OperationId, StringComparer.Ordinal);
-        var reservations = problem.Operations.ToImmutableDictionary(op => op.Id, op =>
+        Dictionary<string, ScheduleResourceCapacity> capacities = problem.Resources.ToDictionary(r => r.Id, StringComparer.Ordinal);
+        Dictionary<string, ScheduleAssignment> assignments = certificate.Assignments.ToDictionary(a => a.OperationId, StringComparer.Ordinal);
+        ImmutableDictionary<string, FunctionalUnitReservation> reservations = problem.Operations.ToImmutableDictionary(op => op.Id, op =>
         {
-            var resource = capacities[op.RequiredResourceId!];
+            ScheduleResourceCapacity resource = capacities[op.RequiredResourceId!];
             // The dedicated pipeline can receive a new transaction every enabled cycle.
             return new FunctionalUnitReservation(resource.Id, resource.Capacity,
                 assignments[op.Id].ResourceInstance!.Value, op.ResultLatencyCycles!.Value,
                 op.ResourceOccupancyCycles, resource.IssueIntervalCycles, MinimumLaunchGap: 1);
         }, StringComparer.Ordinal);
-        var ready = reservations.ToDictionary(pair => pair.Key,
+        Dictionary<string, int> ready = reservations.ToDictionary(pair => pair.Key,
             pair => pair.Value.ReadyCycle(starts[pair.Key]), StringComparer.Ordinal);
         // All outputs commit together. A registered terminal operation can finish
         // after the last issue cycle, even when it has no scheduled consumer.
@@ -225,11 +225,11 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
         if (latency > 64 ||
             problem.Dependences.Any(edge => starts[edge.ConsumerId] < ready[edge.ProducerId]))
             throw new InvalidDataException("Registered result is unavailable at the scheduled use or commit edge.");
-        var cycles = projection.Operations.ToDictionary(op => op.ResultValueId, op => starts[op.OperationId],
+        Dictionary<string, int> cycles = projection.Operations.ToDictionary(op => op.ResultValueId, op => starts[op.OperationId],
             StringComparer.Ordinal);
-        var readyByValue = projection.Operations.ToDictionary(op => op.ResultValueId, op => ready[op.OperationId],
+        Dictionary<string, int> readyByValue = projection.Operations.ToDictionary(op => op.ResultValueId, op => ready[op.OperationId],
             StringComparer.Ordinal);
-        var ops = module.Nodes.Where(n => n is HwOperationNode or HwRomReadNode or HwMuxNode)
+        Dictionary<string, HwNode> ops = module.Nodes.Where(n => n is HwOperationNode or HwRomReadNode or HwMuxNode)
             .ToDictionary(n => n.Id, StringComparer.Ordinal);
         static IReadOnlyList<string> Operands(HwNode node) => node switch
         {
@@ -238,11 +238,11 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
             HwMuxNode mux => [mux.Condition, mux.WhenTrue, mux.WhenFalse],
             _ => throw new InvalidDataException("Unsupported scheduled operation.")
         };
-        var constants = module.Nodes.OfType<HwConstantNode>().ToImmutableArray();
-        var literals = constants.Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
-        var types = module.Ports.Where(p => p.Direction == HwPortDirection.Input)
+        ImmutableArray<HwConstantNode> constants = module.Nodes.OfType<HwConstantNode>().ToImmutableArray();
+        HashSet<string> literals = constants.Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
+        Dictionary<string, HwBitVectorType> types = module.Ports.Where(p => p.Direction == HwPortDirection.Input)
             .ToDictionary(p => p.Name, p => p.Type, StringComparer.Ordinal);
-        foreach (var op in ops.Values)
+        foreach (HwNode op in ops.Values)
             types.Add(op.Id, op switch
             {
                 HwOperationNode operation => operation.ResultType,
@@ -250,10 +250,10 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
                 HwRomReadNode rom => rom.ResultType,
                 _ => throw new InvalidDataException("Unknown scheduled result type.")
             });
-        foreach (var c in constants) types.Add(c.Id, c.Type);
-        var drives = module.Nodes.OfType<HwOutputDriveNode>().ToArray();
-        var inputPorts = module.Ports.Where(p => p.Direction == HwPortDirection.Input).ToArray();
-        var outputsByName = module.Ports.Where(p => p.Direction == HwPortDirection.Output).ToArray();
+        foreach (HwConstantNode c in constants) types.Add(c.Id, c.Type);
+        HwOutputDriveNode[] drives = module.Nodes.OfType<HwOutputDriveNode>().ToArray();
+        HwPortContract[] inputPorts = module.Ports.Where(p => p.Direction == HwPortDirection.Input).ToArray();
+        HwPortContract[] outputsByName = module.Ports.Where(p => p.Direction == HwPortDirection.Output).ToArray();
         if (drives.Length is < 1 or > 16 || drives.Length != projection.ReturnValueIds.Count ||
             outputsByName.Length != drives.Length || drives.Select(d => d.OutputPort).Distinct(StringComparer.Ordinal).Count() != drives.Length ||
             outputResets is not null && outputResets.Count != drives.Length ||
@@ -261,7 +261,7 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
             throw new InvalidDataException("Scheduled BIR results do not map to the scalar operation graph.");
         for (int i = 0; i < drives.Length; i++)
         {
-            var drive = drives[i];
+            HwOutputDriveNode drive = drives[i];
             string resultValue = projection.ReturnValueIds[i];
             if (projection.InputArgumentOrdinals.TryGetValue(resultValue, out int argumentOrdinal))
             {
@@ -271,22 +271,22 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
             }
             if (drive.Value != resultValue)
                 throw new InvalidDataException("A scheduled output drives a different operation result than its root returns.");
-            var bits = outputResets is null ? clock.Reset?.Value : outputResets.GetValueOrDefault(drive.OutputPort);
+            string? bits = outputResets is null ? clock.Reset?.Value : outputResets.GetValueOrDefault(drive.OutputPort);
             if (outputsByName.Where(p => p.Name == drive.OutputPort).ToArray() is not [var port] ||
-                !types.TryGetValue(drive.Value, out var type) || type != port.Type ||
+                !types.TryGetValue(drive.Value, out HwBitVectorType? type) || type != port.Type ||
                 bits is null || bits.Length != type.Width || bits.Any(bit => bit is not ('0' or '1')))
                 throw new InvalidDataException("Each scheduled drive requires a unique typed output and matching reset bits.");
         }
 
         // Lowering may expand one BIR op into several casts, comparisons or shifts.
         // Internal nodes inherit their owner's cycle, never a new independent schedule slot.
-        var roots = cycles.Keys.ToHashSet(StringComparer.Ordinal);
-        var pending = new Stack<string>();
-        foreach (var root in roots)
+        HashSet<string> roots = cycles.Keys.ToHashSet(StringComparer.Ordinal);
+        Stack<string> pending = new Stack<string>();
+        foreach (string root in roots)
         {
             int cycle = cycles[root];
             pending.Push(root);
-            while (pending.TryPop(out var id))
+            while (pending.TryPop(out string? id))
             {
                 token.ThrowIfCancellationRequested();
                 foreach (string value in Operands(ops[id]))
@@ -304,8 +304,8 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
         }
         if (cycles.Count != ops.Count) throw new InvalidDataException("Unscheduled scalar logic remains.");
 
-        var registers = ImmutableArray.CreateBuilder<PipelineRegister>();
-        var paths = new Dictionary<(string, int, string), string>();
+        ImmutableArray<PipelineRegister>.Builder registers = ImmutableArray.CreateBuilder<PipelineRegister>();
+        Dictionary<(string, int, string), string> paths = new Dictionary<(string, int, string), string>();
         string Forward(string value, int consumer, string? outputReset = null)
         {
             int birth = cycles.GetValueOrDefault(value);
@@ -316,14 +316,14 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
             string signal = value;
             for (int edge = birth; edge < consumer; edge++)
             {
-                var type = types[value];
+                HwBitVectorType type = types[value];
                 string bits = edge == consumer - 1 && outputReset is not null ? outputReset : new string('0', type.Width);
-                if (!dedicatedForwarding && paths.TryGetValue((value, edge, bits), out var prior)) { signal = prior; continue; }
+                if (!dedicatedForwarding && paths.TryGetValue((value, edge, bits), out string? prior)) { signal = prior; continue; }
                 if (registers.Count >= 4096) throw new InvalidDataException("Forwarding register budget exceeded.");
-                var reset = clock.Reset! with { Value = bits };
+                HwResetContract reset = clock.Reset! with { Value = bits };
                 string id = FormattableString.Invariant($"stage{edge}_r{registers.Count}");
                 while (!names.Add(id)) id += "_";
-                var reg = new HwRegisterNode(id, type, clock.ClockPort, signal, clock.EnablePort, reset,
+                HwRegisterNode reg = new HwRegisterNode(id, type, clock.ClockPort, signal, clock.EnablePort, reset,
                     ops.GetValueOrDefault(value)?.Origin ?? module.Origin, HwRegisterEnablePolicy.ResetDominatesHold);
                 registers.Add(new(value, edge, reg));
                 // Dedicated forwarding replicates a delay chain per operand/output use.
@@ -337,18 +337,18 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
         // Bind physical representatives before constructing any forwarding paths.
         // HWIR node order is not a dependency order. Only certified, pure operations
         // with the same resource class, input signals and availability can coalesce.
-        var aliases = new Dictionary<string, string>(StringComparer.Ordinal);
+        Dictionary<string, string> aliases = new Dictionary<string, string>(StringComparer.Ordinal);
         string ResolveAlias(string value) => aliases.GetValueOrDefault(value, value);
-        var resources = projection.Operations.ToDictionary(op => op.ResultValueId,
+        Dictionary<string, string?> resources = projection.Operations.ToDictionary(op => op.ResultValueId,
             op => assignments[op.OperationId].ResourceId, StringComparer.Ordinal);
         // Dedicated forwarding selects register replication only. Use the same
         // combinational implementation in both forwarding variants.
-        var representatives = new List<HwOperationNode>();
-        foreach (var op in module.Nodes.OfType<HwOperationNode>())
+        List<HwOperationNode> representatives = new List<HwOperationNode>();
+        foreach (HwOperationNode op in module.Nodes.OfType<HwOperationNode>())
         {
             token.ThrowIfCancellationRequested();
             if (!roots.Contains(op.Id) || op.Faults != HwFaultSemantics.None) continue;
-            var prior = representatives.Find(other =>
+            HwOperationNode? prior = representatives.Find(other =>
                 cycles[other.Id] == cycles[op.Id] && readyByValue[other.Id] == readyByValue[op.Id] &&
                 resources[other.Id] == resources[op.Id] && other.Opcode == op.Opcode &&
                 other.ResultType == op.ResultType && other.Overflow == op.Overflow &&
@@ -356,14 +356,14 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
             if (prior is null) representatives.Add(op);
             else aliases.Add(op.Id, prior.Id);
         }
-        var operationByValue = projection.Operations.ToDictionary(op => op.ResultValueId,
+        Dictionary<string, string> operationByValue = projection.Operations.ToDictionary(op => op.ResultValueId,
             op => op.OperationId, StringComparer.Ordinal);
-        var physicalReservations = reservations.ToBuilder();
-        foreach (var (alias, representative) in aliases)
+        ImmutableDictionary<string, FunctionalUnitReservation>.Builder physicalReservations = reservations.ToBuilder();
+        foreach ((string? alias, string? representative) in aliases)
             physicalReservations[operationByValue[alias]] = reservations[operationByValue[representative]];
-        var rewritten = ImmutableArray.CreateBuilder<HwOperationNode>();
-        var romReads = ImmutableArray.CreateBuilder<HwRomReadNode>();
-        foreach (var op in module.Nodes.OfType<HwOperationNode>())
+        ImmutableArray<HwOperationNode>.Builder rewritten = ImmutableArray.CreateBuilder<HwOperationNode>();
+        ImmutableArray<HwRomReadNode>.Builder romReads = ImmutableArray.CreateBuilder<HwRomReadNode>();
+        foreach (HwOperationNode op in module.Nodes.OfType<HwOperationNode>())
         {
             token.ThrowIfCancellationRequested();
             if (aliases.ContainsKey(op.Id)) continue;
@@ -372,18 +372,18 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
                 Operands = op.Operands.Select(v => Forward(ResolveAlias(v), cycles[op.Id])).ToImmutableArray()
             });
         }
-        foreach (var rom in module.Nodes.OfType<HwRomReadNode>())
+        foreach (HwRomReadNode rom in module.Nodes.OfType<HwRomReadNode>())
         {
             token.ThrowIfCancellationRequested();
             romReads.Add(rom with { Address = Forward(ResolveAlias(rom.Address), cycles[rom.Id]) });
         }
-        var muxes = module.Nodes.OfType<HwMuxNode>().Select(mux => mux with
+        ImmutableArray<HwMuxNode> muxes = module.Nodes.OfType<HwMuxNode>().Select(mux => mux with
         {
             Condition = Forward(ResolveAlias(mux.Condition), cycles[mux.Id]),
             WhenTrue = Forward(ResolveAlias(mux.WhenTrue), cycles[mux.Id]),
             WhenFalse = Forward(ResolveAlias(mux.WhenFalse), cycles[mux.Id])
         }).ToImmutableArray();
-        var outputs = drives.Select(drive => drive with
+        ImmutableArray<HwOutputDriveNode> outputs = drives.Select(drive => drive with
         {
             Value = Forward(ResolveAlias(drive.Value), latency, outputResets is null ? clock.Reset!.Value : outputResets[drive.OutputPort])
         }).ToImmutableArray();
@@ -407,8 +407,8 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
     {
         if (singleStage && plan.LatencyCycles != 1)
             return Refuse("The current clocked HWIR profile admits one registered stage only.");
-        var module = design.Modules.Single();
-        var reset = clock.Reset!;
+        HwModule module = design.Modules.Single();
+        HwResetContract reset = clock.Reset!;
         HwPortContract[] ports = [new(clock.ClockPort, HwPortDirection.Input, new(1), HwSignalKind.Clock),
             new(reset.Signal, HwPortDirection.Input, new(1), HwSignalKind.Reset),
             new(clock.EnablePort!, HwPortDirection.Input, new(1)), .. module.Ports];
@@ -416,12 +416,12 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
             .. plan.Registers.Select(r => r.Register), .. plan.Outputs];
         if (!singleStage)
         {
-            var names = ports.Select(p => p.Name).Concat(nodes.Select(n => n.Id)).ToHashSet(StringComparer.Ordinal);
+            HashSet<string> names = ports.Select(p => p.Name).Concat(nodes.Select(n => n.Id)).ToHashSet(StringComparer.Ordinal);
             if (!names.Add(HwClockedProfiles.ValidInput) || !names.Add(HwClockedProfiles.ValidOutput))
                 return Refuse("The schedule collides with reserved pipeline valid ports.");
             ports = [.. ports, new(HwClockedProfiles.ValidInput, HwPortDirection.Input, new(1)),
                 new(HwClockedProfiles.ValidOutput, HwPortDirection.Output, new(1))];
-            var validNodes = new List<HwNode>();
+            List<HwNode> validNodes = new List<HwNode>();
             string signal = HwClockedProfiles.ValidInput;
             string Fresh(string id)
             {
@@ -439,11 +439,11 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
                 signal, module.Origin));
             nodes = [.. nodes, .. validNodes];
         }
-        var contract = new HwHardwareContract(semanticId, HwModuleKind.Clocked, ports,
+        HwHardwareContract contract = new HwHardwareContract(semanticId, HwModuleKind.Clocked, ports,
             new(plan.LatencyCycles, 1, clock.ClockPort), singleStage ? reset : reset with { Value = "" });
-        var stage = new HwModule(clock.ModuleId, clock.ModuleId, ports, nodes, [], contract, module.Origin,
+        HwModule stage = new HwModule(clock.ModuleId, clock.ModuleId, ports, nodes, [], contract, module.Origin,
             ClockDomains: [new(clock.ClockPort, clock.Edge, reset.Signal)]);
-        var candidate = new HwDesign("hwir/v0.1", stage.Id, [stage],
+        HwDesign candidate = new HwDesign("hwir/v0.1", stage.Id, [stage],
             design.Toolchain with { HardwareLanguageProfile = singleStage ? "hwp-clocked-sync-enable-v1" : HwClockedProfiles.FixedPipeline }, []);
         return new FailClosedHardwareIrValidator().Validate(candidate, cancellationToken);
     }

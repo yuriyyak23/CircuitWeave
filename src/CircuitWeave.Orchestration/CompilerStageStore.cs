@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -50,7 +51,7 @@ public sealed class CompilerStageStore
         this.directory = Path.GetFullPath(directory);
         this.commitRetained = commitRetained;
         this.openRetained = openRetained;
-        for (var parent = new DirectoryInfo(this.directory); parent is not null; parent = parent.Parent)
+        for (DirectoryInfo? parent = new DirectoryInfo(this.directory); parent is not null; parent = parent.Parent)
             if (parent.Attributes.HasFlag(FileAttributes.ReparsePoint))
                 throw new InvalidDataException("Linked compiler stage directories are forbidden.");
     }
@@ -84,8 +85,8 @@ public sealed class CompilerStageStore
         prefix.Validate();
         token.ThrowIfCancellationRequested();
         if (HasPrefixIndex) Interlocked.Increment(ref indexedQueries);
-        var pins = FindWorkspaceCheckpoints is { } find ? find(prefix, token) : WorkspaceCheckpoints!(token);
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        IEnumerable<string> pins = FindWorkspaceCheckpoints is { } find ? find(prefix, token) : WorkspaceCheckpoints!(token);
+        HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);
         int count = 0;
         long bytes = 0;
         foreach (string pin in pins)
@@ -106,7 +107,7 @@ public sealed class CompilerStageStore
             Interlocked.Add(ref discoveryBytes, entry.Payload.Length);
             if (bytes > 1024L * 1024 * 1024)
                 throw new InvalidDataException("Workspace checkpoint discovery byte budget exceeded.");
-            var keys = entry.Graph.Keys;
+            ImmutableArray<CompilerStageKey> keys = entry.Graph.Keys;
             bool matches = keys.Length >= prefix.Keys.Length && prefix.Keys.Select((key, i) =>
                 key.Step == keys[i].Step && key.Digest == keys[i].Digest &&
                 key.Dependencies.SequenceEqual(keys[i].Dependencies)).All(match => match);
@@ -132,7 +133,7 @@ public sealed class CompilerStageStore
         long? lockTicks = null, writeTicks = null, retainedTicks = null;
         long bytesWritten = 0;
         string? address = null;
-        var outcome = CompilerStageOperationOutcome.Failed;
+        CompilerStageOperationOutcome outcome = CompilerStageOperationOutcome.Failed;
         try
         {
             ArgumentNullException.ThrowIfNull(graph);
@@ -154,7 +155,7 @@ public sealed class CompilerStageStore
             long phase = System.Diagnostics.Stopwatch.GetTimestamp();
             try { gate = LockStore(token); }
             finally { lockTicks = System.Diagnostics.Stopwatch.GetTimestamp() - phase; }
-            using var heldGate = gate;
+            using FileStream heldGate = gate;
             token.ThrowIfCancellationRequested();
             if (File.Exists(path))
             {
@@ -178,7 +179,7 @@ public sealed class CompilerStageStore
             }
             long remaining = 1024L * 1024 * 1024 - bytes.Length;
             int count = 0;
-            foreach (var file in new DirectoryInfo(directory).EnumerateFiles("*.cw-stage"))
+            foreach (FileInfo file in new DirectoryInfo(directory).EnumerateFiles("*.cw-stage"))
             {
                 token.ThrowIfCancellationRequested();
                 if (file.Attributes.HasFlag(FileAttributes.ReparsePoint))
@@ -200,7 +201,7 @@ public sealed class CompilerStageStore
                 phase = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
-                    using var output = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                    using FileStream output = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None);
                     owned = true;
                     for (int offset = 0; offset < bytes.Length; offset += 65536)
                     {
@@ -263,7 +264,7 @@ public sealed class CompilerStageStore
         // workspace can open the exact root. Never expose a local cache entry
         // as a retained checkpoint without an authoritative read-back.
         token.ThrowIfCancellationRequested();
-        var retained = openRetained?.Invoke(digest, token);
+        byte[]? retained = openRetained?.Invoke(digest, token);
         if (retained is null || !bytes.AsSpan().SequenceEqual(retained))
             throw new InvalidDataException("Workspace did not retain the exact compiler stage manifest.");
         Interlocked.Increment(ref retainedReads);
@@ -279,7 +280,7 @@ public sealed class CompilerStageStore
         long start = System.Diagnostics.Stopwatch.GetTimestamp();
         TimeSpan lockWait = default;
         long queried = 0, examined = 0, examinedBytes = 0, removed = 0, removedBytes = 0;
-        var outcome = CompilerStageOperationOutcome.Failed;
+        CompilerStageOperationOutcome outcome = CompilerStageOperationOutcome.Failed;
         try
         {
             FileStream gate;
@@ -291,15 +292,15 @@ public sealed class CompilerStageStore
 
             using (gate)
             {
-                var copies = new List<FileInfo>();
-                foreach (var file in new DirectoryInfo(directory).EnumerateFiles("*.cw-stage"))
+                List<FileInfo> copies = new List<FileInfo>();
+                foreach (FileInfo file in new DirectoryInfo(directory).EnumerateFiles("*.cw-stage"))
                 {
                     token.ThrowIfCancellationRequested();
                     if (copies.Count == MaximumEntries)
                         throw new InvalidDataException("Compiler stage collection exceeds the entry budget.");
                     copies.Add(file);
                 }
-                foreach (var file in copies)
+                foreach (FileInfo file in copies)
                 {
                     token.ThrowIfCancellationRequested();
                     string digest = Path.GetFileNameWithoutExtension(file.Name);
@@ -383,8 +384,8 @@ public sealed class CompilerStageStore
         readDurationTicks = readEnd - readStart;
         localBytes = bytes?.Length ?? 0;
         retainedBytes = 0;
-        var address = Convert.FromHexString(manifestSha256);
-        var known = Volatile.Read(ref lastVerified);
+        byte[] address = Convert.FromHexString(manifestSha256);
+        VerifiedManifest? known = Volatile.Read(ref lastVerified);
         bool Exact(byte[] current) => known is not null && known.Address == manifestSha256 &&
             known.Bytes.AsSpan().SequenceEqual(current);
         bool validAddress = bytes is not null && (Exact(bytes) ||
@@ -397,7 +398,7 @@ public sealed class CompilerStageStore
             // local file untouched and never fall back on link or size violations.
             token.ThrowIfCancellationRequested();
             long retainedReadStart = System.Diagnostics.Stopwatch.GetTimestamp();
-            var retained = openRetained?.Invoke(manifestSha256, token);
+            byte[]? retained = openRetained?.Invoke(manifestSha256, token);
             long retainedReadEnd = System.Diagnostics.Stopwatch.GetTimestamp();
             if (openRetained is not null)
                 readDurationTicks += retainedReadEnd - retainedReadStart;
@@ -467,9 +468,9 @@ public sealed class CompilerStageStore
         CompilerStageOperationOutcome outcome = CompilerStageOperationOutcome.Failed;
         try
         {
-            var bytes = ReadVerifiedManifest(manifestSha256, token, out long validationStart, out long addressValidationTicks,
+            byte[] bytes = ReadVerifiedManifest(manifestSha256, token, out long validationStart, out long addressValidationTicks,
                 out local, out retained, out read);
-            var entry = JsonSerializer.Deserialize<Entry>(bytes, Options);
+            Entry? entry = JsonSerializer.Deserialize<Entry>(bytes, Options);
             token.ThrowIfCancellationRequested();
             if (entry is not { Schema: Schema, Graph.Keys.IsDefaultOrEmpty: false } || entry.Payload is null ||
                 !StringComparer.Ordinal.Equals(entry.PayloadSha256,
@@ -500,7 +501,7 @@ public sealed class CompilerStageStore
         long localBytes, long retainedBytes)
     {
         if (!CompilerStageGraph.Digest(address)) return;
-        var total = System.Diagnostics.Stopwatch.GetElapsedTime(started);
+        TimeSpan total = System.Diagnostics.Stopwatch.GetElapsedTime(started);
         Volatile.Write(ref latestOperation, new CompilerStageOperationMeasurement(address, kind, outcome,
             total, outcome == CompilerStageOperationOutcome.Completed ?
                 System.Diagnostics.Stopwatch.GetElapsedTime(0, readTicks) : null,
@@ -515,7 +516,7 @@ public sealed class CompilerStageStore
         token.ThrowIfCancellationRequested();
         const int block = 1024 * 1024;
         if (!token.CanBeCanceled || bytes.Length <= block) return SHA256.HashData(bytes);
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         while (!bytes.IsEmpty)
         {
             int length = Math.Min(block, bytes.Length);
@@ -531,7 +532,7 @@ public sealed class CompilerStageStore
         token.ThrowIfCancellationRequested();
         if (File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))
             throw new InvalidDataException("Linked compiler stage entry.");
-        using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using FileStream input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         if (input.Length is < 1 or > MaximumEntryBytes)
             throw new InvalidDataException("Compiler stage entry is outside its byte budget.");
         byte[] bytes = new byte[(int)input.Length];

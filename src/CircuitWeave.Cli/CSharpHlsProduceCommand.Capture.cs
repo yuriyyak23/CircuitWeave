@@ -24,8 +24,8 @@ public sealed partial class CSharpHlsCompileService
             throw new InvalidDataException("A retained HB request needs capture and project pins.");
         static string Hash(object value)
         {
-            using var sha = SHA256.Create();
-            using var sink = new CryptoStream(Stream.Null, sha, CryptoStreamMode.Write);
+            using SHA256 sha = SHA256.Create();
+            using CryptoStream sink = new CryptoStream(Stream.Null, sha, CryptoStreamMode.Write);
             JsonSerializer.Serialize(sink, value);
             sink.FlushFinalBlock();
             return Convert.ToHexStringLower(sha.Hash!);
@@ -44,10 +44,10 @@ public sealed partial class CSharpHlsCompileService
     {
         bool graph = borrowed || options.ContainsKey("--bridge-workspace");
         if (!graph && !options.ContainsKey("--capture-receipt")) return null;
-        using var document = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 17, AllowDuplicateProperties = false });
-        var root = document.RootElement;
-        var scalar = transition ? root.GetProperty("request") : root;
-        var identity = BridgeIdentity(request, segmented ? root : scalar.GetProperty("snapshot"), graph);
+        using JsonDocument document = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 17, AllowDuplicateProperties = false });
+        JsonElement root = document.RootElement;
+        JsonElement scalar = transition ? root.GetProperty("request") : root;
+        (string Snapshot, string? Graph) identity = BridgeIdentity(request, segmented ? root : scalar.GetProperty("snapshot"), graph);
         return (identity.Snapshot, identity.Graph, transition ? root.GetProperty("requestSha256").GetString() : null);
     }
 
@@ -55,24 +55,24 @@ public sealed partial class CSharpHlsCompileService
     private static StudioSupplementArtifact[] ReadCaptureReceipt(Dictionary<string, string> options,
         string requestSha256, CSharpHlsRequestV2 request, (string Snapshot, string? Graph, string? Scalar)? identity)
     {
-        bool supplied = options.TryGetValue("--capture-receipt", out var path);
-        if (!options.TryGetValue("--capture-receipt-sha256", out var pin) && !supplied) return [];
+        bool supplied = options.TryGetValue("--capture-receipt", out string? path);
+        if (!options.TryGetValue("--capture-receipt-sha256", out string? pin) && !supplied) return [];
         if (path is null || !Path.IsPathFullyQualified(path) || !Digest(pin))
             throw new InvalidDataException("A capture receipt requires an absolute path and SHA-256 pin.");
-        var receiptFile = new FileInfo(path);
+        FileInfo receiptFile = new FileInfo(path);
         if (receiptFile.Attributes.HasFlag(FileAttributes.ReparsePoint))
             throw new InvalidDataException("Linked capture receipt.");
-        for (var parent = receiptFile.Directory; parent is not null; parent = parent.Parent)
+        for (DirectoryInfo? parent = receiptFile.Directory; parent is not null; parent = parent.Parent)
             if (parent.Attributes.HasFlag(FileAttributes.ReparsePoint))
                 throw new InvalidDataException("Linked capture receipt directory.");
-        using var stream = receiptFile.OpenRead();
+        using FileStream stream = receiptFile.OpenRead();
         if (stream.Length is < 1 or > 32768) throw new InvalidDataException("Invalid capture receipt size.");
-        var payload = new byte[(int)stream.Length];
+        byte[] payload = new byte[(int)stream.Length];
         stream.ReadExactly(payload);
         string hash = Sha(payload);
         if (stream.ReadByte() != -1 || !StringComparer.OrdinalIgnoreCase.Equals(hash, pin))
             throw new InvalidDataException("Capture receipt pin mismatch.");
-        var r = JsonSerializer.Deserialize<CaptureReceipt>(payload, new JsonSerializerOptions
+        CaptureReceipt r = JsonSerializer.Deserialize<CaptureReceipt>(payload, new JsonSerializerOptions
         {
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase, MaxDepth = 2,
             AllowDuplicateProperties = false, RespectRequiredConstructorParameters = true,

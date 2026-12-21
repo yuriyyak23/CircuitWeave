@@ -23,12 +23,12 @@ internal static class ArchitectureCheckpointCodec
     internal static byte[] Encode(PreparedHardwareSchedule prepared)
     {
         ArgumentNullException.ThrowIfNull(prepared);
-        var projection = prepared.Projection with
+        BehavioralScheduleProjectionV1 projection = prepared.Projection with
         {
             InputArgumentOrdinals = prepared.Projection.InputArgumentOrdinals.OrderBy(pair => pair.Key, StringComparer.Ordinal)
                 .ToDictionary(StringComparer.Ordinal)
         };
-        var payload = new Payload(Schema, CheckpointDesign.Capture(prepared.Design), projection, prepared.Problem,
+        Payload payload = new Payload(Schema, CheckpointDesign.Capture(prepared.Design), projection, prepared.Problem,
             [.. prepared.Names.Order(StringComparer.Ordinal)],
             prepared.Resets.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToDictionary(StringComparer.Ordinal), [.. prepared.Roots],
             [.. prepared.ConditionalUnits]);
@@ -56,14 +56,14 @@ internal static class ArchitectureCheckpointCodec
         internal byte[] EncodeArchitecture(PreparedHardwareSchedule plan, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
-            var hit = Volatile.Read(ref last);
+            Entry? hit = Volatile.Read(ref last);
             if (hit is not null && ReferenceEquals(hit.Plan, plan)) return hit.Bytes;
             lock (gates.GetValue(plan, static _ => new object()))
             {
                 token.ThrowIfCancellationRequested();
                 hit = Volatile.Read(ref last);
                 if (hit is not null && ReferenceEquals(hit.Plan, plan)) return hit.Bytes;
-                var encoded = Encode(plan);
+                byte[] encoded = Encode(plan);
                 token.ThrowIfCancellationRequested();
                 if (encoded.Length <= 16 * 1024 * 1024)
                     Volatile.Write(ref last, new Entry(plan, encoded));

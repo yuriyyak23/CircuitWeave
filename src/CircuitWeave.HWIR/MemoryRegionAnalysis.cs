@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using CircuitWeave.Contracts;
 
 namespace CircuitWeave.HWIR;
@@ -262,7 +263,7 @@ public static class HwMemoryRegionAnalyzerV1
 
         // The graph models effects rather than terminators. A path must be able
         // to leave the region, even when it can take a runtime-dependent loop.
-        var canExit = blockMap.Values.Where(block => block.Successors.Count == 0)
+        HashSet<string> canExit = blockMap.Values.Where(block => block.Successors.Count == 0)
             .Select(block => block.Id).ToHashSet(StringComparer.Ordinal);
         foreach (string terminal in canExit) pending.Enqueue(terminal);
         while (pending.Count != 0)
@@ -274,12 +275,12 @@ public static class HwMemoryRegionAnalyzerV1
             return new([], [], new Dictionary<string, string>(), new Dictionary<string, string>(), diagnostics);
         }
 
-        var backEdges = FindBackEdges(blockMap, entryBlockId!);
-        var loopHeaders = backEdges.Select(edge => edge.Header).ToHashSet(StringComparer.Ordinal);
-        var indegree = blockMap.ToDictionary(pair => pair.Key, pair =>
+        HashSet<(string Latch, string Header)> backEdges = FindBackEdges(blockMap, entryBlockId!);
+        HashSet<string> loopHeaders = backEdges.Select(edge => edge.Header).ToHashSet(StringComparer.Ordinal);
+        Dictionary<string, int> indegree = blockMap.ToDictionary(pair => pair.Key, pair =>
             pair.Value.Predecessors.Count(pred => !backEdges.Contains((pred, pair.Key))), StringComparer.Ordinal);
-        var ready = new SortedSet<string>(StringComparer.Ordinal) { entryBlockId! };
-        var order = new List<string>();
+        SortedSet<string> ready = new SortedSet<string>(StringComparer.Ordinal) { entryBlockId! };
+        List<string> order = new List<string>();
         while (ready.Count != 0)
         {
             string id = ready.Min!;
@@ -295,20 +296,20 @@ public static class HwMemoryRegionAnalyzerV1
         }
 
         const string initialVersion = "mem_v0";
-        var allAccesses = blockMap.Values.SelectMany(block => block.Accesses)
+        Dictionary<string, HwMemoryAccessV1> allAccesses = blockMap.Values.SelectMany(block => block.Accesses)
             .ToDictionary(access => access.Id, StringComparer.Ordinal);
         // Bind versions in forward order. A loop header owns its phi before any
         // latch is processed. Fill incoming versions from actual exits afterwards.
         Dictionary<string, string> entries = new(StringComparer.Ordinal);
         Dictionary<string, string> exits = new(StringComparer.Ordinal);
-        var orderedAccesses = blockMap.ToDictionary(pair => pair.Key,
+        Dictionary<string, HwMemoryAccessV1[]> orderedAccesses = blockMap.ToDictionary(pair => pair.Key,
             pair => pair.Value.Accesses.OrderBy(access => access.SequenceOrder).ToArray(), StringComparer.Ordinal);
         foreach (string id in order)
         {
             string version = id == entryBlockId ? initialVersion : loopHeaders.Contains(id) ? "mem_phi_" + id :
                 JoinVersions(blockMap[id], exits, "mem_phi_" + id);
             entries.Add(id, version);
-            var last = orderedAccesses[id].LastOrDefault(access => access.Kind == HwMemoryAccessKind.Write);
+            HwMemoryAccessV1? last = orderedAccesses[id].LastOrDefault(access => access.Kind == HwMemoryAccessKind.Write);
             exits.Add(id, last is null ? version : "mem_write_" + last.Id);
         }
         List<HwMemoryVersionPhiV1> phis = [];
@@ -341,8 +342,8 @@ public static class HwMemoryRegionAnalyzerV1
                     {
                         if (!access.IsPossibleRange)
                         {
-                            var killedWrites = writes.Where(id => MustOverwrite(access, allAccesses[id], viewMap)).ToArray();
-                            var killedReads = reads.Where(id => MustOverwrite(access, allAccesses[id], viewMap)).ToArray();
+                            string[] killedWrites = writes.Where(id => MustOverwrite(access, allAccesses[id], viewMap)).ToArray();
+                            string[] killedReads = reads.Where(id => MustOverwrite(access, allAccesses[id], viewMap)).ToArray();
                             writes.ExceptWith(killedWrites);
                             reads.ExceptWith(killedReads);
                         }
@@ -389,7 +390,7 @@ public static class HwMemoryRegionAnalyzerV1
             foreach (HwMemoryAccessV1 access in orderedAccesses[blockId])
             {
                 string before = current;
-                var dependencies = new HashSet<string>(StringComparer.Ordinal);
+                HashSet<string> dependencies = new HashSet<string>(StringComparer.Ordinal);
                 IEnumerable<string> priorEffects = access.Kind == HwMemoryAccessKind.Read
                     ? reachingWrites
                     : reachingWrites.Concat(reachingReads);
@@ -399,7 +400,7 @@ public static class HwMemoryRegionAnalyzerV1
                     if (!MayOverlap(access, prior, viewMap)) continue;
                     dependencies.Add(priorId);
                 }
-                var predecessors = Array.AsReadOnly(dependencies.Order(StringComparer.Ordinal).ToArray());
+                ReadOnlyCollection<string> predecessors = Array.AsReadOnly(dependencies.Order(StringComparer.Ordinal).ToArray());
                 string? observed = access.Kind == HwMemoryAccessKind.Read ? before : null;
                 if (access.Kind == HwMemoryAccessKind.Write)
                 {
@@ -409,7 +410,7 @@ public static class HwMemoryRegionAnalyzerV1
                     if (!access.IsPossibleRange)
                         foreach (string id in predecessors)
                         {
-                            var prior = allAccesses[id];
+                            HwMemoryAccessV1 prior = allAccesses[id];
                             if (!MustOverwrite(access, prior, viewMap)) continue;
                             (prior.Kind == HwMemoryAccessKind.Write ? reachingWrites : reachingReads).Remove(id);
                         }
@@ -462,7 +463,7 @@ public static class HwMemoryRegionAnalyzerV1
                 }
             } while (changed);
             HashSet<(string Latch, string Header)> backEdges = [];
-            foreach (var pair in graph)
+            foreach (KeyValuePair<string, HwMemoryEffectBlockV1> pair in graph)
                 foreach (string successor in pair.Value.Successors)
                     if (dom[pair.Key].Contains(successor)) backEdges.Add((pair.Key, successor));
             return backEdges;

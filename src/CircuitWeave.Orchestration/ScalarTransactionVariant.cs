@@ -42,10 +42,10 @@ internal static class ScalarTransactionVariant
             constraints.OutputResetBits.Any(ch => ch is not ('0' or '1')))
             return Refuse("Clock, reset, enable and result reset bindings must be distinct and type exact.");
 
-        var names = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var port in input.Ports)
+        HashSet<string> names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (HwPortContract port in input.Ports)
             if (!names.Add(port.Name)) return Refuse("Scalar BIR contains duplicate port names.");
-        foreach (var node in input.Nodes)
+        foreach (HwNode node in input.Nodes)
             if (!names.Add(node.Id)) return Refuse("Scalar BIR contains duplicate signal names.");
         if (fsm)
         {
@@ -61,9 +61,9 @@ internal static class ScalarTransactionVariant
             return Refuse("Scalar BIR collides with the temporal result register.");
 
         token.ThrowIfCancellationRequested();
-        var bit = new HwBitVectorType(1);
-        var reset = new HwResetContract(constraints.ResetPort, HwResetKind.Synchronous, HwResetPolarity.ActiveHigh, "");
-        var ports = new List<HwPortContract>
+        HwBitVectorType bit = new HwBitVectorType(1);
+        HwResetContract reset = new HwResetContract(constraints.ResetPort, HwResetKind.Synchronous, HwResetPolarity.ActiveHigh, "");
+        List<HwPortContract> ports = new List<HwPortContract>
         {
             new(constraints.ClockPort, HwPortDirection.Input, bit, HwSignalKind.Clock),
             new(constraints.ResetPort, HwPortDirection.Input, bit, HwSignalKind.Reset),
@@ -72,7 +72,7 @@ internal static class ScalarTransactionVariant
         ports.AddRange(input.Ports.Where(p => p.Direction == HwPortDirection.Input));
         ports.Add(output with { ClockDomain = constraints.ClockPort });
         if (fsm) ports.Add(new(HwClockedProfiles.ValidOutput, HwPortDirection.Output, bit, ClockDomain: constraints.ClockPort));
-        var nodes = new List<HwNode>(input.Nodes.Count + 20);
+        List<HwNode> nodes = new List<HwNode>(input.Nodes.Count + 20);
         string nextId = "cw_result";
         string mappedResult = drive.Value;
         if (fsm)
@@ -98,9 +98,9 @@ internal static class ScalarTransactionVariant
 
             // Capture every scalar argument while idle. Substitution rewrites the same
             // source combinational graph, preserving data dependencies through stalls.
-            var substitutions = new Dictionary<string, string>(StringComparer.Ordinal);
+            Dictionary<string, string> substitutions = new Dictionary<string, string>(StringComparer.Ordinal);
             int argument = 0;
-            foreach (var port in input.Ports.Where(p => p.Direction == HwPortDirection.Input && p.Kind == HwSignalKind.Data))
+            foreach (HwPortContract? port in input.Ports.Where(p => p.Direction == HwPortDirection.Input && p.Kind == HwSignalKind.Data))
             {
                 token.ThrowIfCancellationRequested();
                 string sample = $"cw_arg_{argument++}";
@@ -111,7 +111,7 @@ internal static class ScalarTransactionVariant
                     reset with { Value = new string('0', port.Type.Width) }, input.Origin, HwRegisterEnablePolicy.ResetDominatesHold));
             }
             string Map(string id) => substitutions.GetValueOrDefault(id, id);
-            foreach (var node in input.Nodes)
+            foreach (HwNode node in input.Nodes)
             {
                 token.ThrowIfCancellationRequested();
                 if (node is HwOutputDriveNode) continue;
@@ -133,7 +133,7 @@ internal static class ScalarTransactionVariant
         }
         else
         {
-            foreach (var node in input.Nodes)
+            foreach (HwNode node in input.Nodes)
             {
                 token.ThrowIfCancellationRequested();
                 if (node is HwOutputDriveNode) continue;
@@ -153,12 +153,12 @@ internal static class ScalarTransactionVariant
             nodes.Add(new HwOutputDriveNode("tx_result_drive", output.Name, "tx_result", input.Origin));
         }
 
-        var timing = new HwTimingContract(fsm ? 3 : 1, fsm ? 3 : 1, constraints.ClockPort);
-        var contract = new HwHardwareContract(sourceContract.SemanticId, HwModuleKind.Clocked, ports,
+        HwTimingContract timing = new HwTimingContract(fsm ? 3 : 1, fsm ? 3 : 1, constraints.ClockPort);
+        HwHardwareContract contract = new HwHardwareContract(sourceContract.SemanticId, HwModuleKind.Clocked, ports,
             timing, reset, Overflow: HwOverflowMode.Wrap, Faults: HwFaultSemantics.None);
-        var module = new HwModule(moduleName, moduleName, ports, nodes, [], contract, input.Origin,
+        HwModule module = new HwModule(moduleName, moduleName, ports, nodes, [], contract, input.Origin,
             ClockDomains: [new HwClockDomain(constraints.ClockPort, HwClockEdge.Rising, constraints.ResetPort)]);
-        var design = new HwDesign("hwir/v0.1", moduleName, [module],
+        HwDesign design = new HwDesign("hwir/v0.1", moduleName, [module],
             source.Toolchain with { HardwareLanguageProfile = fsm ? HwClockedProfiles.TransactionFsm : HwClockedProfiles.PerRegisterReset }, []);
         return new FailClosedHardwareIrValidator().Validate(design, token);
     }

@@ -65,11 +65,11 @@ internal sealed class RoslynBehavioralLoopBuilder(int maxInstructions = 256, int
                 return Refuse("Loop declaration does not resolve to the exact supplied method symbol.");
             string source = syntax.SyntaxTree.GetText(cancellationToken).ToString();
             string digest = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(source)));
-            var instructions = new List<BehavioralInstruction>();
-            var locals = new Dictionary<ILocalSymbol, string>(SymbolEqualityComparer.Default);
-            var arguments = new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default);
+            List<BehavioralInstruction> instructions = new List<BehavioralInstruction>();
+            Dictionary<ILocalSymbol, string> locals = new Dictionary<ILocalSymbol, string>(SymbolEqualityComparer.Default);
+            Dictionary<IParameterSymbol, string> arguments = new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default);
             int expansionCount = 0;
-            var ports = method.Parameters.Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
+            HashSet<string> ports = method.Parameters.Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
             string Fresh()
             {
                 string id = "v" + instructions.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -93,7 +93,7 @@ internal sealed class RoslynBehavioralLoopBuilder(int maxInstructions = 256, int
                 if (++expansionCount > maxInstructions)
                     throw new BehavioralExpressionRefusalException("Unrolled loop helper expansion exceeds the BIR budget.");
             }
-            var lowerer = new BehavioralScalarExpressionLowerer(Emit, locals, arguments, cancellationToken,
+            BehavioralScalarExpressionLowerer lowerer = new BehavioralScalarExpressionLowerer(Emit, locals, arguments, cancellationToken,
                 ownedExpressions: ownedExpressions, chargeExpansion: ChargeExpansion);
             string Lower(IOperation operation) => lowerer.Lower(operation);
             string Constant(int value, ILocalSymbol inductionLocal, IOperation origin)
@@ -109,12 +109,12 @@ internal sealed class RoslynBehavioralLoopBuilder(int maxInstructions = 256, int
                 for (int iteration = 0; iteration < iterationCount; iteration++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    var values = new Dictionary<ILocalSymbol, string>(locals, SymbolEqualityComparer.Default)
+                    Dictionary<ILocalSymbol, string> values = new Dictionary<ILocalSymbol, string>(locals, SymbolEqualityComparer.Default)
                     {
                         [induction!] = Constant(increment!.Kind == OperationKind.Decrement
                             ? iterationCount - iteration : iteration, induction!, loop!)
                     };
-                    var iterationLowerer = new BehavioralScalarExpressionLowerer(Emit, values, arguments,
+                    BehavioralScalarExpressionLowerer iterationLowerer = new BehavioralScalarExpressionLowerer(Emit, values, arguments,
                         cancellationToken, ownedExpressions: ownedExpressions, chargeExpansion: ChargeExpansion);
                     locals[accumulator!] = iterationLowerer.Lower(update!.Value);
                 }
@@ -134,12 +134,12 @@ internal sealed class RoslynBehavioralLoopBuilder(int maxInstructions = 256, int
             for (int iteration = 0; iteration < twoIterationCount; iteration++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var values = new Dictionary<ILocalSymbol, string>(locals, SymbolEqualityComparer.Default)
+                Dictionary<ILocalSymbol, string> values = new Dictionary<ILocalSymbol, string>(locals, SymbolEqualityComparer.Default)
                 {
                     [twoInduction!] = Constant(twoIncrement!.Kind == OperationKind.Decrement
                         ? twoIterationCount - iteration : iteration, twoInduction!, twoLoop!)
                 };
-                var iterationLowerer = new BehavioralScalarExpressionLowerer(Emit, values, arguments,
+                BehavioralScalarExpressionLowerer iterationLowerer = new BehavioralScalarExpressionLowerer(Emit, values, arguments,
                     cancellationToken, ownedExpressions: ownedExpressions, chargeExpansion: ChargeExpansion);
                 string firstNext = iterationLowerer.Lower(firstUpdate!.Value);
                 locals[firstAccumulator!] = firstNext;

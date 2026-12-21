@@ -59,7 +59,7 @@ public readonly record struct RamStagedPolicy(RamMemoryPortPolicy? Ports, RamReg
             return new RamStagedPolicy(new(selection[6] - '0'), RamRegisteredOperations.None, add, mul);
         }
         if (selection is null || !selection.StartsWith("v1-", StringComparison.Ordinal)) return null;
-        var tail = selection[3..];
+        string tail = selection[3..];
         RamMemoryPortPolicy? ports = null;
         if (tail.Length >= 4 && tail.StartsWith("r1w", StringComparison.Ordinal) && tail[3] is >= '1' and <= '4')
         {
@@ -68,7 +68,7 @@ public readonly record struct RamStagedPolicy(RamMemoryPortPolicy? Ports, RamReg
             if (tail[4] != '+') return null;
             tail = tail[5..];
         }
-        var ops = tail switch
+        RamRegisteredOperations ops = tail switch
         {
             "reg-add" => RamRegisteredOperations.Add, "reg-sub" => RamRegisteredOperations.Subtract,
             "reg-mul" => RamRegisteredOperations.Multiply, "reg-add,mul" => RamRegisteredOperations.AddAndMultiply,
@@ -106,24 +106,24 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
         if (Policy is not { WritePorts: >= 1 and <= 4 } || Accesses.IsDefault ||
             Dependencies.IsDefault || Accesses.Length > 512 || Dependencies.Length > 16384 ||
             readCycles.Length < 2 || phaseCalendars.Length != readCycles.Length) return false;
-        var regions = new Dictionary<int, string>();
-        var nextRead = new Dictionary<(int Phase, int Bank), int>();
-        var writes = new Dictionary<(int Phase, int Bank), int>();
+        Dictionary<int, string> regions = new Dictionary<int, string>();
+        Dictionary<(int Phase, int Bank), int> nextRead = new Dictionary<(int Phase, int Bank), int>();
+        Dictionary<(int Phase, int Bank), int> writes = new Dictionary<(int Phase, int Bank), int>();
         int phase = 0, order = -1;
-        foreach (var access in Accesses)
+        foreach (RamScheduledMemoryAccess? access in Accesses)
         {
             if (access is null || access.Phase < 1 || access.Phase >= readCycles.Length ||
                 access.Bank < 0 || access.Lane < 0 || access.Lane >= Policy.WritePorts ||
                 access.Cycle is < 0 or >= RamAllocationPlan.MaximumPhysicalPhases || access.Order < 0 || access.Phase < phase ||
                 access.Phase == phase && access.Order <= order || string.IsNullOrWhiteSpace(access.Region) ||
                 string.IsNullOrWhiteSpace(access.Address) || string.IsNullOrWhiteSpace(access.Data)) return false;
-            var ports = phaseCalendars[access.Phase] ??= new FunctionalUnitReservation.Calendar();
+            FunctionalUnitReservation.Calendar ports = phaseCalendars[access.Phase] ??= new FunctionalUnitReservation.Calendar();
             bool read = access.OutputVersion is null;
             string resourceId = (read ? "read/" : "write/") + access.Region;
             int capacity = read ? 1 : Policy.WritePorts;
-            var binding = new FunctionalUnitReservation(resourceId,
+            FunctionalUnitReservation binding = new FunctionalUnitReservation(resourceId,
                 capacity, access.Lane, read ? 1 : 0, 1, 1, null);
-            var descriptor = new ResourceDescriptor(resourceId,
+            ResourceDescriptor descriptor = new ResourceDescriptor(resourceId,
                 read ? ResourceKind.MemoryReadPort : ResourceKind.MemoryWritePort,
                 ResourceTimeDomain.EnabledCycles, $"bank:{access.Bank}:{access.Region}", capacity);
             if (!ports.TryReserve(binding, descriptor, access.Cycle, out _)) return false;
@@ -132,14 +132,14 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
             if (!regions.TryAdd(access.Bank, access.Region) && regions[access.Bank] != access.Region) return false;
             if (access.OutputVersion is null)
             {
-                var key = (phase, access.Bank);
+                (int phase, int Bank) key = (phase, access.Bank);
                 if (access.Lane != 0 || access.Cycle < nextRead.GetValueOrDefault(key)) return false;
                 nextRead[key] = binding.ReadyCycle(access.Cycle);
                 readCycles[phase] = Math.Max(readCycles[phase], nextRead[key]);
             }
             else
             {
-                var key = (phase, access.Bank);
+                (int phase, int Bank) key = (phase, access.Bank);
                 if (access.Lane != writes.GetValueOrDefault(key)) return false;
                 writes[key] = access.Lane + 1;
             }
@@ -148,13 +148,13 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
         // The planner emits (from, to, same-iteration before carried).
         // Reject duplicate or reordered edges even before the full CFG replay.
         (int From, int To, bool Carried) previous = (-1, -1, false);
-        foreach (var edge in Dependencies)
+        foreach (RamMemoryDependency? edge in Dependencies)
         {
             if (edge is null || (uint)edge.From >= Accesses.Length || (uint)edge.To >= Accesses.Length ||
                 previous.CompareTo((edge.From, edge.To, edge.AcrossIteration)) >= 0) return false;
             previous = (edge.From, edge.To, edge.AcrossIteration);
-            var from = Accesses[edge.From];
-            var to = Accesses[edge.To];
+            RamScheduledMemoryAccess from = Accesses[edge.From];
+            RamScheduledMemoryAccess to = Accesses[edge.To];
             if (from.Bank != to.Bank || from.OutputVersion is null && to.OutputVersion is null ||
                 !edge.AcrossIteration && from.Phase == to.Phase && from.Order >= to.Order ||
                 edge.Hazard != Hazard(from, to)) return false;
@@ -183,10 +183,10 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
             CancellationToken token, Action<int, int, FunctionalUnitReservation.Calendar>? reserveUnits)
         {
             token.ThrowIfCancellationRequested();
-            var accesses = AllocateAccesses(policy, banks, loop, token, units, reserveUnits);
+            ImmutableArray<RamScheduledMemoryAccess> accesses = AllocateAccesses(policy, banks, loop, token, units, reserveUnits);
             // DeriveDependencies depends only on stable bank, phase, source order,
             // read/write kind and CFG. AllocateAccesses preserves that order.
-            var edges = ImmutableInterlocked.InterlockedCompareExchange(ref dependencies, default, default);
+            ImmutableArray<RamMemoryDependency> edges = ImmutableInterlocked.InterlockedCompareExchange(ref dependencies, default, default);
             if (edges.IsDefault)
             {
                 edges = DeriveDependencies(accesses, loop, token);
@@ -211,20 +211,20 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
         // This keeps malformed producer references and oversized snapshots from
         // consuming allocator work or changing the canonical emitted order.
         int accessCount = 0;
-        var demand = new Dictionary<(int Phase, int Bank), int>();
-        var sourceOrders = new HashSet<(int Phase, int Order)>();
-        var readOrders = new HashSet<(int Phase, int Order)>();
-        foreach (var bank in banks)
+        Dictionary<(int Phase, int Bank), int> demand = new Dictionary<(int Phase, int Bank), int>();
+        HashSet<(int Phase, int Order)> sourceOrders = new HashSet<(int Phase, int Order)>();
+        HashSet<(int Phase, int Order)> readOrders = new HashSet<(int Phase, int Order)>();
+        foreach (RamBankLayout bank in banks)
         {
             if (bank.Accesses.IsDefault) throw new InvalidDataException("RAM bank accesses are missing.");
             accessCount = checked(accessCount + bank.Accesses.Length);
             if (accessCount > 512) throw new InvalidDataException("RAM port schedule exceeds the access limit.");
-            var witness = loop.Banks[bank.Ordinal];
+            RamLoopBank? witness = loop.Banks[bank.Ordinal];
             if (witness is null || witness.Target != bank.Target ||
                 bank.Accesses.Count(a => a is not null && !a.IsWrite) != witness.ReadCount ||
                 bank.Accesses.Count(a => a is not null && a.IsWrite) != witness.WriteCount)
                 throw new InvalidDataException("RAM bank accesses differ from the loop witness.");
-            foreach (var access in bank.Accesses)
+            foreach (RamBankAccess? access in bank.Accesses)
             {
                 token.ThrowIfCancellationRequested();
                 if (access is null || access.Phase < 1 || access.Phase > loop.Phases.Length || access.Order < 0 ||
@@ -235,13 +235,13 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
                 if (!access.IsWrite) readOrders.Add((access.Phase, access.Order));
                 else
                 {
-                    var key = (access.Phase, bank.Ordinal);
+                    (int Phase, int Ordinal) key = (access.Phase, bank.Ordinal);
                     demand[key] = demand.GetValueOrDefault(key) + 1;
                 }
             }
         }
-        foreach (var bank in banks)
-            foreach (var access in bank.Accesses)
+        foreach (RamBankLayout bank in banks)
+            foreach (RamBankAccess access in bank.Accesses)
             {
                 token.ThrowIfCancellationRequested();
                 if (!access.RequiredReadOrders.IsDefault &&
@@ -250,29 +250,29 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
             }
         // All writes to one bank in a phase commit together. Their lane demand
         // is known before placing a single read or reserving any functional unit.
-        foreach (var ((phase, bank), count) in demand.OrderBy(x => x.Key.Phase).ThenBy(x => x.Key.Bank))
+        foreach (((int phase, int bank), int count) in demand.OrderBy(x => x.Key.Phase).ThenBy(x => x.Key.Bank))
             if (count > policy.WritePorts)
                 throw new RamCapacityUnavailableException($"Bank {bank}, phase {phase} needs more atomic write lanes.")
                 {
                     AtomicWriteDemand = new(bank, phase, count, policy.WritePorts)
                 };
-        var rows = ImmutableArray.CreateBuilder<RamScheduledMemoryAccess>(accessCount);
+        ImmutableArray<RamScheduledMemoryAccess>.Builder rows = ImmutableArray.CreateBuilder<RamScheduledMemoryAccess>(accessCount);
         // One next-free cycle per independent backing region. A producer in
         // another bank delays issue only when its registered data is required.
-        var accessesByPhase = banks.SelectMany(b => b.Accesses.Select(a => (Bank: b, Access: a)))
+        ILookup<int, (RamBankLayout Bank, RamBankAccess Access)> accessesByPhase = banks.SelectMany(b => b.Accesses.Select(a => (Bank: b, Access: a)))
             .OrderBy(x => x.Access.Order).ToLookup(x => x.Access.Phase);
         // A phase without memory accesses can still issue functional units.
         // Give every phase its own shared calendar, including those phases.
         for (int phase = 1; phase <= loop.Phases.Length; phase++)
         {
             token.ThrowIfCancellationRequested();
-            var group = accessesByPhase[phase];
-            var calendar = new FunctionalUnitReservation.Calendar();
-            var free = new int[banks.Length];
+            IEnumerable<(RamBankLayout Bank, RamBankAccess Access)> group = accessesByPhase[phase];
+            FunctionalUnitReservation.Calendar calendar = new FunctionalUnitReservation.Calendar();
+            int[] free = new int[banks.Length];
             int allReadsReady = 0;
-            var ready = new Dictionary<int, int>();
+            Dictionary<int, int> ready = new Dictionary<int, int>();
             int first = rows.Count;
-            foreach (var (bank, a) in group)
+            foreach ((RamBankLayout? bank, RamBankAccess? a) in group)
             {
                 token.ThrowIfCancellationRequested();
                 int lane = 0;
@@ -287,8 +287,8 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
                 if (!a.IsWrite)
                 {
                     string resourceId = "read/" + bank.BackingRegion;
-                    var port = new FunctionalUnitReservation(resourceId, 1, 0, 1, 1, 1, null);
-                    var descriptor = new ResourceDescriptor(resourceId, ResourceKind.MemoryReadPort,
+                    FunctionalUnitReservation port = new FunctionalUnitReservation(resourceId, 1, 0, 1, 1, 1, null);
+                    ResourceDescriptor descriptor = new ResourceDescriptor(resourceId, ResourceKind.MemoryReadPort,
                         ResourceTimeDomain.EnabledCycles, $"bank:{bank.Ordinal}:{bank.BackingRegion}", 1);
                     // Preserve program order even if a previous read waited on another bank.
                     int earliest = Math.Max(issue, free[bank.Ordinal]);
@@ -310,11 +310,11 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
             reserveUnits?.Invoke(phase, allReadsReady, calendar);
             for (int i = first; i < rows.Count; i++)
             {
-                var write = rows[i];
+                RamScheduledMemoryAccess write = rows[i];
                 if (!write.OutputVersion.HasValue) continue;
                 string resourceId = "write/" + write.Region;
-                var port = new FunctionalUnitReservation(resourceId, policy.WritePorts, 0, 0, 1, 1, null);
-                var descriptor = new ResourceDescriptor(resourceId, ResourceKind.MemoryWritePort,
+                FunctionalUnitReservation port = new FunctionalUnitReservation(resourceId, policy.WritePorts, 0, 0, 1, 1, null);
+                ResourceDescriptor descriptor = new ResourceDescriptor(resourceId, ResourceKind.MemoryWritePort,
                     ResourceTimeDomain.EnabledCycles, $"bank:{write.Bank}:{write.Region}", policy.WritePorts);
                 if (!calendar.TryPlace(port, descriptor, commit, commit, token, out _, out int lane))
                     throw new InvalidDataException("Atomic write calendar differs from the admitted bank demand.");
@@ -342,25 +342,25 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
     private static ImmutableArray<RamMemoryDependency> DeriveDependencies(
         ImmutableArray<RamScheduledMemoryAccess> rows, RamLoopBound loop, CancellationToken token)
     {
-        var phases = new Dictionary<string, RamControlPhase>(StringComparer.Ordinal);
-        foreach (var phase in loop.Phases)
+        Dictionary<string, RamControlPhase> phases = new Dictionary<string, RamControlPhase>(StringComparer.Ordinal);
+        foreach (RamControlPhase? phase in loop.Phases)
             if (phase is null || phase.Phase != phases.Count + 1 || string.IsNullOrEmpty(phase.Block) ||
                 !phases.TryAdd(phase.Block, phase))
                 throw new InvalidDataException("Ambiguous RAM control phase.");
         if (!loop.HasCanonicalLoop()) throw new InvalidDataException("Invalid RAM loop topology.");
-        var latches = loop.AllLoops().SelectMany(h => h.Latches.Select(id => (id, h.Header))).ToHashSet();
-        var paths = new HashSet<(int From, int To, bool Carried)>();
-        foreach (var start in loop.Phases)
+        HashSet<(string id, string Header)> latches = loop.AllLoops().SelectMany(h => h.Latches.Select(id => (id, h.Header))).ToHashSet();
+        HashSet<(int From, int To, bool Carried)> paths = new HashSet<(int From, int To, bool Carried)>();
+        foreach (RamControlPhase start in loop.Phases)
         {
-            var queue = new Queue<(RamControlPhase Phase, bool Carried)>();
+            Queue<(RamControlPhase Phase, bool Carried)> queue = new Queue<(RamControlPhase Phase, bool Carried)>();
             queue.Enqueue((start, false));
-            while (queue.TryDequeue(out var item))
+            while (queue.TryDequeue(out (RamControlPhase Phase, bool Carried) item))
             {
                 token.ThrowIfCancellationRequested();
                 foreach (string? successor in new[] { item.Phase.TrueTarget, item.Phase.FalseTarget })
                 {
                     if (successor is null) continue;
-                    if (!phases.TryGetValue(successor, out var target)) throw new InvalidDataException("Missing RAM successor.");
+                    if (!phases.TryGetValue(successor, out RamControlPhase? target)) throw new InvalidDataException("Missing RAM successor.");
                     bool carried = item.Carried || latches.Contains((item.Phase.Block, successor));
                     if (paths.Add((start.Phase, target.Phase, carried))) queue.Enqueue((target, carried));
                 }
@@ -368,18 +368,18 @@ public sealed record RamMemorySchedule(RamMemoryPortPolicy Policy,
         }
         // Preserve the canonical (from, to) order. A read only conflicts with
         // writes to its own bank, including on loop-carried paths.
-        var byBank = Enumerable.Range(0, rows.Length).ToLookup(i => rows[i].Bank);
-        var writesByBank = Enumerable.Range(0, rows.Length).Where(i => rows[i].OutputVersion.HasValue)
+        ILookup<int, int> byBank = Enumerable.Range(0, rows.Length).ToLookup(i => rows[i].Bank);
+        ILookup<int, int> writesByBank = Enumerable.Range(0, rows.Length).Where(i => rows[i].OutputVersion.HasValue)
             .ToLookup(i => rows[i].Bank);
-        var dependencies = ImmutableArray.CreateBuilder<RamMemoryDependency>();
+        ImmutableArray<RamMemoryDependency>.Builder dependencies = ImmutableArray.CreateBuilder<RamMemoryDependency>();
         for (int i = 0; i < rows.Length; i++)
         {
             token.ThrowIfCancellationRequested();
-            var x = rows[i];
+            RamScheduledMemoryAccess x = rows[i];
             foreach (int j in (x.OutputVersion is null ? writesByBank : byBank)[x.Bank])
             {
-                var y = rows[j];
-                var hazard = Hazard(x, y);
+                RamScheduledMemoryAccess y = rows[j];
+                RamMemoryHazard hazard = Hazard(x, y);
                 if (x.Phase == y.Phase ? x.Order < y.Order : paths.Contains((x.Phase, y.Phase, false)))
                     dependencies.Add(new(i, j, hazard, false));
                 if (paths.Contains((x.Phase, y.Phase, true))) dependencies.Add(new(i, j, hazard, true));

@@ -161,7 +161,7 @@ public static class BridgeSidecarImportV1
         if (docs.GetArrayLength() == 0 || roots.GetArrayLength() == 0)
             Refuse("CWINT0205", "Missing source documents or executable roots.");
         long total = 0;
-        var paths = new HashSet<string>(Paths);
+        HashSet<string> paths = new HashSet<string>(Paths);
         foreach (JsonElement d in docs.EnumerateArray())
         {
             Exact(d, "VirtualPath", "Sha256", "Utf8Bytes");
@@ -175,7 +175,7 @@ public static class BridgeSidecarImportV1
         HashSet<int> owned = Indices(body, refs.GetArrayLength());
         HashSet<int> meta = Indices(metadata, refs.GetArrayLength());
         if (owned.Overlaps(meta)) Refuse("CWINT0205", "Overlapping body/metadata references.");
-        var imageHashes = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> imageHashes = new HashSet<string>(StringComparer.Ordinal);
         int i = 0;
         foreach (JsonElement r in refs.EnumerateArray())
         {
@@ -190,7 +190,7 @@ public static class BridgeSidecarImportV1
             i++;
         }
         if (total > 67108864) Refuse("CWINT0205", "Aggregate source size budget exceeded.");
-        var rootKeys = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> rootKeys = new HashSet<string>(StringComparer.Ordinal);
         foreach (JsonElement r in roots.EnumerateArray())
         {
             Exact(r, "TypeName", "MethodName", "MetadataToken", "TypeArguments", "MethodArguments");
@@ -244,7 +244,7 @@ public static class BridgeSidecarImportV1
 
     private static HashSet<int> Indices(JsonElement items, int count)
     {
-        var result = new HashSet<int>();
+        HashSet<int> result = new HashSet<int>();
         foreach (JsonElement x in items.EnumerateArray())
             if (x.ValueKind != JsonValueKind.Number ||
                 !x.TryGetInt32(out int i) || i < 0 || i >= count || !result.Add(i))
@@ -272,7 +272,7 @@ public static class BridgeSidecarImportV1
     {
         if (item.ValueKind == JsonValueKind.Object)
         {
-            var fields = new HashSet<string>(StringComparer.Ordinal);
+            HashSet<string> fields = new HashSet<string>(StringComparer.Ordinal);
             foreach (JsonProperty p in item.EnumerateObject())
                 if (!fields.Add(p.Name)) Refuse("CWINT0205", "Duplicate JSON property: " + p.Name);
                 else CheckDuplicateProperties(p.Value);
@@ -341,7 +341,7 @@ public static class BridgeSidecarImportV1
             p is not null; p = p.Parent)
             if (p.Exists && (p.Attributes & FileAttributes.ReparsePoint) != 0)
                 Refuse("CWINT0206", "Symlinked import directory or ancestor unsupported.");
-        var info = new FileInfo(full);
+        FileInfo info = new FileInfo(full);
         if ((info.Attributes & FileAttributes.ReparsePoint) != 0)
             Refuse("CWINT0206", "Symlinked import file unsupported.");
         if (info.Length is < 1 || info.Length > max)
@@ -351,10 +351,10 @@ public static class BridgeSidecarImportV1
 
     private static byte[] ReadBounded(string path, int max)
     {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         if (stream.Length is < 1 || stream.Length > max)
             Refuse("CWINT0205", "Import file exceeds byte limit.");
-        using var copy = new MemoryStream();
+        using MemoryStream copy = new MemoryStream();
         stream.CopyTo(copy);
         if (copy.Length > max) Refuse("CWINT0205", "Import grew beyond byte limit.");
         return copy.ToArray();
@@ -373,7 +373,7 @@ internal static class BridgeSidecarImportCli
         {
             if (args.Length != 10)
                 throw new BridgeImportRefusal("CWINT0202", "Required: bridge inspect --index --expected-revision --expected-sha256 --expected-snapshot.");
-            var options = new Dictionary<string, string>(StringComparer.Ordinal);
+            Dictionary<string, string> options = new Dictionary<string, string>(StringComparer.Ordinal);
             for (int i = 2; i < args.Length; i += 2)
                 if (args[i] is not ("--index" or "--expected-revision" or "--expected-sha256" or "--expected-snapshot") ||
                     !options.TryAdd(args[i], args[i + 1]))

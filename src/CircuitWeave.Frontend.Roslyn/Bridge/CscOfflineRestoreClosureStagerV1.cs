@@ -38,8 +38,8 @@ public static class CscOfflineRestoreClosureStagerV1
     {
         ArgumentNullException.ThrowIfNull(request);
         string? manifestHash = null;
-        var files = ImmutableArray.CreateBuilder<FilePin>();
-        var diagnostics = ImmutableArray.CreateBuilder<string>();
+        ImmutableArray<FilePin>.Builder files = ImmutableArray.CreateBuilder<FilePin>();
+        ImmutableArray<string>.Builder diagnostics = ImmutableArray.CreateBuilder<string>();
         bool sourceOk = false, destinationOk = false;
         string sdk = "Unknown";
         string? ownedDestination = null;
@@ -67,7 +67,7 @@ public static class CscOfflineRestoreClosureStagerV1
             ownedDestination = destinationRoot;
             destinationWasFresh = true;
 
-            var plan = new List<(FilePin Pin, string Source, string Destination)>();
+            List<(FilePin Pin, string Source, string Destination)> plan = new List<(FilePin Pin, string Source, string Destination)>();
             foreach (FilePin pin in manifest.Files)
             {
                 OrdinaryRoot(request.SourceRoot);
@@ -76,13 +76,13 @@ public static class CscOfflineRestoreClosureStagerV1
                 if (SameOrUnder(source, destinationRoot))
                     throw new InvalidDataException("Pinned source file is inside the destination tree.");
                 NoReparsePath(source, sourceRoot);
-                var info = new FileInfo(source);
+                FileInfo info = new FileInfo(source);
                 if (!info.Exists || (info.Attributes & FileAttributes.ReparsePoint) != 0 || info.Length != pin.Bytes || !FixedHex(HashFile(source), pin.Sha256))
                     throw new InvalidDataException("Source pin mismatch: " + pin.SourceRelativePath);
                 plan.Add((pin, source, destination));
             }
             sourceOk = true;
-            foreach (var item in plan)
+            foreach ((FilePin Pin, string Source, string Destination) item in plan)
             {
                 OrdinaryRoot(request.SandboxRoot);
                 NoReparsePath(item.Source, sourceRoot);
@@ -124,8 +124,8 @@ public static class CscOfflineRestoreClosureStagerV1
             m.Files.IsDefaultOrEmpty || m.Files.Length > MaximumFiles || m.TotalBytes is < 0 or > MaximumTotalBytes)
             throw new InvalidDataException("Manifest identity or bounds are invalid.");
         SafeRelative(m.NuGetPackagesRelativePath);
-        var src = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var dst = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> src = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> dst = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         long total = 0;
         foreach (FilePin f in m.Files)
         {
@@ -145,7 +145,7 @@ public static class CscOfflineRestoreClosureStagerV1
     private static void CheckDisjoint(HashSet<string> paths)
     {
         string[] ordered = paths.Order(StringComparer.OrdinalIgnoreCase).ToArray();
-        var terminals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> terminals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (string path in ordered)
         {
             string[] segments = path.Replace(Path.DirectorySeparatorChar, '/').Split('/');
@@ -222,8 +222,8 @@ public static class CscOfflineRestoreClosureStagerV1
     }
     private static void RejectDuplicateJsonProperties(ReadOnlySpan<byte> json)
     {
-        var stack = new Stack<HashSet<string>?>();
-        var reader = new Utf8JsonReader(json, new JsonReaderOptions { CommentHandling = JsonCommentHandling.Disallow, AllowTrailingCommas = false, MaxDepth = 64 });
+        Stack<HashSet<string>?> stack = new Stack<HashSet<string>?>();
+        Utf8JsonReader reader = new Utf8JsonReader(json, new JsonReaderOptions { CommentHandling = JsonCommentHandling.Disallow, AllowTrailingCommas = false, MaxDepth = 64 });
         while (reader.Read())
         {
             switch (reader.TokenType)

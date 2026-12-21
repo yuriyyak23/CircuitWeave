@@ -115,8 +115,8 @@ public sealed class FrozenSessionVerificationMaterialProvider(VerificationSessio
                 session.RtlRelativePaths.Count)
             throw new VerificationRefusal("HWV1007", "RTL file list missing, duplicate or oversized.");
 
-        var original = new List<VerificationFilePin>();
-        var frozen = new List<VerificationFilePin>();
+        List<VerificationFilePin> original = new List<VerificationFilePin>();
+        List<VerificationFilePin> frozen = new List<VerificationFilePin>();
         void Track(string file, string sha, bool isOriginal) =>
             (isOriginal ? original : frozen).Add(new VerificationFilePin(
                 Path.GetFullPath(file), sha));
@@ -164,7 +164,7 @@ public sealed class FrozenSessionVerificationMaterialProvider(VerificationSessio
         foreach (string digest in expectedClosure.Where(x => x != closure.PrimaryAssemblyDigest))
             Copy(session.ClosureFilesBySha256[digest], "closure/" + digest + ".bin", digest);
 
-        var rtl = new List<VerificationRtlFile>();
+        List<VerificationRtlFile> rtl = new List<VerificationRtlFile>();
         foreach (string relative in session.RtlRelativePaths.Order(StringComparer.Ordinal))
         {
             string full = ImmutableVerificationEvidence.ResolveConfined(rtlRoot, relative);
@@ -241,7 +241,7 @@ public sealed class FrozenSessionVerificationMaterialProvider(VerificationSessio
             if (ReadChecked(pin.AbsolutePath) != pin.Sha256)
                 throw new VerificationRefusal("HWV1009", "Session input changed during capture.");
 
-        var material = new VerificationMaterial
+        VerificationMaterial material = new VerificationMaterial
         {
             Manifest = frozenManifest,
             Resolutions = Array.AsReadOnly(frozenResolutions),

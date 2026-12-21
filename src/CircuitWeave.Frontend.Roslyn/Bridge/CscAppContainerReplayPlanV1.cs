@@ -157,15 +157,15 @@ public static class CscAppContainerReplayPlanV1
         if (!FixedHex(argvSha, command.ArgvSha256) || !FixedHex(argvSha, outputProfile.PrimaryArgvSha256))
             throw new InvalidDataException("Captured argv tokens differ from primary profile SHA-256 pins.");
 
-        var inputByOrdinal = candidate.Inputs.ToDictionary(input => input.TokenOrdinal);
-        var rebaseByOrdinal = ValidateRebases(request.AbsoluteInputRebases, inputByOrdinal);
+        Dictionary<int, CscCandidateInputResolverV1.ResolvedInput> inputByOrdinal = candidate.Inputs.ToDictionary(input => input.TokenOrdinal);
+        Dictionary<int, InputRebase> rebaseByOrdinal = ValidateRebases(request.AbsoluteInputRebases, inputByOrdinal);
         string rebaseManifestSha = ComputeAbsoluteInputRebaseManifestSha256(request.AbsoluteInputRebases);
         if (!FixedHex(rebaseManifestSha, request.ExpectedAbsoluteInputRebaseManifestSha256))
             throw new InvalidDataException("Absolute input rebase manifest differs from its external SHA-256 pin.");
-        var plannedFiles = ImmutableArray.CreateBuilder<PlannedWorkspaceFile>();
-        var plannedArguments = ImmutableArray.CreateBuilder<PlannedArgument>(tokens.Length);
-        var stagedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var seenInputOrdinals = new HashSet<int>();
+        ImmutableArray<PlannedWorkspaceFile>.Builder plannedFiles = ImmutableArray.CreateBuilder<PlannedWorkspaceFile>();
+        ImmutableArray<PlannedArgument>.Builder plannedArguments = ImmutableArray.CreateBuilder<PlannedArgument>(tokens.Length);
+        HashSet<string> stagedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        HashSet<int> seenInputOrdinals = new HashSet<int>();
 
         foreach (CscCandidateInputResolverV1.CommandToken token in tokens)
         {
@@ -227,7 +227,7 @@ public static class CscAppContainerReplayPlanV1
             ImmutableArray<OutputJunctionRequirement> outputJunctions,
             ImmutableArray<PlannedGeneratedOutput> generatedOutputs) = PlanOutputs(tokens, command,
                 outputProfile, generatedProfile, candidate, workspaceRelative, cwd);
-        var blockers = ImmutableArray.CreateBuilder<string>();
+        ImmutableArray<string>.Builder blockers = ImmutableArray.CreateBuilder<string>();
         if (PathEntryExists(request.ExactWorkingDirectoryAlias))
             blockers.Add("ExternalWorkingDirectoryAliasPathAlreadyExists:" + request.ExactWorkingDirectoryAlias);
         OutputJunctionRequirement outputRoot = outputJunctions.Single();
@@ -404,7 +404,7 @@ public static class CscAppContainerReplayPlanV1
     private static Dictionary<int, InputRebase> ValidateRebases(ImmutableArray<InputRebase> rows,
         Dictionary<int, CscCandidateInputResolverV1.ResolvedInput> inputByOrdinal)
     {
-        var result = new Dictionary<int, InputRebase>();
+        Dictionary<int, InputRebase> result = new Dictionary<int, InputRebase>();
         foreach (InputRebase row in rows)
         {
             if (row is null || row.TokenOrdinal < 0 || row.CoreRowOrdinal < 0 || row.Bytes < 0 ||
@@ -469,7 +469,7 @@ public static class CscAppContainerReplayPlanV1
         CscCapturedGeneratedOutputProfileV3.Profile generatedProfile,
         CscCandidateInputResolverV1.Result candidate, string workspaceRoot, string capturedCwd)
     {
-        var options = tokens.Where(token => token.Kind == "option")
+        OutputOption[] options = tokens.Where(token => token.Kind == "option")
             .Select(token => ParseOutputOption(token)).Where(value => value is not null)
             .Select(value => value!).ToArray();
         string Option(string name, bool required = true)
@@ -489,7 +489,7 @@ public static class CscAppContainerReplayPlanV1
         if (!PathEquals(Path.ChangeExtension(pe, ".pdb"), pdb))
             throw new InvalidDataException("Captured PE/PDB paths must be adjacent with the same base name.");
 
-        var roleCounts = profile.OutputRows.GroupBy(row => row.Role, StringComparer.Ordinal)
+        Dictionary<string, int> roleCounts = profile.OutputRows.GroupBy(row => row.Role, StringComparer.Ordinal)
             .ToDictionary(group => group.Key, group => group.Count(), StringComparer.Ordinal);
         foreach (string role in new[] { "compiler-pe", "compiler-pdb", "compiler-refout" })
             if (!roleCounts.TryGetValue(role, out int count) || count != 1)
@@ -529,7 +529,7 @@ public static class CscAppContainerReplayPlanV1
             !IsUnderWindows(command.GeneratorOutputDirectory, capturedCwd) ||
             PathEquals(command.GeneratorOutputDirectory, capturedCwd))
             throw new InvalidDataException("Captured generator output directory must be a strict descendant of captured CWD.");
-        var generatedOutputs = ImmutableArray.CreateBuilder<PlannedGeneratedOutput>(generatedProfile.GeneratedOutputs.Length);
+        ImmutableArray<PlannedGeneratedOutput>.Builder generatedOutputs = ImmutableArray.CreateBuilder<PlannedGeneratedOutput>(generatedProfile.GeneratedOutputs.Length);
         string capturedGeneratedDirectory = Path.GetFullPath(command.GeneratorOutputDirectory);
         string generatedRelativeRoot = SafeRelative(Path.GetRelativePath(capturedCwd, capturedGeneratedDirectory));
         for (int i = 0; i < generatedProfile.GeneratedOutputs.Length; i++)

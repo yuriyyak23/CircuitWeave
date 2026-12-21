@@ -16,8 +16,8 @@ internal sealed class HardwareBridgeStageRetention : IDisposable
     public static HardwareBridgeStageRetention? Open(IReadOnlyDictionary<string, string> options,
         string? stagePath, string requestSha256, string? capture, string? snapshot, string? graph, CancellationToken token)
     {
-        bool collect = options.TryGetValue("--bridge-collect", out var collectValue);
-        bool ledger = options.TryGetValue("--bridge-ledger-sha256", out var ledgerPin);
+        bool collect = options.TryGetValue("--bridge-collect", out string? collectValue);
+        bool ledger = options.TryGetValue("--bridge-ledger-sha256", out string? ledgerPin);
 #if !BRIDGE_PROJECT_PIN_V1
         if (ledger) throw new InvalidDataException("This Host lacks hardwarebridge/project-pin/v1.");
 #endif
@@ -162,18 +162,18 @@ internal sealed class HardwareBridgeStageRetention : IDisposable
         static bool Digest(string? value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigitLower);
         if (roots.GetArrayLength() > 256)
             throw new InvalidDataException("Bridge stage root budget exceeded.");
-        var seen = new HashSet<(string Stage, string Key)>();
-        foreach (var row in roots.EnumerateArray())
+        HashSet<(string Stage, string Key)> seen = new HashSet<(string Stage, string Key)>();
+        foreach (JsonElement row in roots.EnumerateArray())
         {
             token.ThrowIfCancellationRequested();
             if (row.ValueKind != JsonValueKind.Object || row.EnumerateObject().Count() != 4 ||
-                !row.TryGetProperty("stage", out var name) || name.ValueKind != JsonValueKind.String ||
+                !row.TryGetProperty("stage", out JsonElement name) || name.ValueKind != JsonValueKind.String ||
                 name.GetString() is not { Length: > 0 and <= 64 } stage ||
                 !stage.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '.') ||
-                !row.TryGetProperty("stageKeySha256", out var key) || key.ValueKind != JsonValueKind.String ||
+                !row.TryGetProperty("stageKeySha256", out JsonElement key) || key.ValueKind != JsonValueKind.String ||
                 !Digest(key.GetString()) || !seen.Add((stage, key.GetString()!)) ||
-                !row.TryGetProperty("artifactSha256", out var artifact) || artifact.ValueKind != JsonValueKind.String ||
-                !Digest(artifact.GetString()) || !row.TryGetProperty("workspaceOwned", out var owned) ||
+                !row.TryGetProperty("artifactSha256", out JsonElement artifact) || artifact.ValueKind != JsonValueKind.String ||
+                !Digest(artifact.GetString()) || !row.TryGetProperty("workspaceOwned", out JsonElement owned) ||
                 owned.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
                 throw new InvalidDataException("Invalid or duplicate Bridge stage root.");
         }

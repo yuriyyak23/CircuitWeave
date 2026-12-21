@@ -130,11 +130,11 @@ public static class BridgeSegmentIndexImporterV3
             // it here too, so a supplemental output cannot alias a base input chunk.
             (HashSet<string> baseChunkPaths, long baseChunkBytes) =
                 ReadBaseChunkPathsAndBytes(request.BaseV2IndexBytes.Span);
-            var inputPaths = new HashSet<string>(baseImport.Inputs.Select(x => SafePath(x.RelativePath)),
+            HashSet<string> inputPaths = new HashSet<string>(baseImport.Inputs.Select(x => SafePath(x.RelativePath)),
                 StringComparer.OrdinalIgnoreCase);
             JsonElement chunks = index.GetProperty("Chunks");
             ArrayCount(chunks, 1, MaxChunks);
-            var allChunkPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            HashSet<string> allChunkPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             string? priorChunk = null;
             foreach (JsonElement descriptor in chunks.EnumerateArray())
             {
@@ -148,9 +148,9 @@ public static class BridgeSegmentIndexImporterV3
             }
 
             string root = OwnedFileReader.ValidateWorkspace(request.OwnedWorkspace);
-            var outputRows = new List<BridgeCapturedInput>();
-            var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var roleCounts = SupplementRoles.ToDictionary(x => x, _ => 0, StringComparer.Ordinal);
+            List<BridgeCapturedInput> outputRows = new List<BridgeCapturedInput>();
+            HashSet<string> seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            Dictionary<string, int> roleCounts = SupplementRoles.ToDictionary(x => x, _ => 0, StringComparer.Ordinal);
             string? priorRow = null;
             int totalRows = 0;
             long totalBytes = baseImport.Inputs.Aggregate(0L, (sum, row) => checked(sum + row.Bytes));
@@ -247,7 +247,7 @@ public static class BridgeSegmentIndexImporterV3
                 baseRecheck.ClosureSha256 != baseImport.ClosureSha256)
                 Refuse("CWINT03_V3_BASE_DRIFT", "V2 base changed during V3 output import.");
 
-            var completeOutputs = new List<BridgeCapturedInput>(3 + (resourceStatus == "CapturedTaskOutput" ? 1 : 0));
+            List<BridgeCapturedInput> completeOutputs = new List<BridgeCapturedInput>(3 + (resourceStatus == "CapturedTaskOutput" ? 1 : 0));
             foreach (string role in CompleteOutputRoles)
             {
                 BridgeCapturedInput? row = role is "compiler-pe" or "compiler-pdb"
@@ -328,7 +328,7 @@ public static class BridgeSegmentIndexImporterV3
     private static (HashSet<string> Paths, long Bytes) ReadBaseChunkPathsAndBytes(ReadOnlySpan<byte> baseIndexBytes)
     {
         using JsonDocument doc = JsonDocument.Parse(baseIndexBytes.ToArray());
-        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         long bytes = 0;
         foreach (JsonElement chunk in doc.RootElement.GetProperty("Chunks").EnumerateArray())
         {

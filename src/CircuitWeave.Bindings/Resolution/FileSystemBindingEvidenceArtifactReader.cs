@@ -57,7 +57,7 @@ public sealed class FileSystemBindingEvidenceArtifactReader : IBindingEvidenceAr
 
     public IndependentBindingEvidence? Read(HwEvidenceReference reference)
     {
-        if (reference is null || !registrations.TryGetValue(reference.EvidenceId, out var entry))
+        if (reference is null || !registrations.TryGetValue(reference.EvidenceId, out BindingEvidenceArtifactRegistration? entry))
             return null;
 
         BindingEvidenceFileSet f = entry.Files;
@@ -103,7 +103,7 @@ public sealed class FileSystemBindingEvidenceArtifactReader : IBindingEvidenceAr
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(newOwnedWorkspace);
         string root = Path.GetFullPath(newOwnedWorkspace);
-        if (!registrations.TryGetValue(reference.EvidenceId, out var entry))
+        if (!registrations.TryGetValue(reference.EvidenceId, out BindingEvidenceArtifactRegistration? entry))
             throw new IOException("Replay evidence is not registered.");
         string sourceDirectory = Path.GetDirectoryName(Path.GetFullPath(entry.Files.SourceFile))!;
         StringComparison comparison = OperatingSystem.IsWindows()
@@ -137,10 +137,10 @@ public sealed class FileSystemBindingEvidenceArtifactReader : IBindingEvidenceAr
                     i == 3 ? 256 * 1024 * 1024 :
                     i is 1 or 2 ? 32 * 1024 * 1024 : SnapshotLimit));
 
-            var replayPaths = new BindingEvidenceFileSet(payload, outputFiles[0],
+            BindingEvidenceFileSet replayPaths = new BindingEvidenceFileSet(payload, outputFiles[0],
                 outputFiles[1], outputFiles[2], outputFiles[3], outputFiles[4],
                 outputFiles[5], outputFiles[6]);
-            var replayReader = new FileSystemBindingEvidenceArtifactReader(
+            FileSystemBindingEvidenceArtifactReader replayReader = new FileSystemBindingEvidenceArtifactReader(
                 new Dictionary<string, BindingEvidenceArtifactRegistration>
                 {
                     [reference.EvidenceId] = entry with { Files = replayPaths }

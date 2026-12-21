@@ -4,6 +4,7 @@ using System.Reflection.PortableExecutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using CircuitWeave.Cli;
+using Microsoft.CodeAnalysis.Emit;
 
 namespace CircuitWeave.WindowsAppContainerHost.Tests;
 
@@ -15,7 +16,7 @@ internal static class CscAnalyzerPeRoleClassifierDiagnosticV1Fixtures
             namespace Microsoft.CodeAnalysis { public interface ISourceGenerator { } public interface IIncrementalGenerator { } }
             namespace Microsoft.CodeAnalysis.Diagnostics { public abstract class DiagnosticAnalyzer { } }
             """);
-        var contractPin = Pin("Microsoft.CodeAnalysis.dll", contracts);
+        CSharpHlsAnalyzerPeClosureImage contractPin = Pin("Microsoft.CodeAnalysis.dll", contracts);
 
         AssertRole("direct generator", "public class Candidate : Microsoft.CodeAnalysis.ISourceGenerator { }",
             [contractPin], "SourceGenerator");
@@ -51,8 +52,8 @@ internal static class CscAnalyzerPeRoleClassifierDiagnosticV1Fixtures
         string requesterIdentity = Identity(aliasCandidate);
         string requestedV414Identity = Identity(v414Contracts);
         string targetV512Identity = Identity(v512Contracts);
-        var targetV512Pin = Pin("Microsoft.CodeAnalysis.v5_12.dll", v512Contracts);
-        var exactObservedAlias = new CSharpHlsAnalyzerPeReferenceAlias(
+        CSharpHlsAnalyzerPeClosureImage targetV512Pin = Pin("Microsoft.CodeAnalysis.v5_12.dll", v512Contracts);
+        CSharpHlsAnalyzerPeReferenceAlias exactObservedAlias = new CSharpHlsAnalyzerPeReferenceAlias(
             EventId: 291,
             Success: true,
             RequestingAssemblyIdentity: requesterIdentity,
@@ -109,7 +110,7 @@ internal static class CscAnalyzerPeRoleClassifierDiagnosticV1Fixtures
     private static byte[] Compile(string name, string source, params byte[][] extraReferences)
     {
         string trusted = (string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!;
-        var references = trusted.Split(Path.PathSeparator)
+        List<MetadataReference> references = trusted.Split(Path.PathSeparator)
             .Where(path => !Path.GetFileName(path).StartsWith("Microsoft.CodeAnalysis", StringComparison.OrdinalIgnoreCase))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .Select(path => MetadataReference.CreateFromFile(path)).Cast<MetadataReference>().ToList();
@@ -117,8 +118,8 @@ internal static class CscAnalyzerPeRoleClassifierDiagnosticV1Fixtures
         CSharpCompilation compilation = CSharpCompilation.Create(name,
             [CSharpSyntaxTree.ParseText(source)], references,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, deterministic: true));
-        using var output = new MemoryStream();
-        var emit = compilation.Emit(output);
+        using MemoryStream output = new MemoryStream();
+        EmitResult emit = compilation.Emit(output);
         if (!emit.Success)
             throw new InvalidDataException($"Synthetic PE compilation failed ({name}): {string.Join("; ", emit.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error))}");
         return output.ToArray();

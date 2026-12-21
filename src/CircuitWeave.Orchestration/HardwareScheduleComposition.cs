@@ -45,39 +45,39 @@ public sealed partial class HardwareSchedulingStages
     internal static ImmutableArray<ScheduledRootImplementation> DescribeRoots(HardwareSemanticGraph graph,
         PreparedHardwareSchedule prepared, FixedPipelinePlan plan, CancellationToken token)
     {
-        var physical = prepared.Projection.Operations.ToDictionary(op => op.ResultValueId, StringComparer.Ordinal);
-        var arms = new Dictionary<string, (ConditionalUnitBinding Unit, bool Side)>(StringComparer.Ordinal);
-        foreach (var unit in prepared.ConditionalUnits)
+        Dictionary<string, BehavioralScheduleOperationV1> physical = prepared.Projection.Operations.ToDictionary(op => op.ResultValueId, StringComparer.Ordinal);
+        Dictionary<string, (ConditionalUnitBinding Unit, bool Side)> arms = new Dictionary<string, (ConditionalUnitBinding Unit, bool Side)>(StringComparer.Ordinal);
+        foreach (ConditionalUnitBinding unit in prepared.ConditionalUnits)
         {
             arms.Add(unit.TrueValue, (unit, true));
             arms.Add(unit.FalseValue, (unit, false));
         }
-        var result = ImmutableArray.CreateBuilder<ScheduledRootImplementation>(graph.Roots.Length);
+        ImmutableArray<ScheduledRootImplementation>.Builder result = ImmutableArray.CreateBuilder<ScheduledRootImplementation>(graph.Roots.Length);
         if (prepared.Roots.Length != graph.Roots.Length || plan.Outputs.Length != graph.Roots.Length)
             throw new InvalidDataException("Scheduled root count differs from the physical interface.");
         for (int i = 0; i < graph.Roots.Length; i++)
         {
             token.ThrowIfCancellationRequested();
-            var source = graph.Sources[i].Projection!;
-            var sourceNodes = graph.Sources[i].Candidate!.Modules.Single().Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
-            var admittedSource = graph.RootBindings[i].Binding.Source;
-            var root = prepared.Roots[i];
-            var driver = plan.Outputs[i];
+            BehavioralScheduleProjectionV1 source = graph.Sources[i].Projection!;
+            Dictionary<string, HwNode> sourceNodes = graph.Sources[i].Candidate!.Modules.Single().Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
+            HardwareBindingSource admittedSource = graph.RootBindings[i].Binding.Source;
+            ScheduledRootBinding root = prepared.Roots[i];
+            HwOutputDriveNode driver = plan.Outputs[i];
             if (root.RootId != graph.Roots[i] || root.Output.Name != driver.OutputPort)
                 throw new InvalidDataException("Scheduled output differs from the admitted root.");
-            var arguments = source.InputArgumentOrdinals.OrderBy(pair => pair.Value).ThenBy(pair => pair.Key, StringComparer.Ordinal)
+            IEnumerable<ScheduledArgumentBinding> arguments = source.InputArgumentOrdinals.OrderBy(pair => pair.Value).ThenBy(pair => pair.Key, StringComparer.Ordinal)
                 .Select(pair => new ScheduledArgumentBinding(pair.Key, pair.Value, root.Inputs[pair.Value].Name));
-            var operations = ImmutableArray.CreateBuilder<ScheduledOperationBinding>(source.Operations.Count);
+            ImmutableArray<ScheduledOperationBinding>.Builder operations = ImmutableArray.CreateBuilder<ScheduledOperationBinding>(source.Operations.Count);
             string scope = Scope(graph.Roots.Length, i);
-            foreach (var op in source.Operations)
+            foreach (BehavioralScheduleOperationV1 op in source.Operations)
             {
                 token.ThrowIfCancellationRequested();
                 string value = scope + op.ResultValueId;
-                bool steered = arms.TryGetValue(value, out var arm);
+                bool steered = arms.TryGetValue(value, out (ConditionalUnitBinding Unit, bool Side) arm);
                 if (steered) value = arm.Unit.ResultValue;
-                if (!physical.TryGetValue(value, out var scheduled))
+                if (!physical.TryGetValue(value, out BehavioralScheduleOperationV1? scheduled))
                     throw new InvalidDataException("Missing physical assignment for a scheduled source operation.");
-                var origin = sourceNodes.GetValueOrDefault(op.ResultValueId)?.Origin;
+                HwSourceOrigin? origin = sourceNodes.GetValueOrDefault(op.ResultValueId)?.Origin;
                 FixedSourceOrigin? mappingOrigin = origin is not null &&
                     origin.Repository == admittedSource.Repository && origin.Commit == admittedSource.Commit &&
                     origin.Path.Replace('\\', '/') == admittedSource.Path.Replace('\\', '/') &&
@@ -109,7 +109,7 @@ public sealed partial class HardwareSchedulingStages
                 .SequenceEqual(schedule.AdditionalResults.Select(output => output.RootId), StringComparer.Ordinal))
             throw new InvalidDataException("Expected one distinct bound source per scheduled result, in output order.");
 
-        var graph = await AnalyzeAsync(roots, token).ConfigureAwait(false);
+        HardwareSemanticGraph graph = await AnalyzeAsync(roots, token).ConfigureAwait(false);
         return await PrepareAsync(graph, schedule, token).ConfigureAwait(false);
     }
 
@@ -124,11 +124,11 @@ public sealed partial class HardwareSchedulingStages
         if (string.IsNullOrWhiteSpace(inputs) ||
             roots.Any(r => r.Request.SourceInputsDigest != inputs || r.Request.Toolchain != roots[0].Request.Toolchain))
             throw new InvalidDataException("Joint scheduling requires one pinned compiler input set and toolchain.");
-        var sources = ImmutableArray.CreateBuilder<BehavioralScheduleProjectionResult>(roots.Length);
-        foreach (var root in roots)
+        ImmutableArray<BehavioralScheduleProjectionResult>.Builder sources = ImmutableArray.CreateBuilder<BehavioralScheduleProjectionResult>(roots.Length);
+        foreach (ScheduleRootSource root in roots)
         {
             token.ThrowIfCancellationRequested();
-            var source = await ProjectAsync(root.Request, root.Binding, token).ConfigureAwait(false);
+            BehavioralScheduleProjectionResult source = await ProjectAsync(root.Request, root.Binding, token).ConfigureAwait(false);
             if (source.Projection is null || source.Candidate is not { Modules: [_] })
                 throw new InvalidDataException(source.Refusal ?? "Missing admitted scheduling candidate.");
             ValidateRoot(source.Projection, source.Candidate, token);
@@ -153,23 +153,23 @@ public sealed partial class HardwareSchedulingStages
             module.Ports.Where(p => p.Direction == HwPortDirection.Output).ToArray() is not [var output] ||
             drive.OutputPort != output.Name)
             throw new InvalidDataException("A scalar projection requires a standalone combinational root with one output.");
-        var inputs = module.Ports.Where(p => p.Direction == HwPortDirection.Input).ToArray();
-        var nodes = module.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
-        var known = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var value in projection.InputValueIds)
+        HwPortContract[] inputs = module.Ports.Where(p => p.Direction == HwPortDirection.Input).ToArray();
+        Dictionary<string, HwNode> nodes = module.Nodes.ToDictionary(n => n.Id, StringComparer.Ordinal);
+        HashSet<string> known = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string value in projection.InputValueIds)
             if (string.IsNullOrWhiteSpace(value) || !known.Add(value))
                 throw new InvalidDataException("Duplicate or missing BIR input.");
-        var ordinals = new HashSet<int>();
-        foreach (var (value, ordinal) in projection.InputArgumentOrdinals)
+        HashSet<int> ordinals = new HashSet<int>();
+        foreach ((string? value, int ordinal) in projection.InputArgumentOrdinals)
             if (!known.Contains(value) || (uint)ordinal >= inputs.Length || !ordinals.Add(ordinal))
                 throw new InvalidDataException("BIR formal differs from the scalar interface.");
-        foreach (var value in projection.InputValueIds)
+        foreach (string value in projection.InputValueIds)
             if (!projection.InputArgumentOrdinals.ContainsKey(value) && nodes.GetValueOrDefault(value) is not HwConstantNode)
                 throw new InvalidDataException("Scalar BIR input has no argument or constant binding.");
         string prefix = BehavioralScheduleProjectionV1.OperationPrefix(projection.SymbolDigest,
             projection.TypedBodyDigest, projection.BehavioralDigest);
         int index = 0;
-        foreach (var op in projection.Operations)
+        foreach (BehavioralScheduleOperationV1? op in projection.Operations)
         {
             token.ThrowIfCancellationRequested();
             if (op is null || op.OperationId != prefix + (index++).ToString("D4", System.Globalization.CultureInfo.InvariantCulture) ||
@@ -199,30 +199,30 @@ public sealed partial class HardwareSchedulingStages
     {
         static string Sha(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
         token.ThrowIfCancellationRequested();
-        var ports = new List<HwPortContract>();
-        var nodes = new List<HwNode>();
-        var resets = new Dictionary<string,string>(StringComparer.Ordinal);
-        var names = new HashSet<string>(StringComparer.Ordinal);
-        var operations = new List<BehavioralScheduleOperationV1>();
-        var inputs = new List<string>();
-        var returns = new List<string>();
-        var rootBindings = new List<ScheduledRootBinding>();
-        foreach (var source in sources)
+        List<HwPortContract> ports = new List<HwPortContract>();
+        List<HwNode> nodes = new List<HwNode>();
+        Dictionary<string, string> resets = new Dictionary<string,string>(StringComparer.Ordinal);
+        HashSet<string> names = new HashSet<string>(StringComparer.Ordinal);
+        List<BehavioralScheduleOperationV1> operations = new List<BehavioralScheduleOperationV1>();
+        List<string> inputs = new List<string>();
+        List<string> returns = new List<string>();
+        List<ScheduledRootBinding> rootBindings = new List<ScheduledRootBinding>();
+        foreach (BehavioralScheduleProjectionResult source in sources)
             if (source.Projection is null || source.Candidate is not { Modules: [_] })
                 throw new InvalidDataException(source.Refusal ?? "Missing admitted scheduling candidate.");
-        var design = sources[0].Candidate!;
-        var primary = design.Modules.Single();
-        var projection = sources[0].Projection!;
-        var rootInputs = sources.Select(source => source.Candidate!.Modules.Single().Ports
+        HwDesign design = sources[0].Candidate!;
+        HwModule primary = design.Modules.Single();
+        BehavioralScheduleProjectionV1 projection = sources[0].Projection!;
+        HwPortContract[][] rootInputs = sources.Select(source => source.Candidate!.Modules.Single().Ports
             .Where(p => p.Direction == HwPortDirection.Input).ToArray()).ToArray();
-        var shared = new Dictionary<string, HwPortContract>(StringComparer.Ordinal);
-        foreach (var formals in rootInputs)
+        Dictionary<string, HwPortContract> shared = new Dictionary<string, HwPortContract>(StringComparer.Ordinal);
+        foreach (HwPortContract[]? formals in rootInputs)
         {
-            var local = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var input in formals)
+            HashSet<string> local = new HashSet<string>(StringComparer.Ordinal);
+            foreach (HwPortContract? input in formals)
             {
                 if (!local.Add(input.Name) ||
-                    shared.TryGetValue(input.Name, out var previous) && previous != input)
+                    shared.TryGetValue(input.Name, out HwPortContract? previous) && previous != input)
                     throw new InvalidDataException("A scheduled input is duplicated or has conflicting port contracts.");
                 if (!shared.TryAdd(input.Name, input)) continue;
                 names.Add(input.Name);
@@ -251,19 +251,19 @@ public sealed partial class HardwareSchedulingStages
         for (int i = 0; i < sources.Count; i++)
         {
             token.ThrowIfCancellationRequested();
-            var module = sources[i].Candidate!.Modules.Single();
-            var bir = sources[i].Projection!;
+            HwModule module = sources[i].Candidate!.Modules.Single();
+            BehavioralScheduleProjectionV1 bir = sources[i].Projection!;
             if (module.Contract is not { Kind: HwModuleKind.Combinational, Faults: HwFaultSemantics.None } ||
                 module.Origin is null || module.Instances.Count != 0 ||
                 module.Ports.Where(p => p.Direction == HwPortDirection.Output).ToArray() is not [var output] ||
                 module.Nodes.OfType<HwOutputDriveNode>().ToArray() is not [var drive] || drive.OutputPort != output.Name)
                 throw new InvalidDataException("Scheduling requires pure scalar roots with a unique output drive.");
-            var extra = i == 0 ? null : schedule.AdditionalResults![i - 1];
+            ScheduledOutput? extra = i == 0 ? null : schedule.AdditionalResults![i - 1];
             string port = extra?.OutputPort ?? output.Name;
             string reset = extra?.ResetBits ?? schedule.OutputResetBits;
             if (reset.Length != output.Type.Width || !names.Add(port))
                 throw new InvalidDataException("Conflicting output name or reset width.");
-            var outputPort = output with { Name = port };
+            HwPortContract outputPort = output with { Name = port };
             ports.Add(outputPort);
             rootBindings.Add(new(extra?.RootId ?? selectedRootId, Array.AsReadOnly(rootInputs[i]), outputPort));
             resets.Add(port, reset);
@@ -271,14 +271,14 @@ public sealed partial class HardwareSchedulingStages
             string Ssa(string id) => scope + id;
             // A local signal can have the same name as another root's formal.
             // Only ports declared by this root escape its SSA namespace.
-            var inputBindings = rootInputs[i].ToDictionary(p => p.Name, p => shared[p.Name].Name, StringComparer.Ordinal);
-            string Signal(string id) => inputBindings.TryGetValue(id, out var portName) ? portName : Ssa(id);
+            Dictionary<string, string> inputBindings = rootInputs[i].ToDictionary(p => p.Name, p => shared[p.Name].Name, StringComparer.Ordinal);
+            string Signal(string id) => inputBindings.TryGetValue(id, out string? portName) ? portName : Ssa(id);
             inputs.AddRange(bir.InputValueIds.Select(Ssa));
             returns.Add(Ssa(bir.ReturnValueId));
-            foreach (var op in bir.Operations)
+            foreach (BehavioralScheduleOperationV1 op in bir.Operations)
                 operations.Add(op with { OperationId = prefix + operations.Count.ToString("D4", System.Globalization.CultureInfo.InvariantCulture),
                     ResultValueId = Ssa(op.ResultValueId), OperandValueIds = op.OperandValueIds.Select(Ssa).ToArray() });
-            foreach (var node in module.Nodes)
+            foreach (HwNode node in module.Nodes)
             {
                 string id = Ssa(node.Id);
                 if (!names.Add(id)) throw new InvalidDataException("Conflicting scheduled signal.");
@@ -298,8 +298,8 @@ public sealed partial class HardwareSchedulingStages
             throw new InvalidDataException("Scheduled control ports must be distinct.");
         if (sources.Count > 1)
         {
-            var inputOrdinals = new Dictionary<string, int>(StringComparer.Ordinal);
-            var portOrdinals = ports.Where(p => p.Direction == HwPortDirection.Input)
+            Dictionary<string, int> inputOrdinals = new Dictionary<string, int>(StringComparer.Ordinal);
+            Dictionary<string, int> portOrdinals = ports.Where(p => p.Direction == HwPortDirection.Input)
                 .Select((port, index) => (port.Name, index))
                 .ToDictionary(item => item.Name, item => item.index, StringComparer.Ordinal);
             for (int i = 0; i < sources.Count; i++)
@@ -319,9 +319,9 @@ public sealed partial class HardwareSchedulingStages
                 Contract = primary.Contract! with { Ports = ports.ToArray() } }] };
         }
         projection = projection with { ReturnValueId = returns[0], ReturnValueIds = returns.ToArray() };
-        var built = ScheduleProblemBuilder.BuildStraightLinePure(projection, schedule.ClockPort,
+        ScheduleProblemBuildResult built = ScheduleProblemBuilder.BuildStraightLinePure(projection, schedule.ClockPort,
             schedule.PeriodPicoseconds, schedule.Timing, schedule.Resources);
-        var prepared = new PreparedHardwareSchedule(design, projection,
+        PreparedHardwareSchedule prepared = new PreparedHardwareSchedule(design, projection,
             built.Problem ?? throw new InvalidDataException(built.Refusal), names.ToImmutableHashSet(StringComparer.Ordinal),
             resets.ToImmutableDictionary(StringComparer.Ordinal), rootBindings.ToImmutableArray());
         return ConditionalUnitAllocation.Allocate(prepared, schedule, token);

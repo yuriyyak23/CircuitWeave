@@ -597,7 +597,7 @@ internal static class RoslynScalarOperationFacts
         if (statements is null || statements.Length is < 2 or > MaxEarlyReturnGuards + 1 ||
             statements[^1] is not IReturnOperation { ReturnedValue: { } fallback } || !IsScalar(returnType))
             return false;
-        var result = new List<(IConditionalOperation Guard, IOperation ReturnValue)>(statements.Length - 1);
+        List<(IConditionalOperation Guard, IOperation ReturnValue)> result = new List<(IConditionalOperation Guard, IOperation ReturnValue)>(statements.Length - 1);
         for (int i = 0; i < statements.Length - 1; i++)
         {
             if (statements[i] is not IConditionalOperation { WhenFalse: null } conditional ||
@@ -962,7 +962,7 @@ internal static class RoslynScalarOperationFacts
             ? block.Operations.ToArray()
             : [branch];
         if (statements.Length is < 1 or > MaxAssignedLocalBranchStatements) return false;
-        var result = new ISimpleAssignmentOperation[statements.Length];
+        ISimpleAssignmentOperation[] result = new ISimpleAssignmentOperation[statements.Length];
         for (int i = 0; i < statements.Length; i++)
         {
             if (UnwrapAssignmentStatement(statements[i]) is not ISimpleAssignmentOperation assignment)
@@ -1041,7 +1041,7 @@ internal static class RoslynScalarOperationFacts
                 object? constant = pattern.Value.ConstantValue.Value;
                 for (int previous = 0; previous < i; previous++)
                 {
-                    var previousPattern = (IConstantPatternOperation)candidate.Arms[previous].Pattern;
+                    IConstantPatternOperation previousPattern = (IConstantPatternOperation)candidate.Arms[previous].Pattern;
                     if (Equals(previousPattern.Value.ConstantValue.Value, constant)) return false;
                 }
             }
@@ -1109,7 +1109,7 @@ internal static class RoslynScalarOperationFacts
 
         int constantCount = operation.Cases.Length - 1;
         HashSet<object?> constants = [];
-        var caseAssignments = new ISimpleAssignmentOperation[operation.Cases.Length];
+        ISimpleAssignmentOperation[] caseAssignments = new ISimpleAssignmentOperation[operation.Cases.Length];
         ILocalSymbol? commonTarget = null;
         for (int i = 0; i < operation.Cases.Length; i++)
         {

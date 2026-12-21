@@ -70,7 +70,7 @@ internal static class TransactionStorageIdentity
         return operation switch
         {
             ILocalReferenceOperation local => locals.GetValueOrDefault(local.Local),
-            IParameterReferenceOperation parameter when arguments is not null && arguments.TryGetValue(parameter.Parameter, out var backing)
+            IParameterReferenceOperation parameter when arguments is not null && arguments.TryGetValue(parameter.Parameter, out IParameterSymbol? backing)
                 => backing,
             IParameterReferenceOperation parameter when root is not null && parameter.Parameter.RefKind == RefKind.None &&
                 SymbolEqualityComparer.Default.Equals(parameter.Parameter.ContainingSymbol, root)

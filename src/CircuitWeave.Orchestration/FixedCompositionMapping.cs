@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using CircuitWeave.Verification.Scheduling;
 
 namespace CircuitWeave.Orchestration;
 
@@ -33,12 +34,12 @@ internal static class FixedCompositionMapping
         if (certificate.Assignments.IsDefault || report.Operations.IsDefault ||
             certificate.ProblemDigest != report.ProblemDigest || certificate.Assignments.Length != report.Operations.Length)
             throw new InvalidDataException("Incomplete admitted certificate assignment.");
-        var assignments = certificate.Assignments.ToDictionary(a => a.OperationId, StringComparer.Ordinal);
-        var operations = report.Operations.ToDictionary(op => op.OperationId, StringComparer.Ordinal);
-        var logical = report.Operations.ToDictionary(op => op.LogicalValue, StringComparer.Ordinal);
-        foreach (var op in operations.Values)
+        Dictionary<string, ScheduleAssignment> assignments = certificate.Assignments.ToDictionary(a => a.OperationId, StringComparer.Ordinal);
+        Dictionary<string, FixedOperationBinding> operations = report.Operations.ToDictionary(op => op.OperationId, StringComparer.Ordinal);
+        Dictionary<string, FixedOperationBinding> logical = report.Operations.ToDictionary(op => op.LogicalValue, StringComparer.Ordinal);
+        foreach (FixedOperationBinding op in operations.Values)
         {
-            if (!assignments.TryGetValue(op.OperationId, out var assignment) || op.Issue != assignment ||
+            if (!assignments.TryGetValue(op.OperationId, out ScheduleAssignment? assignment) || op.Issue != assignment ||
                 !op.Unit.Feasible || assignment.ResourceId != op.Unit.ResourceId ||
                 assignment.ResourceInstance is not int lane || lane < 0 || lane >= op.Unit.Capacity ||
                 assignment.StartCycle < 0 || op.ReadyCycle != op.Unit.ReadyCycle(assignment.StartCycle))
@@ -48,28 +49,28 @@ internal static class FixedCompositionMapping
                 if (lane != op.Unit.Instance)
                     throw new InvalidDataException("Representative lane differs from its certificate.");
             }
-            else if (!logical.TryGetValue(op.PhysicalNode, out var representative) ||
+            else if (!logical.TryGetValue(op.PhysicalNode, out FixedOperationBinding? representative) ||
                 representative.PhysicalNode != op.PhysicalNode || representative.Unit != op.Unit ||
                 representative.Issue.StartCycle != assignment.StartCycle || representative.ReadyCycle != op.ReadyCycle ||
                 representative.Issue.ResourceId != assignment.ResourceId ||
                 representative.Issue.ResourceInstance != op.Unit.Instance)
                 throw new InvalidDataException("Alias does not match its certified physical representative.");
         }
-        var rows = new List<FixedCompositionMappingRowV4>();
-        var paths = new HashSet<string>(StringComparer.Ordinal);
-        var mappedOperations = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var root in report.Roots)
+        List<FixedCompositionMappingRowV4> rows = new List<FixedCompositionMappingRowV4>();
+        HashSet<string> paths = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> mappedOperations = new HashSet<string>(StringComparer.Ordinal);
+        foreach (ScheduledRootImplementation root in report.Roots)
         {
             string path = root.Interface.RootId;
             if (string.IsNullOrWhiteSpace(path) || !paths.Add(path) || root.Operations.IsDefault)
                 throw new InvalidDataException("Duplicate or missing scalar root.");
-            var logicalIds = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var source in root.Operations)
+            HashSet<string> logicalIds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (ScheduledOperationBinding source in root.Operations)
             {
                 if (!logicalIds.Add(source.SourceOperationId) || source.MappingOrigin is not { } origin ||
                     !Digest(origin.SourceSha256) || origin.SpanStart < 0 || origin.SpanLength <= 0 ||
                     (long)origin.SpanStart + origin.SpanLength > int.MaxValue ||
-                    !operations.TryGetValue(source.ScheduledOperationId, out var op) || op.PhysicalNode != source.PhysicalNode)
+                    !operations.TryGetValue(source.ScheduledOperationId, out FixedOperationBinding? op) || op.PhysicalNode != source.PhysicalNode)
                     throw new InvalidDataException("Missing admitted source origin or physical operation assignment.");
                 mappedOperations.Add(source.ScheduledOperationId);
                 string backing = op.Unit.ResourceId;
@@ -105,31 +106,31 @@ internal static class FixedCompositionMapping
         if (certificate.Assignments.IsDefault || report.Operations.IsDefault ||
             certificate.ProblemDigest != report.ProblemDigest || certificate.Assignments.Length != report.Operations.Length)
             throw new InvalidDataException("Incomplete admitted certificate assignment.");
-        var assignments = certificate.Assignments.ToDictionary(a => a.OperationId, StringComparer.Ordinal);
-        var operations = report.Operations.ToDictionary(op => op.OperationId, StringComparer.Ordinal);
-        foreach (var op in operations.Values)
+        Dictionary<string, ScheduleAssignment> assignments = certificate.Assignments.ToDictionary(a => a.OperationId, StringComparer.Ordinal);
+        Dictionary<string, FixedOperationBinding> operations = report.Operations.ToDictionary(op => op.OperationId, StringComparer.Ordinal);
+        foreach (FixedOperationBinding op in operations.Values)
         {
-            if (!assignments.TryGetValue(op.OperationId, out var assignment) || op.Issue != assignment ||
+            if (!assignments.TryGetValue(op.OperationId, out ScheduleAssignment? assignment) || op.Issue != assignment ||
                 !op.Unit.Feasible || assignment.ResourceId != op.Unit.ResourceId ||
                 assignment.ResourceInstance != op.Unit.Instance || assignment.StartCycle < 0 ||
                 op.ReadyCycle != op.Unit.ReadyCycle(assignment.StartCycle))
                 throw new InvalidDataException("Physical operation does not match the exact certificate assignment.");
         }
-        var rows = new List<FixedCompositionMappingRow>();
-        var paths = new HashSet<string>(StringComparer.Ordinal);
-        var mappedOperations = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var root in report.Roots)
+        List<FixedCompositionMappingRow> rows = new List<FixedCompositionMappingRow>();
+        HashSet<string> paths = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> mappedOperations = new HashSet<string>(StringComparer.Ordinal);
+        foreach (ScheduledRootImplementation root in report.Roots)
         {
             string path = root.Interface.RootId;
             if (string.IsNullOrWhiteSpace(path) || !paths.Add(path) || root.Operations.IsDefault)
                 throw new InvalidDataException("Duplicate or missing scalar instance path.");
-            var logicalIds = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var source in root.Operations)
+            HashSet<string> logicalIds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (ScheduledOperationBinding source in root.Operations)
             {
                 if (!logicalIds.Add(source.SourceOperationId) || source.MappingOrigin is not { } origin ||
                     !Digest(origin.SourceSha256) || origin.SpanStart < 0 || origin.SpanLength <= 0 ||
                     (long)origin.SpanStart + origin.SpanLength > int.MaxValue ||
-                    !operations.TryGetValue(source.ScheduledOperationId, out var op) || op.PhysicalNode != source.PhysicalNode)
+                    !operations.TryGetValue(source.ScheduledOperationId, out FixedOperationBinding? op) || op.PhysicalNode != source.PhysicalNode)
                     throw new InvalidDataException("Missing admitted source origin or physical operation assignment.");
                 mappedOperations.Add(source.ScheduledOperationId);
                 string backing = op.Unit.ResourceId;

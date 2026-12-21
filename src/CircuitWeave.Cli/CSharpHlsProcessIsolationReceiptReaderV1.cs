@@ -81,7 +81,7 @@ public static class CSharpHlsProcessIsolationReceiptReaderV1
             JsonElement rows = Get(pub, "artifacts");
             if (rows.ValueKind != JsonValueKind.Array || rows.GetArrayLength() is < 1 or > MaximumArtifacts)
                 throw new InvalidDataException("Artifact count is outside its bounded range.");
-            var actualArtifacts = new List<CSharpHlsProcessIsolationArtifactPinV1>();
+            List<CSharpHlsProcessIsolationArtifactPinV1> actualArtifacts = new List<CSharpHlsProcessIsolationArtifactPinV1>();
             string? previous = null;
             foreach (JsonElement row in rows.EnumerateArray())
             {
@@ -116,10 +116,10 @@ public static class CSharpHlsProcessIsolationReceiptReaderV1
     public static string ComputeArtifactSetSha256(IEnumerable<CSharpHlsProcessIsolationArtifactPinV1> artifacts)
     {
         ArgumentNullException.ThrowIfNull(artifacts);
-        var ordered = artifacts.OrderBy(a => a.Id, StringComparer.Ordinal).ToArray();
-        var sb = new StringBuilder(ArtifactSetDomain);
+        CSharpHlsProcessIsolationArtifactPinV1[] ordered = artifacts.OrderBy(a => a.Id, StringComparer.Ordinal).ToArray();
+        StringBuilder sb = new StringBuilder(ArtifactSetDomain);
         string? prior = null;
-        foreach (var a in ordered)
+        foreach (CSharpHlsProcessIsolationArtifactPinV1? a in ordered)
         {
             if (!SafeToken(a.Id, 128) || !SafeToken(a.Kind, 64) || a.ByteLength is < 1 or > MaximumArtifactBytes || !IsSha(a.Sha256) || (prior is not null && prior == a.Id))
                 throw new ArgumentException("Artifact set contains an invalid or duplicate row.", nameof(artifacts));
@@ -141,7 +141,7 @@ public static class CSharpHlsProcessIsolationReceiptReaderV1
     private static void CheckObject(JsonElement e, string[] expected)
     {
         if (e.ValueKind != JsonValueKind.Object) throw new InvalidDataException("Expected object.");
-        var allowed = new HashSet<string>(expected, StringComparer.Ordinal); var seen = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> allowed = new HashSet<string>(expected, StringComparer.Ordinal); HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (JsonProperty property in e.EnumerateObject()) if (!allowed.Contains(property.Name) || !seen.Add(property.Name)) throw new InvalidDataException("Unknown or duplicate property: " + property.Name);
         if (seen.Count != allowed.Count) throw new InvalidDataException("Required property is missing.");
     }

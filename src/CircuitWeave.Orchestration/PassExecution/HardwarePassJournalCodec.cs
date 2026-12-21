@@ -31,7 +31,7 @@ public static class HardwarePassJournalCodec
     {
         ArgumentNullException.ThrowIfNull(entries);
         HardwareModulePassExecutionRecord[] frozen = entries.ToArray();
-        var candidate = new HardwarePassExecutionJournal(Schema,
+        HardwarePassExecutionJournal candidate = new HardwarePassExecutionJournal(Schema,
             originalDesignDigest, postDesignDigest, frozen, "");
         Validate(candidate, checkHash: false);
         byte[] bytes = BodyBytes(candidate);

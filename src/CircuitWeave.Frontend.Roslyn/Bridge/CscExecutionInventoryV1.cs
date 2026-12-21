@@ -45,7 +45,7 @@ public static class CscExecutionInventoryV1
             string.IsNullOrWhiteSpace(inventory.Scope) || inventory.Scope.Length > 2048 ||
             inventory.Entries is not { Length: >= 4 and <= 10000 })
             throw new InvalidDataException("Invalid inventory schema, scope or count.");
-        var unique = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> unique = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         long total = 0;
         for (int i = 0; i < inventory.Entries.Length; i++)
         {
@@ -74,7 +74,7 @@ public static class CscExecutionInventoryV1
             {
                 string path = Path.Combine(root, e.Path.Replace('/', Path.DirectorySeparatorChar));
                 SafeAbsolute(path, directory: false);
-                using var stream = OpenRegular(path);
+                using FileStream stream = OpenRegular(path);
                 if (stream.Length != e.Bytes || HashExact(stream, e.Bytes) != e.Sha256 || stream.Length != e.Bytes)
                     throw new InvalidDataException("Inventory byte mismatch: " + e.Path);
             }
@@ -108,7 +108,7 @@ public static class CscExecutionInventoryV1
     }
     private static byte[] ReadBounded(string path, int limit)
     {
-        using var s = OpenRegular(path);
+        using FileStream s = OpenRegular(path);
         if (s.Length < 1 || s.Length > limit) throw new InvalidDataException("Manifest byte budget exceeded.");
         byte[] b = new byte[(int)s.Length]; s.ReadExactly(b);
         if (s.ReadByte() != -1) throw new InvalidDataException("Manifest changed while reading.");
@@ -118,7 +118,7 @@ public static class CscExecutionInventoryV1
     {
         if (value.ValueKind == JsonValueKind.Object)
         {
-            var names = new HashSet<string>(StringComparer.Ordinal);
+            HashSet<string> names = new HashSet<string>(StringComparer.Ordinal);
             foreach (JsonProperty p in value.EnumerateObject())
             { if (!names.Add(p.Name)) throw new InvalidDataException("Duplicate JSON field."); CheckDuplicates(p.Value); }
         }
@@ -128,7 +128,7 @@ public static class CscExecutionInventoryV1
     private static string Hash(byte[] value) => Convert.ToHexStringLower(SHA256.HashData(value));
     private static string HashExact(Stream stream, long length)
     {
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         byte[] buffer = new byte[65536];
         long remaining = length;
         while (remaining > 0)
@@ -150,7 +150,7 @@ public static class CscExecutionInventoryV1
             // type on the opened descriptor, not a pathname checked before open.
             int fd = LinuxOpen(path, 0x800 | 0x20000 | 0x80000);
             if (fd < 0) throw new IOException("Cannot open inventory file.", Marshal.GetExceptionForHR(Marshal.GetHRForLastWin32Error()));
-            var handle = new SafeFileHandle((IntPtr)fd, ownsHandle: true);
+            SafeFileHandle handle = new SafeFileHandle((IntPtr)fd, ownsHandle: true);
             try
             {
                 if (LinuxStatx(fd, "", 0x1000, 1, out LinuxStatxBuffer info) != 0 ||
@@ -162,7 +162,7 @@ public static class CscExecutionInventoryV1
         }
         if (!OperatingSystem.IsWindows())
             throw new PlatformNotSupportedException("Regular-file verification is supported on Windows and Linux only.");
-        var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan);
+        FileStream file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan);
         if (WindowsGetFileType(file.SafeFileHandle) == 1) return file; // FILE_TYPE_DISK
         file.Dispose();
         throw new InvalidDataException("Inventory input must be a regular file.");

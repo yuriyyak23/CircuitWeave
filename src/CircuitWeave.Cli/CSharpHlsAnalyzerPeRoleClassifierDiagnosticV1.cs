@@ -41,10 +41,10 @@ public static class CSharpHlsAnalyzerPeRoleClassifierDiagnosticV1
             return Result(path, actualSha, "Unknown", "ImageOrClosureLimitExceeded");
         try
         {
-            using var resolver = new Resolver(pinnedClosure, observedAliases);
+            using Resolver resolver = new Resolver(pinnedClosure, observedAliases);
             using AssemblyImage root = resolver.Add(image.ToArray());
             if (!root.Valid) return Result(path, actualSha, "Unknown", "MalformedOrNonManagedPE");
-            var state = new WalkState();
+            WalkState state = new WalkState();
             foreach (TypeDefinitionHandle type in root.Metadata.TypeDefinitions)
                 WalkType(root, type, resolver, state, new HashSet<string>(StringComparer.Ordinal), 0);
             if (state.Diagnostic && state.Generator)

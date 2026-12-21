@@ -153,7 +153,7 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
         }
 
         bool useBehavioral = !RequiresDirectLowering(body, cancellationToken);
-        var ownedExpressions = new Dictionary<IMethodSymbol, IOperation>(SymbolEqualityComparer.Default);
+        Dictionary<IMethodSymbol, IOperation> ownedExpressions = new Dictionary<IMethodSymbol, IOperation>(SymbolEqualityComparer.Default);
         RoslynScalarEffectResult effects = new RoslynScalarEffectPreflight()
             .AnalyzeCore(method, body, cancellationToken, ResolveProjectSource, useBehavioral);
         errors.AddRange(effects.Diagnostics);
@@ -321,7 +321,7 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
                 Error(RoslynCfgDiagnosticCodes.UnreachableCode, "The scalar CFG contains unreachable operations.");
             else
             {
-                var built = new RoslynBehavioralScalarControlFlowBuilder()
+                BehavioralFunctionBoundaryBuildResult built = new RoslynBehavioralScalarControlFlowBuilder()
                     .BuildPureAssignmentCfgCore(model.Compilation, method, false, cancellationToken, graph,
                         ownedExpressions);
                 if (built.Boundary is null)
@@ -488,7 +488,7 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
             // induction domain. Lower that domain into straight-line BIR and keep refusal final.
             if (errors.Count == 0 && (boundedScalarForLoop || boundedScalarForLoopWithTwoRecurrences))
             {
-                var built = new RoslynBehavioralLoopBuilder()
+                BehavioralFunctionBoundaryBuildResult built = new RoslynBehavioralLoopBuilder()
                     .BuildBoundedScalarForLoop(model.Compilation, method, ownedExpressions, cancellationToken);
                 if (built.Boundary is null)
                     Error(RoslynCfgDiagnosticCodes.UnprovenControlFlow,
@@ -558,9 +558,9 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
             if (block.Operations[1] is not IConditionalOperation first ||
                 block.Operations[2] is not IConditionalOperation second ||
                 block.Operations[3] is not IConditionalOperation third ||
-                !TryMerge(first, out var thirdFirstTarget, out var thirdFirstTrue, out var thirdFirstFalse) ||
-                !TryMerge(second, out var thirdSecondTarget, out var thirdSecondTrue, out var thirdSecondFalse) ||
-                !TryMerge(third, out var thirdThirdTarget, out var thirdThirdTrue, out var thirdThirdFalse) ||
+                !TryMerge(first, out ILocalSymbol? thirdFirstTarget, out IReadOnlyList<ISimpleAssignmentOperation>? thirdFirstTrue, out IReadOnlyList<ISimpleAssignmentOperation>? thirdFirstFalse) ||
+                !TryMerge(second, out ILocalSymbol? thirdSecondTarget, out IReadOnlyList<ISimpleAssignmentOperation>? thirdSecondTrue, out IReadOnlyList<ISimpleAssignmentOperation>? thirdSecondFalse) ||
+                !TryMerge(third, out ILocalSymbol? thirdThirdTarget, out IReadOnlyList<ISimpleAssignmentOperation>? thirdThirdTrue, out IReadOnlyList<ISimpleAssignmentOperation>? thirdThirdFalse) ||
                 !SymbolEqualityComparer.Default.Equals(declarator.Symbol, thirdFirstTarget) ||
                 !SymbolEqualityComparer.Default.Equals(thirdFirstTarget, thirdSecondTarget) ||
                 !SymbolEqualityComparer.Default.Equals(thirdFirstTarget, thirdThirdTarget) ||
@@ -623,7 +623,7 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
             block.Operations[1] is not IConditionalOperation conditional ||
             conditional.WhenFalse is null ||
             !RoslynScalarOperationFacts.IsConditionalSelector(conditional.Condition) ||
-            !RoslynScalarOperationFacts.TryGetTwoLocalAssignedBranchMerges(conditional, out var merges) ||
+            !RoslynScalarOperationFacts.TryGetTwoLocalAssignedBranchMerges(conditional, out IReadOnlyList<(ILocalSymbol Target, ISimpleAssignmentOperation WhenTrue, ISimpleAssignmentOperation WhenFalse)>? merges) ||
             merges is null ||
             block.Operations[2] is not IReturnOperation { ReturnedValue: { } returned } ||
             !SymbolEqualityComparer.Default.Equals(returned.Type, returnType))
@@ -1789,8 +1789,8 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
         static bool SameSyntax(IOperation? left, IOperation? right)
         {
             if (left is null || right is null) return false;
-            var leftSyntax = left.Syntax;
-            var rightSyntax = right.Syntax;
+            SyntaxNode leftSyntax = left.Syntax;
+            SyntaxNode rightSyntax = right.Syntax;
             return leftSyntax?.SyntaxTree is { } leftTree && rightSyntax?.SyntaxTree is { } rightTree &&
                 leftTree == rightTree && leftSyntax.Span == rightSyntax.Span;
         }
@@ -1865,8 +1865,8 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
         static bool SameSyntax(IOperation? left, IOperation? right)
         {
             if (left is null || right is null) return false;
-            var leftSyntax = left.Syntax;
-            var rightSyntax = right.Syntax;
+            SyntaxNode leftSyntax = left.Syntax;
+            SyntaxNode rightSyntax = right.Syntax;
             return leftSyntax?.SyntaxTree is { } leftTree && rightSyntax?.SyntaxTree is { } rightTree &&
                 leftTree == rightTree && leftSyntax.Span == rightSyntax.Span;
         }
@@ -1942,8 +1942,8 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
         static bool SameSyntax(IOperation? left, IOperation? right)
         {
             if (left is null || right is null) return false;
-            var leftSyntax = left.Syntax;
-            var rightSyntax = right.Syntax;
+            SyntaxNode leftSyntax = left.Syntax;
+            SyntaxNode rightSyntax = right.Syntax;
             return leftSyntax?.SyntaxTree is { } leftTree && rightSyntax?.SyntaxTree is { } rightTree &&
                 leftTree == rightTree && leftSyntax.Span == rightSyntax.Span;
         }

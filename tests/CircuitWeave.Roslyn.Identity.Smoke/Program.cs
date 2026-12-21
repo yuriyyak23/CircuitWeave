@@ -3,6 +3,7 @@ using CircuitWeave.Contracts;
 using CircuitWeave.Frontend.Roslyn;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.Emit;
 
 static void Check(bool condition, string reason)
 {
@@ -183,8 +184,8 @@ Console.WriteLine("Roslyn exact-selector G1c smoke PASS (synthetic compilation, 
 
 static byte[] Emit(CSharpCompilation compilation)
 {
-    using var stream = new MemoryStream();
-    var result = compilation.Emit(stream);
+    using MemoryStream stream = new MemoryStream();
+    EmitResult result = compilation.Emit(stream);
     if (!result.Success) throw new InvalidDataException("Fixture emit failed.");
     return stream.ToArray();
 }

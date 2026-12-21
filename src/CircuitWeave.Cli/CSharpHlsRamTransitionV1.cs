@@ -23,7 +23,7 @@ internal sealed record CSharpHlsRamTransitionV1(string Schema, string AssemblyNa
         PinnedRoslynCandidateInputs inputs)
     {
         if (payload.Length is < 1 or > 16384) throw new InvalidDataException("Invalid RAM contract size.");
-        var binding = JsonSerializer.Deserialize<CSharpHlsRamTransitionV1>(payload, new JsonSerializerOptions
+        CSharpHlsRamTransitionV1 binding = JsonSerializer.Deserialize<CSharpHlsRamTransitionV1>(payload, new JsonSerializerOptions
         {
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase, MaxDepth = 4,
             AllowDuplicateProperties = false, RespectRequiredConstructorParameters = true,

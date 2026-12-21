@@ -92,7 +92,7 @@ public static class ProductionPipelineCommand
                 return InspectPinnedReceipt(args);
             if (args[1] == "qualified-candidate")
                 return await QualifiedBridgeCandidatePipeline.RunAsync(args).ConfigureAwait(false);
-            var opts = new Dictionary<string, string>(StringComparer.Ordinal);
+            Dictionary<string, string> opts = new Dictionary<string, string>(StringComparer.Ordinal);
             for (int i = 2; i < args.Length; i += 2)
             {
                 if (i + 1 >= args.Length || !args[i].StartsWith("--", StringComparison.Ordinal) ||
@@ -109,7 +109,7 @@ public static class ProductionPipelineCommand
                 throw new InvalidDataException("CW-INT-05: timeout out of bounds.");
 
             byte[] requestJson = ReadPinned(opts["--request"], 4 * 1024 * 1024);
-            var jsonOptions = new JsonSerializerOptions
+            JsonSerializerOptions jsonOptions = new JsonSerializerOptions
             {
                 UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
                 PropertyNameCaseInsensitive = false
@@ -127,7 +127,7 @@ public static class ProductionPipelineCommand
             // from a Git HEAD label. No source-input hash is accepted by assertion.
             byte[] goldenBefore = ReadPinned(opts["--golden-source"], 8 * 1024 * 1024);
             byte[] coreBefore = ReadPinned(opts["--corelib"], 32 * 1024 * 1024);
-            var inputSnapshot = new PinnedGoldenRoslynInputs(goldenBefore, coreBefore);
+            PinnedGoldenRoslynInputs inputSnapshot = new PinnedGoldenRoslynInputs(goldenBefore, coreBefore);
             if (request.Source.SourceInputsDigest !=
                 inputSnapshot.ComputeInputsDigest(request.Source.Toolchain))
                 throw new InvalidDataException("CW-INT-05: original source/compiler bytes differ from sourceInputsDigest.");
@@ -138,11 +138,11 @@ public static class ProductionPipelineCommand
                 Hash("cw-int05/unqualified-target/v1\n" + JsonSerializer.Serialize(request.Target)) :
                 request.BindingLock.TargetDigest;
             HardwareBuildSessionFactory.RequireCanonicalDirectory(opts["--sessions-root"]);
-            using var composition = ProductionCompilerComposition.Create(inputSnapshot);
+            using ProductionCompilerComposition composition = ProductionCompilerComposition.Create(inputSnapshot);
             HardwareBuildSession session = composition.SessionFactory.Create(opts["--sessions-root"],
                 request.Source.Toolchain, request.Source.SourceInputsDigest, lockSha, targetSha);
             request = request with { Session = session, VerificationWorkspace = session.WorkspaceRoot };
-            using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(timeout));
+            using CancellationTokenSource cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(timeout));
             bool accepted = false;
             IReadOnlyList<CompilationStageRecord> stages;
             IReadOnlyList<CircuitWeave.Backend.RtlSourceFile>? rtlFiles;
@@ -209,7 +209,7 @@ public static class ProductionPipelineCommand
         ];
         if (args.Length != 2 + required.Length * 2)
             throw new InvalidDataException("CW-INT-05: inspect requires seven explicitly pinned options.");
-        var options = new Dictionary<string, string>(StringComparer.Ordinal);
+        Dictionary<string, string> options = new Dictionary<string, string>(StringComparer.Ordinal);
         for (int i = 2; i < args.Length; i += 2)
         {
             if (!required.Contains(args[i], StringComparer.Ordinal) ||
@@ -220,7 +220,7 @@ public static class ProductionPipelineCommand
             throw new InvalidDataException("CW-INT-05: missing required inspect pin.");
 
         byte[] toolchainBytes = ReadPinned(options["--toolchain-file"], 16 * 1024);
-        var strict = new JsonSerializerOptions
+        JsonSerializerOptions strict = new JsonSerializerOptions
         {
             PropertyNameCaseInsensitive = false,
             UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
@@ -259,7 +259,7 @@ public static class ProductionPipelineCommand
              part = part is FileInfo file ? file.Directory : ((DirectoryInfo)part).Parent)
             if ((part.Attributes & FileAttributes.ReparsePoint) != 0)
                 throw new InvalidDataException("CW-INT-05: linked source/metadata ancestor refused.");
-        var info = new FileInfo(path);
+        FileInfo info = new FileInfo(path);
         if (info.Length is <= 0 || info.Length > maxBytes)
             throw new InvalidDataException("CW-INT-05: pinned input size out of bounds.");
         return File.ReadAllBytes(path);

@@ -27,12 +27,12 @@ internal sealed class BehavioralScalarIrValidator(int maxInstructions = 256)
             function.Blocks.Count != 4 || function.BlockArguments.Count is < 1 or > 8 ||
             function.EntryBlock != "entry" || !BehavioralScalarTypeRules.IsCanonical(function.ReturnType))
             return Fail("Only the bounded entry/true/false/join CFG is supported.", out reason);
-        var blocks = function.Blocks.ToDictionary(b => b.Id, StringComparer.Ordinal);
+        Dictionary<string, BehavioralBasicBlock> blocks = function.Blocks.ToDictionary(b => b.Id, StringComparer.Ordinal);
         if (blocks.Count != 4 || !blocks.ContainsKey("entry") || !blocks.ContainsKey("true") ||
             !blocks.ContainsKey("false") || !blocks.ContainsKey("join"))
             return Fail("CFG block identities are invalid or duplicated.", out reason);
-        var definitions = new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal);
-        var argumentOrdinals = new HashSet<int>();
+        Dictionary<string, BehavioralScalarType> definitions = new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal);
+        HashSet<int> argumentOrdinals = new HashSet<int>();
         int instructionCount = 0;
         bool AddInstructions(BehavioralBasicBlock block, Dictionary<string, BehavioralScalarType> visible)
         {
@@ -52,17 +52,17 @@ internal sealed class BehavioralScalarIrValidator(int maxInstructions = 256)
             return true;
         }
         BehavioralBasicBlock entry = blocks["entry"], whenTrue = blocks["true"], whenFalse = blocks["false"], join = blocks["join"];
-        var entryValues = new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal);
+        Dictionary<string, BehavioralScalarType> entryValues = new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal);
         if (!AddInstructions(entry, entryValues))
             return Fail("Entry instruction identity, dominance, signature, or budget is invalid.", out reason);
-        var trueValues = new Dictionary<string, BehavioralScalarType>(entryValues, StringComparer.Ordinal);
+        Dictionary<string, BehavioralScalarType> trueValues = new Dictionary<string, BehavioralScalarType>(entryValues, StringComparer.Ordinal);
         if (!AddInstructions(whenTrue, trueValues))
             return Fail("True-arm instruction identity, dominance, signature, or budget is invalid.", out reason);
-        var falseValues = new Dictionary<string, BehavioralScalarType>(entryValues, StringComparer.Ordinal);
+        Dictionary<string, BehavioralScalarType> falseValues = new Dictionary<string, BehavioralScalarType>(entryValues, StringComparer.Ordinal);
         if (!AddInstructions(whenFalse, falseValues))
             return Fail("False-arm instruction identity, dominance, signature, or budget is invalid.", out reason);
-        var joinValues = new Dictionary<string, BehavioralScalarType>(entryValues, StringComparer.Ordinal);
-        var blockArgumentIds = new HashSet<string>(StringComparer.Ordinal);
+        Dictionary<string, BehavioralScalarType> joinValues = new Dictionary<string, BehavioralScalarType>(entryValues, StringComparer.Ordinal);
+        HashSet<string> blockArgumentIds = new HashSet<string>(StringComparer.Ordinal);
         foreach (BehavioralBlockArgument merge in function.BlockArguments)
         {
             if (merge.BlockId != "join" || string.IsNullOrWhiteSpace(merge.Id) ||
@@ -93,7 +93,7 @@ internal sealed class BehavioralScalarIrValidator(int maxInstructions = 256)
             return Fail("The one-local compatibility form must directly return its exact merged value.", out reason);
         if (function.BlockArguments.Count > 1)
         {
-            var live = new HashSet<string>(StringComparer.Ordinal) { returnValue };
+            HashSet<string> live = new HashSet<string>(StringComparer.Ordinal) { returnValue };
             foreach (BehavioralInstruction instruction in join.Instructions.Reverse())
                 if (live.Contains(instruction.Result))
                     foreach (string operand in instruction.Operands) live.Add(operand);
@@ -119,12 +119,12 @@ internal sealed class BehavioralScalarIrValidator(int maxInstructions = 256)
         if (function.Blocks.Any(block => string.IsNullOrWhiteSpace(block.Id)) ||
             function.Blocks.Select(block => block.Id).Distinct(StringComparer.Ordinal).Count() != function.Blocks.Count)
             return Fail("Generic CFG block identities are empty or duplicated.", out reason);
-        var blocks = function.Blocks.ToDictionary(block => block.Id, StringComparer.Ordinal);
+        Dictionary<string, BehavioralBasicBlock> blocks = function.Blocks.ToDictionary(block => block.Id, StringComparer.Ordinal);
         if (!blocks.ContainsKey(function.EntryBlock))
             return Fail("Generic CFG must contain its unique entry block.", out reason);
 
-        var outgoing = new Dictionary<string, string[]>(StringComparer.Ordinal);
-        var predecessors = blocks.Keys.ToDictionary(id => id, _ => new HashSet<string>(StringComparer.Ordinal), StringComparer.Ordinal);
+        Dictionary<string, string[]> outgoing = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        Dictionary<string, HashSet<string>> predecessors = blocks.Keys.ToDictionary(id => id, _ => new HashSet<string>(StringComparer.Ordinal), StringComparer.Ordinal);
         int edgeCount = 0;
         int returnCount = 0;
         foreach (BehavioralBasicBlock block in function.Blocks)
@@ -170,11 +170,11 @@ internal sealed class BehavioralScalarIrValidator(int maxInstructions = 256)
 
         // Kahn's algorithm proves acyclicity and supplies a stable topological order for
         // dominator/value checks without depending on block serialization order.
-        var remaining = predecessors.ToDictionary(pair => pair.Key, pair => pair.Value.Count, StringComparer.Ordinal);
-        var ready = new SortedSet<string>(StringComparer.Ordinal);
+        Dictionary<string, int> remaining = predecessors.ToDictionary(pair => pair.Key, pair => pair.Value.Count, StringComparer.Ordinal);
+        SortedSet<string> ready = new SortedSet<string>(StringComparer.Ordinal);
         foreach (string id in blocks.Keys)
             if (remaining[id] == 0) ready.Add(id);
-        var topological = new List<string>(blocks.Count);
+        List<string> topological = new List<string>(blocks.Count);
         while (ready.Count != 0)
         {
             string id = ready.Min!;
@@ -186,20 +186,20 @@ internal sealed class BehavioralScalarIrValidator(int maxInstructions = 256)
         if (topological.Count != blocks.Count || topological[0] != function.EntryBlock)
             return Fail("Generic CFG must be acyclic with the declared entry first.", out reason);
 
-        var reachable = new HashSet<string>(StringComparer.Ordinal) { function.EntryBlock };
+        HashSet<string> reachable = new HashSet<string>(StringComparer.Ordinal) { function.EntryBlock };
         foreach (string id in topological)
             if (reachable.Contains(id))
                 foreach (string target in outgoing[id]) reachable.Add(target);
         if (reachable.Count != blocks.Count)
             return Fail("Generic CFG must be fully reachable from its declared entry.", out reason);
-        var canReachReturn = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> canReachReturn = new HashSet<string>(StringComparer.Ordinal);
         foreach (string id in topological.AsEnumerable().Reverse())
             if (blocks[id].Terminator.Kind == BehavioralTerminatorKind.Return || outgoing[id].Any(canReachReturn.Contains))
                 canReachReturn.Add(id);
         if (canReachReturn.Count != blocks.Count)
             return Fail("Every reachable generic CFG block must lead to a return.", out reason);
 
-        var dominators = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        Dictionary<string, HashSet<string>> dominators = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         foreach (string id in topological)
         {
             if (id == function.EntryBlock)
@@ -207,16 +207,16 @@ internal sealed class BehavioralScalarIrValidator(int maxInstructions = 256)
                 dominators.Add(id, new HashSet<string>([id], StringComparer.Ordinal));
                 continue;
             }
-            using var predEnumerator = predecessors[id].GetEnumerator();
+            using HashSet<string>.Enumerator predEnumerator = predecessors[id].GetEnumerator();
             if (!predEnumerator.MoveNext()) return Fail("Generic non-entry block has no predecessor.", out reason);
-            var dom = new HashSet<string>(dominators[predEnumerator.Current], StringComparer.Ordinal);
+            HashSet<string> dom = new HashSet<string>(dominators[predEnumerator.Current], StringComparer.Ordinal);
             while (predEnumerator.MoveNext()) dom.IntersectWith(dominators[predEnumerator.Current]);
             dom.Add(id);
             dominators.Add(id, dom);
         }
 
-        var argumentsByBlock = blocks.Keys.ToDictionary(id => id, _ => new List<BehavioralBlockArgument>(), StringComparer.Ordinal);
-        var definitionIds = new HashSet<string>(StringComparer.Ordinal);
+        Dictionary<string, List<BehavioralBlockArgument>> argumentsByBlock = blocks.Keys.ToDictionary(id => id, _ => new List<BehavioralBlockArgument>(), StringComparer.Ordinal);
+        HashSet<string> definitionIds = new HashSet<string>(StringComparer.Ordinal);
         foreach (BehavioralBlockArgument argument in function.BlockArguments)
         {
             if (string.IsNullOrWhiteSpace(argument.Id) || !blocks.ContainsKey(argument.BlockId) ||
@@ -227,16 +227,16 @@ internal sealed class BehavioralScalarIrValidator(int maxInstructions = 256)
             argumentsByBlock[argument.BlockId].Add(argument);
         }
 
-        var definitionsByBlock = blocks.Keys.ToDictionary(id => id,
+        Dictionary<string, Dictionary<string, BehavioralScalarType>> definitionsByBlock = blocks.Keys.ToDictionary(id => id,
             _ => new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal), StringComparer.Ordinal);
-        var exitValues = new Dictionary<string, Dictionary<string, BehavioralScalarType>>(StringComparer.Ordinal);
-        var parameterOrdinals = new HashSet<int>();
+        Dictionary<string, Dictionary<string, BehavioralScalarType>> exitValues = new Dictionary<string, Dictionary<string, BehavioralScalarType>>(StringComparer.Ordinal);
+        HashSet<int> parameterOrdinals = new HashSet<int>();
         int instructionCount = 0;
         foreach (string id in topological)
         {
-            var visible = new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal);
+            Dictionary<string, BehavioralScalarType> visible = new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal);
             foreach (string dominator in dominators[id].Where(dominator => dominator != id))
-                foreach (var definition in definitionsByBlock[dominator])
+                foreach (KeyValuePair<string, BehavioralScalarType> definition in definitionsByBlock[dominator])
                     if (!visible.TryAdd(definition.Key, definition.Value))
                         return Fail("Generic CFG contains duplicate SSA definitions in dominating blocks.", out reason);
 
@@ -299,7 +299,7 @@ internal sealed class BehavioralScalarIrValidator(int maxInstructions = 256)
             function.Blocks.Select(block => block.Id).Distinct(StringComparer.Ordinal).Count() != 6)
             return Fail("Nested assignment-join identity, signature, or six-block bound is invalid.", out reason);
 
-        var blocks = function.Blocks.ToDictionary(block => block.Id, StringComparer.Ordinal);
+        Dictionary<string, BehavioralBasicBlock> blocks = function.Blocks.ToDictionary(block => block.Id, StringComparer.Ordinal);
         if (!blocks.TryGetValue(function.EntryBlock, out BehavioralBasicBlock? entry) ||
             entry.Terminator.Kind != BehavioralTerminatorKind.ConditionalBranch)
             return Fail("Nested assignment-join must begin with a conditional entry block.", out reason);
@@ -325,8 +325,8 @@ internal sealed class BehavioralScalarIrValidator(int maxInstructions = 256)
             block.Id != join.Id && !leaves.Contains(block)))
             return Fail("The nested profile requires exactly three assignment predecessor leaves.", out reason);
 
-        var outgoing = new Dictionary<string, string[]>(StringComparer.Ordinal);
-        var predecessors = blocks.Keys.ToDictionary(id => id, _ => new HashSet<string>(StringComparer.Ordinal), StringComparer.Ordinal);
+        Dictionary<string, string[]> outgoing = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        Dictionary<string, HashSet<string>> predecessors = blocks.Keys.ToDictionary(id => id, _ => new HashSet<string>(StringComparer.Ordinal), StringComparer.Ordinal);
         foreach (BehavioralBasicBlock block in function.Blocks)
         {
             string[] targets;
@@ -370,9 +370,9 @@ internal sealed class BehavioralScalarIrValidator(int maxInstructions = 256)
 
         if (outgoing.Values.Sum(targets => targets.Length) > 16)
             return Fail("Nested assignment-join exceeds its 16-edge hard cap.", out reason);
-        var reachable = new HashSet<string>(StringComparer.Ordinal);
-        var visiting = new HashSet<string>(StringComparer.Ordinal);
-        var visited = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> reachable = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> visiting = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> visited = new HashSet<string>(StringComparer.Ordinal);
         bool Visit(string id)
         {
             if (!visiting.Add(id)) return false;
@@ -385,7 +385,7 @@ internal sealed class BehavioralScalarIrValidator(int maxInstructions = 256)
         if (!Visit(entry.Id) || reachable.Count != blocks.Count)
             return Fail("Nested assignment-join must be fully reachable and acyclic.", out reason);
 
-        var dominators = blocks.Keys.ToDictionary(id => id,
+        Dictionary<string, HashSet<string>> dominators = blocks.Keys.ToDictionary(id => id,
             id => id == entry.Id ? new HashSet<string>([entry.Id], StringComparer.Ordinal) :
                 new HashSet<string>(blocks.Keys, StringComparer.Ordinal), StringComparer.Ordinal);
         bool changed;
@@ -396,23 +396,23 @@ internal sealed class BehavioralScalarIrValidator(int maxInstructions = 256)
             {
                 string[] preds = predecessors[id].ToArray();
                 if (preds.Length == 0) return Fail("Reachable non-entry block has no predecessor.", out reason);
-                var next = new HashSet<string>(dominators[preds[0]], StringComparer.Ordinal);
+                HashSet<string> next = new HashSet<string>(dominators[preds[0]], StringComparer.Ordinal);
                 foreach (string predecessor in preds.Skip(1)) next.IntersectWith(dominators[predecessor]);
                 next.Add(id);
                 if (!next.SetEquals(dominators[id])) { dominators[id] = next; changed = true; }
             }
         } while (changed);
 
-        var definitionsByBlock = blocks.Keys.ToDictionary(id => id,
+        Dictionary<string, Dictionary<string, BehavioralScalarType>> definitionsByBlock = blocks.Keys.ToDictionary(id => id,
             _ => new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal), StringComparer.Ordinal);
-        var allDefinitions = new HashSet<string>(StringComparer.Ordinal);
-        var parameterOrdinals = new HashSet<int>();
+        HashSet<string> allDefinitions = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<int> parameterOrdinals = new HashSet<int>();
         int instructionCount = 0;
         foreach (BehavioralBasicBlock block in function.Blocks.OrderBy(block => dominators[block.Id].Count))
         {
-            var visible = new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal);
+            Dictionary<string, BehavioralScalarType> visible = new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal);
             foreach (string dominator in dominators[block.Id].Where(id => id != block.Id))
-                foreach (var definition in definitionsByBlock[dominator])
+                foreach (KeyValuePair<string, BehavioralScalarType> definition in definitionsByBlock[dominator])
                     if (!visible.TryAdd(definition.Key, definition.Value))
                         return Fail("Nested CFG contains a duplicate SSA definition in dominating blocks.", out reason);
 
@@ -471,25 +471,25 @@ internal sealed class BehavioralScalarIrValidator(int maxInstructions = 256)
         if (function.Blocks.Any(block => string.IsNullOrWhiteSpace(block.Id)) ||
             function.Blocks.Select(block => block.Id).Distinct(StringComparer.Ordinal).Count() != function.Blocks.Count)
             return Fail("Pure branch-return CFG block identities are empty or duplicated.", out reason);
-        var blocks = function.Blocks.ToDictionary(block => block.Id, StringComparer.Ordinal);
+        Dictionary<string, BehavioralBasicBlock> blocks = function.Blocks.ToDictionary(block => block.Id, StringComparer.Ordinal);
         if (blocks.Count != function.Blocks.Count || !blocks.ContainsKey(function.EntryBlock))
             return Fail("Pure branch-return CFG must contain its unique entry block.", out reason);
 
-        var globalDefinitions = new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal);
-        var parameterOrdinals = new HashSet<int>();
-        var visibleByBlock = new Dictionary<string, Dictionary<string, BehavioralScalarType>>(StringComparer.Ordinal);
-        var definitionsByBlock = new Dictionary<string, Dictionary<string, BehavioralScalarType>>(StringComparer.Ordinal);
+        Dictionary<string, BehavioralScalarType> globalDefinitions = new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal);
+        HashSet<int> parameterOrdinals = new HashSet<int>();
+        Dictionary<string, Dictionary<string, BehavioralScalarType>> visibleByBlock = new Dictionary<string, Dictionary<string, BehavioralScalarType>>(StringComparer.Ordinal);
+        Dictionary<string, Dictionary<string, BehavioralScalarType>> definitionsByBlock = new Dictionary<string, Dictionary<string, BehavioralScalarType>>(StringComparer.Ordinal);
         int instructionCount = 0;
 
         // Validate the entry first regardless of serialized block order so its
         // parameter definitions are the only values visible to every branch.
         foreach (BehavioralBasicBlock block in function.Blocks.OrderByDescending(block => block.Id == function.EntryBlock))
         {
-            var visible = block.Id == function.EntryBlock
+            Dictionary<string, BehavioralScalarType> visible = block.Id == function.EntryBlock
                 ? new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal)
                 : new Dictionary<string, BehavioralScalarType>(
                     definitionsByBlock[function.EntryBlock], StringComparer.Ordinal);
-            var localDefinitions = new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal);
+            Dictionary<string, BehavioralScalarType> localDefinitions = new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal);
             foreach (BehavioralInstruction instruction in block.Instructions)
             {
                 if (++instructionCount > maxInstructions || string.IsNullOrWhiteSpace(instruction.Result) ||
@@ -519,11 +519,11 @@ internal sealed class BehavioralScalarIrValidator(int maxInstructions = 256)
             visibleByBlock.Add(block.Id, visible);
         }
 
-        var outgoing = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        Dictionary<string, List<string>> outgoing = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         int edgeCount = 0;
         foreach (BehavioralBasicBlock block in function.Blocks)
         {
-            var edges = new List<string>();
+            List<string> edges = new List<string>();
             BehavioralTerminator terminator = block.Terminator;
             switch (terminator.Kind)
             {
@@ -563,9 +563,9 @@ internal sealed class BehavioralScalarIrValidator(int maxInstructions = 256)
         if (edgeCount > 128)
             return Fail("Pure branch-return CFG exceeds the 128-edge budget.", out reason);
 
-        var reachable = new HashSet<string>(StringComparer.Ordinal);
-        var visiting = new HashSet<string>(StringComparer.Ordinal);
-        var visited = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> reachable = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> visiting = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> visited = new HashSet<string>(StringComparer.Ordinal);
         bool Visit(string blockId)
         {
             if (!visiting.Add(blockId)) return false;
@@ -592,7 +592,7 @@ internal sealed class BehavioralScalarIrValidator(int maxInstructions = 256)
         reason = null;
         if (instructions.Count is < 1 || instructions.Count > maxInstructions || string.IsNullOrEmpty(returnValue))
             return Fail("Instruction/return budget or return identity is invalid.", out reason);
-        var values = new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal);
+        Dictionary<string, BehavioralScalarType> values = new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal);
         foreach (BehavioralInstruction instruction in instructions)
         {
             if (string.IsNullOrWhiteSpace(instruction.Result) || instruction.Type.Width is < 1 or > 64 ||

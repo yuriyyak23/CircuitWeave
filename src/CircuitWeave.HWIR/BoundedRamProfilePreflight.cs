@@ -157,7 +157,7 @@ public sealed class HwBoundedRamProfilePreflightV1
             return Failure();
         }
 
-        var sourceAccessIds = source.Blocks.SelectMany(block => block.Accesses).Select(access => access.Id)
+        HashSet<string> sourceAccessIds = source.Blocks.SelectMany(block => block.Accesses).Select(access => access.Id)
             .ToHashSet(StringComparer.Ordinal);
         Dictionary<string, HwMemorySsaAccessV1> versionsByAccess = source.Analysis.Accesses
             .GroupBy(access => access.AccessId, StringComparer.Ordinal)
@@ -192,7 +192,7 @@ public sealed class HwBoundedRamProfilePreflightV1
 
         // A structural RAM profile still cannot establish address-to-memory wiring or
         // execute the declared read-during-write/initialization semantics with hwir/v0.1.
-        var blockedDiagnostics = new List<HwDiagnostic>
+        List<HwDiagnostic> blockedDiagnostics = new List<HwDiagnostic>
         {
             new("CW-RAM-012", HwDiagnosticSeverity.Warning,
                 "The explicit 1R/1W RAM shape, initial bytes, and source memory SSA are structurally bound. This inspection does not bind source address/data expressions to an executable RAM read result.")

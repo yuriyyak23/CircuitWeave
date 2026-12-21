@@ -142,11 +142,11 @@ public static class CscGeneratedSourceOrderV1
         if (rows.Length is < 1 or > 5000 || rows.Length != generatedRows.Length)
             throw new InvalidDataException("Driver order manifest must cover every captured generated source exactly once.");
 
-        var seenOrdinals = new HashSet<int>();
-        var generatedByOrdinal = generatedRows.ToDictionary(x => x.CoreRowOrdinal);
-        var fileByOrdinal = profile.Files.ToDictionary(x => x.CoreRowOrdinal);
-        var expectedPdbPaths = new List<string>(rows.Length);
-        var expectedSyntaxPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        HashSet<int> seenOrdinals = new HashSet<int>();
+        Dictionary<int, CscClosureProfileV1.GeneratedEntry> generatedByOrdinal = generatedRows.ToDictionary(x => x.CoreRowOrdinal);
+        Dictionary<int, CscClosureProfileV1.FileEntry> fileByOrdinal = profile.Files.ToDictionary(x => x.CoreRowOrdinal);
+        List<string> expectedPdbPaths = new List<string>(rows.Length);
+        HashSet<string> expectedSyntaxPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         long totalBytes = 0;
         for (int i = 0; i < rows.Length; i++)
         {
@@ -154,8 +154,8 @@ public static class CscGeneratedSourceOrderV1
             Row row = rows[i] ?? throw new InvalidDataException("Null generated-source order row.");
             if (row.DriverOrdinal != i || row.CoreRowOrdinal < 0 ||
                 !seenOrdinals.Add(row.CoreRowOrdinal) ||
-                !generatedByOrdinal.TryGetValue(row.CoreRowOrdinal, out var generated) ||
-                !fileByOrdinal.TryGetValue(row.CoreRowOrdinal, out var file) ||
+                !generatedByOrdinal.TryGetValue(row.CoreRowOrdinal, out CscClosureProfileV1.GeneratedEntry? generated) ||
+                !fileByOrdinal.TryGetValue(row.CoreRowOrdinal, out CscClosureProfileV1.FileEntry? file) ||
                 file.Kind != "generator-source" || file.NodeId != row.NodeId ||
                 generated.NodeId != row.NodeId || generated.LogicalPath != row.LogicalPath ||
                 generated.CorePath != row.CorePath || file.LogicalPath != row.LogicalPath ||
@@ -203,7 +203,7 @@ public static class CscGeneratedSourceOrderV1
         if (pdbDocuments.Length != expectedPrimaryDocuments.Length ||
             !pdbDocuments.ToHashSet(StringComparer.Ordinal).SetEquals(expectedPrimaryDocuments))
             throw new InvalidDataException("Pinned PDB source document set differs from the primary Csc source and generated-source closure.");
-        var generatedPdbPathSet = expectedPdbPaths.Select(NormalizeObservedPath).ToHashSet(StringComparer.Ordinal);
+        HashSet<string> generatedPdbPathSet = expectedPdbPaths.Select(NormalizeObservedPath).ToHashSet(StringComparer.Ordinal);
         string[] pdbGeneratedOrder = pdbDocuments.Where(generatedPdbPathSet.Contains).ToArray();
         string[] expectedOrder = expectedPdbPaths.Select(NormalizeObservedPath).ToArray();
         if (!pdbGeneratedOrder.SequenceEqual(expectedOrder, StringComparer.Ordinal))
@@ -232,7 +232,7 @@ public static class CscGeneratedSourceOrderV1
         using MemoryStream stream = new(pdbBytes.ToArray(), writable: false);
         using MetadataReaderProvider provider = MetadataReaderProvider.FromPortablePdbStream(stream);
         MetadataReader reader = provider.GetMetadataReader();
-        var found = new List<string>(reader.Documents.Count);
+        List<string> found = new List<string>(reader.Documents.Count);
         foreach (DocumentHandle handle in reader.Documents)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -333,7 +333,7 @@ public static class CscGeneratedSourceOrderV1
         {
             if (e.ValueKind == JsonValueKind.Object)
             {
-                var fields = new HashSet<string>(StringComparer.Ordinal);
+                HashSet<string> fields = new HashSet<string>(StringComparer.Ordinal);
                 foreach (JsonProperty p in e.EnumerateObject())
                 {
                     if (!fields.Add(p.Name)) throw new InvalidDataException("Duplicate field in generated-source order manifest.");

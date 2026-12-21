@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using CircuitWeave.Frontend;
 using CircuitWeave.Verification.External;
 
 namespace CircuitWeave.Orchestration;
@@ -39,8 +40,8 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
             PairForReview(EquivalenceObservation implementation, string expectedConstraintsSha256)
         {
             ArgumentNullException.ThrowIfNull(implementation);
-            var reference = Evidence;
-            var rtl = implementation.Evidence;
+            RamEvidenceImport reference = Evidence;
+            RamEvidenceImport rtl = implementation.Evidence;
             if (reference.Submission.VerificationScopeId != "IndependentCSharp" ||
                 rtl.Submission.VerificationScopeId is not ("RtlSimulation" or "Formal") ||
                 !HardwareBuildSession.IsSha256(expectedConstraintsSha256) ||
@@ -77,8 +78,8 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
         public ImmutableSortedDictionary<string, (decimal Left, decimal Right)> Compare(TargetObservation other)
         {
             ArgumentNullException.ThrowIfNull(other);
-            var left = Evidence;
-            var right = other.Evidence;
+            RamEvidenceImport left = Evidence;
+            RamEvidenceImport right = other.Evidence;
             if (left.Submission.HwirDigest == right.Submission.HwirDigest && left.Submission.RtlDigest == right.Submission.RtlDigest)
                 throw new InvalidDataException("RAM observations require distinct physical implementations.");
             if (RequestSha256 != other.RequestSha256 || BirSha256 != other.BirSha256 ||
@@ -90,9 +91,9 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
                     : MeasurementContextSha256 != other.MeasurementContextSha256) ||
                 (MeasurementContextSha256 is null) != (other.MeasurementContextSha256 is null))
                 throw new InvalidDataException("RAM observations require the same inputs, producer, target, tool and constraints.");
-            var rows = ImmutableSortedDictionary.CreateBuilder<string, (decimal Left, decimal Right)>(StringComparer.Ordinal);
-            foreach (var (key, value) in left.Measurements)
-                if (right.Measurements.TryGetValue(key, out var observed)) rows.Add(key, (value, observed));
+            ImmutableSortedDictionary<string, (decimal Left, decimal Right)>.Builder rows = ImmutableSortedDictionary.CreateBuilder<string, (decimal Left, decimal Right)>(StringComparer.Ordinal);
+            foreach ((string? key, decimal value) in left.Measurements)
+                if (right.Measurements.TryGetValue(key, out decimal observed)) rows.Add(key, (value, observed));
             return rows.ToImmutable();
         }
     }
@@ -120,24 +121,24 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
         byte[] owned = binding.ToArray();
         if (Hash(owned) != expectedBindingSha256)
             throw new InvalidDataException("Invalid independent review binding.");
-        var link = JsonSerializer.Deserialize<ContextBinding>(owned, Strict);
+        ContextBinding? link = JsonSerializer.Deserialize<ContextBinding>(owned, Strict);
         if (link is not { Schema: "circuitweave.ram-evidence-binding/v3", Scope: "Target" } ||
             !HardwareBuildSession.IsSha256(expectedContextSha256) || link.MeasurementContextSha256 != expectedContextSha256 ||
             link.ConstraintsSha256 != Hash(constraints) ||
             link.CompilerInvocation != compilation.Invocation.ToString("D") || link.RunId != expectedRunId)
             throw new InvalidDataException("Measurement context or candidate constraints differ from independent binding.");
         VerifyTool(toolImage, link.ToolSha256, token);
-        var (candidate, _) = compilation.OpenClockedPublication(compilation.RequestSha256, compilation.SnapshotSha256);
+        (ClockedCandidate? candidate, HWIR.HwValidatedDesign _) = compilation.OpenClockedPublication(compilation.RequestSha256, compilation.SnapshotSha256);
         if (link.CandidateSha256 != DigestOpened(compilation, candidate))
             throw new InvalidDataException("Review binding differs from the issued candidate.");
-        var result = OpenManifest(compilation, candidate, expectedRunId, link.ManifestSha256, manifest, invocation,
+        RamEvidenceImport result = OpenManifest(compilation, candidate, expectedRunId, link.ManifestSha256, manifest, invocation,
             constraints, artifacts, token, timedTarget: true);
         if (result.ConstraintsSha256 != link.ConstraintsSha256 || result.Submission.ProducerId != link.Producer || result.Target != link.Target ||
             result.ToolSha256 != link.ToolSha256)
             throw new InvalidDataException("Target observation differs from the independent binding.");
-        var bound = result with { CompilerInvocation = compilation.Invocation,
+        RamEvidenceImport bound = result with { CompilerInvocation = compilation.Invocation,
             BindingSha256 = expectedBindingSha256, CandidateSha256 = link.CandidateSha256 };
-        var allocation = compilation.Profile!.Allocation!;
+        RamAllocationPlan allocation = compilation.Profile!.Allocation!;
         return bound with { TimedTarget = new(bound, compilation.RequestSha256, allocation.BirSha256,
             allocation.Opcode ?? "dedicated") { MeasurementContextSha256 = expectedContextSha256 } };
     }
@@ -186,7 +187,7 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
         byte[] owned = binding.ToArray();
         if (Hash(owned) != expectedBindingSha256)
             throw new InvalidDataException("Invalid independent folded review binding.");
-        var link = JsonSerializer.Deserialize<ContextBinding>(owned, Strict);
+        ContextBinding? link = JsonSerializer.Deserialize<ContextBinding>(owned, Strict);
         string candidateDigest = FoldedCandidateDigest(identity);
         if (link is not { Schema: "circuitweave.ram-evidence-binding/v3", Scope: "Target" } ||
             !HardwareBuildSession.IsSha256(expectedContextSha256) ||
@@ -197,7 +198,7 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
             throw new InvalidDataException("Folded measurement context, candidate or constraints differ from independent binding.");
         VerifyTool(toolImage, link.ToolSha256, token);
 
-        var result = OpenManifestCore(new(identity.RequestSha256, identity.SnapshotSha256, identity.BirSha256,
+        RamEvidenceImport result = OpenManifestCore(new(identity.RequestSha256, identity.SnapshotSha256, identity.BirSha256,
                 identity.Selection, identity.LoweredHwirSha256, identity.RtlSha256),
             expectedRunId, link.ManifestSha256, manifest, invocation, constraints, artifacts, token, timedTarget: true,
             expectedToolSha256: link.ToolSha256);
@@ -251,7 +252,7 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
     /// <summary>Digest of the exact compilation and allocation, for a reviewer to pin before execution.</summary>
     public static string CandidateDigest(CompilationResult<ClockedCompilationOutcome> compilation)
     {
-        var (candidate, _) = compilation.OpenClockedPublication(compilation.RequestSha256, compilation.SnapshotSha256);
+        (ClockedCandidate? candidate, HWIR.HwValidatedDesign _) = compilation.OpenClockedPublication(compilation.RequestSha256, compilation.SnapshotSha256);
         return DigestOpened(compilation, candidate);
     }
 
@@ -284,32 +285,32 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
         byte[] owned = binding.ToArray();
         if (Convert.ToHexStringLower(SHA256.HashData(owned)) != expectedBindingSha256)
             throw new InvalidDataException("External review binding pin mismatch.");
-        var link = JsonSerializer.Deserialize<Binding>(owned, Strict);
+        Binding? link = JsonSerializer.Deserialize<Binding>(owned, Strict);
         const string timedBinding = "circuitweave.ram-evidence-binding/v2";
         if (link is not { Schema: "circuitweave.ram-evidence-binding/v1" or timedBinding } ||
             link.Schema == timedBinding && link.Scope != "Target" ||
             link.CompilerInvocation != compilation.Invocation.ToString("D") || link.RunId != expectedRunId)
             throw new InvalidDataException("Review binding differs from the candidate or compiler invocation.");
-        var (candidate, _) = compilation.OpenClockedPublication(compilation.RequestSha256, compilation.SnapshotSha256);
+        (ClockedCandidate? candidate, HWIR.HwValidatedDesign _) = compilation.OpenClockedPublication(compilation.RequestSha256, compilation.SnapshotSha256);
         if (link.CandidateSha256 != DigestOpened(compilation, candidate))
             throw new InvalidDataException("Review binding differs from the exact RAM candidate.");
         VerifyTool(toolImage, link.ToolSha256, token);
-        var result = OpenManifest(compilation, candidate, expectedRunId, link.ManifestSha256, manifest, invocation, constraints, artifacts, token, link.Schema == timedBinding);
+        RamEvidenceImport result = OpenManifest(compilation, candidate, expectedRunId, link.ManifestSha256, manifest, invocation, constraints, artifacts, token, link.Schema == timedBinding);
         if (result.Submission.VerificationScopeId != link.Scope || result.Submission.ProducerId != link.Producer ||
             result.Target != link.Target || result.ToolSha256 != link.ToolSha256)
             throw new InvalidDataException("Observation scope, producer, target or tool differs from the approved run.");
-        var bound = result with { CompilerInvocation = compilation.Invocation, BindingSha256 = expectedBindingSha256,
+        RamEvidenceImport bound = result with { CompilerInvocation = compilation.Invocation, BindingSha256 = expectedBindingSha256,
             CandidateSha256 = link.CandidateSha256 };
         if (link.Schema != timedBinding)
             return link.Scope == "Target" ? bound : bound with { Equivalence = new(bound) };
-        var allocation = compilation.Profile!.Allocation!;
+        RamAllocationPlan allocation = compilation.Profile!.Allocation!;
         return bound with { TimedTarget = new(bound, compilation.RequestSha256, allocation.BirSha256,
             allocation.Opcode ?? "dedicated") };
     }
 
     private static void VerifyTool(ReadOnlySpan<byte> toolImage, string expected, CancellationToken token)
     {
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         while (!toolImage.IsEmpty)
         {
             token.ThrowIfCancellationRequested();
@@ -337,7 +338,7 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
         IReadOnlyList<ReadOnlyMemory<byte>> artifacts, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        var (candidate, _) = compilation.OpenClockedPublication(compilation.RequestSha256, compilation.SnapshotSha256);
+        (ClockedCandidate? candidate, HWIR.HwValidatedDesign _) = compilation.OpenClockedPublication(compilation.RequestSha256, compilation.SnapshotSha256);
         return OpenManifest(compilation, candidate, expectedRunId, expectedManifestSha256, manifest, invocation,
             constraints, artifacts, token);
     }
@@ -373,7 +374,7 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
             throw new InvalidDataException("Invalid evidence inventory bounds.");
         byte[] owned = manifest.ToArray();
         if (Hash(owned) != expectedManifestSha256) throw new InvalidDataException("Evidence manifest pin mismatch.");
-        var report = JsonSerializer.Deserialize<Manifest>(owned, Strict) ?? throw new InvalidDataException("Missing evidence manifest.");
+        Manifest report = JsonSerializer.Deserialize<Manifest>(owned, Strict) ?? throw new InvalidDataException("Missing evidence manifest.");
         string schema = timedTarget ? "circuitweave.ram-external-evidence/v2" : "circuitweave.ram-external-evidence/v1";
         if (report.Schema != schema || report.RunId != expectedRunId ||
             timedTarget && (report.Scope != "Target" || !report.Measurements.ContainsKey("latencyCycles") ||
@@ -402,7 +403,7 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
         for (int i = 0; i < report.Artifacts.Length; i++)
         {
             token.ThrowIfCancellationRequested();
-            var bytes = artifacts[i].Span;
+            ReadOnlySpan<byte> bytes = artifacts[i].Span;
             if (bytes.Length is < 1 or > 64 * 1024 * 1024 || (total += bytes.Length) > 256 * 1024 * 1024 ||
                 Hash(bytes) != report.Artifacts[i])
                 throw new InvalidDataException("External artifact digest or byte budget mismatch.");

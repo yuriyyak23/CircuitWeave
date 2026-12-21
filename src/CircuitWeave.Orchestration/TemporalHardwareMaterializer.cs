@@ -31,9 +31,9 @@ internal static class TemporalHardwareMaterializer
     internal static (HwDesign Design, TemporalArchitecture Architecture) Build(
         HwValidatedDesign source, string opcode, CancellationToken token)
     {
-        var design = source.Design;
-        var module = design.Modules.Single();
-        var registers = module.Nodes.OfType<HwRegisterNode>().ToArray();
+        HwDesign design = source.Design;
+        HwModule module = design.Modules.Single();
+        HwRegisterNode[] registers = module.Nodes.OfType<HwRegisterNode>().ToArray();
         if (design.Toolchain.HardwareLanguageProfile is not
                 ("hwp-clocked-sync-enable-v1" or HwClockedProfiles.PerRegisterReset) ||
             module.Contract is not { Kind: HwModuleKind.Clocked, Reset: { } reset } contract ||
@@ -42,13 +42,13 @@ internal static class TemporalHardwareMaterializer
             module.Ports.Any(p => p.Name == HwClockedProfiles.ValidOutput))
             throw new InvalidDataException("Temporal binding requires a synchronous state transition with one common enable and a free out_valid port.");
 
-        var plan = TemporalAllocation.Bind(module, opcode, token);
-        var operations = plan.Operations;
+        TemporalAllocation.IssuePlan plan = TemporalAllocation.Bind(module, opcode, token);
+        ImmutableArray<HwOperationNode> operations = plan.Operations;
         int period = plan.Period;
-        var timing = contract.Timing with { LatencyCycles = period, InitiationInterval = period };
-        var bit = new HwBitVectorType(1);
-        var nodes = new List<HwNode>();
-        var substitutions = new Dictionary<string, string>(StringComparer.Ordinal);
+        HwTimingContract timing = contract.Timing with { LatencyCycles = period, InitiationInterval = period };
+        HwBitVectorType bit = new HwBitVectorType(1);
+        List<HwNode> nodes = new List<HwNode>();
+        Dictionary<string, string> substitutions = new Dictionary<string, string>(StringComparer.Ordinal);
         string unit = TemporalAllocation.SlotUnit.ResourceId;
         static string Phase(int i) => $"cw_phase_{i}";
         string Map(string id) => substitutions.GetValueOrDefault(id, id);
@@ -69,7 +69,7 @@ internal static class TemporalHardwareMaterializer
         nodes.Add(new HwOutputDriveNode("cw_valid_drive", HwClockedProfiles.ValidOutput, "cw_done"));
 
         int sample = 0;
-        foreach (var port in module.Ports.OrderBy(p => p.Name, StringComparer.Ordinal))
+        foreach (HwPortContract? port in module.Ports.OrderBy(p => p.Name, StringComparer.Ordinal))
         {
             if (port.Direction != HwPortDirection.Input || port.Kind != HwSignalKind.Data)
                 continue;
@@ -88,8 +88,8 @@ internal static class TemporalHardwareMaterializer
         }
         for (int i = 0; i < operations.Length; i++)
         {
-            var op = operations[i];
-            var binding = plan.Bindings[i];
+            HwOperationNode op = operations[i];
+            TemporalBinding binding = plan.Bindings[i];
             string slot = binding.SlotRegister;
             string decoded = binding.InvertedOperands == 0 ? slot : Invert(binding.DecodedValue!, slot);
             substitutions.Add(op.Id, decoded);
@@ -102,7 +102,7 @@ internal static class TemporalHardwareMaterializer
         {
             string Input(int phase)
             {
-                var operation = operations[phase];
+                HwOperationNode operation = operations[phase];
                 string input = Map(operation.Operands[operand]);
                 return (plan.Bindings[phase].InvertedOperands & (1 << operand)) != 0
                     ? Invert($"cw_encode_{phase + 1}_{operand}", input) : input;
@@ -118,13 +118,13 @@ internal static class TemporalHardwareMaterializer
             return value;
         }
         nodes.Add(new HwOperationNode(unit, plan.PhysicalOpcode, [Steer(0), Steer(1)], operations[0].ResultType));
-        var reserved = module.Ports.Select(p => p.Name).Concat(module.Nodes.Select(n => n.Id))
+        HashSet<string> reserved = module.Ports.Select(p => p.Name).Concat(module.Nodes.Select(n => n.Id))
             .ToHashSet(StringComparer.Ordinal);
         if (reserved.Contains(HwClockedProfiles.ValidOutput) ||
             reserved.Any(id => id.StartsWith("cw_", StringComparison.Ordinal)))
             throw new InvalidDataException("Temporal controller names collide with source signals.");
 
-        foreach (var node in module.Nodes.OrderBy(n => n.Id, StringComparer.Ordinal))
+        foreach (HwNode? node in module.Nodes.OrderBy(n => n.Id, StringComparer.Ordinal))
         {
             token.ThrowIfCancellationRequested();
             if (substitutions.ContainsKey(node.Id)) continue;
@@ -142,7 +142,7 @@ internal static class TemporalHardwareMaterializer
         }
         HwPortContract[] ports = [.. module.Ports,
             new(HwClockedProfiles.ValidOutput, HwPortDirection.Output, bit, ClockDomain: timing.ClockDomain)];
-        var physical = module with
+        HwModule physical = module with
         {
             Ports = ports, Nodes = nodes.ToArray(),
             Contract = contract with { Ports = ports, Timing = timing, Reset = reset with { Value = "" } }

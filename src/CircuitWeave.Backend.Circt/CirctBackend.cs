@@ -39,14 +39,14 @@ public sealed class CirctCliBackend : IHardwareBackend
         if (exactProfileBytes.Length is < 1 or > PrototypeLinuxRtlCandidateProfileV2.MaximumProfileBytes)
             throw new InvalidDataException("Isolation profile exceeds its byte budget.");
         byte[] frozenProfile = exactProfileBytes.ToArray();
-        var profile = PrototypeLinuxRtlCandidateProfileV2.Read(frozenProfile, expectedProfileSha256);
+        PrototypeLinuxRtlCandidateProfileV2 profile = PrototypeLinuxRtlCandidateProfileV2.Read(frozenProfile, expectedProfileSha256);
         HardwareMlirModule mlir = new ScalarCirctMlirLowerer().LowerToMlir(design,
             new HardwareBackendOptions(BackendId, "", null, new Dictionary<string, string>()), cancellationToken);
         HwModule module = design.Design.Modules.Single();
         if (!string.Equals(module.Origin?.IdentityDigest, selectedSymbolSha256, StringComparison.Ordinal))
             throw new InvalidDataException("CWHLS1017: selected symbol pin differs from admitted HWIR origin.");
 
-        var request = new PrototypeLinuxRtlCandidateRequestV2("Prototype", runId, requestSha256,
+        PrototypeLinuxRtlCandidateRequestV2 request = new PrototypeLinuxRtlCandidateRequestV2("Prototype", runId, requestSha256,
             "", sourceSha256, selectedSymbolSha256, System.Text.Encoding.UTF8.GetBytes(mlir.Text),
             candidateOutputDirectory);
         string invocation = PrototypeLinuxRtlCandidateIsolationV2.ComputeInvocationSha256(request);
@@ -91,7 +91,7 @@ public sealed class CirctCliBackend : IHardwareBackend
     {
         if (expected < 1 || expected > limit || new FileInfo(path).LinkTarget is not null)
             throw new InvalidDataException("Isolated artifact is outside the profile budget or is a link.");
-        await using var stream = File.OpenRead(path);
+        await using FileStream stream = File.OpenRead(path);
         if (stream.Length != expected) throw new InvalidDataException("Isolated artifact size differs.");
         byte[] bytes = new byte[checked((int)expected)];
         await stream.ReadExactlyAsync(bytes, token).ConfigureAwait(false);

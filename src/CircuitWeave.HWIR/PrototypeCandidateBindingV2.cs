@@ -44,7 +44,7 @@ public static class PrototypeCandidateBindingV2Codec
         ValidateText(methodSignature, nameof(methodSignature), 2048);
         string fileSha = Sha256(sourceBytes);
         string symbolSha = ComputeSelectedSymbolSha256(sourcePath, declaringType, methodSignature, fileSha);
-        var binding = new PrototypeCandidateBindingV2(Schema, "CandidateOnly",
+        PrototypeCandidateBindingV2 binding = new PrototypeCandidateBindingV2(Schema, "CandidateOnly",
             candidate.CandidateDesignDigest, sourceSnapshotSha256, requestSha256, producerIdentity,
             "NotEstablished", "NotRun", sourcePath, declaringType, methodSignature, fileSha, symbolSha,
             roslynSymbolSha256);
@@ -66,8 +66,8 @@ public static class PrototypeCandidateBindingV2Codec
     public static byte[] Serialize(PrototypeCandidateBindingV2 value)
     {
         Validate(value);
-        using var stream = new MemoryStream();
-        using (var w = new Utf8JsonWriter(stream))
+        using MemoryStream stream = new MemoryStream();
+        using (Utf8JsonWriter w = new Utf8JsonWriter(stream))
         {
             w.WriteStartObject();
             w.WriteString("schema", value.Schema); w.WriteString("status", value.Status);
@@ -88,13 +88,13 @@ public static class PrototypeCandidateBindingV2Codec
         if (bytes.Length is 0 or > MaxBytes) throw Refuse("Binding size is outside bounds.");
         try
         {
-            using var doc = JsonDocument.Parse(bytes.ToArray(), new JsonDocumentOptions { MaxDepth = 4 });
-            var root = doc.RootElement;
+            using JsonDocument doc = JsonDocument.Parse(bytes.ToArray(), new JsonDocumentOptions { MaxDepth = 4 });
+            JsonElement root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object || root.EnumerateObject().Count() != 14)
                 throw Refuse("Binding must contain exactly fourteen properties.");
-            string Read(string key) => root.TryGetProperty(key, out var item) && item.ValueKind == JsonValueKind.String
+            string Read(string key) => root.TryGetProperty(key, out JsonElement item) && item.ValueKind == JsonValueKind.String
                 ? item.GetString()! : throw Refuse($"Missing {key}.");
-            var value = new PrototypeCandidateBindingV2(Read("schema"), Read("status"),
+            PrototypeCandidateBindingV2 value = new PrototypeCandidateBindingV2(Read("schema"), Read("status"),
                 Read("candidateDesignDigest"), Read("sourceSnapshotSha256"), Read("requestSha256"),
                 Read("producerIdentity"), Read("sourceRevision"), Read("canonicalHwirStatus"),
                 Read("sourcePath"), Read("declaringType"), Read("methodSignature"),

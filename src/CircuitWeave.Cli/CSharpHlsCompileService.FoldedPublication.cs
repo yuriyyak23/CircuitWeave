@@ -51,7 +51,7 @@ public sealed partial class CSharpHlsCompileService
             Sha(mapping) != identity.MappingSha256)
             throw new InvalidDataException("Folded publication differs from the verified RTL replay or its CAS precondition.");
 
-        var (candidate, design) = compilation.OpenClockedPublication(requestSha256, parsed.SnapshotDigest!);
+        (ClockedCandidate? candidate, HwValidatedDesign? design) = compilation.OpenClockedPublication(requestSha256, parsed.SnapshotDigest!);
         if (candidate.HwirSha256 != identity.LoweredHwirSha256 || candidate.RtlSha256 != identity.RtlSha256 ||
             compilation.HwirSha256 != identity.LoweredHwirSha256 ||
             !Pin(identity.RtlSha256) || !Pin(identity.MappingSha256) ||
@@ -78,9 +78,9 @@ public sealed partial class CSharpHlsCompileService
             publication = "CandidateOnly", verification = "NotRun"
         }, JsonSerializerOptions.Web);
         string lineageSha = Sha(lineage);
-        var origins = design.Design.Modules.SelectMany(module => module.Nodes)
+        HwSourceOrigin[] origins = design.Design.Modules.SelectMany(module => module.Nodes)
             .Select(node => node.Origin).OfType<HwSourceOrigin>().Distinct().ToArray();
-        var supplements = CreateSourceSupplements(request, parsed, origins).Concat(captureSupplements)
+        StudioSupplementArtifact[] supplements = CreateSourceSupplements(request, parsed, origins).Concat(captureSupplements)
             .Concat(new StudioSupplementArtifact[]
             {
                 new("transition-design", StudioArtifactKind.HardwareIr, "transition.hwir.json", hwir, identity.LoweredHwirSha256),
@@ -93,10 +93,10 @@ public sealed partial class CSharpHlsCompileService
         // CAS is scoped to the folded project for this request. The Studio publisher
         // refuses to replace a manifest belonging to an ordinary transition project.
         string projectId = "ram-folded-" + requestSha256[..24];
-        var stages = compilation.Stages.Select(stage => stage.Stage == CompilationStage.SymbolResolution
+        CompilationStageRecord[] stages = compilation.Stages.Select(stage => stage.Stage == CompilationStage.SymbolResolution
             ? stage with { Status = CompilationStageStatus.Completed, Message = "Exact pinned RAM source symbols were resolved during request admission." }
             : stage).ToArray();
-        var publication = new StudioCompilerPublicationRequest(projectId,
+        StudioCompilerPublicationRequest publication = new StudioCompilerPublicationRequest(projectId,
             "C# HLS folded RAM candidate", "folded-" + identity.LoweredHwirSha256[..24], design,
             new HwTargetDescription(request.Target.Name, request.Target.Family, request.Target.Backend),
             stages, Supplements: supplements, SourceDigest: parsed.SnapshotDigest,
@@ -114,7 +114,7 @@ public sealed partial class CSharpHlsCompileService
                 published.ArtifactSha("ram-folded-lineage") != lineageSha ||
                 published.ArtifactSha("ram-folded-memory-mapping") != identity.MappingSha256)
                 throw new InvalidDataException("Published folded inventory differs from the verified replay.");
-            foreach (var supplement in supplements.Where(artifact => !artifact.Unindexed))
+            foreach (StudioSupplementArtifact? supplement in supplements.Where(artifact => !artifact.Unindexed))
                 if (published.ArtifactSha(supplement.Id) != supplement.Sha256 || Sha(supplement.Bytes) != supplement.Sha256)
                     throw new InvalidDataException("Published folded supplement differs from its pin.");
             byte[] response = JsonSerializer.SerializeToUtf8Bytes(new

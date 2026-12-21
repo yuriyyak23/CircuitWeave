@@ -4,6 +4,7 @@ using System.Text.Json;
 using CircuitWeave.Contracts;
 using CircuitWeave.Frontend;
 using CircuitWeave.HWIR;
+using CircuitWeave.Verification.Scheduling;
 
 namespace CircuitWeave.Orchestration;
 
@@ -28,18 +29,18 @@ internal static class RamWritebackMemoryMapping
             throw new InvalidDataException("RAM mapping requires the admitted root, allocation and schedule.");
         string path = "instance-path:" + Convert.ToHexStringLower(SHA256.HashData(
             JsonSerializer.SerializeToUtf8Bytes(new[] { design.TopModule })));
-        var assignments = certificate.Schedule.Assignments.ToDictionary(a => a.OperationId, StringComparer.Ordinal);
+        Dictionary<string, ScheduleAssignment> assignments = certificate.Schedule.Assignments.ToDictionary(a => a.OperationId, StringComparer.Ordinal);
         Placement PlacementFor(string operation, string resource, int latency)
         {
-            if (!assignments.TryGetValue(operation, out var assignment) || assignment.ResourceId != resource ||
+            if (!assignments.TryGetValue(operation, out ScheduleAssignment? assignment) || assignment.ResourceId != resource ||
                 assignment.ResourceInstance != 0 || assignment.StartCycle < 0 ||
                 assignment.StartCycle > certificate.InitiationInterval)
                 throw new InvalidDataException("Missing certified RAM image placement.");
             return new(operation, resource, resource + "#0", assignment.StartCycle, latency, 1, 1);
         }
-        var loop = reference.LoopBound;
-        var periodic = new HashSet<int>();
-        var phases = loop.Phases.ToDictionary(p => p.Block, StringComparer.Ordinal);
+        RamLoopBound loop = reference.LoopBound;
+        HashSet<int> periodic = new HashSet<int>();
+        Dictionary<string, RamControlPhase> phases = loop.Phases.ToDictionary(p => p.Block, StringComparer.Ordinal);
         string? current = loop.Header;
         while (current is not null && periodic.Add(phases[current].Phase))
         {
@@ -49,17 +50,17 @@ internal static class RamWritebackMemoryMapping
         }
         if (!periodic.Contains(plan.LatchPhase)) throw new InvalidDataException("Incomplete periodic RAM path.");
         periodic.Remove(plan.HeaderPhase);
-        var rows = new List<Row>();
-        var banks = reference.BankLayouts;
+        List<Row> rows = new List<Row>();
+        System.Collections.Immutable.ImmutableArray<RamBankLayout> banks = reference.BankLayouts;
         if (banks.IsDefault || banks.Length != loop.Banks.Length) throw new InvalidDataException("Invalid RAM banks.");
-        foreach (var bank in banks.OrderBy(b => b.Ordinal))
+        foreach (RamBankLayout? bank in banks.OrderBy(b => b.Ordinal))
         {
             token.ThrowIfCancellationRequested();
             if (bank.Ordinal < 0 || bank.Ordinal >= loop.Banks.Length || loop.Banks[bank.Ordinal].Target != bank.Target ||
                 string.IsNullOrWhiteSpace(bank.BackingRegion) || bank.Accesses.IsDefault)
                 throw new InvalidDataException("Invalid RAM backing identity.");
             string b = bank.Ordinal.ToString(CultureInfo.InvariantCulture);
-            foreach (var access in bank.Accesses.OrderBy(a => a.Phase).ThenBy(a => a.Order))
+            foreach (RamBankAccess? access in bank.Accesses.OrderBy(a => a.Phase).ThenBy(a => a.Order))
             {
                 token.ThrowIfCancellationRequested();
                 FixedSourceOrigin? origin = access.SourceSpan is { } span

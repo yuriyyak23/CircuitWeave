@@ -70,17 +70,17 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
     public RamMemorySchedule BindMemoryPorts(RamMemorySchedule.Prepared schedule, RamMemoryPortPolicy policy,
         CancellationToken token, bool exploring = false)
     {
-        var lanes = ResourceLanes(ChannelPools());
-        var issues = Units.SelectMany(unit => unit.Uses.Select(use => (Unit: unit, Use: use)))
+        Dictionary<string, (RamChannelPool Pool, int Instance)> lanes = ResourceLanes(ChannelPools());
+        ILookup<int, (RamSharedUnit Unit, RamUnitUse Use)> issues = Units.SelectMany(unit => unit.Uses.Select(use => (Unit: unit, Use: use)))
             .ToLookup(issue => issue.Use.Phase);
         return schedule.Bind(policy, Units, token, (phase, reads, calendar) =>
         {
-            foreach (var (unit, use) in issues[phase])
+            foreach ((RamSharedUnit? unit, RamUnitUse? use) in issues[phase])
             {
                 token.ThrowIfCancellationRequested();
-                var (pool, instance) = lanes[unit.Id];
-                var timing = unit.Timing ?? new RamUnitTiming(0, 1, 1);
-                var binding = new FunctionalUnitReservation(pool.ResourceId(), pool.Capacity, instance,
+                (RamChannelPool? pool, int instance) = lanes[unit.Id];
+                RamUnitTiming timing = unit.Timing ?? new RamUnitTiming(0, 1, 1);
+                FunctionalUnitReservation binding = new FunctionalUnitReservation(pool.ResourceId(), pool.Capacity, instance,
                     timing.ResultLatency, timing.Occupancy, timing.IssueInterval, null);
                 if (!ReserveIssue(calendar, binding, reads, use, token))
                 {
@@ -111,20 +111,20 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
             return false;
         bool combined = (registered ?? Opcode) == "add,mul" || TryChannelCounts(Opcode, out _, out _);
         int n = Phases.Length;
-        var index = new Dictionary<string, int>(StringComparer.Ordinal);
+        Dictionary<string, int> index = new Dictionary<string, int>(StringComparer.Ordinal);
         for (int i = 0; i < n; i++)
             if (Phases[i] is not { } p || p.Phase != i + 1 || string.IsNullOrEmpty(p.Block) ||
                 !index.TryAdd(p.Block, i)) return false;
 
-        var ids = new HashSet<string>(StringComparer.Ordinal);
-        var results = new HashSet<string>(StringComparer.Ordinal);
-        var originals = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> ids = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> results = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> originals = new HashSet<string>(StringComparer.Ordinal);
         if (MemorySchedule is { } schedule && (schedule.Policy is null || schedule.Accesses.IsDefault ||
             schedule.Dependencies.IsDefault || schedule.Accesses.Length > 512 || schedule.Dependencies.Length > 16384 ||
             schedule.Accesses.Any(a => a is null || a.Phase < 1 || a.Phase > n ||
                 a.Bank < 0 || a.Bank >= Banks.Length || a.Lane < 0 || a.Lane >= schedule.Policy.WritePorts))) return false;
-        var expectedTiming = UnitTiming(Opcode);
-        foreach (var unit in Units)
+        RamUnitTiming? expectedTiming = UnitTiming(Opcode);
+        foreach (RamSharedUnit? unit in Units)
         {
             if (unit is null || string.IsNullOrEmpty(unit.Id) || !ids.Add(unit.Id) ||
                 unit.Uses.IsDefault || unit.Uses.Length < (expectedTiming is null ? 2 : 1) || unit.Uses.Length > n ||
@@ -134,7 +134,7 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
                     Opcode == "mul3" ? unit.Opcode != "mul" || unit.Width is not (32 or 64) :
                     unit.Opcode is not null && unit.Opcode != (registered ?? Opcode))) return false;
             int previous = 0;
-            foreach (var use in unit.Uses)
+            foreach (RamUnitUse? use in unit.Uses)
             {
                 if (use is null || use.IssueOffset is < 0 or >= MaximumPhysicalPhases ||
                     use.IssueOffset != 0 && expectedTiming is null || use.Phase <= previous || use.Phase > n ||
@@ -151,19 +151,19 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
         // The planner additionally reconstructs transitive dependencies from BIR on replay.
         if (expectedTiming is { } registeredTiming)
         {
-            var scheduled = Units.SelectMany(u => u.Uses).ToDictionary(u => u.Result, StringComparer.Ordinal);
+            Dictionary<string, RamUnitUse> scheduled = Units.SelectMany(u => u.Uses).ToDictionary(u => u.Result, StringComparer.Ordinal);
             int Ready(RamUnitUse producer) =>
                 FunctionalUnitReservation.ResultReadyAt(producer.IssueOffset, registeredTiming.ResultLatency);
-            foreach (var use in scheduled.Values)
+            foreach (RamUnitUse use in scheduled.Values)
             {
                 if (use.ReadyAfter is { } predecessor)
                 {
-                    if (!scheduled.TryGetValue(predecessor, out var producer) ||
+                    if (!scheduled.TryGetValue(predecessor, out RamUnitUse? producer) ||
                         producer.Phase != use.Phase || Ready(producer) != use.IssueOffset) return false;
                 }
                 else if (use.IssueOffset != 0) return false;
-                if (scheduled.TryGetValue(use.Left, out var lhs) && lhs.Phase == use.Phase && Ready(lhs) > use.IssueOffset ||
-                    scheduled.TryGetValue(use.Right, out var rhs) && rhs.Phase == use.Phase && Ready(rhs) > use.IssueOffset)
+                if (scheduled.TryGetValue(use.Left, out RamUnitUse? lhs) && lhs.Phase == use.Phase && Ready(lhs) > use.IssueOffset ||
+                    scheduled.TryGetValue(use.Right, out RamUnitUse? rhs) && rhs.Phase == use.Phase && Ready(rhs) > use.IssueOffset)
                     return false;
             }
         }
@@ -173,7 +173,7 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
         // readiness table for commit, CFG distances and all pairwise FU gaps.
         Span<int> reads = stackalloc int[n + 1];
         reads.Clear();
-        var calendars = new FunctionalUnitReservation.Calendar?[n + 1];
+        FunctionalUnitReservation.Calendar?[] calendars = new FunctionalUnitReservation.Calendar?[n + 1];
         if (MemorySchedule is { } memory && !memory.MatchesReservations(reads, calendars)) return false;
         Span<int> commits = stackalloc int[n + 1];
         int physical = n;
@@ -184,14 +184,14 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
             if (physical > MaximumPhysicalPhases) return false;
         }
         if (MemorySchedule is { } timed)
-            foreach (var access in timed.Accesses)
+            foreach (RamScheduledMemoryAccess access in timed.Accesses)
                 if (access.OutputVersion.HasValue && access.Cycle != commits[access.Phase]) return false;
         const int unreachable = int.MaxValue / 2;
-        var distance = new int[n, n];
+        int[,] distance = new int[n, n];
         for (int i = 0; i < n; i++)
         {
             for (int j = 0; j < n; j++) distance[i, j] = unreachable;
-            foreach (var target in new[] { Phases[i].TrueTarget, Phases[i].FalseTarget })
+            foreach (string? target in new[] { Phases[i].TrueTarget, Phases[i].FalseTarget })
             {
                 if (target is null) continue;
                 if (!index.TryGetValue(target, out int next)) return false;
@@ -204,38 +204,38 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
                 for (int j = 0; j < n; j++)
                     distance[i, j] = Math.Min(distance[i, j], distance[i, k] + distance[k, j]);
 
-        var pools = ChannelPools();
+        ImmutableArray<RamChannelPool> pools = ChannelPools();
         if (combined && (!pools.Any(p => p.Opcode == "add") || !pools.Any(p => p.Opcode == "mul"))) return false;
         if (pools.Any(pool => pool.PeakConcurrentIssues > pool.Capacity)) return false;
-        var lanes = ResourceLanes(pools);
-        var assigned = ImmutableDictionary.CreateBuilder<string, FunctionalUnitReservation>(StringComparer.Ordinal);
-        var rows = ImmutableArray.CreateBuilder<RamUnitReservation>(Units.Length);
-        foreach (var unit in Units)
+        Dictionary<string, (RamChannelPool Pool, int Instance)> lanes = ResourceLanes(pools);
+        ImmutableDictionary<string, FunctionalUnitReservation>.Builder assigned = ImmutableDictionary.CreateBuilder<string, FunctionalUnitReservation>(StringComparer.Ordinal);
+        ImmutableArray<RamUnitReservation>.Builder rows = ImmutableArray.CreateBuilder<RamUnitReservation>(Units.Length);
+        foreach (RamSharedUnit unit in Units)
         {
-            var timing = unit.Timing ?? new RamUnitTiming(0, 1, 1);
+            RamUnitTiming timing = unit.Timing ?? new RamUnitTiming(0, 1, 1);
 
             int gap = unreachable;
-            foreach (var from in unit.Uses)
-                foreach (var to in unit.Uses)
+            foreach (RamUnitUse from in unit.Uses)
+                foreach (RamUnitUse to in unit.Uses)
                 {
                     int path = distance[from.Phase - 1, to.Phase - 1];
                     if (path != unreachable)
                         gap = Math.Min(gap, path - reads[from.Phase] - from.IssueOffset + reads[to.Phase] + to.IssueOffset);
                 }
-            var reservation = new RamUnitReservation(unit.Id, 1, timing, gap == unreachable ? null : gap);
-            var (pool, instance) = lanes[unit.Id];
-            var binding = reservation.AsFunctionalUnit() with
+            RamUnitReservation reservation = new RamUnitReservation(unit.Id, 1, timing, gap == unreachable ? null : gap);
+            (RamChannelPool? pool, int instance) = lanes[unit.Id];
+            FunctionalUnitReservation binding = reservation.AsFunctionalUnit() with
             {
                 ResourceId = pool.ResourceId(),
                 Capacity = pool.Capacity,
                 Instance = instance
             };
             if (!binding.Feasible) return false;
-            foreach (var use in unit.Uses)
+            foreach (RamUnitUse use in unit.Uses)
             {
                 // Registered operands sample after the final scheduled load.
                 int commit = commits[use.Phase];
-                var calendar = calendars[use.Phase] ??= new FunctionalUnitReservation.Calendar();
+                FunctionalUnitReservation.Calendar calendar = calendars[use.Phase] ??= new FunctionalUnitReservation.Calendar();
                 if (binding.ReadyCycle(reads[use.Phase] + use.IssueOffset) > commit ||
                     !ReserveIssue(calendar, binding, reads[use.Phase], use)) return false;
                 assigned.Add(use.Result, binding);
@@ -255,8 +255,8 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
 
     private static Dictionary<string, (RamChannelPool Pool, int Instance)> ResourceLanes(ImmutableArray<RamChannelPool> pools)
     {
-        var lanes = new Dictionary<string, (RamChannelPool, int)>(StringComparer.Ordinal);
-        foreach (var pool in pools)
+        Dictionary<string, (RamChannelPool, int)> lanes = new Dictionary<string, (RamChannelPool, int)>(StringComparer.Ordinal);
+        foreach (RamChannelPool pool in pools)
             for (int lane = 0; lane < pool.ChannelIds.Length; lane++)
                 lanes.Add(pool.ChannelIds[lane], (pool, lane));
         return lanes;
@@ -283,7 +283,7 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
             loop.Phases.IsDefault || !Phases.SequenceEqual(loop.Phases) || !loop.HasCanonicalLoop() ||
             Banks.IsDefaultOrEmpty || loop.Banks.IsDefault || Banks.Length != loop.Banks.Length)
             return false;
-        var targets = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<string> targets = new HashSet<string>(StringComparer.Ordinal);
         for (int i = 0; i < Banks.Length; i++)
         {
             if (Banks[i] is not { } bank || bank.Ordinal != i || !SupportsBankDepth(bank.Elements) || string.IsNullOrWhiteSpace(bank.Target) || !targets.Add(bank.Target) ||
@@ -301,7 +301,7 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
         if (Units.IsDefault || Units.Length != (long)add + mul ||
             Units.Where((u, i) => u is null || u.Opcode != (i < add ? "add" : "mul") ||
                 u.Uses.IsDefaultOrEmpty || u.Uses.Any(use => use is null)).Any()) return false;
-        var pools = ChannelPools();
+        ImmutableArray<RamChannelPool> pools = ChannelPools();
         return pools.Length == 2 && pools[0].Capacity == add && pools[1].Capacity == mul &&
             pools.All(pool => pool.PeakConcurrentIssues <= pool.Capacity);
     }
@@ -321,9 +321,9 @@ public sealed record RamAllocationPlan(string BirSha256, string? Opcode,
     {
         int commit = reads;
         if (!units.IsDefaultOrEmpty)
-            foreach (var unit in units)
+            foreach (RamSharedUnit unit in units)
                 if (unit.Timing is { } timing)
-                    foreach (var use in unit.Uses)
+                    foreach (RamUnitUse use in unit.Uses)
                         if (use.Phase == phase)
                             commit = Math.Max(commit, FunctionalUnitReservation.ResultReadyAt(
                                 checked(reads + use.IssueOffset), timing.ResultLatency));

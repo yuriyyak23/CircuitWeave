@@ -125,12 +125,12 @@ internal static class CSharpHlsRunPolicyReaderV1
                 !Enum.IsDefined(x.Reason) || !Enum.IsDefined(x.Outcome)) ||
             evidence.Select(x => x.Id).Distinct(StringComparer.Ordinal).Count() != evidence.Count)
             throw new InvalidDataException("Invalid policy evidence.");
-        var supplied = evidence.ToDictionary(x => x.Id, StringComparer.Ordinal);
+        Dictionary<string, PolicyEvidence> supplied = evidence.ToDictionary(x => x.Id, StringComparer.Ordinal);
         foreach (string id in required)
             supplied.TryAdd(id, new(id, ExpectedReason(id) ??
                 throw new InvalidDataException("Unregistered mandatory check."), CheckOutcome.NotRun));
         if (supplied.Count > MaximumRows) throw new InvalidDataException("Too many policy checks.");
-        var ordered = supplied.Values.OrderBy(x => x.Id, StringComparer.Ordinal).ToArray();
+        PolicyEvidence[] ordered = supplied.Values.OrderBy(x => x.Id, StringComparer.Ordinal).ToArray();
         // Check the identity and reason of every supplied observation before it
         // contributes to a decision, including optional observations.
         if (ordered.Any(x => x.Reason != ExpectedReason(x.Id)))
@@ -317,8 +317,8 @@ internal static class CSharpHlsRunPolicyReaderV1
                 !String(root, "disposition", out string disposition) || disposition != "CandidateOnly" ||
                 !Modes.Contains(requested) || !Sha256(digest) || effective != expected.RequestedMode ||
                 new Session(run, requested, digest, producer, profile) != expected ||
-                !Checks(root.GetProperty("checks"), effective, out var checks) ||
-                !Stages(root.GetProperty("stageResults"), out var stages))
+                !Checks(root.GetProperty("checks"), effective, out IReadOnlyList<(string Id, DiagnosticReason Reason, CheckOutcome Outcome)>? checks) ||
+                !Stages(root.GetProperty("stageResults"), out IReadOnlyList<(string Id, StageOutcome Outcome)>? stages))
                 return Refuse("invalid result, session mismatch, or attempted admission", out error);
             result = new(expected, effective, disposition, checks, stages);
             return true;
@@ -369,11 +369,11 @@ internal static class CSharpHlsRunPolicyReaderV1
     {
         if (value.ValueKind == JsonValueKind.Object)
         {
-            var names = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var property in value.EnumerateObject()) if (!names.Add(property.Name) || HasDuplicate(property.Value)) return true;
+            HashSet<string> names = new HashSet<string>(StringComparer.Ordinal);
+            foreach (JsonProperty property in value.EnumerateObject()) if (!names.Add(property.Name) || HasDuplicate(property.Value)) return true;
         }
         else if (value.ValueKind == JsonValueKind.Array)
-            foreach (var item in value.EnumerateArray()) if (HasDuplicate(item)) return true;
+            foreach (JsonElement item in value.EnumerateArray()) if (HasDuplicate(item)) return true;
         return false;
     }
 
@@ -383,7 +383,7 @@ internal static class CSharpHlsRunPolicyReaderV1
     private static bool String(JsonElement value, string name, out string text)
     {
         text = string.Empty;
-        if (!value.TryGetProperty(name, out var property) || property.ValueKind != JsonValueKind.String) return false;
+        if (!value.TryGetProperty(name, out JsonElement property) || property.ValueKind != JsonValueKind.String) return false;
         text = property.GetString()!;
         return text.Length > 0 && text.Length <= MaximumStringLength && text.Trim() == text;
     }
@@ -394,9 +394,9 @@ internal static class CSharpHlsRunPolicyReaderV1
     {
         checks = [];
         if (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() > MaximumRows) return false;
-        var ids = new HashSet<string>(StringComparer.Ordinal);
-        var rows = new List<(string, DiagnosticReason, CheckOutcome)>();
-        foreach (var row in value.EnumerateArray())
+        HashSet<string> ids = new HashSet<string>(StringComparer.Ordinal);
+        List<(string, DiagnosticReason, CheckOutcome)> rows = new List<(string, DiagnosticReason, CheckOutcome)>();
+        foreach (JsonElement row in value.EnumerateArray())
         {
             if (!Exact(row, "id", "reason", "outcome") || !String(row, "id", out string id) || !ids.Add(id) ||
                 !String(row, "reason", out string reason) || !Reasons.Contains(reason) || !Enum.TryParse(reason, ignoreCase: false, out DiagnosticReason typedReason) || !Enum.IsDefined(typedReason) ||
@@ -412,9 +412,9 @@ internal static class CSharpHlsRunPolicyReaderV1
     {
         stages = [];
         if (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() > MaximumRows) return false;
-        var ids = new HashSet<string>(StringComparer.Ordinal);
-        var rows = new List<(string, StageOutcome)>();
-        foreach (var row in value.EnumerateArray())
+        HashSet<string> ids = new HashSet<string>(StringComparer.Ordinal);
+        List<(string, StageOutcome)> rows = new List<(string, StageOutcome)>();
+        foreach (JsonElement row in value.EnumerateArray())
         {
             if (!Exact(row, "id", "outcome") || !String(row, "id", out string id) || !ids.Add(id) ||
                 !String(row, "outcome", out string outcome) || !StageOutcomes.Contains(outcome) || !Enum.TryParse(outcome, ignoreCase: false, out StageOutcome typedOutcome) || !Enum.IsDefined(typedOutcome)) return false;

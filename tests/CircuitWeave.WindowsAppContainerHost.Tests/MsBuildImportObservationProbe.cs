@@ -65,7 +65,7 @@ internal static class MsBuildImportObservationProbe
         byte[] buildBytes = ReadBounded(buildPath, MaxInputBytes);
         byte[] frameworkBytes = ReadBounded(frameworkPath, MaxInputBytes);
         long totalInputBytes = checked(projectBytes.LongLength + buildBytes.LongLength + frameworkBytes.LongLength);
-        var globalProperties = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        Dictionary<string, string> globalProperties = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         string? observationRequestSha256 = null;
         string? sourceTreeSha256 = null;
         string? packageInputSha256 = null;
@@ -73,7 +73,7 @@ internal static class MsBuildImportObservationProbe
         string? projectAssetsSha256 = null;
         string? buildRequestSha256 = null;
         string? runId = null;
-        var generatedInputRows = new List<object>();
+        List<object> generatedInputRows = new List<object>();
         if (globalPropertiesPath is not null)
         {
             byte[] globalsBytes = ReadBounded(globalPropertiesPath, MaxGlobalPropertiesBytes);
@@ -175,12 +175,12 @@ internal static class MsBuildImportObservationProbe
                 (globalProperties.GetValueOrDefault("TargetFramework") != effectiveTargetFramework ||
                  globalProperties.GetValueOrDefault("Configuration") != effectiveConfiguration))
                 throw new InvalidDataException("Evaluated TFM/configuration differs from the exact supplied build globals.");
-            var evaluationInventory = ObserveEvaluatedItems(projectType, project, projectPath,
+            ItemInventory evaluationInventory = ObserveEvaluatedItems(projectType, project, projectPath,
                 sandboxRoot, ref totalInputBytes);
-            var imports = new List<object>();
-            var resolvedBySite = new Dictionary<ImportSite, int>();
-            var importXmlByPath = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
-            var observedXmlBytesByPath = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+            List<object> imports = new List<object>();
+            Dictionary<ImportSite, int> resolvedBySite = new Dictionary<ImportSite, int>();
+            Dictionary<string, object> importXmlByPath = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+            Dictionary<string, byte[]> observedXmlBytesByPath = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
             importXmlByPath[Path.GetFullPath(projectPath)] = projectType.GetProperty("Xml")?.GetValue(project)
                 ?? throw new InvalidDataException("Project XML was unavailable.");
             observedXmlBytesByPath[Path.GetFullPath(projectPath)] = projectBytes;
@@ -218,7 +218,7 @@ internal static class MsBuildImportObservationProbe
                 int? importerLine = GetInt(location, "Line");
                 if (importerLine is { } line && projectExpression is not null)
                 {
-                    var site = new ImportSite(importerRelativePath, line, projectExpression);
+                    ImportSite site = new ImportSite(importerRelativePath, line, projectExpression);
                     resolvedBySite[site] = resolvedBySite.GetValueOrDefault(site) + 1;
                 }
                 object? importedXml = importedProject;
@@ -242,7 +242,7 @@ internal static class MsBuildImportObservationProbe
 
             MethodInfo? isConditionTrue = projectType.GetMethod("IsConditionTrue", [typeof(string)]);
             MethodInfo? expandString = projectType.GetMethod("ExpandString", [typeof(string)]);
-            var rawAttempts = new List<(ImportSite? Site, string? Expression, string Condition, string? Expanded,
+            List<(ImportSite? Site, string? Expression, string Condition, string? Expanded, bool? ConditionValue)> rawAttempts = new List<(ImportSite? Site, string? Expression, string Condition, string? Expanded,
                 bool? ConditionValue)>();
             foreach ((string importXmlPath, object xml) in importXmlByPath)
             {
@@ -269,7 +269,7 @@ internal static class MsBuildImportObservationProbe
                     rawAttempts.Add((site, expression, condition, expanded, conditionValue));
                 }
             }
-            var attemptSiteCounts = rawAttempts.Where(row => row.Site is not null)
+            Dictionary<ImportSite, int> attemptSiteCounts = rawAttempts.Where(row => row.Site is not null)
                 .GroupBy(row => row.Site!).ToDictionary(group => group.Key, group => group.Count());
             object[] explicitAttempts = rawAttempts.Select(row =>
             {
@@ -401,7 +401,7 @@ internal static class MsBuildImportObservationProbe
             "GlobalPropertiesToRemove", "DefiningProjectFullPath"];
         MethodInfo getItems = projectType.GetMethod("GetItems", [typeof(string)])
             ?? throw new InvalidDataException("Evaluated Project.GetItems(string) was unavailable.");
-        var result = new List<object>();
+        List<object> result = new List<object>();
         foreach (string itemType in selectedKinds)
         {
             object itemsForType = getItems.Invoke(project, [itemType])
@@ -415,7 +415,7 @@ internal static class MsBuildImportObservationProbe
                 if (include.Length > 8192) throw new InvalidDataException("Evaluated item identity exceeded its string bound.");
                 MethodInfo? getMetadata = item.GetType().GetMethod("GetMetadataValue", [typeof(string)]);
                 if (getMetadata is null) throw new InvalidDataException("Evaluated item metadata reader was unavailable.");
-                var metadata = new List<object>();
+                List<object> metadata = new List<object>();
                 foreach (string name in selectedMetadata)
                 {
                     string? value = getMetadata.Invoke(item, [name]) as string;
@@ -501,7 +501,7 @@ internal static class MsBuildImportObservationProbe
     private static IEnumerable<object> ObserveSdkDeclarations(byte[] xmlBytes, string importerRelativePath,
         string sandboxRoot, string sdkDirectory, IReadOnlyList<object> resolvedImports)
     {
-        using var stream = new MemoryStream(xmlBytes, writable: false);
+        using MemoryStream stream = new MemoryStream(xmlBytes, writable: false);
         using XmlReader reader = XmlReader.Create(stream, new XmlReaderSettings
         {
             DtdProcessing = DtdProcessing.Prohibit,
@@ -594,7 +594,7 @@ internal static class MsBuildImportObservationProbe
             Path.GetFullPath(Path.Combine(sdkRoot, "Sdk", "Sdk.props")),
             Path.GetFullPath(Path.Combine(sdkRoot, "Sdk", "Sdk.targets"))
         ];
-        var observed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> observed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (object row in resolvedImports)
         {
             Type rowType = row.GetType();
@@ -659,7 +659,7 @@ internal static class MsBuildImportObservationProbe
 
     private static byte[] ReadBounded(string path, long maximumBytes)
     {
-        var info = new FileInfo(path);
+        FileInfo info = new FileInfo(path);
         if (!info.Exists || info.Length < 0 || info.Length > maximumBytes)
             throw new InvalidDataException("Observer input is missing or exceeds its byte bound: " + path);
         byte[] bytes = File.ReadAllBytes(path);

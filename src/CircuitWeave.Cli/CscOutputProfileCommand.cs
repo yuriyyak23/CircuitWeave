@@ -42,7 +42,7 @@ public static class CscOutputProfileCommand
             CscCapturedCompilerOutputProfileV4.Produced produced = CscCapturedCompilerOutputProfileV4.CreateCandidate(
                 profile, o.ProfileSha, index, o.IndexSha, o.ClosureSha, o.CaptureIndexSha, o.CaptureRootSha,
                 order, o.GeneratedOrderSha, workspace, baseImport, outputImport);
-            using (var stream = new FileStream(output, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (FileStream stream = new FileStream(output, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 stream.Write(produced.ProfileBytes);
             Console.WriteLine($"CandidateOnly V4 compiler-output profile={output} sha256={produced.ProfileSha256} outputs={produced.Audit.CompilerOutputs} execution={produced.Audit.Execution} provenance={produced.Audit.Provenance} admission={produced.Audit.Admission}");
             return 0;
@@ -64,7 +64,7 @@ public static class CscOutputProfileCommand
     {
         if (args.Length < 2 || args[0] != "bridge" || args[1] != "produce-csc-output-profile" ||
             (args.Length - 2) % 2 != 0) throw new ArgumentException("Expected bridge produce-csc-output-profile with flag/value pairs.");
-        var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        Dictionary<string, string> values = new Dictionary<string, string>(StringComparer.Ordinal);
         for (int i = 2; i < args.Length; i += 2)
             if (!Flags.Contains(args[i], StringComparer.Ordinal) || string.IsNullOrWhiteSpace(args[i + 1]) || !values.TryAdd(args[i], args[i + 1]))
                 throw new ArgumentException("Unknown, duplicate, or empty option " + args[i]);

@@ -46,41 +46,41 @@ public static class RamTargetComparison
 
         token.ThrowIfCancellationRequested();
         int maximumRows = RamCapacitySearch.MaximumPairs + RamExplorationCapabilities.Current.BaseSelections.Length;
-        var inventory = new List<RamRankingCandidate>();
-        foreach (var candidate in candidates)
+        List<RamRankingCandidate> inventory = new List<RamRankingCandidate>();
+        foreach (RamRankingCandidate candidate in candidates)
         {
             token.ThrowIfCancellationRequested();
             if (inventory.Count >= maximumRows)
                 throw new ArgumentException("Candidate inventory exceeds the ranking budget.", nameof(candidates));
             inventory.Add(candidate);
         }
-        var rows = inventory.ToArray();
+        RamRankingCandidate[] rows = inventory.ToArray();
         if (rows.Length == 0 || rows.Length > maximumRows)
             throw new ArgumentException("Expected a bounded nonempty candidate inventory.", nameof(candidates));
-        var selections = new HashSet<string>(StringComparer.Ordinal);
-        var observations = new List<RamEvidenceImport.TargetObservation>();
-        var reviews = ImmutableDictionary.CreateBuilder<string, RamEquivalenceReview>(StringComparer.Ordinal);
-        foreach (var row in rows)
+        HashSet<string> selections = new HashSet<string>(StringComparer.Ordinal);
+        List<RamEvidenceImport.TargetObservation> observations = new List<RamEvidenceImport.TargetObservation>();
+        ImmutableDictionary<string, RamEquivalenceReview>.Builder reviews = ImmutableDictionary.CreateBuilder<string, RamEquivalenceReview>(StringComparer.Ordinal);
+        foreach (RamRankingCandidate row in rows)
         {
             token.ThrowIfCancellationRequested();
             ArgumentNullException.ThrowIfNull(row);
-            var compilation = row.Compilation;
+            CompilationResult<ClockedCompilationOutcome> compilation = row.Compilation;
             ArgumentNullException.ThrowIfNull(compilation);
-            var (issued, _) = compilation.OpenClockedPublication(compilation.RequestSha256, compilation.SnapshotSha256);
-            var digest = RamEvidenceImport.DigestOpened(compilation, issued);
-            var first = rows[0].Compilation;
+            (ClockedCandidate? issued, HWIR.HwValidatedDesign _) = compilation.OpenClockedPublication(compilation.RequestSha256, compilation.SnapshotSha256);
+            string digest = RamEvidenceImport.DigestOpened(compilation, issued);
+            CompilationResult<ClockedCompilationOutcome> first = rows[0].Compilation;
             if (first.RequestSha256 != compilation.RequestSha256 || first.SnapshotSha256 != compilation.SnapshotSha256 ||
                 first.Profile.Allocation!.BirSha256 != compilation.Profile.Allocation!.BirSha256)
                 throw new InvalidDataException("RAM ranking requires one admitted workload and BIR.");
-            var selection = compilation.Profile!.Allocation!.Opcode ?? "dedicated";
+            string selection = compilation.Profile!.Allocation!.Opcode ?? "dedicated";
             if (!selections.Add(selection))
                 throw new InvalidDataException("Duplicate physical selection.");
             if (row.Equivalence is { } pair)
             {
                 ArgumentNullException.ThrowIfNull(pair.Reference);
-                var (reference, _) = pair.Reference.PairForReview(pair.Implementation,
+                (Verification.External.ExternalEvidenceSubmission? reference, Verification.External.ExternalEvidenceSubmission _) = pair.Reference.PairForReview(pair.Implementation,
                     pair.ExpectedConstraintsSha256);
-                var referenceEvidence = pair.Reference.Evidence;
+                RamEvidenceImport referenceEvidence = pair.Reference.Evidence;
                 if (referenceEvidence.CompilerInvocation != compilation.Invocation || referenceEvidence.CandidateSha256 != digest ||
                     referenceEvidence.BindingSha256 is null || reference.SourceDigest != compilation.SnapshotSha256 ||
                     reference.HwirDigest != issued.HwirSha256 || reference.RtlDigest != issued.RtlSha256)
@@ -89,7 +89,7 @@ public static class RamTargetComparison
             }
             if (row.Observation is not { } observation)
                 continue;
-            var evidence = observation.Evidence;
+            RamEvidenceImport evidence = observation.Evidence;
             if (observation.Selection != selection || evidence.CompilerInvocation != compilation.Invocation ||
                 evidence.CandidateSha256 != digest || evidence.BindingSha256 is null ||
                 observation.RequestSha256 != compilation.RequestSha256 ||
@@ -113,7 +113,7 @@ public static class RamTargetComparison
         bool Dominates(RamEvidenceImport.TargetObservation left, RamEvidenceImport.TargetObservation right)
         {
             bool better = false;
-            foreach (var metric in priorities)
+            foreach (string metric in priorities)
             {
                 token.ThrowIfCancellationRequested();
                 int comparison = Cost(left, metric).CompareTo(Cost(right, metric));
@@ -123,11 +123,11 @@ public static class RamTargetComparison
             return better;
         }
 
-        var ordered = observations.OrderBy(o => Cost(o, priorities[0]));
-        foreach (var priority in priorities.Skip(1))
+        IOrderedEnumerable<RamEvidenceImport.TargetObservation> ordered = observations.OrderBy(o => Cost(o, priorities[0]));
+        foreach (string? priority in priorities.Skip(1))
             ordered = ordered.ThenBy(o => Cost(o, priority));
-        var ranked = ordered.ThenBy(o => o.Selection, StringComparer.Ordinal).ToImmutableArray();
-        var pareto = RamArchitectureMetrics.Frontier(ranked, Dominates, token);
+        ImmutableArray<RamEvidenceImport.TargetObservation> ranked = ordered.ThenBy(o => o.Selection, StringComparer.Ordinal).ToImmutableArray();
+        IReadOnlyList<RamEvidenceImport.TargetObservation> pareto = RamArchitectureMetrics.Frontier(ranked, Dominates, token);
         token.ThrowIfCancellationRequested();
         return new("Ranked", "ComparableBoundTargetObservations",
             [.. ranked.Select(o => o.Selection)], priorities, [.. pareto.Select(o => o.Selection)], ranked)

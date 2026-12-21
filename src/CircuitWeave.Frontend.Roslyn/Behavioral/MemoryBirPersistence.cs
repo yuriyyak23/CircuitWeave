@@ -37,9 +37,9 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
             throw new InvalidDataException("Mixed alias groups require a canonical backing and one image per group.");
         if (request.SemanticSnapshotSha256 is { } snapshot && !IsSnapshotPin(snapshot))
             throw new InvalidDataException("A bound memory BIR requires a canonical semantic snapshot digest.");
-        var validation = ExtractBoundedRamCore(request.Source, request.ModuleName, request.SemanticId,
+        HwValidationResult validation = ExtractBoundedRamCore(request.Source, request.ModuleName, request.SemanticId,
             request.ClockPort, request.ReadDataPort, request.InitialBytes, request.AdditionalImages,
-            request.MemoryAliasing, request.Toolchain, out var boundary, out _, out var cyclicCapture,
+            request.MemoryAliasing, request.Toolchain, out BehavioralFunctionBoundary? boundary, out _, out CyclicRamBirCapture? cyclicCapture,
             deferFsm: false, deferMaterialization: true, cancellationToken: token, receiverImages: request.Receivers,
             memoryBackings: request.MemoryBackings);
         if (!validation.Accepted || cyclicCapture is not { } captured)
@@ -67,14 +67,14 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
     string? IPersistentHardwareMemoryFrontend.GetMemoryBirSha256(HardwareMemoryBirRequest request,
         ReadOnlyMemory<byte> payload, CancellationToken token)
     {
-        var entry = ReadMemoryBirEnvelope(request, payload, token, out _);
+        MemoryBirEnvelope entry = ReadMemoryBirEnvelope(request, payload, token, out _);
         return Convert.ToHexStringLower(SHA256.HashData(entry.Boundary));
     }
 
     HardwareRamFsmPlan? IPersistentHardwareMemoryFrontend.OpenTransactionPlan(HardwareMemoryBirRequest request,
         ReadOnlyMemory<byte> payload, CancellationToken token)
     {
-        var entry = ReadMemoryBirEnvelope(request, payload, token, out var boundary);
+        MemoryBirEnvelope entry = ReadMemoryBirEnvelope(request, payload, token, out BehavioralFunctionBoundary? boundary);
         if (entry.Schema is not (MemoryBirSchemaV2 or SharedMemoryBirSchema) || entry.MaximumEnabledEdges is not int maximum) return null;
         return BindTransaction(boundary, Convert.ToHexStringLower(SHA256.HashData(entry.Boundary)),
             entry.OrderedInputPorts, maximum, request.ModuleName, request.SemanticId, request.ClockPort,
@@ -85,13 +85,13 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
         string[] ports, int maximum, string module, string semantic, string clock, string output,
         HwToolchainIdentity toolchain, HwSourceOrigin origin, CancellationToken token)
     {
-        var program = BehavioralStateSnapshotTransitionInterpreter.PrepareTransaction(boundary, pin, maximum, token);
-        var reference = program.Reset();
+        BehavioralStateSnapshotTransitionInterpreter.TransactionProgram program = BehavioralStateSnapshotTransitionInterpreter.PrepareTransaction(boundary, pin, maximum, token);
+        IRamTransactionState reference = program.Reset();
         return new HardwareRamFsmPlan(pin, reference,
             (opcode, retained, exploring, ct) => RamAllocationPlanner.Prepare(boundary, pin, opcode, retained, ct, exploring, program),
             (plan, ct) =>
             {
-                var design = TransactionFsmMaterializer.Build(boundary, ports, maximum, module, semantic,
+                HwDesign design = TransactionFsmMaterializer.Build(boundary, ports, maximum, module, semantic,
                     clock, output, toolchain, origin, ct, plan, program);
                 return new FailClosedHardwareIrValidator().Validate(design, ct);
             });
@@ -100,7 +100,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
     IRamTransactionState? IPersistentHardwareMemoryFrontend.OpenTransaction(HardwareMemoryBirRequest request,
         ReadOnlyMemory<byte> payload, string expectedBirSha256, CancellationToken token)
     {
-        var entry = ReadMemoryBirEnvelope(request, payload, token, out var boundary);
+        MemoryBirEnvelope entry = ReadMemoryBirEnvelope(request, payload, token, out BehavioralFunctionBoundary? boundary);
         if (entry.Schema is not (MemoryBirSchemaV2 or SharedMemoryBirSchema) || entry.MaximumEnabledEdges is not int maximum) return null;
         string pin = Convert.ToHexStringLower(SHA256.HashData(entry.Boundary));
         if (maximum < 2 || pin != expectedBirSha256)
@@ -144,7 +144,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
     private RamAllocationPlan PlanMemoryVariant(HardwareMemoryBirRequest request,
         ReadOnlyMemory<byte> payload, string? opcode, RamAllocationPlan? retained, CancellationToken token, bool exploring)
     {
-        var entry = ReadMemoryBirEnvelope(request, payload, token, out var boundary);
+        MemoryBirEnvelope entry = ReadMemoryBirEnvelope(request, payload, token, out BehavioralFunctionBoundary? boundary);
         if (entry.MaximumEnabledEdges is null || entry.Schema is not (MemoryBirSchemaV2 or SharedMemoryBirSchema))
             throw new InvalidDataException("Cyclic architecture planning requires a semantic v2 BIR.");
         return RamAllocationPlanner.Prepare(boundary, Convert.ToHexStringLower(SHA256.HashData(entry.Boundary)),
@@ -173,9 +173,9 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
         {
             if (temporalUnit is not null && !IsSupportedTemporalUnit(temporalUnit))
                 throw new InvalidDataException("Unsupported temporal RAM unit opcode.");
-            var plan = legacyV1 ? null : RamAllocationPlanner.Prepare(boundary, Convert.ToHexStringLower(SHA256.HashData(entry.Boundary)),
+            RamAllocationPlan? plan = legacyV1 ? null : RamAllocationPlanner.Prepare(boundary, Convert.ToHexStringLower(SHA256.HashData(entry.Boundary)),
                 temporalUnit, retained, token);
-            var design = TransactionFsmMaterializer.Build(boundary, entry.OrderedInputPorts, maximum,
+            HwDesign design = TransactionFsmMaterializer.Build(boundary, entry.OrderedInputPorts, maximum,
                 request.ModuleName, request.SemanticId, request.ClockPort, request.ReadDataPort,
                 request.Toolchain, origin, token, plan);
             result = new FailClosedHardwareIrValidator().Validate(design, token);
@@ -200,7 +200,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
         {
             if (!IsSnapshotPin(expectedSnapshot))
                 throw new InvalidDataException("A bound replay requires a canonical semantic snapshot digest.");
-            var snapshot = JsonSerializer.Deserialize<SnapshotEnvelope>(payload.Span, MemoryBirWire);
+            SnapshotEnvelope? snapshot = JsonSerializer.Deserialize<SnapshotEnvelope>(payload.Span, MemoryBirWire);
             if (snapshot is not { Schema: SnapshotSchema, Input.ValueKind: JsonValueKind.Object } ||
                 snapshot.SemanticSnapshotSha256 != expectedSnapshot)
                 throw new InvalidDataException("Memory checkpoint belongs to a different semantic snapshot.");
@@ -209,7 +209,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
         MemoryBirEnvelope entry;
         if (request.MemoryBackings is { } groups)
         {
-            var grouped = boundInput is { } input ? input.Deserialize<GroupedEnvelope>(MemoryBirWire) :
+            GroupedEnvelope? grouped = boundInput is { } input ? input.Deserialize<GroupedEnvelope>(MemoryBirWire) :
                 JsonSerializer.Deserialize<GroupedEnvelope>(payload.Span, MemoryBirWire);
             if (grouped is not { Schema: GroupSchema, Backings.Length: >= 3 and <= 4,
                     Input: { Schema: MemoryBirSchemaV2, MaximumEnabledEdges: not null } } ||
@@ -243,20 +243,20 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
         boundary = MemoryBoundaryCheckpointCodec.Decode(entry.Boundary);
         if (boundary.MemoryOperations.Any(operation => operation.Origin is not null))
         {
-            var owner = inputs.CompileSourceNodes(token).SingleOrDefault(node =>
+            RoslynProjectCompilationNode? owner = inputs.CompileSourceNodes(token).SingleOrDefault(node =>
                 node.Compilation.AssemblyName == request.Source.Assembly && node.PinnedTrees.ContainsKey(request.Source.Path));
             if (owner is null)
                 throw new InvalidDataException("Memory source spans lack their pinned Roslyn owner.");
 
-            var files = new Dictionary<string, (string Sha256, int Length)>(StringComparer.Ordinal);
-            foreach (var operation in boundary.MemoryOperations)
+            Dictionary<string, (string Sha256, int Length)> files = new Dictionary<string, (string Sha256, int Length)>(StringComparer.Ordinal);
+            foreach (BehavioralMemoryOperation operation in boundary.MemoryOperations)
             {
                 token.ThrowIfCancellationRequested();
                 if (operation.Origin is not { } span)
                     throw new InvalidDataException("Memory source span inventory is incomplete.");
-                if (!files.TryGetValue(span.Path, out var file))
+                if (!files.TryGetValue(span.Path, out (string Sha256, int Length) file))
                 {
-                    var tree = owner.Compilation.SyntaxTrees.SingleOrDefault(candidate =>
+                    Microsoft.CodeAnalysis.SyntaxTree? tree = owner.Compilation.SyntaxTrees.SingleOrDefault(candidate =>
                         candidate.FilePath.Replace('\\', '/') == span.Path);
                     if (tree is null || !owner.PinnedTrees.TryGetValue(span.Path, out string? pin) ||
                         RoslynHardwareSymbolFingerprint.ComputeSourceDigest(tree) != pin)
@@ -275,20 +275,20 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
                 string.IsNullOrWhiteSpace(port) || port == request.ClockPort || port == request.ReadDataPort).Any() ||
             entry.MaximumEnabledEdges is null && (holdOrdinal < 0 || holdOrdinal >= entry.OrderedInputPorts.Length))
             throw new InvalidDataException("Memory materialization checkpoint has incompatible ports.");
-        var expectedFields = new Dictionary<string, ulong>(StringComparer.Ordinal);
+        Dictionary<string, ulong> expectedFields = new Dictionary<string, ulong>(StringComparer.Ordinal);
         if (!request.Receivers.IsDefault)
-        foreach (var receiver in request.Receivers)
-        foreach (var (name, value) in receiver.Fields)
+        foreach (RamReceiverImage receiver in request.Receivers)
+        foreach ((string? name, int value) in receiver.Fields)
         {
             string id = $"object:{receiver.StorageId}.{name}";
             if (!expectedFields.TryAdd(id, unchecked((uint)value)) && expectedFields[id] != unchecked((uint)value))
                 throw new InvalidDataException("Conflicting state images for one receiver.");
         }
         if (expectedFields.Count != boundary.StateTargets.Count ||
-            boundary.StateTargets.Any(t => !expectedFields.Remove(t.Id, out var bits) || bits != t.InitialBits))
+            boundary.StateTargets.Any(t => !expectedFields.Remove(t.Id, out ulong bits) || bits != t.InitialBits))
             throw new InvalidDataException("Receiver images differ from the pinned BIR.");
         token.ThrowIfCancellationRequested();
-        var images = new[] { request.InitialBytes }.Concat(request.AdditionalImages.OrderBy(item => item.Key)
+        ReadOnlyMemory<byte>[] images = new[] { request.InitialBytes }.Concat(request.AdditionalImages.OrderBy(item => item.Key)
             .Select(item => item.Value)).ToArray();
         if (!shared && request.MemoryBackings is null && request.MemoryAliasing != (images.Length == 1 ? HardwareMemoryAliasing.Unspecified : HardwareMemoryAliasing.Disjoint) ||
             boundary.MemoryTargets.Count != images.Length)
@@ -296,8 +296,8 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
         for (int ordinal = 0; ordinal < images.Length; ordinal++)
         {
             token.ThrowIfCancellationRequested();
-            var elements = boundary.MemoryTargets[ordinal].InitialElements;
-            var bytes = images[ordinal].Span;
+            System.Collections.Immutable.ImmutableArray<ulong> elements = boundary.MemoryTargets[ordinal].InitialElements;
+            ReadOnlySpan<byte> bytes = images[ordinal].Span;
             if (elements.IsDefault || elements.Length != bytes.Length)
                 throw new InvalidDataException("Memory image length differs from the admitted bank.");
             for (int i = 0; i < bytes.Length; i++)
@@ -311,7 +311,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
     {
         if (boundary.MemoryOperations.OfType<BehavioralMemoryReadOperation>().ToArray() is not [{ HoldValueId: { } hold }])
             return -1;
-        var definition = boundary.Body.Blocks.SelectMany(block => block.Instructions)
+        BehavioralInstruction? definition = boundary.Body.Blocks.SelectMany(block => block.Instructions)
             .SingleOrDefault(instruction => instruction.Result == hold);
         return definition is { Opcode: BehavioralOpcode.Argument, ArgumentOrdinal: { } ordinal } ? ordinal : -1;
     }
