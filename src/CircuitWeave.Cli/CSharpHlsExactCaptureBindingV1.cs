@@ -134,9 +134,10 @@ internal static partial class CSharpHlsExactCaptureBindingV1
             RejectDuplicateProperties(contractManifestBytes);
             PinManifest pinManifest = JsonSerializer.Deserialize<PinManifest>(contractManifestBytes, StrictJson)
                 ?? throw new InvalidDataException("Contract pin manifest is empty.");
-            bool reportedComplete = ValidateEvaluation(evaluation, pinManifest, contractBytes, options["--contract-sha256"], contractManifestBytes,
+            ValidateEvaluation(evaluation, pinManifest, contractBytes, options["--contract-sha256"], contractManifestBytes,
                 options["--contract-manifest-sha256"], options["--contract"], options["--contract-manifest"],
                 options["--evidence-root"]);
+            bool reportedComplete;
             if (closurePathSupplied)
             {
                 byte[] closureBytes = ReadPinned(options["--sdk-import-closure"],
@@ -154,6 +155,9 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                     gaps = CSharpHlsExactEvaluationIndexV2.ReadDiagnostic(index, closureBytes,
                         options["--sdk-build-run-id"], closure.ManifestSha256);
                 }
+                // Correlate pinned diagnostic rows before enforcing the admission boundary.
+                // Unsupported sidecars still stop before Csc review or any output.
+                reportedComplete = ValidateAdmissionScope(evaluation);
                 if (cscBinding)
                 {
                     byte[] report = ReadPinned(options["--evaluation-csc-binding"], options["--evaluation-csc-binding-sha256"],
@@ -187,6 +191,7 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                         "DiagnosticOnly sdkClosureComplete=false. Missing " +
                         string.Join(", ", gaps));
             }
+            else reportedComplete = ValidateAdmissionScope(evaluation);
             if (reportedComplete && !closurePathSupplied)
                 throw new InvalidDataException("A sidecar cannot establish SDK completeness without an independently pinned import graph.");
             if (!reportedComplete)
@@ -246,7 +251,7 @@ internal static partial class CSharpHlsExactCaptureBindingV1
         }
     }
 
-    private static bool ValidateEvaluation(EvaluationDocument evaluation, PinManifest pinManifest,
+    private static void ValidateEvaluation(EvaluationDocument evaluation, PinManifest pinManifest,
         byte[] contractBytes, string contractSha256,
         byte[] contractManifestBytes, string contractManifestSha256, string contractPath,
         string contractManifestPath, string evidenceRoot)
@@ -257,7 +262,7 @@ internal static partial class CSharpHlsExactCaptureBindingV1
             !IsDigest(evaluation.Contract.Sha256) || string.IsNullOrWhiteSpace(evaluation.Contract.Owner) ||
             string.IsNullOrWhiteSpace(evaluation.Contract.ApprovalStatus) || evaluation.Evaluator is null ||
             evaluation.Inputs is null || evaluation.Graph is null || evaluation.Graph.Nodes is null ||
-            evaluation.Graph.Edges is null || evaluation.UnknownDependencies is null || evaluation.UnknownDependencies.Count != 0)
+            evaluation.Graph.Edges is null || evaluation.UnknownDependencies is null)
             throw new InvalidDataException("Evaluation sidecar is unsupported, incomplete, or reports an unknown dependency.");
         if (!DigestMatches(contractBytes, contractSha256) || evaluation.Contract.Sha256 != contractSha256 ||
             evaluation.Contract.Version != CandidateContractVersion || evaluation.Contract.Owner != CandidateContractOwner ||
@@ -396,6 +401,12 @@ internal static partial class CSharpHlsExactCaptureBindingV1
         Visit(evaluation.Graph.RootNodeId);
         if (visited.Count != nodeIds.Count)
             throw new InvalidDataException("Unreachable node in the evaluated project graph.");
+    }
+
+    private static bool ValidateAdmissionScope(EvaluationDocument evaluation)
+    {
+        if (evaluation.UnknownDependencies.Count != 0)
+            throw new InvalidDataException("Evaluation sidecar reports an unknown dependency.");
         JsonElement limits = evaluation.Limits;
         if (limits.ValueKind != JsonValueKind.Object || limits.EnumerateObject().Count() != 9 ||
             !limits.TryGetProperty("arbitraryTargetsExecuted", out JsonElement arbitraryTargetsExecuted) ||

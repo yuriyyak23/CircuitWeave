@@ -739,6 +739,10 @@ internal static class CSharpHlsSdkImportClosureV1Reader
                 throw new InvalidDataException("Project assets path differs.");
             JsonElement evaluatedPackages = evaluated.GetProperty("packageIdentities");
             JsonElement closedPackages = closed.GetProperty("packages");
+            if (closed.TryGetProperty("observations", out JsonElement observations) &&
+                (!JsonElement.DeepEquals(evaluatedPackages, closedPackages) ||
+                 !JsonElement.DeepEquals(evaluated.GetProperty("updateProvenance"), observations.GetProperty("updateEffects"))))
+                throw new InvalidDataException("Evaluation package or item observations differ from the pinned SDK graph.");
             if (evaluatedPackages.GetArrayLength() != closedPackages.GetArrayLength())
                 throw new InvalidDataException("Package identity count differs.");
             // A repeated evaluation row must not cover an omitted package.

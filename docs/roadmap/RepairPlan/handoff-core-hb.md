@@ -2,6 +2,8 @@
 
 ## H2 · exact-evaluation/v3 · ReaderReady
 
+Дополнение H2, редактор Core/HB. В `CSharpHlsExactCaptureBindingV1` диагностическая корреляция графа и индекса до отказа по неполноте. Для нового блока `observations` требуются точное равенство `updateProvenance` и `updateEffects`, а также всех полей packageIdentities и packages. `ExactEvaluationV1.CaptureNode` получает тот же список снимков через callback Verify. В режиме SDK используется поддерживаемый sidecar v2, включая пустой generator input. Прежняя схема без observations сохраняет прежнюю проверку. Порядок включения — сборка reader, затем callback HB.
+
 Reader Core и валидатор HB собраны до включения writer. C — 895 предупреждений, 0 ошибок. H — 0 предупреждений, 0 ошибок. Новый файл HB ItemOperationTrace.cs ведёт Core/HB. Наблюдения относятся к отдельной инструментированной оценке с проверкой эквивалентности итоговых элементов и импортов.
 
 Редактор Core/HB. HEAD и локальные правки на входе совпадают со срезом после сборок ниже. Владение Core — CSharpHlsSdkImportClosureV1Reader и CSharpHlsExactEvaluationIndexV2. HB — SdkImportClosureV1, CoreHlsCaptureEngineV1 и CoreHlsExactEvaluationV2. Studio читает статус H3.

@@ -4,9 +4,9 @@
 
 | Репозиторий | HEAD на момент сверки | Значимые локальные изменения |
 |---|---|---|
-| Core | `b6a060cf5ae0c1509aa8940d49afc6379c143863` | RepairPlan, handoff и очередь QA; production изменения X2/U3/SEM2/A3 вошли в этот HEAD во время прохода |
-| Studio | `7f6c557c340fe843e7e1dbeb51406c5746d0c7a0` | Параллельная локальная правка Studio в `HardwareSourceExportDialog.cs` |
-| HB | `5ac03380d89be64209c98ca8fc552a7631e4f531` | Рабочая область HardwareBridge чистая |
+| Core | `fdfdfa3c33d9dc34beae873cb586aab27cab3f0d` | Локально H2 sidecar correlation, RepairPlan, handoff и QA |
+| Studio | `58d3b4f8d4248c0fe8cc3c6a784f262da8901030` | В разрешённой области чисто |
+| HB | `44a4ade0c3a3c8c74f20747776bbe6cda5aeddf3` | Локально H2 callback, условные маркеры и лимит наблюдений |
 
 HEAD фиксируют координаты чтения. Утверждённая поставка закрепляет отдельно проверенные DLL, CLI и launcher.
 
@@ -39,7 +39,7 @@ HEAD фиксируют координаты чтения. Утверждённ�
 | Узел | Implemented | ProductionConnected | CrossProjectIntegrated | BuildConfirmed | Следующий вход |
 |---|---|---|---|---|---|
 | H1 | Проверки pins | HB deployment | Blocked | H | G1 → H3, R1, X2 |
-| H2 | Diagnostic codec | Проверки SDK/imports | Статически для diagnostic `Incomplete` | H, C | HB: ordered Update/remove/no-op и SHA-256 исходных пакетов → H3 |
+| H2 | Ordered Update/no-op/Remove и SHA-256 .nupkg | SDK graph, sidecar и pinned index | ReaderReady и WriterReady для diagnostic v3, v2 читается | C, H, HG | HB/Core: независимая сверка трассы, negative probes, runtime и target-time closure → G2/H3 |
 | H3 | Проверки Csc/generator evidence | Admission при точных входах | Blocked | H, C | HB/Core: G1/G2 → X2 |
 | P1 | Typed refusal | Core refusal | Applied writer открыт | C | Core: isolation receipt и atomic applied-run → P2 |
 | P2 | Bounded reader | LegacyStrict и отказ explicit | Explicit Blocked | S, UI | Studio/Core: P1, lock и независимое решение → U3, V3 |
