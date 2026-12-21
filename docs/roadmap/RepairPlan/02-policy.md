@@ -3,7 +3,7 @@
 <a id="p1"></a>
 ## P1 · Applied policy в Core
 
-`CSharpHlsCompileService.CompileCoreAsync` возвращает `AppliedRunAuthorityUnavailable` для `applied-run/v1` до компиляции и публикации. Явные режимы сохраняют атомарный typed refusal с `effectiveMode=null`. P1 остаётся Blocked до authoritative isolation receipt и atomic applied writer, который связывает `CSharpHlsAppliedRunV1.Encode` с exact request, invocation, inventory и pins результата. Запрошенная policy сама по себе не подтверждает фактически применённую policy.
+`CSharpHlsCompileService.CompileCoreAsync` возвращает `AppliedRunAuthorityUnavailable` для `applied-run/v1` до компиляции и публикации. Если переданы параметры явной политики без authority, `RefuseUnestablishedPolicyAsync` выпускает refusal с `effectiveMode=null`; для v3 отказ связан с исходной попыткой через session pin, attempt digest и canonical refusal result. Studio подтверждает прямой consumer `CSharpHlsBuildCoordinator` → `RequireAvailableRoute`: без explicit режима сохраняется `LegacyStrict`, явный запрос получает typed refusal. `CSharpHlsAppliedRunV1.Encode` имеет только внутренний pre-publication boundary и проверяет policy decision, session/result binding, isolation receipt digest, compilation/inventory/design-set pins и требуемые session-lock/qualification pins. Производственный вызов Encode из `CompileCoreAsync` отсутствует, поэтому текущая реализация не доказывает фактическое применение изоляции и атомарную публикацию. P1 остаётся Blocked до authoritative isolation receipt и атомарного writer, связывающего exact request, invocation, inventory и результат. Запрошенная policy сама по себе не подтверждает фактически применённую policy.
 
 <a id="p2"></a>
 ## P2 · Чтение и выбор режима

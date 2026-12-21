@@ -81,9 +81,14 @@ internal static class PackedHelperAliasChecks
         var result = Project("Step");
         if (!result.Accepted || result.StateSsa is not { } ssa)
             throw new InvalidOperationException("Shared state call refused: " + result.Refusal);
-        if (!ssa.Effects.Select(e => (e.Location, e.Kind)).SequenceEqual([
-                (x, PackedStateAccessKindV1.Write), (y, PackedStateAccessKindV1.Read), (y, PackedStateAccessKindV1.Write)]))
-            throw new InvalidOperationException("Helper boundary changed the source order.");
+        var orderedEffects = ssa.Effects.OrderBy(effect => effect.Sequence).ToArray();
+        if (!orderedEffects.Select(e => (e.Location, e.Kind)).SequenceEqual([
+                (x, PackedStateAccessKindV1.Write), (y, PackedStateAccessKindV1.Read), (y, PackedStateAccessKindV1.Write)]) ||
+            orderedEffects.Select(effect => effect.Sequence).Distinct().Count() != 3 ||
+            orderedEffects[1].Before != 0 || orderedEffects[1].ReadValue?.Version != orderedEffects[1].Before ||
+            orderedEffects[2].Before != orderedEffects[1].After ||
+            orderedEffects[2].WriteValue?.Version != orderedEffects[2].After)
+            throw new InvalidOperationException("Aliased helper effects lost source order or the read-before-write dependency.");
         var withArgument = Project("WithArgument");
         if (withArgument.StateSsa?.Effects is not
             [{ Kind: PackedStateAccessKindV1.Read, CallStart: null, Before: 0 },

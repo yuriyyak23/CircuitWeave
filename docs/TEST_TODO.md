@@ -925,7 +925,7 @@ Core `b6a060cf5ae0c1509aa8940d49afc6379c143863`, HB `5ac03380d89be64209c98ca8fc5
 
 H2/G2 → H3 · HC · NotRun. Windows x64, SDK 11.0.101, .NET 11.0.1, Roslyn a8dd230136b9707f97901fe1ace580a8f8e5eaa5, HB Tools/RoslynWitness/LocalBuild.sha256, unchanged Actual8080 с утверждёнными baseline и policy. Сверить response, metadata, source, additional, embedded, config, analyzer и зависимости, BOM, нулевые и непустые callbacks с независимым observer. При shared, пропуске, подмене роли или байтов, cancellation, stale, конфликте выходного файла или сбое generator исключить admission. Unsigned не проходит v4, повторная попытка не переиспользует nonce и lease.
 
-H1/G1 · ExecutionV2 · NotRun. Изолированная Windows x64, PowerShell 7.6, утверждённые Principals v2, Signers v1, Deployment v1, governance и witness SHA-256 с AttemptId. Проверить чистую установку и принятие выделенной пустой цепочки, отказ на чужом ACL, непустом ключе, повторе, неверной подписи и подмене pin. Ожидается ReadPolicy/ReadSigners и VerifyGovernance на исходном challenge, разграничение Attempts/Spent и прав дочерних ключей, отказ после частичной записи и отсутствие повторной выдачи.
+H1/G1 · ExecutionV2 · NotRun. Изолированная Windows x64, PowerShell 7.6, утверждённые Principals v2, Signers v1, Deployment v1, governance и witness SHA-256 с AttemptId. Проверить чистую установку и принятие выделенной пустой цепочки, отказ на чужом ACL, непустом ключе, повторе, неверной подписи и подмене pin. Ожидается ReadPolicy/ReadSigners и VerifyGovernance на исходном challenge, разграничение Attempts/Spent и прав дочерних ключей, отказ после частичной записи и отсутствие повторной выдачи. Подтверждённые входы отсутствуют в доступном Desktop inventory; установка не выполнялась. Проверить installer-to-reader policy interoperability и failure recovery.
 
 ## QA · продолжение A2 и SEM1 · 21.12.2026 21:47 UTC
 
@@ -954,3 +954,100 @@ Core HEAD `5c9e225dbcced6dd526efdadb5132feff22bc71e` при начале про�
 Тесты выполнены адресно с `--no-restore`; полный пакет не запускался. Production и межпроектный контракт не менялись. Studio WinUI не читался, не собирался и не запускался.
 
 Во время фиксации результатов HEAD продвинулся до `7c0a8bb381bdf0eda534d525d7c688c9444b9154`; отчёт сохраняет HEAD на момент начала запуска. Пользовательские и параллельные изменения не отменялись.
+
+## QA · продолжение TEST_TODO: A2 verifier limits и SEM1 · 21.12.2026
+
+Core HEAD `5ae486cd1de04d572b48b4533fb0ad7b1f310c66` при прогоне. В `tests/CircuitWeave.CWINT06.PublicFrontend.Tests/RamVariantPipelineChecks.cs` добавлен `CheckModuloVerifierBounds`: через штатный `ScheduleCertificateVerifier.VerifyEnabledModuloCycles` подтверждены успешные сертификаты на 1024 operations и 16384 dependences, а 1025/16385 дают точный bounded-input refusal `Clock profile, II, or bounded immutable input collections are invalid.` Это проверка consumer verifier, не full-BIR projection.
+
+В `tests/CircuitWeave.CWINT06.BehavioralMultiResultPrototype/RoslynMemoryAccessAnalysisChecks.cs` текущие SEM1 fixtures включают неизвестную loop bound и conditional-ref доступ. Положительные receiver-helper for/while проверяются отдельно по interpreter/HWIR и scalar oracle.
+
+Фактические адресные команды, все **PASS**, exit 0:
+
+- `dotnet run --project C:\Users\Yuriy\Desktop\CircuitWeave-main\tests\CircuitWeave.CWINT06.PublicFrontend.Tests\CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --ram-straight-projection`
+- `dotnet run --project C:\Users\Yuriy\Desktop\CircuitWeave-main\tests\CircuitWeave.CWINT06.PublicFrontend.Tests\CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --memory-access-analysis`
+- `dotnet run --project C:\Users\Yuriy\Desktop\CircuitWeave-main\tests\CircuitWeave.CWINT06.PublicFrontend.Tests\CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --sem1-conditional-helpers`
+
+| ID | Результат | Остаток |
+|---|---|---|
+| A2 | Локальные schedule-verifier limits exact-boundary проверены; full-BIR latch-positive projection и вне-latch отказ продолжают проходить в том же selector. | Full-BIR profile refusal, `SearchExhausted`, и end-to-end materializer/exact replay остаются NotRun. Verifier limit test не доказывает границы в `RamWritebackSchedule.Project`. Владелец: Core Architecture QA. |
+| SEM1 | Unknown-bound и conditional-ref refusal плюс положительная helper interpreter/HWIR сверка проверены адресно. | Полный alias/effect matrix, архивный replay v2/v3 и независимое G5 остаются NotRun. Владельцы: Core Frontend/Semantics QA и независимый квалификатор. |
+
+Полный пакет не запускался. Production и межпроектный контракт не менялись. Studio WinUI не читался, не собирался и не запускался.
+
+## QA · продолжение TEST_TODO: A2 exact verifier limits · 21.12.2026
+
+Core HEAD `5ae486cd1de04d572b48b4533fb0ad7b1f310c66`. В `tests/CircuitWeave.CWINT06.PublicFrontend.Tests/RamVariantPipelineChecks.cs` усилен A2 тест exact refusal reason для 1025 операций и 16385 зависимостей. Адресный запуск подтвердил принятие ровно 1024/16384 и отказ при превышении с сообщением `Clock profile, II, or bounded immutable input collections are invalid.`
+
+Повторно выполнены команды:
+
+- `dotnet run --project C:\Users\Yuriy\Desktop\CircuitWeave-main\tests\CircuitWeave.CWINT06.PublicFrontend.Tests\CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --ram-straight-projection` — PASS, exit 0.
+- `dotnet run --project C:\Users\Yuriy\Desktop\CircuitWeave-main\tests\CircuitWeave.CWINT06.PublicFrontend.Tests\CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --memory-access-analysis` — PASS, exit 0.
+- `dotnet run --project C:\Users\Yuriy\Desktop\CircuitWeave-main\tests\CircuitWeave.CWINT06.PublicFrontend.Tests\CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --sem1-conditional-helpers` — PASS, exit 0.
+
+Это проверяет ограничения bounded enabled-modulo verifier, не все внутренние `RamWritebackSchedule.Project` thresholds. Full-BIR profile refusal, `SearchExhausted` и exact materializer/replay остаются NotRun. SEM1 helper positive and fail-closed selectors прошли; архивный replay v2/v3 и независимое G5 остаются NotRun. Полный suite не запускался. Production не изменён; Studio WinUI не читался, не собирался и не запускался.
+
+## QA · A2 full-BIR transfer profile guard · 21.12.2026
+
+Core HEAD `5ae486cd1de04d572b48b4533fb0ad7b1f310c66`. В `tests/CircuitWeave.CWINT06.PublicFrontend.Tests/RamVariantPipelineChecks.cs` расширен действующий положительный latch-write fixture: используется реальный synthetic BIR, transaction state и allocation, а consumer получает только oversized synthetic phase-transfer inventory. Внутренний full-BIR `RamWritebackSchedule.Create(... fullBirSchedule:true, reportProfileRefusal:true)` отказывает типом `RamWritebackProfileLimitException` и точным сообщением `Full BIR writeback exceeds the phase transfer bound.` при 16385 transfers. Это проверяет именно ранний consumer guard; synthetic rows не заявляются как допустимый BIR и отказ происходит до проверки их семантических связей.
+
+`dotnet run --project C:\Users\Yuriy\Desktop\CircuitWeave-main\tests\CircuitWeave.CWINT06.PublicFrontend.Tests\CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --ram-straight-projection` — PASS, exit 0. В том же selector verifier boundaries 1024/1025 operations and 16384/16385 dependences, положительная latch projection и отказ non-latch write проходят.
+
+| A2 критерий | Результат | Остаток |
+|---|---|---|
+| `Project` phase-transfer profile guard | Oversized 16385 inventory даёт точный `RamWritebackProfileLimitException`; PASS. | Ровно 16384 full-BIR transfers с полноценной CFG/SSA связностью пока NotRun. |
+| verifier operation/dependence limits | 1024/16384 приняты; 1025/16385 отвергнуты точным bounded-input reason; PASS. | Это verifier consumer boundary, не операция-порог `RamWritebackSchedule.Project`. |
+| full-BIR operation overflow, `SearchExhausted`, exact replay/materializer | NotRun. | Нужен валидный boundary-sized checked BIR/allocation и отдельно управляемый search exhaustion. Core Architecture QA. |
+
+Полный пакет не запускался. Production и межпроектный контракт не менялись; Studio WinUI не читался, не собирался и не запускался.
+
+## QA · продолжение TEST_TODO: A2 full-BIR refusals и SearchExhausted · 21.12.2026
+
+Core HEAD `5ae486cd1de04d572b48b4533fb0ad7b1f310c66`. В `tests/CircuitWeave.CWINT06.PublicFrontend.Tests/RamVariantPipelineChecks.cs` с реальной извлечённой latch-write базой, reference state и allocation добавлены consumer refusal checks: synthetic 1025 phase-operation inventory даёт `InvalidDataException` с `Full BIR writeback requires bounded checked phase dataflow.`; 16385 transfer inventory даёт `RamWritebackProfileLimitException` с `Full BIR writeback exceeds the phase transfer bound.` Оба guard завершаются до проверки тела oversized synthetic inventory. Отдельно `ModuloScheduling.ScheduleModulo` с searchBudget=1 и зависимостью, требующей второго placement, возвращает `SearchExhausted`, attempts=1, без certificate.
+
+`dotnet run --project C:\Users\Yuriy\Desktop\CircuitWeave-main\tests\CircuitWeave.CWINT06.PublicFrontend.Tests\CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --ram-straight-projection` — PASS, exit 0. Output confirms latch projection, 1025/16385 refusals, enabled-modulo verifier exact boundaries 1024/1025 operations and 16384/16385 dependences, and `SearchExhausted`.
+
+| A2 критерий | Результат | Остаток |
+|---|---|---|
+| `Project` 1025 phase operations | Exact fail-closed bounded-dataflow InvalidDataException, PASS. | 1024-row full-BIR aggregate boundary не проверена через связный BIR. |
+| `Project` 16385 phase transfers | Exact `RamWritebackProfileLimitException`, PASS. | Приём ровно 16384 transfers с корректными BIR CFG/SSA связями — NotRun. |
+| `ModuloScheduling` SearchExhausted | Deterministic one-attempt search returns no certificate and SearchExhausted, PASS. | Не является end-to-end ExploreRamStructure synthesis path. |
+| enabled-modulo verifier limits | 1024/16384 accepted, 1025/16385 rejected, PASS. | Это отдельный verifier API, не Project. |
+| full replay/materializer | NotRun. | Нужен exact retained allocation/HWIR и replay fixture; Core Architecture QA. |
+
+Полный пакет не запускался. Production и межпроектный контракт не менялись. Studio WinUI не читался, не собирался и не запускался.
+
+
+## QA · SEM1 reset и повторный запуск · 21.12.2026
+
+Core HEAD `5ae486cd1de04d572b48b4533fb0ad7b1f310c66`. В `tests/CircuitWeave.CWINT06.PublicFrontend.Tests/Sem1ConditionalHelperChecks.cs` synthetic receiver-helper fixtures for/while дополнены проверкой reset завершённого reference interpreter и повторного запуска с тем же count: ожидаются `OutValid`, scalar oracle и обе банки. Дополнительно проверяется неизменность принадлежащих вызывающему коду входных массивов. Проверка повторного запуска относится к interpreter, не к HWIR replay и не заменяет проверку порядка эффектов или alias.
+
+Команда дважды, включая финальный вариант после исправления начального состояния reset: `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --sem1-conditional-helpers` — PASS, exit 0. До запуска рекурсивно проверены project references и явные imports в Directory.Build.props и проектах; запретного WinUI среди ссылок нет. Полный suite не запускался.
+
+| ID | Проверено / прежнее покрытие | Остаток и владелец |
+|---|---|---|
+| SEM1 | Reset и повторный interpreter run, неизменность inputs; прежнее сравнение interpreter/HWIR и oracle для for/while, counts 0,1,2,5,10 и stalls — PASS. | Alias/effect matrix и HWIR reset replay — NotRun; Core Frontend/Semantics QA. Независимое G5 — EvidenceUnavailable; владелец независимой семантической/RTL квалификации. |
+| A2 | Ранее проверены latch projection, ранние oversized guards и отдельный `SearchExhausted`. | Связный BIR/CFG/SSA/allocation на 1024 operations и 16384 transfers, сквозной `ProfileLimitRefused`/`SearchExhausted` и verified plan → materializer — NotRun; Core Architecture QA. |
+| SEM2 / exact replay | Ранее проверены отдельные codec guards. | Архивные v2/v3 с exact source/metadata/snapshot pins и retained certificate/HWIR/mapping — Blocked: подлинный комплект не найден, Core Architecture/Retention владеет поставкой. |
+| U3 | Имеющиеся локальные отказы не подтверждают protected live route. | Blocked: HB deployment, Core Publishing и Studio должны предоставить approved DLL/SHA, runtime/launcher pins, live authority/lease и G4 acceptance. |
+| A3 | Graph v2 reader статически согласован; полная интеграционная проверка здесь не запускалась. | NotRun: typed/untyped parent signal с pinned HWIR; Core Export и Studio QA. Расширение Blocked до physical mapping/protocol/IP provenance от Core Export и владельца IP. |
+
+Субагенты проверили A2, SEM1, replay/SEM2 и U3/A3; только SEM1 изменил тест, общий файл и документацию вёл редактор QA. Production не изменялся. Никаких утверждений о независимой RTL equivalence нет.
+## COST1 · Studio · соответствие измерения выданному lease · NotRun
+
+UIv2 Release x64 win-x64 с утверждёнными BridgeCaptureAssembly/SHA-256 и живой HB authority. Для Retain и Replace закрепить approved request SHA-256, project ID, snapshot/capture/compiler graph SHA-256, generation и ledger SHA-256. Сверить показ длительности после FinishRetentionAsync при совпадении всех pins. По одному менять request, operation и поля ревизии при прежних generation/ledger, включая смену current во время await. При расхождении, неизвестном commit или отсутствии доставки длительность скрыта. Проверить очистку при отмене и следующем открытии, отсутствие повторного CAS и сохранение last-good при отказе. Результат admission учитывать отдельно.
+
+## H2/H3 · G2 · replay ETW и compiler witness v4 · NotRun
+
+Владельцы Core CLI, HB observer и независимый QA. Windows x64, SDK 11.0.101, Release net11.0 C/H/HP, approved G1, unchanged Actual8080. Закрепить весь HC по Tools/RoslynWitness/LocalBuild.sha256, approved compiler/probe, deployment, manifest, selection, AppContainer SID, observer/witness key SHA-256, attempt/nonce/run, runtime/v2, files/v1, observer interval и raw digests. На согласованном наборе сверить один и 65 запусков с response и callback pins. Проверить чтение прежних поддерживаемых архивов. На независимо переподписанных отрицательных наборах менять по одному PID, FILETIME, probe image/path/time, worker SID одного узла, источник response, момент создания до snapshot или sample после result. Добавить лишний compiler image на другом key, цикл родителей, read/enum без завершённого Open того же процесса и пути, Open после запроса и повторно использованный witness другой попытки. Ожидание — отказ на соответствующем слое до принятия evidence. Валидный diagnostic остаётся NotAdmitted. Проверить отдельно live FileObject, negative probes resolver, signed NuGet и Update/Remove, cached и zero-output callbacks. Независимые свидетельства не получены.
+
+## P1 · publication и isolation · NotRun
+
+Владельцы Core Policy/Publishing и QA. Release net11.0 SDK 11.0.101 с approved deployment, DLL SHA/MVID, request/snapshot/session, producer image/source, isolation, compilation, inventory, design-set, lock и qualification pins. Сейчас ожидать LegacyStrict по умолчанию и typed refusal с effectiveMode=null до явной публикации. После подключения writer проверить одну invocation и атомарную публикацию точного результата, поочерёдно заменить каждый pin или отозвать authority до commit. При расхождении ожидать отказ без публикации.
+
+## U3 · Studio · исходный READY и claim сессии · NotRun
+
+UIv2 Release x64 win-x64, opt-in v7/pipe-v3 и pipe-v2, утверждённые Core/HB DLL/SHA, runtime/launcher pins и live authority. Закрепить approved request/challenge, staging, READY attempt ID, manifest и receipt v9. Проверить конкурирующие одобрения с двумя READY, повторный callback с тем же или другим ID, закрытие сессии и отмену до/после выдачи. Ожидается одно разрешение на попытку и максимум один активный claim в сессии. Успешный ответ без READY или с изменённым launcher ID не принимается. Неопределённый исход после разрешённого claim сохраняет исходный staging и ID до диагностического чтения. Допуск и last-good не меняются по результатам одного чтения. Проверить отсутствие повторного CAS, совместимость pipe-v1 и чтение v5–v9.
+
+
+G2 · evaluator Open/read replay · NotRun
+Core Release net11.0, SDK 11.0.101, production call ReviewExecution → ReviewKernelTraces; approved unchanged Actual8080 ETW files/v1, runtime/v2, observer-interval/v1 and inventory pins. Include successful evaluator Open with no positive Read completion, successful Open followed by Read, and unmatched/failed Open probes. Expect every evaluator success Open path and positive Read path to be backed by observer probe or loaded image under the existing interval and process identity checks. No schema or pin changes. Native/race and independent approved evidence remain separate.

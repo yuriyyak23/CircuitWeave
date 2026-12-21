@@ -264,6 +264,7 @@ internal static partial class CSharpHlsExactCaptureBindingV1
         HashSet<ulong> children = observer.Nodes.Select(n => n.ChildProcessKey).ToHashSet();
         if (children.Count != nodes.Length || children.Contains(0) || children.Contains(observer.EvaluatorProcessKey))
             throw Invalid("process coverage");
+        string? probePath = null;
         foreach (JsonElement node in nodes)
         {
             string Value(string name) => node.GetProperty(name).GetString() ?? throw Invalid(name);
@@ -428,7 +429,7 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                 using JsonDocument entry = JsonDocument.Parse(lines.ReadLine() ?? throw Invalid("short launch log"),
                     new JsonDocumentOptions { AllowDuplicateProperties = false });
                 JsonElement record = entry.RootElement;
-                if (line == 0 && inventory) compilerLaunch = record.Clone();
+                if (line == 0 && kernel is not null) compilerLaunch = record.Clone();
                 string kind = line switch { 0 => "launch", 1 => "response-snapshot", _ => "result" };
                 if (record.GetProperty("schema").GetString() != "hybridcpu.csc-launch-probe/v1" ||
                     record.GetProperty("record").GetString() != kind ||
@@ -441,6 +442,7 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                 DateTimeOffset timestamp = record.GetProperty("timestampUtc").GetDateTimeOffset();
                 if (timestamp.Offset != TimeSpan.Zero || timestamp < previous || timestamp > i.ObservationFinishedUtc)
                     throw Invalid("launch timestamp");
+                DateTimeOffset previousRecord = previous;
                 previous = timestamp;
                 if (line == 0 && (record.GetProperty("nodeKey").GetString() != id ||
                     record.GetProperty("buildRunId").GetString() != c.BuildRunId ||
@@ -456,6 +458,27 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                     record.GetProperty("environment").GetString() != "allowlist-private-temp"))
                     throw Invalid("launch isolation");
                 if (line != 2) continue;
+                if (record.TryGetProperty("compilerWitnessNodeSha256", out var localNode))
+                {
+                    if (witness is null) throw Invalid("HC node requires signed v4 evidence");
+                    witness.CheckLaunchDigest(localNode.GetString());
+                }
+                if (kernel is not null)
+                {
+                    string verified = record.GetProperty("verifiedProbePath").GetString() ?? throw Invalid("probe path");
+                    probePath ??= verified;
+                    KernelProcess childProcess = kernel.Processes[launch.ChildProcessKey];
+                    KernelSample live = kernel.Samples[launch.ChildProcessKey];
+                    if (live.ParentPid != compilerLaunch.GetProperty("probePid").GetInt32() ||
+                        live.ParentCreated != compilerLaunch.GetProperty("probeCreationFileTimeUtc").GetInt64() ||
+                        live.ChildPid != record.GetProperty("childPid").GetInt32() ||
+                        live.ChildCreated != record.GetProperty("childCreationFileTimeUtc").GetInt64() ||
+                        !string.Equals(probePath, verified, StringComparison.OrdinalIgnoreCase) ||
+                        !kernel.Images[launch.ParentProcessKey].Any(image => image.Time <= childProcess.Start &&
+                            string.Equals(image.Path, verified, StringComparison.OrdinalIgnoreCase)) ||
+                        live.ChildCreated < previousRecord.ToFileTime() || live.SeenUtc > timestamp)
+                        throw Invalid("live compiler launch or probe image");
+                }
                 if (inventory)
                 {
                     string inputsPin = Value("cscInputsSha256");

@@ -8,6 +8,7 @@ using CircuitWeave.Frontend.Roslyn;
 using CircuitWeave.HWIR;
 using CircuitWeave.Orchestration;
 using CircuitWeave.ToolBridge;
+using CircuitWeave.Verification.Scheduling;
 
 internal static class RamVariantPipelineChecks
 {
@@ -200,6 +201,7 @@ internal static class RamVariantPipelineChecks
     public static async Task CheckStraightLineProjection()
     {
         CheckLatchWriteProjection();
+        CheckModuloVerifierBounds();
         const string source = """
             public static class StraightRam
             {
@@ -302,6 +304,63 @@ internal static class RamVariantPipelineChecks
         finally { dir.Delete(true); }
     }
 
+    private static void CheckModuloVerifierBounds()
+    {
+        static ScheduleCertificate Check(ScheduleProblemInput problem)
+        {
+            IReadOnlyDictionary<string, ResourceDescriptor> descriptors = new Dictionary<string, ResourceDescriptor>();
+            string digest = ScheduleCertificateVerifier.ComputeEnabledCyclesDigest(problem, descriptors);
+            var certificate = new ScheduleCertificate(digest,
+                problem.Operations.Select(operation => new ScheduleAssignment(operation.Id, 0, null, null)).ToImmutableArray());
+            ScheduleCertificateCheck result = ScheduleCertificateVerifier.VerifyEnabledModuloCycles(problem, certificate, descriptors);
+            if (!result.Feasible)
+                throw new InvalidOperationException("Enabled modulo verifier refused an in-bound certificate: " + result.Refusal);
+            return certificate;
+        }
+
+        ScheduleProblemInput operationBoundary = new("clk", 0, 1,
+            Enumerable.Range(0, 1024).Select(index => new ScheduleOperationProfile($"op{index}", 0, null, true, null, 0)).ToImmutableArray(),
+            [], []);
+        _ = Check(operationBoundary);
+        ScheduleProblemInput excessOperations = operationBoundary with
+        {
+            Operations = [.. operationBoundary.Operations, new("op1024", 0, null, true, null, 0)]
+        };
+        if (ScheduleCertificateVerifier.VerifyEnabledModuloCycles(excessOperations,
+            new ScheduleCertificate(ScheduleCertificateVerifier.ComputeEnabledCyclesDigest(excessOperations, new Dictionary<string, ResourceDescriptor>()),
+                excessOperations.Operations.Select(operation => new ScheduleAssignment(operation.Id, 0, null, null)).ToImmutableArray()),
+            new Dictionary<string, ResourceDescriptor>()) is not
+            { Feasible: false, Refusal: "Clock profile, II, or bounded immutable input collections are invalid." })
+            throw new InvalidOperationException("Enabled modulo verifier did not report its bounded-input refusal for 1025 operations.");
+
+        ImmutableArray<ScheduleOperationProfile> pair =
+            [new("source", 0, null, true, null, 0), new("target", 0, null, true, null, 0)];
+        ScheduleProblemInput dependenceBoundary = new("clk", 0, 1, pair,
+            Enumerable.Repeat(new ScheduleDependence("source", "target", 0, 0, ScheduleDependenceKind.Control), 16384).ToImmutableArray(), []);
+        _ = Check(dependenceBoundary);
+        ScheduleProblemInput excessDependences = dependenceBoundary with
+        {
+            Dependences = [.. dependenceBoundary.Dependences, new("source", "target", 0, 0, ScheduleDependenceKind.Control)]
+        };
+        var excessCertificate = new ScheduleCertificate(
+            ScheduleCertificateVerifier.ComputeEnabledCyclesDigest(excessDependences, new Dictionary<string, ResourceDescriptor>()),
+            excessDependences.Operations.Select(operation => new ScheduleAssignment(operation.Id, 0, null, null)).ToImmutableArray());
+        if (ScheduleCertificateVerifier.VerifyEnabledModuloCycles(excessDependences, excessCertificate,
+            new Dictionary<string, ResourceDescriptor>()) is not
+            { Feasible: false, Refusal: "Clock profile, II, or bounded immutable input collections are invalid." })
+            throw new InvalidOperationException("Enabled modulo verifier did not report its bounded-input refusal for 16385 dependences.");
+        var exhaustedProblem = new ScheduleProblemInput("clk", 10, 1,
+            [new("source", 0, 0, true, null, 0), new("target", 0, 0, true, null, 0)],
+            [new("source", "target", 1, 0, ScheduleDependenceKind.Control)], []);
+        ModuloScheduleResult exhausted = ModuloScheduling.ScheduleModulo(exhaustedProblem,
+            maximumStartCycle: 1, searchBudget: 1);
+        if (exhausted.Outcome != ModuloScheduleOutcome.SearchExhausted || exhausted.Attempts != 1 ||
+            exhausted.Certificate is not null)
+            throw new InvalidOperationException("A one-attempt modulo search did not preserve SearchExhausted.");
+        Console.WriteLine("A2 enabled-modulo verifier limits 1024/1025 operations and 16384/16385 dependences PASS");
+        Console.WriteLine("A2 modulo search budget preserves SearchExhausted PASS");
+    }
+
     private static void CheckLatchWriteProjection()
     {
         const string source = """
@@ -357,7 +416,67 @@ internal static class RamVariantPipelineChecks
             ?? throw new InvalidOperationException("Full latch-write projection returned no certificate.");
         if (certificate.GetType().GetProperty("InitiationInterval")?.GetValue(certificate) is not int projected || projected != interval)
             throw new InvalidOperationException("Full latch-write projection changed its initiation interval.");
-        Console.WriteLine("A2 synthetic for-incrementor latch-write full projection PASS");
+        var oversizedTransfers = Enumerable.Range(0, 16385)
+            .Select(index => new RamPhaseTransfer(latch, null, header, $"synthetic-overflow-{index}", "value"))
+            .ToImmutableArray();
+        var oversizedReference = new PhaseTransferOverlay(reference, reference.GetPhaseOperations(), oversizedTransfers);
+        try
+        {
+            fullProjection.Invoke(null,
+                [plan, oversizedReference, allocation, interval, CancellationToken.None, true, true]);
+            throw new InvalidOperationException("Full BIR projection accepted an over-limit phase-transfer inventory.");
+        }
+        catch (TargetInvocationException error) when (error.InnerException?.GetType().Name == "RamWritebackProfileLimitException" &&
+            error.InnerException.Message == "Full BIR writeback exceeds the phase transfer bound.") { }
+        var oversizedOperations = Enumerable.Range(0, 1025)
+            .Select(index => new RamPhaseOperation(latch, index, null, "SyntheticNoOp", null, null, [], null, false))
+            .ToImmutableArray();
+        var oversizedOperationReference = new PhaseTransferOverlay(reference, oversizedOperations,
+            reference.GetPhaseTransfers());
+        try
+        {
+            fullProjection.Invoke(null,
+                [plan, oversizedOperationReference, allocation, interval, CancellationToken.None, true, true]);
+            throw new InvalidOperationException("Full BIR projection accepted 1025 checked phase operations.");
+        }
+        catch (TargetInvocationException error) when (error.InnerException is InvalidDataException refusal &&
+            refusal.Message == "Full BIR writeback requires bounded checked phase dataflow.") { }
+        Console.WriteLine("A2 latch-write projection and 1025-operation/16385-transfer refusals PASS");
+    }
+
+    private sealed class PhaseTransferOverlay(IRamTransactionState inner,
+        ImmutableArray<RamPhaseOperation> operations, ImmutableArray<RamPhaseTransfer> transfers) : IRamTransactionState
+    {
+        public string BirSha256 => inner.BirSha256;
+        public RamLoopBound LoopBound => inner.LoopBound;
+        public string? NextBlock => inner.NextBlock;
+        public int EnabledEdges => inner.EnabledEdges;
+        public int MaximumEnabledEdges => inner.MaximumEnabledEdges;
+        public bool OutValid => inner.OutValid;
+        public byte Result => inner.Result;
+        public ulong ResultBits => inner.ResultBits;
+        public ImmutableDictionary<string, int> FieldOrdinals => inner.FieldOrdinals;
+        public ImmutableDictionary<string, ulong> CommittedFields => inner.CommittedFields;
+        public ImmutableDictionary<string, RamBankSnapshot> Banks => inner.Banks;
+        public ImmutableArray<RamBankLayout> BankLayouts => inner.BankLayouts;
+        public RamMemorySsaView? MemorySsa => inner.MemorySsa;
+        public ImmutableArray<RamFieldLayout> FieldLayouts => inner.FieldLayouts;
+        public ImmutableArray<RamPhaseOperation> GetPhaseOperations(CancellationToken token = default)
+        {
+            token.ThrowIfCancellationRequested();
+            return operations;
+        }
+        public ImmutableArray<RamPhaseTransfer> GetPhaseTransfers(CancellationToken token = default)
+        {
+            token.ThrowIfCancellationRequested();
+            return transfers;
+        }
+        public ImmutableArray<RamPhaseBranch> GetPhaseBranches(CancellationToken token = default) =>
+            inner.GetPhaseBranches(token);
+        public bool TryReadLastValue(string block, string value, out ulong bits) =>
+            inner.TryReadLastValue(block, value, out bits);
+        public IRamTransactionState RisingEdge(bool reset, bool enable, ReadOnlySpan<ulong> inputs,
+            CancellationToken token = default) => inner.RisingEdge(reset, enable, inputs, token);
     }
 
     private static void CheckWritebackProjectionEntry(IRamTransactionState reference, RamAllocationPlan allocation)

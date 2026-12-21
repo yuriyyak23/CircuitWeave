@@ -4,9 +4,9 @@
 
 | Репозиторий | HEAD на момент сверки | Значимые локальные изменения |
 |---|---|---|
-| Core | `d49edb2c38f78e7c3fc497a10a69bd71a6696096` | Reader v4 в HEAD. Локально план и handoff |
-| Studio | `58d3b4f8d4248c0fe8cc3c6a784f262da8901030` | В разрешённой области чисто |
-| HB | `37829c71353362b0a3b6da423554883a21495c01` | Проверка происхождения generated outputs v4 вошла в HEAD. Локально Tools/RoslynWitness и Tools/ExecutionV2 |
+| Core | `5ae486cd1de04d572b48b4533fb0ad7b1f310c66` | Локально H2/H3 replay ETW, план, журналы и параллельный QA |
+| Studio | `58d3b4f8d4248c0fe8cc3c6a784f262da8901030` | Параллельные изменения UIv2 по [COST1](handoff-studio.md#cost1-baseline) |
+| HB | `7dd59759f91dadd612bc9eb8d4ba76345891c1f5` | Локально HP ScopedExecutionSources.MatchSamples |
 
 HEAD фиксируют координаты чтения. Утверждённая поставка закрепляет отдельно проверенные DLL, CLI и launcher.
 
@@ -72,6 +72,8 @@ HEAD фиксируют координаты чтения. Утверждённ�
 
 <a id="build"></a>
 ## Выборочные сборки и границы
+
+H2/H3 на указанных HEAD с локальными изменениями. SDK 11.0.101, Release net11.0, `--no-restore`, без bridge flags. После проверки project references и assets сборки H и HP дали по 0 предупреждений и ошибок. C при первой сборке дал 5911 предупреждений и 0 ошибок, после добавления сверки FILETIME инкрементальная сборка C дала 895 предупреждений и 0 ошибок. Шесть файлов ранее собранного HC в production/bin совпали с LocalBuild.sha256. G1/G2 и live X2 остаются Blocked. [Передача H2/H3](handoff-core-hb.md#etw-replay).
 
 HC собран дважды в разных каталогах с одинаковыми SHA-256 шести файлов по HB Tools/RoslynWitness/LocalBuild.sha256. Release net11.0 win-x64, 0 предупреждений и 0 ошибок с подавлением RSEXPERIMENTAL006. Локальный unsigned witness не даёт admission.
 

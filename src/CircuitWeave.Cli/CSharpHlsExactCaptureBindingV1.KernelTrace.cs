@@ -18,7 +18,7 @@ internal static partial class CSharpHlsExactCaptureBindingV1
     private sealed record KernelFiles(string Schema, KernelHeader Header, int DroppedEvents, KernelCompletion[] Files);
 
     private sealed record KernelReplay(KernelCompletion[] Files, Dictionary<ulong, KernelSample> Samples,
-        Dictionary<ulong, KernelProcess> Processes);
+        Dictionary<ulong, KernelProcess> Processes, ILookup<ulong, KernelImage> Images);
 
     private static KernelReplay ReviewKernelTraces(byte[] fileBytes, byte[] runtimeBytes, Observer observer,
         Interval interval, string attemptId, string appContainerSid, string compilerSha256)
@@ -38,7 +38,11 @@ internal static partial class CSharpHlsExactCaptureBindingV1
             header.Start.Offset != TimeSpan.Zero || header.End.Offset != TimeSpan.Zero || header.Start >= header.End ||
             header.Start > interval.ObservationStartedUtc || header.End < interval.ObservationFinishedUtc ||
             runtime.Processes.Length is < 1 or > 512 || runtime.Images.Length == 0 || files.Files.Length == 0 ||
-            runtime.Samples.Length is < 1 or > 65 || !Pin(compilerSha256))
+            runtime.Samples.Length is < 1 or > 65 || observer.Nodes.Length != runtime.Samples.Length ||
+            observer.Probes.Length > 65536 || observer.LoadedImages.Length > 20000 || !Pin(compilerSha256) ||
+            runtime.Processes.Any(p => p is null) || runtime.Images.Any(image => image is null) ||
+            runtime.Samples.Any(sample => sample is null) || observer.Nodes.Any(node => node is null) ||
+            observer.Probes.Any(probe => probe is null))
             throw Invalid();
         var processes = runtime.Processes.ToDictionary(p => p.Key);
         var byPid = runtime.Processes.ToDictionary(p => p.Pid);
@@ -46,10 +50,18 @@ internal static partial class CSharpHlsExactCaptureBindingV1
             evaluator.Start >= interval.EvaluationFinishedUtc || evaluator.End <= interval.EvaluationStartedUtc) throw Invalid();
         foreach (KernelProcess process in runtime.Processes)
         {
-            if (process.Key == 0 || process.Pid <= 0 || process.End is not { } end || process.Start > end ||
+            if (process.Key == 0 || process.Pid <= 0 || process.Pid == header.ExecutorPid ||
+                process.End is not { } end || process.Start > end ||
                 process.Start < header.Start || end > header.End ||
                 process.Parent != header.ExecutorPid && (!byPid.TryGetValue(process.Parent, out KernelProcess? parent) ||
                     parent.Start > process.Start || parent.End < end)) throw Invalid();
+            // Equal timestamps alone do not rule out a disconnected cycle.
+            KernelProcess ancestor = process;
+            for (int depth = 1; ancestor.Parent != header.ExecutorPid; depth++)
+            {
+                if (depth >= processes.Count || !byPid.TryGetValue(ancestor.Parent, out var next)) throw Invalid();
+                ancestor = next;
+            }
         }
         void Lifetime(ulong key, DateTimeOffset time)
         {
@@ -65,11 +77,27 @@ internal static partial class CSharpHlsExactCaptureBindingV1
         if (!images.SetEquals(observer.LoadedImages) || images.Count != observer.LoadedImages.Length) throw Invalid();
         var probes = new Dictionary<(long Time, string Operation, string Result, string Path), int>();
         var reads = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var openedReads = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // files/v1 omits FileObject. Replay the necessary path/process/time
+        // condition here. The live collector also checks the kernel object.
+        var opens = new Dictionary<ulong, Dictionary<string, DateTimeOffset>>();
+        foreach (KernelCompletion file in files.Files)
+        {
+            if (file is null) throw Invalid();
+            if (file.Request.Operation != "Open" || file.Status != 0) continue;
+            if (!processes.ContainsKey(file.Request.Key)) throw Invalid();
+            if (!opens.TryGetValue(file.Request.Key, out var paths))
+                opens.Add(file.Request.Key, paths = new(StringComparer.OrdinalIgnoreCase));
+            if (!paths.TryGetValue(file.Request.Path, out var first) || first > file.Time)
+                paths[file.Request.Path] = file.Time;
+        }
         foreach (KernelCompletion file in files.Files)
         {
             KernelIo request = file.Request;
             Lifetime(request.Key, request.Time);
             Lifetime(request.Key, file.Time);
+            if (request.Operation != "Open" && (!opens.TryGetValue(request.Key, out var paths) ||
+                !paths.TryGetValue(request.Path, out var opened) || opened > request.Time)) throw Invalid();
             string expectedResult = file.Status == 0 ? "Present" :
                 request.Operation == "Open" && file.Status is 0xc0000034 or 0xc000003a ? "Missing" : "Other";
             if (file.Time < request.Time || !Absolute(request.Path) || file.Result != expectedResult ||
@@ -83,6 +111,7 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                 if (file.Information > 0) reads.Add(request.Path);
                 continue;
             }
+            if (request.Operation == "Open" && file.Result == "Present") openedReads.Add(request.Path);
             var identity = (request.Time.UtcTicks, request.Operation, file.Result, request.Path);
             probes[identity] = probes.GetValueOrDefault(identity) + 1;
         }
@@ -93,19 +122,28 @@ internal static partial class CSharpHlsExactCaptureBindingV1
             probes[identity]--;
             if (probe.Operation == "Open" && probe.Result == "Present") images.Add(probe.Path);
         }
-        if (probes.Values.Any(n => n != 0) || !reads.IsSubsetOf(images)) throw Invalid();
+        if (probes.Values.Any(n => n != 0) || !openedReads.IsSubsetOf(images) || !reads.IsSubsetOf(images)) throw Invalid();
         var samples = runtime.Samples.ToDictionary(s => s.ChildPid);
+        var imagesByKey = runtime.Images.ToLookup(image => image.Key);
+        var compiler = runtime.Samples[0];
+        var compilerKeys = runtime.Images.Where(image =>
+            string.Equals(image.Path, compiler.Image, StringComparison.OrdinalIgnoreCase)).Select(image => image.Key).ToHashSet();
         foreach (Launch launch in observer.Nodes)
         {
             if (!processes.TryGetValue(launch.ChildProcessKey, out KernelProcess? child) ||
                 !processes.TryGetValue(launch.ParentProcessKey, out KernelProcess? parent) || child.Parent != parent.Pid ||
+                !compilerKeys.Remove(child.Key) || parent.Start < interval.ObservationStartedUtc ||
+                parent.End > interval.ObservationFinishedUtc ||
                 !samples.Remove(child.Pid, out KernelSample? sample) || sample.ParentPid != parent.Pid ||
+                !string.Equals(sample.Image, compiler.Image, StringComparison.OrdinalIgnoreCase) ||
+                string.IsNullOrWhiteSpace(sample.WorkerSid) || sample.WorkerSid != compiler.WorkerSid ||
+                sample.ParentCreated <= 0 || sample.ChildCreated < interval.ObservationStartedUtc.ToFileTime() ||
                 sample.SeenUtc < child.Start || sample.SeenUtc > child.End || !Absolute(sample.Image) || sample.ImageSha256 != compilerSha256 ||
                 sample.ParentCreated > sample.ChildCreated || sample.ChildCreated > sample.SeenUtc.UtcDateTime.ToFileTimeUtc() ||
-                !runtime.Images.Any(image => image.Key == child.Key && image.Time <= sample.SeenUtc &&
+                !imagesByKey[child.Key].Any(image => image.Time <= sample.SeenUtc &&
                     string.Equals(image.Path, sample.Image, StringComparison.OrdinalIgnoreCase))) throw Invalid();
         }
-        if (samples.Count != 0) throw Invalid();
-        return new(files.Files, runtime.Samples.ToDictionary(s => byPid[s.ChildPid].Key), processes);
+        if (samples.Count != 0 || compilerKeys.Count != 0) throw Invalid();
+        return new(files.Files, runtime.Samples.ToDictionary(s => byPid[s.ChildPid].Key), processes, imagesByKey);
     }
 }

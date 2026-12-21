@@ -46,6 +46,7 @@ internal static class Sem1ConditionalHelperChecks
             var binding = inputs.DescribeSource("diagnostic-fixture", "0123456789abcdef0123456789abcdef01234567",
                 "MemoryFixture", "Step", ["byte[]", "byte[]", "System.Byte"], "System.Byte");
             byte[] state = [255, 2, 3, 4, 5, 6, 7, 8], data = [2, 4, 6, 8, 10, 12, 14, 16];
+            byte[] originalState = state.ToArray(), originalData = data.ToArray();
             var request = new HardwareMemoryBirRequest(binding, "ram", "ram-step", "clk", "read_data", state,
                 new Dictionary<int, ReadOnlyMemory<byte>> { [1] = data }, HardwareMemoryAliasing.Disjoint,
                 new("11.0.101", "15.0", HwClockedProfiles.BoundedRam1R1W, "fixture", "1.0"));
@@ -100,6 +101,17 @@ internal static class Sem1ConditionalHelperChecks
                     !logical.Banks.Values.Any(bank => bank.Elements.SequenceEqual(expected)) ||
                     !logical.Banks.Values.Any(bank => bank.Elements.SequenceEqual(data)))
                     throw new InvalidOperationException($"SEM1 {(useWhile ? "while" : "for")} HWIR mismatch for count={count}.");
+
+                var replay = execution.RisingEdge(true, false, []);
+                replay = replay.RisingEdge(false, true, [count]);
+                for (int edge = 0; !replay.OutValid && edge <= replay.MaximumEnabledEdges; edge++)
+                    replay = replay.RisingEdge(false, true, [count]);
+                if (!replay.OutValid || replay.Result != result ||
+                    !replay.Banks.Values.Any(bank => bank.Elements.SequenceEqual(expected)) ||
+                    !replay.Banks.Values.Any(bank => bank.Elements.SequenceEqual(data)))
+                    throw new InvalidOperationException($"SEM1 {(useWhile ? "while" : "for")} reset replay mismatch for count={count}.");
+                if (!state.SequenceEqual(originalState) || !data.SequenceEqual(originalData))
+                    throw new InvalidOperationException("SEM1 execution mutated caller-owned input arrays.");
             }
         }
         Console.WriteLine("SEM1 conditional receiver helper for/while and count boundaries PASS");
