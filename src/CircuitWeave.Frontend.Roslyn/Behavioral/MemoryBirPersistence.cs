@@ -69,7 +69,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
         ReadOnlyMemory<byte> payload, CancellationToken token)
     {
         MemoryBirEnvelope entry = ReadMemoryBirEnvelope(request, payload, token, out _);
-        return Convert.ToHexStringLower(SHA256.HashData(entry.Boundary));
+        return HashBoundary(entry.Boundary, token);
     }
 
     HardwareRamFsmPlan? IPersistentHardwareMemoryFrontend.OpenTransactionPlan(HardwareMemoryBirRequest request,
@@ -77,7 +77,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
     {
         MemoryBirEnvelope entry = ReadMemoryBirEnvelope(request, payload, token, out BehavioralFunctionBoundary? boundary);
         if (entry.Schema is not (MemoryBirSchemaV2 or SharedMemoryBirSchema) || entry.MaximumEnabledEdges is not int maximum) return null;
-        return BindTransaction(boundary, Convert.ToHexStringLower(SHA256.HashData(entry.Boundary)),
+        return BindTransaction(boundary, HashBoundary(entry.Boundary, token),
             entry.OrderedInputPorts, maximum, request.ModuleName, request.SemanticId, request.ClockPort,
             request.ReadDataPort, request.Toolchain, entry.Origin, token);
     }
@@ -103,7 +103,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
     {
         MemoryBirEnvelope entry = ReadMemoryBirEnvelope(request, payload, token, out BehavioralFunctionBoundary? boundary);
         if (entry.Schema is not (MemoryBirSchemaV2 or SharedMemoryBirSchema) || entry.MaximumEnabledEdges is not int maximum) return null;
-        string pin = Convert.ToHexStringLower(SHA256.HashData(entry.Boundary));
+        string pin = HashBoundary(entry.Boundary, token);
         if (maximum < 2 || pin != expectedBirSha256)
             throw new InvalidDataException("Reference execution requires the pinned cyclic semantic BIR.");
         return BehavioralStateSnapshotTransitionInterpreter.StartTransaction(boundary, pin,
@@ -148,7 +148,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
         MemoryBirEnvelope entry = ReadMemoryBirEnvelope(request, payload, token, out BehavioralFunctionBoundary? boundary);
         if (entry.MaximumEnabledEdges is null || entry.Schema is not (MemoryBirSchemaV2 or SharedMemoryBirSchema))
             throw new InvalidDataException("Cyclic architecture planning requires a semantic v2 BIR.");
-        return RamAllocationPlanner.Prepare(boundary, Convert.ToHexStringLower(SHA256.HashData(entry.Boundary)),
+        return RamAllocationPlanner.Prepare(boundary, HashBoundary(entry.Boundary, token),
             opcode, retained, token, exploring);
     }
 
@@ -174,7 +174,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
         {
             if (temporalUnit is not null && !IsSupportedTemporalUnit(temporalUnit))
                 throw new InvalidDataException("Unsupported temporal RAM unit opcode.");
-            RamAllocationPlan? plan = legacyV1 ? null : RamAllocationPlanner.Prepare(boundary, Convert.ToHexStringLower(SHA256.HashData(entry.Boundary)),
+            RamAllocationPlan? plan = legacyV1 ? null : RamAllocationPlanner.Prepare(boundary, HashBoundary(entry.Boundary, token),
                 temporalUnit, retained, token);
             HwDesign design = TransactionFsmMaterializer.Build(boundary, entry.OrderedInputPorts, maximum,
                 request.ModuleName, request.SemanticId, request.ClockPort, request.ReadDataPort,
@@ -321,6 +321,20 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
                     throw new InvalidDataException("Memory image differs from the admitted bank.");
         }
         return entry;
+    }
+
+    private static string HashBoundary(ReadOnlySpan<byte> bytes, CancellationToken token)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        while (!bytes.IsEmpty)
+        {
+            token.ThrowIfCancellationRequested();
+            int length = Math.Min(bytes.Length, 128 * 1024);
+            hash.AppendData(bytes[..length]);
+            bytes = bytes[length..];
+        }
+        token.ThrowIfCancellationRequested();
+        return Convert.ToHexStringLower(hash.GetHashAndReset());
     }
 
     private static int HoldOrdinal(BehavioralFunctionBoundary boundary)

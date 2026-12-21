@@ -144,6 +144,33 @@ internal static class RoslynMemoryAccessAnalysisChecks
         Require(positive && Equals(arguments[4], 4),
             "Bounded for-loop induction local was not recognized.");
 
+        bool Probe(string loop)
+        {
+            string candidate = "class C { static void M(byte[] memory, int limit) { " + loop + " } }";
+            SyntaxTree candidateTree = CSharpSyntaxTree.ParseText(candidate);
+            CSharpCompilation candidateCompilation = CSharpCompilation.Create("InductionRefusalFixture", [candidateTree], references,
+                new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+            Require(!candidateCompilation.GetDiagnostics().Any(d => d.Severity == DiagnosticSeverity.Error),
+                "Induction refusal fixture failed to compile: " + loop);
+            IMethodSymbol candidateMethod = candidateCompilation.GetTypeByMetadataName("C")!.GetMembers("M").OfType<IMethodSymbol>().Single();
+            IMethodBodyOperation candidateBody = (IMethodBodyOperation)candidateCompilation.GetSemanticModel(candidateTree).GetOperation(
+                candidateMethod.DeclaringSyntaxReferences.Single().GetSyntax())!;
+            ControlFlowGraph candidateCfg = ControlFlowGraph.Create(candidateBody)!;
+            ILocalReferenceOperation candidateAddress = candidateCfg.Blocks.SelectMany(block => block.Operations)
+                .SelectMany(Walk).OfType<IArrayElementReferenceOperation>().SelectMany(element => Walk(element.Indices[0]))
+                .OfType<ILocalReferenceOperation>().First();
+            object?[] candidateArguments = [candidateCompilation, candidateCfg.Blocks.ToArray(), candidateAddress,
+                CancellationToken.None, 0, null];
+            return (bool)probe.Invoke(null, candidateArguments)!;
+        }
+
+        Require(!Probe("for (int i = 0; i < limit; i++) { var x = memory[i = i + 1]; }"),
+            "Induction analysis accepted a counter mutated by the indexed address.");
+        Require(!Probe("for (int i = 0; i < limit; i += 2) { var x = memory[i]; }"),
+            "Induction analysis accepted a non-unit counter update.");
+        Require(!Probe("for (int i = 0; i < limit; i++) { var x = memory[i]; if (limit == 0) break; }"),
+            "Induction analysis accepted a loop with an early exit.");
+
         static IEnumerable<IOperation> Walk(IOperation operation)
         {
             yield return operation;

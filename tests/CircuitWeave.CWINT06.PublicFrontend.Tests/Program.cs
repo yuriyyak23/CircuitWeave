@@ -1,5 +1,12 @@
 using CircuitWeave.CWINT06.BehavioralMultiResultPrototype;
 
+if (args is ["--ram-wiring"])
+{
+    RamWiringChecks.Run();
+    Console.WriteLine("RAM wiring checks PASS");
+    return;
+}
+
 if (args is ["--memory-access-analysis"])
 {
     RoslynMemoryAccessAnalysisChecks.Run();
