@@ -939,3 +939,18 @@ H1/G1 · ExecutionV2 · NotRun. Изолированная Windows x64, PowerShe
 Тесты выполнены адресно, без restore; полный пакет не запускался. Studio WinUI не читался, не собирался и не запускался. Production-код и межпроектный контракт не менялись.
 
 Во время записи отчёта рабочий HEAD продвинулся до `5c9e225`; оба test-файла теперь совпадают с прошедшими прогоны версиями. Тестовые изменения уже присутствуют в HEAD, поэтому локальный `git status --short` после обновления отчётов показывает только `docs/TEST_TODO.md` и `docs/roadmap/RepairPlan/handoff-core-hb.md`.
+
+## QA · продолжение TEST_TODO: SEM1 refusal coverage · 21.12.2026
+
+Core HEAD `5c9e225dbcced6dd526efdadb5132feff22bc71e` при начале проверки. В `tests/CircuitWeave.CWINT06.BehavioralMultiResultPrototype/RoslynMemoryAccessAnalysisChecks.cs` добавлены два synthetic helper-loop отказа: неизвестная верхняя граница `i < limit` и conditional-ref массивный доступ внутри bounded loop. Оба проходят через `AnalyzeMemorySsa` и требуют отказа с `HWMEM0002`.
+
+`dotnet run --project C:\Users\Yuriy\Desktop\CircuitWeave-main\tests\CircuitWeave.CWINT06.PublicFrontend.Tests\CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --memory-access-analysis` — PASS, exit 0. Существующие warnings транзитивных Core проектов выводились; ошибок компиляции или теста нет.
+
+| ID | Результат | Остаток |
+|---|---|---|
+| SEM1 | Unknown-bound и conditional-ref refusal покрыты и проверены адресной командой выше. | Точное source-level attribution для отказа не проверяется; архивный replay v2/v3 и независимое G5 остаются NotRun. |
+| A2 | Новых тестов в этом ходе нет. | Полные BIR limits 1024/1025 операций и 16384/16385 зависимостей, ProfileLimitRefused, SearchExhausted и exact materializer/replay остаются NotRun. Нужен валидный извлечённый BIR/transaction witness, который сохраняет согласованность CFG, typed phase operations/transfers, memory SSA и allocation. Владелец: Core Architecture QA. |
+
+Тесты выполнены адресно с `--no-restore`; полный пакет не запускался. Production и межпроектный контракт не менялись. Studio WinUI не читался, не собирался и не запускался.
+
+Во время фиксации результатов HEAD продвинулся до `7c0a8bb381bdf0eda534d525d7c688c9444b9154`; отчёт сохраняет HEAD на момент начала запуска. Пользовательские и параллельные изменения не отменялись.

@@ -51,3 +51,11 @@ QA проверки вести только в [TEST_TODO.md](../../TEST_TODO.md
 Полный пакет, независимый G5 и защищённые маршруты не запускались. Studio WinUI не читался, не собирался и не запускался.
 
 Во время записи отчёта рабочий HEAD продвинулся до `5c9e225`; оба test-файла теперь совпадают с прошедшими прогоны версиями. Тестовые изменения уже присутствуют в HEAD, поэтому локальный `git status --short` после обновления отчётов показывает только `docs/TEST_TODO.md` и `docs/roadmap/RepairPlan/handoff-core-hb.md`.
+
+## QA · SEM1 unknown-bound и conditional-ref refusal · 21.12.2026
+
+Редактор QA. Core HEAD `5c9e225dbcced6dd526efdadb5132feff22bc71e`. Добавлены два отказных synthetic helper-loop сценария в `tests/CircuitWeave.CWINT06.BehavioralMultiResultPrototype/RoslynMemoryAccessAnalysisChecks.cs`: dynamic bound и conditional-ref array access. Оба дают `HWMEM0002` в `AnalyzeMemorySsa`. Команда `dotnet run --project C:\Users\Yuriy\Desktop\CircuitWeave-main\tests\CircuitWeave.CWINT06.PublicFrontend.Tests\CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --memory-access-analysis` — PASS, exit 0; транзитивные предупреждения компилятора сохранены в выводе, ошибок нет.
+
+A2 limits 1024/1025 operations and 16384/16385 dependences remain NotRun: no valid boundary-sized BIR transaction witness is available, and synthetic rows detached from checked CFG/SSA would not verify the consumer contract. Owner: Core Architecture QA. ProfileLimitRefused, SearchExhausted and exact materializer/replay also remain NotRun. Studio WinUI не читался, не собирался и не запускался; production не изменён.
+
+Во время фиксации результатов HEAD продвинулся до `7c0a8bb381bdf0eda534d525d7c688c9444b9154`; отчёт сохраняет HEAD на момент начала запуска. Пользовательские и параллельные изменения не отменялись.

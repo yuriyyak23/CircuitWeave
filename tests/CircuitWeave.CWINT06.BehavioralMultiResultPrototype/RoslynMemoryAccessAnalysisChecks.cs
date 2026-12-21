@@ -133,7 +133,9 @@ internal static class RoslynMemoryAccessAnalysisChecks
             "int i = 0; while (i < limit) { result ^= Read(memory, i); if (limit == 0) i = 99; else i++; }",
             "int i = 0; while (i < 4) { result ^= Read(memory, i); i += limit == 0 ? 1 : 2; }",
             "for (int i = 0; i != 4; i++) result ^= Read(memory, i);",
-            "int i = 0; while (i < 4) { result ^= Read(memory, i); if (i == 2) i = 0; else i++; }"
+            "int i = 0; while (i < 4) { result ^= Read(memory, i); if (i == 2) i = 0; else i++; }",
+            "for (int i = 0; i < limit; i++) result ^= Read(memory, i);",
+            "for (int i = 0; i < 4; i++) { ref byte item = ref (i == 0 ? ref memory[0] : ref memory[i]); result ^= item; }"
         })
         {
             string source = "public static class MemoryFixture { private static byte Read(byte[] memory, int index) => memory[index]; " +
