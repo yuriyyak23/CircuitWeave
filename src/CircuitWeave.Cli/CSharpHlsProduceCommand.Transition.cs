@@ -183,10 +183,13 @@ public sealed partial class CSharpHlsCompileService
             observed = Sha(current);
             if (current.AsSpan().SequenceEqual(manifest))
             {
+                if (previous == proposed)
+                    throw new InvalidDataException("The proposed variant set already existed before the interrupted move.");
                 // The pointer is only authoritative together with its complete pinned generation.
                 CSharpHlsOpenRamVariantsCommand.ValidatePending(path, current, reconciliation.Token);
                 byte[] confirmed = CSharpHlsOpenRamVariantsCommand.ReadSetBytes(path, 8 * 1024 * 1024);
                 observed = Sha(confirmed);
+                reconciliation.Token.ThrowIfCancellationRequested();
                 if (confirmed.AsSpan().SequenceEqual(manifest)) return true;
             }
             else if (previous is not null && observed == previous) return false;

@@ -328,3 +328,10 @@ AD-03/06/07 · e2997d12 · NotRun. Переданы границы ^N для о�
 AD-03/04/05/06/07 · e2997d12 · NotRun. ReadOnlySpan view, смешанная and,or с инверсией слотов, stall и reset выходного буфера Elastic, повторное открытие scalar BIR по ключу из другой сессии. Передача в docs/current/CORE_ARCHITECTURE_SEARCH_HANDOFF.md.
 
 AD-03/04/05/06/07 · d488c602 · NotRun. Проверить Span(array,start,length) с перестановкой именованных аргументов и readonly, неоднозначность Schedule и повторный admission при смене lease, несовпадение reservations при ranked replay, expiry и откат часов, shared RAM writeback с конфликтом банка. См. docs/current/CORE_ARCHITECTURE_SEARCH_HANDOFF.md.
+
+## U3 · выборочная проверка Studio · 2026-12-21T01:03:26.452Z
+Studio HEAD dea1a5c480e7b95f4acd7a723527ad7f0ea8b795; Core HEAD c1eed4df9e4cf289093d2080fbbb46f2cd70b516. CandidatePublicationBoundary.Smoke -c Release --no-restore — PASS, 34 checks. WorkspaceReload.Smoke -c Release --no-restore — PASS. Project references resolved through Integration and ToolProviders. These checks cover refusal/cancel last-good and workspace reload only. U3 CommitUnknown reconciliation remains NotRun, including one-shot claim and race acceptance. ToolProviders build emitted existing CS8602 at CSharpHlsProducerHost.cs:2495.
+
+## Журнал передачи · RepairPlan · 21.12.2026
+
+Заняты H1–H3, P1–P2, R1–R2, X1–X2, U1–U3, SEM1–SEM2, A1–A3, V1–V3 и COST1–COST2. Основной исполнитель ведёт матрицу и журнал. Каждый тестовый Program.cs и fixture закреплён за одним исполнителем.

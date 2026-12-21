@@ -516,29 +516,50 @@ public sealed class StudioSnapshotPublisher(
         string? observedSha256 = null;
         try
         {
-            var observed = await StudioCurrentSnapshotIntegrity.ReadManifestAsync(pointer, reconciliation.Token)
-                .ConfigureAwait(false);
+            var observed = await ReadPointerAsync().ConfigureAwait(false);
             observedSha256 = Sha(observed);
-            if (previous is not null && observed.AsSpan().SequenceEqual(previous) &&
-                !observed.AsSpan().SequenceEqual(proposedBytes)) return false;
+            if (previous is not null && observed.AsSpan().SequenceEqual(previous))
+            {
+                if (!observed.AsSpan().SequenceEqual(proposedBytes)) return false;
+                // An unchanged pointer cannot prove this attempt replaced it.
+                throw new InvalidDataException("The proposed pointer already existed before the interrupted move.");
+            }
             if (observed.AsSpan().SequenceEqual(proposedBytes))
             {
                 await StudioCurrentSnapshotIntegrity.VerifyAsync(workspace, proposed, observed, reconciliation.Token)
                     .ConfigureAwait(false);
-                var confirmed = await StudioCurrentSnapshotIntegrity.ReadManifestAsync(pointer, reconciliation.Token)
-                    .ConfigureAwait(false);
+                var confirmed = await ReadPointerAsync().ConfigureAwait(false);
+                reconciliation.Token.ThrowIfCancellationRequested();
                 if (confirmed.AsSpan().SequenceEqual(proposedBytes)) return true;
                 observedSha256 = Sha(confirmed);
             }
         }
         catch (FileNotFoundException) when (previous is null && observedSha256 is null) { return false; }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
-            JsonException or OperationCanceledException)
+            JsonException or OperationCanceledException or ArgumentException or InvalidOperationException)
         {
             throw new CompilerPublicationUnconfirmedException(proposedSha256, observedSha256,
                 new AggregateException(moveError, error));
         }
         throw new CompilerPublicationUnconfirmedException(proposedSha256, observedSha256, moveError);
+
+        // Only retry a contended read while the original publisher owns the
+        // lock, staged result and time budget. Never re-enter prepare or Move.
+        async Task<byte[]> ReadPointerAsync()
+        {
+            try
+            {
+                return await StudioCurrentSnapshotIntegrity.ReadManifestAsync(pointer, reconciliation.Token)
+                    .ConfigureAwait(false);
+            }
+            catch (IOException error) when (OperatingSystem.IsWindows() &&
+                error.HResult is unchecked((int)0x80070020) or unchecked((int)0x80070021))
+            {
+                await Task.Delay(50, reconciliation.Token).ConfigureAwait(false);
+                return await StudioCurrentSnapshotIntegrity.ReadManifestAsync(pointer, reconciliation.Token)
+                    .ConfigureAwait(false);
+            }
+        }
     }
 
     private static void CleanupAbandonedStaging(string root)

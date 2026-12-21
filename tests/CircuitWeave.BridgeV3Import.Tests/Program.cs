@@ -70,6 +70,7 @@ try
     Reject("unknown output role", Create(root, "unknown-role", unknownRole: true));
     Reject("path traversal", Create(root, "path-traversal", unsafeOutputPath: true));
     Reject("output size budget", Create(root, "oversized-row", declaredOutputBytes: 33_554_433));
+    Reject("oversized V3 index is refused before parsing", CreateOversizedIndex(valid));
     Reject("unsorted output rows", Create(root, "unsorted-rows", reverseOutputRows: true));
     Reject("V2 and V3 chunk path collision", Create(root, "chunk-collision", collideChunk: true));
     Reject("duplicate V2 PE role", Create(root, "duplicate-pe", duplicateBasePe: true));
@@ -229,6 +230,17 @@ void Must(bool condition, string label)
     if (!condition) throw new InvalidOperationException("FAIL " + label);
     checks++;
     Console.WriteLine("PASS " + label);
+}
+
+static Package CreateOversizedIndex(Package package)
+{
+    byte[] oversized = new byte[BridgeSegmentIndexImporterV3.MaxIndexBytes + 1];
+    BridgeV3OutputIndexRequest request = package.Request with
+    {
+        OutputIndexBytes = oversized,
+        ExpectedOutputIndexSha256 = Sha(oversized)
+    };
+    return package with { Request = request };
 }
 
 static Package Create(string root, string name, bool omitResource = false, bool omitRefout = false,

@@ -36,6 +36,10 @@ static string Hash(string text) =>
 static VerificationEvidence Reseal(VerificationEvidence e) =>
     e with { EvidenceId = ImmutableVerificationEvidence.ComputeId(e) };
 
+CompilerStageCollectionMetricsChecks.Run();
+if (args is ["--stage-collection-metrics"])
+    return;
+
 var fixture = new Fixture();
 // The standalone frontend stages must pass the caller's cancellation token
 // through the managed scheduler and into HWIR validation.

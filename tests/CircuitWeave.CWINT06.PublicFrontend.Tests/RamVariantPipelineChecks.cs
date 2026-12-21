@@ -9,7 +9,7 @@ using CircuitWeave.ToolBridge;
 
 internal static class RamVariantPipelineChecks
 {
-    public static async Task Run()
+    public static async Task Run(bool replayOnly = false)
     {
         const string source = """
             public static class MemoryFixture
@@ -82,6 +82,29 @@ internal static class RamVariantPipelineChecks
             var common = await compiler.CompileMemoryBirAsync(request, store, stopAfter: CompilerStep.Bir);
             if (common.BirCheckpointSha256 is not { } pin)
                 throw new Exception(string.Join(" / ", common.Validation.Diagnostics.Select(d => d.Message)));
+            // Reopen the same synthetic checkpoint through a separate store instance.
+            var replayStore = new CompilerStageStore(dir.FullName);
+            var replayed = await compiler.CompileMemoryBirAsync(request, replayStore, pin, stopAfter: CompilerStep.Bir);
+            if (replayed.BirCheckpointSha256 != pin)
+                throw new Exception("BIR replay changed the checkpoint address.");
+
+            var movedSnapshot = new HardwareCompiler(Pin(bytes), Pin([0]), new BoundedRoslynHardwareFrontend(inputs),
+                work, _ => throw new InvalidOperationException("Replay unexpectedly reached the backend."));
+            long writesBeforeStaleReplay = replayStore.Metrics.LocalWrites;
+            try
+            {
+                await movedSnapshot.CompileMemoryBirAsync(request, replayStore, pin, stopAfter: CompilerStep.Bir);
+                throw new Exception("A BIR checkpoint from another snapshot was accepted.");
+            }
+            catch (InvalidDataException ex) when (Equals(ex.Data["reasonCode"], "incompatibleMemoryCheckpoint")) { }
+            if (replayStore.Metrics.LocalWrites != writesBeforeStaleReplay)
+                throw new Exception("A refused replay wrote to the checkpoint store.");
+            await CheckRetainedOwnership(compiler, request, dir.FullName, pin);
+            if (replayOnly)
+            {
+                Console.WriteLine("SEM2 RAM BIR snapshot replay and R1 retained ownership PASS");
+                return;
+            }
             try
             {
                 await failing.CompileRamVariantsAsync(request, store, pin, emitRtl: true);
@@ -143,5 +166,40 @@ internal static class RamVariantPipelineChecks
             }
         }
         finally { dir.Delete(true); }
+    }
+
+    private static async Task CheckRetainedOwnership(HardwareCompiler compiler, HardwareMemoryBirRequest request,
+        string directory, string pin)
+    {
+        // A synthetic ownership callback models the stage store boundary only.
+        byte[] manifest = File.ReadAllBytes(Path.Combine(directory, pin + ".cw-stage"));
+        bool ownsCheckpoint = true;
+        int reads = 0;
+        var ownedStore = new CompilerStageStore(directory,
+            (_, _, _) => throw new Exception("Read-only replay attempted to publish a checkpoint."),
+            (address, _) =>
+            {
+                if (address != pin) throw new Exception("Replay queried a different manifest address.");
+                reads++;
+                return ownsCheckpoint ? manifest : null;
+            })
+        {
+            RequireRetainedOwnership = true
+        };
+
+        var opened = await compiler.CompileMemoryBirAsync(request, ownedStore, pin, stopAfter: CompilerStep.Bir);
+        if (opened.BirCheckpointSha256 != pin || reads != 1)
+            throw new Exception("Retained replay did not check exact workspace ownership once.");
+
+        ownsCheckpoint = false;
+        try
+        {
+            await compiler.CompileMemoryBirAsync(request, ownedStore, pin, stopAfter: CompilerStep.Bir);
+            throw new Exception("Replay accepted a warm local checkpoint after ownership was revoked.");
+        }
+        catch (InvalidDataException ex) when (ex.Message == "Checkpoint is not retained by the current workspace project.") { }
+        if (reads != 2 || ownedStore.Metrics.LocalWrites != 0 ||
+            !File.ReadAllBytes(Path.Combine(directory, pin + ".cw-stage")).SequenceEqual(manifest))
+            throw new Exception("Refused ownership check changed the local checkpoint or skipped the authority.");
     }
 }
