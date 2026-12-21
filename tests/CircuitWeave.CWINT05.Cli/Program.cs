@@ -13,6 +13,13 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Reflection;
 
+if (args is ["--generator-inventory-checks"])
+{
+    GeneratorInventoryChecks.Run();
+    Console.WriteLine("Generator inventory checks PASS");
+    return;
+}
+
 if (args is ["--capability-child"])
 {
     Environment.ExitCode = await CSharpHlsProduceCommand.RunAsync(["csharp-hls", "produce", "--committed-response-capability"]);
@@ -2331,7 +2338,8 @@ var legacyRequestInputs = new PinnedRoslynCandidateInputs(projectCapture.Snapsho
     projectCapture.Configuration, projectCapture.TargetFramework, projectCapture.ProjectSha256,
     projectCapture.Snapshot.Coverage, projectCapture.Snapshot.CompileItemMode);
 string legacyRequestDigest = legacyRequestInputs.ComputeInputsDigest(hlsToolchain);
-byte[] sandboxAnalyzerBytes = "generator-image"u8.ToArray();
+// A synthetic observer still needs a structurally valid managed image for request validation.
+byte[] sandboxAnalyzerBytes = File.ReadAllBytes(typeof(Microsoft.CodeAnalysis.CSharp.CSharpCompilation).Assembly.Location);
 RoslynSandboxBlob sandboxAnalyzer = new("analyzers/Fixture.Generator.dll", sandboxAnalyzerBytes, Sha(sandboxAnalyzerBytes));
 var capturedGeneratorInputs = projectCapture.Snapshot.GeneratorInputs! with
 {
@@ -2888,9 +2896,31 @@ var generatedRequest = positiveRequest with
 byte[] generatedRequestBytes = CSharpHlsRequestReaderV2.SerializeCanonical(generatedRequest);
 CSharpHlsRequestResultV2 generatedRequestRead = CSharpHlsRequestReaderV2.Read(
     generatedRequestBytes, Sha(generatedRequestBytes));
+Check(generatedRequestRead.Status == "Refused" && generatedRequestRead.Code == "CWHLS1017",
+    $"request v13 without generator attestation must refuse: {generatedRequestRead.Code} {generatedRequestRead.Message}");
+string generatedPublicKeyPath = Path.Combine(projectRoot, "fixture-v13-public.pem");
+byte[] generatedPublicKey;
+// Synthetic issuer and receipt exercise the consumer's binding only.
+using (ECDsa generatedRequestKey = ECDsa.Create(ECCurve.NamedCurves.nistP256))
+{
+    generatedPublicKey = Encoding.UTF8.GetBytes(generatedRequestKey.ExportSubjectPublicKeyInfoPem());
+    await File.WriteAllBytesAsync(generatedPublicKeyPath, generatedPublicKey);
+    var signed = RoslynGeneratorExecutionAttestationV1Codec.Sign("fixture-v13-issuer",
+        generatedRequestKey.ExportPkcs8PrivateKeyPem(), Sha(sandboxRequestDocument),
+        observerInputSnapshotDigest, generatedManifestBytes, generatedManifest.Sources.Count,
+        sandboxRequest, sandboxResult.Receipt, DateTimeOffset.UtcNow);
+    var signedSnapshot = generatedSnapshot with { GeneratorAttestation = signed };
+    byte[] signedCapture = JsonSerializer.SerializeToUtf8Bytes(projectCapture with { Snapshot = signedSnapshot },
+        new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = false });
+    var signedRequest = generatedRequest with { Snapshot = signedSnapshot, CaptureSha256 = Sha(signedCapture) };
+    byte[] signedRequestBytes = CSharpHlsRequestReaderV2.SerializeCanonical(signedRequest);
+    generatedRequestRead = CSharpHlsRequestReaderV2.Read(signedRequestBytes, Sha(signedRequestBytes));
+    generatedRequest = signedRequest;
+    generatedRequestBytes = signedRequestBytes;
+}
 Check(generatedRequestRead.Status == "Ready" && generatedRequestRead.SnapshotDigest == generatedSnapshotDigest &&
       generatedRequestRead.Inputs?.ComputeInputsDigest(hlsToolchain) == generatedSnapshotDigest,
-    "request v13 must bind captured analyzer dependencies, project LangVersion/outputType, generator inputs and generated-source lineage in its compiler digest");
+    $"request v13 must bind captured analyzer dependencies, project LangVersion/outputType, generator inputs and generated-source lineage in its compiler digest: {generatedRequestRead.Code} {generatedRequestRead.Message}");
 var legacyRequestWithDependencies = generatedRequest with
 {
     SchemaVersion = CSharpHlsRequestReaderV2.SchemaWithGeneratorInputs,
@@ -2952,7 +2982,11 @@ try
         generatedProducerExit = await CircuitWeave.Cli.Program.Main(["csharp-hls", "produce", "--request", generatedRequestPath,
             "--request-sha256", Sha(generatedRequestBytes), "--workspace", generatedWorkspace,
             "--producer-image-sha256", producerImageShaForTests,
-            "--producer-source-snapshot-sha256", producerSourceSnapshotShaForTests]);
+            "--producer-source-snapshot-sha256", producerSourceSnapshotShaForTests,
+            "--generator-attestation-public-key", generatedPublicKeyPath,
+            "--generator-attestation-public-key-sha256", Sha(generatedPublicKey),
+            "--generator-attestation-key-id", "fixture-v13-issuer",
+            "--root-sandbox-request", attachRequestPath, "--root-sandbox-request-sha256", Sha(attachRequestBytes)]);
     }
     finally { Console.SetOut(generatedOutputOriginal); }
     Check(generatedProducerExit == 0,
@@ -4255,6 +4289,24 @@ using (ECDsa graphAttestationKey = ECDsa.Create(ECCurve.NamedCurves.nistP256))
         signedZeroGraphCapture.Configuration, graphRequest.Root, graphRequest.Intent,
         graphRequest.Target, graphRequest.Toolchain, graphRequest.SourceIdentity,
         Sha(modernZeroGraphCompanionBytes), modernZeroGraphCompanionBytes);
+    zeroGraphTrust = zeroGraphTrust with
+    {
+        PinnedSandboxRequests = new Dictionary<string, ReadOnlyMemory<byte>>(StringComparer.OrdinalIgnoreCase)
+        {
+            [Sha(modernZeroRootObserverRequestBytes)] = modernZeroRootObserverRequestBytes,
+            [Sha(modernZeroLeafObserverRequestBytes)] = modernZeroLeafObserverRequestBytes
+        }
+    };
+    byte[] zeroGraphInventory = JsonSerializer.SerializeToUtf8Bytes(new
+    {
+        schema = "circuitweave.csharp-hls-generator-request-pins/v1",
+        requests = zeroGraphTrust.PinnedSandboxRequests.Select(pair => new
+        {
+            sha256 = pair.Key, base64 = Convert.ToBase64String(pair.Value.Span)
+        })
+    });
+    string zeroGraphInventoryPath = Path.Combine(projectRoot, "semantic-zero-generator-pins.json");
+    await File.WriteAllBytesAsync(zeroGraphInventoryPath, zeroGraphInventory);
     CSharpHlsSemanticRequestFactoryResultV1 trustedZeroGraphFactory =
         CSharpHlsSemanticRequestFactoryV1.Create(signedZeroGraphCaptureBytes,
             Sha(signedZeroGraphCaptureBytes), zeroGraphSemanticContext, zeroGraphTrust);
@@ -4336,7 +4388,8 @@ using (ECDsa graphAttestationKey = ECDsa.Create(ECCurve.NamedCurves.nistP256))
             "--context", trustedZeroContextPath, "--output", trustedZeroCliOutputPath,
             "--generator-attestation-public-key", trustedZeroPublicKeyPath,
             "--generator-attestation-public-key-sha256", Sha(zeroGraphAttestationPublicKey),
-            "--generator-attestation-key-id", zeroGraphAttestationKeyId]);
+            "--generator-attestation-key-id", zeroGraphAttestationKeyId,
+            "--generator-request-pins", zeroGraphInventoryPath, "--generator-request-pins-sha256", Sha(zeroGraphInventory)]);
     }
     finally { Console.SetOut(trustedZeroCliOutOriginal); }
     Check(trustedZeroCliExit == 0 && File.Exists(trustedZeroCliOutputPath) &&
@@ -4372,7 +4425,8 @@ using (ECDsa graphAttestationKey = ECDsa.Create(ECCurve.NamedCurves.nistP256))
             "--context", trustedZeroContextPath, "--output", forgedTrustCliOutputPath,
             "--generator-attestation-public-key", trustedZeroPublicKeyPath,
             "--generator-attestation-public-key-sha256", Sha(zeroGraphAttestationPublicKey),
-            "--generator-attestation-key-id", zeroGraphAttestationKeyId]);
+            "--generator-attestation-key-id", zeroGraphAttestationKeyId,
+            "--generator-request-pins", zeroGraphInventoryPath, "--generator-request-pins-sha256", Sha(zeroGraphInventory)]);
     }
     finally { Console.SetError(forgedTrustCliErrorOriginal); }
     Check(forgedTrustCliExit == 2 && !File.Exists(forgedTrustCliOutputPath) &&
@@ -4439,12 +4493,13 @@ using (ECDsa graphAttestationKey = ECDsa.Create(ECCurve.NamedCurves.nistP256))
             "--producer-source-snapshot-sha256", new string('b', 64),
             "--generator-attestation-public-key", trustedZeroPublicKeyPath,
             "--generator-attestation-public-key-sha256", Sha(zeroGraphAttestationPublicKey),
-            "--generator-attestation-key-id", zeroGraphAttestationKeyId]);
+            "--generator-attestation-key-id", zeroGraphAttestationKeyId,
+            "--generator-request-pins", zeroGraphInventoryPath, "--generator-request-pins-sha256", Sha(zeroGraphInventory)]);
     }
     finally { Console.SetError(forgedProducerZeroErrorOriginal); }
     Check(forgedProducerZeroExit == 2 &&
           forgedProducerZeroError.ToString().Contains("CWHLS1017", StringComparison.Ordinal) &&
-          forgedProducerZeroError.ToString().Contains("generator execution signature, key pin", StringComparison.Ordinal) &&
+          forgedProducerZeroError.ToString().Contains("generator signature, key pin", StringComparison.Ordinal) &&
           !File.Exists(Path.Combine(forgedProducerZeroWorkspace, "studio.project.json")) &&
           !Directory.EnumerateFileSystemEntries(forgedProducerZeroWorkspace, "*", SearchOption.AllDirectories).Any(),
         "producer must reject a structurally valid but forged zero-output signature before publication with CWHLS1017");
@@ -5013,6 +5068,16 @@ using (ECDsa graphAttestationKey = ECDsa.Create(ECCurve.NamedCurves.nistP256))
 await File.WriteAllBytesAsync(graphAttestationPublicKeyPath, graphAttestationPublicKey);
 CSharpHlsRequestResultV2 graphAttestedRead = CSharpHlsRequestReaderV2.Read(
     graphRequestAttestedBytes, Sha(graphRequestAttestedBytes));
+byte[] graphGeneratorInventory = JsonSerializer.SerializeToUtf8Bytes(new
+{
+    schema = "circuitweave.csharp-hls-generator-request-pins/v1",
+    requests = new[] { combinedRootRequestBytes, leafRequestDocument }.Select(bytes => new
+    {
+        sha256 = Sha(bytes), base64 = Convert.ToBase64String(bytes)
+    })
+});
+string graphGeneratorInventoryPath = Path.Combine(projectRoot, "project-graph-generator-pins.json");
+await File.WriteAllBytesAsync(graphGeneratorInventoryPath, graphGeneratorInventory);
 Check(graphAttestedRead.Status == "Ready",
     "request v9 must admit signed root and ProjectReference observations with nonempty generated-source outputs");
 try
@@ -5051,7 +5116,8 @@ try
             "--producer-source-snapshot-sha256", producerSourceSnapshotShaForTests,
             "--generator-attestation-public-key", graphAttestationPublicKeyPath,
             "--generator-attestation-public-key-sha256", Sha(graphAttestationPublicKey),
-            "--generator-attestation-key-id", graphAttestationKeyId]);
+            "--generator-attestation-key-id", graphAttestationKeyId,
+            "--generator-request-pins", graphGeneratorInventoryPath, "--generator-request-pins-sha256", Sha(graphGeneratorInventory)]);
     }
     finally { Console.SetError(invalidGraphOutputOriginal); }
     Check(invalidGraphExit == 2 && invalidGraphOutput.ToString().Contains("CWHLS1017", StringComparison.Ordinal) &&
@@ -5069,7 +5135,8 @@ try
             "--producer-source-snapshot-sha256", producerSourceSnapshotShaForTests,
             "--generator-attestation-public-key", graphAttestationPublicKeyPath,
             "--generator-attestation-public-key-sha256", Sha(graphAttestationPublicKey),
-            "--generator-attestation-key-id", graphAttestationKeyId]);
+            "--generator-attestation-key-id", graphAttestationKeyId,
+            "--generator-request-pins", graphGeneratorInventoryPath, "--generator-request-pins-sha256", Sha(graphGeneratorInventory)]);
     }
     finally { Console.SetOut(graphOutputOriginal); }
     Check(graphProducerExit == 0 && graphOutput.ToString().Contains(attachedGraphDigest, StringComparison.Ordinal),

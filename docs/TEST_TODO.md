@@ -535,3 +535,17 @@ A2 · QA · NotRun. Core `RequireBoundaryUses` и Studio `CSharpHlsRamWritebackR
 **V2 · запрос отдельной QA, NotRun.** OpenSTA, OpenROAD, nextpnr и провайдер Icarus. Подмена файла между capture и staging на более длинный или короткий при фиксированном lock, отказ до создания файла назначения, тот же размер при неверном SHA-256, отмена и reparse point при обходе Icarus. Проверить обе поддерживаемые пары pins OpenROAD. Тесты здесь не создавались и не запускались.
 
 **V2 · запрос отдельной QA, NotRun.** RunVerifiedPowerExperimentAsync для записанного Icarus v1. Проверить отказ с вручную созданным snapshot без receipt, подмену VCD и testbench pin, отмену, соответствие обоих массивов результата исходным SHA-256 и старый вызов по digest с пустым ActivityReceiptBytes. Тесты здесь не создавались и не запускались.
+
+**U3 · запрос отдельной QA, NotRun.** CSharpHlsPublicationSession.TryTransferResult и CSharpHlsProducerHost. Две успешные публикации A/B одной сессии в обратном порядке, старый A перед Invoke и после проверки receipt, только approval B без передачи, закрытие при передаче, отмена, параллельное ObserveOnceAsync отдельной неопределённой попытки. Проверить last-good, Refused для stale verified, отсутствие повторного CAS и удаление staging ровно одним владельцем.
+
+**U3 · запрос отдельной QA, NotRun.** Изменить доступный через MemoryMarshal массив выданного ProducerResponse, проверить неизменность следующего чтения и scheduled reopen для v5–v7. SaveRamCoreAsync с изменением ещё не записанного блока запроса и отменой в середине копирования должен отказать до HB Retain и Move. Проверить очистку staging и сохранность last-good.
+
+**U3 · QA, NotRun.** SaveRamCoreAsync → PublishAsync. Обычный и восстановленный Move, исключение после rename, замена каталога байтовым клоном, замена request или удаление локального BIR, поздняя отмена и истечение 15 секунд. Проверить один Move, отсутствие повторного OpenPhysical и HB Advance при сверке установки, сохранение last-good и retention при CommitUnknown.
+
+**U3 · отдельная QA, NotRun.** CreateCatalogStage и RemoveLeasedDirectory при заранее занятом имени, несовпадении lease и пути, отказе ACL. Folded export с потерянным подтверждением Move, клоном каталога, заменой отчёта, лишним файлом publication, поздней отменой, превышением 15 секунд. Проверить один Move, сохранение спорных каталогов, отсутствие допуска чужой копии и прежний reopen с parent pin.
+
+**U3 · QA Windows x64, NotRun.** CreateStageRoot через NtCreateFile с удержанным parent, коллизия имени, отказ ACL, длинные пути, создание дочерних файлов при удержании каталога, попытка переименования до выдачи. PendingRamSave с DuplicateHandle при отмене до/после claim, освобождение обоих дубликатов, один Move под witness. Проверить также CreateOwned при обычном завершении producer и EDA.
+
+**U3 · запрос отдельной QA, NotRun.** DeleteEmptyStageRoot на Windows. Подмена пустого каталога после закрытия lease при живом witness, отказ DELETE, непустой каталог и конфликт share mode. Проверить сохранность подмены, обе причины CleanupUnconfirmed при исходной отмене или отказе, отсутствие удаления после неопределённой retention или попытки Move.
+
+**U3/H3 · запрос отдельной QA, NotRun.** Windows RemoveStageContents при подмене файла или каталога после открытия, reparse point, позднем добавлении, отказе DELETE, переполнении 65 536 записей и исчерпании handles. Проверить отмену CopyToOwnedStageAsync SDK и generator, отсутствие повторного обхода и корректную очистку producer runtime/input перед выдачей.

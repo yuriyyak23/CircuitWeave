@@ -12,6 +12,8 @@ using CircuitWeave.Verification;
 using CircuitWeave.Verification.IndependentLadder;
 using CircuitWeave.Verification.Scheduling;
 
+SharedUseChecks.Run();
+
 // Synthetic, strictly checked doubles test orchestration only; they do NOT
 // establish actual Golden source identity, external tool execution or RTL proof.
 static void Check(bool value, string message)
