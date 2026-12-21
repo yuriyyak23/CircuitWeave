@@ -21,7 +21,7 @@
 | X2 | Частично | Нет доверенного сквозного запуска | Blocked | Blocked | Core и Studio, H3, R1, X1 и G3 → U2, R2 |
 | U1 | Да для open | Loader и last-good | Не подтверждено на новом комплекте | S | Studio, обычное открытие и гонки G4 → U3 |
 | U2 | Частично | Доставка обычных результатов | Нет для X2 | S без SDK | Studio, точный ответ X2 → U3 |
-| U3 | Частично | RAM save, pinned open и claim | Нет для общего recovery | S, C | Studio и HB, U2, R2, применимая P2, исходный proposal и receipt → V3 |
+| U3 | Частично | RAM save, HB reconcile, pinned open и claim | Blocked для HB | S без SDK, C | Studio и HB, G4, U2, R2, применимая P2 и Core receipt → V3 |
 | SEM1 | Частично | BIR и interpreter | Не подтверждено | C | Core, сопоставление переходов с materializer → SEM2 |
 | SEM2 | Частично | Поддерживаемые схемы snapshot | Не подтверждено | C | Core, подтверждённое подмножество SEM1 и replay → A3 |
 | A1 | Частично | Ограниченный календарь | Не подтверждено для расширения | C | Core, подтверждение legality новых циклов → A2 |
@@ -33,7 +33,7 @@
 | COST1 | Счётчики | Частично | Нет выборки | C, H, S без SDK | Core, HB и Studio, R1/R2 и одинаковые pins, входы, операция и policy → COST2 |
 | COST2 | Нет | Нет | Blocked | NotRun | Владелец измеренной операции, baseline COST1 → повторное измерение |
 
-Native execution и race acceptance остаются NotRun. Для независимых решений, provenance поставки и G5 сохраняется EvidenceUnavailable. Следующий участок U3 в пределах сессии требует удержания исходного HB proposal и контролируемого доступа к staging после возврата вызова. Новый CAS исключён.
+Native execution и race acceptance остаются NotRun. Для независимых решений, provenance поставки и G5 сохраняется EvidenceUnavailable. [U3](05-workspace.md) теперь удерживает исходное HB proposal и staging до одноразовой сверки в той же сессии. Новый CAS исключён. Следующий шаг — защищённая сборка с утверждёнными DLL и SHA-256 и отдельная проверка G4. Для Core CommitUnknown без envelope всё ещё требуется точный receipt.
 
 Цель — возобновлять компиляцию по одобренным входам, публиковать выбранный результат без потери identity и сравнивать реализации одного BIR по проверяемым данным. [Аудит от 20.12.2026](../CircuitWeave_4_RU.md) описывает исходную точку. Исторический срез ниже сохранён для трассировки. Текущее состояние исполнения приведено далее.
 

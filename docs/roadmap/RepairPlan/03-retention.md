@@ -33,6 +33,8 @@
 <a id="r2"></a>
 ## R2 · Отделить неизвестный Advance от публикации и приёма
 
+**Передача U3 в пределах сессии.** При неудаче первой сверки [CSharpHlsBridgeWorkspace.Retain](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.ToolProviders/External/CSharpHlsBridgeWorkspace.cs) замыкает исходный CoreHlsAdvanceUncertainException, engine, source, variant ID и набор roots в ReadOriginalVariant. После возврата сохранения доступен только ReconcilePhysicalVariant того же engine под заново полученным deployment lease. [HB](../../../../HybridCPU%20Compilers/Compilers/HybridCPU_Compiler/HardwareBridge/SourceSnapshot/CoreHlsSdkProjectCaptureAdapterV1.cs) требует совпадения workspace, slot, proposed generation и ledger digest, проверяет сохранённый retention ID, roots, capture и стабильность head. ToolProviders сверяет receipt с исходным проектом и выбором. Новый CAS для удержания исключён. Повторный отказ сохраняет CommitUnknown. Нужна проверка на утверждённом SDK по [фазе 05](05-workspace.md).
+
 ### Сверка прерванной записи в рамках вызова · 21.12.2026
 
 [StudioSnapshotPublisher.ConfirmPointerAfterMoveErrorAsync](../../../src/CircuitWeave.Visualization.Publishing/StudioSnapshotPublisher.cs) работает под исходной блокировкой с уже подготовленным результатом. На Windows при ошибке совместного доступа или блокировки файла допускается одно дополнительное чтение указателя через 50 мс в общем бюджете 15 с. Повторных prepare и Move нет. После проверки полного CAS и повторного чтения проверяется срок сверки.

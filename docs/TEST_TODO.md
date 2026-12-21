@@ -336,6 +336,8 @@ Studio HEAD dea1a5c480e7b95f4acd7a723527ad7f0ea8b795; Core HEAD c1eed4df9e4cf289
 
 Заняты H1–H3, P1–P2, R1–R2, X1–X2, U1–U3, SEM1–SEM2, A1–A3, V1–V3 и COST1–COST2. Основной исполнитель ведёт матрицу и журнал. Каждый тестовый Program.cs и fixture закреплён за одним исполнителем.
 
+Передано на отдельный пакетный прогон. Локальные проверки codec/import, policy, BIR replay/retention, manifest CAS, расписания и telemetry прошли адресно. Studio CandidatePublicationBoundary прошёл 52 проверки, WorkspaceReload прошёл. Полный PublicFrontend остановился в исходном split-product сценарии, HB capture fixture — на `CWHLS1017`. EXT13.Physical и ToolProviders selectors заблокированы на подготовке проекта. G1–G5 и COST2 остаются открытыми по входам и владельцам из матрицы. [Матрица, ревизии, изменённые файлы и команды](current/REPAIRPLAN_QA_HANDOFF_20261221.md).
+
 ### R2 и U3 · 21.12.2026 · выборочная сверка
 
 Core d3f4b61ae67ad8e53350dbe03ae638ff6041769b, Studio 431bc2186155c2e870168dfaeb6a42c1bc845fe9, HB 4f464621160539522c2f07d40134b8a19c8b6cf8. Повторный dotnet run --project <csproj> -c Release --no-restore после проверки ссылок. CircuitWeave.StudioPublication.Smoke PASS с локально изменённым Program.cs, CircuitWeave.Studio.CandidatePublicationBoundary.Smoke PASS 39 проверок, CircuitWeave.Studio.WorkspaceReload.Smoke PASS. Первые 34 проверки относятся к более раннему срезу.
@@ -343,3 +345,11 @@ Core d3f4b61ae67ad8e53350dbe03ae638ff6041769b, Studio 431bc2186155c2e870168dfaeb
 Временные проверки PowerShell на Release DLL через reflection. ConfirmPointerAfterMoveErrorAsync вернул false для отсутствующего первого указателя и сохранённого отличного от предложения предшественника. Для совпадения всех трёх указателей, чужого указателя и повреждённого артефакта получен CompilerPublicationUnconfirmedException. Проверка полного корректного снимка вернула true. На Windows пара ObserveCatalogMove и RequireCatalogDestination подтвердила переименование и отклонила другой каталог.
 
 Остаток NotRun для R2/U3 — потеря ответа после реального Move с HB pin, отмена во время сверки, stale, конфликт и повторный claim, закрытие сессии, гонки GC и повторное открытие, изолированный native execution. Нужны закреплённый SDK, authority, G3/G4. [Условия и границы](roadmap/RepairPlan/05-workspace.md).
+
+## Результаты пакетного прогона RepairPlan · 21.12.2026
+
+Запущены отдельные команды из [журнала передачи](current/REPAIRPLAN_QA_HANDOFF_20261221.md). Core BridgeV3Import, BridgeV4OutputImport, RunPolicy, ScheduleCertificate и селекторы RAM BIR replay, P08 collection metrics, P08 modulo search и Studio publication CAS завершились PASS. Studio CandidatePublicationBoundary — 52 проверки PASS; WorkspaceReload PASS. HB codec contracts PASS. Блокеры и отрицательные результаты: PublicFrontend без селектора остановился на прежнем split product; HB default и capture селектор отказали на CWHLS1017 из-за неполного synthetic fixture; Studio EXT13/SchemaContract — NETSDK1004, нет assets; ToolProviders селекторы — CS0117 в общей сборке. Analyzer join без точного run directory остался NotRun. dotnet test не исполняет эти executable smoke проекты. Фактические команды, повтор после исправления schedule fixture и выходные коды записаны в журнале.
+
+### Запрос для отдельной сессии QA · U3 HB PendingRamSave · NotRun
+
+Studio 431bc2186155c2e870168dfaeb6a42c1bc845fe9 + рабочие правки, HB 4f464621160539522c2f07d40134b8a19c8b6cf8. [Контракт](roadmap/RepairPlan/05-workspace.md). Нужен утверждённый SDK с ReconcilePhysicalVariant. Проверить обе точки сохранения UIv2 при потерянном ответе Advance, неудачной первой сверке и успешном чтении после выхода из save. Проверить ровно один Retain, исходный exception, тот же workspace/slot, отсутствие повторного CAS, точный pin, одноразовую передачу и pinned open. Негативные случаи — иная head, замена staging/record, недоступный deployment, отмена до и после claim, Dispose в гонке, повторный claim, stale UI, потеря ответа Move после подтверждения pin, закрытие сессии, старый SDK без метода. Проверить last-good, освобождение handles и запрет автоматического release неизвестного pin.

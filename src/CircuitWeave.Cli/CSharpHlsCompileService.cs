@@ -27,6 +27,8 @@ public sealed record CSharpHlsCompileInput(string RequestPath, string RequestSha
 public sealed record CSharpHlsCompileResponse(CompilerOutcome Outcome, string? Payload, bool StandardError = false,
     PublicationOutcome Publication = PublicationOutcome.NotRun)
 {
+    // Transport-only. Populated exclusively by the successful publication transaction.
+    internal string? CommittedManifestSha256 { get; init; }
     /// <summary>Present only for an admitted scalar-stage-v2 request reaching variant execution.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public CompilerStageResult? StageResult { get; internal init; }

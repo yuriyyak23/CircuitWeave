@@ -12,7 +12,7 @@
 | Studio | `dea1a5c480e7b95f4acd7a723527ad7f0ea8b795` | `M src/CircuitWeave.Studio.ToolProviders/External/CSharpHlsProducerHost.cs`<br>`M tests/CircuitWeave.Studio.WorkspaceReload.Smoke/Program.cs` |
 | HB | `60c8e7fb1a560923266113466f0fede3abf89923` | Пусто |
 
-Во время работы HEAD сменились на Core `d3f4b61ae67ad8e53350dbe03ae638ff6041769b`, Studio `431bc2186155c2e870168dfaeb6a42c1bc845fe9` и HB `4f464621160539522c2f07d40134b8a19c8b6cf8`. Эти коммиты включили часть тестовых правок и параллельные пользовательские изменения. В этом задании выполнены правки тестов и документации. SDK `11.0.101`. Для локальных команд ниже проверялись project references. `CircuitWeave.Studio.WinUI` исключён.
+Во время работы HEAD сменились на Core `d3f4b61ae67ad8e53350dbe03ae638ff6041769b`, затем `1858d062556266bf645a752175450c63974aa925`, Studio `431bc2186155c2e870168dfaeb6a42c1bc845fe9` и HB `4f464621160539522c2f07d40134b8a19c8b6cf8`. Эти коммиты включили часть тестовых правок и параллельные пользовательские изменения. В этом задании выполнены правки тестов и документации. SDK `11.0.101`. Для локальных команд ниже проверялись project references. `CircuitWeave.Studio.WinUI` исключён.
 
 ## Матрица покрытия
 
@@ -32,9 +32,9 @@
 | [U3](../roadmap/RepairPlan/05-workspace.md#u3) | Одноразовый claim, reconcile, last-good | [WorkspaceReload](../../../CircuitWeave-Studio-main/tests/CircuitWeave.Studio.WorkspaceReload.Smoke/Program.cs) проверяет локальные переходы и last-good. `PASS`. [Core CAS](../../tests/CircuitWeave.StudioPublication.Smoke/Program.cs) `PASS`. Authority-backed one-shot claim `Blocked`. | HB, Core Publishing и Studio предоставляют G4 exact accepted manifest, expected predecessor, attempt и claim receipt. Доставить один и тот же receipt дважды, пересечь CAS → claim с отменой и заменой head, проверить ровно один claim и сохранение last-good при conflict/unknown. |
 | [SEM1](../roadmap/RepairPlan/06-semantics.md#sem1) | CFG/RAM, alias, порядок и границы итераций, reset/hold/stall | [Typed state checks](../../tests/CircuitWeave.CWINT06.PublicFrontend.Tests/TypedStateSnapshotCommitEntryChecks.cs), [RAM variants](../../tests/CircuitWeave.CWINT06.PublicFrontend.Tests/RamVariantPipelineChecks.cs) и [RAM milestone](../../tests/CircuitWeave.CWINT06.PublicFrontend.Tests/StatefulRamMilestoneChecks.cs) содержат локальные oracle и trace scenarios. Общий executable остановился на split product; последующие сценарии `NotRun`. | Core владелец frontend исправляет или уточняет ожидаемый split-product input в `RamWiringChecks`. Независимый G5 verdict требует unchanged MAC, нулевой/максимальный проход, wrap, alias effect-order и reset/hold/stall traces. |
 | [SEM2](../roadmap/RepairPlan/06-semantics.md#sem2) | BIR round-trip и чужой snapshot, чтение старых схем | [RAM replay](../../tests/CircuitWeave.CWINT06.PublicFrontend.Tests/RamVariantPipelineChecks.cs) сохраняет и открывает checkpoint из нового store, сверяет адрес и отказывает другому snapshot с `incompatibleMemoryCheckpoint` и без записи. `PASS`. Архивные схемы `NotRun`. | Core frontend предоставляет неизменённые writer fixtures старых BIR схем вместе с source/metadata pins и expected canonical graph. Сопоставить старое чтение и выполненные эффекты с текущим writer. |
-| [A1](../roadmap/RepairPlan/07-architecture.md#a1) | Ресурсы, memory ports, conflict и зависимости | [ScheduleCertificate](../../tests/CircuitWeave.CWINT06.ScheduleCertificate/Program.cs) содержит occupancy, capacity, recurrence и effect order assertions. Сценарий поиска в [P08](../../tests/CircuitWeave.P08.Orchestration/Program.cs) подтверждает ограничение одной lane. `PASS` для P08. | Core архитектура предоставляет общий calendar producer fixture для банков/портов и materializer, включая конфликт capacity и несовпадающий address domain. Сверить schedule и HWIR соединения. |
+| [A1](../roadmap/RepairPlan/07-architecture.md#a1) | Ресурсы, memory ports, conflict и зависимости | [ScheduleCertificate](../../tests/CircuitWeave.CWINT06.ScheduleCertificate/Program.cs) проверяет occupancy, capacity, issue interval, recurrence и effect order. [P08](../../tests/CircuitWeave.P08.Orchestration/Program.cs) подтверждает ограничение одной lane. Оба `PASS`. | Core архитектура предоставляет общий calendar producer fixture для банков/портов и materializer, включая конфликт capacity и несовпадающий address domain. Сверить schedule и HWIR соединения. |
 | [A2](../roadmap/RepairPlan/07-architecture.md#a2) | `SearchExhausted`, сертификат, HWIR/mapping pins, materializer | [P08](../../tests/CircuitWeave.P08.Orchestration/Program.cs) проверяет детерминированное исчерпание одного placement, ordered trials, отсутствие certificate, успех с большим бюджетом и отказ на другом II. `PASS`. RAM exact replay в [RAM variants](../../tests/CircuitWeave.CWINT06.PublicFrontend.Tests/RamVariantPipelineChecks.cs) дальше отдельного BIR сценария `NotRun`. | Core владелец folded fixture передаёт один сохранённый план с pinned certificate/HWIR/mapping и изменяет каждый pin по отдельности. Материализатор принимает только проверенный план, отказ даёт ноль RTL/publication. RTL/elastic equivalence `EvidenceUnavailable` без независимого входа. |
-| [A3](../roadmap/RepairPlan/07-architecture.md#a3) | Mapping root, occurrence, port и canonical HWIR | [StudioPublication](../../tests/CircuitWeave.StudioPublication.Smoke/Program.cs) содержит mapping shape/refusal. Селектор CAS этот хвост не выполнял. [Studio validator](../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.Integration/StudioHierarchyValidator.cs) сверяет Graph v2 с декларациями HWIR. `NotRun` на production bundle. | Core export и Studio Integration закрепляют реальный Graph v2/fixed-bindings v4 bundle с root, двумя occurrences и разными typed ports. Открыть через loader, менять root/occurrence/port и canonical HWIR pin по одному. Общие cross-instance mapping и IP authority требуют producer contract. |
+| [A3](../roadmap/RepairPlan/07-architecture.md#a3) | Mapping root, occurrence, port и canonical HWIR | [HierarchyIdentitySmoke](../../../CircuitWeave-Studio-main/tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/HierarchyIdentitySmoke.cs) проверяет совпадение Graph v2 с HWIR для двух occurrences и отказы при подмене root, occurrence, port и родительского сигнала того же типа. `PASS`. Canonical HWIR digest по production loader `NotRun`. | Core export и Studio Integration закрепляют реальный Graph v2/fixed-bindings v4 bundle с root, двумя occurrences и разными typed ports. Открыть через loader, заменить canonical HWIR digest и проверить отказ до показа mapping. Общие cross-instance mapping и IP authority требуют producer contract. |
 | [V1](../roadmap/RepairPlan/08-variants.md#v1) | Полный выбор/replay, ограниченный ordered prefix, категории стоимости | [RAM variants](../../tests/CircuitWeave.CWINT06.PublicFrontend.Tests/RamVariantPipelineChecks.cs) содержит replay нескольких реализаций. [Studio review fixture](../../../CircuitWeave-Studio-main/tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/RamMeasurementBindingSmoke.cs) подтверждает сохранение `CandidateOnly` и diagnostic `EvidenceUnavailable`. Этот consumer `PASS`; production folded prefix/replay `NotRun`. | Core/Studio владельцы предоставляют exact folded v2 result и в том же search input управляемую остановку после известного checkpoint. Проверить order и запрет выбора prefix, выбор на complete и replay с exact certificate/HWIR/mapping, отдельные structural и estimated поля. |
 | [V2](../roadmap/RepairPlan/08-variants.md#v2) | Review exact candidate, общий context, полный inventory, missing metrics/authority | [RamMeasurementBindingSmoke](../../../CircuitWeave-Studio-main/tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/RamMeasurementBindingSmoke.cs) проверяет context pin, binding/manifest bytes, точного кандидата, полный inventory, отсутствие catalog admission и неизменный статус. `PASS`. [EXT13](../../../CircuitWeave-Studio-main/tests/CircuitWeave.Studio.EXT13.Physical/Program.cs) добавляет отказ отчёта OpenSTA без TNS. Запуск `Blocked`, отсутствует assets. | EDA release owner предоставляет approved runtime provenance/SBOM и tool/collateral locks, включая OpenROAD lock и совпадающие LEF для HybridCPU. Независимый измеритель предоставляет baseline и вариант с общим context, точными candidate/inputs и всем перечнем файлов. |
 | [V3](../roadmap/RepairPlan/08-variants.md#v3) | Отдельные structural/estimated/measured, независимые verdict | [Review fixture](../../../CircuitWeave-Studio-main/tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/RamMeasurementBindingSmoke.cs) оставляет synthetic review `EvidenceUnavailable`, `Verification=NotRun` и `CandidateOnly`. `PASS`. Независимые verdict `EvidenceUnavailable`. | Владельцы semantic, RTL reset/hold и physical evidence поставляют три verdict для одного unchanged MAC и трёх exact candidate IDs при одинаковых target/constraints/toolchain по G5. Studio сверяет identity, единицы и показывает measured отдельно, при неполном наборе не повышает disposition. |
@@ -44,3 +44,88 @@
 ### COST2 · сценарий сравнения
 
 В выделенном authority workspace выполнить одну и ту же операцию `Open`, `Retain` либо `CommitObserved` в исходной и изменённой поставках. Для обоих рядов зафиксировать одинаковые request/project/snapshot, source и deployment pins, applied policy, начальное состояние ledger, состояние кэша и порядок вызовов. Собрать попарные duration (`TimeSpan`/ms), bytes, counts, outcome, generation и manifest. Проверить равенство результата, политики, lease/cleanup и last-good. Проверку выигрыша запускать после получения воспроизводимого baseline с этими входами.
+
+## Выполненные команды и отложенный пакет
+
+Команды выполнялись из корня соответствующей рабочей области. Полный пакет оставлен на отдельный запуск. Перед повтором сверить pinned SDK `11.0.101`, `git rev-parse HEAD`, `git status --short`, транзитивные project references и `obj/project.assets.json`. Фиксировать stdout и exit каждой строки.
+
+### Команды локального пакета
+
+Следующие селекторы и executable fixtures прошли адресно. Этот список можно повторить как отдельный локальный пакет.
+
+```powershell
+# Core
+dotnet run --project tests/CircuitWeave.BridgeV3Import.Tests/CircuitWeave.BridgeV3Import.Tests.csproj --no-restore
+dotnet run --project tests/CircuitWeave.BridgeV4OutputImport.Tests/CircuitWeave.BridgeV4OutputImport.Tests.csproj --no-restore
+dotnet run --project tests/CircuitWeave.RunPolicy.Smoke/CircuitWeave.RunPolicy.Smoke.csproj --no-restore -- tests/CircuitWeave.RunPolicy.Smoke/Fixtures
+dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -- --ram-bir-replay
+dotnet run --project tests/CircuitWeave.CWINT06.ScheduleCertificate/CircuitWeave.CWINT06.ScheduleCertificate.csproj --no-restore
+dotnet run --project tests/CircuitWeave.StudioPublication.Smoke/CircuitWeave.StudioPublication.Smoke.csproj --no-restore -- --publication-cas
+dotnet run --project tests/CircuitWeave.P08.Orchestration/CircuitWeave.P08.Orchestration.csproj --no-restore -- --stage-collection-metrics
+dotnet run --project tests/CircuitWeave.P08.Orchestration/CircuitWeave.P08.Orchestration.csproj --no-restore -- --modulo-search
+
+# Studio
+dotnet run --project tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke.csproj -c Release --no-restore
+dotnet run --project tests/CircuitWeave.Studio.WorkspaceReload.Smoke/CircuitWeave.Studio.WorkspaceReload.Smoke.csproj -c Release --no-restore
+
+# HB, из HardwareBridge
+dotnet run --project Tests/HardwareBridge.V2.ContractTests.csproj --no-restore -- --codec-contracts
+```
+
+### Другие выполненные команды
+
+```powershell
+# Core
+dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore
+dotnet run --project tests/CircuitWeave.CscAnalyzerLoadOutputJoin.Tests/CircuitWeave.CscAnalyzerLoadOutputJoin.Tests.csproj --no-restore
+dotnet test --project tests/CircuitWeave.BridgeV3Import.Tests/CircuitWeave.BridgeV3Import.Tests.csproj --no-restore
+dotnet test --project tests/CircuitWeave.BridgeV4OutputImport.Tests/CircuitWeave.BridgeV4OutputImport.Tests.csproj --no-restore
+dotnet test --project tests/CircuitWeave.CscAnalyzerLoadOutputJoin.Tests/CircuitWeave.CscAnalyzerLoadOutputJoin.Tests.csproj --no-restore
+
+# Studio
+dotnet run --project tests/CircuitWeave.Studio.EXT13.Physical/CircuitWeave.Studio.EXT13.Physical.csproj -c Release --no-restore
+dotnet run --project tests/CircuitWeave.Studio.SchemaContract.Smoke/CircuitWeave.Studio.SchemaContract.Smoke.csproj -c Release --no-restore
+dotnet run --project tests/CircuitWeave.Studio.ToolProviders.Smoke/CircuitWeave.Studio.ToolProviders.Smoke.csproj -c Release --no-restore -- --self-test-reopened-stage-capabilities
+dotnet run --project tests/CircuitWeave.Studio.ToolProviders.Smoke/CircuitWeave.Studio.ToolProviders.Smoke.csproj -c Release --no-restore -- --self-test-ram-contract
+dotnet run --project tests/CircuitWeave.Studio.ToolProviders.Smoke/CircuitWeave.Studio.ToolProviders.Smoke.csproj -c Release --no-restore -- --self-test-csharp-hls-producer-response
+dotnet run --project tests/CircuitWeave.Studio.ToolProviders.Smoke/CircuitWeave.Studio.ToolProviders.Smoke.csproj -c Release --no-restore -- --csharp-hls-run-policy-smoke
+
+# HB, из HardwareBridge
+dotnet run --project Tests/HardwareBridge.V2.ContractTests.csproj --no-restore
+dotnet run --project Tests/HardwareBridge.V2.ContractTests.csproj --no-restore -- --capture-contracts
+```
+
+| Проверка | Фактический результат |
+|---|---|
+| Core V3 и V4 import | `PASS`, 24 и 42 проверки. |
+| Core RunPolicy | `PASS`, exit 0. |
+| Core PublicFrontend | Executable без селектора остановился в `RamWiringChecks.Run`, строка 38, `Valid split product rejected`. `--ram-bir-replay` прошёл, включая отказ при смене snapshot и отозванном ownership. |
+| Core ScheduleCertificate | Исходный тест считал issue interval 2 неподдерживаемым. Fixture теперь проверяет успешный старт через 2 цикла и отказ через 1 цикл при непересекающейся occupancy. Повторный запуск `PASS`. |
+| Core StudioPublication `--publication-cas` | `PASS`, exit 0. |
+| Core P08 | Оба селектора `PASS`. Первый запуск metrics выявил оставшийся активным token в новом тесте. Повтор прошёл после исправления fixture. |
+| Studio CandidatePublicationBoundary и WorkspaceReload | `PASS`. CandidatePublicationBoundary прошёл 34 на исходном состоянии, 38 после workspace assertions, 39 после review, 47 после capabilities и 52 после hierarchy. WorkspaceReload повторно прошёл на Studio `431bc2186155c2e870168dfaeb6a42c1bc845fe9`. |
+| Studio EXT13.Physical и SchemaContract | `Blocked`, `NETSDK1004`, отсутствует `obj/project.assets.json`. Проверка EXT13 ожидает отказ `InvalidDataException` по контракту projection. |
+| Studio ToolProviders selectors | `Blocked`, `CS0117` для `RequestUsesGeneratorAttestation` и `ValidateRequestToolchain`. Новый capability test перенесён в CandidatePublicationBoundary и прошёл там. |
+| HB default и `--capture-contracts` | `FAIL`, exit 1. В `CoreCSharpHlsRequestV2Tests` synthetic capture не передаёт compiler output root и generated receipt pin, отказ `CWHLS1017`. Default успевает выполнить codec assertions. |
+| HB `--codec-contracts` | `PASS`, exit 0. |
+| Core analyzer | Без каталога run достигнута проверка аргумента `Pass the exact 8080 run directory`. Сценарий ADC `NotRun`. Нужны утверждённые bytes run `20261208T135056703Z-3108c7684ad5480b90d37dff18d60730` и input inventory из [fixture](../../tests/CircuitWeave.CscAnalyzerLoadOutputJoin.Tests/Program.cs). |
+| Core `dotnet test` для трёх executable проектов | Exit 0 без исполнения сценариев. |
+
+После исправления split product повторить Core PublicFrontend без аргументов. После обновления HB synthetic capture повторить `--capture-contracts`. После восстановления согласованной конфигурации ToolProviders повторить три существующих селектора из таблицы команд. После provision assets повторить EXT13. Для ADC join передать утверждённый каталог run как единственный аргумент executable. Команды для G1–G5 зависят от утверждённых входов и конфигурации из матрицы.
+
+## Вклад исполнителей
+
+| Исполнитель | Работа |
+|---|---|
+| `capture` | H1–H3. Capture/importer, новый лимит Core V3, запуски V3/V4 и диагностика HB capture fixture. |
+| `policy_retention` | P1–P2/R1–R2. Сверка policy и protected retention, запуск Core RunPolicy. |
+| `host_workspace` | X1–X2/U1–U3. Сверка workspace smokes, четыре assertions CandidatePublicationBoundary, запуски двух Studio fixtures. |
+| `sem_arch` | SEM1–SEM2/A1–A2. Сверка BIR/RAM/certificate fixtures и фиксация исходного сбоя PublicFrontend. |
+| `variants_mapping` | A3/V1–V3. Сверка evidence fixtures, сценарий отсутствующего TNS и диагностика missing assets. |
+| Основной исполнитель | Журнал, матрица, HB schema/options, R1/SEM2 replay, R2 CAS, A1 issue interval, A2 modulo budget/certificate, COST1 collection telemetry, Studio capabilities/hierarchy/review и итоговая проверка. |
+
+## Изменённые файлы задания
+
+- Core. `docs/TEST_TODO.md`, `docs/current/REPAIRPLAN_QA_HANDOFF_20261221.md`, `tests/CircuitWeave.BridgeV3Import.Tests/Program.cs`, `tests/CircuitWeave.CWINT06.PublicFrontend.Tests/{Program,RamVariantPipelineChecks}.cs`, `tests/CircuitWeave.CWINT06.ScheduleCertificate/Program.cs`, `tests/CircuitWeave.P08.Orchestration/{Program,CompilerStageCollectionMetricsChecks}.cs`, `tests/CircuitWeave.StudioPublication.Smoke/Program.cs`.
+- Studio. `tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/{Program,RamMeasurementBindingSmoke,ReopenedStageCapabilitiesSmoke,HierarchyIdentitySmoke}.cs`, `tests/CircuitWeave.Studio.EXT13.Physical/Program.cs`.
+- HB. `Tests/{BridgeIndexV2Tests,BridgeIndexV2TestHost}.cs` внутри HardwareBridge.

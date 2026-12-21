@@ -133,13 +133,15 @@ internal static class CSharpHlsPublicationService
         string workspace, string requestSha256, string companionSha256, string hwirArtifactId, string hwirSha256,
         HlsProfileResult profile, Guid invocation, Func<CSharpHlsCompilationResult, string> prepare, CancellationToken token)
     {
-        var publicationResult = await CompilerPublication<string>.CommitAsync(ct =>
+        var publicationResult = await CompilerPublication<(string Payload, string Manifest)>.CommitAsync(ct =>
             PrepareAndCommitAsync(publication, workspace, requestSha256, companionSha256, hwirArtifactId,
-                hwirSha256, profile, invocation, prepare, ct), token).ConfigureAwait(false);
+                hwirSha256, profile, invocation, result => (prepare(result), result.Publication.ManifestSha256), ct),
+            token).ConfigureAwait(false);
         return publicationResult.Outcome switch
         {
-            PublicationOutcome.Committed => new(CompilerOutcome.CandidateOnly, publicationResult.Result,
-                Publication: PublicationOutcome.Committed),
+            PublicationOutcome.Committed => new(CompilerOutcome.CandidateOnly, publicationResult.Result.Payload,
+                Publication: PublicationOutcome.Committed)
+                { CommittedManifestSha256 = publicationResult.Result.Manifest },
             PublicationOutcome.Cancelled => new(CompilerOutcome.Cancelled, JsonSerializer.Serialize(new
                 { status = "Cancelled", publication = "Cancelled" }), true, PublicationOutcome.Cancelled),
             PublicationOutcome.CommitUnknown => UnconfirmedResponse(publicationResult.Unconfirmed!),

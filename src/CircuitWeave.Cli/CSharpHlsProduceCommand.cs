@@ -11,6 +11,25 @@ internal static class CSharpHlsProduceCommand
         out int line, out int column) =>
         CSharpHlsCompileService.TryFindUniqueResultAssignment(rtlText, out moduleName, out line, out column);
 
+    private static void MirrorCommittedResponse(string challenge, string request, string manifest, string payload)
+    {
+        const int limit = 512 * 1024;
+        const string tag = "CW-COMMITTED/1 ";
+        if (manifest.Length != 64 || !manifest.All(char.IsAsciiHexDigit) ||
+            System.Text.Encoding.UTF8.GetByteCount(payload) + 1L + tag.Length + 4 * 65 > limit) return;
+        byte[] bytes = System.Text.Encoding.UTF8.GetBytes(payload + "\n");
+        string digest = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes));
+        string header = $"{tag}{challenge} {request.ToLowerInvariant()} {manifest.ToLowerInvariant()} {digest}\n";
+        try
+        {
+            var mirror = Console.OpenStandardError();
+            mirror.Write(System.Text.Encoding.ASCII.GetBytes(header));
+            mirror.Write(bytes);
+            mirror.Flush();
+        }
+        catch (IOException) { /* Primary output already flushed. Never retry publication. */ }
+    }
+
     public static async Task<int> RunAsync(string[] args)
     {
         if (args.Length < 8 || args.Length % 2 != 0 || args[0] != "csharp-hls" || args[1] != "produce" ||
@@ -37,9 +56,23 @@ internal static class CSharpHlsProduceCommand
         Console.CancelKeyPress += Cancel;
         try
         {
+            string? challenge = Environment.GetEnvironmentVariable("CW_COMMITTED_RESPONSE_V1");
+            if (challenge is not null)
+                Environment.SetEnvironmentVariable("CW_COMMITTED_RESPONSE_V1", null);
             var response = await CSharpHlsCompileService.CompileAsync(
                 new(args[3], args[5], args[7], optional), cancellation.Token).ConfigureAwait(false);
             (response.StandardError ? Console.Error : Console.Out).WriteLine(response.Payload ?? Usage);
+            if (!response.StandardError && !optional.ContainsKey("--stop-after") &&
+                response.Outcome == Orchestration.CompilerOutcome.CandidateOnly &&
+                response.Publication == Orchestration.PublicationOutcome.Committed &&
+                response.CommittedManifestSha256 is { } manifest && response.Payload is { } payload &&
+                challenge is { Length: 64 } && challenge.All(char.IsAsciiHexDigitLower) &&
+                args[7] == "/output/workspace" && args[5].Length == 64 && args[5].All(char.IsAsciiHexDigit) &&
+                Console.OutputEncoding.CodePage == 65001 && Console.Out.NewLine == "\n")
+            {
+                Console.Out.Flush();
+                MirrorCommittedResponse(challenge, args[5], manifest, payload);
+            }
             if (response.Outcome == Orchestration.CompilerOutcome.Cancelled) return 130;
             return response.Outcome == Orchestration.CompilerOutcome.CandidateOnly &&
                 response.Publication == (optional.ContainsKey("--stop-after")

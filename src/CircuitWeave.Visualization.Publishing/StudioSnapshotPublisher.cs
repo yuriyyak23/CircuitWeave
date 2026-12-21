@@ -516,8 +516,32 @@ public sealed class StudioSnapshotPublisher(
         string? observedSha256 = null;
         try
         {
-            var observed = await ReadPointerAsync().ConfigureAwait(false);
+            try { return await VerifyAttemptAsync().ConfigureAwait(false); }
+            catch (IOException unavailable) when (unavailable is not (StudioVisualizationException or
+                FileNotFoundException or DirectoryNotFoundException or EndOfStreamException or PathTooLongException))
+            {
+                // Keep the prepared result and commit lock alive across a transient
+                // read failure, including failures inside the inventory scan on WSL.
+                await Task.Delay(50, reconciliation.Token).ConfigureAwait(false);
+                return await VerifyAttemptAsync().ConfigureAwait(false);
+            }
+        }
+        catch (FileNotFoundException) when (previous is null && observedSha256 is null) { return false; }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
+            JsonException or OperationCanceledException or ArgumentException or InvalidOperationException)
+        {
+            throw new CompilerPublicationUnconfirmedException(proposedSha256, observedSha256,
+                new AggregateException(moveError, error));
+        }
+
+        async Task<bool> VerifyAttemptAsync()
+        {
+            var observed = await StudioCurrentSnapshotIntegrity.ReadManifestAsync(pointer, reconciliation.Token)
+                .ConfigureAwait(false);
+            bool previouslyObserved = observedSha256 is not null;
             observedSha256 = Sha(observed);
+            if (previouslyObserved && !observed.AsSpan().SequenceEqual(proposedBytes))
+                throw new InvalidDataException("Publication pointer changed during recovery.");
             if (previous is not null && observed.AsSpan().SequenceEqual(previous))
             {
                 if (!observed.AsSpan().SequenceEqual(proposedBytes)) return false;
@@ -528,37 +552,13 @@ public sealed class StudioSnapshotPublisher(
             {
                 await StudioCurrentSnapshotIntegrity.VerifyAsync(workspace, proposed, observed, reconciliation.Token)
                     .ConfigureAwait(false);
-                var confirmed = await ReadPointerAsync().ConfigureAwait(false);
+                var confirmed = await StudioCurrentSnapshotIntegrity.ReadManifestAsync(pointer, reconciliation.Token)
+                    .ConfigureAwait(false);
                 reconciliation.Token.ThrowIfCancellationRequested();
                 if (confirmed.AsSpan().SequenceEqual(proposedBytes)) return true;
                 observedSha256 = Sha(confirmed);
             }
-        }
-        catch (FileNotFoundException) when (previous is null && observedSha256 is null) { return false; }
-        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
-            JsonException or OperationCanceledException or ArgumentException or InvalidOperationException)
-        {
-            throw new CompilerPublicationUnconfirmedException(proposedSha256, observedSha256,
-                new AggregateException(moveError, error));
-        }
-        throw new CompilerPublicationUnconfirmedException(proposedSha256, observedSha256, moveError);
-
-        // Only retry a contended read while the original publisher owns the
-        // lock, staged result and time budget. Never re-enter prepare or Move.
-        async Task<byte[]> ReadPointerAsync()
-        {
-            try
-            {
-                return await StudioCurrentSnapshotIntegrity.ReadManifestAsync(pointer, reconciliation.Token)
-                    .ConfigureAwait(false);
-            }
-            catch (IOException error) when (OperatingSystem.IsWindows() &&
-                error.HResult is unchecked((int)0x80070020) or unchecked((int)0x80070021))
-            {
-                await Task.Delay(50, reconciliation.Token).ConfigureAwait(false);
-                return await StudioCurrentSnapshotIntegrity.ReadManifestAsync(pointer, reconciliation.Token)
-                    .ConfigureAwait(false);
-            }
+            throw new InvalidDataException("Publication pointer differs from the original proposal.");
         }
     }
 

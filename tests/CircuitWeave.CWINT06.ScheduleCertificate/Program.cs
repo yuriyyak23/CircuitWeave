@@ -69,9 +69,11 @@ Refuse(sharedResource, Certificate(sharedResource,
 Refuse(sharedResource, Certificate(sharedResource,
     At("first", 0, "other", 0), At("second", 1, "alu", 0)), "resource binding mutation");
 ScheduleProblemInput issueIntervalTwo = Problem(
-    [Op("spaced", 1, 200, "alu", 1)], [], [new("alu", 1, 2)]);
+    [Op("first", 1, 200, "alu", 1), Op("second", 1, 200, "alu", 1)], [], [new("alu", 1, 2)]);
+Accept(issueIntervalTwo, Certificate(issueIntervalTwo,
+    At("first", 0, "alu", 0), At("second", 2, "alu", 0)), "issue interval boundary");
 Refuse(issueIntervalTwo, Certificate(issueIntervalTwo,
-    At("spaced", 0, "alu", 0)), "unsupported issue interval");
+    At("first", 0, "alu", 0), At("second", 1, "alu", 0)), "issue interval conflict despite nonoverlapping occupancy");
 ScheduleProblemInput unknownResourceModel = Problem(
     [Op("unknown.resource", 1, 200, resourceModelKnown: false)], [], []);
 Refuse(unknownResourceModel, Certificate(unknownResourceModel,
@@ -222,5 +224,5 @@ ScheduleProblemInput missingLoopIi = recurrence with { InitiationInterval = null
 Refuse(missingLoopIi, Certificate(missingLoopIi,
     At("a", 0), At("b", 1)), "missing II for recurrence");
 
-Console.WriteLine("Schedule certificate verifier PASS; chain=3 resourceCases=11 recurrence=2 timing=5 " +
+Console.WriteLine("Schedule certificate verifier PASS; chain=3 resourceCases=12 recurrence=2 timing=5 " +
     "moduloTiming=2 effectOrder=2 refusalCases=21 scope=FeasibilityOnly/DiagnosticOnly SSPAdapter=NotImplemented");
