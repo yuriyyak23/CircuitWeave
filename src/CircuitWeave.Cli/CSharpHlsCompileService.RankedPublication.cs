@@ -64,10 +64,14 @@ public sealed partial class CSharpHlsCompileService
             !root.GetProperty("invocation").TryGetGuid(out var invocation) || invocation == Guid.Empty ||
             Text("rtlSha256") is not { } rtl || !Digest(rtl))
             throw new InvalidDataException("Expected a complete ranked candidate from this producer and admission.");
-        var stageResults = root.GetProperty("stages").Deserialize<ImmutableArray<CompilationStageRecord>>(JsonSerializerOptions.Web);
-        if (stageResults.IsDefault || stageResults.Length != Enum.GetValues<CompilationStage>().Length ||
+        var stageRows = root.GetProperty("stages");
+        var expectedStages = Enum.GetValues<CompilationStage>();
+        if (stageRows.ValueKind != JsonValueKind.Array || stageRows.GetArrayLength() != expectedStages.Length)
+            throw new InvalidDataException("Invalid ranked stage inventory.");
+        var stageResults = Read<ImmutableArray<CompilationStageRecord>>("stages");
+        if (stageResults.IsDefault ||
             stageResults.Any(stage => stage is null) ||
-            !stageResults.Select(stage => stage.Stage).SequenceEqual(Enum.GetValues<CompilationStage>()) ||
+            !stageResults.Select(stage => stage.Stage).SequenceEqual(expectedStages) ||
             !stageResults.Any(stage => stage.Stage == CompilationStage.SourceAdmission && stage.Status == CompilationStageStatus.Completed) ||
             !stageResults.Any(stage => stage.Stage == CompilationStage.HardwareIrValidation && stage.Status == CompilationStageStatus.Completed) ||
             !stageResults.Any(stage => stage.Stage == CompilationStage.RtlEmission && stage.Status == CompilationStageStatus.Completed) ||
@@ -130,9 +134,23 @@ public sealed partial class CSharpHlsCompileService
             };
             if (!valid) throw new InvalidDataException("Ranked rejection differs from the declared constraints.");
         }
-        var inventory = rows.Select(r => r.Selection).Concat(rejected
-            .Select(r => r.GetProperty("selection").GetString())).ToArray();
-        if (inventory.Length != requested.Length || !inventory.ToHashSet(StringComparer.Ordinal).SetEquals(requested) ||
+        // Match RankValidated: each outcome stream preserves the requested order.
+        var pending = requested.Select((name, index) => (name, index))
+            .ToDictionary(item => item.name, item => item.index, StringComparer.Ordinal);
+        void CheckOrder(IEnumerable<string?> selections)
+        {
+            int previous = -1;
+            foreach (string? name in selections)
+            {
+                _token.ThrowIfCancellationRequested();
+                if (name is null || !pending.Remove(name, out int index) || index <= previous)
+                    throw new InvalidDataException("Ranked outcomes differ from the requested selection order.");
+                previous = index;
+            }
+        }
+        CheckOrder(rows.Select(r => r.Selection));
+        CheckOrder(rejected.Select(r => r.GetProperty("selection").GetString()));
+        if (pending.Count != 0 ||
             rows.Any(r => r.Timing.MaximumEnabledEdges > edges || r.DeclaredInitiationIntervalCeilingEnabledEdges > ii ||
                 r.PhysicalOperators is null || budget is not null && !budget.Allows(r.PhysicalOperators)))
             throw new InvalidDataException("Ranked inventory differs from policy or budget.");

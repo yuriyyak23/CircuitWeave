@@ -435,3 +435,31 @@ P15 выполнен на чистом detached worktree текущего Core H
 A1 · QA · NotRun. Проверить начальный RAM placement при одинаковом opcode и разной ширине/знаковости, точное воспроизведение прежних pool ID и lane после replay, одновременные выдачи на разные lanes, отмену TemporalAllocation и отказ SSP при непредставимом ready cycle. Проверить независимость EnabledCycles и ClockCycles.
 
 A1 · SSP · NotRun. Для CSharpHlsScheduling.ScheduleProblemAsync проверить реальный вывод закреплённого circt SSP, LF/CRLF, внешние отступы, отказ при заголовке в комментарии, лишнем суффиксе, дубликате, чужом digest и operation до instance. Проверить отмену при чтении большого ответа и сохранение прежнего certificate digest.
+
+## QA replay · дополнительно добавленные A1 запросы · 21.12.2026
+
+Проверены доступные локальные schedule/architecture smoke проекты с `--no-restore`: оба PASS. Они не покрывают фактические A1 replay/allocation случаи и не вызывают закреплённый CIRCT SSP. A1 остаётся открытым; полный протокол команд, границы доказательства и входы приведены в [журнале передачи](current/REPAIRPLAN_QA_HANDOFF_20261221.md). Для SSP не предоставлены утверждённые circt binary/configuration и pinned schedule input/response fixture; текущая production граница помечает adapter `NotImplemented`.
+
+Уточнение A1 для QA. SSPAdapter=NotImplemented — строка tests/CircuitWeave.CWINT06.ScheduleCertificate/Program.cs, а не статус production. Проверять Linux --schedule-circt через CSharpHlsCompileService.Solve и CirctSspRunner.ScheduleAsync с утверждённой поставкой и fixture. Native NotRun.
+
+U3 · QA · NotRun. Windows профиль v5, потерянный stdout и точный prefix. Удержать committed.v2 с запретом чтения, снять блокировку между попытками, проверить однократное admission. При постоянном конфликте 32/33 максимум четыре открытия. Отмена в задержке, неверный HMAC, другой request и недоступный файл должны сохранить last-good без повторного CAS.
+
+A2 · QA · NotRun. Проверить отмену ScheduleModulo при подготовке графа до первого placement (32 ресурса, 128 операций, 512 зависимостей), включая ExploreIntervals. Без отмены сверить digest и attempts.
+
+U3 · QA · NotRun. Для профиля v5 при полном stdout проверить совпадающий committed.v2 (обычный receipt v5), конфликт байтов, корректный HMAC с другим manifest, неверный HMAC, два файла и посторонний файл. Проверить обычный успех при полном stdout без файла или с единственным committed.pending, отказ восстановления из pending при пустом/частичном stdout. При конфликте сохранить last-good, не повторять CAS. Повторить v6/v7 и legacy stderr/v1.
+
+V1 · QA · NotRun. StudioRankedPublication → ValidatePublishedInventory. При пересчитанном reportSha256 проверить отказы для перестановки успехов либо отказов, дубликата между группами, пропущенного недоминируемого и включённого доминируемого варианта, смены порядка одинаковых по стоимости вариантов. Допустить корректное чередование исходов в requestedSelections, равные стоимости в порядке запроса и фронт из 259 строк. Сравнить live v3 и сохранённый ranked/v1 по одним и тем же шести structural costs.
+
+## QA replay · запросы после A1 отчёта · 21.12.2026
+
+P08 orchestration smoke PASS и Studio CandidatePublicationBoundary PASS (118 checks). Они дают только локальные/синтетические свидетельства; новые запросы U3 полной Windows admission и V1 полного ranked inventory остаются открытыми. Core CWINT05.Cli запущен, но завершился FAIL на существующем integration assertion v13 (Program.cs:2891), до конца пакетного smoke. Подробный результат и точные границы — в [журнале передачи](current/REPAIRPLAN_QA_HANDOFF_20261221.md). A1 уточнённый Linux route не выполнялся: нет утверждённой CIRCT поставки/fixture.
+
+V1 · QA · NotRun. Проверить Core CLI ranked publication с обновлённым report pin при перестановке успешных либо отказанных строк и корректном чередовании обеих групп. Для Studio live/reopen проверить проигравший Pareto-вариант, победу по второму приоритету, равенство только указанных метрик с ordinal tie-break вопреки порядку запроса, доминируемую строку с меньшим именем и противоречивые счётчики у проигравшего (включая суммы выше Int32.MaxValue). При несовпадении отказ без выбора замены. Сверить с Core OrderFront.
+
+## QA replay · дополнительно добавленный V1 ranked ordering · 21.12.2026
+
+Проверены тестовые источники на прямое покрытие Core `ValidateRankedSelection`/`OrderFront` и Studio live/reopen: отдельного вызова не найдено. Ранее запущенный CandidatePublicationBoundary smoke (118 checks) и Core CLI suite (FAIL на независимом v13 assertion) не закрывают эту строку. V1 остаётся NotRun; нужны focused Core verifier/CLI tests и Studio ToolProviders live/reopen fixture, включая Pareto loser, второй приоритет, ordinal tie-break, доминируемую строку, противоречивые счётчики и отказ без замены. Подробно — в журнале передачи.
+
+H2/H3 · CW-INT-05 Program.cs:2891. Проверить фактический diagnostic generatedRequestRead. В fixture есть analyzer, но вызов generatedManifest.AttachToSnapshot на строке 2658 не передаёт hostAttestation. Для v13 ожидается CWHLS1017 при достижении HasExactReceiptCoverage. Отдельно проверить положительный digest с согласованным attestation/receipt, пересчитанными capture, companion и request pins. Сохранить production admission.
+
+V1 · QA · NotRun. Ranked/v1 live и reopen, Core ReadRankedApprovalAsync. Числовые stages 0..6, CandidateOnly, BackendFailed с RTL Refused и Refused с null stages. Проверить пропуск/повтор/перестановку, лишнее поле, отсутствующий status у NotRun, строковый enum, ложные Completed у verification/promotion. При публикации использовать обновлённый report pin.

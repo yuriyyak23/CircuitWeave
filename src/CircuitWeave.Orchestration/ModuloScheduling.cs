@@ -267,12 +267,16 @@ public static class ModuloScheduling
         int ii = problem.InitiationInterval.Value;
         var resources = new Dictionary<string, ScheduleResourceCapacity>(StringComparer.Ordinal);
         foreach (var resource in problem.Resources)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
             if (resource is null || !Identity(resource.Id) || resource.Capacity is < 1 or > 128 ||
                 resource.IssueIntervalCycles is < 1 or > 32 || !resources.TryAdd(resource.Id, resource))
                 throw new InvalidDataException("Invalid modulo resource.");
+        }
         var indices = new Dictionary<string, int>(StringComparer.Ordinal);
         for (int i = 0; i < problem.Operations.Length; i++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var op = problem.Operations[i];
             if (op is null || !Identity(op.Id) || !indices.TryAdd(op.Id, i) ||
                 op.ResultLatencyCycles is null or < 0 || op.CombinationalDelayPicoseconds is null or < 0 ||
@@ -286,6 +290,7 @@ public static class ModuloScheduling
         var indegree = new int[indices.Count];
         foreach (var edge in problem.Dependences)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (edge is null || !Identity(edge.ProducerId) || !Identity(edge.ConsumerId) || !indices.TryGetValue(edge.ProducerId, out int from) ||
                 !indices.TryGetValue(edge.ConsumerId, out int to) || edge.MinimumSeparationCycles < 0 ||
                 edge.IterationDistance < 0 || !Enum.IsDefined(edge.Kind) ||
@@ -302,6 +307,7 @@ public static class ModuloScheduling
         var demand = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var op in problem.Operations)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (op.RequiredResourceId is not { } pool) continue;
             var resource = resources[pool];
             int duration = Math.Max(op.ResourceOccupancyCycles, resource.IssueIntervalCycles);
@@ -312,6 +318,7 @@ public static class ModuloScheduling
         var order = new List<int>();
         while (ready.Count > 0)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             int i = ready.Min;
             ready.Remove(i);
             order.Add(i);
