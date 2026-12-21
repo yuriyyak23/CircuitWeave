@@ -199,6 +199,7 @@ internal static class RamVariantPipelineChecks
 
     public static async Task CheckStraightLineProjection()
     {
+        CheckLatchWriteProjection();
         const string source = """
             public static class StraightRam
             {
@@ -299,6 +300,64 @@ internal static class RamVariantPipelineChecks
             Console.WriteLine("A2 straight-line RAM latch refusal and retained checkpoint PASS");
         }
         finally { dir.Delete(true); }
+    }
+
+    private static void CheckLatchWriteProjection()
+    {
+        const string source = """
+            public static class LatchRam
+            {
+                public static byte Step(byte[] state, byte[] data, byte count)
+                {
+                    byte result = 0;
+                    for (int i = 0; i < count; i++, state[i & 3] = result)
+                    {
+                        int address = i & 3;
+                        result = unchecked((byte)(state[address] + data[address]));
+                    }
+                    return result;
+                }
+            }
+            """;
+        static string Pin(byte[] value) => Convert.ToHexStringLower(SHA256.HashData(value));
+        byte[] bytes = Encoding.UTF8.GetBytes(source);
+        byte[] core = File.ReadAllBytes(typeof(object).Assembly.Location);
+        var inputs = new PinnedRoslynCandidateInputs("LatchRam.cs", "LatchRam",
+            [("LatchRam.cs", bytes, Pin(bytes))], [("refs/0.dll", core, Pin(core))]);
+        var binding = inputs.DescribeSource("synthetic-latch-ram", "0123456789abcdef0123456789abcdef01234567",
+            "LatchRam", "Step", ["byte[]", "byte[]", "System.Byte"], "System.Byte");
+        var request = new HardwareMemoryBirRequest(binding, "ram", "ram-step", "clk", "read_data",
+            new byte[] { 1, 2, 3, 4 }, new Dictionary<int, ReadOnlyMemory<byte>> { [1] = new byte[] { 4, 3, 2, 1 } },
+            HardwareMemoryAliasing.Disjoint, new("11.0.101", "15.0", HwClockedProfiles.BoundedRam1R1W, "fixture", "1.0"));
+        IPersistentHardwareMemoryFrontend frontend = new BoundedRoslynHardwareFrontend(inputs);
+        HardwareMemoryBirResult extracted = frontend.ExtractMemoryBir(request, CancellationToken.None);
+        if (!extracted.Validation.Accepted || extracted.Bir is null)
+            throw new InvalidOperationException("Synthetic latch-write RAM extraction failed: " +
+                string.Join(" | ", extracted.Validation.Diagnostics.Select(d => d.Code + ": " + d.Message)));
+        var transaction = frontend.OpenTransactionPlan(request, extracted.Bir, CancellationToken.None)
+            ?? throw new InvalidOperationException("Synthetic latch-write RAM transaction is missing.");
+        var reference = transaction.ReferenceState ?? throw new InvalidOperationException("Latch-write reference is missing.");
+        var allocation = transaction.Allocate(null, null, false, CancellationToken.None);
+        int latch = reference.LoopBound.Phases.Single(p => p.Block == reference.LoopBound.Latch).Phase;
+        if (!reference.BankLayouts.SelectMany(bank => bank.Accesses).Any(access => access.IsWrite && access.Phase == latch))
+            throw new InvalidOperationException("Synthetic do-while did not place a write in the latch phase.");
+        int header = reference.LoopBound.Phases.Single(p => p.Block == reference.LoopBound.Header).Phase;
+        var plan = new RamWritebackPlan(allocation.BirSha256, new string('a', 64), new string('b', 64),
+            new string('c', 64), latch, header,
+            reference.BankLayouts.Where(bank => bank.Accesses.Any(access => access.IsWrite && access.Phase == latch))
+                .SelectMany(bank => Enumerable.Range(0, bank.Elements).Select(i => $"cw_mem_{bank.Ordinal}_{i}"))
+                .ToImmutableArray());
+        Type schedule = typeof(HardwareCompiler).Assembly.GetType("CircuitWeave.Orchestration.RamWritebackSchedule")!;
+        int interval = (int)schedule.GetMethod("InitiationInterval", BindingFlags.Static | BindingFlags.NonPublic)!
+            .Invoke(null, [reference.LoopBound, CancellationToken.None])!;
+        MethodInfo fullProjection = schedule.GetMethods(BindingFlags.Static | BindingFlags.NonPublic)
+            .Single(method => method.Name == "Create" && method.GetParameters().Length == 7);
+        object certificate = fullProjection.Invoke(null,
+            [plan, reference, allocation, interval, CancellationToken.None, true, false])
+            ?? throw new InvalidOperationException("Full latch-write projection returned no certificate.");
+        if (certificate.GetType().GetProperty("InitiationInterval")?.GetValue(certificate) is not int projected || projected != interval)
+            throw new InvalidOperationException("Full latch-write projection changed its initiation interval.");
+        Console.WriteLine("A2 synthetic for-incrementor latch-write full projection PASS");
     }
 
     private static void CheckWritebackProjectionEntry(IRamTransactionState reference, RamAllocationPlan allocation)

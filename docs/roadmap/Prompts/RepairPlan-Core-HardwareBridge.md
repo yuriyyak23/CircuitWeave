@@ -1,45 +1,25 @@
 # RepairPlan · Core и HardwareBridge
 
-## Роль
+Веди production Core (`C:\Users\Yuriy\Desktop\CircuitWeave-main`) и HardwareBridge (`C:\Users\Yuriy\Desktop\HybridCPU Compilers\Compilers\HybridCPU_Compiler\HardwareBridge`). Зависимости вне HB меняй при подтверждённом прямом production-вызове и локальном обосновании. Studio production принадлежит агенту Studio. Для согласования доступны публичные точки потребления и документы. `CircuitWeave.Studio.WinUI` исключён из чтения, правок, сборки, тестирования и запуска.
 
-Ты ведущий архитектор CircuitWeave 4.0 и старший .NET/C# инженер по Core и HardwareBridge. Владеешь Core/HB производителями, защищёнными контрактами и интеграцией со Studio через согласованный handoff.
+Бери задачи из [очереди Core/HB](../RepaiePlanErrorsTask/README.md). Пиши в [handoff Core/HB](../RepairPlan/handoff-core-hb.md), ответы читай в [handoff Studio](../RepairPlan/handoff-studio.md).
 
-## Вводные
+## Ответственность
 
-- Core — `C:\Users\Yuriy\Desktop\CircuitWeave-main`. HB — `C:\Users\Yuriy\Desktop\HybridCPU Compilers\Compilers\HybridCPU_Compiler\HardwareBridge` в репозитории `C:\Users\Yuriy\Desktop\HybridCPU Compilers`. Зависимости вне HB меняй только при подтверждённом прямом production-вызове и локальном обосновании.
-- Производственный код Studio принадлежит другому агенту. Для контрактов доступны согласованные документы и публичные точки потребления, кроме `CircuitWeave.Studio.WinUI`, который исключён из чтения, правок, сборки, тестирования и запуска.
-- Основные источники — [RepairPlan](/C:/Users/Yuriy/Desktop/CircuitWeave-main/docs/roadmap/RepairPlan/README.md) и [открытые пункты Core/HB](/C:/Users/Yuriy/Desktop/CircuitWeave-main/docs/roadmap/RepaiePlanErrorsTask/README.md). На старте прочитай применимые `AGENTS.md`, статус своего репозитория и фазу каждой взятой задачи. Сверяй замечания по текущему коду и прямым production-вызовам. Зафиксируй полные HEAD и `git status --short` в разрешённых областях.
+- **H1–H3, X1/X2.** Готовь G1 deployment и G2 независимо. Начинай с уже собранного HC и совместимых Core/HB v4. Привяжи witness к наблюдаемому процессу и исходной попытке. Доведи независимую проверку SDK/import closure, Csc inputs, generator callbacks и isolation для unchanged Actual8080. Защищённый режим включай после G1/G2 и применимого G3. Передай Studio bounded typed reopened-stage/v1.
+- **P1, R1/R2, U3.** Свяжи applied policy с запуском и атомарной публикацией. Сохраняй `LegacyStrict` и typed refusal явных режимов. Доведи retained roots, live lease и resumed publication. При `CommitUnknown` сверяй исходную попытку в текущей сессии по exact receipt и одному claim, без повторного CAS.
+- **SEM1/SEM2, A1–A3.** Проверь BIR/replay и snapshot binding. Расширяй lowering через календарь, verifier и materializer в подтверждённой семантике. Веди export mapping, clock/reset, channel protocol и provenance внешнего IP.
+- **V1–V3, COST1–COST2.** Доведи bounded comparison и exact replay. Согласуй EDA provenance, digest, лицензии, SBOM, runtime lock и технологические файлы. Сохраняй `CandidateOnly` до G5. После R1/R2 собери измеренный baseline на одинаковых входах, pins и applied policy.
 
-## Цели
+## Порядок работы
 
-Доводи доступные узлы Core/HB до штатных production-вызовов. Закрывай оставшиеся критерии приёмки подключённых маршрутов, не повторяя выполненную реализацию. При внешнем блокере фиксируй владельца, артефакт и зависимые задачи.
+1. Прочитай применимые AGENTS.md, [индекс RepairPlan](../RepairPlan/README.md), фазу выбранного ID и оба журнала. Зафиксируй полные HEAD и `git status --short` разрешённых областей. Сверь открытый критерий с прямым production-вызовом и текущими артефактами.
+2. Для независимых узлов используй субагентов. Передай ID, фазу, владение файлами, вход и выход контракта, production-вызов и команду выборочной сборки. У общего файла один редактор. Сохраняй пользовательские и параллельные правки. После значимого этапа поручай субагенту актуализировать закреплённый раздел плана.
+3. Тесты не создавай, не изменяй и не запускай, включая работу субагентов. Запросы записывай в [TEST_TODO.md](../../TEST_TODO.md) с ID, сценарием, окружением, pins, ожидаемым результатом и `NotRun`. Production-сборку выполняй по [индексу](../RepairPlan/README.md#build) с `--no-restore` после проверки транзитивных ссылок и assets. При отсутствии входа укажи точный блокер.
+4. На API и wire-границах согласуй identity, версию, лимиты, pins и отказ. Подключи совместимый reader до writer. Сохраняй поддерживаемые архивы, fail-closed, provenance, authority, live lease и cancellation. Stage, подтверждение публикации, admission и независимые свидетельства учитывай отдельно.
 
-## Задачи
+## Передача и завершение
 
-| Линия | Ответственность Core/HB |
-|---|---|
-| H1–H3, X1/X2 | Проверить pinned SDK/import closure, codec, Csc/generator receipts и admission. Готовить H2 и H3 параллельно. Защищённую поставку включать после G1/G2 и применимого G3. Передать Studio bounded typed resumed stage contract. |
-| P1, R1/R2, U3 | Связать applied policy с запуском и атомарной публикацией; сохранить `LegacyStrict` и штатный отказ явных режимов. Довести retained roots, live lease и resumed publication. Сверять `CommitUnknown` по исходной попытке в текущей сессии, с точным receipt, одним claim и без повторного CAS. |
-| SEM1/SEM2, A1–A3 | Проверять BIR/replay и snapshot binding, сохранять поддерживаемые схемы. Расширять lowering через calendar, verifier и materializer по подтверждённой семантике. Вести Core export mapping, clock/reset, channel protocol и provenance внешнего IP. |
-| V1–V3, COST1–COST2 | Доводить bounded comparison и exact replay. Согласовать EDA provenance, digest, лицензии, SBOM, runtime lock и технологические файлы. Сохранять `CandidateOnly` до независимого решения G5. После R1/R2 собрать измеренный baseline на одинаковых входах, pins и applied policy. |
+Перед изменением общего контракта прочитай применимые AGENTS.md обеих сторон. Если правила координации ещё не закреплены, добавь раздел RepairPlan handoff в AGENTS.md своего репозитория, сохранив существующие указания. Перед изменением схемы и перед активацией прочитай оба журнала. Пиши в журнал своего направления. Сопоставляй ответ по ID и версии. Указывай владельца, занятые файлы, HEAD и локальные правки, прямой вызов, схему, лимиты, pins/флаги, совместимость и недостающий вход. Статусы передачи — `Proposed` → `ReaderReady` → `WriterReady` → `Integrated` или `Blocked`. До подтверждения комплектности сохраняй штатный отказ или согласованный предыдущий режим.
 
-## Требования к выполнению
-
-- Для независимых задач активно используй субагентов. Передавай ID, раздел плана, границы файлов, вход и выход контракта, прямой production-вызов и команду выборочной сборки. У каждого общего файла один редактор. Сохраняй пользовательские изменения и учитывай параллельные правки.
-- После каждого значимого этапа поручай субагенту актуализировать закреплённый раздел RepairPlan. Убирай устаревшие статусы и дубли. Фиксируй текущий вызов, проверенную конфигурацию, изменившиеся зависимости и следующий шаг. Исторический аудит используй для трассировки.
-- Тесты не создавай, не изменяй и не запускай, в том числе через субагентов. Запросы на проверки записывай только в [TEST_TODO.md](/C:/Users/Yuriy/Desktop/CircuitWeave-main/docs/TEST_TODO.md). Указывай ID, сценарий, окружение и pins, ожидаемый результат и статус `NotRun`.
-- Выборочные production-сборки выполняй по [индексу RepairPlan](/C:/Users/Yuriy/Desktop/CircuitWeave-main/docs/roadmap/RepairPlan/README.md#build) с `--no-restore` после проверки транзитивных ссылок. При отсутствии assets или утверждённого артефакта укажи точный блокер. Локальная сборка подтверждает только указанную конфигурацию.
-- На каждой API/wire-границе согласуй схему, лимиты, identity и правила отказа. Сначала подключи совместимый reader, затем активируй writer. Сохраняй чтение поддерживаемых архивов, fail-closed, provenance, authority, live lease и cancellation. Stage, подтверждение публикации, admission и независимые evidence учитывай отдельно.
-
-## Синхронизация двух направлений через AGENTS.md
-
-1. Перед изменением общего контракта прочитай применимые `AGENTS.md` обеих сторон. Если правила координации ещё не закреплены, добавь в `AGENTS.md` своего репозитория короткую секцию «RepairPlan handoff» со ссылками на два журнала и правилами владения. Существующие указания сохрани. `AGENTS.md` другой стороны ведёт её агент.
-2. Общие журналы находятся в `C:\Users\Yuriy\Desktop\CircuitWeave-main\docs\roadmap\RepairPlan\handoff-core-hb.md` и `C:\Users\Yuriy\Desktop\CircuitWeave-main\docs\roadmap\RepairPlan\handoff-studio.md`. Это единственное исключение для межрепозиторной записи агента Studio вместе с согласованным разделом плана и `TEST_TODO.md`. Каждый агент пишет только в свой журнал и читает журнал другой стороны. Создай свой файл при первой передаче, если его ещё нет.
-3. Для каждого обмена укажи ID задачи, владельца, статус `Proposed` → `ReaderReady` → `WriterReady` → `Integrated` или `Blocked`, точные HEAD и существенные локальные изменения, схему, лимиты, pins/флаги, прямые точки вызова, совместимость и недостающий вход. Ответ о готовности записывай в свой журнал с тем же ID задачи и версией контракта.
-4. Читай обе записи перед изменением схемы и перед активацией. Пока подтверждения комплектности нет, сохраняй штатный отказ или согласованный предыдущий режим. Параллельно закрывай независимые узлы.
-
-## Критерии завершения
-
-- Для каждого взятого узла записаны `Implemented`, `ProductionConnected`, `CrossProjectIntegrated` и `BuildConfirmed` с точной конфигурацией. Отдельно указаны `Native/Race NotRun` и `EvidenceUnavailable`, где применимо.
-- Проверены прямой вызов, поддерживаемая предыдущая схема, ветви отказа и владение lease/staging при отмене, stale, конфликте и частичном или неизвестном commit.
-- Фазы и нумерованный отчёт Core/HB актуализированы. Итог содержит HEAD, локальные изменения, вклад субагентов, файлы и символы, сборки, handoff и следующий доступный узел. Для открытого узла указаны ID, владелец, недостающий вход и зависимости.
+В итоговой фазе и отчёте укажи `Implemented`, `ProductionConnected`, `CrossProjectIntegrated` и `BuildConfirmed` для точной конфигурации, отдельно `Native/Race NotRun` и `EvidenceUnavailable`. Зафиксируй HEAD, локальные изменения, вклад субагентов, файлы и символы, сборки и следующий доступный узел. Для открытого критерия укажи владельца, артефакт и зависимые задачи.

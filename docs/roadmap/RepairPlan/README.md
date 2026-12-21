@@ -4,9 +4,9 @@
 
 | Репозиторий | HEAD на момент сверки | Значимые локальные изменения |
 |---|---|---|
-| Core | `85a54ad528bc5fae6382657f6ed16531a0223972` | Reader v4 в HEAD. Локально план и handoff |
+| Core | `d49edb2c38f78e7c3fc497a10a69bd71a6696096` | Reader v4 в HEAD. Локально план и handoff |
 | Studio | `58d3b4f8d4248c0fe8cc3c6a784f262da8901030` | В разрешённой области чисто |
-| HB | `37829c71353362b0a3b6da423554883a21495c01` | Проверка происхождения generated outputs v4 вошла в HEAD. Рабочее дерево чисто |
+| HB | `37829c71353362b0a3b6da423554883a21495c01` | Проверка происхождения generated outputs v4 вошла в HEAD. Локально Tools/RoslynWitness и Tools/ExecutionV2 |
 
 HEAD фиксируют координаты чтения. Утверждённая поставка закрепляет отдельно проверенные DLL, CLI и launcher.
 
@@ -25,8 +25,8 @@ HEAD фиксируют координаты чтения. Утверждённ�
 
 | Gate | Статус | Владелец и недостающий вход |
 |---|---|---|
-| G1 | Blocked | HB deployment и governance · независимая подпись exact DLL/runtime/manifest/selection, protected ref |
-| G2 | Blocked | HB и Core · допущенный unchanged Actual8080 capture, полный SDK/import closure, Csc/generator и isolation receipts |
+| G1 | Blocked | HB deployment и governance · доверенная политика ExecutionV2, подписанный protected ref и exact DLL/runtime/manifest/selection |
+| G2 | Blocked | HB, Core и независимый observer · approved unchanged Actual8080, полный SDK/import closure, signed Csc/generator и isolation receipts |
 | G3 | Blocked | Core host, HB authority и Studio · утверждённые launcher, challenge issuer, peer identity, IPC/изоляция и live stage receipt |
 | G4 | Partial | HB, Core Publishing и Studio · полномочная живая конфигурация и приёмка open/recovery, cancellation, stale, конкуренции, restart и GC |
 | G5 | EvidenceUnavailable | Независимые владельцы семантики, RTL и physical evidence · точные реализации с общими target, constraints и toolchain |
@@ -34,13 +34,13 @@ HEAD фиксируют координаты чтения. Утверждённ�
 <a id="execution-a2-v3"></a>
 ## Состояние узлов
 
-Сборки указаны для выбранных локальных конфигураций из раздела ниже. История проверок и точный охват отдельных результатов доступны в QA. Статический маршрут и защищённое совместное исполнение учитываются отдельно.
+Сборки указаны для выбранных локальных конфигураций из раздела ниже. Охват проверок указан в [QA-очереди](../../TEST_TODO.md). Статический маршрут и защищённое совместное исполнение учитываются отдельно.
 
 | Узел | Implemented | ProductionConnected | CrossProjectIntegrated | BuildConfirmed | Следующий вход |
 |---|---|---|---|---|---|
 | H1 | Проверки pins | HB deployment | Blocked | H | G1 → H3, R1, X2 |
 | H2 | SDK resolution, negative probes, runtime и повторная сверка ETW files/images | Verify → ScopedExecutionEtw.Project → CheckIntervalIndex → ReviewKernelTraces | ReaderReady и WriterReady, совместимость прежних графов | C, H, HG, HP | Независимый observer подтверждает покрытие resolver и OS на approved SDK → G2/H3 |
-| H3 | RawRoot и проверка независимой подписи v4, API сбора событий | ProjectIndex → PrepareEvidenceCore → CheckStatement → ReviewExecution | ReaderReady и WriterReady для diagnostic. Подключение hook и protected Blocked | H, HP, C | G1 deployment, G2 collector в Csc, ключ и подписанная попытка unchanged Actual8080 → X2 |
+| H3 | RawRoot и проверка независимой подписи v4, API сбора событий | ProjectIndex → PrepareEvidenceCore → CheckStatement → ReviewExecution | ReaderReady и WriterReady для diagnostic. Локальный hook HC подключён, protected Blocked | H, HP, C, HC | G1 deployment, G2 независимый collector, ключ и подписанная попытка unchanged Actual8080 → X2 |
 | P1 | Typed refusal | Core refusal | Applied writer открыт | C | Core: isolation receipt и atomic applied-run → P2 |
 | P2 | Bounded reader | LegacyStrict и отказ explicit | Explicit Blocked | S, UI | Studio/Core: P1, lock и независимое решение → U3, V3 |
 | R1 | Retention и lease | Core/HB SDK route | Protected Blocked | H, O | Core/HB: live authority, restart/GC → X2, COST1 |
@@ -61,7 +61,7 @@ HEAD фиксируют координаты чтения. Утверждённ�
 | COST1 | Локальные измерения, включая Retain/Replace | Core/HB/Studio | Baseline Blocked | O, H, S, UI без protected ветви Studio | Владельцы R1/R2: correlation ID, одинаковые входы, pins, applied policy → COST2 |
 | COST2 | Открыт | Открыт | Blocked | NotRun | Владелец операции: measured baseline |
 
-Повторная сверка Studio после передачи H3 `execution-evidence/v3`: статическая готовность reader/writer Core/HB сохраняет диагностический admission. Живой X2/U2/R2 ждёт H3 с независимыми G1/G2, R1 и G3. Условия P2, U3/G4, расширения A3, V3/G5 и COST1 подтверждены по свежему handoff. [Актуальные блокеры и владельцы Studio](handoff-studio.md#studio-recheck).
+Связь с потребителями и условия live X2, P2, U3, A3, V3 и COST1 ведутся в [handoff Studio](handoff-studio.md#studio-recheck).
 
 <a id="baseline"></a>
 ## Трассировка
@@ -73,15 +73,17 @@ HEAD фиксируют координаты чтения. Утверждённ�
 <a id="build"></a>
 ## Выборочные сборки и границы
 
+HC собран дважды в разных каталогах с одинаковыми SHA-256 шести файлов по HB Tools/RoslynWitness/LocalBuild.sha256. Release net11.0 win-x64, 0 предупреждений и 0 ошибок с подавлением RSEXPERIMENTAL006. Локальный unsigned witness не даёт admission.
+
 SDK Core/Studio — 11.0.101. Последние локальные результаты относятся к указанным проектам и флагам. Native execution и race acceptance — `NotRun`; независимые свидетельства отмечены отдельно. Тесты в проходе документации не запускались.
 
 | Код | Конфигурация Release с `--no-restore` |
 |---|---|
 | C | `src/CircuitWeave.Cli/CircuitWeave.Cli.csproj`, net11.0 без bridge flags |
-| H | `Compilers/HybridCPU_Compiler/HardwareBridge/CSharpCapture/HardwareBridge.CSharpCapture.csproj` от корня HB |
+| H | `Compilers/HybridCPU_Compiler/HardwareBridge/CSharpCapture/HardwareBridge.CSharpCapture.csproj` от корня репозитория HybridCPU Compilers |
 | HC | `C:/Users/Yuriy/Desktop/CW-Roslyn-a8dd2301/Witness.proj`, Release net11.0 --no-restore, локальные reference assemblies 11.0.1, Roslyn a8dd230136b9707f97901fe1ace580a8f8e5eaa5 и H |
-| HG | `Compilers/HybridCPU_Compiler/HardwareBridge/HWIR/EvaluatedProjectGraph/EvaluatedProjectGraph.csproj` от корня HB, production-производитель SDK closure для H2 |
-| HP | `Compilers/HybridCPU_Compiler/HardwareBridge/HWIR/EvaluatedProjectGraph/TaskTimeObserver/CscLaunchProbe/CscLaunchProbe.csproj` от корня HB, production observer H2/H3, net11.0, ссылка только на H, TraceEvent 3.0.2 |
+| HG | `Compilers/HybridCPU_Compiler/HardwareBridge/HWIR/EvaluatedProjectGraph/EvaluatedProjectGraph.csproj` от корня репозитория HybridCPU Compilers, production-производитель SDK closure для H2 |
+| HP | `Compilers/HybridCPU_Compiler/HardwareBridge/HWIR/EvaluatedProjectGraph/TaskTimeObserver/CscLaunchProbe/CscLaunchProbe.csproj` от корня репозитория HybridCPU Compilers, production observer H2/H3, net11.0, ссылка только на H, TraceEvent 3.0.2 |
 | O | `src/CircuitWeave.Orchestration/CircuitWeave.Orchestration.csproj`, net11.0 |
 | F | `src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj`, net11.0 |
 | E | `src/CircuitWeave.Visualization.Export/CircuitWeave.Visualization.Export.csproj`, net11.0 |
@@ -90,8 +92,4 @@ SDK Core/Studio — 11.0.101. Последние локальные резуль
 
 Для каждой строки команда — `dotnet build <проект> -c Release --no-restore`. Для выборочного net11.0 добавляется `-p:TargetFramework=net11.0`. Перед сборкой проверить transitive project references и имеющиеся assets. Для защищённого комплекта использовать `-p:BridgeCaptureAssembly=$dll` и `-p:BridgeCaptureAssemblySha256=$sha` с независимо утверждённой DLL. Для Core CLI дополнительно `-p:BridgeProjectPinV1=true -p:BridgeTransitionReuseV1=true -p:BridgeProtectedDeploymentV1=true`.
 
-Под SDK 11.0.101 сборка C в Release net11.0 без bridge flags дала 5911 предупреждений и 0 ошибок перед подключением writer v4, включая F, O и E транзитивно. В конфигурации C 19 production projects с net11.0 assets. H в Release net11.0 прошла с 0 предупреждений и 0 ошибок; project references отсутствуют, assets найдены в `artifacts/HardwareBridge/BuildCache/obj/HardwareBridge.CSharpCapture/project.assets.json`. HP прошёл с 0 предупреждений и 0 ошибок. В предыдущем проходе HG прошёл с 2 предупреждениями NU1902/NU1903 и 0 ошибок. Для защищённого Core/X2 и совместной сборки требуется утверждённая HB DLL/SHA и exact deployment tuple. Native/Race — `NotRun`; независимые свидетельства G1–G5 — `EvidenceUnavailable` в отмеченных строках.
-
-На wire/API границе сначала согласовать версию, лимиты и правила отказа, затем подключить reader и активировать writer. Сохранять поддерживаемое чтение архивов и отказ для неизвестной схемы. HB/Core/Studio закрепляют точные совместимые ревизии, capabilities и runtime pins.
-
-Срез Studio `c5bc7a64193b84dd53604c013c5b27826b771450` с локальными правками U3, V1 и COST1 собран SDK 11.0.101. ToolProviders и Integration в Release net11.0 с `--no-restore -p:TargetFramework=net11.0` завершились с 0 предупреждений и 0 ошибок. UIv2 в Release с `--no-restore -p:Platform=x64 -r win-x64` завершился со 154 предупреждениями и 0 ошибок. Все три сборки без bridge flags. Условное тело COST1 под HB SDK сверено статически. [Срез и условия передачи Studio](handoff-studio.md).
+Зафиксированные результаты относятся к своим срезам и флагам. C до writer v4 дал 5911 предупреждений и 0 ошибок, включая F, O и E. H и HP дали 0/0. HG дал 2 предупреждения NU1902/NU1903 и 0 ошибок. Studio на срезе `c5bc7a64193b84dd53604c013c5b27826b771450` с локальными правками U3/V1/COST1 дала 0/0 для ToolProviders и Integration и 154 предупреждения без ошибок для UIv2. Для защищённого совместного запуска требуется утверждённый deployment tuple. Native/Race `NotRun`.

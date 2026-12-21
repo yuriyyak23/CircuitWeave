@@ -3,7 +3,7 @@
 <a id="r1"></a>
 ## R1 · Retained checkpoint и live lease
 
-`CompilerStageStore.Open/Retain/Collect` и `PersistentHardwareMemoryStages` разделяют локальное кэширование и authority. HB выполняет retained callback под `AuthorityLock` после проверки ownership и адреса. Неопределённая публикация корня сверяется одним bounded readback по исходным generation, ledger digest и полной closure. Повторного Advance нет. Проверки отмены, отсутствия корня и повреждения различают причины отказа. Локальный маршрут удержания подключён. Для защищённой поставки нужны approved SDK и живая workspace authority. Синхронизация, restart/GC и competing writers остаются предметом G4, Native/Race NotRun.
+`CompilerStageStore.Open/Retain/Collect` и `PersistentHardwareMemoryStages` обеспечивают локальное удержание, а HB исполняет retained callback под `AuthorityLock` после проверки ownership и адреса. Неизвестная публикация корня сверяется одним bounded readback по исходным generation, ledger digest и closure без повторного Advance. Отмена, отсутствующий корень и повреждение дают различимые отказы. Защищённая цепочка ждёт approved SDK, живую workspace authority и G4 для синхронизации, restart/GC и competing writers. Native/Race — `NotRun`.
 
 <a id="r2"></a>
 ## R2 · Публикация resumed result
