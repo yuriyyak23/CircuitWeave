@@ -4,9 +4,9 @@
 
 | Репозиторий | HEAD на момент сверки | Значимые локальные изменения |
 |---|---|---|
-| Core | `e809ebabdea819ae2a844be4eb674a0d02989cac` | Reader v4 в HEAD. Локально план, handoff и очередь QA |
+| Core | `9098c1719438cec825f9c0d08298ad03a6987bb7` | Reader v4 в HEAD. Локально план и handoff |
 | Studio | `58d3b4f8d4248c0fe8cc3c6a784f262da8901030` | В разрешённой области чисто |
-| HB | `c6259268f43e6cbe61e82ca89b6d85f4fa5682e2` | Локально writer v4, проверка compiler witness, сбор RawRoot в H и HP |
+| HB | `268be107df9be1609ef531d71ab64b3b2451563c` | Writer v4, compiler witness и сбор RawRoot вошли в HEAD. Рабочее дерево чисто |
 
 HEAD фиксируют координаты чтения. Утверждённая поставка закрепляет отдельно проверенные DLL, CLI и launcher.
 
@@ -89,7 +89,7 @@ SDK Core/Studio — 11.0.101. Последние локальные резуль
 
 Для каждой строки команда — `dotnet build <проект> -c Release --no-restore`. Для выборочного net11.0 добавляется `-p:TargetFramework=net11.0`. Перед сборкой проверить transitive project references и имеющиеся assets. Для защищённого комплекта использовать `-p:BridgeCaptureAssembly=$dll` и `-p:BridgeCaptureAssemblySha256=$sha` с независимо утверждённой DLL. Для Core CLI дополнительно `-p:BridgeProjectPinV1=true -p:BridgeTransitionReuseV1=true -p:BridgeProtectedDeploymentV1=true`.
 
-Под SDK 11.0.101 сборка C в Release net11.0 без bridge flags дала 5911 предупреждений и 0 ошибок до и после подключения writer v3, включая F, O и E транзитивно. В конфигурации C 19 production projects с net11.0 assets. H в Release net11.0 прошла с 0 предупреждений и 0 ошибок; project references отсутствуют, assets найдены в `artifacts/HardwareBridge/BuildCache/obj/HardwareBridge.CSharpCapture/project.assets.json`. HP прошёл с 0 предупреждений и 0 ошибок. HG прошёл с 2 предупреждениями NU1902/NU1903 и 0 ошибок. Для защищённого Core/X2 и совместной сборки требуется утверждённая HB DLL/SHA и exact deployment tuple. Native/Race — `NotRun`; независимые свидетельства G1–G5 — `EvidenceUnavailable` в отмеченных строках.
+Под SDK 11.0.101 сборка C в Release net11.0 без bridge flags дала 5911 предупреждений и 0 ошибок перед подключением writer v4, включая F, O и E транзитивно. В конфигурации C 19 production projects с net11.0 assets. H в Release net11.0 прошла с 0 предупреждений и 0 ошибок; project references отсутствуют, assets найдены в `artifacts/HardwareBridge/BuildCache/obj/HardwareBridge.CSharpCapture/project.assets.json`. HP прошёл с 0 предупреждений и 0 ошибок. В предыдущем проходе HG прошёл с 2 предупреждениями NU1902/NU1903 и 0 ошибок. Для защищённого Core/X2 и совместной сборки требуется утверждённая HB DLL/SHA и exact deployment tuple. Native/Race — `NotRun`; независимые свидетельства G1–G5 — `EvidenceUnavailable` в отмеченных строках.
 
 На wire/API границе сначала согласовать версию, лимиты и правила отказа, затем подключить reader и активировать writer. Сохранять поддерживаемое чтение архивов и отказ для неизвестной схемы. HB/Core/Studio закрепляют точные совместимые ревизии, capabilities и runtime pins.
 

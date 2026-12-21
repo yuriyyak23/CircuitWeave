@@ -1,6 +1,6 @@
 # Открытые пункты RepairPlan · Core и HardwareBridge
 
-Только открытые критерии Core/HB. Статусы и межпроектный граф ведутся в [индексе RepairPlan](../RepairPlan/README.md). Core HEAD `e809ebabdea819ae2a844be4eb674a0d02989cac`, HB HEAD `c6259268f43e6cbe61e82ca89b6d85f4fa5682e2` с локальным подключением v4 в H и HP. Утверждённые pins поставки учитываются отдельно.
+Только открытые критерии Core/HB. Статусы и межпроектный граф ведутся в [индексе RepairPlan](../RepairPlan/README.md). Core HEAD `9098c1719438cec825f9c0d08298ad03a6987bb7`, HB HEAD `268be107df9be1609ef531d71ab64b3b2451563c`. Утверждённые pins поставки учитываются отдельно.
 
 1. **H1 · Protected deployment.** HB deployment/governance должны утвердить подписанный ref и точный HB/Core комплект, manifest и selection. G1 блокирует H3, активацию R1 и X2. [Фаза 01](../RepairPlan/01-capture.md#h1)
 2. **H2 · Полный SDK/import closure.** После подключения replay ETW в Core независимый observer должен подтвердить полноту OS events на approved SDK, включая negative probes вне EvaluationContext, resolver, runtime и окружение. Нужна сверка Update/Remove и signed NuGet на том же запуске. Блокирует G2/H3. [Фаза 01](../RepairPlan/01-capture.md#h2)

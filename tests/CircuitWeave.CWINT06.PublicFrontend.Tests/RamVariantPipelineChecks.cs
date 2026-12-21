@@ -247,6 +247,27 @@ internal static class RamVariantPipelineChecks
             new string('c', 64), latch, header, registers);
         var fullProjection = schedule.GetMethods(BindingFlags.Static | BindingFlags.NonPublic)
             .Single(m => m.Name == "Create" && m.GetParameters().Length == 7);
+        // The legacy projection is a separate consumer of the period and register image.
+        // The synthetic pins above are used only to exercise its input validation.
+        var legacyCreate = schedule.GetMethods(BindingFlags.Static | BindingFlags.NonPublic)
+            .Single(m => m.Name == "Create" && m.GetParameters().Length == 3);
+        foreach (int period in new[] { 2, 1024 })
+        {
+            var certificate = (RamWritebackScheduleCertificate)legacyCreate.Invoke(null,
+                [plan, period, CancellationToken.None])!;
+            if (certificate.InitiationInterval != period || certificate.Schedule.Assignments.IsDefaultOrEmpty)
+                throw new InvalidOperationException("Legacy writeback period was not reflected in the certificate.");
+        }
+        foreach (int period in new[] { 1, 1025 })
+        {
+            try
+            {
+                legacyCreate.Invoke(null, [plan, period, CancellationToken.None]);
+                throw new InvalidOperationException("Out-of-range writeback period was accepted.");
+            }
+            catch (TargetInvocationException error) when (error.InnerException is InvalidDataException refusal &&
+                refusal.Message == "Invalid writeback period or register image.") { }
+        }
         try
         {
             fullProjection.Invoke(null, [plan, reference, allocation, cycles, CancellationToken.None, true, false]);

@@ -4,6 +4,8 @@ using CircuitWeave.Contracts;
 using CircuitWeave.Frontend;
 using CircuitWeave.Frontend.Roslyn;
 using CircuitWeave.HWIR;
+using CircuitWeave.Orchestration;
+using CircuitWeave.ToolBridge;
 
 internal static class Sem1ConditionalHelperChecks
 {
@@ -54,6 +56,10 @@ internal static class Sem1ConditionalHelperChecks
                     string.Join(" | ", extracted.Validation.Diagnostics.Select(d => d.Message)));
             var plan = frontend.OpenTransactionPlan(request, extracted.Bir, CancellationToken.None)
                 ?? throw new InvalidOperationException("Missing SEM1 transaction plan.");
+            using var work = new BoundedManagedWorkScheduler(1);
+            var compiler = new HardwareCompiler(Pin(bytes), Pin(bytes), new BoundedRoslynHardwareFrontend(inputs),
+                work, new CircuitWeave.Backend.Circt.ClockedRegisterSystemVerilogEmitter().Emit);
+            var compiled = compiler.CompileRamAsync(request, false, requireFsm: true).GetAwaiter().GetResult().Result;
             foreach (byte count in new byte[] { 0, 1, 2, 5, 10 })
             {
                 var expected = state.ToArray();
@@ -79,6 +85,21 @@ internal static class Sem1ConditionalHelperChecks
                     throw new InvalidOperationException($"SEM1 {(useWhile ? "while" : "for")} helper mismatch for count={count}; " +
                         $"valid={execution.OutValid}, result={execution.Result}/{result}, expected=[{string.Join(',', expected)}], " +
                         $"banks=[{string.Join(";", execution.Banks.Values.Select(b => string.Join(',', b.Elements)))}].");
+                var trace = new RamHwirTrace(compiled);
+                trace.RisingEdge(true, false, []);
+                trace.RisingEdge(false, true, [count]);
+                for (int edge = 0; !trace.Reference.Logical.OutValid && edge <= trace.Reference.MaximumEnabledEdges; edge++)
+                {
+                    var held = trace.Reference;
+                    trace.RisingEdge(false, false, []);
+                    if (!ReferenceEquals(held, trace.Reference)) throw new InvalidOperationException("SEM1 HWIR stall advanced execution.");
+                    trace.RisingEdge(false, true, [count]);
+                }
+                var logical = trace.Reference.Logical;
+                if (!logical.OutValid || logical.Result != result ||
+                    !logical.Banks.Values.Any(bank => bank.Elements.SequenceEqual(expected)) ||
+                    !logical.Banks.Values.Any(bank => bank.Elements.SequenceEqual(data)))
+                    throw new InvalidOperationException($"SEM1 {(useWhile ? "while" : "for")} HWIR mismatch for count={count}.");
             }
         }
         Console.WriteLine("SEM1 conditional receiver helper for/while and count boundaries PASS");

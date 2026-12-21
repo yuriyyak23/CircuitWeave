@@ -1,8 +1,20 @@
 # RepairPlan handoff · Core и HardwareBridge
 
-## H2/G2 → H3 · execution-evidence/v4 · ReaderReady
+## H2/G2 → H3 · execution-evidence/v4 · WriterReady
 
-Reader Core собран до writer HB. C Release net11.0 SDK 11.0.101 без bridge flags, 5911 предупреждений и 0 ошибок. V4 требует отдельный внешний pin ключа и полное покрытие узлов. Без подтверждения независимой стороны admission закрыт.
+После ReaderReady подключён writer HB. Срез Core `9098c1719438cec825f9c0d08298ad03a6987bb7`, HB `268be107df9be1609ef531d71ab64b3b2451563c`, Studio `58d3b4f8d4248c0fe8cc3c6a784f262da8901030`. Для C/H/HP подтверждены Release net11.0 SDK 11.0.101 `--no-restore -p:TargetFramework=net11.0` без bridge flags. Предупреждения/ошибки C 5911/0, H 0/0, HP 0/0. Статическая связка диагностического маршрута. Native/Race `NotRun`, G1/G2 `EvidenceUnavailable`.
+
+**HB execution**. В режиме `--telemetry-index-v1` совместимый ProjectIndex принимает предложение `hardwarebridge/telemetry-index-input/v2` с rawImportSha256, compilerWitnessSha256 и compilerWitnessKeySha256. Контрольный источник размещает в `RawRoot/incoming/<rawImportSha256>` JSON с полями schema, attemptId, issuedSha256, buildRunId, files. Каждая строка задаёт path относительно incoming, sha256 и byteLength. Импорт сверяет канонические имена, ACL, ссылки, длины и SHA-256. Входной manifest SDK нужен до выдачи challenge. Владелец запуска предоставляет исходные capture, observation, pins, semantic context, evaluation, Csc logs, target, response, cscInputs, outputs, receipts и run manifest. Индекс и трассы создаёт observer. HB извлекает compilerInput из привязанного снимка, разбирает записи ссылочных проектов и копирует недостающие утверждённые файлы по digest из живого lease. VerifyRawRoot повторно читает роли, отклоняет лишний импорт и сверяет суммарный бюджет. RawRootReady возможен только после записи индекса. После прерывания могут остаться отдельные файлы по SHA, частичный набор не получает подтверждения.
+
+**G2 compiler collector**. На стороне утверждённого Csc нужен вызов BeginNode, ObserveInput по фактическим буферам, BeginGenerator, ObserveGeneratedOutput, CompleteGenerator даже для пустого выхода, CompleteNode и FinishSigned. Внешний signer подписывает SHA-256 payload, P1363 64 байта. В RawRoot поступает JSON envelope с publicKey (DER SPKI), payload и signature в base64. Весь envelope до 16 МиБ. Дубликат identity, неполное покрытие, analyzer без наблюдаемых callbacks на узле и неподтверждённый ключ блокируют v4. Ключ закрепляется по попытке машинным REG_BINARY `CompilerWitnessKeySha256.<attemptId D>` (32 байта) и отдельно параметром Core. При несовпадении профилей понижение версии запрещено.
+
+**Blocked для Integrated и H3 → X2**. На локальной машине не найден HKLM\SOFTWARE\CircuitWeave\HardwareBridge\ExecutionV2. G1 deployment владеет утверждёнными pins и машинной политикой. G2 владеет подключением к фактическому Csc и независимой подписью. Этот hook и одобренный набор unchanged Actual8080 отсутствуют. Телеметрия ETW и staged файлы не устанавливают фактическое потребление байтов. Внешняя запись Studio сохранена. После параллельных коммитов HB и разрешённая область Studio чисты. Итоговый срез Core `git status --short`
+
+```text
+ M docs/roadmap/RepaiePlanErrorsTask/README.md
+ M docs/roadmap/RepairPlan/README.md
+ M docs/roadmap/RepairPlan/handoff-core-hb.md
+```
 
 Редактор Core/HB. Старт Core `df58b9c4b52e79a07074d2e23bd4d42d7d534061`, HB `7c48d14b224359b2e81e4039e51665707f9e71e4`, Studio `58d3b4f8d4248c0fe8cc3c6a784f262da8901030` чиста в разрешённой области. Сохраняются правки прошлого прохода и параллельные изменения. Стартовый `git status --short`
 
@@ -217,3 +229,7 @@ HB `5ac03380d89be64209c98ca8fc552a7631e4f531`: пустой `git status --short`
 | A2 | В `RamVariantPipelineChecks.cs` добавлен вызов full-BIR `RamWritebackSchedule.Create` через reflection на synthetic straight-line state/allocation с записью вне latch. Ожидается InvalidDataException. `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --ram-straight-projection` — PASS, exit 0. | Положительная full projection и численные пределы 1024/1025 и 16384/16385 NotRun. Перенос записи в for-iterator не создал физическую запись в latch. Требуется валидный latch-write fixture, Core architecture QA. |
 
 Первый SEM1 compile получил CS0103 из-за отсутствующего using, исправлено перед финальным запуском. Межпроектный контракт и production не изменялись. WinUI не читался, не собирался и не запускался.
+
+## QA · активная проверка A2 и SEM1
+
+Редактор QA. Заняты тестовые fixtures latch write и helper interpreter/HWIR. Межпроектный контракт не меняется, пользовательские изменения сохраняются. Тесты разрешены явным запросом.
