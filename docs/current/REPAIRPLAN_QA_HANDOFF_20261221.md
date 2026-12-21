@@ -315,3 +315,115 @@ The final appended A2 row explicitly says not to create or run tests for `Requir
 | H1/H3/X1 и U3 новые запросы | Адресные проверки race, пределов каталога, staged inputs и transport не запускались. | NotRun. Нужны управляемые точки синхронизации, подтверждённые SDK/generator inputs и Windows fixture. Владелец Studio ToolProviders QA. |
 
 Субагенты подготовили Yosys admission, V2 адресный запуск и A3 hierarchy. Тестовые входы синтетические. Проект WinUI не читался, не собирался и не запускался.
+
+## QA · активная обработка запросов
+
+Заняты A2/Core, U3/Studio и H1/H3/X1/ToolProviders. Тестовые файлы распределены между исполнителями. Действующие пользовательские изменения сохраняются.
+
+## QA · новые адресные проверки · 21.12.2026
+
+Зафиксированы Core HEAD `786a0dd2fef9e45e2b284955489db39fdf743e69` и Studio HEAD `474edeb732518f7a9b7ac661c5b707dea2c18ac1` в начале работы. Production-файлы содержали пользовательские изменения, они сохранены.
+
+| Запрос | Тест, команда и результат | Непроверенные условия |
+|---|---|---|
+| X1 runtime inventory | `tests/CircuitWeave.Studio.ToolProviders.Smoke/RuntimeInventoryBoundsSmoke.cs` проверяет синтетические пути traversal/root/colon/backslash, регистровую коллизию, пустой inventory, длину ±1, отмену и успешную точную длину. Изолированная сборка `& 'C:/Program Files/dotnet/sdk/11.0.101/Roslyn/bincore/csc.exe' "@$env:TEMP/cw-lease-qa/build.rsp"` и `dotnet "$env:TEMP/cw-lease-qa/CircuitWeave.Studio.ToolProviders.Smoke.dll"` — PASS, exit 0. Использованы ранее собранные Release DLL и временный response-файл. Добавлен selector `--runtime-inventory-bounds-smoke`. | File/count/total пределы и доказательство отказа до хеширования остаются NotRun. |
+| A2 shared uses | В `tests/CircuitWeave.P08.Orchestration/SharedUseChecks.cs` добавлена проверка отмены. `dotnet run --project tests/CircuitWeave.P08.Orchestration/CircuitWeave.P08.Orchestration.csproj --no-restore -p:UseSharedCompilation=false -p:EnableSourceLink=false -m:1` — PASS, exit 0. | Суммарная проекция RAM schedule 1024/1025 и ProfileLimitRefused остаются NotRun. Нужен полноценный RAM loop и transaction-state fixture. Владелец Core QA. |
+| A3 Studio hierarchy | `tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/HierarchyCancellationSmoke.cs` проверяет отмену до чтения повреждённого графа. `dotnet build tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke.csproj -c Release --no-restore -p:BuildProjectReferences=false -p:UseSharedCompilation=false -p:EnableSourceLink=false -m:1` и `dotnet run --project tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke.csproj -c Release --no-restore --no-build` — PASS, 141 проверка. | Использованы ранее собранные зависимости. Прямой Core projection и Graph v2 export остаются NotRun. |
+| V2 ToolProviders | `dotnet build tests/CircuitWeave.Studio.ToolProviders.Smoke/CircuitWeave.Studio.ToolProviders.Smoke.csproj -c Release --no-restore -m:1 -nr:false -p:EnableSourceLink=false -p:UseSharedCompilation=false -p:Optimize=false` запущен, компиляция продолжается. | Итог полной сборки на момент записи неизвестен. Сборка началась до добавления нового runtime inventory selector, для него проведён отдельный запуск выше. |
+
+Другие открытые H1/H3/X1, U3 и V2 сценарии перечислены выше в очереди и сохраняют статус NotRun или EvidenceUnavailable согласно требуемым входам. В работе участвовали субагенты Core, Studio и ToolProviders. WinUI не читался, не собирался и не запускался.
+
+## QA · проверка очереди после сборки · 21.12.2026
+
+Сборка `dotnet build tests/CircuitWeave.Studio.ToolProviders.Smoke/CircuitWeave.Studio.ToolProviders.Smoke.csproj -c Release --no-restore -m:1 -nr:false -p:EnableSourceLink=false -p:UseSharedCompilation=false -p:Optimize=false` завершилась PASS, exit 0, 0 предупреждений, 0 ошибок, 8:24. Она началась до добавления selector runtime inventory. Из Studio выполнено `dotnet run --project tests/CircuitWeave.Studio.ToolProviders.Smoke/CircuitWeave.Studio.ToolProviders.Smoke.csproj -c Release --no-restore --no-build -- --openroad-verified-activity-guard-smoke` — PASS, exit 0, синтетические guard и legacy digest. Подтверждение реального Icarus и measured evidence остаётся EvidenceUnavailable.
+
+В очереди остаются новые U3 private-file/v2 и v8, A2 ограничения графа и SEM1 induction helper. Адресные тесты этих новых условий в данном прогоне не запускались, статус NotRun. Нужны fixture оригинальной попытки и управляемые сбои Move для U3, полный RAM schedule fixture для A2, тесты interpreter/lowering для SEM1. Владельцы соответственно Studio/Core QA, Core architecture QA и Core frontend QA. Пользовательские изменения сохранены.
+
+## QA · активная обработка U3, A2 и SEM1
+
+В работе независимые проверки U3 private-file/v2 и v8, A2 ограничений расписания и графа, SEM1 induction helper. Пользовательские изменения сохранены, результаты будут записаны после запусков.
+
+## QA · U3, A2, SEM1 и реестр RepaiePlanErrorsTask
+
+Проверен `docs/roadmap/RepaiePlanErrorsTask/README.md`. Это реестр открытых критериев и зависимостей, а не перечень подтверждённых дефектов. Существующие пользовательские изменения Core и Studio сохранены. Новые тесты в этом проходе не добавлены.
+
+| Критерий | Фактический результат и остаток |
+|---|---|
+| SEM1 | Из Core выполнено `dotnet run --project tests/CircuitWeave.CWINT06.BoundedLoop/CircuitWeave.CWINT06.BoundedLoop.csproj --no-restore -p:UseSharedCompilation=false` — FAIL, exit -532462766, assertion `Program.cs:839`, ожидался отказ HWR0610 для byte N=16 post-loop expression. Это существующий сценарий, он не проверяет запрошенный induction helper с conditional. Причина расхождения не установлена, владелец Core frontend QA. |
+| A2 | Требуемые суммарные 1024/1025 и 16384/16385 остаются NotRun. Existing SharedUseChecks не доказывают границы полного графа. Нужен валидный RAM loop и transaction-state fixture, владелец Core architecture QA. |
+| U3 | Existing HostReceiptV6Smoke содержит часть private-file/v2 и отказов stdout, но Move identity, потерянное подтверждение и проверка HMAC оригинальной попытки остаются NotRun. Требуются управляемый fault injection и fixture ключа исходной попытки, владелец Core/Studio publication QA. |
+| Реестр H1–H3, P1–P2, R1–R2, X1–X2, A3, V1–V3, COST1–COST2 | Дополнительные адресные тесты не созданы и не запущены. Позитивные G1–G5, авторитетные receipts и production baseline требуют внешних входов, перечисленных в реестре. Остальные доступные локальные ветви требуют отдельной реализации тестов. Владельцы указаны в реестре. |
+
+Три субагента и отдельный агент по реестру провели сверку, но новых проверок не представили. Полный пакет не запускался. Studio WinUI не читался, не собирался и не запускался.
+
+## QA · активная обработка CWINT06, U3, A2 и реестра
+
+Проверяются диагностический отказ CWINT06 и доступные синтетические границы U3, A2 и локальных критериев RepairPlan. Рабочие деревья содержат пользовательские изменения, они сохраняются.
+
+## QA · продолжение CWINT06, U3, A2, SEM1 и RepairPlan
+
+Заняты CWINT06/SEM1, Core schedule A2, Studio committed frame U3 и Core applied policy. Параллельные пользовательские изменения сохраняются. Результаты будут внесены после адресных проверок.
+
+## QA · продолжение разбора CWINT06 и новых задач · 21.12.2026
+
+CWINT06: воспроизведено, что `LoopPairReturnExpression16` допускается без диагностики. Production budget — 256 HWIR nodes, N=16 не превышает его. Тест ожидал HWR0610 без измерения фактического размера графа. В тесте ожидание заменено на Admitted и добавлено сравнение с независимым C# oracle на всех 65 536 парах входов. Следующий запуск остановился на отдельном устаревшем подсчёте PopCount8: actual `zext=16, bitcast=40, ashr32_mask5=8, and=8, add=8, trunc=8`, ожидалось `trunc=9`. Это расхождение ещё не разобрано, общий CWINT06 остаётся FAIL/NotRun после последней правки.
+
+U3: в `tests/CircuitWeave.CWINT05.Cli/CommittedFrameChecks.cs` добавлены encoder проверки pins/payload, изменения frame при изменении payload, отказа неверного manifest и oversize. Команда `dotnet run --project tests/CircuitWeave.CWINT05.Cli/CircuitWeave.CWINT05.Cli.csproj --no-restore --no-build -- --committed-frame` — PASS, exit 0. Core HMAC consumer отсутствует, Studio проверка не выполнена. Потерянный Move и подтверждение staging identity остаются NotRun.
+
+P1/P2 в RepaiePlanErrorsTask: `dotnet run --project tests/CircuitWeave.RunPolicy.Smoke/CircuitWeave.RunPolicy.Smoke.csproj --no-restore --no-build -- tests/CircuitWeave.RunPolicy.Smoke/Fixtures` — PASS, exit 0. Existing coverage включает mismatch refusal и LegacyStrict; новых тестов не добавлено.
+
+A2 границы 1024/1025 и 16384/16385 остаются NotRun, необходим полный RAM loop fixture. SEM1 induction helper и SEM2 malformed envelopes текущим проходом не покрыты. Реестр остальных пунктов просмотрен, новых тестов для них не добавлено. Владельцы Core architecture, Core frontend и publication QA.
+
+## QA · уточнение результатов CWINT06, U3 и P1/P2
+
+Предыдущий промежуточный отчёт выше дополнен результатами завершившихся запусков.
+
+| Критерий | Команда и результат | Ограничения |
+|---|---|---|
+| CWINT06 / SEM1 | `dotnet run --project tests/CircuitWeave.CWINT06.BoundedLoop/CircuitWeave.CWINT06.BoundedLoop.csproj --no-restore -p:UseSharedCompilation=false -p:NoWarn=1591` — PASS. Старое ожидание HWR0610 для N=16 было неверным: текущий результат Admitted при бюджете 256 узлов. Добавлено сравнение всех 65 536 пар байтов с независимым C# oracle. Для PopCount8 актуализирован подсчёт trunc с 9 до 8, при сохранении независимой проверки всех 256 входов. | Запрошенные SEM1 induction helper и SEM2 malformed envelopes остаются NotRun. |
+| U3 | `dotnet run --project tests/CircuitWeave.CWINT05.Cli/CircuitWeave.CWINT05.Cli.csproj --no-restore --no-build -- --committed-frame` — PASS. Добавлены проверки кодирования pins, payload и отказа неверного manifest/oversize. `dotnet build tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke.csproj -c Release --no-restore -p:BuildProjectReferences=false -p:UseSharedCompilation=false -p:EnableSourceLink=false -m:1` и `dotnet run --project tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke.csproj -c Release --no-restore --no-build` — PASS, 142 проверки. Добавлена проверка отказа изменённого HMAC на синтетическом ключе. | Studio использует ранее собранные зависимости. Потерянный Move, staging identity и v8 остаются NotRun. |
+| P1/P2 | `dotnet run --project tests/CircuitWeave.RunPolicy.Smoke/CircuitWeave.RunPolicy.Smoke.csproj --no-restore -- tests/CircuitWeave.RunPolicy.Smoke/Fixtures` — PASS. Добавлен отказ несоответствующей caller/session policy до чтения отсутствующего request с сохранением result и publication. | Production authority для разрешённого режима остаётся Blocked согласно реестру. |
+| A2 | Новых тестов не добавлено. | Полные границы 1024/1025 и 16384/16385 остаются NotRun, необходим валидный RAM loop/transaction-state fixture. Владелец Core architecture QA. |
+
+Участники выполняли проверки независимо. Существующие пользовательские изменения production и документации сохранены. WinUI не читался, не собирался и не запускался.
+
+## QA · активная обработка A2, SEM1, SEM2 и U3
+
+Сценарии распределены между Core architecture, Core semantics и publication QA. Синтетические проверки не подменяют независимые свидетельства поставки. Пользовательские изменения сохраняются.
+
+## QA · A2, SEM1, SEM2 и U3 · адресные проверки
+
+| Критерий | Тест и фактический результат | Оставшиеся условия |
+|---|---|---|
+| U3 private-file/v2 | В `tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/CommittedResponseSmoke.cs` добавлен synthetic frame с корректным HMAC после изменения payload, но с исходным digest. Consumer должен отказать. `dotnet build tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke.csproj -c Release --no-restore -p:BuildProjectReferences=false -p:UseSharedCompilation=false -p:EnableSourceLink=false -m:1` и `dotnet run --project tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke.csproj -c Release --no-restore --no-build` — PASS, 143 checks. | Сборка использовала ранее собранные Release зависимости. Move identity, потерянное подтверждение и v8 остаются NotRun. |
+| SEM2 plain checkpoint | `tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CheckpointInvalidJsonChecks.cs` через reflection проверяет действующий `MemoryBoundaryCheckpointCodec.Decode`: malformed JSON сохраняет JsonException как причину InvalidDataException, null/отсутствующие/дублированные/неизвестные поля отказывают, отмена сохраняет OperationCanceledException. `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:UseSharedCompilation=false -p:NoWarn=1591 -- --checkpoint-invalid-json` — PASS, exit 0. | Grouped/snapshot envelopes, содержательно валидные старые схемы, replay и pinned owner отдельно NotRun. Reflection выбран для внутреннего codec и проверяет только границу декодирования. |
+| A2 | Новых тестов и запусков нет. Проверены места ограничений полной проекции `RamWritebackSchedule.cs:598,705,742,820`. | 1024/1025 и 16384/16385 NotRun. Для проверки требуется валидный RAM loop и transaction-state fixture, владелец Core architecture QA. |
+| SEM1 | Новых тестов и запусков нет. | Induction helper for/while и ошибки записи/границы остаются NotRun, владелец Core frontend QA. |
+
+Работа с подзадачами выполнена частично. Субагенты не добавили тестов A2/SEM1/SEM2/U3, указанные выше две проверки добавлены и запущены основным агентом. Изменения production пользователем сохранены. WinUI не читался, не собирался и не запускался.
+
+## QA · продолжение fixtures A2, SEM1, SEM2 и U3
+
+| Критерий | Фактическая проверка | Остаток |
+|---|---|---|
+| SEM2 envelopes | В `tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CheckpointInvalidJsonChecks.cs` расширен synthetic fixture. Через reflection вызывается `ReadCheckpointJson<T>` для `MemoryBirEnvelope`, `GroupedEnvelope`, `SnapshotEnvelope`: malformed JSON, отсутствующие и null поля, дублирующиеся и неизвестные свойства дают InvalidDataException с JsonException, отмена сохраняет OperationCanceledException. `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:UseSharedCompilation=false -p:NoWarn=1591 -- --checkpoint-invalid-json` — PASS, exit 0. | Это проверка внутренней JSON-границы, не полный replay, не content-addressed stage и не подтверждение совместимости старых схем. Эти сценарии и Roslyn owner остаются NotRun. |
+| U3 | Повторено `dotnet build tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke.csproj -c Release --no-restore -p:BuildProjectReferences=false -p:UseSharedCompilation=false -p:EnableSourceLink=false -m:1` и `dotnet run --project tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke.csproj -c Release --no-restore --no-build` — PASS, 143 checks. | Использованы ранее собранные Release зависимости. Новый Move/v8 fixture не создан. Нужен управляемый fault injection в host publication flow, проверка Move identity и v8 остаётся NotRun. Владелец Studio publication QA. |
+| A2 | Новых тестов и запусков нет. | Валидный synthetic RAM loop/IRamTransactionState fixture для полной проекции не построен. 1024/1025 и 16384/16385 остаются NotRun. Владелец Core architecture QA. |
+| SEM1 | Новых тестов и запусков нет. | Induction helper for/while и отрицательные случаи остаются NotRun. Владелец Core frontend QA. |
+
+Субагенты проверили доступные fixtures. U3 smoke повторён субагентом, SEM2 fixture расширен основным агентом. Изменения production пользователем сохранены. WinUI не читался, не собирался и не запускался.
+
+## QA · активная работа над fixtures A2, SEM1, SEM2 и U3
+
+Распределены независимые тестовые границы. Локальные изменения пользователя в Core и Studio сохраняются, результаты и недоступные сценарии будут уточнены после запусков.
+
+## QA · продолжение fixtures и replay
+
+| Критерий | Запуск и фактический результат | Оставшееся |
+|---|---|---|
+| SEM2 | В `tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CheckpointInvalidJsonChecks.cs` добавлен synthetic вложенный JSON с неизвестным полем для каждого из plain/grouped/snapshot envelope на внутренней границе `ReadCheckpointJson<T>`. `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:UseSharedCompilation=false -p:NoWarn=1591 -- --checkpoint-invalid-json` — PASS, exit 0. `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:UseSharedCompilation=false -p:NoWarn=1591 -- --ram-bir-replay` — PASS, exit 0. Existing synthetic replay повторно открывает точный checkpoint, отказывает при другом snapshot без записи и проверяет retained ownership. | Nested тест использует reflection и проверяет JSON-границу. Не доказаны malformed content-addressed stage, неоднозначный owner, старые схемы и полный набор реальных источников. NotRun. |
+| A2 | Новых тестов и запусков нет. Найдена RAM fixture Step в `RamVariantPipelineChecks`, но её state/allocation не переданы в полный вызов `AnalyzeHeaderFusion`. | Границы 1024/1025 и 16384/16385 NotRun. Нужен валидный synthetic IRamTransactionState и согласованный allocation, владелец Core architecture QA. |
+| SEM1 | Новых тестов и запусков нет. | Induction helper for/while с conditional и записью счётчика NotRun. Найдены существующие Roslyn helper/CFG fixtures, но требуемый сценарий не реализован. Владелец Core frontend QA. |
+| U3 | Новых тестов и запусков нет. | Move identity, late claim и v8 остаются NotRun. Нужны управляемые сбои на границе публикации и pinned generation fixture. Владелец Core/Studio publication QA. |
+
+Три субагента исследовали A2/SEM1/U3, новых тестов не представили. SEM2 расширен основным агентом. Работа остаётся частичной, пользовательские изменения сохранены, WinUI не читался, не собирался и не запускался.

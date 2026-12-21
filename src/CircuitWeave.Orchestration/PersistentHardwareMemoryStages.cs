@@ -300,7 +300,9 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
             (CompilerStageGraph Graph, byte[] Payload) Reuse(string address,
                 (CompilerStageGraph Graph, byte[] Payload) entry)
             {
+                ct.ThrowIfCancellationRequested();
                 if (store.RequireRetainedOwnership) store.RecheckAddress(address, ct);
+                ct.ThrowIfCancellationRequested();
                 return entry;
             }
             (CompilerStageGraph Graph, byte[] Payload) OpenSelected(string address) =>
@@ -590,6 +592,10 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
         Interlocked.Add(ref decodedBytes, bytes.Length);
         long start = System.Diagnostics.Stopwatch.GetTimestamp();
         try { return JsonSerializer.Deserialize<T>(bytes, Wire) ?? throw new InvalidDataException("Missing memory stage payload."); }
+        catch (JsonException error)
+        {
+            throw new InvalidDataException("Invalid memory stage payload schema or fields.", error);
+        }
         finally { Interlocked.Add(ref decodeTicks, System.Diagnostics.Stopwatch.GetTimestamp() - start); }
     }
 

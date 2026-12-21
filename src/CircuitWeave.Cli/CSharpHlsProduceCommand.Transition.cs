@@ -141,7 +141,8 @@ public sealed partial class CSharpHlsCompileService
         using IDisposable commitLock = StudioSnapshotPublisher.AcquireCommitLock(Path.GetDirectoryName(path)!);
         CSharpHlsOpenRamVariantsCommand.ValidatePending(path, manifest, token);
         string proposed = Sha(manifest);
-        string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        Guid attemptId = Guid.NewGuid();
+        string temporary = path + "." + attemptId.ToString("N") + ".tmp";
         using var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.ReadWrite,
             PublicationFileIdentity.WriterShare);
         FileStream? witness = null;
@@ -162,10 +163,15 @@ public sealed partial class CSharpHlsCompileService
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
-                if (!ConfirmVariantSetAfterMoveError(path, manifest, proposed, previousSet, error, witness))
+                if (!ConfirmVariantSetInstallation(path, temporary, manifest, proposed, previousSet, attemptId, error,
+                    witness, token))
                     throw;
                 owned = false;
+                return;
             }
+            if (witness is not null)
+                _ = ConfirmVariantSetInstallation(path, temporary, manifest, proposed, previousSet, attemptId, null,
+                    witness, token);
         }
         finally
         {
@@ -174,35 +180,66 @@ public sealed partial class CSharpHlsCompileService
         }
     }
 
-    private static bool ConfirmVariantSetAfterMoveError(string path, byte[] manifest, string proposed,
-        string? previous, Exception moveError, FileStream? witness)
+    private static bool ConfirmVariantSetInstallation(string path, string temporary, byte[] manifest, string proposed,
+        string? previous, Guid attemptId, Exception? moveError, FileStream? witness, CancellationToken caller)
     {
-        using CancellationTokenSource reconciliation = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        bool moveAcknowledged = moveError is null;
+        using var reconciliation = CancellationTokenSource.CreateLinkedTokenSource(
+            moveAcknowledged ? caller : CancellationToken.None);
+        reconciliation.CancelAfter(TimeSpan.FromSeconds(15));
         string? observed = null;
+        bool claiming = false;
         try
         {
             for (int delay = 50; ; delay *= 3)
             {
-                try { return CheckInstalled(); }
-                catch (IOException error) when (delay <= 450 &&
-                    error is not (FileNotFoundException or DirectoryNotFoundException or
-                        EndOfStreamException or PathTooLongException))
+                try { return CheckInstalled(reconciliation.Token); }
+                catch (IOException error) when (RetryableVariantSetRead(error))
                 {
+                    if (delay > 450)
+                    {
+                        if (witness is null || caller.IsCancellationRequested)
+                            throw;
+                        // Spend one additional read on the original proposal while the
+                        // caller still holds both the commit lock and the move witness.
+                        claiming = true;
+                        using var claim = CancellationTokenSource.CreateLinkedTokenSource(reconciliation.Token, caller);
+                        if (claim.Token.WaitHandle.WaitOne(1350))
+                            claim.Token.ThrowIfCancellationRequested();
+                        if (!CheckInstalled(claim.Token))
+                            throw new InvalidDataException("The original RAM set proposal is not installed.", error);
+                        return true;
+                    }
                     if (reconciliation.Token.WaitHandle.WaitOne(delay))
                         reconciliation.Token.ThrowIfCancellationRequested();
                 }
             }
         }
-        catch (FileNotFoundException) when (previous is null && observed is null) { return false; }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
             JsonException or OperationCanceledException or KeyNotFoundException or InvalidOperationException or FormatException or ArgumentException)
         {
-            throw new CompilerPublicationUnconfirmedException(proposed, observed, new AggregateException(moveError, error));
+            throw new CompilerPublicationUnconfirmedException(proposed, observed,
+                moveError is null ? error : new AggregateException(moveError, error))
+            {
+                PublicationAttemptId = attemptId,
+                PredecessorManifestSha256 = previous
+            };
         }
 
-        bool CheckInstalled()
+        static bool RetryableVariantSetRead(IOException error) =>
+            error is not (FileNotFoundException or DirectoryNotFoundException or EndOfStreamException or PathTooLongException);
+
+        bool CheckInstalled(CancellationToken token)
         {
-            byte[] current = CSharpHlsOpenRamVariantsCommand.ReadSetBytes(path, 8 * 1024 * 1024, reconciliation.Token);
+            byte[] current;
+            try
+            {
+                current = CSharpHlsOpenRamVariantsCommand.ReadSetBytes(path, 8 * 1024 * 1024, token);
+            }
+            catch (FileNotFoundException) when (!moveAcknowledged && !claiming && previous is null && observed is null)
+            {
+                return RefuseIfProposalStillPrivate(token);
+            }
             bool alreadyObserved = observed is not null;
             observed = Sha(current);
             if (alreadyObserved && !current.AsSpan().SequenceEqual(manifest))
@@ -211,19 +248,28 @@ public sealed partial class CSharpHlsCompileService
             {
                 using var installed = PublicationFileIdentity.HoldInstalled(witness, path, manifest.Length);
                 // The pointer is only authoritative together with its complete pinned generation.
-                CSharpHlsOpenRamVariantsCommand.ValidatePending(path, current, reconciliation.Token);
-                byte[] confirmed = CSharpHlsOpenRamVariantsCommand.ReadSetBytes(path, 8 * 1024 * 1024, reconciliation.Token);
+                CSharpHlsOpenRamVariantsCommand.ValidatePending(path, current, token);
+                byte[] confirmed = CSharpHlsOpenRamVariantsCommand.ReadSetBytes(path, 8 * 1024 * 1024, token);
                 observed = Sha(confirmed);
-                reconciliation.Token.ThrowIfCancellationRequested();
+                token.ThrowIfCancellationRequested();
                 if (confirmed.AsSpan().SequenceEqual(manifest))
                 {
                     PublicationFileIdentity.HoldInstalled(witness, path, manifest.Length)?.Dispose();
-                    reconciliation.Token.ThrowIfCancellationRequested();
+                    token.ThrowIfCancellationRequested();
                     return true;
                 }
             }
-            else if (previous is not null && observed == previous) return false;
+            else if (!moveAcknowledged && !claiming && previous is not null && observed == previous)
+                return RefuseIfProposalStillPrivate(token);
             throw new InvalidDataException("RAM set pointer differs from the original proposal.");
+        }
+
+        bool RefuseIfProposalStillPrivate(CancellationToken token)
+        {
+            if (witness is null)
+                throw new InvalidDataException("RAM set recovery requires the original proposal handle.");
+            PublicationFileIdentity.RequireProposal(witness, temporary, manifest, token);
+            return false;
         }
     }
 

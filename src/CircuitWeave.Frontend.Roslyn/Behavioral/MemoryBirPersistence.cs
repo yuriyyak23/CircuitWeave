@@ -27,6 +27,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
         MaxDepth = 16,
         AllowDuplicateProperties = false,
         RespectRequiredConstructorParameters = true,
+        RespectNullableAnnotations = true,
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
     };
 
@@ -187,6 +188,23 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
 
     private static bool IsSupportedTemporalUnit(string opcode) => RamAllocationPlan.SupportsTemporalUnit(opcode);
 
+    private static T? ReadCheckpointJson<T>(ReadOnlyMemory<byte> payload, JsonElement? nested, CancellationToken token)
+        where T : class
+    {
+        token.ThrowIfCancellationRequested();
+        try
+        {
+            T? result = nested is { } input ? input.Deserialize<T>(MemoryBirWire) :
+                JsonSerializer.Deserialize<T>(payload.Span, MemoryBirWire);
+            token.ThrowIfCancellationRequested();
+            return result;
+        }
+        catch (JsonException error)
+        {
+            throw new InvalidDataException("Invalid memory checkpoint envelope or fields.", error);
+        }
+    }
+
     private MemoryBirEnvelope ReadMemoryBirEnvelope(HardwareMemoryBirRequest request,
         ReadOnlyMemory<byte> payload, CancellationToken token, out BehavioralFunctionBoundary boundary)
     {
@@ -200,7 +218,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
         {
             if (!IsSnapshotPin(expectedSnapshot))
                 throw new InvalidDataException("A bound replay requires a canonical semantic snapshot digest.");
-            SnapshotEnvelope? snapshot = JsonSerializer.Deserialize<SnapshotEnvelope>(payload.Span, MemoryBirWire);
+            SnapshotEnvelope? snapshot = ReadCheckpointJson<SnapshotEnvelope>(payload, null, token);
             if (snapshot is not { Schema: SnapshotSchema, Input.ValueKind: JsonValueKind.Object } ||
                 snapshot.SemanticSnapshotSha256 != expectedSnapshot)
                 throw new InvalidDataException("Memory checkpoint belongs to a different semantic snapshot.");
@@ -209,8 +227,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
         MemoryBirEnvelope entry;
         if (request.MemoryBackings is { } groups)
         {
-            GroupedEnvelope? grouped = boundInput is { } input ? input.Deserialize<GroupedEnvelope>(MemoryBirWire) :
-                JsonSerializer.Deserialize<GroupedEnvelope>(payload.Span, MemoryBirWire);
+            GroupedEnvelope? grouped = ReadCheckpointJson<GroupedEnvelope>(payload, boundInput, token);
             if (grouped is not { Schema: GroupSchema, Backings.Length: >= 3 and <= 4,
                     Input: { Schema: MemoryBirSchemaV2, MaximumEnabledEdges: not null } } ||
                 !grouped.Backings.SequenceEqual(groups))
@@ -218,8 +235,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
             entry = grouped.Input;
         }
         else
-            entry = (boundInput is { } input ? input.Deserialize<MemoryBirEnvelope>(MemoryBirWire) :
-                JsonSerializer.Deserialize<MemoryBirEnvelope>(payload.Span, MemoryBirWire))
+            entry = ReadCheckpointJson<MemoryBirEnvelope>(payload, boundInput, token)
                 ?? throw new InvalidDataException("Missing memory checkpoint envelope.");
         bool legacyV1 = entry.Schema == MemoryBirSchema;
         bool legacySemantic = entry.Schema == SemanticMemoryBirSchema;
@@ -240,13 +256,13 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
             entry.OrderedInputPorts is not { Length: <= 128 } ||
             entry.OrderedInputPorts.Distinct(StringComparer.Ordinal).Count() != entry.OrderedInputPorts.Length)
             throw new InvalidDataException("Memory materialization checkpoint differs from the pinned source.");
-        boundary = MemoryBoundaryCheckpointCodec.Decode(entry.Boundary);
+        boundary = MemoryBoundaryCheckpointCodec.Decode(entry.Boundary, token);
         if (boundary.MemoryOperations.Any(operation => operation.Origin is not null))
         {
-            RoslynProjectCompilationNode? owner = inputs.CompileSourceNodes(token).SingleOrDefault(node =>
-                node.Compilation.AssemblyName == request.Source.Assembly && node.PinnedTrees.ContainsKey(request.Source.Path));
-            if (owner is null)
-                throw new InvalidDataException("Memory source spans lack their pinned Roslyn owner.");
+            RoslynProjectCompilationNode[] owners = inputs.CompileSourceNodes(token).Where(node =>
+                node.Compilation.AssemblyName == origin.Assembly && node.PinnedTrees.ContainsKey(origin.Path)).Take(2).ToArray();
+            if (owners is not [var owner])
+                throw new InvalidDataException("Memory source spans require exactly one pinned Roslyn owner.");
 
             Dictionary<string, (string Sha256, int Length)> files = new Dictionary<string, (string Sha256, int Length)>(StringComparer.Ordinal);
             foreach (BehavioralMemoryOperation operation in boundary.MemoryOperations)
@@ -256,9 +272,9 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
                     throw new InvalidDataException("Memory source span inventory is incomplete.");
                 if (!files.TryGetValue(span.Path, out (string Sha256, int Length) file))
                 {
-                    Microsoft.CodeAnalysis.SyntaxTree? tree = owner.Compilation.SyntaxTrees.SingleOrDefault(candidate =>
-                        candidate.FilePath.Replace('\\', '/') == span.Path);
-                    if (tree is null || !owner.PinnedTrees.TryGetValue(span.Path, out string? pin) ||
+                    Microsoft.CodeAnalysis.SyntaxTree[] trees = owner.Compilation.SyntaxTrees.Where(candidate =>
+                        candidate.FilePath.Replace('\\', '/') == span.Path).Take(2).ToArray();
+                    if (trees is not [var tree] || !owner.PinnedTrees.TryGetValue(span.Path, out string? pin) ||
                         RoslynHardwareSymbolFingerprint.ComputeSourceDigest(tree) != pin)
                         throw new InvalidDataException("Memory source span refers to an unpinned file.");
                     file = (pin, tree.GetText(token).Length);

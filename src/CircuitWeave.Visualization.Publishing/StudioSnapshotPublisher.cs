@@ -491,7 +491,7 @@ public sealed class StudioSnapshotPublisher(
                 long started = System.Diagnostics.Stopwatch.GetTimestamp();
                 try
                 {
-                    confirmed = await ConfirmPointerAfterMoveErrorAsync(root.FullName, current, previousPointer,
+                    confirmed = await ConfirmPointerAfterMoveErrorAsync(root.FullName, current, proposalPath, previousPointer,
                         currentManifest, currentManifestBytes, receipt.ManifestSha256, error,
                         witness).ConfigureAwait(false);
                 }
@@ -514,6 +514,27 @@ public sealed class StudioSnapshotPublisher(
                 }
                 if (!confirmed) throw;
                 temporaryManifest = null; // The source name no longer belongs to this attempt.
+                return result;
+            }
+            if (witness is not null)
+            {
+                long started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    PublicationFileIdentity.RequireProposal(witness, current, currentManifestBytes, cancellationToken);
+                }
+                catch (Exception error) when (error is IOException or InvalidDataException or
+                    UnauthorizedAccessException or OperationCanceledException)
+                {
+                    var unknown = new CompilerPublicationUnconfirmedException(receipt.ManifestSha256, null, error)
+                    {
+                        PublicationAttemptId = attemptId,
+                        PredecessorManifestSha256 = previousPointer is null ? null : Sha(previousPointer)
+                    };
+                    if (!cancellationToken.IsCancellationRequested && error is IOException read && RetryableRead(read))
+                        attempt.Retain(unknown, started, result, root.FullName, current, currentManifest, currentManifestBytes);
+                    throw unknown;
+                }
             }
             return result;
         }
@@ -536,7 +557,7 @@ public sealed class StudioSnapshotPublisher(
     }
 
     private static async Task<bool> ConfirmPointerAfterMoveErrorAsync(string workspace, string pointer,
-        byte[]? previous, StudioProjectManifest proposed, byte[] proposedBytes, string proposedSha256, Exception moveError,
+        string proposalPath, byte[]? previous, StudioProjectManifest proposed, byte[] proposedBytes, string proposedSha256, Exception moveError,
         FileStream? proposal)
     {
         using CancellationTokenSource reconciliation = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -554,7 +575,6 @@ public sealed class StudioSnapshotPublisher(
                 }
             }
         }
-        catch (FileNotFoundException) when (previous is null && observedSha256 is null) { return false; }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
             JsonException or OperationCanceledException or ArgumentException or InvalidOperationException)
         {
@@ -566,15 +586,23 @@ public sealed class StudioSnapshotPublisher(
 
         async Task<bool> VerifyAttemptAsync()
         {
-            byte[] observed = await StudioCurrentSnapshotIntegrity.ReadManifestAsync(pointer, reconciliation.Token)
-                .ConfigureAwait(false);
+            byte[] observed;
+            try
+            {
+                observed = await StudioCurrentSnapshotIntegrity.ReadManifestAsync(pointer, reconciliation.Token)
+                    .ConfigureAwait(false);
+            }
+            catch (FileNotFoundException) when (previous is null && observedSha256 is null)
+            {
+                return RefuseIfProposalStillPrivate();
+            }
             bool previouslyObserved = observedSha256 is not null;
             observedSha256 = Sha(observed);
             if (previouslyObserved && !observed.AsSpan().SequenceEqual(proposedBytes))
                 throw new InvalidDataException("Publication pointer changed during recovery.");
             if (previous is not null && observed.AsSpan().SequenceEqual(previous))
             {
-                if (!observed.AsSpan().SequenceEqual(proposedBytes)) return false;
+                if (!observed.AsSpan().SequenceEqual(proposedBytes)) return RefuseIfProposalStillPrivate();
                 if (proposal is null)
                     throw new InvalidDataException("The proposed pointer already existed before the interrupted move.");
             }
@@ -586,6 +614,14 @@ public sealed class StudioSnapshotPublisher(
                 observedSha256 = Sha(confirmed);
             }
             throw new InvalidDataException("Publication pointer differs from the original proposal.");
+        }
+
+        bool RefuseIfProposalStillPrivate()
+        {
+            if (proposal is null)
+                throw new InvalidDataException("Publication recovery requires the original proposal handle.");
+            PublicationFileIdentity.RequireProposal(proposal, proposalPath, proposedBytes, reconciliation.Token);
+            return false;
         }
     }
 

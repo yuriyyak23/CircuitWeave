@@ -51,26 +51,21 @@ internal static class CSharpHlsProduceCommand
             using var file = new FileStream(pending, FileMode.CreateNew, FileAccess.ReadWrite,
                 PublicationFileIdentity.WriterShare);
             byte[] mac = HMACSHA256.HashData(secret, frame);
-            file.Write(mac);
-            file.Write(frame);
+            byte[] encoded = new byte[checked(mac.Length + frame.Length)];
+            mac.CopyTo(encoded, 0);
+            frame.CopyTo(encoded, mac.Length);
+            file.Write(encoded);
             file.Flush(flushToDisk: true);
             using FileStream? witness = PublicationFileIdentity.RetainForMove(file);
+            if (witness is null) return false;
+            PublicationFileIdentity.RequireProposal(witness, pending, encoded, CancellationToken.None);
             try { File.Move(pending, ready, overwrite: false); }
             catch (Exception moveError) when (moveError is IOException or UnauthorizedAccessException)
             {
-                // Only a lost acknowledgement of this exact delivery can survive
-                // a subsequent stdout failure. Never promote pending or repeat Move.
-                if (witness is null) return false;
-                int length = checked(mac.Length + frame.Length);
-                using var installed = PublicationFileIdentity.HoldInstalled(witness, ready, length);
-                byte[] observed = new byte[length];
-                witness.Position = 0;
-                witness.ReadExactly(observed);
-                if (witness.ReadByte() != -1 ||
-                    !CryptographicOperations.FixedTimeEquals(mac, observed.AsSpan(0, mac.Length)) ||
-                    !frame.AsSpan().SequenceEqual(observed.AsSpan(mac.Length))) return false;
-                PublicationFileIdentity.HoldInstalled(witness, ready, length)?.Dispose();
+                // A lost acknowledgement permits only checking the original
+                // proposal at the destination, never a second Move.
             }
+            PublicationFileIdentity.RequireProposal(witness, ready, encoded, CancellationToken.None);
             return true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)

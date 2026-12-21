@@ -32,6 +32,14 @@ internal static class SharedUseChecks
         Reject(() => validate(plan, [op with { TypeIdentity = "s8" }], default));
         Reject(() => validate(plan, [op, op], default));
         Reject(() => validate(plan with { Units = [unit, unit] }, [op], default));
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        try
+        {
+            validate(plan, [op], cancelled.Token);
+            throw new Exception("Cancelled shared-use validation completed.");
+        }
+        catch (OperationCanceledException) { }
     }
 }
 

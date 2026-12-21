@@ -355,7 +355,7 @@ public sealed partial class HardwareCompiler
             int interval = RamWritebackSchedule.InitiationInterval(loop, token);
             if (bindSharedSchedule || fullBirSchedule)
             {
-                certificate = RamWritebackSchedule.Create(plan, reference, allocation, interval, token, fullBirSchedule);
+                certificate = RamWritebackSchedule.Create(plan, reference, allocation, interval, token, fullBirSchedule, reportProfileRefusal);
                 RamWritebackSchedule.Verify(plan, reference, allocation, interval, certificate, token, fullBirSchedule);
             }
             else if (bindBirSchedule)
@@ -381,7 +381,7 @@ public sealed partial class HardwareCompiler
                 VerifyWritebackController(loop, lookup, token);
             if (headerFusion != HeaderFusionMode.None)
             {
-                headerFusionSchedule = RamWritebackSchedule.AnalyzeHeaderFusion(plan, reference, allocation, token);
+                headerFusionSchedule = RamWritebackSchedule.AnalyzeHeaderFusion(plan, reference, allocation, token, reportProfileRefusal);
                 verifiedHeaderFusion = RamWritebackSchedule.VerifiedHeaderFusionPlacement.Verify(
                     plan, reference, allocation, headerFusionSchedule, token);
                 if (headerFusion == HeaderFusionMode.Materialize)

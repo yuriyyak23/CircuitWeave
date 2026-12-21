@@ -333,6 +333,30 @@ try
             throw new InvalidOperationException($"The {mode} policy transport must fail closed before reading the request or changing publication state.");
     }
 
+    // A session pin can be valid by itself and still belong to another accepted state.
+    // This exercises the cross-pair authority boundary while checking both last-good files.
+    string engineeringSessionPath = Path.Combine(args[0], "csharp-hls-run-policy-v1-session-engineering.json");
+    using (var capturedError = new StringWriter(System.Globalization.CultureInfo.InvariantCulture))
+    {
+        TextWriter originalError = Console.Error;
+        int exitCode;
+        try
+        {
+            Console.SetError(capturedError);
+            exitCode = await CircuitWeave.Cli.Program.Main([
+                "csharp-hls", "produce", "--request", Path.Combine(transportRoot, "missing-request.json"),
+                "--request-sha256", new string('a', 64), "--workspace", workspace,
+                "--validation-mode", "Prototype", "--run-policy-session", engineeringSessionPath,
+                "--run-policy-result", resultPath]);
+        }
+        finally { Console.SetError(originalError); }
+        if (exitCode != 2 || !capturedError.ToString().Contains("CWHLS2010", StringComparison.Ordinal) ||
+            !File.ReadAllBytes(resultPath).SequenceEqual(priorResultBytes) ||
+            !File.ReadAllBytes(priorPublication).SequenceEqual(priorPublicationBytes) ||
+            Directory.EnumerateFileSystemEntries(workspace).Count() != 1)
+            throw new InvalidOperationException("A mismatched policy authority must refuse without replacing the accepted result or publication.");
+    }
+
     // Every partial policy tuple and every unrecognized mode must fail before request access.
     foreach (string[] incompletePolicyArgs in new[]
     {

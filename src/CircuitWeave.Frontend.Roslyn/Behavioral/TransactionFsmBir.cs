@@ -108,6 +108,14 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
         };
     }
 
+    internal static bool EscapesLocal(ILocalReferenceOperation reference) =>
+        reference.Parent is IArgumentOperation { Parameter.RefKind: not RefKind.None } ||
+        reference.Parent is ISimpleAssignmentOperation { IsRef: true } ||
+        reference.Parent is IVariableInitializerOperation
+            { Parent: IVariableDeclaratorOperation { Symbol.RefKind: not RefKind.None } } ||
+        reference.Parent is IConditionalOperation { IsRef: true } or IAddressOfOperation ||
+        reference.Syntax.Ancestors().Any(node => node is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax);
+
     internal static int SourceLimit(BasicBlock[] blocks, BasicBlock conditionBlock,
         CancellationToken cancellationToken)
     {
@@ -138,6 +146,15 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (branchWrites.Contains(local)) return -1;
+            foreach (BasicBlock block in blocks)
+            foreach (IOperation operation in block.Operations.SelectMany(op => op.DescendantsAndSelf())
+                         .Concat(block.BranchValue?.DescendantsAndSelf() ?? []))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (operation is ILocalReferenceOperation reference &&
+                    SymbolEqualityComparer.Default.Equals(reference.Local, local) && EscapesLocal(reference))
+                    return -1;
+            }
             // A compound update is also a definition, even when the initializer
             // is the only simple assignment in the loop's predecessor graph.
             if (blocks.Any(b => b.Operations.SelectMany(op => op.DescendantsAndSelf()).Any(op =>
@@ -240,8 +257,13 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                     _ => -1
                 };
                 bool IsInitializer(IOperation op) => InitialValue(op) >= 0;
+                if (preheaders.Length != 1 || conditionBlock.Predecessors.Length != preheaders.Length + group.Count())
+                {
+                    refusal = "RAM loop requires one executable preheader and only proved latch edges at the header.";
+                    return null;
+                }
                 if (inductionSymbol is null || inductionSymbol.Type.SpecialType != SpecialType.System_Int32 ||
-                    preheaders.Length != 1 || preheaders[0].Source.Operations.SelectMany(Flatten).Count(IsInitializer) != 1)
+                    preheaders[0].Source.Operations.SelectMany(Flatten).Count(IsInitializer) != 1)
                 { refusal = "Induction local must be an int initialized to a nonnegative constant on its preheader."; return null; }
                 static IEnumerable<IOperation> Flatten(IOperation operation)
                 { yield return operation; foreach (IOperation child in operation.ChildOperations) foreach (IOperation nested in Flatten(child)) yield return nested; }
@@ -249,9 +271,7 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                     .Concat(b.BranchValue is { } branch ? Flatten(branch) : []))
                     .OfType<ILocalReferenceOperation>()
                     .Where(r => SymbolEqualityComparer.Default.Equals(r.Local, inductionSymbol))
-                    .Any(r => r.Parent is IArgumentOperation { Parameter.RefKind: not RefKind.None } ||
-                        r.Parent is ISimpleAssignmentOperation { IsRef: true } ||
-                        r.Syntax.Ancestors().Any(n => n is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax)))
+                    .Any(EscapesLocal))
                 { refusal = "Induction local escapes through a reference or capture."; return null; }
                 bool AtStep(IOperation op) => op.Parent is IExpressionStatementOperation && SignedStride(op, inductionSymbol) != 0;
                 if (blocks.Any(b => b.Operations.SelectMany(Flatten).Any(op =>

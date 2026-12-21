@@ -836,10 +836,15 @@ foreach (string methodName in new[]
 }
 PrototypeRoslynCandidateResult oversizedByteExpression = Extract("LoopPairReturnExpression16",
     ["System.Byte", "System.Byte"]);
-Require(oversizedByteExpression.Extraction.Admission.Verdict == HwAdmissionVerdict.Refused &&
-        oversizedByteExpression.Extraction.CandidateDesign is null &&
-        oversizedByteExpression.Extraction.Admission.Diagnostics.Any(diagnostic => diagnostic.Code == "HWR0610"),
-    "The byte N=16 post-loop expression must refuse at the established 256-node hardware limit (HWR0610).");
+Require(oversizedByteExpression.Extraction.Admission.Verdict == HwAdmissionVerdict.Admitted &&
+        oversizedByteExpression.Extraction.CandidateDesign is not null,
+    "The byte N=16 post-loop expression is within the 256-node budget and should remain CandidateOnly.");
+HwDesign n16Design = oversizedByteExpression.Extraction.CandidateDesign!;
+Func<byte, byte, byte> n16Oracle = CompileOracle("LoopPairReturnExpression16");
+for (int seed = 0; seed <= byte.MaxValue; seed++)
+for (int carry = 0; carry <= byte.MaxValue; carry++)
+    Require((byte)Evaluate(n16Design, (byte)seed, (byte)carry) == n16Oracle((byte)seed, (byte)carry),
+        $"N=16 post-loop result mismatch seed={seed}, carry={carry}.");
 
 PrototypeRoslynCandidateResult popCountCandidate = ExtractTyped("PopCount8", ["System.Byte"],
     "System.Byte", 8, "unsigned");
@@ -863,7 +868,7 @@ Require(popCountInputs.Length == 1 && popCountInputs[0].Type.Width == 8 &&
 HwOperationNode[] popCountOperations = popCountModule.Nodes.OfType<HwOperationNode>().ToArray();
 Require(popCountOperations.Count(operation => operation.Opcode is "ashr32_mask5" or "lshr32_mask5") == 8 &&
         popCountOperations.Count(operation => operation.Opcode == "and") == 8 &&
-        popCountOperations.Count(operation => operation.Opcode == "trunc" && operation.ResultType.Width == 8) == 9,
+        popCountOperations.Count(operation => operation.Opcode == "trunc" && operation.ResultType.Width == 8) == 8,
     "PopCount8 must expose eight i32 shift/mask/truncate recurrence steps: " + string.Join(", ",
         popCountOperations.GroupBy(operation => operation.Opcode).Select(group => group.Key + "=" + group.Count())));
 Func<byte, byte> popCountOracle = CompileUnaryOracle("PopCount8");

@@ -1,5 +1,11 @@
 using CircuitWeave.CWINT06.BehavioralMultiResultPrototype;
 
+if (args is ["--checkpoint-invalid-json"])
+{
+    CheckpointInvalidJsonChecks.Run();
+    return;
+}
+
 if (args is ["--ram-bir-replay"])
 {
     await RamVariantPipelineChecks.Run(replayOnly: true);

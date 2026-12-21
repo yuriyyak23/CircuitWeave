@@ -68,6 +68,7 @@ internal sealed class TransactionHelperFlow
     private static bool ReadOnlyUse(IOperation value) => value.Parent switch
     {
         IBinaryOperation or IUnaryOperation or IConversionOperation or IArrayElementReferenceOperation => true,
+        IConditionalOperation { IsRef: false } => true,
         IArgumentOperation { Parameter.RefKind: RefKind.None } => true,
         ISimpleAssignmentOperation { IsRef: false } assignment => ReferenceEquals(assignment.Value, value),
         IVariableInitializerOperation { Parent: IVariableDeclaratorOperation { Symbol.RefKind: RefKind.None } } => true,

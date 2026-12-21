@@ -24,9 +24,10 @@ internal static class MemoryBoundaryCheckpointCodec
         return bytes;
     }
 
-    internal static BehavioralFunctionBoundary Decode(byte[] bytes)
+    internal static BehavioralFunctionBoundary Decode(byte[] bytes, CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(bytes);
+        token.ThrowIfCancellationRequested();
         if (bytes.Length == 0 || bytes.Length > MaximumBytes)
             throw new InvalidDataException("Behavioral checkpoint has an invalid encoded size.");
         BoundaryDto dto;
@@ -41,15 +42,18 @@ internal static class MemoryBoundaryCheckpointCodec
         }
         if (dto.SchemaVersion is not (SchemaVersion or 2 or 3))
             throw new InvalidDataException($"Unsupported behavioral checkpoint schema version {dto.SchemaVersion}.");
-        byte[] canonical = JsonSerializer.SerializeToUtf8Bytes(dto, JsonOptions);
-        if (!bytes.AsSpan().SequenceEqual(canonical))
-            throw new InvalidDataException("Behavioral checkpoint is not in canonical form.");
         try
         {
-            ValidateCounts(dto);
+            ValidateCounts(dto, token);
+            byte[] canonical = JsonSerializer.SerializeToUtf8Bytes(dto, JsonOptions);
+            token.ThrowIfCancellationRequested();
+            if (!bytes.AsSpan().SequenceEqual(canonical))
+                throw new InvalidDataException("Behavioral checkpoint is not in canonical form.");
             BehavioralFunctionBoundary restored = FromDto(dto);
+            token.ThrowIfCancellationRequested();
             if (!bytes.AsSpan().SequenceEqual(Encode(restored)))
                 throw new InvalidDataException("Behavioral checkpoint does not reproduce its canonical typed BIR.");
+            token.ThrowIfCancellationRequested();
             return restored;
         }
         catch (Exception exception) when (exception is NullReferenceException or ArgumentException or OverflowException)
@@ -75,7 +79,7 @@ internal static class MemoryBoundaryCheckpointCodec
         return options;
     }
 
-    private static void ValidateCounts(BoundaryDto dto)
+    private static void ValidateCounts(BoundaryDto dto, CancellationToken token = default)
     {
         static void Bound(int count)
         {
@@ -89,6 +93,7 @@ internal static class MemoryBoundaryCheckpointCodec
         Bound(dto.MemoryVersionIdentities.Length);
         foreach (OperationDto operation in dto.MemoryOperations)
         {
+            token.ThrowIfCancellationRequested();
             if (dto.SchemaVersion == 3 && operation.Origin is null ||
                 dto.SchemaVersion != 3 && operation.Origin is not null)
                 throw new InvalidDataException("Behavioral memory origin does not match the checkpoint version.");
@@ -104,6 +109,7 @@ internal static class MemoryBoundaryCheckpointCodec
             Bound(block.Instructions.Length); Bound(block.ReturnValues.Length); Defined(block.TerminatorKind);
             foreach (InstructionDto instruction in block.Instructions)
             {
+                token.ThrowIfCancellationRequested();
                 Bound(instruction.Operands.Length); Bound(instruction.RomWords.Length);
                 Defined(instruction.Opcode);
                 if (instruction.ConversionKind.HasValue) Defined(instruction.ConversionKind.Value);

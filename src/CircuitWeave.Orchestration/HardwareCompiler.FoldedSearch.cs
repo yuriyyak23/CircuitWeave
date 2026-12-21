@@ -214,6 +214,10 @@ public sealed partial class HardwareCompiler
                         MappingSha256 = mappingPin, CertifiedInitiationInterval = certificate.InitiationInterval,
                         ParentInitiationInterval = parentII });
                 }
+                catch (RamWritebackProfileLimitException) when (!replayStarted)
+                {
+                    CompleteRow(result with { Disposition = RamFoldedDisposition.ProfileLimitRefused });
+                }
                 catch (RamFoldedNodeBudgetException) when (!replayStarted)
                 {
                     CompleteRow(result with { Disposition = RamFoldedDisposition.NodeBudgetRefused });

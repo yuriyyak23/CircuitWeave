@@ -37,7 +37,7 @@
 | X2 | Частично | Нет доверенного сквозного запуска | Blocked | Blocked | Core и Studio, H3, R1, X1 и G3 → U2, R2 |
 | U1 | Да для open | Loader и last-good | Не подтверждено на новом комплекте | S | Studio, обычное открытие и гонки G4 → U3 |
 | U2 | Частично | Доставка обычных результатов | Нет для X2 | S без SDK | Studio, точный ответ X2 → U3 |
-| U3 | Частично | RAM save, HB reconcile, pinned open и claim | Blocked для HB | S без SDK, C | Studio и HB, G4, U2, R2, применимая P2 и Core receipt → V3 |
+| U3 | Частично | RAM save, HB reconcile, pinned open и claim | Локальный private-file/v2 v8 подключён; защищённая интеграция Blocked | S без SDK, C | Studio и HB: утверждённые DLL/SHA-256, G4 и применимая P2; U2/R2 → V3. Native/race NotRun |
 | SEM1 | Частично | BIR и interpreter | Не подтверждено | C | Core, сопоставление переходов с materializer → SEM2 |
 | SEM2 | Частично | Поддерживаемые схемы snapshot | Не подтверждено | C | Core, подтверждённое подмножество SEM1 и replay → A3 |
 | A1 | Частично | Ограниченный календарь | Не подтверждено для расширения | C | Core, подтверждение legality новых циклов → A2 |
@@ -49,7 +49,7 @@
 | COST1 | Счётчики | Частично | Нет выборки | C, H, S без SDK | Core, HB и Studio, R1/R2 и одинаковые pins, входы, операция и policy → COST2 |
 | COST2 | Нет | Нет | Blocked | NotRun | Владелец измеренной операции, baseline COST1 → повторное измерение |
 
-Native execution и race acceptance остаются NotRun. Для независимых решений, provenance поставки и G5 сохраняется EvidenceUnavailable. [U3](05-workspace.md) теперь удерживает исходное HB proposal и staging до одноразовой сверки в той же сессии. Новый CAS исключён. Следующий шаг — защищённая сборка с утверждёнными DLL и SHA-256 и отдельная проверка G4. Для подтверждённой Core publication при потере обоих потоков подключён private-file/v2 в пределах вызова только для локального профиля v5 с совместимыми Core CLI и launcher (--bind-data-stdin-delivery-v1). Профили v2–v4 используют stderr/v1. Восстановленный ответ использует host receipt v6 для пустого stdout или v7 для строгого префикса private-file/v2 с отдельным digest ответа и проверяемой длиной префикса. Чтение v5 сохранено. После ошибки File.Move на Linux и Windows Core сверяет установленный файл с открытым дескриптором исходной попытки до и после проверки CAS. В пределах исходного вызова после временного отказа чтения PublicationAttempt удерживает подготовленный результат и блокировку для одной завершающей сверки без повторного Move. Подробности и границы приёма в [фазе U3](05-workspace.md). При явном Core CommitUnknown UIv2 удерживает последнюю неопределённую попытку в текущем контексте для одноразовой диагностики. Без подтверждённого receipt приём запрещён. Статус G3/G4 не изменён.
+Native execution и race acceptance остаются NotRun. Для независимых решений, provenance поставки и G5 сохраняется EvidenceUnavailable. [U3](05-workspace.md) удерживает исходное HB proposal и staging до одноразовой сверки в той же сессии; повторный CAS исключён. Защищённая сборка с утверждёнными DLL и SHA-256 и отдельная проверка G4 остаются недоступны. Core private-file/v2 в локальном профиле и Studio receipt v5–v8 обеспечивают доставку и сверку результата одной исходной попытки: v6 поддерживает пустой stdout, v7 — строгий префикс, v8 — подтверждённый ответ при ограниченном nonzero exit с пустым stderr и проверкой inventory. Профили v2–v4 используют stderr/v1; чтение v5–v7 сохранено. Core после ошибки Move сверяет установленный файл с дескриптором исходной попытки; при временном отказе чтения удерживает результат и блокировку для одной сверки без повторного Move. UIv2 удерживает CommitUnknown в текущем контексте для одноразовой диагностики. Отказ Core и отмена сохраняют fail-closed. Подробности ограничений приёма в [фазе U3](05-workspace.md). Статус G3/G4 не изменён.
 
 Цель — возобновлять компиляцию по одобренным входам, публиковать выбранный результат без потери identity и сравнивать реализации одного BIR по проверяемым данным. [Аудит от 20.12.2026](../CircuitWeave_4_RU.md) описывает исходную точку. Исторический срез ниже сохранён для трассировки. Текущее состояние исполнения приведено далее.
 
@@ -93,7 +93,7 @@ dotnet build src/CircuitWeave.Studio.ToolProviders/CircuitWeave.Studio.ToolProvi
 dotnet build src/CircuitWeave.Studio.UIv2/CircuitWeave.Studio.UIv2.csproj -c Release --no-restore -p:Platform=x64 -r win-x64
 ~~~
 
-При возобновлении с V2 пользователь разрешил тесты, smoke checks и симуляции только субагентам при параллельной работе над production-кодом. Главный исполнитель выполняет статическую сверку и выборочные production-сборки с `--no-restore`. Внешние receipts остаются самостоятельными условиями приёмки. Проект CircuitWeave.Studio.WinUI полностью исключён. В HybridCPU разрешена область HardwareBridge, зависимости Companion перечислены в [H2](01-capture.md#h2).
+В текущей сессии выполняются статическая сверка и выборочные production-сборки с `--no-restore`. Тесты, smoke checks и симуляции ведёт отдельная QA-сессия. Запросы для неё фиксируются в [TEST_TODO.md](../../TEST_TODO.md). Внешние receipts остаются самостоятельными условиями приёмки. Проект CircuitWeave.Studio.WinUI полностью исключён. В HybridCPU разрешена область HardwareBridge, зависимости Companion перечислены в [H2](01-capture.md#h2).
 
 ### Повторная сверка V2
 
@@ -247,3 +247,17 @@ dotnet build src/CircuitWeave.Studio.UIv2/CircuitWeave.Studio.UIv2.csproj -c Rel
 **H3/X1 · Studio.** [Проверка всех узлов generator evidence](01-capture.md) выполняется до согласования и запуска. [Раздельная передача snapshot](04-host.md) сохраняет исходный pin запроса и проверяет оба файла до вызова Core. Локальные Release-сборки подтверждены. Независимые G1–G3 и приёмка native execution остаются открытыми.
 
 **H3/X1 · запросы генераторов.** Подключена передача generator-request-pins/v1 для bind-companion, request-from-capture и produce. [Фаза 01](01-capture.md) фиксирует минимальный комплект и ограничения. До утверждения обновлённого driver и runtime pins запуск не подтверждён.
+
+## Последующие локальные интеграции · 21.12.2026
+
+Последний наблюдавшийся HEAD Core 786a0dd2fef9e45e2b284955489db39fdf743e69 с изменениями CLI, Orchestration и документации, Studio 474edeb732518f7a9b7ac661c5b707dea2c18ac1, HB c04b4ed114ba175d3e79ca4be13e06246a327f61. Текущие отдельные QA edits сохранены. Детали конфигураций приведены в фазах.
+
+| Маршрут | Implemented | ProductionConnected | CrossProjectIntegrated | BuildConfirmed |
+|---|---|---|---|---|
+| [H1/H3 и X1](04-host.md), staged input и runtime inventory | Да | Да | Для локального host | S |
+| [A2](07-architecture.md), ProfileLimitRefused для ветвлений и суммарного календаря | Да | Да | Прежний формат outcome | Orchestration, CLI Release |
+| [A3](07-architecture.md), matching Clock/Reset | Да | Да | Graph v2 | Export Release |
+| [U3](05-workspace.md), verified file delivery и v8 same-session reconciliation | Да | Да | Локально v2/v5–v8; защищённая интеграция Blocked | CLI Release, Integration, ToolProviders, UIv2 x64 win-x64 |
+| [HB legacy](01-capture.md), обычное решение без внешних Core проектов | Да | Да | Только default portable | HWIR, Capture, Companion, Compiler Debug |
+
+Это срез отдельных маршрутов. Защищённые комплекты, G1–G5, фактическое исполнение, race acceptance и COST1 measured baseline требуют указанных в фазах входов и независимой проверки. Native execution и race acceptance NotRun. U3 v8 ограничивает admission подтверждённым receipt при перечисленных в фазе 05 process outcomes; отмена и усечение сохраняют отказ.

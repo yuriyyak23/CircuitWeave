@@ -51,6 +51,7 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
         // Conditional expressions require branch-local state even when calls occur inside operands.
         if (op is IConditionalOperation { WhenTrue: { } yes, WhenFalse: { } no } conditional)
         {
+            if (conditional.IsRef) throw Invalid();
             string condition = lower(conditional.Condition);
             string[] before = fields.ToArray();
             string left = OnPath(condition, true, conditional, () => lower(yes));

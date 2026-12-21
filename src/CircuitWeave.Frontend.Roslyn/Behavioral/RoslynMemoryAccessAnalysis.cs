@@ -123,17 +123,16 @@ public sealed partial class BoundedRoslynHardwareFrontend
             Behavioral.TransactionFsmBir.Comparison(header.BranchValue) is not { Counter: ILocalReferenceOperation counter } roles ||
             !SymbolEqualityComparer.Default.Equals(counter.Local, local)) return false;
         ControlFlowBranch[] pre = header.Predecessors.Where(p => !edges.Any(e => e.From == p.Source)).ToArray();
-        if (pre is not [var predecessor]) return false;
+        if (pre is not [var predecessor] || predecessor.Source.Kind != BasicBlockKind.Block ||
+            header.Predecessors.Length != edges.Length + 1) return false;
         bool Same(IOperation op) => op is ILocalReferenceOperation r &&
             SymbolEqualityComparer.Default.Equals(r.Local, local);
         foreach (IOperation? reference in blocks.SelectMany(b => b.Operations.SelectMany(Walk)
             .Concat(b.BranchValue is { } branch ? Walk(branch) : [])).Where(Same))
         {
-            // Ref arguments, captures and ref assignments can mutate the counter
-            // outside the two explicit definitions checked below.
-            if (reference.Syntax.Ancestors().Any(node => node is Microsoft.CodeAnalysis.CSharp.Syntax.AnonymousFunctionExpressionSyntax or Microsoft.CodeAnalysis.CSharp.Syntax.LocalFunctionStatementSyntax) ||
-                reference.Parent is IArgumentOperation { Parameter.RefKind: not RefKind.None } ||
-                reference.Parent is ISimpleAssignmentOperation { IsRef: true }) return false;
+            token.ThrowIfCancellationRequested();
+            if (reference is ILocalReferenceOperation localReference &&
+                TransactionFsmBir.EscapesLocal(localReference)) return false;
         }
         (BasicBlock Block, IOperation Op)[] writes = blocks.SelectMany(b => b.Operations.SelectMany(Walk).Where(op =>
             op is IAssignmentOperation a && Same(a.Target) ||
@@ -204,6 +203,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
         int stride = Behavioral.TransactionFsmBir.SignedStride(step.Op, local);
         if ((stride < 0) != roles.Descending) return false;
         int limit = Behavioral.TransactionFsmBir.SourceLimit(blocks, header, token);
+        if (limit < 0) return false;
         RamInductionRange range = RamInductionRange.FromComparison(Initial(initial.Op), stride, limit, roles.Inclusive);
         if (range.Trips(blocks.Length) == 0) return false;
         extent = range.RequiredElements(blocks.Length);

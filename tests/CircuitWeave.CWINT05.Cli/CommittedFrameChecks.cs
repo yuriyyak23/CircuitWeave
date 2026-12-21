@@ -23,6 +23,17 @@ internal static class CommittedFrameChecks
             throw new InvalidOperationException("Invalid or oversized frame was accepted.");
         var frame = (byte[]?)encode.Invoke(null, [Challenge, Request, Manifest, Payload]);
         if (frame is null) throw new InvalidOperationException("Valid frame was rejected.");
+        string text = Encoding.ASCII.GetString(frame);
+        if (!text.StartsWith($"CW-COMMITTED/1 {Challenge} {Request} {Manifest} ", StringComparison.Ordinal) ||
+            !text.EndsWith(Payload + "\n", StringComparison.Ordinal))
+            throw new InvalidOperationException("Committed frame pins or payload differ from the encoded response.");
+        byte[] changedPayload = Encoding.UTF8.GetBytes("{\"status\":\"Refused\"}");
+        byte[] changed = (byte[])encode.Invoke(null, [Challenge, Request, Manifest, Encoding.UTF8.GetString(changedPayload)])!;
+        if (frame.AsSpan().SequenceEqual(changed))
+            throw new InvalidOperationException("Changed payload retained the original committed frame digest.");
+        if (encode.Invoke(null, [Challenge, Request, new string('z', 64), Payload]) is not null ||
+            encode.Invoke(null, [Challenge, Request, Manifest, new string('x', 512 * 1024)]) is not null)
+            throw new InvalidOperationException("Invalid manifest or oversized payload was accepted.");
         type.GetMethod("MirrorCommittedResponse", BindingFlags.NonPublic | BindingFlags.Static)!.Invoke(null, [frame]);
     }
 

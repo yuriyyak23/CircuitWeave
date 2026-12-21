@@ -89,9 +89,16 @@ public sealed class CompilerStageStore
         HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);
         int count = 0;
         long bytes = 0;
-        foreach (string pin in pins)
+        token.ThrowIfCancellationRequested();
+        using IEnumerator<string> enumerator = pins.GetEnumerator();
+        while (true)
         {
             token.ThrowIfCancellationRequested();
+            bool hasNext = enumerator.MoveNext();
+            token.ThrowIfCancellationRequested();
+            if (!hasNext) yield break;
+
+            string pin = enumerator.Current;
             if (++count > MaximumEntries)
                 throw new InvalidDataException("Workspace checkpoint discovery budget exceeded.");
             if (!seen.Add(pin)) throw new InvalidDataException("Duplicate workspace checkpoint.");
@@ -114,6 +121,7 @@ public sealed class CompilerStageStore
             if (!matches && HasPrefixIndex)
                 throw new InvalidDataException("Indexed checkpoint differs from the requested compiler stage prefix.");
             if (!matches) Interlocked.Increment(ref prefixMisses);
+            token.ThrowIfCancellationRequested();
             if (matches && keys[^1].Step <= terminal)
                 yield return (pin, entry.Graph, entry.Payload);
         }
@@ -265,6 +273,7 @@ public sealed class CompilerStageStore
         // as a retained checkpoint without an authoritative read-back.
         token.ThrowIfCancellationRequested();
         byte[]? retained = openRetained?.Invoke(digest, token);
+        token.ThrowIfCancellationRequested();
         if (retained is null || !bytes.AsSpan().SequenceEqual(retained))
             throw new InvalidDataException("Workspace did not retain the exact compiler stage manifest.");
         Interlocked.Increment(ref retainedReads);
@@ -272,6 +281,10 @@ public sealed class CompilerStageStore
     }
 
     /// <summary>Evict only local cache entries whose retained copy is readable and byte-identical.</summary>
+    /// <param name="withRetained">Invokes the callback once, synchronously, under
+    /// authoritative ownership of the exact checkpoint. Returns false only if no
+    /// callback was invoked. The callback completes the eviction under that ownership.</param>
+    /// <param name="token">Cancellation token for the collection.</param>
     public void CollectRetainedCopies(Func<string, Action<byte[]>, CancellationToken, bool> withRetained,
         CancellationToken token = default)
     {
@@ -316,9 +329,16 @@ public sealed class CompilerStageStore
                             if (Environment.CurrentManagedThreadId != ownerThread || !active || invoked)
                                 throw new InvalidOperationException("Retained callback must run once synchronously.");
                             invoked = true;
+                            token.ThrowIfCancellationRequested();
                             if (retained is not { Length: > 0 and <= MaximumEntryBytes })
                                 throw new InvalidDataException("Retained checkpoint exceeds the stage entry budget.");
-                            byte[] local = Read(file.FullName, token);
+                            byte[] local;
+                            try { local = Read(file.FullName, token); }
+                            catch (FileNotFoundException)
+                            {
+                                token.ThrowIfCancellationRequested();
+                                return; // A concurrent collector already removed the local copy.
+                            }
                             examined++;
                             examinedBytes += local.LongLength;
                             if (Convert.ToHexStringLower(HashBytes(retained, token)) != digest ||
@@ -329,10 +349,12 @@ public sealed class CompilerStageStore
                             removed++;
                             removedBytes += local.LongLength;
                         }, token);
+                        token.ThrowIfCancellationRequested();
                     }
                     finally { active = false; }
                 }
             }
+            token.ThrowIfCancellationRequested();
             outcome = CompilerStageOperationOutcome.Completed;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -379,7 +401,8 @@ public sealed class CompilerStageStore
         long readStart = System.Diagnostics.Stopwatch.GetTimestamp();
         byte[]? bytes = null;
         try { bytes = Read(path, token); }
-        catch (FileNotFoundException) when (openRetained is not null) { }
+        catch (IOException error) when (openRetained is not null &&
+            error is FileNotFoundException or DirectoryNotFoundException) { }
         long readEnd = System.Diagnostics.Stopwatch.GetTimestamp();
         readDurationTicks = readEnd - readStart;
         localBytes = bytes?.Length ?? 0;
@@ -400,11 +423,11 @@ public sealed class CompilerStageStore
             long retainedReadStart = System.Diagnostics.Stopwatch.GetTimestamp();
             byte[]? retained = openRetained?.Invoke(manifestSha256, token);
             long retainedReadEnd = System.Diagnostics.Stopwatch.GetTimestamp();
+            token.ThrowIfCancellationRequested();
             if (openRetained is not null)
                 readDurationTicks += retainedReadEnd - retainedReadStart;
             if (retained is null)
             {
-                token.ThrowIfCancellationRequested();
                 if (RequireRetainedOwnership)
                     throw new InvalidDataException("Checkpoint is not retained by the current workspace project.");
                 if (bytes is null)
@@ -413,7 +436,6 @@ public sealed class CompilerStageStore
             }
             if (retained.Length is < 1 or > MaximumEntryBytes)
                 throw new InvalidDataException("Retained checkpoint exceeds the stage entry budget.");
-            token.ThrowIfCancellationRequested();
             retainedBytes = retained.Length;
             if (validAddress)
             {
@@ -470,7 +492,12 @@ public sealed class CompilerStageStore
         {
             byte[] bytes = ReadVerifiedManifest(manifestSha256, token, out long validationStart, out long addressValidationTicks,
                 out local, out retained, out read);
-            Entry? entry = JsonSerializer.Deserialize<Entry>(bytes, Options);
+            Entry? entry;
+            try { entry = JsonSerializer.Deserialize<Entry>(bytes, Options); }
+            catch (JsonException error)
+            {
+                throw new InvalidDataException("Invalid compiler stage manifest schema or fields.", error);
+            }
             token.ThrowIfCancellationRequested();
             if (entry is not { Schema: Schema, Graph.Keys.IsDefaultOrEmpty: false } || entry.Payload is null ||
                 !StringComparer.Ordinal.Equals(entry.PayloadSha256,
@@ -533,15 +560,22 @@ public sealed class CompilerStageStore
         if (File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))
             throw new InvalidDataException("Linked compiler stage entry.");
         using FileStream input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        if (input.Length is < 1 or > MaximumEntryBytes)
+        long length = input.Length;
+        if (length is < 1 or > MaximumEntryBytes)
             throw new InvalidDataException("Compiler stage entry is outside its byte budget.");
-        byte[] bytes = new byte[(int)input.Length];
+        byte[] bytes = new byte[checked((int)length)];
         for (int offset = 0; offset < bytes.Length; offset += 65536)
         {
             token.ThrowIfCancellationRequested();
-            input.ReadExactly(bytes.AsSpan(offset, Math.Min(65536, bytes.Length - offset)));
+            try { input.ReadExactly(bytes.AsSpan(offset, Math.Min(65536, bytes.Length - offset))); }
+            catch (EndOfStreamException error)
+            {
+                token.ThrowIfCancellationRequested();
+                throw new InvalidDataException("Compiler stage entry shrank during read.", error);
+            }
         }
-        if (input.ReadByte() != -1) throw new InvalidDataException("Compiler stage entry changed during read.");
+        if (input.ReadByte() != -1 || input.Length != length)
+            throw new InvalidDataException("Compiler stage entry changed during read.");
         token.ThrowIfCancellationRequested();
         return bytes;
     }

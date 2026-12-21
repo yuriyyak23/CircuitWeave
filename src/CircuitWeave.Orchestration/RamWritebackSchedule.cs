@@ -13,6 +13,8 @@ public sealed record RamWritebackScheduleCertificate(string PlanSha256, int Init
     public int RecurrenceMinimumII { get; init; } = 2;
 }
 
+internal sealed class RamWritebackProfileLimitException(string message) : InvalidOperationException(message);
+
 /// <summary>Refusal to schedule the placement required by the RAM materializer.</summary>
 public sealed class RamWritebackScheduleRefusedException : InvalidOperationException
 {
@@ -155,19 +157,22 @@ internal static class RamWritebackSchedule
     // v3 additionally binds the actual combinational shared-unit allocation.
     // The v2 entry points continue to project the original bank-only problem.
     internal static RamWritebackScheduleCertificate Create(RamWritebackPlan plan, IRamTransactionState reference,
-        RamAllocationPlan allocation, int initiationInterval, CancellationToken token, bool fullBirSchedule = false)
+        RamAllocationPlan allocation, int initiationInterval, CancellationToken token, bool fullBirSchedule = false,
+        bool reportProfileRefusal = false)
     {
         ArgumentNullException.ThrowIfNull(allocation);
-        (string PlanPin, ScheduleProblemInput Problem, Dictionary<string, ResourceDescriptor> Descriptors, ImmutableArray<ScheduleAssignment> Assignments) projection = Project(plan, reference, initiationInterval, token, allocation, fullBirSchedule);
+        (string PlanPin, ScheduleProblemInput Problem, Dictionary<string, ResourceDescriptor> Descriptors, ImmutableArray<ScheduleAssignment> Assignments) projection = Project(plan, reference, initiationInterval, token, allocation, fullBirSchedule,
+            reportProfileRefusal: reportProfileRefusal);
         return CreateCertificate(projection, initiationInterval, token, fullBirSchedule);
     }
 
     internal static RamWritebackScheduleCertificate AnalyzeHeaderFusion(RamWritebackPlan plan,
-        IRamTransactionState reference, RamAllocationPlan allocation, CancellationToken token)
+        IRamTransactionState reference, RamAllocationPlan allocation, CancellationToken token,
+        bool reportProfileRefusal = false)
     {
         int interval = InitiationInterval(reference.LoopBound, token) - 1;
         (string PlanPin, ScheduleProblemInput Problem, Dictionary<string, ResourceDescriptor> Descriptors, ImmutableArray<ScheduleAssignment> Assignments) projection = Project(plan, reference, interval, token, allocation,
-            fullBirSchedule: true, foldHeader: true);
+            fullBirSchedule: true, foldHeader: true, reportProfileRefusal: reportProfileRefusal);
         return CreateCertificate(projection, interval, token, fullBirSchedule: true);
     }
 
@@ -324,9 +329,11 @@ internal static class RamWritebackSchedule
         Dictionary<string, ResourceDescriptor> Descriptors, ImmutableArray<ScheduleAssignment> Assignments)
         Project(RamWritebackPlan plan, IRamTransactionState reference, int ii, CancellationToken token,
         RamAllocationPlan? allocation = null, bool fullBirSchedule = false, bool foldHeader = false,
-        FoldedControl? foldedControl = null)
+        FoldedControl? foldedControl = null, bool reportProfileRefusal = false)
     {
         token.ThrowIfCancellationRequested();
+        Exception ProfileLimit(string message) => reportProfileRefusal
+            ? new RamWritebackProfileLimitException(message) : new InvalidDataException(message);
         RamLoopBound loop = foldedControl?.Loop ?? reference.LoopBound;
         ImmutableArray<RamBankLayout> banks = reference.BankLayouts;
         RamMemorySsaView? memory = reference.MemorySsa;
@@ -585,10 +592,11 @@ internal static class RamWritebackSchedule
                 RamPhaseOperation[] periodic = phaseOperations.Where(operation => offsets.ContainsKey(phaseByNumber[operation.Phase].Block))
                     .OrderBy(operation => foldHeader && operation.Phase == plan.HeaderPhase
                         ? -1 : offsets[phaseByNumber[operation.Phase].Block]).ThenBy(operation => operation.Order).ToArray();
-                if (periodic.Length == 0 || operations.Count + orderedPhases.Length + periodic.Length > 1024 ||
-                    periodic.Any(operation => operation.Order < 0 || operation.InputOrders.IsDefault ||
-                        string.IsNullOrWhiteSpace(operation.Opcode)))
-                    throw new InvalidDataException("Full BIR writeback exceeds the periodic operation bound.");
+                if (periodic.Length == 0 || periodic.Any(operation => operation.Order < 0 ||
+                    operation.InputOrders.IsDefault || string.IsNullOrWhiteSpace(operation.Opcode)))
+                    throw new InvalidDataException("Invalid periodic BIR operation inventory.");
+                if (operations.Count + orderedPhases.Length + periodic.Length > 1024)
+                    throw ProfileLimit("Full BIR writeback exceeds the periodic operation bound.");
 
                 string PhaseId(int phase) => FormattableString.Invariant($"phase:{phase}");
                 string BirId(int phase, int order) => FormattableString.Invariant($"bir:{phase}:{order}");
@@ -687,13 +695,15 @@ internal static class RamWritebackSchedule
                     else if (operation.IsWrite || accessRows.ContainsKey((phase, operation.Order)))
                         throw new InvalidDataException("Full BIR writeback has an unbound memory operation.");
                     if (edges.Count > 16384)
-                        throw new InvalidDataException("Full BIR writeback exceeds the periodic dependence bound.");
+                        throw ProfileLimit("Full BIR writeback exceeds the periodic dependence bound.");
                 }
                 if (accessRows.Count != 0 || usedSharedResults.Count != producers.Count)
                     throw new InvalidDataException("Full BIR writeback omits a memory effect or shared-unit issue.");
                 ImmutableArray<RamPhaseTransfer> phaseTransfers = foldedControl?.Transfers ?? reference.GetPhaseTransfers(token);
-                if (phaseTransfers.IsDefault || phaseTransfers.Length > 16384)
-                    throw new InvalidDataException("Full BIR writeback exceeds the phase transfer bound.");
+                if (phaseTransfers.IsDefault)
+                    throw new InvalidDataException("Full BIR writeback lacks checked phase transfers.");
+                if (phaseTransfers.Length > 16384)
+                    throw ProfileLimit("Full BIR writeback exceeds the phase transfer bound.");
                 HashSet<(int Producer, int Consumer, string Argument)> transferIds = new HashSet<(int Producer, int Consumer, string Argument)>();
                 HashSet<ScheduleDependence> valueEdges = new HashSet<ScheduleDependence>();
                 Dictionary<(int Phase, int Order), RamPhaseOperation> periodicOperations = periodic.ToDictionary(operation => (operation.Phase, operation.Order));
@@ -730,11 +740,13 @@ internal static class RamWritebackSchedule
                         next.Distance, ScheduleDependenceKind.Value);
                     if (valueEdges.Add(valueEdge)) edges.Add(valueEdge);
                     if (edges.Count > 16384)
-                        throw new InvalidDataException("Full BIR writeback exceeds the periodic dependence bound.");
+                        throw ProfileLimit("Full BIR writeback exceeds the periodic dependence bound.");
                 }
                 ImmutableArray<RamPhaseBranch> branches = foldedControl?.Branches ?? reference.GetPhaseBranches(token);
-                if (branches.IsDefaultOrEmpty || branches.Length > 32)
+                if (branches.IsDefaultOrEmpty)
                     throw new InvalidDataException("Full BIR writeback lacks checked branch identity.");
+                if (branches.Length > 32)
+                    throw ProfileLimit("Full BIR writeback exceeds the branch inventory bound.");
                 HashSet<int> branchPhases = new HashSet<int>();
                 int periodicBranches = 0;
                 foreach (RamPhaseBranch? branch in branches)
@@ -806,7 +818,7 @@ internal static class RamWritebackSchedule
                 problemIdentity = "ram-writeback:" + fullPin;
             }
             if (operations.Count > 1024 || resources.Count > 128 || edges.Count > 16384)
-                throw new InvalidDataException("Writeback exceeds the schedule verifier bounds.");
+                throw ProfileLimit("Writeback exceeds the schedule verifier bounds.");
             if (!fullBirSchedule)
             {
                 string sharedPin = CompilerStageGraph.Hash("circuitweave.ram-writeback-shared-bir/v3",
