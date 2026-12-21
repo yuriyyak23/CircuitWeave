@@ -814,3 +814,14 @@ Core HEAD при начале `6d669bab84993c283474cd5a6f3b6bbaa16b0bec`. Пол
 Три субагента подготовили и проверили независимые области. Production-код не изменялся, пользовательские изменения сохранены, WinUI не читался, не собирался и не запускался.
 
 **U3 · pipe-v3, QA NotRun.** С утверждёнными Core и launcher pins сорвать файловую доставку после подтверждённого live claim при отсутствии обоих receipt entries. Проверить один stderr receipt, пустой stdout, exit 2, неизменность CAS, штатный допуск после manifest/inventory, reopen v9 и чтение v5–v8. Отдельно проверить отказ разрешения после READY, несовпадение ID, усечение frame, превышение общего бюджета и конфликтующий файл. Для отказов проверить last-good и отсутствие повторного CAS.
+
+## QA · A2 и SEM1, дополнительная проверка
+
+Редактор QA. Core HEAD `6d669bab84993c283474cd5a6f3b6bbaa16b0bec`. Пользовательские изменения сохранены.
+
+| Критерий | Результат | Остаток |
+|---|---|---|
+| SEM1 | В `tests/CircuitWeave.CWINT06.BehavioralMultiResultPrototype/RoslynMemoryAccessAnalysisChecks.cs` добавлен synthetic `while` с условным чтением `memory[i]`; прямой reflection-вызов `TryInductionExtent` возвращает extent 4. `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --memory-access-analysis` — PASS, exit 0. Промежуточный вариант fixture с ошибкой области видимости и ожиданием отказа после цикла был исправлен до финального прогона. | Это локальная CFG проверка, она не подтверждает сквозной helper-вызов через interpreter и lowering. Эти сценарии и оставшиеся отказные случаи — NotRun, владелец Core frontend QA. |
+| A2 | Новых тестов и запусков нет. Существующий BIR/state/allocation fixture имеет branched loop и получает отказ `Writeback requires a straight-line loop body` до полной проекции. | Нужен валидный straight-line state с согласованным allocation и header/latch plan. Положительная проекция и границы 1024/1025 и 16384/16385 — NotRun, владелец Core architecture QA. |
+
+Тесты в этой сессии разрешены прямым запросом пользователя. Межпроектный контракт и production-код не менялись. WinUI не читался, не собирался и не запускался.

@@ -145,6 +145,8 @@ public static class HwirStudioHierarchyProjection
                     foreach ((string? pin, string? local) in child.PortConnections.OrderBy(pair => pair.Key, StringComparer.Ordinal))
                     {
                         token.ThrowIfCancellationRequested();
+                        if (!types.ContainsKey(local))
+                            throw Invalid("External instance connection requires a typed parent signal.");
                         ports.Add(new(path, childPath, pin, Signal(local), "ExternalContractUnavailable",
                             null, null, null, null, null));
                         CheckRows();

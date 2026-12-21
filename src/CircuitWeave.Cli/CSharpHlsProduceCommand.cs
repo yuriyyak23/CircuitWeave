@@ -98,7 +98,8 @@ internal static class CSharpHlsProduceCommand
                 {
                     if (!DeliveryEntryAbsent(ready)) return false;
                     PublicationFileIdentity.RequireProposal(witness, pending, encoded, CancellationToken.None);
-                    return DeliveryEntryAbsent(ready);
+                    // The original file is still pending. Delivery has not completed.
+                    return false;
                 }
             }
             try

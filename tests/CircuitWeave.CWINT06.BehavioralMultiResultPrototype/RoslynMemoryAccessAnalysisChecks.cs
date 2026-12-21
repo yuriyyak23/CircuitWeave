@@ -171,6 +171,8 @@ internal static class RoslynMemoryAccessAnalysisChecks
             "Bounded while-loop helper probe did not preserve the exact extent.");
         Require(Probe("for (int i = 0; i < 4; i++) { if (i == 2) { var x = memory[i]; } }") is (true, 4),
             "Conditional access inside a bounded loop did not retain the loop extent.");
+        Require(Probe("int i = 0; while (i < 4) { if ((i & 1) == 0) { var x = memory[i]; } i++; }") is (true, 4),
+            "A branch-conditional access inside a bounded while-loop did not retain its proven extent.");
         Require(!Probe("for (int i = 0; i < 4; i++) { var x = memory[i = i + 1]; }").Accepted,
             "Induction analysis accepted a counter mutated by the indexed address.");
         Require(Probe("for (int i = 0; i < 4; i++) { var x = memory[i]; if (limit == 0) break; }").Accepted,

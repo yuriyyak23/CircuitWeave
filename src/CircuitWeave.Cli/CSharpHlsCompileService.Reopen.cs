@@ -135,7 +135,11 @@ public sealed partial class CSharpHlsCompileService
             var result = await ReopenCoreAsync(engine, challenge.Deployment, revision, approved,
                 currentSelectionSha256, inputs, context, workspace, hostOptions, transition, transitionSha256,
                 token, selection, allowScalarMapping: true).ConfigureAwait(false);
-            if (result.ReopenedStage is not null) inputs.CheckLive();
+            if (result.ReopenedStage is not null)
+            {
+                inputs.CheckLive();
+                token.ThrowIfCancellationRequested();
+            }
             return result;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -343,6 +347,9 @@ public sealed partial class CSharpHlsCompileService
                     var identity = new ReopenedProjectIdentity(issued.Run.RunId, approvedRevision, approved);
                     var receipt = FreezeReopenedStage(result, identity, issued.RequestSha256, transitionPin,
                         frozen["--result-format"], frozen["--stop-after"]);
+                    // The host limit includes base64 and the complete approved identity.
+                    // Reject oversized receipts while the retained run still owns cleanup.
+                    _ = receipt.Encode();
                     retained.CheckInputs?.Invoke();
                     DateTimeOffset expires = engine.RenewLease(issued.Run, token);
                     if (engine.ReadProjectPin(approved.Project.ProjectId, token).Retention != approved.Project)

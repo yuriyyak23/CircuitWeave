@@ -317,8 +317,12 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
             if (elements.IsDefault || elements.Length != bytes.Length)
                 throw new InvalidDataException("Memory image length differs from the admitted bank.");
             for (int i = 0; i < bytes.Length; i++)
+            {
+                if ((i & 4095) == 0)
+                    token.ThrowIfCancellationRequested();
                 if (elements[i] != bytes[i])
                     throw new InvalidDataException("Memory image differs from the admitted bank.");
+            }
         }
         return entry;
     }
