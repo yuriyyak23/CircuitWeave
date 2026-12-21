@@ -9,7 +9,7 @@ internal static class RamWiringChecks
     public static void Run()
     {
         foreach (int width in new[] { 32, 64 })
-        foreach (bool signed in new[] { true, false })
+        foreach (bool signed in new[] { false, true })
         {
             var type = new HwBitVectorType(width, signed ? HwSignedness.Signed : HwSignedness.Unsigned);
             var reset = new HwResetContract("reset", HwResetKind.Synchronous, HwResetPolarity.ActiveHigh, "0");
@@ -21,17 +21,21 @@ internal static class RamWiringChecks
                     "mul", new(3, 3, 4))]);
             List<HwNode> nodes =
             [
+                new HwWireNode("x", type),
+                new HwWireNode("y", type),
+                new HwWireNode("z", type),
                 new HwOperationNode("first", "mul", ["x", "y"], type),
                 new HwOperationNode("second", "mul", ["y", "z"], type),
                 new HwMuxNode("join", "cw_pc_1", "first", "second", type),
-                new HwRegisterNode("sink", type, "clk", "join", "en", reset)
+                new HwRegisterNode("sink", type, "clk", "join", "enable", reset)
             ];
             for (int i = 0; i <= plan.PhysicalPhaseCount(); i++)
-                nodes.Add(new HwRegisterNode($"cw_pc_{i}", new(1), "clk", $"cw_pc_{i}", "en", reset));
+                nodes.Add(new HwRegisterNode($"cw_pc_{i}", new(1), "clk", $"cw_pc_{i}", "en",
+                    reset with { Value = i == 0 ? "1" : "0" }));
             for (int i = 0; i < 2; i++)
                 nodes.Add(new HwRegisterNode($"cw_mem_0_{i}", new(8), "clk", $"cw_mem_0_{i}", "en", reset));
             var original = nodes.ToDictionary(n => n.Id);
-            RamFsmTemporalAllocation.Apply(nodes, plan, "clk", "en", reset, default);
+            RamFsmTemporalAllocation.Apply(nodes, plan, "clk", "enable", reset, default);
             RamFsmTemporalAllocation.VerifyBindings(original, nodes, plan, default);
             bool Matches(IEnumerable<HwNode> graph) =>
                 RamArchitectureMetrics.MatchesPlan(new("m", "m", [], graph.ToArray(), []), plan);

@@ -132,11 +132,17 @@ internal static class CSharpHlsPublicationService
     internal static async Task<CSharpHlsCompileResponse> PublishAsync(StudioCompilerPublicationRequest publication,
         string workspace, string requestSha256, string companionSha256, string hwirArtifactId, string hwirSha256,
         HlsProfileResult profile, Guid invocation, Func<CSharpHlsCompilationResult, string> prepare, CancellationToken token,
-        Func<Guid, CancellationToken, Task<bool>>? authorizeClaim = null)
+        Func<Guid, CancellationToken, Task<bool>>? authorizeClaim = null, bool streamReceipt = false)
     {
         CompilerPublication<(string Payload, string Manifest)> publicationResult = await CompilerPublication<(string Payload, string Manifest)>.CommitAsync(ct =>
             PrepareAndCommitAsync(publication, workspace, requestSha256, companionSha256, hwirArtifactId,
-                hwirSha256, profile, invocation, result => (prepare(result), result.Publication.ManifestSha256), ct, authorizeClaim),
+                hwirSha256, profile, invocation, result =>
+                {
+                    string payload = prepare(result);
+                    if (authorizeClaim is not null && !CSharpHlsProduceCommand.FitsCommittedFrame(payload, streamReceipt))
+                        throw new InvalidDataException("Core publication response exceeds the live receipt capacity.");
+                    return (payload, result.Publication.ManifestSha256);
+                }, ct, authorizeClaim),
             token).ConfigureAwait(false);
         return publicationResult.Outcome switch
         {

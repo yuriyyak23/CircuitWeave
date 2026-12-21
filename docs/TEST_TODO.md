@@ -782,3 +782,33 @@ Core HEAD при старте `8b89e5523c0856e99deba1017abd485052538820`, в х�
 | RamWiring | Диагностика `RamWiringChecks` уточнена: первый отказ относится к width=32 signed=true, тогда как текущий `RamArchitectureMetrics.MatchesMul3` ожидает unsigned bitcast. | Причина несоответствия production-контракта и теста не установлена. Нельзя считать это подтверждённым production-дефектом. Полный smoke остаётся FAIL до отдельной проверки. |
 
 Первые сборки во время параллельных изменений завершились CS1061 и CS0246 во временных тестовых правках. Ошибки исправлены до успешных команд выше. WinUI не читался, не собирался и не запускался.
+
+**U3 · QA NotRun.** Отложенная сверка физического варианта должна вызвать HB claim один раз после проверки staging, без предварительного claim или повторного Advance. При истечении бюджета после получения совпадающего receipt ожидать отмену локальной выдачи с ConfirmedVariantPin. Защищённая ветвь ждёт утверждённые SDK DLL и SHA.
+
+**U3 · смена HB session, QA NotRun.** Подменить текущую authority после подтверждённого Retain или после отложенного claim и до проверки staged RAM-пакета. Проверить, что новый session не получает OpenPhysical или Release, пакет не публикуется, staging сохраняется при неподтверждённой компенсации. С исходным session контрольный save и последующее обычное открытие должны сохранять прежнее поведение.
+
+**SEM2 · архивный replay v2/v3, QA NotRun.** Подготовить неизменяемые checkpoint bytes исторического writer df4edbc для обеих схем с source/metadata pins и ожидаемыми canonical graphs. Через штатный Core open/materialize проверить совпадение graph и сохранение binding, а также отказ при подмене соответствующего pin. Готовые архивные fixtures в Core статически не найдены.
+
+## QA · продолжение A2, SEM1 и RamWiring
+
+Core HEAD в начале `6d669bab84993c283474cd5a6f3b6bbaa16b0bec`. Пользовательские изменения сохранены.
+
+| Критерий | Фактический результат | Остаток |
+|---|---|---|
+| SEM1 | В `tests/CircuitWeave.CWINT06.BehavioralMultiResultPrototype/RoslynMemoryAccessAnalysisChecks.cs` расширен synthetic Roslyn CFG. Прямой вызов `TryInductionExtent` через reflection проверяет отказ при записи в индекс и второй записи счётчика, успешный bounded loop и ранний выход. `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --memory-access-analysis` — PASS, exit 0. Промежуточные ожидания отказа шага 2 и раннего выхода были ошибочны, скорректированы после фактического запуска. | Helper for/while, BranchValue, interpreter и lowering этим тестом не подтверждены. NotRun, владелец Core frontend QA. |
+| RamWiring | Fixture дополнен `HwWireNode` для x/y/z, которые matcher требует в графе. Добавлен selector `--ram-wiring`. `dotnet build tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -t:Rebuild -m:1 -p:NoWarn=1591 -p:UseSharedCompilation=false` — PASS, 71 предупреждение, 0 ошибок. До дополнения wires `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore --no-build -- --ram-wiring` — FAIL, unsigned width32. Субагент сообщает, что после добавления wires отказ воспроизводится: в `RamArchitectureMetrics.Matches` один из путей registered/mul3 пропускает обход mux и финальная проверка `visited == muxes` отказывает. | Положительное ожидание сохранено. Требуется отдельная проверка production matcher против materializer; изменений production не вносилось. Не считать signedness единственной причиной. Владелец Core architecture. |
+| A2 | Новых тестов границ не добавлено. Субагент запустил `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --ram-bir-replay` — PASS. Эксперимент полного варианта остановился в `RamControlBinding.ValidatePhysical` с `Transaction control differs from the BIR loop witness` до проекции, экспериментальный вызов удалён. | Границы 1024/1025 и 16384/16385 остаются NotRun. Нужен валидный fixture с согласованным loop witness и physical control. Владелец Core architecture QA. |
+
+Уточнение к предыдущему отчёту: отказ при раннем выходе и неединичном шаге не является общим контрактом TryInductionExtent. Полный PublicFrontend smoke остаётся FAIL на RamWiring. WinUI не читался, не собирался и не запускался.
+
+## QA · продолжение A2, SEM1 и RamWiring
+
+Core HEAD при начале `6d669bab84993c283474cd5a6f3b6bbaa16b0bec`. Пользовательские изменения сохранены.
+
+| Критерий | Фактический результат | Остаток |
+|---|---|---|
+| A2 | В `tests/CircuitWeave.CWINT06.PublicFrontend.Tests/RamVariantPipelineChecks.cs` с реальным synthetic BIR/state/allocation добавлены reflection-проверки `InitiationInterval` и `AnalyzeHeaderFusion`: branched loop отказывает по требованию straight-line, отмена сохраняет OperationCanceledException. `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --ram-bir-replay` — PASS, exit 0. | Успешная полная проекция, границы 1024/1025 и 16384/16385 и replay остаются NotRun. Нужен валидный straight-line fixture с согласованным transaction control. Владелец Core architecture QA. |
+| SEM1 | В `tests/CircuitWeave.CWINT06.BehavioralMultiResultPrototype/RoslynMemoryAccessAnalysisChecks.cs` добавлены synthetic Roslyn CFG bounded for, while и conditional memory access с ожидаемым extent 4. `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --memory-access-analysis` — PASS, exit 0. | Внутренний `TryInductionExtent` вызывается через reflection. Реальный helper, сравнение interpreter/lowering и все BranchValue/refusal варианты остаются NotRun. Владелец Core frontend QA. |
+| RamWiring | Исправлена synthetic fixture: PC0 reset 1, остальные reset 0, enable регистров `enable`, как у materializer. `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --ram-wiring` — PASS, exit 0. | Предыдущее предположение о дефекте matcher из-за `visited` не подтвердилось после исправления fixture. Полный PublicFrontend smoke в этой сессии не запускался. |
+
+Три субагента подготовили и проверили независимые области. Production-код не изменялся, пользовательские изменения сохранены, WinUI не читался, не собирался и не запускался.

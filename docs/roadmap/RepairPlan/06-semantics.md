@@ -117,3 +117,9 @@ SEM2. Одна BehavioralFunctionBoundary для [PrepareTransaction](../../../s
 **SEM2 · digest восстановленной boundary в Core.** Replay использует поблочный SHA-256 с токеном в пяти production-потребителях MemoryBirPersistence, включая OpenTransactionPlan и materialization. Внешний envelope уже ограничен 8 МиБ до десериализации, внутренний codec сохраняет 16 МиБ. Схемы и digest не изменены. Frontend.Roslyn Release net11.0 --no-restore, 2984 предупреждения, 0 ошибок. Архивный replay NotRun.
 
 **SEM2 · предел BIR envelope перед хешированием.** Studio InspectRamBir передаёт имеющийся предел 8 МиБ в ReadPinnedPayload. Фактический результат Base64 decode отклоняется до SHA-256, в том числе когда допустимая длина строки даёт лишний байт. Формат и прежняя предварительная граница Base64 сохранены. ToolProviders Release --no-restore, 0 ошибок и предупреждений. Архивный replay NotRun.
+
+**SEM2 · ранний отказ для отсутствующей snapshot binding.** Studio InspectRamBir проверяет обязательное связывание до вложенного BIR decode в port lineage, interrupted prefix preview и при приёме нового BIR по подтверждённому snapshot. В остальных маршрутах читаются допустимые legacy формы. ToolProviders Release --no-restore, 0 ошибок и предупреждений. Архивный replay NotRun.
+
+**SEM2 · согласованная форма нового checkpoint.** Host задаёт ожидаемую форму при приёме нового BIR: snapshot-bound при наличии утверждённого pin и legacy envelope при его отсутствии. InspectRamBir отклоняет несовместимую форму до декодирования boundary. Для диагностического чтения сохраняются обе формы. ToolProviders Release --no-restore, 0 ошибок и предупреждений. Архивный replay NotRun.
+
+**SEM2/V1 · snapshot binding при приёме lineage.** Mapped port lineage и проверка полученного interrupted RAM prefix требуют snapshot-bound envelope в InspectRamBir до decode boundary. ToolProviders Release --no-restore, 0 ошибок и предупреждений. Архивный replay NotRun.

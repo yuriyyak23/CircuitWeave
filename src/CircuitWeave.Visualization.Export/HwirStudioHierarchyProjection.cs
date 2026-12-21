@@ -33,6 +33,19 @@ public static class HwirStudioHierarchyProjection
         token.ThrowIfCancellationRequested();
         Dictionary<string, HwModule> modules = design.Modules.ToDictionary(module => module.Id, StringComparer.Ordinal);
         if (!modules.ContainsKey(design.TopModule)) throw Invalid("Missing top module.");
+        // The reader validates all module definitions, including those outside the top occurrence tree.
+        foreach (HwModule module in modules.Values)
+        {
+            token.ThrowIfCancellationRequested();
+            foreach (HwPortContract port in module.Ports)
+            {
+                token.ThrowIfCancellationRequested();
+                if (port.Direction is not (HwPortDirection.Input or HwPortDirection.Output) ||
+                    !Enum.IsDefined(port.Kind))
+                    throw Invalid("Hierarchy requires a supported input or output port contract.");
+                RequireType(port.Type);
+            }
+        }
         List<StudioHierarchyInstance> instances = new List<StudioHierarchyInstance>();
         List<StudioHierarchyPortBinding> ports = new List<StudioHierarchyPortBinding>();
         List<StudioHierarchyChannel> channels = new List<StudioHierarchyChannel>();
@@ -59,10 +72,6 @@ public static class HwirStudioHierarchyProjection
             foreach (HwPortContract port in module.Ports)
             {
                 token.ThrowIfCancellationRequested();
-                if (port.Direction is not (HwPortDirection.Input or HwPortDirection.Output) ||
-                    !Enum.IsDefined(port.Kind))
-                    throw Invalid("Hierarchy requires a supported input or output port contract.");
-                RequireType(port.Type);
                 if (!signals.TryAdd(port.Name, $"port:{module.Id}:{port.Name}")) throw Invalid("Duplicate port.");
                 parentPorts.Add(port.Name, port);
                 types.Add(port.Name, port.Type);
@@ -125,6 +134,8 @@ public static class HwirStudioHierarchyProjection
             {
                 token.ThrowIfCancellationRequested();
                 if (occurrence.Segments.Length >= MaximumDepth) throw Invalid("Instance depth exceeds the limit.");
+                if (instances.Count + pending.Count >= MaximumOccurrences)
+                    throw Invalid("Instance count exceeds the limit.");
                 string[] segments = [.. occurrence.Segments, child.Id];
                 string childPath = PathId(segments);
                 bool external = child.IpBindingId is not null;
@@ -168,10 +179,6 @@ public static class HwirStudioHierarchyProjection
                         CheckRows();
                     }
                 }
-                // Bound queued occurrences as well as processed ones to avoid
-                // expanding a wide hierarchy beyond the agreed limit.
-                if (instances.Count + pending.Count >= MaximumOccurrences)
-                    throw Invalid("Instance count exceeds the limit.");
                 pending.Push((segments, child.ModuleReference, path, child.Id, child.IpBindingId));
             }
         }

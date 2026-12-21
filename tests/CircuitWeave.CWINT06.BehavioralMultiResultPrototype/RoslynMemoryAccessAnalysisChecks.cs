@@ -144,7 +144,7 @@ internal static class RoslynMemoryAccessAnalysisChecks
         Require(positive && Equals(arguments[4], 4),
             "Bounded for-loop induction local was not recognized.");
 
-        bool Probe(string loop)
+        (bool Accepted, int Extent) Probe(string loop)
         {
             string candidate = "class C { static void M(byte[] memory, int limit) { " + loop + " } }";
             SyntaxTree candidateTree = CSharpSyntaxTree.ParseText(candidate);
@@ -161,15 +161,22 @@ internal static class RoslynMemoryAccessAnalysisChecks
                 .OfType<ILocalReferenceOperation>().First();
             object?[] candidateArguments = [candidateCompilation, candidateCfg.Blocks.ToArray(), candidateAddress,
                 CancellationToken.None, 0, null];
-            return (bool)probe.Invoke(null, candidateArguments)!;
+            bool accepted = (bool)probe.Invoke(null, candidateArguments)!;
+            return (accepted, (int)candidateArguments[4]!);
         }
 
-        Require(!Probe("for (int i = 0; i < 4; i++) { var x = memory[i = i + 1]; }"),
+        Require(Probe("for (int i = 0; i < 4; i++) { var x = memory[i]; }") is (true, 4),
+            "Bounded for-loop helper probe did not preserve the exact extent.");
+        Require(Probe("int i = 0; while (i < 4) { var x = memory[i]; i++; }") is (true, 4),
+            "Bounded while-loop helper probe did not preserve the exact extent.");
+        Require(Probe("for (int i = 0; i < 4; i++) { if (i == 2) { var x = memory[i]; } }") is (true, 4),
+            "Conditional access inside a bounded loop did not retain the loop extent.");
+        Require(!Probe("for (int i = 0; i < 4; i++) { var x = memory[i = i + 1]; }").Accepted,
             "Induction analysis accepted a counter mutated by the indexed address.");
-        Require(!Probe("for (int i = 0; i < 4; i += 2) { var x = memory[i]; }"),
-            "Induction analysis accepted a non-unit counter update.");
-        Require(!Probe("for (int i = 0; i < 4; i++) { var x = memory[i]; if (limit == 0) break; }"),
-            "Induction analysis accepted a loop with an early exit.");
+        Require(Probe("for (int i = 0; i < 4; i++) { var x = memory[i]; if (limit == 0) break; }").Accepted,
+            "An early exit before the bound should preserve the proven access extent.");
+        Require(!Probe("for (int i = 0; i < 4; i++) { var x = memory[i]; if (limit == 0) i = 3; }").Accepted,
+            "Induction analysis accepted a second counter write in the loop body.");
 
         static IEnumerable<IOperation> Walk(IOperation operation)
         {

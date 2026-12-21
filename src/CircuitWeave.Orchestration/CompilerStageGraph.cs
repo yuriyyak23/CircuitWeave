@@ -179,6 +179,7 @@ public sealed class HardwareSemanticGraph
             }
             lock (_gate)
             {
+                token.ThrowIfCancellationRequested();
                 if (_prepared is { } hit && hit.Key == key)
                 {
                     if (slot is not null) slot.Plan = new(hit.Problem);

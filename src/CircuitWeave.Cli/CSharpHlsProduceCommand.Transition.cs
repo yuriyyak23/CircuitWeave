@@ -803,6 +803,6 @@ public sealed partial class CSharpHlsCompileService
         return await CSharpHlsPublicationService.PublishAsync(publication, workspace, requestSha256, request.Companion.Sha256,
             "transition-design", digest, new ClockedProfileResult(evidence.profileId, architecture, variant?.Profile,
                 transactionCompletion, transactionTiming), compilation.Invocation, PrepareResponse, _token,
-            publicationSuffix is null ? _authorizePublicationClaim : null).ConfigureAwait(false);
+            publicationSuffix is null ? _authorizePublicationClaim : null, _useStreamReceipt).ConfigureAwait(false);
     }
 }

@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Reflection;
 using CircuitWeave.Contracts;
 using CircuitWeave.Frontend;
 using CircuitWeave.Frontend.Roslyn;
@@ -73,6 +74,7 @@ internal static class RamVariantPipelineChecks
         if (transaction.ReferenceState is null || transaction.ReferenceState.BirSha256 != extracted.BirSha256 ||
             allocated.BirSha256 != extracted.BirSha256)
             throw new InvalidOperationException("RAM transaction and allocation do not bind the exact BIR.");
+        CheckWritebackProjectionEntry(transaction.ReferenceState, allocated);
         using var work = new BoundedManagedWorkScheduler(1);
         var compiler = new HardwareCompiler(Pin(bytes), Pin(bytes), new BoundedRoslynHardwareFrontend(inputs),
             work, new CircuitWeave.Backend.Circt.ClockedRegisterSystemVerilogEmitter().Emit);
@@ -192,6 +194,36 @@ internal static class RamVariantPipelineChecks
             }
         }
         finally { dir.Delete(true); }
+    }
+
+    private static void CheckWritebackProjectionEntry(IRamTransactionState reference, RamAllocationPlan allocation)
+    {
+        Type schedule = typeof(HardwareCompiler).Assembly.GetType("CircuitWeave.Orchestration.RamWritebackSchedule")
+            ?? throw new InvalidOperationException("RAM writeback schedule type is unavailable.");
+        MethodInfo intervalMethod = schedule.GetMethod("InitiationInterval", BindingFlags.Static | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("RAM writeback interval validator is unavailable.");
+        try
+        {
+            intervalMethod.Invoke(null, [reference.LoopBound, CancellationToken.None]);
+            throw new InvalidOperationException("Branched RAM body unexpectedly passed straight-line writeback validation.");
+        }
+        catch (TargetInvocationException error) when (error.InnerException is InvalidDataException refusal &&
+            refusal.Message == "Writeback requires a straight-line loop body.") { }
+
+        MethodInfo analyze = schedule.GetMethod("AnalyzeHeaderFusion", BindingFlags.Static | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("RAM header-fusion projection entry is unavailable.");
+        var plan = new RamWritebackPlan(allocation.BirSha256, new string('a', 64), new string('b', 64),
+            new string('c', 64), 1, 0, System.Collections.Immutable.ImmutableArray<string>.Empty);
+        using (var canceled = new CancellationTokenSource())
+        {
+            canceled.Cancel();
+            try
+            {
+                analyze.Invoke(null, [plan, reference, allocation, canceled.Token, false]);
+                throw new InvalidOperationException("Canceled full RAM projection was accepted.");
+            }
+            catch (TargetInvocationException error) when (error.InnerException is OperationCanceledException) { }
+        }
     }
 
     private static async Task CheckRetainedOwnership(HardwareCompiler compiler, HardwareMemoryBirRequest request,

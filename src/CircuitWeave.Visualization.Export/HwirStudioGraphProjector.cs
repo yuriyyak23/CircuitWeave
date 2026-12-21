@@ -83,7 +83,8 @@ public sealed class HwirStudioGraphProjector : IHardwareGraphProjector
                     HwPortDirection.Output => StudioGraphNodeKind.OutputPort,
                     _ => StudioGraphNodeKind.Unknown
                 };
-                Node(new(id, port.Name, kind, module.Id, port.Type.Width.ToString()));
+                Node(new(id, port.Name, kind, module.Id,
+                    port.Type.Width.ToString(System.Globalization.CultureInfo.InvariantCulture)));
                 Ownership(module.Id, id);
             }
 

@@ -22,6 +22,7 @@ public sealed record CSharpHlsCompileInput(string RequestPath, string RequestSha
     IReadOnlyDictionary<string, string> Options)
 {
     internal byte[]? OwnedSchedule { get; init; }
+    internal bool UseStreamReceipt { get; init; }
     internal Func<Guid, CancellationToken, Task<bool>>? AuthorizePublicationClaim { get; init; }
 }
 
@@ -60,6 +61,7 @@ public sealed record CSharpHlsCompileResponse(CompilerOutcome Outcome, string? P
 public sealed partial class CSharpHlsCompileService
 {
     private readonly CancellationToken _token;
+    private readonly bool _useStreamReceipt;
 
     private string? _sourceDisplayRoot;
     private string? _temporalUnit;
@@ -69,10 +71,11 @@ public sealed partial class CSharpHlsCompileService
 
     private readonly Func<Guid, CancellationToken, Task<bool>>? _authorizePublicationClaim;
 
-    private CSharpHlsCompileService(CancellationToken token, Func<Guid, CancellationToken, Task<bool>>? authorizePublicationClaim)
+    private CSharpHlsCompileService(CancellationToken token, Func<Guid, CancellationToken, Task<bool>>? authorizePublicationClaim, bool useStreamReceipt)
     {
         _token = token;
         _authorizePublicationClaim = authorizePublicationClaim;
+        _useStreamReceipt = useStreamReceipt;
     }
     private sealed record CapturedSourceEntry(string Path, string DisplayPath, string AssemblyName,
         CSharpHlsSnapshotFileV1 File);
@@ -183,7 +186,7 @@ public sealed partial class CSharpHlsCompileService
             return new(CompilerOutcome.Refused, null, true);
         try
         {
-            CSharpHlsCompileResponse response = await new CSharpHlsCompileService(token, input.AuthorizePublicationClaim).ExecuteAsync(input, optional, reopenedBytes, borrowed).ConfigureAwait(false);
+            CSharpHlsCompileResponse response = await new CSharpHlsCompileService(token, input.AuthorizePublicationClaim, input.UseStreamReceipt).ExecuteAsync(input, optional, reopenedBytes, borrowed).ConfigureAwait(false);
             if (response.Outcome == CompilerOutcome.CandidateOnly &&
                 response.Publication != (optional.ContainsKey("--stop-after") ? PublicationOutcome.NotRun : PublicationOutcome.Committed))
                 return new(CompilerOutcome.Refused, JsonSerializer.Serialize(new
@@ -995,6 +998,8 @@ public sealed partial class CSharpHlsCompileService
                     byte[] manifest = JsonSerializer.SerializeToUtf8Bytes(report, wire);
                     setManifestSha256 = Sha(manifest);
                     string payload = JsonSerializer.Serialize(new { setManifest, setManifestSha256, report }, wire);
+                    if (_authorizePublicationClaim is not null && !CSharpHlsProduceCommand.FitsCommittedFrame(payload, _useStreamReceipt))
+                        throw new InvalidDataException("Core RAM set response exceeds the live receipt capacity.");
                     try
                     {
                         await CommitVariantSetAsync(setManifest, manifest, previousSet, _token).ConfigureAwait(false);
@@ -1772,7 +1777,7 @@ public sealed partial class CSharpHlsCompileService
                 rtlEmitted = anyRtlCandidate || rtlAttempt.IsolationCandidateStatus == "CandidateOnly" });
             }
             return await CSharpHlsPublicationService.PublishAsync(publication, inputSpec.Workspace, requestSha256, request.Companion.Sha256,
-                selectedEvidenceRoot.DesignArtifactId!, primaryDigest, new ScalarProfileResult(request.ProfileId), primary.Invocation, PrepareResponse, _token, _authorizePublicationClaim).ConfigureAwait(false);
+                selectedEvidenceRoot.DesignArtifactId!, primaryDigest, new ScalarProfileResult(request.ProfileId), primary.Invocation, PrepareResponse, _token, _authorizePublicationClaim, _useStreamReceipt).ConfigureAwait(false);
         }
         catch (GeneratorAdmissionException ex)
         {

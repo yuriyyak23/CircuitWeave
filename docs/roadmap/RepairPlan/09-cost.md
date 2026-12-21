@@ -55,3 +55,5 @@ Core предоставляет `HardwareVariantCompiler.CompositionMetrics` и 
 ## Статусы и запреты
 
 Для каждого cost center различать `Implemented`, `ProductionConnected`, `CrossProjectIntegrated` и `BuildConfirmed`. Native execution и race acceptance остаются `NotRun`; независимые свидетельства, которых нет, — `EvidenceUnavailable`. Запрещено создавать, изменять и запускать тесты, smoke checks, тестовые harnesses, симуляции и qualification workflows. Разрешены статическая сверка и выборочные сборки изменённых production проектов и критической цепочки с `--no-restore`.
+
+**COST1 · отмена перед повторной выдачей composition.** HardwareSemanticGraph.PrepareAsync после входа в monitor повторно проверяет токен перед чтением локального cache. Отмена во время ожидания monitor отражается как Canceled вместо Reused. Ключи, slot metrics и сохранённый план сохраняются. BuildConfirmed Orchestration Release net11.0 --no-restore, 2344 предупреждения, 0 ошибок. Сквозная корреляция Core/HB и production baseline ждут утверждённые R1/R2, X2 и общий набор pins/applied policy. Native/race NotRun.
