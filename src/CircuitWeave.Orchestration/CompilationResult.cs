@@ -13,6 +13,10 @@ public sealed class CompilerPublicationUnconfirmedException(string proposedManif
 {
     public string ProposedManifestSha256 { get; } = proposedManifestSha256;
     public string? ObservedManifestSha256 { get; } = observedManifestSha256;
+    /// <summary>Original manifest staging identity, when supplied by the publisher.</summary>
+    public Guid? PublicationAttemptId { get; init; }
+    /// <summary>With an attempt ID, null means the pointer was expected to be absent.</summary>
+    public string? PredecessorManifestSha256 { get; init; }
 }
 
 /// <summary>Only the atomic publisher returning successfully establishes a committed result.</summary>

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Security.Cryptography;
+using CircuitWeave.Visualization.Publishing;
 
 namespace CircuitWeave.Cli;
 
@@ -47,16 +48,32 @@ internal static class CSharpHlsProduceCommand
         const string ready = "/output/recovery/committed.v2";
         try
         {
-            using (FileStream file = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using var file = new FileStream(pending, FileMode.CreateNew, FileAccess.ReadWrite,
+                PublicationFileIdentity.WriterShare);
+            byte[] mac = HMACSHA256.HashData(secret, frame);
+            file.Write(mac);
+            file.Write(frame);
+            file.Flush(flushToDisk: true);
+            using FileStream? witness = PublicationFileIdentity.RetainForMove(file);
+            try { File.Move(pending, ready, overwrite: false); }
+            catch (Exception moveError) when (moveError is IOException or UnauthorizedAccessException)
             {
-                file.Write(HMACSHA256.HashData(secret, frame));
-                file.Write(frame);
-                file.Flush(flushToDisk: true);
+                // Only a lost acknowledgement of this exact delivery can survive
+                // a subsequent stdout failure. Never promote pending or repeat Move.
+                if (witness is null) return false;
+                int length = checked(mac.Length + frame.Length);
+                using var installed = PublicationFileIdentity.HoldInstalled(witness, ready, length);
+                byte[] observed = new byte[length];
+                witness.Position = 0;
+                witness.ReadExactly(observed);
+                if (witness.ReadByte() != -1 ||
+                    !CryptographicOperations.FixedTimeEquals(mac, observed.AsSpan(0, mac.Length)) ||
+                    !frame.AsSpan().SequenceEqual(observed.AsSpan(mac.Length))) return false;
+                PublicationFileIdentity.HoldInstalled(witness, ready, length)?.Dispose();
             }
-            File.Move(pending, ready, overwrite: false);
             return true;
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
         {
             // The original publication is already committed. Leave private cleanup
             // to the owner of the run and preserve normal stdout delivery.
@@ -112,6 +129,9 @@ internal static class CSharpHlsProduceCommand
         {
             string? challenge = Environment.GetEnvironmentVariable("CW_COMMITTED_RESPONSE_V1");
             string? deliveryKey = Environment.GetEnvironmentVariable("CW_COMMITTED_RESPONSE_V2");
+            string? attemptMode = Environment.GetEnvironmentVariable("CW_PUBLICATION_ATTEMPT_V1");
+            if (attemptMode is not null)
+                Environment.SetEnvironmentVariable("CW_PUBLICATION_ATTEMPT_V1", null);
             if (deliveryKey is not null)
                 Environment.SetEnvironmentVariable("CW_COMMITTED_RESPONSE_V2", null);
             if (challenge is not null)
@@ -131,6 +151,18 @@ internal static class CSharpHlsProduceCommand
             }
             CSharpHlsCompileResponse response = await CSharpHlsCompileService.CompileAsync(
                 new(args[3], args[5], args[7], optional), cancellation.Token).ConfigureAwait(false);
+            // Keep the six-field refusal for older hosts. The opt-in diagnostic
+            // binds the private attempt to this delivery, never to admission.
+            if (attemptMode == "1" && secret is not null && response.StandardError &&
+                response.Publication == Orchestration.PublicationOutcome.CommitUnknown &&
+                response.UnconfirmedAttempt is { } attempt && response.Payload is { } refusal)
+            {
+                var fields = JsonSerializer.Deserialize<Dictionary<string, string?>>(refusal)!;
+                fields.Add("attemptId", attempt.Id.ToString("N"));
+                fields.Add("predecessorManifestSha256", attempt.Predecessor);
+                fields.Add("deliveryChallenge", challenge);
+                response = response with { Payload = JsonSerializer.Serialize(fields) };
+            }
             byte[]? frame = null;
             if (!response.StandardError && !optional.ContainsKey("--stop-after") &&
                 response.Outcome == Orchestration.CompilerOutcome.CandidateOnly &&

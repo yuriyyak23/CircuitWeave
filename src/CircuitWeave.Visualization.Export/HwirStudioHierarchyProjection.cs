@@ -80,6 +80,8 @@ public static class HwirStudioHierarchyProjection
                 token.ThrowIfCancellationRequested();
                 if (string.IsNullOrWhiteSpace(channel.ClockDomain) || channel.PayloadType.Width <= 0)
                     throw Invalid("Invalid channel contract.");
+                if (clockAndResetPorts.Contains(channel.Valid) || clockAndResetPorts.Contains(channel.Ready))
+                    throw Invalid("A channel control cannot be a clock or reset port.");
                 channels.Add(new(path, Signal(channel.Id), Signal(channel.Valid), Signal(channel.Ready),
                     channel.ClockDomain, channel.PayloadType.Width, channel.PayloadType.Signedness.ToString(),
                     channel.PayloadType.FourState));

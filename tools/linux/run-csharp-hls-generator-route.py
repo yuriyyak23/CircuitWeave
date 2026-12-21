@@ -13,7 +13,6 @@ import json
 import os
 from pathlib import Path
 import signal
-import shutil
 import stat
 import subprocess
 import sys
@@ -22,6 +21,13 @@ import zipfile
 
 MAX_CAPTURE = 384 * 1024 * 1024
 MAX_GENERATOR_REQUEST = 768 * 1024 * 1024
+MAX_GENERATOR_MANIFEST = 24 * 1024 * 1024
+MAX_GENERATOR_ATTESTATION = 1024 * 1024
+OBSERVATION_LIMITS = {
+    "generatorRequest": MAX_GENERATOR_REQUEST,
+    "manifest": MAX_GENERATOR_MANIFEST,
+    "attestation": MAX_GENERATOR_ATTESTATION,
+}
 MAX_CONTEXT = 12 * 1024 * 1024
 MAX_PINS = 64 * 1024
 MAX_RECEIPT = 128 * 1024
@@ -62,7 +68,16 @@ def read_bytes(path: Path, limit: int, name: str) -> bytes:
     info = path.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_size < 1 or info.st_size > limit:
         raise ValueError(f"{name} is linked, not a regular file, or outside its byte bound")
-    data = path.read_bytes()
+    def open_regular(name, flags):
+        return os.open(name, flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+
+    with open(path, "rb", opener=open_regular) as stream:
+        opened = os.fstat(stream.fileno())
+        if not os.path.samestat(info, opened) or opened.st_size != info.st_size:
+            raise ValueError(f"{name} changed before opening")
+        data = stream.read(info.st_size)
+        if stream.read(1):
+            raise ValueError(f"{name} grew while being read")
     if len(data) != info.st_size or len(data) > limit:
         raise ValueError(f"{name} changed while being read or exceeded its byte bound")
     return data
@@ -147,6 +162,8 @@ def validate_step_chain(steps, initial_capture_sha, final_capture_sha):
         raise ValueError("generator route step list is empty or exceeds the bounded graph size")
     current_sha = digest(initial_capture_sha, "initial capture SHA-256")
     seen_project_ids = set()
+    isolation_receipts = set()
+    total_sources = 0
     root_seen = False
     for index, step in enumerate(steps):
         if not isinstance(step, dict) or set(step) != STEP_FIELDS:
@@ -165,13 +182,20 @@ def validate_step_chain(steps, initial_capture_sha, final_capture_sha):
             raise ValueError("generator route receipt contains a broken capture SHA chain")
         current_sha = digest(step["attachedCaptureSha256"], "step output capture SHA-256")
         for field in ("generatorRequestSha256", "requestDigest", "inputSnapshotSha256", "manifestSha256",
-                      "attestationSha256", "hostBudgetAttestationSha256", "isolationReceiptSha256"):
+                      "attestationSha256", "hostBudgetAttestationSha256"):
             digest(step[field], field)
+        isolation = digest(step["isolationReceiptSha256"], "isolationReceiptSha256")
+        if isolation in isolation_receipts:
+            raise ValueError("generator route steps must have distinct isolation receipts")
+        isolation_receipts.add(isolation)
         count = step["generatedSourceCount"]
         if (not isinstance(count, int) or isinstance(count, bool) or count < 0 or count > 2048 or
             step["zeroOutputObserved"] is not (count == 0) or
             step["evidence"] != "StructuralOnly" or step["execution"] != "NotEstablished"):
             raise ValueError("generator route step has inconsistent count or evidence state")
+        total_sources += count
+        if total_sources > MAX_TOTAL_GENERATED_SOURCES:
+            raise ValueError("generator route exceeds the captured graph generated-source bound")
     if current_sha != digest(final_capture_sha, "final capture SHA-256"):
         raise ValueError("generator route receipt does not bind the final attached capture")
     return True
@@ -283,8 +307,7 @@ def build_observation_bundle(steps, observations, receipt_bytes):
             data = observed[key]
             if not isinstance(data, bytes) or not data:
                 raise ValueError("observation bundle contains a missing or invalid evidence document")
-            limit = MAX_CAPTURE if key == "generatorRequest" else 24 * 1024 * 1024 if key == "manifest" else 1024 * 1024
-            if len(data) > limit:
+            if len(data) > OBSERVATION_LIMITS[key]:
                 raise ValueError("observation bundle evidence document exceeds its byte bound")
             total_bytes += len(data)
             if total_bytes > MAX_OBSERVATION_BUNDLE_BYTES:
@@ -369,9 +392,14 @@ def build_observation_bundle(steps, observations, receipt_bytes):
     total_bytes += len(bundle_json)
     if total_bytes > MAX_OBSERVATION_BUNDLE_BYTES:
         raise ValueError("observation bundle uncompressed contents exceed the 1 GiB bound")
+    entries = [("bundle.json", bundle_json), *payloads]
+    # ZIP_STORED, ASCII paths, seekable stream, no extras/comments or ZIP64
+    # records under the 1 GiB / 196 entry caps. Include both copies of each name.
+    overhead = 22 + sum(30 + 46 + 2 * len(name.encode("ascii")) for name, _ in entries)
+    if total_bytes + overhead > MAX_OBSERVATION_BUNDLE_BYTES:
+        raise ValueError("observation bundle archive exceeds the 1 GiB bound")
     stream = io.BytesIO()
     with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as archive:
-        entries = [("bundle.json", bundle_json), *payloads]
         for name, data in entries:
             info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
             info.compress_type = zipfile.ZIP_STORED
@@ -386,7 +414,7 @@ def build_observation_bundle(steps, observations, receipt_bytes):
 
 
 def run_generator_node(project_id, index, capture_path, input_capture_sha, pins_path, work,
-                       args, cli_sha, pub_sha):
+                       args, cli_sha, pub_sha, remaining_bytes=MAX_OBSERVATION_BUNDLE_BYTES, inventory=None):
     suffix = f"{index:02d}"
     req = work / f"generator-request-{suffix}.json"
     manifest = work / f"manifest-{suffix}.json"
@@ -398,7 +426,8 @@ def run_generator_node(project_id, index, capture_path, input_capture_sha, pins_
     if project_id is not None:
         request_command.extend(["--project-id", project_id])
     req_result = run_json(request_command)
-    req_bytes = read_bytes(req, MAX_GENERATOR_REQUEST, "frozen generator request")
+    req_bytes = read_bytes(req, min(16 * 1024 * 1024 if inventory is not None else MAX_GENERATOR_REQUEST, remaining_bytes), "frozen generator request")
+    remaining_bytes -= len(req_bytes)
     req_sha = sha(req_bytes)
     if req_result.get("status") != "GeneratorRequestCreated" or req_result.get("requestDocumentSha256") != req_sha:
         raise ValueError("Core generator-request response does not bind its frozen output")
@@ -406,6 +435,8 @@ def run_generator_node(project_id, index, capture_path, input_capture_sha, pins_
         raise ValueError("Core generator-request response is bound to another capture or project node")
     input_sha = digest(req_result.get("inputSnapshotSha256", ""), "input snapshot SHA-256")
     request_digest = digest(req_result.get("requestDigest", ""), "generator request digest")
+    if inventory is not None:
+        inventory.add(req_bytes, req_sha)
     observe, budget_sha = run_observer([str(args.observer_wrapper), "--dotnet", str(args.dotnet),
         "--core-cli", str(args.core_cli), "--core-cli-sha256", cli_sha,
         "--request", str(req), "--request-sha256", req_sha,
@@ -416,8 +447,9 @@ def run_generator_node(project_id, index, capture_path, input_capture_sha, pins_
         "--budget-directory", str(args.budget_directory),
         "--signing-key-id", args.signing_key_id,
         "--attestation-output", str(attestation), "--manifest-output", str(manifest)])
-    manifest_bytes = read_bytes(manifest, MAX_CAPTURE, "generator manifest")
-    attestation_bytes = read_bytes(attestation, 1024 * 1024, "generator attestation")
+    manifest_bytes = read_bytes(manifest, min(MAX_GENERATOR_MANIFEST, remaining_bytes), "generator manifest")
+    remaining_bytes -= len(manifest_bytes)
+    attestation_bytes = read_bytes(attestation, min(MAX_GENERATOR_ATTESTATION, remaining_bytes), "generator attestation")
     manifest_sha = sha(manifest_bytes)
     attestation_sha = sha(attestation_bytes)
     manifest_doc = json.loads(manifest_bytes, object_pairs_hook=unique_object)
@@ -492,6 +524,31 @@ def run_generator_node(project_id, index, capture_path, input_capture_sha, pins_
     return attached, attached_sha, step, observation
 
 
+class RequestInventory:
+    """Freeze each Core input before its observer runs, independently of attached claims."""
+    def __init__(self):
+        self.data = bytearray(b'{"schema":"circuitweave.csharp-hls-generator-request-pins/v1","requests":[')
+        self.pins = set()
+
+    def add(self, raw, pin):
+        if not 2 <= len(raw) <= 16 * 1024 * 1024 or pin in self.pins or len(self.pins) >= 256:
+            raise ValueError("duplicate or oversized Core generator request inventory")
+        if self.pins:
+            self.data.extend(b',')
+        self.pins.add(pin)
+        self.data.extend(b'{"sha256":"' + pin.encode("ascii") + b'","base64":"')
+        if len(self.data) + 4 * ((len(raw) + 2) // 3) + 4 > 32 * 1024 * 1024:
+            raise ValueError("generator request inventory exceeds the Core admission bound")
+        self.data.extend(base64.b64encode(raw))
+        self.data.extend(b'"}')
+
+    def finish(self, steps):
+        if not steps or len(self.pins) != len(steps) or self.pins != {s["generatorRequestSha256"] for s in steps}:
+            raise ValueError("generator request inventory differs from the completed route")
+        self.data.extend(b']}')
+        return bytes(self.data)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--capture", required=True, type=Path)
@@ -557,7 +614,7 @@ def main() -> int:
         capture = read_bytes(args.capture, MAX_CAPTURE, "capture")
         context = read_bytes(args.context, MAX_CONTEXT, "semantic context")
         pins = read_bytes(args.host_pins, MAX_PINS, "host pins")
-        public_key = read_bytes(args.trusted_public_key, 64 * 1024, "trusted public key")
+        public_key = read_bytes(args.trusted_public_key, 16 * 1024, "trusted public key")
         if sha(capture) != capture_sha or sha(pins) != pins_sha or sha(public_key) != pub_sha:
             raise ValueError("an external input differs from its SHA-256 pin")
         if sha(read_bytes(args.core_cli, 512 * 1024 * 1024, "Core CLI")) != cli_sha:
@@ -580,17 +637,20 @@ def main() -> int:
             ctx = work / "context.json"
             hpins = work / "host-pins.json"
             final_request = work / "request.json"
-            shutil.copyfile(args.capture, cap)
-            shutil.copyfile(args.context, ctx)
-            shutil.copyfile(args.host_pins, hpins)
+            atomic_new(cap, capture)
+            atomic_new(ctx, context)
+            atomic_new(hpins, pins)
+            frozen_requests = RequestInventory()
             steps = []
             observations = []
             current_capture = cap
             current_capture_sha = capture_sha
+            remaining_bytes = MAX_OBSERVATION_BUNDLE_BYTES
             for index, project_id in enumerate(plan):
                 current_capture, current_capture_sha, step, observation = run_generator_node(
                     project_id, index, current_capture, current_capture_sha, hpins,
-                    work, args, cli_sha, pub_sha)
+                    work, args, cli_sha, pub_sha, remaining_bytes, frozen_requests)
+                remaining_bytes -= sum(len(data) for data in observation.values())
                 steps.append(step)
                 observations.append(observation)
             attached = current_capture
@@ -598,7 +658,13 @@ def main() -> int:
             attached_sha = sha(attached_bytes)
             if attached_sha != current_capture_sha:
                 raise ValueError("final attached capture changed after the last generator pass")
+            validate_step_chain(steps, capture_sha, attached_sha)
+            inventory = frozen_requests.finish(steps)
+            inventory_path = work / "generator-request-pins.json"
+            atomic_new(inventory_path, inventory)
             semantic_trust = [
+                "--generator-request-pins", str(inventory_path),
+                "--generator-request-pins-sha256", sha(inventory),
                 "--generator-attestation-public-key", str(args.trusted_public_key),
                 "--generator-attestation-public-key-sha256", pub_sha,
                 "--generator-attestation-key-id", args.signing_key_id,
@@ -619,10 +685,7 @@ def main() -> int:
             final_sha = sha(request_bytes)
             if factory_result.get("status") != "Ready" or factory_result.get("requestSha256") != final_sha:
                 raise ValueError("Core semantic factory response does not bind its final request")
-            validate_step_chain(steps, capture_sha, attached_sha)
             total_generated_sources = sum(step["generatedSourceCount"] for step in steps)
-            if total_generated_sources > MAX_TOTAL_GENERATED_SOURCES:
-                raise ValueError("generator route exceeds the captured graph generated-source bound")
             receipt = {
                 "schema": SCHEMA,
                 "status": "Ready",

@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using CircuitWeave.Orchestration;
+using CircuitWeave.Visualization.Publishing;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -167,40 +168,59 @@ internal static class CSharpHlsAttachRtlLineageCommand
             Directory.CreateDirectory(outputParent);
             string stagingRoot = Path.Combine(outputParent,
                 "." + Path.GetFileName(outputRoot) + ".staging-" + Guid.NewGuid().ToString("N"));
-            bool moveAttempted = false;
-            try
+            using var witness = PublicationDirectoryWitness.CreateNew(stagingRoot);
+            string snapshotsPath = Path.Combine(stagingRoot, "snapshots", snapshotDigest);
+            Directory.CreateDirectory(snapshotsPath);
+            RejectLinkedAncestors(snapshotsPath);
+            static void WriteNew(string path, byte[] bytes)
             {
-                string snapshotsPath = Path.Combine(stagingRoot, "snapshots", snapshotDigest);
-                Directory.CreateDirectory(snapshotsPath);
-                foreach (Artifact a in artifacts.Values)
-                    File.WriteAllBytes(Path.Combine(snapshotsPath, a.FileName), a.Bytes);
-                File.WriteAllBytes(Path.Combine(stagingRoot, "studio.project.json"), newManifestBytes);
-                // A same-volume directory rename makes the complete publication visible at once.
-                // If another writer wins the destination race, Move fails and the target is untouched.
-                moveAttempted = true;
-                try { Directory.Move(stagingRoot, outputRoot); }
-                catch (Exception moveError) when (moveError is IOException or UnauthorizedAccessException)
+                using FileStream output = new(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                output.Write(bytes);
+                output.Flush(flushToDisk: true);
+            }
+            foreach (Artifact a in artifacts.Values)
+                WriteNew(Path.Combine(snapshotsPath, a.FileName), a.Bytes);
+            WriteNew(Path.Combine(stagingRoot, "studio.project.json"), newManifestBytes);
+            // A same-volume directory rename makes the complete publication visible at once.
+            // If another writer wins the destination race, Move fails and the target is untouched.
+            RejectLinkedAncestors(stagingRoot);
+            witness.RequireSource(stagingRoot);
+            ConfirmInstalledAttachment(stagingRoot, newManifestBytes, snapshotDigest, artifacts, CancellationToken.None);
+            try { witness.MoveTo(outputRoot); }
+            catch (Exception moveError) when (witness.MoveAttempted && moveError is IOException or UnauthorizedAccessException)
+            {
+                // A filesystem can install the directory and lose the acknowledgement.
+                // Retry transient reads only. The original directory must remain identifiable.
+                using CancellationTokenSource recovery = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                try
                 {
-                    // A filesystem can install the directory and lose the acknowledgement.
-                    // Inspect the exact proposed dataset once. Never repeat the move.
-                    using CancellationTokenSource recovery = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-                    try
+                    for (int delay = 50; ; delay *= 3)
                     {
-                        ConfirmInstalledAttachment(outputRoot, newManifestBytes, snapshotDigest, artifacts, recovery.Token);
-                    }
-                    catch (Exception readError) when (readError is IOException or InvalidDataException or
-                        UnauthorizedAccessException or OperationCanceledException or ArgumentException)
-                    {
-                        throw new CompilerPublicationUnconfirmedException(Sha(newManifestBytes), null,
-                            new AggregateException(moveError, readError));
+                        recovery.Token.ThrowIfCancellationRequested();
+                        try
+                        {
+                            RejectLinkedAncestors(outputRoot);
+                            using var installed = witness.HoldInstalled(outputRoot);
+                            ConfirmInstalledAttachment(outputRoot, newManifestBytes, snapshotDigest, artifacts, recovery.Token);
+                            witness.HoldInstalled(outputRoot)?.Dispose();
+                            recovery.Token.ThrowIfCancellationRequested();
+                            break;
+                        }
+                        catch (IOException unavailable) when (delay <= 450 &&
+                            unavailable is not (FileNotFoundException or DirectoryNotFoundException or
+                                EndOfStreamException or PathTooLongException))
+                        {
+                            if (recovery.Token.WaitHandle.WaitOne(delay))
+                                recovery.Token.ThrowIfCancellationRequested();
+                        }
                     }
                 }
-            }
-            finally
-            {
-                // Once a move has been attempted, its source may still be in use
-                // by the filesystem. Preserve it for independent recovery.
-                if (!moveAttempted && Directory.Exists(stagingRoot)) Directory.Delete(stagingRoot, recursive: true);
+                catch (Exception readError) when (readError is IOException or InvalidDataException or
+                    UnauthorizedAccessException or OperationCanceledException or ArgumentException)
+                {
+                    throw new CompilerPublicationUnconfirmedException(Sha(newManifestBytes), null,
+                        new AggregateException(moveError, readError));
+                }
             }
 
             Console.WriteLine(JsonSerializer.Serialize(new
@@ -245,19 +265,19 @@ internal static class CSharpHlsAttachRtlLineageCommand
             throw new InvalidDataException("Installed attachment directory differs from the proposed dataset.");
 
         string manifestPin = Sha(manifest);
-        byte[] observed = CSharpHlsOpenRamVariantsCommand.ReadPinned(pointer, manifestPin, MaxManifestBytes);
+        byte[] observed = CSharpHlsOpenRamVariantsCommand.ReadPinned(pointer, manifestPin, MaxManifestBytes, token);
         if (!observed.AsSpan().SequenceEqual(manifest))
             throw new InvalidDataException("Installed attachment manifest differs from the proposal.");
         foreach (Artifact artifact in artifacts.Values)
         {
             token.ThrowIfCancellationRequested();
             byte[] bytes = CSharpHlsOpenRamVariantsCommand.ReadPinned(Path.Combine(folder, artifact.FileName),
-                Sha(artifact.Bytes), MaxArtifactBytes);
+                Sha(artifact.Bytes), MaxArtifactBytes, token);
             if (!bytes.AsSpan().SequenceEqual(artifact.Bytes))
                 throw new InvalidDataException("Installed attachment artifact differs from the proposal.");
         }
         token.ThrowIfCancellationRequested();
-        _ = CSharpHlsOpenRamVariantsCommand.ReadPinned(pointer, manifestPin, MaxManifestBytes);
+        _ = CSharpHlsOpenRamVariantsCommand.ReadPinned(pointer, manifestPin, MaxManifestBytes, token);
     }
 
     private static bool MatchesEntries(string directory, IEnumerable<string> expected, CancellationToken token)

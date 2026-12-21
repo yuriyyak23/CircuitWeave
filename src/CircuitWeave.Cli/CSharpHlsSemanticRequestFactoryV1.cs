@@ -131,10 +131,7 @@ public static class CSharpHlsSemanticRequestFactoryV1
             RejectDuplicateProperties(captureSnapshot);
             CSharpHlsProjectCaptureResultV1? capture = JsonSerializer.Deserialize<CSharpHlsProjectCaptureResultV1>(captureSnapshot, StrictJson);
             if (capture is not null) CSharpHlsProjectCaptureV1.ValidateBuildImportClosure(capture);
-            if (capture is null || capture.SchemaVersion is not (CSharpHlsProjectCaptureV1.Schema or CSharpHlsProjectCaptureV1.SchemaWithHostAttestation or CSharpHlsProjectCaptureV1.SchemaWithCompilerProfile or CSharpHlsProjectCaptureV1.SchemaWithGraphRoot or CSharpHlsProjectCaptureV1.SchemaWithSdkRoslynFalseProfile or CSharpHlsProjectCaptureV1.SchemaWithProjectLanguageVersion or CSharpHlsProjectCaptureV1.SchemaWithProjectOutputType or CSharpHlsProjectCaptureV1.SchemaWithNuGetBuildEffects or CSharpHlsProjectCaptureV1.SchemaWithProjectEdgeMetadata or CSharpHlsProjectCaptureV1.SchemaWithFrameworkReferenceProfile or CSharpHlsProjectCaptureV1.SchemaWithIncomingGlobalProperties) ||
-                capture.Status != "CapturedSdkEvaluatedCompileItems" || capture.Coverage != "ProjectEvaluated" ||
-                capture.Snapshot is null || capture.Snapshot.Coverage != capture.Coverage ||
-                capture.Snapshot.TargetFramework != capture.TargetFramework || capture.Snapshot.ProjectSha256 != capture.ProjectSha256)
+            if (capture is null || !SupportedCapture(capture))
                 return Refuse("CWHLS1002", "Capture schema, status or snapshot identity is unsupported.");
             if (context.SchemaVersion != ContextSchema || context.ProfileId is not (CSharpHlsRequestReaderV2.Profile or CSharpHlsPackedTransitionV1.Profile or CSharpHlsRamTransitionV1.Profile) || context.Root is null || context.Intent is null ||
                 context.Target is null || context.Toolchain is null || context.SourceIdentity is null || context.CompanionBytes is null ||
@@ -149,24 +146,7 @@ public static class CSharpHlsSemanticRequestFactoryV1
 
             if (HasUnobservedGenerators(capture.Snapshot, generatorTrust, capture.Configuration))
                 return Refuse("CWHLS1017", "Captured analyzer inputs require a distinct, trusted signed manifest per project node, including zero outputs.");
-            string requestSchema = capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithIncomingGlobalProperties
-                ? CSharpHlsRequestReaderV2.SchemaWithIncomingGlobalProperties
-                : capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithFrameworkReferenceProfile
-                ? CSharpHlsRequestReaderV2.SchemaWithFrameworkReferenceProfile
-                : capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithProjectEdgeMetadata
-                ? CSharpHlsRequestReaderV2.SchemaWithProjectEdgeMetadata
-                : capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithNuGetBuildEffects
-                ? CSharpHlsRequestReaderV2.SchemaWithNuGetBuildEffects
-                : capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithProjectOutputType
-                ? CSharpHlsRequestReaderV2.SchemaWithProjectOutputType
-                : capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithProjectLanguageVersion
-                ? CSharpHlsRequestReaderV2.SchemaWithProjectLanguageVersion
-                : capture.SchemaVersion is CSharpHlsProjectCaptureV1.SchemaWithCompilerProfile or CSharpHlsProjectCaptureV1.SchemaWithGraphRoot or CSharpHlsProjectCaptureV1.SchemaWithSdkRoslynFalseProfile
-                    ? CSharpHlsRequestReaderV2.SchemaWithCompilerProfile
-                : CSharpHlsRequestReaderV2.SchemaWithCaptureIdentity;
-            CSharpHlsSnapshotV1 requestSnapshot = capture.Snapshot;
-            if (requestSchema is CSharpHlsRequestReaderV2.SchemaWithNuGetBuildEffects or CSharpHlsRequestReaderV2.SchemaWithProjectEdgeMetadata or CSharpHlsRequestReaderV2.SchemaWithFrameworkReferenceProfile or CSharpHlsRequestReaderV2.SchemaWithIncomingGlobalProperties)
-                requestSnapshot = EnsureGeneratedSourcesArrays(requestSnapshot);
+            var (requestSchema, requestSnapshot) = ProjectCapture(capture);
             CSharpHlsRequestV2 request = new(requestSchema,
                 context.ProfileId, context.Configuration,
                 requestSnapshot, context.Root, context.Intent, context.Target, context.Toolchain,
@@ -339,10 +319,7 @@ public static class CSharpHlsSemanticRequestFactoryV1
             CSharpHlsProjectCaptureResultV1? capture = JsonSerializer.Deserialize<CSharpHlsProjectCaptureResultV1>(captureSnapshot, StrictJson);
             if (capture is not null) CSharpHlsProjectCaptureV1.ValidateBuildImportClosure(capture);
             CSharpHlsSemanticRequestContextV1? context = JsonSerializer.Deserialize<CSharpHlsSemanticRequestContextV1>(contextSnapshot, StrictJson);
-            if (capture is null || capture.SchemaVersion is not (CSharpHlsProjectCaptureV1.Schema or CSharpHlsProjectCaptureV1.SchemaWithHostAttestation or CSharpHlsProjectCaptureV1.SchemaWithCompilerProfile or CSharpHlsProjectCaptureV1.SchemaWithGraphRoot or CSharpHlsProjectCaptureV1.SchemaWithSdkRoslynFalseProfile or CSharpHlsProjectCaptureV1.SchemaWithProjectLanguageVersion or CSharpHlsProjectCaptureV1.SchemaWithProjectOutputType or CSharpHlsProjectCaptureV1.SchemaWithNuGetBuildEffects or CSharpHlsProjectCaptureV1.SchemaWithProjectEdgeMetadata or CSharpHlsProjectCaptureV1.SchemaWithFrameworkReferenceProfile or CSharpHlsProjectCaptureV1.SchemaWithIncomingGlobalProperties) ||
-                capture.Status != "CapturedSdkEvaluatedCompileItems" || capture.Coverage != "ProjectEvaluated" ||
-                capture.Snapshot is null || capture.Snapshot.Coverage != capture.Coverage ||
-                capture.Snapshot.TargetFramework != capture.TargetFramework || capture.Snapshot.ProjectSha256 != capture.ProjectSha256)
+            if (capture is null || !SupportedCapture(capture))
                 return BindRefuse("CWHLS1002", "Capture schema, status or snapshot identity is unsupported.");
             if (context is null || context.SchemaVersion != ContextSchema || context.ProfileId != CSharpHlsRequestReaderV2.Profile ||
                 context.Root is null || context.Intent is null || context.Target is null || context.Toolchain is null ||
@@ -357,24 +334,7 @@ public static class CSharpHlsSemanticRequestFactoryV1
             if (HasUnobservedGenerators(capture.Snapshot, generatorTrust, capture.Configuration))
                 return BindRefuse("CWHLS1017", "Captured analyzer inputs require a distinct, trusted signed manifest per project node, including zero outputs.");
 
-            string requestSchema = capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithIncomingGlobalProperties
-                ? CSharpHlsRequestReaderV2.SchemaWithIncomingGlobalProperties
-                : capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithFrameworkReferenceProfile
-                ? CSharpHlsRequestReaderV2.SchemaWithFrameworkReferenceProfile
-                : capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithProjectEdgeMetadata
-                ? CSharpHlsRequestReaderV2.SchemaWithProjectEdgeMetadata
-                : capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithNuGetBuildEffects
-                ? CSharpHlsRequestReaderV2.SchemaWithNuGetBuildEffects
-                : capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithProjectOutputType
-                ? CSharpHlsRequestReaderV2.SchemaWithProjectOutputType
-                : capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithProjectLanguageVersion
-                ? CSharpHlsRequestReaderV2.SchemaWithProjectLanguageVersion
-                : capture.SchemaVersion is CSharpHlsProjectCaptureV1.SchemaWithCompilerProfile or CSharpHlsProjectCaptureV1.SchemaWithGraphRoot or CSharpHlsProjectCaptureV1.SchemaWithSdkRoslynFalseProfile
-                    ? CSharpHlsRequestReaderV2.SchemaWithCompilerProfile
-                : CSharpHlsRequestReaderV2.SchemaWithCaptureIdentity;
-            CSharpHlsSnapshotV1 requestSnapshot = capture.Snapshot;
-            if (requestSchema is CSharpHlsRequestReaderV2.SchemaWithNuGetBuildEffects or CSharpHlsRequestReaderV2.SchemaWithProjectEdgeMetadata or CSharpHlsRequestReaderV2.SchemaWithFrameworkReferenceProfile or CSharpHlsRequestReaderV2.SchemaWithIncomingGlobalProperties)
-                requestSnapshot = EnsureGeneratedSourcesArrays(requestSnapshot);
+            var (requestSchema, requestSnapshot) = ProjectCapture(capture);
             CSharpHlsRequestV2 provisional = new(requestSchema,
                 context.ProfileId, context.Configuration, requestSnapshot, context.Root, context.Intent,
                 context.Target, context.Toolchain, context.SourceIdentity,
@@ -415,15 +375,76 @@ public static class CSharpHlsSemanticRequestFactoryV1
         CSharpHlsGeneratorAttestationVerifierV1.HasUnconfirmedWithPinnedRequests(snapshot, generatorTrust,
             generatorTrust?.PinnedSandboxRequests ?? new Dictionary<string, ReadOnlyMemory<byte>>(StringComparer.OrdinalIgnoreCase), configuration);
 
+    private static bool SupportedCapture(CSharpHlsProjectCaptureResultV1 capture) =>
+        capture.SchemaVersion is (CSharpHlsProjectCaptureV1.Schema or
+            CSharpHlsProjectCaptureV1.SchemaWithHostAttestation or
+            CSharpHlsProjectCaptureV1.SchemaWithCompilerProfile or
+            CSharpHlsProjectCaptureV1.SchemaWithGraphRoot or
+            CSharpHlsProjectCaptureV1.SchemaWithSdkRoslynFalseProfile or
+            CSharpHlsProjectCaptureV1.SchemaWithProjectLanguageVersion or
+            CSharpHlsProjectCaptureV1.SchemaWithProjectOutputType or
+            CSharpHlsProjectCaptureV1.SchemaWithNuGetBuildEffects or
+            CSharpHlsProjectCaptureV1.SchemaWithProjectEdgeMetadata or
+            CSharpHlsProjectCaptureV1.SchemaWithFrameworkReferenceProfile or
+            CSharpHlsProjectCaptureV1.SchemaWithIncomingGlobalProperties) &&
+        capture.Status == "CapturedSdkEvaluatedCompileItems" && capture.Coverage == "ProjectEvaluated" &&
+        capture.Snapshot is not null && capture.Snapshot.Coverage == capture.Coverage &&
+        capture.Snapshot.TargetFramework == capture.TargetFramework && capture.Snapshot.ProjectSha256 == capture.ProjectSha256;
+
+    private static (string Schema, CSharpHlsSnapshotV1 Snapshot) ProjectCapture(CSharpHlsProjectCaptureResultV1 capture)
+    {
+        string requestSchema = capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithIncomingGlobalProperties
+            ? CSharpHlsRequestReaderV2.SchemaWithIncomingGlobalProperties
+            : capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithFrameworkReferenceProfile
+            ? CSharpHlsRequestReaderV2.SchemaWithFrameworkReferenceProfile
+            : capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithProjectEdgeMetadata
+            ? CSharpHlsRequestReaderV2.SchemaWithProjectEdgeMetadata
+            : capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithNuGetBuildEffects
+            ? CSharpHlsRequestReaderV2.SchemaWithNuGetBuildEffects
+            : capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithProjectOutputType
+            ? CSharpHlsRequestReaderV2.SchemaWithProjectOutputType
+            : capture.SchemaVersion == CSharpHlsProjectCaptureV1.SchemaWithProjectLanguageVersion
+            ? CSharpHlsRequestReaderV2.SchemaWithProjectLanguageVersion
+            : capture.SchemaVersion is CSharpHlsProjectCaptureV1.SchemaWithCompilerProfile or CSharpHlsProjectCaptureV1.SchemaWithGraphRoot or CSharpHlsProjectCaptureV1.SchemaWithSdkRoslynFalseProfile
+                ? CSharpHlsRequestReaderV2.SchemaWithCompilerProfile
+            : CSharpHlsRequestReaderV2.SchemaWithCaptureIdentity;
+        CSharpHlsSnapshotV1 requestSnapshot = capture.Snapshot;
+        if (requestSchema is CSharpHlsRequestReaderV2.SchemaWithNuGetBuildEffects or CSharpHlsRequestReaderV2.SchemaWithProjectEdgeMetadata or CSharpHlsRequestReaderV2.SchemaWithFrameworkReferenceProfile or CSharpHlsRequestReaderV2.SchemaWithIncomingGlobalProperties)
+            requestSnapshot = EnsureGeneratedSourcesArrays(requestSnapshot);
+        return (requestSchema, requestSnapshot);
+    }
+
+    // Both byte pins and request admission have already been checked. Compare the
+    // factory projection only, without invoking generators or asserting trust.
+    internal static void RequireRetainedCapture(byte[] attached, CSharpHlsRequestV2 request)
+    {
+        RejectDuplicateProperties(attached);
+        var capture = JsonSerializer.Deserialize<CSharpHlsProjectCaptureResultV1>(attached, StrictJson);
+        if (capture is null || !SupportedCapture(capture) ||
+            capture.Configuration != request.Configuration || capture.SdkVersion != request.Toolchain.SdkVersion)
+            throw new InvalidDataException("Retained capture identity differs from the admitted request.");
+        var (schema, snapshot) = ProjectCapture(capture);
+        if (schema != request.SchemaVersion ||
+            !JsonSerializer.SerializeToUtf8Bytes(snapshot, StrictJson).AsSpan()
+                .SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(request.Snapshot, StrictJson)))
+            throw new InvalidDataException("Retained request does not reproduce the attached compiler snapshot.");
+        CSharpHlsProjectCaptureV1.ValidateBuildImportClosure(capture);
+    }
+
     // Request schemas v4+ distinguish an observed empty output set from an absent output record.
     // The capture remains byte-identical; only the canonical request view receives empty arrays.
     private static CSharpHlsSnapshotV1 EnsureGeneratedSourcesArrays(CSharpHlsSnapshotV1 snapshot)
     {
-        static CSharpHlsProjectNodeSnapshotV1 Normalize(CSharpHlsProjectNodeSnapshotV1 node) => node with
+        static CSharpHlsProjectNodeSnapshotV1 Normalize(CSharpHlsProjectNodeSnapshotV1 node)
         {
-            GeneratedSources = node.GeneratedSources ?? [],
-            ProjectReferences = node.ProjectReferences.Select(Normalize).ToArray()
-        };
+            if (node?.ProjectReferences is null)
+                throw new InvalidDataException("Missing capture node or child list.");
+            return node with
+            {
+                GeneratedSources = node.GeneratedSources ?? [],
+                ProjectReferences = node.ProjectReferences.Select(Normalize).ToArray()
+            };
+        }
 
         return snapshot with
         {

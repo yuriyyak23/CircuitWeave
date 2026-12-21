@@ -2,6 +2,7 @@ using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using CircuitWeave.RoslynSandbox;
 
 namespace CircuitWeave.Cli;
 
@@ -165,11 +166,11 @@ internal static class CSharpHlsRetainedHandoffValidatorV1
             Require(PinSha(evidence1["finalRequest"]!).Equals(req, StringComparison.OrdinalIgnoreCase), "Final request SHA mismatch.");
             CSharpHlsRequestResultV2 requestResult = CSharpHlsRequestReaderV2.Read(requestBytes, req);
             Require(requestResult.Status == "Ready" && requestResult.Request?.CaptureSha256?.Equals(capture, StringComparison.OrdinalIgnoreCase) == true, "Canonical request reader rejected request or capture identity.");
-            _ = attached;
+            CSharpHlsSemanticRequestFactoryV1.RequireRetainedCapture(attached, requestResult.Request!);
 
             JsonObject bundlePin = Obj(h["generatorObservationBundle"]!);
             byte[] zip = ReadPinBytes(bundlePin, "observation bundle", MaxFileBytes);
-            VerifyZip(zip, route, routeSha);
+            VerifyZip(zip, route, routeSha, requestResult.Request!.Snapshot);
             string loaderStatus = "EvidenceUnavailable";
             ValidatePublication(Obj(h["publication"]!), route, req, capture, image, source, atomicSha, responseCanonicalHwir, producer,
                 response.ContainsKey("schema") ? response : null,
@@ -544,13 +545,63 @@ internal static class CSharpHlsRetainedHandoffValidatorV1
 
         internal static bool IsSupportedAtomicRtlStatus(string? status) => status is "CandidateOnly" or "NotRun" or "Refused";
 
-        private void VerifyZip(byte[] zipBytes, JsonObject route, string routeSha)
+        // The coordinator visits children before their parent, then the root.
+        // Join the exact attestation bytes without asserting external trust.
+        private sealed record ObserverNode(string SourceRoot, IReadOnlyList<CSharpHlsSnapshotFileV1> Sources);
+
+        private static List<ObserverNode> VerifyRouteSteps(JsonObject route, JsonArray steps, CSharpHlsSnapshotV1 snapshot)
+        {
+            List<ObserverNode> nodes = new(steps.Count);
+            Require(S(route, "status") == "Ready", "Retained generator route is not ready.");
+            string input = Digest(route, "captureSha256");
+            string keyId = S(route, "attestationKeyId");
+            int index = 0;
+            void Match(string? projectId, RoslynGeneratorExecutionAttestationV1? signed,
+                string sourceRoot, IReadOnlyList<CSharpHlsSnapshotFileV1> sources)
+            {
+                if (signed is null) return;
+                nodes.Add(new(sourceRoot, sources));
+                Require(index < steps.Count, "Missing generator step for an admitted attestation.");
+                JsonObject step = Obj(steps[index++]!);
+                Require(step.ContainsKey("projectId") && S(step, "projectId", false) == projectId &&
+                    Digest(step, "inputCaptureSha256").Equals(input, StringComparison.OrdinalIgnoreCase),
+                    "Retained generator project or capture chain mismatch.");
+                input = Digest(step, "attachedCaptureSha256");
+                string attestationSha = Convert.ToHexString(SHA256.HashData(
+                    RoslynGeneratorExecutionAttestationV1Codec.SerializeCanonical(signed)));
+                void Pin(string field, string expected) =>
+                    Require(Digest(step, field).Equals(expected, StringComparison.OrdinalIgnoreCase),
+                        "Retained generator attestation mismatch: " + field);
+                Pin("attestationSha256", attestationSha);
+                Pin("generatorRequestSha256", signed.RequestDocumentSha256);
+                Pin("requestDigest", signed.RequestDigest);
+                Pin("inputSnapshotSha256", signed.InputSnapshotSha256);
+                Pin("manifestSha256", signed.ManifestSha256);
+                Pin("hostBudgetAttestationSha256", signed.HostBudgetAttestationSha256);
+                Pin("isolationReceiptSha256", signed.IsolationReceiptSha256);
+                Require(signed.KeyId == keyId && signed.GeneratedSourceCount == L(step, "generatedSourceCount"),
+                    "Retained generator signing identity or output count mismatch.");
+            }
+            void Visit(CSharpHlsProjectNodeSnapshotV1 node)
+            {
+                foreach (var child in node.ProjectReferences) Visit(child);
+                Match(node.ProjectId, node.GeneratorAttestation, node.SourceRoot, node.Sources);
+            }
+            foreach (var node in snapshot.ProjectReferences ?? []) Visit(node);
+            Match(null, snapshot.GeneratorAttestation, snapshot.SourceRoot, snapshot.Sources);
+            Require(index == steps.Count && input.Equals(Digest(route, "attachedCaptureSha256"), StringComparison.OrdinalIgnoreCase),
+                "Retained generator step coverage or final capture mismatch.");
+            return nodes;
+        }
+
+        private void VerifyZip(byte[] zipBytes, JsonObject route, string routeSha, CSharpHlsSnapshotV1 snapshot)
         {
             using MemoryStream memory = new MemoryStream(zipBytes, false);
             using ZipArchive archive = new ZipArchive(memory, ZipArchiveMode.Read, false);
             Require(archive.Entries.Count is >= 1 and <= 128, "Observation ZIP entry count is out of bounds.");
             JsonArray steps = route["steps"] as JsonArray ?? throw new InvalidDataException("Route steps missing.");
             Require(steps.Count is >= 1 and <= 42, "Observation route step count is out of bounds.");
+            var nodes = VerifyRouteSteps(route, steps, snapshot);
             Require(archive.Entries.Count == 1 + (steps.Count * 3), "Observation ZIP contains an unexpected entry count.");
             Require(archive.Entries.Select(e => e.FullName).Distinct(StringComparer.Ordinal).Count() == archive.Entries.Count, "Observation ZIP contains duplicate entry names.");
             long uncompressedTotal = 0;
@@ -568,8 +619,7 @@ internal static class CSharpHlsRetainedHandoffValidatorV1
                     uncompressedTotal = checked(uncompressedTotal + entry.Length);
                     Require(uncompressedTotal <= MaxTotalBytes, "Observation ZIP uncompressed bytes exceed bound.");
                 }
-                VerifyEntry(archive, prefix + "generator-request.json", S(step, "generatorRequestSha256"));
-                VerifyEntry(archive, prefix + "manifest.json", S(step, "manifestSha256"));
+                VerifyObserverDocuments(archive, prefix, step, nodes[i]);
                 VerifyEntry(archive, prefix + "attestation.json", S(step, "attestationSha256"));
             }
             ZipArchiveEntry bundleEntry = archive.GetEntry("bundle.json") ?? throw new InvalidDataException("Observation ZIP bundle.json is missing.");
@@ -584,6 +634,11 @@ internal static class CSharpHlsRetainedHandoffValidatorV1
             for (int i = 0; i < steps.Count; i++)
             {
                 JsonObject routeStep = Obj(steps[i]!); JsonObject bundleStep = Obj(bundleSteps[i]!); JsonObject files = Obj(bundleStep["files"]!);
+                Require(bundleStep.ContainsKey("projectId") && S(bundleStep, "projectId", false) == S(routeStep, "projectId", false) &&
+                    Digest(bundleStep, "requestDigest").Equals(Digest(routeStep, "requestDigest"), StringComparison.OrdinalIgnoreCase) &&
+                    Digest(bundleStep, "inputSnapshotSha256").Equals(Digest(routeStep, "inputSnapshotSha256"), StringComparison.OrdinalIgnoreCase) &&
+                    L(bundleStep, "generatedSourceCount") == 0 && bundleStep["zeroOutputObserved"]?.GetValue<bool>() == true,
+                    "Observation bundle project, generator input or output observation mismatch.");
                 Require(L(bundleStep, "index") == i && S(bundleStep, "generatorRequestSha256").Equals(S(routeStep, "generatorRequestSha256"), StringComparison.OrdinalIgnoreCase) && S(bundleStep, "manifestSha256").Equals(S(routeStep, "manifestSha256"), StringComparison.OrdinalIgnoreCase) && S(bundleStep, "attestationSha256").Equals(S(routeStep, "attestationSha256"), StringComparison.OrdinalIgnoreCase), "Observation bundle step identity mismatch.");
                 Require(S(bundleStep, "inputCaptureSha256").Equals(S(routeStep, "inputCaptureSha256"), StringComparison.OrdinalIgnoreCase) && S(bundleStep, "attachedCaptureSha256").Equals(S(routeStep, "attachedCaptureSha256"), StringComparison.OrdinalIgnoreCase), "Observation bundle capture identity mismatch.");
                 JsonObject requestFile = Obj(files["generatorRequest"]!); JsonObject manifestFile = Obj(files["manifest"]!); JsonObject attestationFile = Obj(files["attestation"]!);
@@ -598,6 +653,31 @@ internal static class CSharpHlsRetainedHandoffValidatorV1
             _checks.Add(new { id = "observation-zip-route-step-pins", status = "Verified" });
         }
 
+        // This handoff only permits zero outputs, so the captured sources are
+        // exactly the observer inputs. No compiler or generator is run on replay.
+        private static void VerifyObserverDocuments(ZipArchive archive, string prefix, JsonObject step, ObserverNode node)
+        {
+            byte[] raw = ReadZipEntry(archive.GetEntry(prefix + "generator-request.json")!, MaxFileBytes);
+            string pin = Digest(step, "generatorRequestSha256").ToLowerInvariant();
+            Utf8JsonReader reader = new(raw);
+            Require(reader.Read() && reader.TokenType == JsonTokenType.StartObject &&
+                reader.Read() && reader.TokenType == JsonTokenType.PropertyName && reader.ValueTextEquals("schema") &&
+                reader.Read() && reader.TokenType == JsonTokenType.String, "Missing generator request schema.");
+            RoslynGeneratorSandboxRequest request = reader.GetString() switch
+            {
+                RoslynGeneratorSandboxRequestJsonV1.Schema => RoslynGeneratorSandboxRequestJsonV1.Read(raw, pin),
+                RoslynGeneratorSandboxRequestJsonV2.Schema => RoslynGeneratorSandboxRequestJsonV2.Read(raw, pin),
+                _ => throw new InvalidDataException("Unsupported retained generator request schema.")
+            };
+            Require(request.RequestDigest.Equals(Digest(step, "requestDigest"), StringComparison.OrdinalIgnoreCase),
+                "Retained sandbox request digest differs from the route.");
+            CSharpHlsGeneratedSourceManifestV1.ValidateObserverSources(node.Sources, node.SourceRoot, request);
+            var manifest = CSharpHlsGeneratedSourceManifestV1.Read(
+                ReadZipEntry(archive.GetEntry(prefix + "manifest.json")!, CSharpHlsGeneratedSourceManifestV1.MaxManifestBytes),
+                Digest(step, "manifestSha256").ToLowerInvariant(), Digest(step, "inputSnapshotSha256").ToLowerInvariant(), request);
+            Require(manifest.Sources.Count == 0, "Retained generator manifest contains unexpected outputs.");
+        }
+
         private static byte[] ReadZipEntry(ZipArchiveEntry entry, int limit)
         {
             if (entry.Length < 0 || entry.Length > limit) throw new InvalidDataException("Observation ZIP entry exceeds bounded read.");
@@ -605,7 +685,7 @@ internal static class CSharpHlsRetainedHandoffValidatorV1
             byte[] buffer = new byte[81920]; int read;
             while ((read = input.Read(buffer, 0, buffer.Length)) != 0)
             {
-                if (output.Length + read > limit) throw new InvalidDataException("Observation ZIP entry exceeds bounded read.");
+                if (output.Length + read > entry.Length) throw new InvalidDataException("Observation ZIP entry exceeds bounded read.");
                 output.Write(buffer, 0, read);
             }
             if (output.Length != entry.Length) throw new InvalidDataException("Observation ZIP entry length differs from its declared length.");

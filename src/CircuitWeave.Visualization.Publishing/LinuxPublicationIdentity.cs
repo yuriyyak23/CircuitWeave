@@ -30,13 +30,37 @@ internal static class LinuxPublicationIdentity
     private static extern int ReadPath(int fd, [MarshalAs(UnmanagedType.LPUTF8Str)] string path,
         int flags, uint mask, out Stat stat);
 
-    internal static void RequireInstalled(FileStream proposal, string pointer, int length)
+    [DllImport("libc", EntryPoint = "open", SetLastError = true)]
+    private static extern SafeFileHandle Open([MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags);
+
+    internal static SafeFileHandle OpenDirectory(string path)
     {
-        bool Valid(Stat value) => (value.Mask & Required) == Required && value.Links == 1 &&
-            (value.Mode & 0xf000) == 0x8000 && value.Inode != 0 && value.Size == (ulong)length;
+        const int pathOnly = 0x200000, closeOnExec = 0x80000;
+        // Linux arm64 uses the ARM O_DIRECTORY and O_NOFOLLOW values.
+        int directoryNoFollow = RuntimeInformation.ProcessArchitecture == Architecture.Arm64
+            ? 0x4000 | 0x8000 : 0x10000 | 0x20000;
+        SafeFileHandle handle = Open(path, pathOnly | closeOnExec | directoryNoFollow);
+        if (!handle.IsInvalid) return handle;
+        int errno = Marshal.GetLastPInvokeError();
+        handle.Dispose();
+        throw new IOException($"Cannot retain publication directory (errno {errno}).");
+    }
+
+    internal static void RequireInstalled(FileStream proposal, string pointer, int length) =>
+        RequireIdentity(proposal.SafeFileHandle, pointer, length);
+
+    internal static void RequireDirectory(SafeFileHandle proposal, string path) =>
+        RequireIdentity(proposal, path, null);
+
+    private static void RequireIdentity(SafeFileHandle proposal, string pointer, int? length)
+    {
+        bool Valid(Stat value) => (value.Mask & Required) == Required && value.Inode != 0 &&
+            (length is int size
+                ? (value.Mode & 0xf000) == 0x8000 && value.Links == 1 && value.Size == (ulong)size
+                : (value.Mode & 0xf000) == 0x4000 && value.Links > 0);
         try
         {
-            if (ReadDescriptor(proposal.SafeFileHandle, "", AtEmptyPath, Required, out Stat source) != 0 ||
+            if (ReadDescriptor(proposal, "", AtEmptyPath, Required, out Stat source) != 0 ||
                 ReadPath(AtCurrentDirectory, pointer, AtSymlinkNoFollow, Required, out Stat installed) != 0)
             {
                 int errno = Marshal.GetLastPInvokeError();

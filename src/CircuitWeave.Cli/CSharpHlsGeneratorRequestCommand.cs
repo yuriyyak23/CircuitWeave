@@ -117,9 +117,7 @@ public static class CSharpHlsProjectGeneratorSandboxRequestFactoryV1
 
         PinnedRoslynCandidateInputs pinned = PinCompilation(snapshot, capture.Configuration);
         inputSnapshotSha256 = ComputeInputSnapshotSha256(pinned);
-        PinnedRoslynProjectGraphCompilationV1 compiledGraph = pinned.CompileProjectGraph();
-        List<CSharpHlsSnapshotFileV1> observerReferences = snapshot.MetadataReferences.ToList();
-        AddProjectReferenceImages(compiledGraph, observerReferences);
+        IReadOnlyList<CSharpHlsSnapshotFileV1> observerReferences = ObserverReferences(snapshot, pinned);
 
         string optimizationLevel = capture.Configuration.ToLowerInvariant();
         byte[] profileBytes = JsonSerializer.SerializeToUtf8Bytes(new
@@ -288,12 +286,23 @@ public static class CSharpHlsProjectGeneratorSandboxRequestFactoryV1
             snapshot.LanguageVersion, snapshot.OutputType);
     }
 
+    internal static IReadOnlyList<CSharpHlsSnapshotFileV1> ObserverReferences(
+        CSharpHlsSnapshotV1 snapshot, PinnedRoslynCandidateInputs pinned, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        PinnedRoslynProjectGraphCompilationV1 graph = pinned.CompileProjectGraph(token);
+        List<CSharpHlsSnapshotFileV1> references = snapshot.MetadataReferences.ToList();
+        AddProjectReferenceImages(graph, references, token);
+        return references;
+    }
+
     internal static void AddProjectReferenceImages(PinnedRoslynProjectGraphCompilationV1 graph,
-        List<CSharpHlsSnapshotFileV1> references)
+        List<CSharpHlsSnapshotFileV1> references, CancellationToken token = default)
     {
         foreach (RoslynProjectCompilationNode emitted in graph.Nodes
             .Where(node => node.ProjectId != "$root").OrderBy(node => node.ProjectId, StringComparer.Ordinal))
         {
+            token.ThrowIfCancellationRequested();
             byte[] image = emitted.MetadataImage is { } imageMemory ? imageMemory.ToArray() : throw new InvalidDataException(
                 "Pinned ProjectReference did not produce an emitted metadata image: " + emitted.ProjectId);
             references.Add(new("project-references/" + emitted.ProjectId + ".dll",

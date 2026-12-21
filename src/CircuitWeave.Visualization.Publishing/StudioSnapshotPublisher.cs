@@ -87,6 +87,22 @@ public sealed class StudioSnapshotPublisher(
         string workspaceRoot, Func<StudioPublicationReceipt, IReadOnlyList<StudioArtifactReference>, TResult> prepareResult,
         CancellationToken cancellationToken, bool syntheticDemo)
     {
+        using var attempt = new PublicationAttempt<TResult>();
+        try
+        {
+            return await StageAndMoveAsync(request, workspaceRoot, prepareResult, cancellationToken, syntheticDemo, attempt)
+                .ConfigureAwait(false);
+        }
+        catch (CompilerPublicationUnconfirmedException unknown) when (attempt.Owns(unknown))
+        {
+            return await attempt.ClaimAsync(unknown, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async Task<TResult> StageAndMoveAsync<TResult>(StudioCompilerPublicationRequest request,
+        string workspaceRoot, Func<StudioPublicationReceipt, IReadOnlyList<StudioArtifactReference>, TResult> prepareResult,
+        CancellationToken cancellationToken, bool syntheticDemo, PublicationAttempt<TResult> attempt)
+    {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(prepareResult);
         cancellationToken.ThrowIfCancellationRequested();
@@ -348,8 +364,7 @@ public sealed class StudioSnapshotPublisher(
             throw Refuse("A linked snapshots directory is forbidden.");
         Directory.CreateDirectory(snapshotsRoot);
 
-        IDisposable? publishLock = null;
-        string? stagingDirectory = null;
+
         string? temporaryManifest = null;
         try
         {
@@ -357,8 +372,8 @@ public sealed class StudioSnapshotPublisher(
             // crash: stale lock-file bytes do not permanently deny publication.
             // Keep this inode in place (never unlink a lock that another
             // process may already have opened).
-            publishLock = AcquireCommitLock(root.FullName);
-            CleanupAbandonedStaging(root.FullName);
+            attempt.CommitLock = AcquireCommitLock(root.FullName);
+            CleanupAbandonedStaging(root.FullName, cancellationToken);
             string current = Path.Combine(root.FullName, "studio.project.json");
             byte[]? previousPointer = null;
             if (File.Exists(current))
@@ -400,9 +415,11 @@ public sealed class StudioSnapshotPublisher(
                     throw Refuse("Existing Studio manifest is malformed; refusing overwrite.");
                 }
             }
-            if (!File.Exists(current) && request.ExpectedManifestSha256 is not null)
+            // The precondition and Move overwrite mode must use the same observation.
+            // A second Exists call can race a deletion or creation of the pointer.
+            if (previousPointer is null && request.ExpectedManifestSha256 is not null)
                 throw Refuse("CWSP1307: Expected manifest is absent.");
-            if (request.RequireMissingManifest && File.Exists(current))
+            if (request.RequireMissingManifest && previousPointer is not null)
                 throw Refuse("CWSP1307: A concurrent publisher created the previously absent pointer.");
             if (request.RequireMissingManifest && request.ExpectedManifestSha256 is not null)
                 throw Refuse("CWSP1307: Contradictory present/absent pointer CAS pins.");
@@ -417,9 +434,9 @@ public sealed class StudioSnapshotPublisher(
             }
             else
             {
-                stagingDirectory = Path.Combine(root.FullName,
+                string stagingDirectory = Path.Combine(root.FullName,
                     ".studio-staging-" + Guid.NewGuid().ToString("N"));
-                Directory.CreateDirectory(stagingDirectory);
+                using var stagingWitness = PublicationDirectoryWitness.CreateNew(stagingDirectory);
                 foreach ((string? name, byte[]? bytes) in payloads)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
@@ -430,9 +447,7 @@ public sealed class StudioSnapshotPublisher(
                     await output.FlushAsync(cancellationToken);
                     output.Flush(flushToDisk: true);
                 }
-                cancellationToken.ThrowIfCancellationRequested();
-                Directory.Move(stagingDirectory, finalSnapshot);
-                stagingDirectory = null;
+                stagingWitness.MoveTo(finalSnapshot, cancellationToken);
                 reused = false;
             }
             // Includes newly staged snapshots: reject a damaged file before
@@ -442,17 +457,19 @@ public sealed class StudioSnapshotPublisher(
                 Sha(currentManifestBytes), reused, publicationStatus);
             TResult? result = prepareResult(receipt, Array.AsReadOnly(currentManifest.Artifacts.ToArray()));
             cancellationToken.ThrowIfCancellationRequested();
-            temporaryManifest = Path.Combine(root.FullName,
-                ".studio-project-" + Guid.NewGuid().ToString("N") + ".tmp");
-            // Keep the original Linux file description alive across rename. An
+            Guid attemptId = Guid.NewGuid();
+            string proposalPath = Path.Combine(root.FullName,
+                ".studio-project-" + attemptId.ToString("N") + ".tmp");
+            // Keep the original file object alive across rename. An
             // identical manifest from a previous attempt is not proof of commit.
-            await using FileStream proposal = new FileStream(temporaryManifest, FileMode.CreateNew,
-                FileAccess.Write, OperatingSystem.IsLinux() ? FileShare.Read | FileShare.Delete : FileShare.None,
+            FileStream proposal = attempt.Writer = new FileStream(proposalPath, FileMode.CreateNew,
+                FileAccess.ReadWrite, PublicationFileIdentity.WriterShare,
                 81920, FileOptions.Asynchronous);
+            temporaryManifest = proposalPath; // Cleanup ownership starts only after CreateNew succeeds.
             await proposal.WriteAsync(currentManifestBytes, cancellationToken);
             await proposal.FlushAsync(cancellationToken);
             proposal.Flush(flushToDisk: true);
-            if (!OperatingSystem.IsLinux()) await proposal.DisposeAsync().ConfigureAwait(false);
+            FileStream? witness = attempt.Witness = PublicationFileIdentity.RetainForMove(proposal);
             cancellationToken.ThrowIfCancellationRequested();
             // A callback or external writer may have changed the pointer while
             // the new snapshot was staged. Never overwrite an unexpected creation.
@@ -462,7 +479,7 @@ public sealed class StudioSnapshotPublisher(
                 if (!latest.AsSpan().SequenceEqual(previousPointer))
                     throw Refuse("CWSP1307: Project pointer changed during publication.");
             }
-            cancellationToken.ThrowIfCancellationRequested();
+            PublicationFileIdentity.RequireProposal(witness, temporaryManifest, currentManifestBytes, cancellationToken);
             try
             {
                 File.Move(temporaryManifest, current, overwrite: previousPointer is not null);
@@ -470,35 +487,41 @@ public sealed class StudioSnapshotPublisher(
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
-                if (!await ConfirmPointerAfterMoveErrorAsync(root.FullName, current, previousPointer,
+                bool confirmed;
+                long started = System.Diagnostics.Stopwatch.GetTimestamp();
+                try
+                {
+                    confirmed = await ConfirmPointerAfterMoveErrorAsync(root.FullName, current, previousPointer,
                         currentManifest, currentManifestBytes, receipt.ManifestSha256, error,
-                        OperatingSystem.IsLinux() ? proposal : null).ConfigureAwait(false))
-                    throw;
+                        witness).ConfigureAwait(false);
+                }
+                catch (CompilerPublicationUnconfirmedException unknown)
+                {
+                    var bound = new CompilerPublicationUnconfirmedException(unknown.ProposedManifestSha256,
+                        unknown.ObservedManifestSha256, unknown)
+                    {
+                        PublicationAttemptId = attemptId,
+                        PredecessorManifestSha256 = previousPointer is null ? null : Sha(previousPointer)
+                    };
+                    if (witness is not null && !cancellationToken.IsCancellationRequested &&
+                        unknown.InnerException is UnavailablePublicationRead)
+                    {
+                        attempt.Retain(bound, started, result, root.FullName, current, currentManifest, currentManifestBytes);
+                        // Cleanup of an unresolved source belongs to the next lock holder.
+                        temporaryManifest = null;
+                    }
+                    throw bound;
+                }
+                if (!confirmed) throw;
+                temporaryManifest = null; // The source name no longer belongs to this attempt.
             }
             return result;
         }
         finally
         {
-            try
-            {
-                // Finish private staging cleanup before another publisher can
-                // enumerate the same names under the commit lock.
-                if (stagingDirectory is not null)
-                {
-                    try { Directory.Delete(stagingDirectory, recursive: true); }
-                    catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
-                }
-                if (temporaryManifest is not null)
-                {
-                    try { File.Delete(temporaryManifest); }
-                    catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
-                }
-            }
-            finally
-            {
-                // Private names left behind are handled by the next lock holder.
-                publishLock?.Dispose();
-            }
+            // The outer scope keeps both the witness and lock for a pending read.
+            if (temporaryManifest is not null && attempt.Writer is { } writer)
+                PublicationFileIdentity.TryRemoveProposal(writer, attempt.Witness, temporaryManifest);
             // The persistent path prevents unlink/open races between publishers.
         }
 
@@ -525,9 +548,7 @@ public sealed class StudioSnapshotPublisher(
             for (int delayMs = 50; ; delayMs *= 3)
             {
                 try { return await VerifyAttemptAsync().ConfigureAwait(false); }
-                catch (IOException unavailable) when (delayMs <= 450 &&
-                    unavailable is not (StudioVisualizationException or FileNotFoundException or
-                        DirectoryNotFoundException or EndOfStreamException or PathTooLongException))
+                catch (IOException unavailable) when (delayMs <= 450 && RetryableRead(unavailable))
                 {
                     await Task.Delay(delayMs, reconciliation.Token).ConfigureAwait(false);
                 }
@@ -538,7 +559,9 @@ public sealed class StudioSnapshotPublisher(
             JsonException or OperationCanceledException or ArgumentException or InvalidOperationException)
         {
             throw new CompilerPublicationUnconfirmedException(proposedSha256, observedSha256,
-                new AggregateException(moveError, error));
+                error is IOException read && RetryableRead(read)
+                    ? new UnavailablePublicationRead(moveError, read)
+                    : new AggregateException(moveError, error));
         }
 
         async Task<bool> VerifyAttemptAsync()
@@ -557,29 +580,113 @@ public sealed class StudioSnapshotPublisher(
             }
             if (observed.AsSpan().SequenceEqual(proposedBytes))
             {
-                if (proposal is not null) LinuxPublicationIdentity.RequireInstalled(proposal, pointer, proposedBytes.Length);
-                await StudioCurrentSnapshotIntegrity.VerifyAsync(workspace, proposed, observed, reconciliation.Token)
-                    .ConfigureAwait(false);
-                byte[] confirmed = await StudioCurrentSnapshotIntegrity.ReadManifestAsync(pointer, reconciliation.Token)
-                    .ConfigureAwait(false);
-                reconciliation.Token.ThrowIfCancellationRequested();
-                if (confirmed.AsSpan().SequenceEqual(proposedBytes))
-                {
-                    if (proposal is not null) LinuxPublicationIdentity.RequireInstalled(proposal, pointer, proposedBytes.Length);
-                    reconciliation.Token.ThrowIfCancellationRequested();
-                    return true;
-                }
+                byte[] confirmed = await VerifyInstalledAsync(workspace, pointer, proposed, proposedBytes,
+                    proposal, reconciliation.Token).ConfigureAwait(false);
+                if (confirmed.AsSpan().SequenceEqual(proposedBytes)) return true;
                 observedSha256 = Sha(confirmed);
             }
             throw new InvalidDataException("Publication pointer differs from the original proposal.");
         }
     }
 
-    private static void CleanupAbandonedStaging(string root)
+    private sealed class UnavailablePublicationRead(Exception moveError, IOException readError)
+        : AggregateException(moveError, readError);
+
+    private static bool RetryableRead(IOException error) =>
+        error is not (StudioVisualizationException or FileNotFoundException or DirectoryNotFoundException or
+            EndOfStreamException or PathTooLongException);
+
+    private static async Task<byte[]> VerifyInstalledAsync(string workspace, string pointer,
+        StudioProjectManifest proposed, byte[] proposedBytes, FileStream? witness, CancellationToken token)
+    {
+        using var installed = PublicationFileIdentity.HoldInstalled(witness, pointer, proposedBytes.Length);
+        await StudioCurrentSnapshotIntegrity.VerifyAsync(workspace, proposed, proposedBytes, token).ConfigureAwait(false);
+        byte[] confirmed = await StudioCurrentSnapshotIntegrity.ReadManifestAsync(pointer, token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        if (confirmed.AsSpan().SequenceEqual(proposedBytes))
+            PublicationFileIdentity.HoldInstalled(witness, pointer, proposedBytes.Length)?.Dispose();
+        token.ThrowIfCancellationRequested();
+        return confirmed;
+    }
+
+    // Private to one publisher call. No path, delegate or result escapes with
+    // an unconfirmed exception. There is deliberately no write operation here.
+    private sealed class PublicationAttempt<TResult> : IDisposable
+    {
+        internal IDisposable? CommitLock;
+        internal FileStream? Writer;
+        internal FileStream? Witness;
+        private sealed record Pending(CompilerPublicationUnconfirmedException Failure, long Started,
+            TResult Result, string Workspace, string Pointer, StudioProjectManifest Manifest, byte[] Bytes);
+        private Pending? _pending;
+
+        internal void Retain(CompilerPublicationUnconfirmedException failure, long started, TResult result,
+            string workspace, string pointer, StudioProjectManifest manifest, byte[] bytes) =>
+            _pending = new(failure, started, result, workspace, pointer, manifest, bytes);
+
+        internal bool Owns(CompilerPublicationUnconfirmedException failure) =>
+            ReferenceEquals(_pending?.Failure, failure);
+
+        internal async Task<TResult> ClaimAsync(CompilerPublicationUnconfirmedException failure, CancellationToken caller)
+        {
+            var pending = Interlocked.Exchange(ref _pending, null);
+            if (pending is null || !ReferenceEquals(pending.Failure, failure) || Witness is null || CommitLock is null)
+                throw failure;
+            TimeSpan remaining = TimeSpan.FromSeconds(15) - System.Diagnostics.Stopwatch.GetElapsedTime(pending.Started);
+            if (remaining <= TimeSpan.FromMilliseconds(1350) || caller.IsCancellationRequested) throw failure;
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(caller);
+            deadline.CancelAfter(remaining);
+            var token = deadline.Token;
+            string? observed = failure.ObservedManifestSha256;
+            try
+            {
+                await Task.Delay(1350, token).ConfigureAwait(false);
+                byte[] current = await StudioCurrentSnapshotIntegrity.ReadManifestAsync(pending.Pointer, token)
+                    .ConfigureAwait(false);
+                observed = Sha(current);
+                if (observed != failure.ProposedManifestSha256 || !current.AsSpan().SequenceEqual(pending.Bytes))
+                    throw new InvalidDataException("Original publication proposal is no longer installed.");
+                byte[] final = await VerifyInstalledAsync(pending.Workspace, pending.Pointer, pending.Manifest,
+                    pending.Bytes, Witness, token).ConfigureAwait(false);
+                observed = Sha(final);
+                if (!final.AsSpan().SequenceEqual(pending.Bytes))
+                    throw new InvalidDataException("Publication changed during the original result claim.");
+                token.ThrowIfCancellationRequested();
+                return pending.Result;
+            }
+            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
+                JsonException or OperationCanceledException or ArgumentException or InvalidOperationException)
+            {
+                throw new CompilerPublicationUnconfirmedException(failure.ProposedManifestSha256, observed,
+                    new AggregateException(failure, error))
+                {
+                    PublicationAttemptId = failure.PublicationAttemptId,
+                    PredecessorManifestSha256 = failure.PredecessorManifestSha256
+                };
+            }
+        }
+
+        internal void CloseFiles()
+        {
+            try { Witness?.Dispose(); }
+            finally { if (!ReferenceEquals(Witness, Writer)) Writer?.Dispose(); }
+            Witness = Writer = null;
+        }
+
+        public void Dispose()
+        {
+            _pending = null;
+            try { CloseFiles(); }
+            finally { CommitLock?.Dispose(); }
+        }
+    }
+
+    private static void CleanupAbandonedStaging(string root, CancellationToken token)
     {
         foreach (string path in Directory.EnumerateFileSystemEntries(root)
             .Where(p =>
             {
+                token.ThrowIfCancellationRequested();
                 string name = Path.GetFileName(p);
                 string? id = null;
                 if (name.StartsWith(".studio-staging-", StringComparison.Ordinal))
@@ -591,12 +698,42 @@ public sealed class StudioSnapshotPublisher(
                     id.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
             }))
         {
-            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
-                throw Refuse("Abandoned publisher staging path is a symlink.");
-            if (Directory.Exists(path))
-                Directory.Delete(path, recursive: true);
-            else if (File.Exists(path))
+            FileAttributes attributes = File.GetAttributes(path);
+            bool directory = Path.GetFileName(path).StartsWith(".studio-staging-", StringComparison.Ordinal);
+            if ((attributes & FileAttributes.ReparsePoint) != 0 ||
+                ((attributes & FileAttributes.Directory) != 0) != directory)
+                throw Refuse("Unexpected abandoned publisher staging entry.");
+            if (!directory)
+            {
+                if (new FileInfo(path).Length > StudioCurrentSnapshotIntegrity.MaxManifestBytes)
+                    throw Refuse("Oversized abandoned manifest proposal.");
                 File.Delete(path);
+                continue;
+            }
+
+            // Publisher staging is flat. Never recursively delete an unexpected
+            // tree merely because its parent resembles a reserved staging name.
+            using var witness = new PublicationDirectoryWitness(path);
+            string[] files = Directory.EnumerateFileSystemEntries(path).Take(MaximumSnapshotFiles + 1).ToArray();
+            if (files.Length > MaximumSnapshotFiles)
+                throw Refuse("Abandoned publisher staging exceeds the file limit.");
+            long total = 0;
+            foreach (string file in files)
+            {
+                token.ThrowIfCancellationRequested();
+                FileInfo info = new(file);
+                if (!ValidFileName(info.Name) || (info.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 ||
+                    info.Length > MaxArtifact || (total += info.Length) > MaxTotal)
+                    throw Refuse("Unexpected abandoned publisher staging content.");
+            }
+            foreach (string file in files)
+            {
+                token.ThrowIfCancellationRequested();
+                witness.RequireSource(path);
+                File.Delete(file);
+            }
+            witness.RequireSource(path);
+            Directory.Delete(path, recursive: false);
         }
     }
 
@@ -610,14 +747,17 @@ public sealed class StudioSnapshotPublisher(
         if (actual.Length != expected.Count ||
             actual.Any(path => !expected.ContainsKey(Path.GetFileName(path))))
             throw Refuse("An existing content-addressed snapshot differs from the expected file set.");
+        Dictionary<string, (long Length, DateTime Written)> inventory = new(StringComparer.Ordinal);
         foreach ((string? name, byte[]? bytes) in expected)
         {
             string path = Path.Combine(folder, name);
+            inventory.Add(name, (bytes.LongLength, File.GetLastWriteTimeUtc(path)));
             string digest = await StudioCurrentSnapshotIntegrity.ReadArtifactShaAsync(path, bytes.LongLength,
                 cancellationToken).ConfigureAwait(false);
             if (digest != Sha(bytes))
                 throw Refuse("Existing snapshot bytes differ from their content address.");
         }
+        StudioCurrentSnapshotIntegrity.RequireUnchangedInventory(folder, inventory, cancellationToken);
     }
 
     private static StudioArtifactReference Reference(

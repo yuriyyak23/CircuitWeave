@@ -116,9 +116,7 @@ public sealed record CSharpHlsGeneratedSourceManifestV1(string Schema,
 
         PinnedRoslynCandidateInputs pinned = CSharpHlsProjectGeneratorSandboxRequestFactoryV1.PinCompilation(snapshot, configuration);
         string inputDigest = pinned.ComputeInputsDigest(toolchain);
-        PinnedRoslynProjectGraphCompilationV1 compiledGraph = pinned.CompileProjectGraph();
-        List<CSharpHlsSnapshotFileV1> observerReferences = snapshot.MetadataReferences.ToList();
-        CSharpHlsProjectGeneratorSandboxRequestFactoryV1.AddProjectReferenceImages(compiledGraph, observerReferences);
+        var observerReferences = CSharpHlsProjectGeneratorSandboxRequestFactoryV1.ObserverReferences(snapshot, pinned);
         ValidateObserverCompilationIdentity(snapshot with { MetadataReferences = observerReferences }, configuration, request);
         Validate(this, inputDigest, request);
         ValidateAttestation(hostAttestation, inputDigest, request);
@@ -174,9 +172,7 @@ public sealed record CSharpHlsGeneratedSourceManifestV1(string Schema,
             OutputType: target.OutputType);
         PinnedRoslynCandidateInputs pinned = CSharpHlsProjectGeneratorSandboxRequestFactoryV1.PinCompilation(leaf, target.Configuration);
         string inputDigest = pinned.ComputeInputsDigest(toolchain);
-        PinnedRoslynProjectGraphCompilationV1 emittedGraph = pinned.CompileProjectGraph();
-        List<CSharpHlsSnapshotFileV1> observerReferences = target.MetadataReferences.ToList();
-        CSharpHlsProjectGeneratorSandboxRequestFactoryV1.AddProjectReferenceImages(emittedGraph, observerReferences);
+        var observerReferences = CSharpHlsProjectGeneratorSandboxRequestFactoryV1.ObserverReferences(leaf, pinned);
         ValidateObserverCompilationIdentity(leaf with { MetadataReferences = observerReferences }, target.Configuration, request);
         Validate(this, inputDigest, request);
         ValidateAttestation(hostAttestation, inputDigest, request);
@@ -259,6 +255,41 @@ public sealed record CSharpHlsGeneratedSourceManifestV1(string Schema,
             throw new InvalidDataException("Generated-source attachment exceeds the captured project graph file or byte bounds.");
     }
 
+    private static void MatchFiles(IReadOnlyList<CSharpHlsSnapshotFileV1> snapshotFiles,
+        IReadOnlyList<RoslynSandboxBlob> observerFiles, string category,
+        string sandboxCategory, Func<string, string> expectedVirtualPath)
+    {
+        if (snapshotFiles.Count != observerFiles.Count)
+            throw new InvalidDataException("Observer " + category + " count differs from the captured compiler snapshot.");
+        StringComparer pathComparer = StringComparer.OrdinalIgnoreCase;
+        Dictionary<string, CSharpHlsSnapshotFileV1> expected = new(pathComparer);
+        foreach (CSharpHlsSnapshotFileV1 file in snapshotFiles)
+        {
+            if (!expected.TryAdd(file.Path, file) ||
+                !expected.TryAdd(expectedVirtualPath(file.Path), file))
+                throw new InvalidDataException("Ambiguous observer " + category + " path.");
+        }
+        HashSet<string> seen = new(pathComparer);
+        foreach (RoslynSandboxBlob blob in observerFiles)
+        {
+            if (!expected.TryGetValue(blob.VirtualPath, out CSharpHlsSnapshotFileV1? row) || !seen.Add(row.Path) ||
+                blob.SandboxRelativePath != sandboxCategory + "/" + row.Path ||
+                row.Sha256 != blob.Sha256 || !Convert.FromBase64String(row.Base64).AsSpan().SequenceEqual(blob.Bytes))
+                throw new InvalidDataException("Observer " + category + " bytes or virtual path differ from the frozen compiler snapshot: " + blob.VirtualPath);
+        }
+    }
+    private static string ProjectVirtualPath(string sourceRoot, string snapshotPath, string category)
+    {
+        string relative = snapshotPath[(category.Length + 1)..];
+        char separator = sourceRoot.StartsWith("/", StringComparison.Ordinal) ? '/' :
+            sourceRoot.Contains('\\') ? '\\' : '/';
+        return sourceRoot.TrimEnd('/', '\\') + separator + relative.Replace('/', separator);
+    }
+    internal static void ValidateObserverSources(IReadOnlyList<CSharpHlsSnapshotFileV1> sources,
+        string sourceRoot, RoslynGeneratorSandboxRequest request) =>
+        MatchFiles(sources, request.Sources, "source", "sources",
+            path => ProjectVirtualPath(sourceRoot, "sources/" + path, "sources"));
+
     internal static void ValidateObserverCompilationIdentity(CSharpHlsSnapshotV1 snapshot,
         string configuration, RoslynGeneratorSandboxRequest request)
     {
@@ -281,31 +312,8 @@ public sealed record CSharpHlsGeneratedSourceManifestV1(string Schema,
             !profile.Defines.SequenceEqual(snapshot.Defines, StringComparer.Ordinal))
             throw new InvalidDataException("Observer compiler profile differs from the exact captured C# compilation options.");
 
-        static void MatchFiles(IReadOnlyList<CSharpHlsSnapshotFileV1> snapshotFiles,
-            IReadOnlyList<RoslynSandboxBlob> observerFiles, string category,
-            Func<string, string>? expectedVirtualPath = null)
-        {
-            if (snapshotFiles.Count != observerFiles.Count)
-                throw new InvalidDataException("Observer " + category + " count differs from the captured compiler snapshot.");
-            StringComparer pathComparer = StringComparer.OrdinalIgnoreCase;
-            Dictionary<string, CSharpHlsSnapshotFileV1> expected = new(pathComparer);
-            foreach (CSharpHlsSnapshotFileV1 file in snapshotFiles)
-            {
-                expected[file.Path] = file;
-                if (expectedVirtualPath is not null)
-                    expected[expectedVirtualPath(file.Path)] = file;
-            }
-            HashSet<string> seen = new(pathComparer);
-            foreach (RoslynSandboxBlob blob in observerFiles)
-            {
-                if (!expected.TryGetValue(blob.VirtualPath, out CSharpHlsSnapshotFileV1? row) || !seen.Add(row.Path) ||
-                    row.Sha256 != blob.Sha256 || !Convert.FromBase64String(row.Base64).AsSpan().SequenceEqual(blob.Bytes))
-                    throw new InvalidDataException("Observer " + category + " bytes or virtual path differ from the frozen compiler snapshot: " + blob.VirtualPath);
-            }
-        }
-        MatchFiles(snapshot.Sources, request.Sources, "source",
-            path => ProjectVirtualPath(snapshot.SourceRoot, "sources/" + path, "sources"));
-        MatchFiles(snapshot.MetadataReferences, request.References, "metadata reference",
+        ValidateObserverSources(snapshot.Sources, snapshot.SourceRoot, request);
+        MatchFiles(snapshot.MetadataReferences, request.References, "metadata reference", "references",
             path => "references/" + path);
         CSharpHlsSnapshotFileV1[] packageReferences = snapshot.MetadataReferences
             .Where(file => file.Path.StartsWith("refs/packages/", StringComparison.Ordinal))
@@ -326,13 +334,6 @@ public sealed record CSharpHlsGeneratedSourceManifestV1(string Schema,
                 throw new InvalidDataException("Observer analyzer dependency bytes or path differ from the captured package compile reference: " + dependency.SandboxRelativePath);
         }
 
-        static string ProjectVirtualPath(string sourceRoot, string snapshotPath, string category)
-        {
-            string relative = snapshotPath[(category.Length + 1)..];
-            char separator = sourceRoot.StartsWith("/", StringComparison.Ordinal) ? '/' :
-                sourceRoot.Contains('\\') ? '\\' : '/';
-            return sourceRoot.TrimEnd('/', '\\') + separator + relative.Replace('/', separator);
-        }
         static void MatchGeneratorFiles(IReadOnlyList<CSharpHlsSnapshotFileV1> snapshotFiles,
             IReadOnlyList<RoslynSandboxBlob> observerFiles, string category, string sourceRoot, bool packageAsset = false)
         {

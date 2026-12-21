@@ -29,7 +29,8 @@ internal static class StudioCurrentSnapshotIntegrity
         if (length is < 1 or > MaxManifestBytes) throw Refuse("Invalid Studio manifest length.");
         byte[] bytes = new byte[(int)length];
         await stream.ReadExactlyAsync(bytes, token).ConfigureAwait(false);
-        if (stream.Length != length) throw Refuse("Studio manifest changed during read.");
+        if (await stream.ReadAsync(bytes.AsMemory(0, 1), token).ConfigureAwait(false) != 0 ||
+            stream.Length != length) throw Refuse("Studio manifest changed during read.");
         return bytes;
     }
 
@@ -113,6 +114,7 @@ internal static class StudioCurrentSnapshotIntegrity
 
         SortedDictionary<string, (long Length, string Sha256)> found =
             new(StringComparer.Ordinal);
+        Dictionary<string, (long Length, DateTime Written)> inventory = new(StringComparer.Ordinal);
         byte[]? originalManifest = null;
         long totalBytes = 0;
         foreach (string path in actual)
@@ -146,6 +148,7 @@ internal static class StudioCurrentSnapshotIntegrity
             }
             if (!found.TryAdd(name, (info.Length, sha)))
                 throw Refuse("Current CAS snapshot contains duplicate filenames.");
+            inventory.Add(name, (info.Length, info.LastWriteTimeUtc));
         }
         if (originalManifest is null)
             throw Refuse("Current CAS snapshot has no self-contained manifest.");
@@ -191,6 +194,31 @@ internal static class StudioCurrentSnapshotIntegrity
         {
             throw Refuse("Current snapshot's internal manifest is malformed.");
         }
+
+        RequireUnchangedInventory(snapshot, inventory, cancellationToken);
+    }
+
+    // Consumes the caller's bounded inventory.
+    internal static void RequireUnchangedInventory(string snapshot,
+        Dictionary<string, (long Length, DateTime Written)> inventory, CancellationToken cancellationToken)
+    {
+        // A supplementary file can appear or disappear while other artifacts
+        // are hashed. Recheck the bounded inventory before accepting its address.
+        cancellationToken.ThrowIfCancellationRequested();
+        RequireUnlinkedDirectory(snapshot);
+        foreach (string path in Directory.EnumerateFileSystemEntries(snapshot).Take(MaxFiles + 1))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            string name = Path.GetFileName(path);
+            FileInfo file = new(path);
+            if (!inventory.Remove(name, out var expected) || !file.Exists ||
+                (file.Attributes & FileAttributes.ReparsePoint) != 0 ||
+                file.Length != expected.Length || file.LastWriteTimeUtc != expected.Written)
+                throw Refuse("CAS snapshot inventory changed during verification.");
+        }
+        if (inventory.Count != 0)
+            throw Refuse("CAS snapshot lost files during verification.");
+        cancellationToken.ThrowIfCancellationRequested();
     }
 
     private static bool ValidName(string? name) =>

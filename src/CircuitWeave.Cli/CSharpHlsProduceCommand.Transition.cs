@@ -142,19 +142,19 @@ public sealed partial class CSharpHlsCompileService
         CSharpHlsOpenRamVariantsCommand.ValidatePending(path, manifest, token);
         string proposed = Sha(manifest);
         string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        bool owned = false;
+        using var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.ReadWrite,
+            PublicationFileIdentity.WriterShare);
+        FileStream? witness = null;
+        bool owned = true;
         try
         {
-            using (FileStream stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                owned = true;
-                stream.Write(manifest);
-                stream.Flush(flushToDisk: true);
-            }
+            stream.Write(manifest);
+            stream.Flush(flushToDisk: true);
+            witness = PublicationFileIdentity.RetainForMove(stream);
             token.ThrowIfCancellationRequested();
             if (previousSet is not null)
-                _ = CSharpHlsOpenRamVariantsCommand.ReadPinned(path, previousSet, 8 * 1024 * 1024);
-            token.ThrowIfCancellationRequested();
+                _ = CSharpHlsOpenRamVariantsCommand.ReadPinned(path, previousSet, 8 * 1024 * 1024, token);
+            PublicationFileIdentity.RequireProposal(witness, temporary, manifest, token);
             try
             {
                 File.Move(temporary, path, overwrite: previousSet is not null);
@@ -162,39 +162,36 @@ public sealed partial class CSharpHlsCompileService
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
-                if (!ConfirmVariantSetAfterMoveError(path, manifest, proposed, previousSet, error))
+                if (!ConfirmVariantSetAfterMoveError(path, manifest, proposed, previousSet, error, witness))
                     throw;
+                owned = false;
             }
         }
         finally
         {
-            try { if (owned) File.Delete(temporary); }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
+            try { if (owned) PublicationFileIdentity.TryRemoveProposal(stream, witness, temporary); }
+            finally { witness?.Dispose(); }
         }
     }
 
     private static bool ConfirmVariantSetAfterMoveError(string path, byte[] manifest, string proposed,
-        string? previous, Exception moveError)
+        string? previous, Exception moveError, FileStream? witness)
     {
         using CancellationTokenSource reconciliation = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         string? observed = null;
         try
         {
-            byte[] current = CSharpHlsOpenRamVariantsCommand.ReadSetBytes(path, 8 * 1024 * 1024);
-            observed = Sha(current);
-            if (current.AsSpan().SequenceEqual(manifest))
+            for (int delay = 50; ; delay *= 3)
             {
-                if (previous == proposed)
-                    throw new InvalidDataException("The proposed variant set already existed before the interrupted move.");
-                // The pointer is only authoritative together with its complete pinned generation.
-                CSharpHlsOpenRamVariantsCommand.ValidatePending(path, current, reconciliation.Token);
-                byte[] confirmed = CSharpHlsOpenRamVariantsCommand.ReadSetBytes(path, 8 * 1024 * 1024);
-                observed = Sha(confirmed);
-                reconciliation.Token.ThrowIfCancellationRequested();
-                if (confirmed.AsSpan().SequenceEqual(manifest)) return true;
+                try { return CheckInstalled(); }
+                catch (IOException error) when (delay <= 450 &&
+                    error is not (FileNotFoundException or DirectoryNotFoundException or
+                        EndOfStreamException or PathTooLongException))
+                {
+                    if (reconciliation.Token.WaitHandle.WaitOne(delay))
+                        reconciliation.Token.ThrowIfCancellationRequested();
+                }
             }
-            else if (previous is not null && observed == previous) return false;
         }
         catch (FileNotFoundException) when (previous is null && observed is null) { return false; }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
@@ -202,7 +199,32 @@ public sealed partial class CSharpHlsCompileService
         {
             throw new CompilerPublicationUnconfirmedException(proposed, observed, new AggregateException(moveError, error));
         }
-        throw new CompilerPublicationUnconfirmedException(proposed, observed, moveError);
+
+        bool CheckInstalled()
+        {
+            byte[] current = CSharpHlsOpenRamVariantsCommand.ReadSetBytes(path, 8 * 1024 * 1024, reconciliation.Token);
+            bool alreadyObserved = observed is not null;
+            observed = Sha(current);
+            if (alreadyObserved && !current.AsSpan().SequenceEqual(manifest))
+                throw new InvalidDataException("RAM set pointer changed during recovery.");
+            if (current.AsSpan().SequenceEqual(manifest))
+            {
+                using var installed = PublicationFileIdentity.HoldInstalled(witness, path, manifest.Length);
+                // The pointer is only authoritative together with its complete pinned generation.
+                CSharpHlsOpenRamVariantsCommand.ValidatePending(path, current, reconciliation.Token);
+                byte[] confirmed = CSharpHlsOpenRamVariantsCommand.ReadSetBytes(path, 8 * 1024 * 1024, reconciliation.Token);
+                observed = Sha(confirmed);
+                reconciliation.Token.ThrowIfCancellationRequested();
+                if (confirmed.AsSpan().SequenceEqual(manifest))
+                {
+                    PublicationFileIdentity.HoldInstalled(witness, path, manifest.Length)?.Dispose();
+                    reconciliation.Token.ThrowIfCancellationRequested();
+                    return true;
+                }
+            }
+            else if (previous is not null && observed == previous) return false;
+            throw new InvalidDataException("RAM set pointer differs from the original proposal.");
+        }
     }
 
     internal const string FixedBindingPublicationSchema = "circuitweave.fixed-bindings/v4";

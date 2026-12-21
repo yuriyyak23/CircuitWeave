@@ -254,6 +254,40 @@ internal static class RamWritebackSchedule
             throw new InvalidDataException($"Writeback schedule rejected: {check.Refusal}");
     }
 
+    // Bind the entire allocation, even when only some uses enter the modulo calendar.
+    private static void RequireSharedUses(RamAllocationPlan allocation, ImmutableArray<RamPhaseOperation> operations,
+        CancellationToken token)
+    {
+        Dictionary<string, RamPhaseOperation> results = new(StringComparer.Ordinal);
+        foreach (var operation in operations)
+        {
+            token.ThrowIfCancellationRequested();
+            if (operation.ResultId is { } result && !results.TryAdd(result, operation))
+                throw new InvalidDataException("Sharing requires unambiguous SSA results.");
+        }
+        foreach (var unit in allocation.Units)
+        {
+            token.ThrowIfCancellationRequested();
+            string opcode = (unit.Opcode ?? allocation.Opcode) switch
+            {
+                "add" => "Add", "sub" => "Subtract", "mul" => "Multiply",
+                "and" => "BitwiseAnd", "or" => "BitwiseOr", "xor" => "BitwiseXor",
+                _ => throw new InvalidDataException("Unsupported shared BIR operation.")
+            };
+            string type = FormattableString.Invariant($"{(unit.Signed ? 's' : 'u')}{unit.Width}");
+            foreach (var use in unit.Uses)
+            {
+                if (!results.Remove(use.Result, out var op) || op.Phase != use.Phase || op.Order < 0 ||
+                    op.Bank is not null || op.IsWrite || op.Opcode != opcode ||
+                    op.TypeIdentity != type && !(op.TypeIdentity == "bool" && unit.Width == 1 && !unit.Signed) ||
+                    op.ScalarOperands.IsDefault || op.ScalarOperands is not [var left, var right] ||
+                    use.Left != left || use.Right != right || use.ReadyAfter is not null ||
+                    use.OriginalNode != FormattableString.Invariant($"cw_alloc_{op.Phase}_{op.Order}"))
+                    throw new InvalidDataException("Shared issue differs from the checked BIR instruction.");
+            }
+        }
+    }
+
     private static int SharedResourceMinimumII(ScheduleProblemInput problem)
     {
         int minimum = 1;
@@ -501,7 +535,7 @@ internal static class RamWritebackSchedule
                     operations.Add(new(id, 0, null, true, binding.ResourceId, 1));
                     assignments.Add(new(id, offset, binding.ResourceId, binding.Instance));
                 }
-            if (issues.Count == 0 && !allocation.Units.IsEmpty)
+            if (issues.Count == 0 && !allocation.Units.IsEmpty && !fullBirSchedule)
                 throw new InvalidDataException("No periodic shared-unit issue.");
             foreach ((RamUnitUse? use, string? consumer) in issues)
             {
@@ -532,6 +566,20 @@ internal static class RamWritebackSchedule
                 if (phaseOperations.IsDefaultOrEmpty || phaseOperations.Length > 1024 ||
                     phaseOperations.Any(operation => operation is null || !phaseByNumber.ContainsKey(operation.Phase)))
                     throw new InvalidDataException("Full BIR writeback requires bounded checked phase dataflow.");
+                if (issues.Count == 0 && !allocation.Units.IsEmpty)
+                {
+                    if (loop.Entry != loop.Preheader || phases.Count != offsets.Count + 2 ||
+                        !phases.TryGetValue(loop.Entry, out var entry) || entry.Phase != 1 ||
+                        entry.TrueTarget != loop.Header || entry.FalseTarget is not null ||
+                        phases[loop.Header].FalseTarget is not { } exitId || !phases.TryGetValue(exitId, out var exit) ||
+                        exit.TrueTarget is not null || exit.FalseTarget is not null)
+                        throw new InvalidDataException("Nonperiodic sharing requires an entry preheader and terminal exit.");
+                    if (allocation.Units.Any(unit => unit.Uses.Length != 2 ||
+                        unit.Uses[0].Phase != entry.Phase || unit.Uses[1].Phase != exit.Phase))
+                        throw new InvalidDataException("Shared unit must issue once at entry and once at exit.");
+                }
+                if (!allocation.Units.IsEmpty)
+                    RequireSharedUses(allocation, phaseOperations, token);
                 RamControlPhase[] orderedPhases = phaseByNumber.Values.Where(phase => offsets.ContainsKey(phase.Block))
                     .OrderBy(phase => foldHeader && phase.Phase == plan.HeaderPhase ? -1 : offsets[phase.Block]).ToArray();
                 RamPhaseOperation[] periodic = phaseOperations.Where(operation => offsets.ContainsKey(phaseByNumber[operation.Phase].Block))

@@ -158,7 +158,11 @@ internal static class CSharpHlsPublicationService
             message = error.Message,
             proposedManifestSha256 = error.ProposedManifestSha256,
             observedManifestSha256 = error.ObservedManifestSha256
-        }), true, PublicationOutcome.CommitUnknown);
+        }), true, PublicationOutcome.CommitUnknown)
+        {
+            UnconfirmedAttempt = error.PublicationAttemptId is { } id && id != Guid.Empty
+                ? (id, error.PredecessorManifestSha256) : null
+        };
 
     private static Task<TResult> PrepareAndCommitAsync<TResult>(StudioCompilerPublicationRequest publication,
         string workspace, string requestSha256, string companionSha256, string hwirArtifactId, string hwirSha256,

@@ -126,7 +126,7 @@ internal static class CSharpHlsOpenRamVariantsCommand
             Bind(publication, request, snapshot, hwir, rtl, checkRtl: false);
             foreach (string key in new[] { "companionSha256", "producerImageSha256", "producerSourceSnapshotSha256" })
                 Require(Pin(publication, key) == Pin(set, key));
-            using JsonDocument child = Parse(ReadPinned(childPath, Pin(publication, "manifestSha256"), 8 * 1024 * 1024));
+            using JsonDocument child = Parse(ReadPinned(childPath, Pin(publication, "manifestSha256"), 8 * 1024 * 1024, token));
             Dictionary<string, JsonElement> inventory = Inventory(child.RootElement);
             Dictionary<string, JsonElement> reported = Inventory(publication);
             Require(inventory.Count == reported.Count);
@@ -187,7 +187,7 @@ internal static class CSharpHlsOpenRamVariantsCommand
                 Require(name.Length > 0 && name is not ("." or "..") &&
                     name.IndexOfAny(['/', '\\', ':']) < 0 && name == Path.GetFileName(name));
                 long length = Length(row);
-                byte[] bytes = ReadPinned(Path.Combine(folder, relative), Pin(row, "sha256"), 64 * 1024 * 1024);
+                byte[] bytes = ReadPinned(Path.Combine(folder, relative), Pin(row, "sha256"), 64 * 1024 * 1024, token);
                 Require(bytes.LongLength == length);
                 return bytes;
             }
@@ -282,23 +282,35 @@ internal static class CSharpHlsOpenRamVariantsCommand
     private static JsonDocument Parse(byte[] bytes) =>
         JsonDocument.Parse(bytes, new JsonDocumentOptions { AllowDuplicateProperties = false, MaxDepth = 64 });
 
-    internal static byte[] ReadPinned(string path, string pin, int maximum)
+    internal static byte[] ReadPinned(string path, string pin, int maximum, CancellationToken token = default)
     {
-        byte[] bytes = ReadSetBytes(path, maximum);
-        Require(Convert.ToHexStringLower(SHA256.HashData(bytes)) == pin);
-        return bytes;
+        ArgumentNullException.ThrowIfNull(pin);
+        return ReadSetBytes(path, maximum, token, pin);
     }
 
-    // Read a bounded pointer without assuming which revision was installed.
-    internal static byte[] ReadSetBytes(string path, int maximum)
+    // Sample the length once. Growth between a bounds check and allocation
+    // must not bypass the per-file limit, including on a shared Linux volume.
+    internal static byte[] ReadSetBytes(string path, int maximum, CancellationToken token, string? expectedPin = null)
     {
+        token.ThrowIfCancellationRequested();
         for (string? entry = path; entry is not null; entry = Path.GetDirectoryName(entry))
             Require((File.GetAttributes(entry) & FileAttributes.ReparsePoint) == 0);
         using FileStream stream = File.OpenRead(path);
-        Require(stream.Length > 0 && stream.Length <= maximum);
-        byte[] bytes = new byte[(int)stream.Length];
-        stream.ReadExactly(bytes);
-        Require(stream.ReadByte() == -1);
+        long length = stream.Length;
+        Require(length > 0 && length <= maximum);
+        byte[] bytes = new byte[(int)length];
+        using var hash = expectedPin is null ? null : IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        for (int offset = 0; offset < bytes.Length;)
+        {
+            token.ThrowIfCancellationRequested();
+            int count = Math.Min(128 * 1024, bytes.Length - offset);
+            stream.ReadExactly(bytes, offset, count);
+            hash?.AppendData(bytes, offset, count);
+            offset += count;
+        }
+        token.ThrowIfCancellationRequested();
+        Require(stream.ReadByte() == -1 && stream.Length == length);
+        if (hash is not null) Require(Convert.ToHexStringLower(hash.GetHashAndReset()) == expectedPin);
         return bytes;
     }
 

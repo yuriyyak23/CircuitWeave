@@ -103,19 +103,36 @@ internal static class CSharpHlsGeneratorAttestationVerifierV1
                 if (generated.Count != (node.Outputs?.Count ?? 0) ||
                     sources.Length + generated.Count != node.Files.Count) return true;
                 CSharpHlsProjectNodeSnapshotV1? project = node.Project;
-                CSharpHlsSnapshotV1 compilation = project is null ? snapshot with { Sources = sources } :
-                    new CSharpHlsSnapshotV1(snapshot.Coverage, project.AssemblyName, "", sources,
-                        project.MetadataReferences, project.Defines, project.SourceRoot,
-                        GeneratorInputs: project.GeneratorInputs, LanguageVersion: project.LanguageVersion,
-                        OutputType: project.OutputType);
-                CSharpHlsGeneratedSourceManifestV1.ValidateObserverCompilationIdentity(compilation,
-                    project?.Configuration ?? configuration, request);
+                if (sources.Length == 0) return true;
+                string selectedConfiguration = project?.Configuration ?? configuration;
+                // Replay the selected compilation before its own generator pass.
+                // Children were already observed when the request was frozen.
+                CSharpHlsSnapshotV1 compilation = project is null ? snapshot with
+                {
+                    Sources = sources, GeneratedSources = null, GeneratorObservation = null, GeneratorAttestation = null
+                } : new CSharpHlsSnapshotV1("ProjectEvaluated", project.AssemblyName, sources[0].Path, sources,
+                    project.MetadataReferences, project.Defines, project.SourceRoot, project.TargetFramework,
+                    project.ProjectSha256, project.CompileItemMode, project.ProjectReferences,
+                    GeneratorInputs: project.GeneratorInputs, NullableMode: project.NullableMode,
+                    ImplicitUsingsMode: project.ImplicitUsingsMode, LanguageVersion: project.LanguageVersion,
+                    OutputType: project.OutputType);
+                if (compilation.ProjectReferences is { Count: > 0 })
+                {
+                    token.ThrowIfCancellationRequested();
+                    var pinned = CSharpHlsProjectGeneratorSandboxRequestFactoryV1.PinCompilation(compilation, selectedConfiguration);
+                    compilation = compilation with
+                    {
+                        MetadataReferences = CSharpHlsProjectGeneratorSandboxRequestFactoryV1.ObserverReferences(compilation, pinned, token)
+                    };
+                }
+                CSharpHlsGeneratedSourceManifestV1.ValidateObserverCompilationIdentity(compilation, selectedConfiguration, request);
                 token.ThrowIfCancellationRequested();
             }
             return used.Count != requestsByExternalSha256.Count;
         }
         catch (Exception error) when (error is InvalidDataException or ArgumentException or
-            FormatException or CryptographicException or JsonException)
+            FormatException or CryptographicException or JsonException or InvalidOperationException or
+            CircuitWeave.Frontend.Roslyn.BoundedRoslynCandidateException)
         {
             return true;
         }
