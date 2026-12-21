@@ -520,14 +520,17 @@ public sealed class StudioSnapshotPublisher(
         string? observedSha256 = null;
         try
         {
-            try { return await VerifyAttemptAsync().ConfigureAwait(false); }
-            catch (IOException unavailable) when (unavailable is not (StudioVisualizationException or
-                FileNotFoundException or DirectoryNotFoundException or EndOfStreamException or PathTooLongException))
+            // Only reads may repeat. The original result, descriptor and lock remain
+            // live, and all scans share one deadline and one observation history.
+            for (int delayMs = 50; ; delayMs *= 3)
             {
-                // Keep the prepared result and commit lock alive across a transient
-                // read failure, including failures inside the inventory scan on WSL.
-                await Task.Delay(50, reconciliation.Token).ConfigureAwait(false);
-                return await VerifyAttemptAsync().ConfigureAwait(false);
+                try { return await VerifyAttemptAsync().ConfigureAwait(false); }
+                catch (IOException unavailable) when (delayMs <= 450 &&
+                    unavailable is not (StudioVisualizationException or FileNotFoundException or
+                        DirectoryNotFoundException or EndOfStreamException or PathTooLongException))
+                {
+                    await Task.Delay(delayMs, reconciliation.Token).ConfigureAwait(false);
+                }
             }
         }
         catch (FileNotFoundException) when (previous is null && observedSha256 is null) { return false; }
@@ -563,6 +566,7 @@ public sealed class StudioSnapshotPublisher(
                 if (confirmed.AsSpan().SequenceEqual(proposedBytes))
                 {
                     if (proposal is not null) LinuxPublicationIdentity.RequireInstalled(proposal, pointer, proposedBytes.Length);
+                    reconciliation.Token.ThrowIfCancellationRequested();
                     return true;
                 }
                 observedSha256 = Sha(confirmed);

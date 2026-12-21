@@ -23,10 +23,10 @@ internal static class LinuxPublicationIdentity
         [FieldOffset(140)] public uint DeviceMinor;
     }
 
-    [DllImport("libc", EntryPoint = "statx")]
+    [DllImport("libc", EntryPoint = "statx", SetLastError = true)]
     private static extern int ReadDescriptor(SafeFileHandle fd, string path, int flags, uint mask, out Stat stat);
 
-    [DllImport("libc", EntryPoint = "statx")]
+    [DllImport("libc", EntryPoint = "statx", SetLastError = true)]
     private static extern int ReadPath(int fd, [MarshalAs(UnmanagedType.LPUTF8Str)] string path,
         int flags, uint mask, out Stat stat);
 
@@ -37,8 +37,14 @@ internal static class LinuxPublicationIdentity
         try
         {
             if (ReadDescriptor(proposal.SafeFileHandle, "", AtEmptyPath, Required, out var source) != 0 ||
-                ReadPath(AtCurrentDirectory, pointer, AtSymlinkNoFollow, Required, out var installed) != 0 ||
-                !Valid(source) || !Valid(installed) || source.DeviceMajor != installed.DeviceMajor ||
+                ReadPath(AtCurrentDirectory, pointer, AtSymlinkNoFollow, Required, out var installed) != 0)
+            {
+                int errno = Marshal.GetLastPInvokeError();
+                if (errno is 4 or 11) // EINTR, EAGAIN: no identity was returned.
+                    throw new IOException($"Publication identity read interrupted (errno {errno}).");
+                throw new InvalidDataException($"Publication file identity unavailable (errno {errno}).");
+            }
+            if (!Valid(source) || !Valid(installed) || source.DeviceMajor != installed.DeviceMajor ||
                 source.DeviceMinor != installed.DeviceMinor || source.Inode != installed.Inode)
                 throw new InvalidDataException("Installed pointer does not identify the original publication attempt.");
         }
