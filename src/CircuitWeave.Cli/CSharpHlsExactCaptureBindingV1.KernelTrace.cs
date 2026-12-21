@@ -17,7 +17,10 @@ internal static partial class CSharpHlsExactCaptureBindingV1
         KernelProcess[] Processes, KernelImage[] Images, KernelSample[] Samples);
     private sealed record KernelFiles(string Schema, KernelHeader Header, int DroppedEvents, KernelCompletion[] Files);
 
-    private static KernelFiles ReviewKernelTraces(byte[] fileBytes, byte[] runtimeBytes, Observer observer,
+    private sealed record KernelReplay(KernelCompletion[] Files, Dictionary<ulong, KernelSample> Samples,
+        Dictionary<ulong, KernelProcess> Processes);
+
+    private static KernelReplay ReviewKernelTraces(byte[] fileBytes, byte[] runtimeBytes, Observer observer,
         Interval interval, string attemptId, string appContainerSid, string compilerSha256)
     {
         static InvalidDataException Invalid() => new("HB execution evidence mismatch: kernel trace replay");
@@ -103,6 +106,6 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                     string.Equals(image.Path, sample.Image, StringComparison.OrdinalIgnoreCase))) throw Invalid();
         }
         if (samples.Count != 0) throw Invalid();
-        return files;
+        return new(files.Files, runtime.Samples.ToDictionary(s => byPid[s.ChildPid].Key), processes);
     }
 }

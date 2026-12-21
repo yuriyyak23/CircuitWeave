@@ -198,7 +198,7 @@ internal static partial class CSharpHlsExactCaptureBindingV1
         Require("capture", Field("captureSha256"));
         Require("fileSystemTrace", i.FileSystemTraceSha256);
         Require("runtimeTrace", i.RuntimeTraceSha256, limit: 64);
-        KernelFiles? kernel = null;
+        KernelReplay? kernel = null;
         if (inventory && targetPins is null) throw Invalid("v3 requires evaluation evidence");
         if (scoped && targetPins is not null)
         {
@@ -316,6 +316,7 @@ internal static partial class CSharpHlsExactCaptureBindingV1
             long observationLength = Require("observation", observationPin, id, 2);
             string? imagePath = null;
             JsonElement observedInputs = default;
+            JsonElement observedProcess = default;
             if (scoped)
             {
                 byte[] observation = ReadPinned(Artifact(observationPin), observationPin, 2 * MiB, "Csc file observation");
@@ -325,6 +326,19 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                 if (inventory) observedInputs = observed.GetProperty("inputs").Clone();
                 JsonElement run = observed.GetProperty("run");
                 JsonElement child = observed.GetProperty("child");
+                if (inventory)
+                {
+                    observedProcess = child.Clone();
+                    var sample = kernel!.Samples[launch.ChildProcessKey];
+                    JsonElement parent = observed.GetProperty("parent");
+                    if (parent.GetProperty("pid").GetInt32() != sample.ParentPid ||
+                        parent.GetProperty("creationFileTimeUtc").GetInt64() != sample.ParentCreated ||
+                        child.GetProperty("pid").GetInt32() != sample.ChildPid ||
+                        child.GetProperty("parentPid").GetInt32() != sample.ParentPid ||
+                        child.GetProperty("creationFileTimeUtc").GetInt64() != sample.ChildCreated ||
+                        !string.Equals(child.GetProperty("imagePath").GetString(), sample.Image, StringComparison.OrdinalIgnoreCase))
+                        throw Invalid("ETW compiler identity");
+                }
                 imagePath = child.GetProperty("imagePath").GetString();
                 if (observed.GetProperty("schema").GetString() != "circuitweave.csharp-hls-csc-fileio-etw-observation/v2" ||
                     observed.GetProperty("qualification").GetString() != "DiagnosticOnly" ||
@@ -357,7 +371,13 @@ internal static partial class CSharpHlsExactCaptureBindingV1
             if (receiptBytes.LongLength != generatedLength) throw Invalid("generated receipt length");
             using JsonDocument receiptDoc = JsonDocument.Parse(receiptBytes, new JsonDocumentOptions { AllowDuplicateProperties = false });
             JsonElement generatedReceipt = receiptDoc.RootElement;
-            if (inventory) CheckGeneratedOutputs(authenticatedSnapshot, node, generatedReceipt, observedInputs);
+            if (inventory)
+            {
+                if (observedProcess.GetProperty("pid").GetInt32() != generatedReceipt.GetProperty("childPid").GetInt32() ||
+                    observedProcess.GetProperty("parentPid").GetInt32() != generatedReceipt.GetProperty("probePid").GetInt32())
+                    throw Invalid("generated receipt process pair");
+                CheckGeneratedOutputs(authenticatedSnapshot, node, generatedReceipt, observedInputs);
+            }
             JsonElement arguments = generatedReceipt.GetProperty("arguments");
             if (arguments.ValueKind != JsonValueKind.Array || arguments.GetArrayLength() > 8194)
                 throw Invalid("generated receipt arguments");
@@ -595,6 +615,9 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                 case ("Open", "Missing") when probe.Sha256 is null && !files.ContainsKey(probe.Path) &&
                     !directories.ContainsKey(probe.Path):
                 case ("Open", "Present") when files.TryGetValue(probe.Path, out string? pin) && probe.Sha256 == pin:
+                case ("Open", "Present") when evidence.ValueKind == JsonValueKind.Object &&
+                    !files.ContainsKey(probe.Path) && directories.TryGetValue(probe.Path, out var membership) &&
+                    probe.Sha256 == membership:
                     if (ancestors.Remove(probe.Path, out bool exists) && exists != (probe.Result == "Present"))
                         throw Invalid();
                     break;

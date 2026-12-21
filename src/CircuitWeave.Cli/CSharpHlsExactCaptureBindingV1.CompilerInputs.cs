@@ -1,4 +1,5 @@
 using System.Text;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.CodeAnalysis;
 
@@ -7,7 +8,7 @@ namespace CircuitWeave.Cli;
 internal static partial class CSharpHlsExactCaptureBindingV1
 {
     private static void CheckCompilerInputs(JsonElement inputs, JsonElement start, JsonElement result,
-        string[] argv, Launch launch, byte[] capture, byte[] response, KernelFiles kernel,
+        string[] argv, Launch launch, byte[] capture, byte[] response, KernelReplay kernel,
         Func<string, long, bool> requireBytes)
     {
         static InvalidDataException Invalid(string field) => new("CWHLS3011: inconsistent compiler inventory: " + field);
@@ -25,6 +26,33 @@ internal static partial class CSharpHlsExactCaptureBindingV1
             !string.Equals(Path.GetFullPath(argv.Single(a => a.StartsWith('@'))[1..], cwd), original,
                 StringComparison.OrdinalIgnoreCase) || inputs.GetArrayLength() is < 2 or > 256)
             throw Invalid("launch");
+        // Same UTF-16 command line as WindowsAppContainerV1.CommandLine.
+        StringBuilder command = new();
+        foreach (string value in argv.Prepend(Text(start, "targetExecutablePath")))
+        {
+            if (command.Length != 0) command.Append(' ');
+            command.Append('"');
+            int slashes = 0;
+            foreach (char ch in value)
+            {
+                if (ch == '\\') { slashes++; continue; }
+                command.Append('\\', ch == '"' ? 2 * slashes + 1 : slashes).Append(ch);
+                slashes = 0;
+            }
+            command.Append('\\', 2 * slashes).Append('"');
+            if (command.Length > 32766) throw Invalid("command size");
+        }
+        if (Convert.ToHexStringLower(SHA256.HashData(Encoding.Unicode.GetBytes(command.ToString()))) !=
+            kernel.Processes[launch.ChildProcessKey].CommandLineSha256) throw Invalid("kernel command");
+        string responsePath = Path.GetRelativePath(cwd, original).Replace('\\', '/');
+        if (Path.IsPathRooted(responsePath) || responsePath.StartsWith("../", StringComparison.Ordinal))
+        {
+            string copy = Text(start, "responseCopyPath");
+            if (!Path.IsPathFullyQualified(copy) || Path.GetFullPath(copy) != copy || Path.GetFullPath(original) != original ||
+                !string.Equals(Path.GetDirectoryName(original), Path.GetDirectoryName(copy), StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(original, copy, StringComparison.OrdinalIgnoreCase)) throw Invalid("external response");
+            responsePath = "external-response/" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(original))) + ".rsp";
+        }
 
         Dictionary<string, (string Kind, string Sha, long Length)> inventory = new(StringComparer.OrdinalIgnoreCase);
         Dictionary<string, long> reads = new(StringComparer.OrdinalIgnoreCase);
@@ -55,7 +83,7 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                 throw Invalid("read coverage");
             if (kind == "responseFile")
             {
-                if (responseFound || sha != launch.ResponseSha256 || length != response.Length) throw Invalid("response");
+                if (responseFound || path != responsePath || sha != launch.ResponseSha256 || length != response.Length) throw Invalid("response");
                 responseFound = true;
             }
             else if (!requireBytes(sha, length)) throw Invalid("retained bytes");

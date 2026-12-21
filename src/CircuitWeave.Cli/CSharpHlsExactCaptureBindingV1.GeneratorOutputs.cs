@@ -73,7 +73,7 @@ internal static partial class CSharpHlsExactCaptureBindingV1
         {
             string kind = input.GetProperty("kind").GetString() ?? "";
             if (kind == "responseFile") continue;
-            string path = input.GetProperty("relativePath").GetString() ?? "";
+            string path = input.GetProperty("relativePath").GetString()?.Replace('\\', '/') ?? "";
             if (!expectedInputs.Remove((kind, path), out var expectedInput) ||
                 expectedInput.Sha256 != input.GetProperty("sha256").GetString() ||
                 expectedInput.Length != input.GetProperty("byteLength").GetInt64())
