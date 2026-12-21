@@ -16,6 +16,10 @@ A2 сверяет монотонный deadline до начала работы �
 
 ## Результат
 
+Сохранённый маршрут показывает подтверждённые folded-строки и причины отказов в отдельном окне после остановки или исчерпания бюджета. Используется тот же формат строк, что в основном диалоге импорта. Если команда остановки пришла перед выбором варианта, Studio показывает прогресс и не открывает replay, даже когда последний отчёт уже успел завершиться. [StudioRoot](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.UIv2/Application/StudioRoot.cs) · [Формат прогресса](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.UIv2/Import/RamArchitecturePresentation.cs)
+
+При запуске folded-поиска из сохранённого варианта Studio показывает команду остановки в Optimization после подтверждения Core capability для cooperative stop. Команда сигнализирует только текущему поиску. Полученный префикс сверяется с BIR и snapshot сохранённого родителя. Отмена рабочей области использует отдельный token. [StudioRoot](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.UIv2/Application/StudioRoot.cs) · [RAM catalog](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.UIv2/Pages/RamCatalogPage.cs)
+
 Фаза связывает общие BIR-семантики с единым физическим планом и далее с иерархическими bindings/export. Зависимость N06 от SEM2 явная. A3 зависит от A1/A2 и совместимого mapping contract. Candidate вариантов и structural Pareto сохраняют отдельный статус от физического evidence.
 
 ## Входные условия

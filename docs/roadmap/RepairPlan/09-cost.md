@@ -6,6 +6,8 @@
 
 Для полного COST1 всё ещё необходимы подтверждённая конфигурация R1/R2 и сопоставимая выборка вызовов для конкретной операции. COST2 ждёт production baseline с одинаковыми входами и фактически применённой policy. Снимок последней операции и накопительные счётчики не подтверждают повторяемую стоимость или экономию.
 
+Core предоставляет `HardwareVariantCompiler.CompositionMetrics` и поля `LatestOperation`/`LatestCollection` снимка `CompilerStageStore.Metrics` внутри процесса. Публикуемый structural report сохраняет cumulative counters. Свойства с elapsed/latest исключены из него через `JsonIgnore`. HB предоставляет `CoreHlsLedgerMetricsV1` внутри процесса. В Studio привязанный к вызову `ObservedLease.CommitMeasurement` доходит до UIv2. Для сквозного измерения владельцы Core, HB и Studio должны определить общий корреляционный вход на утверждённой live-конфигурации R1/R2 и предоставить повторные наблюдения для одних и тех же request/project identity, pins и applied policy. До этого локальные измерения пригодны для диагностики, а сквозная приёмка COST1 и запуск COST2 остаются `Blocked`.
+
 Передача измерения в UIv2 имеет статусы `Implemented` и `ProductionConnected`. `BuildConfirmed` подтверждён для `dotnet build src/CircuitWeave.Studio.UIv2/CircuitWeave.Studio.UIv2.csproj -c Release --no-restore -p:Platform=x64 -r win-x64`. `CrossProjectIntegrated` для всей цепочки R1/R2 остаётся открытым. Native execution и race acceptance — `NotRun`.
 
 ## Результат и границы

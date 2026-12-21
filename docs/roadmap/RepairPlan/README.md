@@ -42,7 +42,13 @@ dotnet build src/CircuitWeave.Studio.ToolProviders/CircuitWeave.Studio.ToolProvi
 dotnet build src/CircuitWeave.Studio.UIv2/CircuitWeave.Studio.UIv2.csproj -c Release --no-restore -p:Platform=x64 -r win-x64
 ~~~
 
-**Запрещено создавать, изменять и запускать тесты, smoke checks, тестовые harnesses, симуляции и qualification workflows.** Запрет распространяется на все фазы и делегированные задачи. Только статическая сверка и выборочные сборки production с `--no-restore` при последующем исполнении. Внешние receipts — условия приёмки, их получение через запрещённые запуски не входит в план. Проект CircuitWeave.Studio.WinUI полностью исключён. В HybridCPU разрешена область HardwareBridge, зависимости Companion перечислены в [H2](01-capture.md#h2).
+При возобновлении с V2 пользователь разрешил тесты, smoke checks и симуляции только субагентам при параллельной работе над production-кодом. Главный исполнитель выполняет статическую сверку и выборочные production-сборки с `--no-restore`. Внешние receipts остаются самостоятельными условиями приёмки. Проект CircuitWeave.Studio.WinUI полностью исключён. В HybridCPU разрешена область HardwareBridge, зависимости Companion перечислены в [H2](01-capture.md#h2).
+
+### Повторная сверка V2
+
+На входе сверены Core `c6f8abec76a4af9311d105e4ff654e64895ac5f5`, Studio `d2fbf8732db4fc2d4a6f9b5cf9850062466f1aa7` и HB `60c8e7fb1a560923266113466f0fede3abf89923`. До начала сверки были локальные изменения в фазе 07 и UIv2 (`StudioRoot`, `RamArchitecturePresentation`). При итоговой сверке Studio HEAD `672f86246c1cb5aa82a0482de71f7a0c1a119663` включает прежние изменения UIv2 и лимит V2. Область HB чиста. В V2 повторно проверены digest обоих Yosys inventories, длина и digest файлов OpenROAD из lock Actual8080, а также Liberty и обе LEF обоих профилей. Для повторной сверки поставки и точных входов от независимого измерителя см. [фазу 08](08-variants.md#v2).
+
+Граница A2 → V2: Studio проверяет capability финальной публикации и replay mapping, затем добавляет `--writeback-memory-mapping-sha256` из одобренной альтернативы один раз после проверки capability. Core принимает его вместе с certificate и HWIR pins. Старые replay-вызовы без mapping pin используют прежнюю ветвь. Статическая сверка подтверждает передачу; native replay остаётся `NotRun`.
 
 ## Срез и порядок чтения
 

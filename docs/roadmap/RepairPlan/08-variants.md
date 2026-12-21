@@ -58,7 +58,11 @@ HEAD, локальные изменения и подтверждённые ко
 
 #### Локальная сверка поставки и диагностики
 
-Ревизии среза привязки измерений — Core `894f16fcb8caee85e74138a95a5dad16182e606c`, Studio `34dfd2b126235ecbfd0036ce2f1afb8ccce53c52`, HardwareBridge `60c8e7fb1a560923266113466f0fede3abf89923`. Правки reader, диалога и плана находятся в рабочих деревьях. В области HardwareBridge локальных изменений нет.
+Повторная сверка при возобновлении V2 подтвердила 300 файлов Yosys в каждом профиле, digest lock и длину и digest всех 458 записей OpenROAD Actual8080, а также все три файла его технологических данных. Для HybridCPU снова подтверждены отсутствие lock и расхождение обеих LEF при совпадающем Liberty. Это проверка локальных файлов. Владелец поставки должен предоставить отдельную аттестацию происхождения.
+
+В штатном пути `StudioRoot` → `OpenRoadWslPhysicalRun` → `OpenRoadWslRuntimeSnapshot.CaptureAsync` проверка Liberty и LEF теперь применяет существующую границу 32 МиБ до вычисления digest. Пустой или слишком большой файл переводит эксперимент в `Blocked` до создания каталога исполнения. Отмена во время проверки сохраняет исход `Cancelled`. Публичный лимит и формат профиля прежние. Для этой проверки `Implemented`, `ProductionConnected` и `BuildConfirmed` подтверждены сборками Studio ToolProviders (`-c Release --no-restore`) и UIv2 (`-c Release --no-restore -p:Platform=x64 -r win-x64`). Изменения Core ↔ Studio wire contract не требуются. Субагент повторил `CandidatePublicationBoundary.Smoke` с `--no-restore` и получил 32 успешные проверки существующих границ. Этот smoke не запускал EDA. Native execution и race acceptance остаются `NotRun`.
+
+Исторический срез привязки измерений использовал Core `894f16fcb8caee85e74138a95a5dad16182e606c`, Studio `34dfd2b126235ecbfd0036ce2f1afb8ccce53c52` и HardwareBridge `60c8e7fb1a560923266113466f0fede3abf89923`. HEAD повторной сверки приведены в [индексе](README.md#повторная-сверка-v2).
 
 | Вход | Результат | Владелец и следующее действие |
 |---|---|---|
@@ -77,6 +81,8 @@ Integration и UIv2 прошли выборочные сборки с `--no-rest
 
 Для отчёта с общим контекстом диалог до отображения и сравнения требует весь набор исходных файлов. Integration сравнивает SHA-256 каждого выбранного файла с уникальным pin манифеста, независимо от порядка выбора, и ограничивает чтение 64 МиБ на файл и 256 МиБ на набор, как Core. При отказе или отмене диалог не возвращает review, принятый каталог сохраняется. Проверка файлов удостоверяет integrity для диагностики. Для V3 владелец независимых свидетельств должен предоставить отдельные `SemanticEquivalence`, `ResetHold` и `TargetMetrics` с подтверждаемыми полномочиями, а U3 и P2 должны обеспечить закрепление и applied policy. [Studio reader](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.Integration/RamTargetReviewV1.cs)
 
+Совпадение локальных pins подтверждает, что просмотренные байты соответствуют выбранным digest и кандидату. Оно не подтверждает, кто собрал EDA runtime, имел ли поставщик полномочия и разрешено ли использовать этот комплект для выпуска. Для активации поставки владелец предоставляет утверждённые source/version, digest дистрибутива, лицензии и SBOM с digest компонентов, а профиль проверяется как единый versioned набор до переключения. Для конкретного V2 сравнения дополнительно нужны оригинальные binding, manifest и артефакты обеих реализаций, точная пара candidate/HWIR/RTL, одинаковый measurement context, target, corner, clocks, constraints и runtime. До независимой проверки этих входов V2 остаётся диагностикой, а выпускной статус сохраняет `EvidenceUnavailable`.
+
 В штатном smoke-проекте восстановлена ссылка на ToolProviders для подключённого `ReadOnlyProjectGateway`. Проверка raw receipt сверяет ранний отказ, отсутствие наблюдения и сохранение последней принятой публикации. Субагент выполнил `dotnet run --project tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke.csproj --no-restore`. Прошли все 32 проверки, включая 14 проверок binding, манифеста, файлов измерений и отмены. [Проверки измерений](../../../../CircuitWeave-Studio-main/tests/CircuitWeave.Studio.CandidatePublicationBoundary.Smoke/RamMeasurementBindingSmoke.cs)
 
 | Раздел | Что указать |
@@ -91,6 +97,10 @@ Integration и UIv2 прошли выборочные сборки с `--no-rest
 | **Минимальный контекст** | `OpenRoadWslPhysicalRun`: `OpenRoadWslPhysicalResult`, `RunCoreCandidatePowerExperimentAsync`; `OpenRoadWslRuntimeSnapshot.CaptureAsync`; `PhysicalReportProjection.Read`; `StudioRoot` physical run callers; V1 DTO и прямые consumers. При schema change перечитать эти сигнатуры и непосредственных consumers. |
 
 ### <a id="v3"></a> V3 — учитывать независимые evidence correctness и quality
+
+Для изменения вывода в UIv2 подтверждены `Implemented`, `ProductionConnected` и `BuildConfirmed` командой `dotnet build src/CircuitWeave.Studio.UIv2/CircuitWeave.Studio.UIv2.csproj -c Release --no-restore -p:Platform=x64 -r win-x64`. Сквозная интеграция независимого verdict по-прежнему требует U3, P2 и G5.
+
+Потребитель UIv2 показывает все метрики, присутствующие хотя бы в одном из двух принятых для сравнения обзоров. Обычный диалог каталога и повторная проверка folded-экспорта используют общий `FormatMeasurementComparison`. Форматтер сначала вызывает `RamTargetReviewV1.Compare`, который проверяет identity и совместимость контекста и единиц для общих метрик. Для метрики только одного кандидата вторая сторона обозначена `EvidenceUnavailable`, на первой показано исходное значение с единицей. Это диагностический вывод. Статусы `CandidateOnly` и `NotRun` сохраняются. [Диалог каталога](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.UIv2/Import/HardwareSourceExportDialog.cs) · [Folded recheck](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.UIv2/Application/StudioRoot.cs)
 
 В диалоге измерений folded-кандидата UIv2 подключает сравнение со вторым совместимым сохранённым folded или обычным RAM-кандидатом. Перед чтением второго отчёта Studio повторно проверяет его запись каталога, folded export pin или admitted ordinary pin и отдельные target constraints. Общий context pin вводится один раз и применяется к обоим отчётам. Повтор одного HWIR/RTL отклоняется. Результат показывает общие метрики с единицами и остаётся диагностикой. [Диалог сравнения](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.UIv2/Application/StudioRoot.cs)
 
@@ -127,4 +137,4 @@ ToolProviders поддерживает отдельный opt-in через `Ram
 
 ## Ограничение исполнения
 
-Запрещено создавать, изменять и запускать тесты, smoke checks, test harnesses, симуляции и qualification workflows. Разрешены статическая сверка и выборочные сборки изменённых production-проектов и критической цепочки с `--no-restore`. Native execution и race acceptance — `NotRun`. Отсутствующие независимые evidence — `EvidenceUnavailable`.
+Тесты, smoke checks, harnesses и симуляции разрешены по последнему указанию пользователя только субагентам, работающим параллельно с production-кодированием. Выборочные сборки изменённых production-проектов и критической цепочки выполняются с `--no-restore`. Qualification workflow и native signoff не считаются выполненными без отдельного применимого входа и результата. Native execution и race acceptance — `NotRun`. Отсутствующие независимые evidence — `EvidenceUnavailable`.
