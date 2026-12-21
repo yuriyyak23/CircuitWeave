@@ -58,6 +58,8 @@ Applied policy и admission связаны с точными request/snapshot; �
 <a id="u3"></a>
 ## U3 — exact accept, CAS, claim и recovery
 
+Локальная доставка UIv2 связывает одноразовый `PublicationCommitLease.Claim` с конкретным экземпляром принятой loader-сессии. Для сохранённого folded-родителя lease повторно проверяет и удерживает `structural-report.json` по точному SHA-256 вместе с записью каталога, запросом и проверенными checkpoint. При несовпадении приём прекращается до смены last-good. Этот путь подтверждает локальный набор файлов. Для U3 остаётся provider receipt с точными revision R2 и applied policy P2, а также authoritative reconcile после неопределённой записи. [Integration lease](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.Integration/WorkspaceReload/StudioPublicationFiles.cs) · [UI claim](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.UIv2/Services/PublicationCommitLease.cs)
+
 | Раздел | Что указать |
 |---|---|
 | **ID и основание** | U3, N07, G4, AD-01/02/07, DEV-15/20/24, R4-F16/24–27, M2. Текущий UI consumer документ отмечает сквозные gaps publication/restart/GC/recovery; нужны точные accepted identity и authoritative reconciliation. Входные контракты — [P2](02-policy.md#p2), [R2](03-retention.md#r2), затем U2. |
