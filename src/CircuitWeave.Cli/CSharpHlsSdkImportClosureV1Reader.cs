@@ -40,9 +40,11 @@ internal static class CSharpHlsSdkImportClosureV1Reader
             Text(graph, "buildRunId") != expectedRunId)
             throw new InvalidDataException("Missing or incompatible evaluated graph and build run identity.");
         JsonElement root = graph.GetProperty("sdkImportClosure");
-        RequireObject(root, "manifestSha256", "rootProject", "sdkDirectory", "globalProperties", "nodes",
+        string[] fields = ["manifestSha256", "rootProject", "sdkDirectory", "globalProperties", "nodes",
             "verifiedFileCount", "environmentSha256", "runtime", "ancestorProbes", "directoryMembership",
-            "files", "sdkImportsVerified", "sdkClosureComplete", "remainingEvidence");
+            "files", "sdkImportsVerified", "sdkClosureComplete", "remainingEvidence"];
+        if (root.TryGetProperty("evaluationEvidence", out _)) fields = [.. fields, "evaluationEvidence"];
+        RequireObject(root, fields);
         Match(Text(root, "manifestSha256"), expectedManifestSha256, "manifest SHA");
         if (root.GetProperty("sdkImportsVerified").ValueKind != JsonValueKind.True)
             throw new InvalidDataException("SDK imports are not reported verified.");
@@ -258,6 +260,8 @@ internal static class CSharpHlsSdkImportClosureV1Reader
                 !references.SequenceEqual(observed.GetProperty("references").EnumerateArray().Select(x => x.GetString())))
                 throw new InvalidDataException("HB graph identity or reference set mismatch.");
         }
+        if (root.TryGetProperty("evaluationEvidence", out JsonElement evidence))
+            ValidateEvaluationEvidence(root, evidence, pins);
         ValidateEvaluationCorrelation(evaluation, nodeByPath, pins, rootProject);
 
         JsonElement remaining = root.GetProperty("remainingEvidence");
@@ -418,6 +422,75 @@ internal static class CSharpHlsSdkImportClosureV1Reader
         }
         if (nodes.Count != 0 || projects.Count != 0)
             throw new InvalidDataException("Csc launch coverage does not match the evaluated project graph.");
+    }
+
+    private static void ValidateEvaluationEvidence(JsonElement closure, JsonElement evidence,
+        IReadOnlyDictionary<string, (long Length, string Sha)> pins)
+    {
+        RequireObject(evidence, "schema", "msbuildPath", "sdksPath", "processSha256", "environmentSha256",
+            "negativeProbes", "sdkResolutions");
+        string sdk = Text(closure, "sdkDirectory");
+        string process = Text(closure.GetProperty("runtime"), "processPath");
+        string msbuild = Text(evidence, "msbuildPath");
+        if (Text(evidence, "schema") != "hardwarebridge.evaluation-evidence/v1" ||
+            msbuild.Length > 4096 || msbuild != Path.Combine(sdk, "MSBuild.dll") || !pins.ContainsKey(msbuild) ||
+            Text(evidence, "sdksPath") != Path.Combine(sdk, "Sdks") ||
+            !pins.TryGetValue(Path.Combine(sdk, "Microsoft.Build.dll"), out var buildImage) ||
+            !closure.GetProperty("runtime").GetProperty("assemblies").EnumerateArray().Any(image =>
+                Text(image, "identity").StartsWith("Microsoft.Build,", StringComparison.Ordinal) &&
+                Text(image, "sha256") == buildImage.Sha) ||
+            Text(evidence, "processSha256") != pins[process].Sha ||
+            Text(evidence, "environmentSha256") != Text(closure, "environmentSha256"))
+            throw new InvalidDataException("Evaluator process, SDK or environment pin mismatch.");
+
+        JsonElement negatives = evidence.GetProperty("negativeProbes");
+        JsonElement resolutions = evidence.GetProperty("sdkResolutions");
+        if (negatives.ValueKind != JsonValueKind.Array || resolutions.ValueKind != JsonValueKind.Array ||
+            (long)negatives.GetArrayLength() + resolutions.GetArrayLength() > 65_536)
+            throw new InvalidDataException("Invalid evaluation observation budget.");
+        HashSet<string> directories = new(PathComparer);
+        foreach (string file in pins.Keys)
+        {
+            for (string? parent = Path.GetDirectoryName(file); parent is not null && directories.Add(parent);
+                 parent = Path.GetDirectoryName(parent)) { }
+        }
+        directories.UnionWith(closure.GetProperty("directoryMembership").EnumerateArray().Select(row => Text(row, "path")));
+        var requiredMissing = closure.GetProperty("ancestorProbes").EnumerateArray()
+            .Where(row => !row.GetProperty("exists").GetBoolean()).Select(row => Text(row, "path")).ToHashSet(StringComparer.Ordinal);
+        string? previous = null;
+        foreach (JsonElement probe in negatives.EnumerateArray())
+        {
+            string path = CanonicalPath(probe.GetString() ?? throw new InvalidDataException("Missing probe path."));
+            if (path.Length > 4096 || string.CompareOrdinal(previous, path) >= 0 ||
+                pins.ContainsKey(path) || directories.Contains(path))
+                throw new InvalidDataException("Conflicting or unordered negative probe.");
+            requiredMissing.Remove(path);
+            previous = path;
+        }
+        if (requiredMissing.Count != 0) throw new InvalidDataException("Missing negative ancestor observation.");
+
+        var rows = resolutions.EnumerateArray();
+        foreach (JsonElement node in closure.GetProperty("nodes").EnumerateArray())
+        {
+            if (!node.TryGetProperty("observations", out _))
+                throw new InvalidDataException("Evaluation evidence requires observed items.");
+            foreach (JsonElement import in node.GetProperty("imports").EnumerateArray())
+            {
+                string name = Text(import, "sdk");
+                if (name.Length == 0) continue;
+                if (!rows.MoveNext()) throw new InvalidDataException("Missing SDK resolution.");
+                JsonElement row = rows.Current;
+                RequireObject(row, "project", "order", "name", "version", "path");
+                string path = CanonicalPath(Text(row, "path"));
+                if (path.Length > 4096 || name.Length > 4096 || name.Any(char.IsControl) ||
+                    Text(row, "version").Length > 4096 || Text(row, "version").Any(char.IsControl) ||
+                    Text(row, "project").Length > 4096 || Text(row, "project") != Text(node, "path") ||
+                    row.GetProperty("order").GetInt32() != import.GetProperty("order").GetInt32() ||
+                    Text(row, "name") != name || !IsUnder(path, Text(import, "path")))
+                    throw new InvalidDataException("SDK resolution differs from the ordered import.");
+            }
+        }
+        if (rows.MoveNext()) throw new InvalidDataException("Unexpected SDK resolution.");
     }
 
     private static void ValidateObservations(JsonElement observations, JsonElement node,

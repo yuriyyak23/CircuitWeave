@@ -4,9 +4,9 @@
 
 | Репозиторий | HEAD на момент сверки | Значимые локальные изменения |
 |---|---|---|
-| Core | `fdfdfa3c33d9dc34beae873cb586aab27cab3f0d` | Локально H2 sidecar correlation, RepairPlan, handoff и QA |
+| Core | `d0baed754e6c1bf5a304cec20a36bdd7aef511fd` | Reader и sidecar correlation H2 вошли в HEAD, локально актуализация документации |
 | Studio | `58d3b4f8d4248c0fe8cc3c6a784f262da8901030` | В разрешённой области чисто |
-| HB | `44a4ade0c3a3c8c74f20747776bbe6cda5aeddf3` | Локально H2 callback, условные маркеры и лимит наблюдений |
+| HB | `31fdf391885109bc3c5bae6873ee7390d17e9a20` | Writer H2 вошёл в HEAD, рабочая область чистая |
 
 HEAD фиксируют координаты чтения. Утверждённая поставка закрепляет отдельно проверенные DLL, CLI и launcher.
 

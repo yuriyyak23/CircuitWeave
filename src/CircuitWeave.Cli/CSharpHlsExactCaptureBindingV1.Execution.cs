@@ -138,6 +138,10 @@ internal static partial class CSharpHlsExactCaptureBindingV1
         JsonElement closure = evaluated.RootElement.GetProperty("sdkImportClosure");
         if (closure.GetProperty("environmentSha256").GetString() != c.EnvironmentSha256)
             throw Invalid("evaluation environment");
+        var targetPins = closure.TryGetProperty("evaluationEvidence", out _)
+            ? closure.GetProperty("files").EnumerateArray().ToDictionary(
+                file => file.GetProperty("path").GetString()!, StringComparer.Ordinal)
+            : null;
         JsonElement[] nodes = binding.GetProperty("nodes").EnumerateArray().ToArray();
         string[] keys = nodes.Select(n => n.GetProperty("nodeKey").GetString()!).ToArray();
         // HB emits targetArtifact only on first use, including across launches.
@@ -247,12 +251,13 @@ internal static partial class CSharpHlsExactCaptureBindingV1
             long responseLength = Require("response", launch.ResponseSha256, id, 2);
             string targetPin = launch.TargetInputReceiptSha256;
             long targetLength = Require("targetReceipt", targetPin, id, 2);
-            if (scoped || cursor < statement.Raw.Length && statement.Raw[cursor]?.Role == "targetArtifact")
+            long? targetPid = null;
+            if (scoped || targetPins is not null || cursor < statement.Raw.Length && statement.Raw[cursor]?.Role == "targetArtifact")
             {
                 byte[] target = ReadPinned(Artifact(targetPin), targetPin, 2 * MiB, "target receipt");
                 if (target.LongLength != targetLength) throw Invalid("target receipt length");
                 using JsonDocument document = JsonDocument.Parse(target, new JsonDocumentOptions { AllowDuplicateProperties = false });
-                void CheckArtifact(JsonElement item, string? expected = null)
+                void CheckArtifact(JsonElement item, string? expected = null, bool compilerInput = false)
                 {
                     string? digest = item.GetProperty("sha256").GetString();
                     if (digest is null || !Pin(digest) || expected is not null && expected != digest)
@@ -260,15 +265,43 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                     if (!sizes.TryGetValue(digest, out long length))
                         length = Require("targetArtifact", digest, id, 128);
                     if (length != item.GetProperty("byteLength").GetInt64()) throw Invalid("target artifact length");
+                    if (compilerInput && targetPins is not null &&
+                        (!targetPins.TryGetValue(item.GetProperty("fullPath").GetString()!, out JsonElement input) ||
+                         input.GetProperty("sha256").GetString() != digest || input.GetProperty("byteLength").GetInt64() != length))
+                        throw Invalid("target input outside the pinned SDK inventory");
                 }
                 JsonElement boundary = document.RootElement;
+                string? schema = boundary.GetProperty("schema").GetString();
+                JsonElement invocation = boundary.GetProperty("cscInvocation");
+                targetPid = invocation.GetProperty("pid").GetInt64();
+                bool sdkMatches = closure.GetProperty("nodes").EnumerateArray()
+                    .Any(n => n.GetProperty("path").GetString() == boundary.GetProperty("project").GetProperty("path").GetString() &&
+                        n.GetProperty("projectSha256").GetString() == Value("projectSha256") &&
+                        n.GetProperty("projectAssets").GetProperty("path").GetString() == boundary.GetProperty("projectAssets").GetProperty("path").GetString() &&
+                        n.GetProperty("projectAssets").GetProperty("sha256").GetString() == Value("assetsSha256") &&
+                        n.GetProperty("sdkVersion").GetString() == boundary.GetProperty("sdkVersion").GetString() &&
+                        n.GetProperty("targetFramework").GetString() == boundary.GetProperty("targetFramework").GetString() &&
+                        n.GetProperty("configuration").GetString() == boundary.GetProperty("configuration").GetString());
+                if (schema is not ("circuitweave.csharp-hls-csc-target-input-capture/v1" or "circuitweave.csharp-hls-csc-target-input-capture/v2") ||
+                    boundary.GetProperty("qualification").GetString() != "DiagnosticOnly" ||
+                    boundary.GetProperty("admission").GetString() != "NotAdmitted" ||
+                    boundary.GetProperty("captureBoundary").GetString() != "same-build-invocation" ||
+                    boundary.GetProperty("runId").GetString() != c.BuildRunId || boundary.GetProperty("nodeKey").GetString() != id ||
+                    !sdkMatches ||
+                    invocation.GetProperty("nodeKey").GetString() != id || targetPid <= 0 ||
+                    invocation.GetProperty("childExitCode").GetInt32() != 0 ||
+                    invocation.GetProperty("responseSha256").GetString() != launch.ResponseSha256 ||
+                    boundary.GetProperty("producerIdentity").GetProperty("id").GetString() != "hardwarebridge.csc-launch-probe/v1" ||
+                    boundary.GetProperty("producerIdentity").GetProperty("sha256").GetString() != c.ProbeSha256)
+                    throw Invalid("target receipt identity");
+                ValidateTargetPhases(boundary, invocation, schema == "circuitweave.csharp-hls-csc-target-input-capture/v2");
                 CheckArtifact(boundary.GetProperty("producerIdentity"));
                 CheckArtifact(boundary.GetProperty("project"), Value("projectSha256"));
                 CheckArtifact(boundary.GetProperty("projectAssets"), Value("assetsSha256"));
                 foreach (JsonElement phase in boundary.GetProperty("targets").EnumerateArray())
-                    foreach (JsonElement item in phase.GetProperty("items").EnumerateArray()) CheckArtifact(item);
+                    foreach (JsonElement item in phase.GetProperty("items").EnumerateArray()) CheckArtifact(item, compilerInput: true);
                 foreach (JsonElement analyzer in boundary.GetProperty("cscInvocation").GetProperty("analyzerRoots").EnumerateArray())
-                    CheckArtifact(analyzer);
+                    CheckArtifact(analyzer, compilerInput: true);
             }
             string observationPin = Value("observationSha256");
             long observationLength = Require("observation", observationPin, id, 2);
@@ -360,6 +393,7 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                 if (record.GetProperty("status").GetString() != "Exited" ||
                     !record.GetProperty("childStarted").GetBoolean() ||
                     record.GetProperty("childPid").GetInt64() != generatedReceipt.GetProperty("childPid").GetInt64() ||
+                    targetPid is not null && record.GetProperty("childPid").GetInt64() != targetPid ||
                     record.GetProperty("targetInputCaptureStatus").GetString() != "Captured" ||
                     record.GetProperty("targetInputCaptureSha256").GetString() != targetPin ||
                     record.GetProperty("compilerOutputCaptureStatus").GetString() != "Captured" ||
@@ -417,6 +451,70 @@ internal static partial class CSharpHlsExactCaptureBindingV1
             throw Invalid("expired challenge or clock rollback");
     }
 
+    private static void ValidateTargetPhases(JsonElement boundary, JsonElement invocation, bool crosswalkRequired)
+    {
+        static InvalidDataException Invalid() => new("HB execution evidence mismatch: target phases or analyzer inventory");
+        static string Text(JsonElement row, string name) => row.GetProperty(name).GetString() ?? throw Invalid();
+        StringComparer comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        static string PathKey(string path)
+        {
+            if (!Path.IsPathFullyQualified(path) || path.Any(char.IsControl)) throw Invalid();
+            return Path.GetFullPath(path);
+        }
+        HashSet<string> names = new(StringComparer.Ordinal);
+        Dictionary<string, JsonElement> final = new(comparer);
+        int sequence = 0, items = 0;
+        foreach (JsonElement phase in boundary.GetProperty("targets").EnumerateArray())
+        {
+            string name = Text(phase, "name");
+            if (name is not ("ResolveTargetingPackAssets" or "ResolveLockFileAnalyzers" or "BeforeCoreCompile") ||
+                phase.GetProperty("startSequence").GetInt64() != ++sequence ||
+                phase.GetProperty("completionSequence").GetInt64() != ++sequence ||
+                (name == "BeforeCoreCompile") != (sequence == 6) || !names.Add(name) ||
+                Text(phase, "result") != "Success" || phase.GetProperty("exitCode").GetInt32() != 0 ||
+                !phase.GetProperty("outputsComplete").GetBoolean()) throw Invalid();
+            foreach (JsonElement item in phase.GetProperty("items").EnumerateArray())
+            {
+                string kind = Text(item, "itemKind");
+                if (++items > 512 || kind is not ("Analyzer" or "AnalyzerDependency")) throw Invalid();
+                if (name == "BeforeCoreCompile" && kind == "Analyzer" &&
+                    !final.TryAdd(PathKey(Text(item, "fullPath")), item)) throw Invalid();
+            }
+        }
+        if (sequence != (crosswalkRequired ? 6 : 4) || !names.Contains("ResolveTargetingPackAssets") ||
+            !names.Contains("ResolveLockFileAnalyzers") || crosswalkRequired && items == 0 ||
+            invocation.GetProperty("startSequence").GetInt64() != sequence + 1) throw Invalid();
+        JsonElement roots = invocation.GetProperty("analyzerRoots");
+        int count = roots.GetArrayLength();
+        if (count is < 1 or > 512 || invocation.GetProperty("analyzerRootCount").GetInt32() != count) throw Invalid();
+        if (!crosswalkRequired) return;
+        JsonElement crosswalk = boundary.GetProperty("analyzerRootCrosswalk");
+        if (Text(crosswalk, "schema") != "circuitweave.hardwarebridge.csc-final-analyzer-root-crosswalk/v1" ||
+            Text(crosswalk, "qualification") != "DiagnosticOnly" || Text(crosswalk, "admission") != "NotAdmitted" ||
+            Text(crosswalk, "coverage") != "Complete" || Text(crosswalk, "dependencyClosure") != "NotEstablished" ||
+            crosswalk.GetProperty("sdkClosureComplete").GetBoolean() ||
+            crosswalk.GetProperty("cscAnalyzerRootCount").GetInt32() != count ||
+            crosswalk.GetProperty("finalAnalyzerItemCount").GetInt32() != count ||
+            crosswalk.GetProperty("matchedRootCount").GetInt32() != count ||
+            crosswalk.GetProperty("missingRootCount").GetInt32() != 0 ||
+            crosswalk.GetProperty("extraFinalAnalyzerItemCount").GetInt32() != 0 ||
+            crosswalk.GetProperty("rows").GetArrayLength() != count) throw Invalid();
+        int index = 0;
+        foreach (JsonElement root in roots.EnumerateArray())
+        {
+            string path = Text(root, "fullPath");
+            JsonElement row = crosswalk.GetProperty("rows")[index++];
+            if (!final.Remove(PathKey(path), out JsonElement item) ||
+                item.GetProperty("byteLength").GetInt64() != root.GetProperty("byteLength").GetInt64() ||
+                Text(item, "sha256") != Text(root, "sha256") || Text(row, "status") != "Complete" ||
+                row.GetProperty("finalAnalyzerItemMatchCount").GetInt32() != 1 || Text(row, "cscRootPath") != path ||
+                Text(row, "cscRootSha256") != Text(root, "sha256") ||
+                row.GetProperty("cscRootByteLength").GetInt64() != root.GetProperty("byteLength").GetInt64() ||
+                !JsonElement.DeepEquals(row.GetProperty("finalAnalyzerItem"), item)) throw Invalid();
+        }
+        if (final.Count != 0) throw Invalid();
+    }
+
     private static void CheckObserverInventory(JsonElement closure, Observer observer, Interval interval)
     {
         static InvalidDataException Invalid() => new("Unpinned or incomplete HB observer inventory.");
@@ -427,6 +525,21 @@ internal static partial class CSharpHlsExactCaptureBindingV1
         Dictionary<string, string> directories = closure.GetProperty("directoryMembership").EnumerateArray().ToDictionary(PathOf, Digest, comparer);
         Dictionary<string, bool> ancestors = closure.GetProperty("ancestorProbes").EnumerateArray()
             .ToDictionary(PathOf, x => x.GetProperty("exists").GetBoolean(), comparer);
+        if (closure.TryGetProperty("evaluationEvidence", out JsonElement evidence))
+        {
+            foreach (JsonElement path in evidence.GetProperty("negativeProbes").EnumerateArray())
+                ancestors.TryAdd(path.GetString()!, false);
+            foreach (JsonElement node in closure.GetProperty("nodes").EnumerateArray())
+            {
+                ancestors.TryAdd(PathOf(node), true);
+                foreach (JsonElement import in node.GetProperty("imports").EnumerateArray())
+                    ancestors.TryAdd(PathOf(import), true);
+                if (node.GetProperty("projectAssets") is { ValueKind: JsonValueKind.Object } assets)
+                    ancestors.TryAdd(PathOf(assets), true);
+                foreach (JsonElement package in node.GetProperty("observations").GetProperty("packages").EnumerateArray())
+                    ancestors.TryAdd(package.GetProperty("archivePath").GetString()!, true);
+            }
+        }
         HashSet<string> images = observer.LoadedImages.ToHashSet(comparer);
         JsonElement runtime = closure.GetProperty("runtime");
         if (images.Count != observer.LoadedImages.Length || images.Any(path => !files.ContainsKey(path)) ||

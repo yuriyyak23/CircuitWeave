@@ -1,22 +1,44 @@
 # RepairPlan handoff · Core и HardwareBridge
 
-## H2 · exact-evaluation/v3 · ReaderReady
+## H2/H3 · evaluation-evidence/v1 · ReaderReady
+
+H3 scoped review для нового блока требует сверки fullPath, byteLength и SHA-256 всех Analyzer/AnalyzerDependency и корней Csc с тем же SDK inventory. Прежний граф сохраняет проверку по raw pins. Полноту общего набора target inputs подтверждает независимый владелец выполнения.
+
+До подключения writer собраны C (5911 предупреждений) и H (0 предупреждений), ошибок 0. Новый наблюдатель EvaluationFileSystem.cs принадлежит HB evaluation. Текущий target v2 проверяется на границе raw receipts, v1 остаётся диагностическим в Core.
+
+Редактор Core/HB. Старт Core `d0baed754e6c1bf5a304cec20a36bdd7aef511fd`, HB `31fdf391885109bc3c5bae6873ee7390d17e9a20`, Studio `58d3b4f8d4248c0fe8cc3c6a784f262da8901030`. HB и разрешённая область Studio чисты. Core `git status --short` на входе:
+
+```text
+ M docs/roadmap/RepaiePlanErrorsTask/README.md
+ M docs/roadmap/RepairPlan/README.md
+ M docs/roadmap/RepairPlan/handoff-core-hb.md
+```
+
+Core CSharpHlsSdkImportClosureV1Reader и HB CoreHlsCaptureEngineV1 читают опциональный блок sdkImportClosure.evaluationEvidence в графе v2. HB SdkImportClosureV1.Verify пишет после reader. Схема hardwarebridge.evaluation-evidence/v1, msbuildPath, sdksPath, processSha256, environmentSha256, negativeProbes (уникальные абсолютные отсутствующие пути по ordinal), sdkResolutions (project, order, name, version, path для каждого SDK import по порядку узлов и импортов). До 65 536 строк суммарно, 4096 символов на поле, 64 МиБ на граф. Старые графы без блока сохраняют прежнюю проверку. Неизвестная версия, неполное покрытие, несовпадение pins и конфликт probes дают отказ. Core ReviewExecution и HB CoreHlsExecutionEvidenceV1 связывают наблюдения с observer interval и действующими target receipts v1/v2. SDK 11.0.101, C/H/HG Release без bridge flags. Независимые G1/G2 и полный набор runtime/target receipts требуются для H3 → X2.
+
+## H2 · exact-evaluation/v3 · WriterReady
+
+Редактор Core/HB. В начале H2 Core `b6a060cf5ae0c1509aa8940d49afc6379c143863` с локальными документами предыдущего среза, HB `5ac03380d89be64209c98ca8fc552a7631e4f531` и Studio `7f6c557c340fe843e7e1dbeb51406c5746d0c7a0` с локальной правкой HardwareSourceExportDialog.cs в Studio. После параллельных коммитов и перед финальной записью `git status --short` пуст в трёх разрешённых областях. Core `d0baed754e6c1bf5a304cec20a36bdd7aef511fd`, HB `31fdf391885109bc3c5bae6873ee7390d17e9a20`, Studio `58d3b4f8d4248c0fe8cc3c6a784f262da8901030`.
+
+**Implemented** и **ProductionConnected** для диагностического пути. `SdkImportClosureV1.Verify` формирует операции каждого узла и package pins. `ExactEvaluationV1.CaptureNode` получает их для sidecar. `EvaluateLinuxCaptureWithIndexAsync` вызывает `CoreHlsExactEvaluationV2.Encode` после проверки графа. Core сверяет sidecar и индекс до `ValidateAdmissionScope`. **CrossProjectIntegrated** только по статической сверке. **BuildConfirmed** C/H/HG, SDK 11.0.101, Release net11.0, `--no-restore` без bridge flags. Финальные предупреждения C 5911, H 0, HG 2 (NU1902/NU1903), ошибок 0. Native/Race `NotRun`, G2 `EvidenceUnavailable`.
+
+При активном условии и одинаковых снимках наблюдается отсутствие эффекта. Различить ноль совпадений и установку прежнего значения по одному digest невозможно. Ложное условие пропускает маркер. Снимки содержат упорядоченные include и metadata, на провод передаются count и SHA-256. Внутри targets операции не выполняются. Для ProjectReference по-прежнему требуется literal preflight. Проверка G2 принадлежит HB evaluation/Core Capture, H3 и X2 зависят от неё.
 
 Дополнение H2, редактор Core/HB. В `CSharpHlsExactCaptureBindingV1` диагностическая корреляция графа и индекса до отказа по неполноте. Для нового блока `observations` требуются точное равенство `updateProvenance` и `updateEffects`, а также всех полей packageIdentities и packages. `ExactEvaluationV1.CaptureNode` получает тот же список снимков через callback Verify. В режиме SDK используется поддерживаемый sidecar v2, включая пустой generator input. Прежняя схема без observations сохраняет прежнюю проверку. Порядок включения — сборка reader, затем callback HB.
 
 Reader Core и валидатор HB собраны до включения writer. C — 895 предупреждений, 0 ошибок. H — 0 предупреждений, 0 ошибок. Новый файл HB ItemOperationTrace.cs ведёт Core/HB. Наблюдения относятся к отдельной инструментированной оценке с проверкой эквивалентности итоговых элементов и импортов.
 
-Редактор Core/HB. HEAD и локальные правки на входе совпадают со срезом после сборок ниже. Владение Core — CSharpHlsSdkImportClosureV1Reader и CSharpHlsExactEvaluationIndexV2. HB — SdkImportClosureV1, CoreHlsCaptureEngineV1 и CoreHlsExactEvaluationV2. Studio читает статус H3.
+Владение Core — CSharpHlsSdkImportClosureV1Reader и CSharpHlsExactEvaluationIndexV2. HB — SdkImportClosureV1, CoreHlsCaptureEngineV1 и CoreHlsExactEvaluationV2. Studio читает статус H3.
 
 В узле графа опциональный блок observations со схемой hardwarebridge.item-observations/v1, packages и updateEffects. На пакет — id/version/target, archivePath, contentSha256 по pinned .nupkg и assetsSha256 по project.assets.json. На операцию — sequence с нуля, operation Update/Remove, kind, source, line, column, expression, beforeCount/afterCount и beforeSha256/afterSha256. Равные снимки означают отсутствие эффекта. Индекс hardwarebridge.exact-evaluation/v3 копирует строки корневого узла. Бюджет 1 МиБ, 65 536 строк, текст до 4096 символов. Старые графы читаются с v2. Оба режима Incomplete. SDK 11.0.101, без bridge flags. Путь Verify → EvaluateLinuxCaptureAsync → Encode → ReadDiagnostic по digest графа, manifest, run и index. Активация после сборки reader. G2 ждёт утверждённую изоляцию и независимое подтверждение точности наблюдений.
 
 Владелец записи — направление Core/HB. Ответы Studio ищи в [handoff-studio.md](handoff-studio.md). Источники статуса — [граф и ворота](README.md), [открытые пункты Core/HB](../RepaiePlanErrorsTask/README.md).
 
-Текущий срез: Core `b6a060cf5ae0c1509aa8940d49afc6379c143863`, HardwareBridge `5ac03380d89be64209c98ca8fc552a7631e4f531`, Studio `7f6c557c340fe843e7e1dbeb51406c5746d0c7a0`. Утверждённые pins поставки учитываются отдельно.
+Предыдущий срез X2/U3: Core `b6a060cf5ae0c1509aa8940d49afc6379c143863`, HardwareBridge `5ac03380d89be64209c98ca8fc552a7631e4f531`, Studio `7f6c557c340fe843e7e1dbeb51406c5746d0c7a0`. Утверждённые pins поставки учитываются отдельно.
 
 | ID / версия | Статус передачи | Готовый вход и следующий шаг |
 |---|---|---|
-| H1–H3 · capture | Blocked для защищённого admission | HB/Core: диагностический индекс `Incomplete` доступен. Нужны G1, ordered Update trace, package digests и допущенный G2 с Csc/generator и isolation receipts. Передать Studio approved tuple и возможности Core после проверки. |
+| H1–H3 · capture | Blocked для защищённого admission | HB/Core: диагностический v3 передаёт трассу и package digests. Нужны G1 и допущенный G2 с независимой проверкой, Csc/generator и isolation receipts. Передать Studio approved tuple и возможности Core после проверки. |
 | X1/X2 · reopened-stage/v1 | ReaderReady для исторического receipt; protected Blocked | Studio ответил по X2/v1. Protected transport ждёт H3/R1 и G3. [Точный контракт](#x2-v1). |
 | P1/P2 · applied-run/v1 | Blocked для явных режимов | Core `CompileCoreAsync` сохраняет typed refusal. Нужны authoritative isolation receipt и atomic applied writer. Согласовать точный формат и ограничения с reader Studio до активации. |
 | R1/R2 · retained/resumed | Blocked для защищённой цепочки | HB/Core retention, проверка lease и reopen доступны локально. Нужны живая authority, G4 и точный результат X2; проверить cancellation, competing writers, restart/GC. |

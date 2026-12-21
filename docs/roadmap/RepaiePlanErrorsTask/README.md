@@ -1,6 +1,6 @@
 # Открытые пункты RepairPlan · Core и HardwareBridge
 
-Только открытые критерии Core/HB. Статусы и межпроектный граф ведутся в [индексе RepairPlan](../RepairPlan/README.md). Core HEAD `fdfdfa3c33d9dc34beae873cb586aab27cab3f0d`, HB HEAD `44a4ade0c3a3c8c74f20747776bbe6cda5aeddf3`. В обоих worktree есть локальные изменения H2. Утверждённые pins поставки учитываются отдельно.
+Только открытые критерии Core/HB. Статусы и межпроектный граф ведутся в [индексе RepairPlan](../RepairPlan/README.md). Core HEAD `d0baed754e6c1bf5a304cec20a36bdd7aef511fd`, HB HEAD `31fdf391885109bc3c5bae6873ee7390d17e9a20`. Утверждённые pins поставки учитываются отдельно.
 
 1. **H1 · Protected deployment.** HB deployment/governance должны утвердить подписанный ref и точный HB/Core комплект, manifest и selection. G1 блокирует H3, активацию R1 и X2. [Фаза 01](../RepairPlan/01-capture.md#h1)
 2. **H2 · Полный SDK/import closure.** Диагностический v3 передаёт ordered Update/no-op/Remove и SHA-256 исходных .nupkg. HB evaluation и Core Capture должны подтвердить соответствие инструментированных снимков исходной оценке на approved SDK, включая условные операции и signed NuGet. Для G2 остаются authoritative negative probes, resolver/runtime/environment, target-time inputs и независимая проверка полноты. Блокирует H3. [Фаза 01](../RepairPlan/01-capture.md#h2)

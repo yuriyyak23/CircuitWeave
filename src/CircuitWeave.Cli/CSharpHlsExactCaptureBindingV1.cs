@@ -155,9 +155,6 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                     gaps = CSharpHlsExactEvaluationIndexV2.ReadDiagnostic(index, closureBytes,
                         options["--sdk-build-run-id"], closure.ManifestSha256);
                 }
-                // Correlate pinned diagnostic rows before enforcing the admission boundary.
-                // Unsupported sidecars still stop before Csc review or any output.
-                reportedComplete = ValidateAdmissionScope(evaluation);
                 if (cscBinding)
                 {
                     byte[] report = ReadPinned(options["--evaluation-csc-binding"], options["--evaluation-csc-binding-sha256"],
@@ -178,6 +175,9 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                         return RefuseGenerator("Generator observations, signatures or request inventory differ from the captured graph.");
                     if (execution) ReviewExecution(options, report, closureBytes, parsed.SnapshotDigest);
                 }
+                // Review can correlate target-time inputs even for an incomplete SDK graph.
+                // Keep the independent admission check before any output.
+                reportedComplete = ValidateAdmissionScope(evaluation);
                 // Both signed statement versions explicitly assert NotAdmitted
                 // and an incomplete closure. Review can never authorize output.
                 if (execution && closure.SdkClosureComplete)
