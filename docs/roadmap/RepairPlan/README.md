@@ -13,7 +13,7 @@
 | 07, 13, 16, 19 | [SEM1/2](06-semantics.md) и [A1/A2](07-architecture.md) · сверить CFG, latch и backedges с materializer до расширения modulo lowering. |
 | 10, 14, 22 | [V1–V3](08-variants.md) · bounded replay сохраняет CandidateOnly. Нет независимых G5, сравнимых физических измерений и утверждённой EDA-поставки. |
 | 12 | [R1/R2](03-retention.md) и [U3](05-workspace.md) · у исходного Core commit есть проверка identity под lock, у Studio есть владелец попытки. Диагностическое чтение не разрешает admission. Race acceptance NotRun. |
-| 15 | [P15](../../../.github/workflows/cw-p15-doc-audit.yml) получает только Core. В TEST_TODO и unified-refactoring/README восемь ссылок требовали соседнего checkout Studio. Заменены на закреплённые файлы ca96ad2, наличие проверено по Git tree. Повторный запуск P15 оставлен QA. |
+| 15 | [P15](../../../.github/workflows/cw-p15-doc-audit.yml) получает только Core. В TEST_TODO и unified-refactoring/README восемь ссылок требовали соседнего checkout Studio. Заменены на закреплённые файлы ca96ad2, наличие проверено по Git tree. QA подтвердил P15 на c1a77a3, см. [N13](#baseline). |
 | 20, 21 | [A3](07-architecture.md) · структурная привязка портов по пути экземпляра доступна. Для mapping физических операций вне top, protocol и внешнего IP нужны явные контракты Core. |
 
 ## Срез R2 и U3 · 21.12.2026
@@ -146,13 +146,13 @@ dotnet build src/CircuitWeave.Studio.UIv2/CircuitWeave.Studio.UIv2.csproj -c Rel
 <a id="baseline"></a>
 ### Исторические отказы и N13
 
-N13 как работа над документацией и QA вынесен из production-фаз. Владелец HB передаёт разбор инвентаря в H2 до заявления G2. Владелец Core закрывает ссылку P15 отдельно от фаз 01–09. Не препятствует подготовке H2.
+N13 как работа над документацией и QA вынесен из production-фаз. Владелец HB передаёт разбор инвентаря в H2 до заявления G2. Core закрыл замечание о локальных ссылках P15 отдельно от фаз 01–09. Не препятствует подготовке H2.
 
 [§VIII.2](../CircuitWeave_4_RU.md#L337) — исторические результаты. Доли 7/8, 0/3 и 0/2 не перенесены на текущие HEAD. Для смены статуса нужен уже существующий независимый результат на совместимых revisions. Здесь не выполнять указанные проверки.
 
 * **Studio, N01.** Windows first commit, обычный open, S03 rename и ALU duplicate manifest требуют подтверждения через [U1](05-workspace.md#u1). Три policy baseline зависят от P2. Для ConsumerE2E, ReadOnlyProjectGateway, No-EDA и CS0117/CS0234/CS0246 владелец Studio должен предоставить актуальное подтверждение совместимости. В production существуют [CSharpHlsProducerRun](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.ToolProviders/External/CSharpHlsProducerHost.cs#L518), [вызовы helpers](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.ToolProviders/External/CSharpHlsProducerHost.cs#L3461), private [RequestUsesGeneratorAttestation](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.ToolProviders/External/CSharpHlsProducerHost.cs#L3628) и [ValidateRequestToolchain](../../../../CircuitWeave-Studio-main/src/CircuitWeave.Studio.ToolProviders/External/CSharpHlsProducerHost.cs#L3662). ReadCapturedArtifacts в разрешённой production-области не найден. Не открывать private API ради старого потребителя. Исправление проверочных проектов OutOfScope. Закрытие общей Studio baseline остаётся Blocked для заявления G4.
 * **HB, N03/N13.** Для HB-INT-05 владелец projection сверяет утверждённые blob IDs, роли и семантический diff инвентаря (60,20) и (60,21). Исходная пара манифестов и её одобрение отсутствуют. Не менять ожидание. Для HB-INT-06 нужны точный отказ codec и protected importer. Для R0-01 причина no-source-write не установлена, нужен привязанный к тому же корню receipt [H3](01-capture.md#h3). Изменения проверок OutOfScope.
-* **Core, N13.** [Ссылка Studio в unified-refactoring](../unified-refactoring/README.md#L10) разрешается в этой локальной раскладке. Для отдельного checkout она по-прежнему требует sibling. Владелец документации при отдельном сопровождении заменяет её на устойчивую ссылку на опубликованную версию Studio status. Исправление документации вне каталога сейчас OutOfScope. P15 остаётся Open, не блокирует C#.
+* **Core, N13.** [Ссылка Studio в unified-refactoring](../unified-refactoring/README.md#L10) разрешается в этой локальной раскладке. После закрепления Studio ca96ad2 [QA](../../current/REPAIRPLAN_QA_HANDOFF_20261221.md) подтвердил изолированный checkout Core c1a77a3e69e5871b8b0c42eb4deb4e727ea6ea37 без соседних репозиториев. Live audit PASS, unit 2/2 PASS. Доступность удалённых ссылок этим прогоном не проверялась.
 
 ## Матрица покрытия
 
@@ -182,7 +182,7 @@ Closed означает закрытие ровно названного деф�
 | [AUD-Δ12](../CircuitWeave_4_RU.md#L434) | Partial | LastConfirmedPin и refresh есть. Окно после CAS до Claim и crash recovery не приняты. | [R2](03-retention.md#r2) · [U3](05-workspace.md#u3) |
 | [AUD-Δ13](../CircuitWeave_4_RU.md#L435) | Partial | Несколько заголовков и ограниченный helper подключены, внешнего решения об эквивалентности нет. | [SEM1](06-semantics.md#sem1) · [V3](08-variants.md#v3) |
 | [AUD-Δ14](../CircuitWeave_4_RU.md#L436) | Open | Хеши runtime есть. Не подтверждены происхождение, лицензии, SBOM, воспроизводимость и откат поставки. | [V2](08-variants.md#v2) |
-| [AUD-Δ15](../CircuitWeave_4_RU.md#L437) | Open | Локальный sibling по-прежнему нужен. Для изолированного checkout нет подтверждения P15. | [условие N01/N13](#baseline) |
+| [AUD-Δ15](../CircuitWeave_4_RU.md#L437) | Closed | P15 PASS в изолированном checkout Core c1a77a3 по журналу QA. | [условие N01/N13](#baseline) |
 | [AUD-Δ16](../CircuitWeave_4_RU.md#L438) | Partial | Консервативный бюджет и отдельный отказ overlap сохранены. Нет общей границы для каждого допустимого CFG. | [SEM1](06-semantics.md#sem1) · [A2](07-architecture.md#a2) |
 | [AUD-Δ17](../CircuitWeave_4_RU.md#L439) | Partial | Admission привязан к loader instance. Причина исторических отказов synthetic DTO не доказана. | [U1](05-workspace.md#u1) |
 

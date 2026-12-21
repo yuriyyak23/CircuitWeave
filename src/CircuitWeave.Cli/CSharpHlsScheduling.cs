@@ -48,8 +48,8 @@ public static partial class CSharpHlsScheduling
         var index = operations.Select((op, i) => (op.Id, i))
             .ToDictionary(row => row.Id, row => row.i, StringComparer.Ordinal);
         var inputs = problem.Dependences.ToLookup(d => d.ConsumerId, d => index[d.ProducerId]);
-        var text = new StringBuilder("module {\n  ssp.instance @cw_").Append(digest)
-            .Append(" of \"SharedOperatorsProblem\" {\n    library {\n");
+        string instanceHeader = $"ssp.instance @cw_{digest} of \"SharedOperatorsProblem\" {{";
+        var text = new StringBuilder("module {\n  ").Append(instanceHeader).Append("\n    library {\n");
         for (int i = 0; i < operations.Length; i++)
             text.Append(CultureInfo.InvariantCulture, $"      operator_type @T{i} [latency<{operations[i].ResultLatencyCycles}>]\n");
         text.Append("    }\n    resource {\n");
@@ -72,15 +72,20 @@ public static partial class CSharpHlsScheduling
         var pattern = new Regex(@"^\s*%[0-9]+\s*=\s*operation<@T([0-9]+)>\s+@O([0-9]+)\([^()]*\)\s+uses\[@R([0-9]+)\]\s+\[t<([0-9]+)>\]\s*$",
             RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
         int instances = 0;
-        foreach (string line in output.Split('\n'))
+        using var lines = new StringReader(output);
+        while (lines.ReadLine() is { } line)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (line.Contains("ssp.instance", StringComparison.Ordinal))
             {
-                if (!line.Contains("ssp.instance @cw_" + digest + " of \"SharedOperatorsProblem\"", StringComparison.Ordinal))
-                    throw new InvalidDataException("SSP returned a different scheduling instance.");
+                if (instances != 0 || !line.AsSpan().Trim().SequenceEqual(instanceHeader))
+                    throw new InvalidDataException("SSP returned a malformed, duplicate or different scheduling instance.");
                 instances++;
+                continue;
             }
             if (!line.Contains("operation<", StringComparison.Ordinal)) continue;
+            if (instances == 0)
+                throw new InvalidDataException("SSP operation precedes the scheduling instance.");
             var match = pattern.Match(line);
             if (!match.Success || !int.TryParse(match.Groups[2].Value, CultureInfo.InvariantCulture, out int i) ||
                 i >= operations.Length || match.Groups[1].Value != match.Groups[2].Value ||
