@@ -552,6 +552,16 @@ public static class Program
             return CSharpHlsSemanticRequestCommand.Run(args);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "exact-capture-bind")
             return CSharpHlsExactCaptureBindingV1.Run(args);
+        if (args is ["csharp-hls", "compile-local-scalar", var localCompileIndex, var localCompilePin,
+            var localCompileSnapshot, var localContext, var localContextPin, var localResult])
+            return CSharpHlsLocalRequestFactory.Bind(localCompileIndex, localCompilePin, localCompileSnapshot,
+                localContext, localContextPin, localResult, compile: true);
+        if (args is ["csharp-hls", "bind-local-snapshot", var localIndex, var localIndexPin,
+            var localSnapshot, var semanticContext, var semanticContextPin, var localBinding])
+            return CSharpHlsLocalRequestFactory.Bind(localIndex, localIndexPin, localSnapshot,
+                semanticContext, semanticContextPin, localBinding);
+        if (args is ["csharp-hls", "snapshot-local-capture", var localManifest, var localDigest, var localOutput])
+            return CSharpHlsLocalRequestFactory.Create(localManifest, localDigest, localOutput);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "verify-local-capture")
             return await CSharpHlsCompileService.VerifyLocalCaptureAsync(args).ConfigureAwait(false);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "bind-companion")

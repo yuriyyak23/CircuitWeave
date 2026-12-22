@@ -587,6 +587,18 @@ internal static class RamVariantPipelineChecks
             ?? throw new InvalidOperationException("Full latch-write projection returned no certificate.");
         if (certificate.GetType().GetProperty("InitiationInterval")?.GetValue(certificate) is not int projected || projected != interval)
             throw new InvalidOperationException("Full latch-write projection changed its initiation interval.");
+        MethodInfo verifyProjection = schedule.GetMethods(BindingFlags.Static | BindingFlags.NonPublic)
+            .Single(method => method.Name == "Verify" && method.GetParameters().Length == 7);
+        verifyProjection.Invoke(null, [plan, reference, allocation, interval, certificate, CancellationToken.None, true]);
+        var projectedSchedule = ((RamWritebackScheduleCertificate)certificate).Schedule;
+        if (projectedSchedule.Assignments.IsDefaultOrEmpty ||
+            projectedSchedule.Assignments.Any(assignment => assignment is null))
+            throw new InvalidOperationException("Connected extracted Project omitted schedule assignments.");
+        var writtenBanks = reference.BankLayouts.Where(bank => bank.Accesses.Any(access => access.IsWrite))
+            .Select(bank => bank.Ordinal).ToHashSet();
+        MethodInfo requirePending = schedule.GetMethod("RequirePendingImagePlacement", BindingFlags.Static | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("Pending-image placement verifier is unavailable.");
+        requirePending.Invoke(null, [certificate, writtenBanks, CancellationToken.None]);
         var oversizedTransfers = Enumerable.Range(0, 16385)
             .Select(index => new RamPhaseTransfer(latch, null, header, $"synthetic-overflow-{index}", "value"))
             .ToImmutableArray();

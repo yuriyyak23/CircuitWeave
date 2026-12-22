@@ -1892,3 +1892,46 @@ Trigger a legacy C# HLS backend failure whose bounded diagnostic matches the exp
 - 2026-12-23 — Studio UI-RP-22, NotRun (Native/Race). UIv2 Release x64 win-x64. Find older rows by exact attempt UUID and implementation SHA-256, page and clear the filter, and switch workspaces during a search. Expected: only the current workspace and exact identity are displayed. Check publication of admitted rows and NotRun on preflight and backend failures. Mismatched artifact pins prevent opening evidence.
 
 - 2026-12-23 — UI-RP-19/22, NotRun. Reopen Verification and locate saved provider and authority refusals by UUID. Expect distinct missing prerequisites after the live preflight is gone. For an admitted legacy candidate, expect CandidateOnly, Admitted, Unknown qualification and an explicit missing recorded verdict for the selected attempt and implementation.
+
+- 2026-12-23 — UI-RP-22, NotRun. Leave Verification open with an exact UUID/SHA filter, append a matching record from another Studio instance, refresh history, and verify that the filter remains applied. Repeat on an older page and switch workspace during refresh. Expected: current cursor and identity remain in scope and a retired read cannot replace the new workspace's history.
+
+### QA · повтор адресных A2/SEM1/SEM2 selectors · Core f7faac9f37c0f4b2c1ef2e99c589848a5327b18b · 2026-12-23
+
+Полный HEAD перед прогоном: `f7faac9f37c0f4b2c1ef2e99c589848a5327b18b`. Перед прогоном `git status --short`: `M docs/TEST_TODO.md`; иных Core изменений не было.
+
+`dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:UseSharedCompilation=false -p:EnableSourceLink=false -p:NoWarn=1591 -- --sem1-conditional-helpers` — PASS, exit 0. Повторно проверены conditional helper receivers, for/while, alias/disjoint/grouped RAM, effect placements, итерации 0/1/2/5/10, interpreter/HWIR и replay. Компиляция транзитивных проектов вывела nullable/analyzer/XML warnings.
+
+`dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-build --no-restore -- --packed-helper-alias` — PASS, exit 0; алиасированный helper write/read/write порядок, read-before-write dependency, аргументная evaluation и generated HWIR mapping/refusals.
+
+`dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-build --no-restore -- --ram-straight-projection` — PASS, exit 0. Extracted Project принял 58–1015 operations и отверг 1023/overflow; full-BIR dedicated materializer/pinned replay, malformed verifier, dependency/pool refusals, distinct-pool positive control и `SearchExhausted` прошли. Connected latch fixture имеет 21 checked phase operation и 18 transfers; его 1025 operation / 16385 synthetic-transfer refusals проверены. Ровно 16384 transfers на штатном согласованном producer witness и positive folded route/materializer остаются NotRun; нужен Core Architecture QA witness. Verifier collection 16384/16385 dependence boundary не заменяет Project boundary.
+
+`dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-build --no-restore -- --sem2-historical` — PASS, exit 0 для typed v2 `2304b5c` и typed v3 `df4edbc` historical fixtures с exact synthetic pins. Production snapshot-bound archive с исходными source/metadata pins остаётся EvidenceUnavailable; владелец Core QA/Retention. Full suite NotRun; WinUI не читался, не строился и не запускался.
+
+- 2026-12-23 — UI-RP-12/19/22, NotRun. Compare saved preflight refusal, snapshot-matched backend failure with a partial HWIR digest, and admitted legacy candidate. Verify separate Verification NotRun/NotRun/Unknown, no implementation pin for the first two, and exact manifest SHA-256 for the admitted candidate.
+
+- Studio UI-RP-24, NotRun. Use valid settings with outer schema 3 and a future QualificationTrust schema whose field types differ. Also exercise ambiguous outer Version and a whitespace-free valid v1/v2 legacy file. Expected: future/ambiguous documents stay byte-identical across attempted settings saves, C# HLS refuses, and the supported legacy file remains readable.
+
+### 2026-12-23 H2/H3 fresh Host v1 · Native/Race NotRun
+HEAD, flags, DLL pins и scope см. handoff-core-hb DiagnosticSnapshotCreated, попытка 1f958ec1636d4e0dbbe09ee0ce0f2fcf. Живой production diagnostic не является тестовым прогоном. Windows SDK 11.0.101, Actual8080, isolated package root. В очереди — неверный SID, лишний ACL, отказ положительного AccessCheck, unpinned load, подмена assets/response/embedded project или Analyzer, второе Csc, истечение при Core readback, повреждение execution receipt, отмена и разрыв pipe. Ожидать refusal без публикации. При совпадении diagnostic snapshot и GetValue, 81 unresolved import events не дают exact. Отдельно проверить production companion, strict refusal и отсутствие applied-run capability.
+H2/H3 2026-12-23 companion binding NotRun. На pins и попытке из handoff проверить stale context, другой declaration span, подмену origin, generator output, другой snapshot, повторное чтение binding и отказ legacy strict. При совпадении ожидается CompanionResolved без права публикации.
+H2/H3 Local scalar admission NotRun. Попытка e875a0ddfbf74d9dad4ec01d921e242d и pins в handoff. Проверить invalid intent/context, отмену и deadline до и после Core, отказ на generated output за пределами текущего scope и сохранение CWHLS1017 для legacy. Положительный scope CandidateOnly, publication NotRun.
+H2/H3 Local generator evidence v2 NotRun. Pins и окружение в handoff для 70cb7d4fcf6f43eaad065e626db18bc9. Сценарии: NoAnalyzerInputs, ObservedEmpty, ObservedOutputs, legacy v1, отсутствующий receipt, подмена PID/SHA/response/порядка, число Analyzer вне HG, отмена до readback. При несовпадении ожидается отказ, при совпадении пустого состава CandidateOnly и publication NotRun.
+
+- 2026-12-23 — Studio UI-RP-04/11, NotRun. Compare Strict Independent under Prototype and Engineering and Standard under Engineering across Settings readiness, one-off launch preview and the actual CWHLS2010 attempt. Expected respectively InvalidPolicyRequest, PolicyProviderUnavailable and AppliedRunAuthorityUnavailable. No explicit selection reaches the legacy route.
+
+- Studio UI-RP-19/24, NotRun. Reopen legacy C# HLS workspaces with and without a loader-admitted applied-run/v1 envelope. Expect the observed digest and missing independent execution pins only in the first case, and Unknown historical policy/outcomes in both.
+
+- 2026-12-23 — Studio UI-RP-19/22, NotRun. Compare existing journal versions 1 to 8 with copies containing duplicate AttemptId or digest properties, an unknown nested member, or excessive JSON depth. Expected: supported intact rows remain visible, ambiguous rows counted as unavailable, no artifact link or overwrite.
+H3 Local Analyzer provenance NotRun. Pins попыток 08d5caee7df74139a567ff1b68783c3c и 9515c58979aa40d6ae7a1eb42d60a9de в handoff. Очередь: duplicate assembly/type с разными SHA, отсутствующая роль, подмена PE/metadata/receipt/hint, bounds. Unresolved attribution сохраняет статус, подмена bytes отклоняется. Runtime coverage не повышается.
+
+- 2026-12-23 — Studio UI-RP-21/22, NotRun. Record a snapshot-matched backend failure with Verification mounted for the same workspace. Expect history to refresh with its existing filter/cursor. Switch workspace before the callback and verify the previous attempt cannot refresh the new workspace.
+
+- 2026-12-23 — Studio UI-RP-07/08/11, NotRun. Preview a deployment manifest and a public DER in either order. Expect both scoped observations next to their controls. Change draft or workspace and verify neither stale preview is rendered. The manifest approval, certificate chain and revocation remain NotChecked.
+
+- Studio UI-RP-06/07/11, NotRun. Preview public DER files before NotBefore, within the declared validity period and after NotAfter. Check UTC observation time and all three states; chain and revocation remain NotChecked and launch readiness stays unavailable.
+
+- Studio UI-RP-08/11, NotRun. Supersede an in-flight manifest preview with a certificate preview and reverse the order. The superseded callback must not publish a result or leave a permanent reading status.
+
+- Studio UI-RP-21/22, NotRun. Reappend one refusal under the same attempt and revision, then under a different revision. Retry with multiple files for the exact UUID. Expect idempotency only for a single equivalent record, conflict otherwise, and no existing bytes changed.
+
+- Studio UI-RP-19/22, NotRun. Record a snapshot-matched CWHLS2018 with a reported checkpoint SHA, reopen and find it by invocation UUID. Expect v9 diagnostic SHA only, no protected artifact link or implementation pin. Confirm v8 remains readable and replay preserves its bytes.

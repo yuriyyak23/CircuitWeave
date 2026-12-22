@@ -524,3 +524,53 @@ Implemented / ProductionConnected in VerificationWorkspacePage and PolicyAttempt
 ### Studio · UI-RP-19/22 · historical missing evidence
 
 Implemented / ProductionConnected in VerificationWorkspacePage.PolicyHistoryView from validated local journal records. Studio HEAD 5ae5e50b83405d524ef85abf338d94966c2f3433 plus local page edit. Each saved refusal shares the live refusal prerequisite text. An admitted legacy candidate with unknown qualification displays the absence of a confirmed verdict in that record. No journal version, capability, writer or downgrade change. BuildConfirmed UIv2 Release x64 win-x64 --no-restore, 159 warnings / 0 errors. Tests / Native / Race NotRun. Live applied-run/v2 and independent verdict remain external dependencies.
+
+### Studio · UI-RP-22 · refresh open history
+
+Implemented / ProductionConnected through VerificationWorkspacePage and its cancellable PolicyAttemptHistory.Read effect. Refresh keeps the selected workspace, exact UUID/SHA filter and cursor. Studio HEAD 6ada42758c4e6f5dfdbc913a04b7b4e5ba3fef76 plus local page change. BuildConfirmed UIv2 Release x64 win-x64 --no-restore, 160 warnings / 0 errors. Tests / Native / Race NotRun. No capability or schema change.
+
+### Studio · UI-RP-12/19/22 · historical verification and manifest
+
+Implemented / ProductionConnected through VerificationWorkspacePage.PolicyHistoryView. Verification NotRun for preflight refusal and snapshot-matched backend failure, Unknown for admitted legacy candidates. Admitted rows show the saved manifest SHA-256. Partial HWIR remains backend diagnostic data. Studio 6ada42758c4e6f5dfdbc913a04b7b4e5ba3fef76 plus local page change, journal schema and flags unchanged. BuildConfirmed UIv2 Release x64 win-x64 --no-restore, 160 warnings / 0 errors. Native/Race/Test NotRun. CrossProjectIntegrated pending live v2 applied result and independent verdict.
+
+### Studio · UI-RP-24 · forward schema preservation
+
+Implemented / ProductionConnected through UiPreferenceStore.Load/Parse and the existing TrySave version guard. Inspect outer and nested qualification versions before typed conversion. Future or ambiguous schema stays read-only even when new field types break current conversion. Supported outer v1/v2 and v3 with QualificationTrust v1/v2 are retained. Studio 6ada42758c4e6f5dfdbc913a04b7b4e5ba3fef76 plus local UiPreferenceStore and preexisting Verification page edits. BuildConfirmed UIv2 Release x64 win-x64 --no-restore, 160 warnings / 0 errors. Native/Race/Test NotRun. No capability change.
+
+### 2026-12-23 · Studio UI-RP-04/11 · shared preflight classification
+
+Implemented / ProductionConnected through QualificationReadiness.Inspect and HardwareSourceExportDialog.ChooseRunPolicyAsync using CSharpHlsBuildCoordinator.AssessPolicyRefusal. Studio c128f04bffc401a368693002660f269bc8724364 plus local readiness change. No capability or schema change. BuildConfirmed UIv2 Release x64 win-x64 --no-restore, 160 warnings / 0 errors. Native/Race/Test NotRun. H2/H3 fresh scalar generator evidence is integrated in its diagnostic scope only. P2 writer remains off pending live ExpectedContext and CAS. Independent verdict remains unavailable.
+
+### Studio · UI-RP-19/24 · historical policy inventory
+
+Implemented / ProductionConnected through VerificationWorkspacePage.HistoricalPolicyStatus using StudioWorkspaceLoader's bounded applied-run/v1 publication observation and its envelope SHA-256. No attempt association or trust upgrade inferred. Studio c128f04bffc401a368693002660f269bc8724364 plus local Verification and readiness edits. BuildConfirmed UIv2 Release x64 win-x64 --no-restore, 160 warnings / 0 errors. Native/Race/Test NotRun. P2 writer remains off pending live ExpectedContext and CAS.
+
+### 2026-12-23 · Studio UI-RP-19/22 · journal record validation
+
+Implemented / ProductionConnected through PolicyAttemptHistory.ReadEntry for Verification lookup and existing-entry replay checks. Local history schemas v1-v8, 16 KiB, depth 16, duplicate and unmapped fields refused; no wire or capability change. Studio c128f04bffc401a368693002660f269bc8724364 plus local edits. BuildConfirmed UIv2 Release x64 win-x64 --no-restore, 160 warnings / 0 errors. Native/Race/Test NotRun. Live P2 writer and independent verdict still unavailable.
+
+### 2026-12-23 · Studio UI-RP-21/22 · refresh after backend failure
+
+Implemented / ProductionConnected through StudioRoot backend callback, WorkspaceRouter and VerificationWorkspacePage. A workspace-scoped notification reloads the local journal under existing cancellation after handling the failure. No schema or capability change. Studio c128f04bffc401a368693002660f269bc8724364 plus local edits. BuildConfirmed UIv2 Release x64 win-x64 --no-restore, 160 warnings / 0 errors. Native/Race/Test NotRun. P2 writer remains off pending live ExpectedContext and CAS.
+
+### 2026-12-23 · Studio UI-RP-07/08/11 · distinct local inspections
+
+Implemented / ProductionConnected through StudioRoot local picker and SettingsSetupPage. Bounded manifest JSON and public DER previews retain distinct results for the same draft and workspace revision. No trust verdict or readiness grant. Studio c128f04bffc401a368693002660f269bc8724364 plus local edits. Readiness gap audit by readiness_model. BuildConfirmed UIv2 Release x64 win-x64 --no-restore, 160 warnings / 0 errors. Native/Race/Test NotRun. P2 writer remains off pending live ExpectedContext and CAS.
+
+### Studio · UI-RP-06/07/11 · public DER validity period
+
+Implemented / ProductionConnected through StudioRoot qualification-certificate preview. Compares UTC observation time with the bounded public DER NotBefore/NotAfter metadata. Chain, revocation and live Host readiness are unestablished. Studio c128f04bffc401a368693002660f269bc8724364 plus local edits. BuildConfirmed UIv2 Release x64 win-x64 --no-restore, 160 warnings / 0 errors. Native/Race/Test NotRun.
+
+### Studio · UI-RP-08/11/19/22 · Phase 01 checkpoint
+
+Studio c128f04bffc401a368693002660f269bc8724364 plus local edits; Core f7faac9f37c0f4b2c1ef2e99c589848a5327b18b; HB 3d6c37b06e321095c6ef7c2e51bf0c62f194bc68 per current handoff. Implemented / ProductionConnected for local previews: StudioRoot now commits a preview row only when the picker still owns the draft and revision, avoiding a stranded pending row after a superseding picker. BuildConfirmed UIv2 Release x64 win-x64 --no-restore 160/0. Test/Native/Race NotRun.
+
+Phase 01 audit: local settings and migration, explicit refusal, passive readiness, and existing attempt journal have production callers. UI-RP-03/05-11/20 live provider/credential/lease checks still need the trusted resolver and authority, independent provider and credentials. UI-RP-12/13/14/19/21/22/24 cross-project applied outcomes still need the P2 Host ExpectedContext and successful CAS with original attempt. UI-RP-15/16/17/18 acceptance still needs exact supported reopen, physical and DSE runs; code paths alone provide no run claim. UI-RP-23 acceptance remains NotRun. G5 needs the independent qualifier's exact-subject verdict and current validity. Latest H3 EventPipe proposal is diagnostic and supplies no P2 writer. Ordinary v2, protected, resumed and recovery are outside this build confirmation.
+
+### Studio · UI-RP-21/22 · journal replay identity
+
+Implemented / ProductionConnected through PolicyAttemptHistory.PublishEntry. Replay requires one equivalent record and retains original refusal revision. Multiple records for the exact attempt fail closed during append. Studio c128f04bffc401a368693002660f269bc8724364 plus local edits. No schema, pins or flags change. BuildConfirmed UIv2 Release x64 win-x64 --no-restore 160/0. Test/Native/Race NotRun. Core/HB H3 EventPipe proposal supplies no P2 writer.
+
+### Studio · UI-RP-19/22 · backend checkpoint digest
+
+Implemented / ProductionConnected through StudioRoot backend callback, PolicyAttemptHistory.RecordBackendFailure and VerificationWorkspacePage. Local journal v9 adds reported checkpoint SHA with the same 16 KiB/depth 16 bound and original invocation/request/snapshot binding; v8 remains readable and immutable. No producer schema, route, or capability change. Studio c128f04bffc401a368693002660f269bc8724364 plus local edits. BuildConfirmed UIv2 Release x64 win-x64 --no-restore 160/0. Test/Native/Race NotRun. P2 and independent verdict still unavailable.

@@ -1,0 +1,565 @@
+using System.Collections.Immutable;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using CircuitWeave.Bindings;
+using CircuitWeave.Contracts;
+using CircuitWeave.HWIR;
+using CircuitWeave.Orchestration;
+using CircuitWeave.ToolBridge;
+using CircuitWeave.Backend.Circt;
+using CircuitWeave.Frontend.Roslyn;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+
+namespace CircuitWeave.Cli;
+
+/// <summary>Builds a diagnostic input snapshot from one Host attempt. This schema is never a production request.</summary>
+internal static class CSharpHlsLocalRequestFactory
+{
+    private const int MaxManifestBytes = 256 * 1024;
+    private const int MaxRequestBytes = 384 * 1024 * 1024;
+    private static readonly JsonSerializerOptions Json = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = false,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        AllowDuplicateProperties = false,
+        RespectRequiredConstructorParameters = true,
+        RespectNullableAnnotations = true,
+        MaxDepth = 12
+    };
+
+    private sealed record Manifest(string Schema, Guid InvocationId, Guid AttemptId, string ProjectPath,
+        string ProjectSha256, string SdkVersion, string TargetFramework, string Configuration,
+        string ResponseSha256, string ResponseBase64, string ProjectionSha256, string BinlogSha256, string IntentSha256, string ExecutionSha256, Input[] Inputs, Output[] Outputs, GeneratorEvidence? GeneratorEvidence = null);
+    private enum GeneratorOutputStatus { NoAnalyzerInputs, ObservedEmpty, ObservedOutputs }
+    private sealed class GeneratorOutputStatusConverter() : JsonStringEnumConverter<GeneratorOutputStatus>(
+        namingPolicy: null, allowIntegerValues: false);
+    private sealed record GeneratorEvidence(
+        [property: JsonConverter(typeof(GeneratorOutputStatusConverter))] GeneratorOutputStatus Status, int AnalyzerCount, string ReceiptPath, string ReceiptSha256);
+    private sealed record Input(string Kind, string Path, string PhysicalPath, long Bytes, string Sha256);
+    private sealed record Output(string Path, string PhysicalPath, long Bytes, string Sha256);
+    private sealed record FileRow(string Path, long Bytes, string Sha256, string Base64);
+    private sealed record Request(string Schema, Guid InvocationId, Guid AttemptId, string ProjectPath,
+        string ProjectSha256, string SdkVersion, string TargetFramework, string Configuration,
+        string ResponseSha256, string IntentSha256, string ProjectionSha256, string BinlogSha256, string ExecutionSha256, string SnapshotSha256, string SymbolSha256, SymbolIdentity Symbol,
+        FileRow[] Sources, FileRow[] MetadataReferences, FileRow[] Analyzers,
+        FileRow[] AdditionalFiles, FileRow[] AnalyzerConfigs, FileRow[] EmbeddedFiles,
+        FileRow[] GeneratedFiles,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        GeneratorEvidence? GeneratorEvidence = null);
+    private sealed record SymbolIdentity(string Repository, string Commit, string Assembly, string Type,
+        string Member, string[] ParameterTypes, string ReturnType, string SourcePath, string SourceSha256);
+    private sealed record Pins(string SnapshotSha256, string SymbolSha256, string RequestSha256);
+
+    internal static int Create(string manifestPath, string manifestSha256, string outputPath)
+    {
+        try
+        {
+            byte[] manifestBytes = ReadPinned(manifestPath, manifestSha256, MaxManifestBytes);
+            Manifest manifest = ParseManifest(manifestBytes);
+            VerifyProjection(manifestPath, manifest);
+            Request request = Build(manifest);
+            byte[] snapshotBytes = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                request.ResponseSha256, request.ProjectSha256, request.SdkVersion, request.TargetFramework, request.Configuration,
+                request.Sources, request.MetadataReferences, request.Analyzers, request.AdditionalFiles,
+                request.AnalyzerConfigs, request.EmbeddedFiles, request.GeneratedFiles
+            }, Json);
+            string snapshotSha = Sha(snapshotBytes);
+            request = request with { SnapshotSha256 = snapshotSha };
+            byte[] requestBytes = JsonSerializer.SerializeToUtf8Bytes(request, Json);
+            if (requestBytes.Length is < 1 or > MaxRequestBytes) throw new InvalidDataException("Local request exceeds its byte bound.");
+            string requestSha = Sha(requestBytes);
+            string path = Path.GetFullPath(outputPath);
+            if (!Path.IsPathFullyQualified(outputPath) || !Directory.Exists(Path.GetDirectoryName(path)))
+                throw new InvalidDataException("Output must be an absolute path in an existing directory.");
+            WriteNew(path, requestBytes);
+            WriteNew(path + ".pins.json", JsonSerializer.SerializeToUtf8Bytes(
+                new Pins(snapshotSha, request.SymbolSha256, requestSha), Json));
+            Verify(manifestPath, manifestSha256, path);
+            if (request.GeneratorEvidence is not null)
+                WriteNew(path + ".analyzers.json", EncodeAnalyzerProvenance(request, manifest, manifestPath, manifestSha256));
+            Console.WriteLine(JsonSerializer.Serialize(new { status = "DiagnosticSnapshotCreated", requestSha256 = requestSha,
+                snapshotSha256 = snapshotSha, symbolSha256 = request.SymbolSha256, output = path }));
+            return 0;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or
+            ArgumentException or FormatException or JsonException or CryptographicException or InvalidOperationException or KeyNotFoundException or BadImageFormatException)
+        {
+            Console.Error.WriteLine($"REFUSED: Local snapshot {ex.GetType().Name} {(ex is InvalidDataException or ArgumentException ? ex.Message : "unavailable")}");
+            return 2;
+        }
+    }
+
+    internal static int Bind(string manifestPath, string manifestSha256, string snapshotPath,
+        string contextPath, string contextSha256, string outputPath, bool compile = false)
+    {
+        try
+        {
+            Request snapshot = Verify(manifestPath, manifestSha256, snapshotPath);
+            Manifest manifest = ParseManifest(ReadPinned(manifestPath, manifestSha256, MaxManifestBytes));
+            if (compile)
+            {
+                if (manifest.GeneratorEvidence is null)
+                    throw new InvalidDataException("Local scalar execution requires same-attempt generator evidence.");
+                string captureRoot = Path.GetDirectoryName(Path.GetFullPath(manifestPath))!;
+                string intentPath = Path.Combine(Path.GetDirectoryName(captureRoot)!, "intent.json");
+                using var intent = JsonDocument.Parse(ReadPinned(intentPath, manifest.IntentSha256, 4 * 1024 * 1024));
+                var frozenContext = intent.RootElement.GetProperty("semanticContext");
+                if (intent.RootElement.GetProperty("id").GetGuid() != manifest.AttemptId ||
+                    frozenContext.ValueKind != JsonValueKind.Object ||
+                    frozenContext.GetProperty("sha256").GetString() != contextSha256 ||
+                    !StringComparer.OrdinalIgnoreCase.Equals(frozenContext.GetProperty("path").GetString(),
+                        Path.GetFullPath(contextPath)))
+                    throw new InvalidDataException("Local semantic context differs from the frozen Host intent.");
+            }
+            var context = JsonSerializer.Deserialize<CSharpHlsSemanticRequestContextV1>(
+                ReadPinned(contextPath, contextSha256, CSharpHlsSemanticRequestFactoryV1.MaxSemanticContextBytes), Json)
+                ?? throw new InvalidDataException("Missing pinned semantic context.");
+            if (context.SchemaVersion != CSharpHlsSemanticRequestFactoryV1.ContextSchema ||
+                context.ProfileId != CSharpHlsRequestReaderV2.Profile ||
+                context.Configuration != snapshot.Configuration || context.Toolchain.SdkVersion != snapshot.SdkVersion ||
+                context.Toolchain.RoslynVersion != typeof(CSharpCompilation).Assembly.GetName().Version?.ToString() ||
+                context.Root.MetadataType != snapshot.Symbol.Type || context.Root.Member != snapshot.Symbol.Member ||
+                !context.Root.ParameterTypes.SequenceEqual(snapshot.Symbol.ParameterTypes) ||
+                context.Root.ReturnType != snapshot.Symbol.ReturnType || context.Root.GenericArity != 0 ||
+                context.SourceIdentity.Commit.Length != 40 || context.SourceIdentity.Commit.Any(c => !Uri.IsHexDigit(c)) ||
+                string.IsNullOrWhiteSpace(context.SourceIdentity.Repository) ||
+                Sha(context.CompanionBytes) != context.CompanionSha256 || snapshot.GeneratedFiles.Length != 0)
+                throw new InvalidDataException("Semantic context differs from the verified Local snapshot.");
+
+            var definition = CSharpHlsCompanionSchemas.Parse(context.CompanionBytes);
+            var root = definition.Roots.Single();
+            if (root.SourcePath != snapshot.Symbol.SourcePath || root.ModuleName != context.Intent.ModuleName ||
+                root.SemanticId != context.Intent.SemanticId || root.ResultWidth != context.Intent.ResultWidth ||
+                root.Signedness != context.Intent.Signedness || root.Overflow != context.Intent.Overflow ||
+                root.LatencyCycles != context.Intent.LatencyCycles || root.InitiationInterval != context.Intent.InitiationInterval)
+                throw new InvalidDataException("Companion differs from the pinned root or intent.");
+
+            CSharpCommandLineArguments parsed = ParseResponse(manifest);
+            if (parsed.ParseOptions.LanguageVersion.ToDisplayString() != context.Toolchain.LanguageVersion ||
+                parsed.CompilationOptions.OutputKind != OutputKind.DynamicallyLinkedLibrary ||
+                parsed.MetadataReferences.Any(r => !r.Properties.Aliases.IsDefaultOrEmpty || r.Properties.EmbedInteropTypes))
+                throw new InvalidDataException("Compiler options exceed the Local companion binding scope.");
+            static (string Path, byte[] Bytes, string Sha256)[] Rows(FileRow[] files) =>
+                files.Select(f => (f.Path, Convert.FromBase64String(f.Base64), f.Sha256)).ToArray();
+            var inputs = new PinnedRoslynCandidateInputs(snapshot.Symbol.SourcePath, snapshot.Symbol.Assembly,
+                Rows(snapshot.Sources), Rows(snapshot.MetadataReferences), parsed.ParseOptions.PreprocessorSymbolNames.Order(StringComparer.Ordinal),
+                snapshot.Configuration, snapshot.TargetFramework, snapshot.ProjectSha256, "ProjectEvaluated", "SdkDefaults",
+                nullableMode: parsed.CompilationOptions.NullableContextOptions.ToString().ToLowerInvariant(),
+                languageVersion: context.Toolchain.LanguageVersion, outputType: "Library");
+            var toolchain = new HwToolchainIdentity(snapshot.SdkVersion, context.Toolchain.LanguageVersion,
+                context.ProfileId, context.Toolchain.BackendId, context.Toolchain.RoslynVersion);
+            string inputsDigest = inputs.ComputeInputsDigest(toolchain);
+            byte[] companion = CSharpHlsCompanionSchemas.SerializeCanonical(definition with { SnapshotSha256 = inputsDigest });
+            var resolved = CSharpHlsCompanionResolverV1.Resolve(companion, inputsDigest, context.SourceIdentity.Repository,
+                context.SourceIdentity.Commit, inputs, toolchain);
+            var binding = resolved.Bindings.SingleOrDefault(x => x.BindingId == root.RootId)
+                ?? throw new InvalidDataException("Production companion resolver refused the Local root: " + resolved.Code);
+            var actualSymbol = Build(manifest, context.SourceIdentity);
+            if (binding.Source.SourceDigest != snapshot.Symbol.SourceSha256 ||
+                binding.Source.SymbolDigest != actualSymbol.SymbolSha256)
+                throw new InvalidDataException("Production companion resolved different source bytes.");
+            if (compile)
+            {
+                byte[] provenance = EncodeAnalyzerProvenance(snapshot, manifest, manifestPath, manifestSha256);
+                string analyzerProvenanceSha256 = Sha(provenance);
+                _ = ReadPinned(snapshotPath + ".analyzers.json", analyzerProvenanceSha256, 8 * 1024 * 1024);
+                string selector = root.MetadataType + "." + root.Member + "(" +
+                    string.Join(",", root.ParameterTypes) + "):" + root.ReturnType;
+                using var lifetime = new CancellationTokenSource();
+                ConsoleCancelEventHandler cancel = (_, e) => { e.Cancel = true; lifetime.Cancel(); };
+                Console.CancelKeyPress += cancel;
+                try
+                {
+                    using var work = new BoundedManagedWorkScheduler(1);
+                    var domain = new HardwareCompiler(manifestSha256, inputsDigest,
+                        new BoundedRoslynHardwareFrontend(inputs), work, new ClockedRegisterSystemVerilogEmitter().Emit);
+                    var result = domain.CompileAsync(inputs.CreateRequest(toolchain, selector), binding, lifetime.Token)
+                        .GetAwaiter().GetResult();
+                    var (_, hwirSha) = result.CopyRootArtifact(manifestSha256, inputsDigest);
+                    if (result.Outcome != CompilerOutcome.CandidateOnly || hwirSha is null)
+                    {
+                        Console.Error.WriteLine(JsonSerializer.Serialize(new
+                        {
+                            status = result.Outcome.ToString(),
+                            diagnostics = result.Diagnostics.Take(8).Select(d => d.Code),
+                            publication = "NotRun"
+                        }, Json));
+                        return 2;
+                    }
+                    WriteNew(outputPath, JsonSerializer.SerializeToUtf8Bytes(new
+                    {
+                        schema = "circuitweave.local-scalar-stage/v2", status = "CandidateOnly",
+                        snapshot.InvocationId, snapshot.AttemptId, localSnapshotSha256 = snapshot.SnapshotSha256,
+                        semanticSnapshotSha256 = inputsDigest, manifestSha256, contextSha256,
+                        companionSha256 = Sha(companion), binding.Source.SymbolDigest, hwirSha256 = hwirSha,
+                        generatorEvidence = snapshot.GeneratorEvidence, analyzerProvenanceSha256,
+                        evidence = "Incomplete", publication = "NotRun"
+                    }, Json));
+                    Console.WriteLine("LocalScalarCandidate " + hwirSha);
+                    return 0;
+                }
+                finally { Console.CancelKeyPress -= cancel; }
+            }
+            WriteNew(outputPath, JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                schema = "circuitweave.local-companion-binding/v1", status = "CompanionResolved",
+                snapshot.InvocationId, snapshot.AttemptId, localSnapshotSha256 = snapshot.SnapshotSha256,
+                semanticSnapshotSha256 = inputsDigest, contextSha256, manifestSha256,
+                companionSha256 = Sha(companion), companionBase64 = Convert.ToBase64String(companion), binding
+            }, Json));
+            Console.WriteLine("CompanionResolved " + binding.Source.SymbolDigest);
+            return 0;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or
+            ArgumentException or FormatException or JsonException or InvalidOperationException or KeyNotFoundException)
+        {
+            Console.Error.WriteLine($"REFUSED: Local companion {ex.GetType().Name} {(ex is InvalidDataException ? ex.Message : "unavailable")}");
+            return 2;
+        }
+    }
+
+    private static Request Verify(string manifestPath, string manifestSha256, string outputPath)
+    {
+        byte[] manifestBytes = ReadPinned(manifestPath, manifestSha256, MaxManifestBytes);
+        Manifest manifest = ParseManifest(manifestBytes);
+        VerifyProjection(manifestPath, manifest);
+        string path = Path.GetFullPath(outputPath);
+        byte[] requestBytes = ReadBounded(path, MaxRequestBytes);
+        byte[] pinBytes = ReadBounded(path + ".pins.json", 4096);
+        Pins pins = JsonSerializer.Deserialize<Pins>(pinBytes, Json) ?? throw new InvalidDataException("Missing Local request pins.");
+        if (pins.RequestSha256 != Sha(requestBytes)) throw new InvalidDataException("Request pin mismatch.");
+        Request actual = JsonSerializer.Deserialize<Request>(requestBytes, Json) ?? throw new InvalidDataException("Invalid Local request.");
+        Request expected = Build(manifest);
+        byte[] snapshotBytes = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            expected.ResponseSha256, expected.ProjectSha256, expected.SdkVersion, expected.TargetFramework, expected.Configuration,
+            expected.Sources, expected.MetadataReferences, expected.Analyzers, expected.AdditionalFiles,
+            expected.AnalyzerConfigs, expected.EmbeddedFiles, expected.GeneratedFiles
+        }, Json);
+        string snapshotSha = Sha(snapshotBytes);
+        expected = expected with { SnapshotSha256 = snapshotSha };
+        byte[] expectedBytes = JsonSerializer.SerializeToUtf8Bytes(expected, Json);
+        if (!CryptographicOperations.FixedTimeEquals(requestBytes, expectedBytes) ||
+            pins.SnapshotSha256 != snapshotSha || pins.SymbolSha256 != expected.SymbolSha256)
+            throw new InvalidDataException("Local request does not reproduce the pinned Host attempt and semantic binding.");
+        return expected;
+    }
+
+    private static Manifest ParseManifest(byte[] bytes)
+    {
+        Manifest value = JsonSerializer.Deserialize<Manifest>(bytes, Json) ?? throw new InvalidDataException("Empty Local manifest.");
+        if (value.Schema is not ("hardwarebridge/local-snapshot-input/v1" or "hardwarebridge/local-snapshot-input/v2") ||
+            (value.Schema.EndsWith("/v2", StringComparison.Ordinal) != (value.GeneratorEvidence is not null)) || !ShaValid(value.ProjectionSha256) ||
+            !ShaValid(value.BinlogSha256) || !ShaValid(value.IntentSha256) || value.InvocationId == Guid.Empty ||
+            value.AttemptId == Guid.Empty || !ShaValid(value.ProjectSha256) || !ShaValid(value.ResponseSha256) ||
+            value.TargetFramework is not ("net10.0" or "net11.0") || value.Configuration is not ("Debug" or "Release") ||
+            value.Inputs is not { Length: > 0 and <= 512 } ||
+            value.Outputs is not { Length: <= 4096 } || value.Outputs.Any(x => x is null) ||
+            value.Inputs.Any(x => x is null))
+            throw new InvalidDataException("Unsupported Local manifest scope or bounds.");
+        return value;
+    }
+
+    private static void VerifyProjection(string manifestPath, Manifest manifest)
+    {
+        string prefix = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(manifestPath))!, manifest.AttemptId.ToString("N"));
+        using var execution = JsonDocument.Parse(ReadPinned(prefix + ".execution.json", manifest.ExecutionSha256, 4 * 1024 * 1024));
+        var host = execution.RootElement;
+        if (host.GetProperty("attemptId").GetGuid() != manifest.AttemptId ||
+            host.GetProperty("invocationId").GetGuid() != manifest.InvocationId ||
+            host.GetProperty("responseSha256").GetString() != manifest.ResponseSha256 ||
+            host.GetProperty("projectionSha256").GetString() != manifest.ProjectionSha256 ||
+            host.GetProperty("intentSha256").GetString() != manifest.IntentSha256 ||
+            host.GetProperty("exitCode").GetInt32() != 0 ||
+            host.GetProperty("processId").GetInt32() <= 0 ||
+            host.GetProperty("unmatchedLoads").GetInt32() != 0)
+            throw new InvalidDataException("Local execution differs from the snapshot attempt.");
+        using var projection = JsonDocument.Parse(ReadPinned(prefix + ".imports.json", manifest.ProjectionSha256, 8 * 1024 * 1024));
+        var root = projection.RootElement;
+        var tasks = root.GetProperty("cscInputs");
+        if (root.GetProperty("schema").GetString() != "hardwarebridge/local-import-observation/v1" ||
+            root.GetProperty("rawBinlogSha256").GetString() != manifest.BinlogSha256 ||
+            tasks.GetArrayLength() != 1 || !StringComparer.OrdinalIgnoreCase.Equals(
+                tasks[0].GetProperty("project").GetString(), manifest.ProjectPath) ||
+            !tasks[0].GetProperty("analyzers").EnumerateArray().Select(x =>
+                Full(Path.GetDirectoryName(manifest.ProjectPath)!, x.GetString()!)).SequenceEqual(
+                manifest.Inputs.Where(x => x.Kind == "analyzer").Select(x => x.PhysicalPath), StringComparer.OrdinalIgnoreCase))
+            throw new InvalidDataException("Local projection does not match the final compiler task.");
+        if (manifest.GeneratorEvidence is { } evidence)
+            VerifyGeneratorEvidence(prefix, manifest, evidence, host);
+        var archive = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var file in root.GetProperty("embeddedImports").EnumerateArray())
+        {
+            string sha = file.GetProperty("sha256").GetString()!;
+            if (archive.Count >= 8192 || !ShaValid(sha) ||
+                !archive.TryAdd(file.GetProperty("archivePath").GetString()!.Replace('\\', '/'), sha))
+                throw new InvalidDataException("Invalid import archive.");
+        }
+        static string Key(string path) => path.Replace(":", "").Replace('\\', '/');
+        if (!archive.TryGetValue(Key(manifest.ProjectPath), out var projectSha) || projectSha != manifest.ProjectSha256)
+            throw new InvalidDataException("Archived project differs from the Host project.");
+        int index = 0, matched = 0;
+        foreach (var row in root.GetProperty("imports").EnumerateArray())
+        {
+            if (index >= 8192 || row.GetProperty("order").GetInt32() != index++)
+                throw new InvalidDataException("Invalid import event order.");
+            if (row.GetProperty("ignored").GetBoolean() ||
+                row.GetProperty("importedProject").GetString() is not { Length: > 0 } path) continue;
+            if (!archive.ContainsKey(Key(path))) throw new InvalidDataException("Imported file missing from archive.");
+            matched++;
+        }
+        if (matched == 0) throw new InvalidDataException("No resolved imports.");
+    }
+
+    private static byte[] EncodeAnalyzerProvenance(Request snapshot, Manifest manifest, string manifestPath, string manifestSha256)
+    {
+        var declarations = CSharpHlsLocalAnalyzerProvenance.Describe(
+            snapshot.Analyzers.Select(row => (row.Path, row.Sha256, Convert.FromBase64String(row.Base64))).ToArray(),
+            manifest.Outputs.Select(row => (row.Path, row.Sha256)).ToArray());
+        var observation = ReadCompilerObservation(manifest, manifestPath, declarations);
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            schema = "circuitweave.local-analyzer-provenance/v1",
+            snapshot.InvocationId, snapshot.AttemptId, snapshot.SnapshotSha256, manifestSha256,
+            snapshot.ResponseSha256, snapshot.ProjectionSha256, snapshot.ExecutionSha256,
+            receiptSha256 = snapshot.GeneratorEvidence!.ReceiptSha256,
+            observation,
+            declarations.Analyzers, declarations.Outputs
+        }, Json);
+        if (bytes.Length > 8 * 1024 * 1024)
+            throw new InvalidDataException("Local Analyzer provenance exceeds its byte budget.");
+        return bytes;
+    }
+
+    private static object ReadCompilerObservation(Manifest manifest, string manifestPath,
+        CSharpHlsLocalAnalyzerProvenance.Assessment declarations)
+    {
+        string directory = Path.GetDirectoryName(Path.GetFullPath(manifestPath))!;
+        string prefix = Path.Combine(directory, manifest.AttemptId.ToString("N"));
+        using var execution = JsonDocument.Parse(ReadPinned(prefix + ".execution.json", manifest.ExecutionSha256, 4 * 1024 * 1024));
+        var host = execution.RootElement;
+        if (!host.TryGetProperty("traceProjection", out var pin) || pin.ValueKind == JsonValueKind.Null)
+            return new { runtimeDependencyCoverage = "Unavailable", generatorExecutionCoverage = "Unavailable" };
+        string projectionPath = prefix + ".csc-trace.json";
+        if (!StringComparer.OrdinalIgnoreCase.Equals(pin.GetProperty("path").GetString(), projectionPath))
+            throw new InvalidDataException("Local compiler trace projection path differs from the attempt.");
+        string sha = pin.GetProperty("sha256").GetString()!;
+        using var projected = JsonDocument.Parse(ReadPinned(projectionPath, sha, 8 * 1024 * 1024));
+        var trace = projected.RootElement;
+        if (trace.GetProperty("schema").GetString() != "hardwarebridge/local-csc-trace/v1" ||
+            trace.GetProperty("processId").GetInt32() != host.GetProperty("processId").GetInt32() ||
+            trace.GetProperty("rawSha256").GetString() != host.GetProperty("trace").GetProperty("sha256").GetString())
+            throw new InvalidDataException("Local compiler trace belongs to another execution.");
+        int lost = trace.GetProperty("eventsLost").GetInt32();
+        var loads = trace.GetProperty("loads");
+        var callbacks = trace.GetProperty("generatorEvents");
+        if (lost < 0 || loads.GetArrayLength() > 8192 || callbacks.GetArrayLength() > 8192)
+            throw new InvalidDataException("Invalid Local compiler trace counters.");
+        var owners = declarations.Analyzers.ToLookup(x => x.AssemblyName, StringComparer.OrdinalIgnoreCase);
+        var dependencies = loads.EnumerateArray().Where(load => load.GetProperty("success").GetBoolean())
+            .Select(load =>
+            {
+                string requester = load.GetProperty("requestingAssembly").GetString()?.Split(',', 2)[0] ?? "";
+                string[] pins = owners[requester].Select(x => x.Sha256).Distinct(StringComparer.Ordinal).Take(2).ToArray();
+                return new { load, analyzerSha256 = pins is [var digest] ? digest : null };
+            }).Where(x => x.analyzerSha256 is not null).ToArray();
+        var generatorRuns = callbacks.EnumerateArray().Where(x => x.GetProperty("kind").GetString() == "GeneratorStart")
+            .Concat(callbacks.EnumerateArray().Where(x => x.GetProperty("kind").GetString() == "GeneratorStop")).ToArray();
+        return new
+        {
+            projectionSha256 = sha, rawSha256 = trace.GetProperty("rawSha256").GetString(),
+            providerEventsLost = lost, reportedAssemblyLoads = loads.GetArrayLength(),
+            runtimeDependencyCoverage = dependencies.Length == 0 ? "Unavailable" : "ObservedSubset",
+            generatorExecutionCoverage = generatorRuns.Length == 0 ? "Unavailable" : "ObservedSubset",
+            analyzerDependencyLoads = dependencies, generatorRuns
+        };
+    }
+
+    private static void VerifyGeneratorEvidence(string prefix, Manifest manifest, GeneratorEvidence evidence, JsonElement host)
+    {
+        int count = manifest.Inputs.Count(row => row.Kind == "analyzer");
+        var expected = manifest.Outputs.Length > 0 ? GeneratorOutputStatus.ObservedOutputs :
+            count == 0 ? GeneratorOutputStatus.NoAnalyzerInputs : GeneratorOutputStatus.ObservedEmpty;
+        string directory = Path.GetDirectoryName(prefix)!;
+        if (evidence.Status != expected || count != evidence.AnalyzerCount ||
+            count == 0 && manifest.Outputs.Length != 0 ||
+            evidence.ReceiptSha256 != host.GetProperty("generatedOutputReceiptSha256").GetString() ||
+            !Path.IsPathFullyQualified(evidence.ReceiptPath) ||
+            !StringComparer.OrdinalIgnoreCase.Equals(Path.GetDirectoryName(Path.GetFullPath(evidence.ReceiptPath)), directory) ||
+            !evidence.ReceiptPath.EndsWith(".receipt.json", StringComparison.Ordinal))
+            throw new InvalidDataException("Invalid Local generator evidence.");
+
+        using var document = JsonDocument.Parse(ReadPinned(evidence.ReceiptPath, evidence.ReceiptSha256, 8 * 1024 * 1024),
+            new JsonDocumentOptions { MaxDepth = 8 });
+        var receipt = document.RootElement;
+        string captureDirectory = evidence.ReceiptPath[..^".receipt.json".Length];
+        var files = receipt.GetProperty("files");
+        string? executable = receipt.GetProperty("executablePath").GetString();
+        string? executableSha = receipt.GetProperty("executableSha256").GetString();
+        if (receipt.GetProperty("schema").GetString() != "hybridcpu.csc-generated-output-capture/v1" ||
+            receipt.GetProperty("probePid").GetInt32() != host.GetProperty("hostProcessId").GetInt32() ||
+            receipt.GetProperty("childPid").GetInt32() != host.GetProperty("processId").GetInt32() ||
+            receipt.GetProperty("childExitCode").GetInt32() != 0 ||
+            receipt.GetProperty("responseSha256").GetString() != manifest.ResponseSha256 ||
+            !StringComparer.OrdinalIgnoreCase.Equals(receipt.GetProperty("captureDirectory").GetString(), captureDirectory) ||
+            files.GetArrayLength() != manifest.Outputs.Length ||
+            !ShaValid(executableSha) || !host.GetProperty("images").EnumerateArray().Any(image =>
+                StringComparer.OrdinalIgnoreCase.Equals(image.GetProperty("path").GetString(), executable) &&
+                image.GetProperty("sha256").GetString() == executableSha))
+            throw new InvalidDataException("Generator receipt differs from the selected compiler execution.");
+        int index = 0;
+        foreach (var file in files.EnumerateArray())
+        {
+            Output output = manifest.Outputs[index++];
+            if (file.GetProperty("path").GetString() != output.Path ||
+                file.GetProperty("bytes").GetInt64() != output.Bytes ||
+                file.GetProperty("sha256").GetString() != output.Sha256 ||
+                !StringComparer.OrdinalIgnoreCase.Equals(file.GetProperty("capturedPath").GetString(), output.PhysicalPath) ||
+                !StringComparer.OrdinalIgnoreCase.Equals(Path.Combine(captureDirectory, output.Path), output.PhysicalPath) ||
+                Path.IsPathRooted(output.Path) || output.Path.Split('/', '\\').Contains(".."))
+                throw new InvalidDataException("Generated output differs from the pinned receipt.");
+        }
+    }
+
+    private static Request Build(Manifest manifest, CSharpHlsSourceIdentityV1? origin = null)
+    {
+        string project = Path.GetFullPath(manifest.ProjectPath);
+        string root = Path.GetDirectoryName(project)!;
+        if (!Path.IsPathFullyQualified(manifest.ProjectPath) || !File.Exists(project) ||
+            HashFile(project) != manifest.ProjectSha256) throw new InvalidDataException("Project bytes differ from the Host pin.");
+        CSharpCommandLineArguments parsed = ParseResponse(manifest);
+
+        var rows = new List<(Input Pin, byte[] Bytes)>();
+        long total = 0;
+        foreach (Input pin in manifest.Inputs)
+        {
+            if (pin is null || pin.Kind is not ("source" or "metadataReference" or "analyzer" or "additionalFile" or "analyzerConfig" or "embeddedFile") ||
+                pin.Path is not { Length: > 0 and <= 4096 } || pin.Path.Any(char.IsControl) ||
+                pin.PhysicalPath is not { Length: > 0 and <= 4096 } || !Path.IsPathFullyQualified(pin.PhysicalPath) ||
+                pin.Bytes is < 0 or > 64 * 1024 * 1024 || !ShaValid(pin.Sha256)) throw new InvalidDataException("Invalid Local input row.");
+            byte[] content = ReadBounded(pin.PhysicalPath, 64 * 1024 * 1024);
+            if (content.LongLength != pin.Bytes || Sha(content) != pin.Sha256 || (total += content.LongLength) > 256L * 1024 * 1024)
+                throw new InvalidDataException("Local input bytes differ from Host pins.");
+            rows.Add((pin, content));
+        }
+        string[] Ordered(string kind) =>
+            rows.Where(r => r.Pin.Kind == kind).Select(r => Path.GetFullPath(r.Pin.PhysicalPath)).ToArray();
+        Match("source", parsed.SourceFiles.Select(f => Full(root, f.Path)));
+        Match("metadataReference", parsed.MetadataReferences.Select(r => Full(root, r.Reference)));
+        Match("analyzer", parsed.AnalyzerReferences.Select(r => Full(root, r.FilePath)));
+        Match("additionalFile", parsed.AdditionalFiles.Select(f => Full(root, f.Path)));
+        Match("analyzerConfig", parsed.AnalyzerConfigPaths.Select(p => Full(root, p)));
+        if (parsed.EmbeddedFiles.Length != 0)
+            throw new InvalidDataException("Embedded resources are outside the Local semantic binding scope.");
+
+        FileRow[] Select(string kind) => rows.Where(r => r.Pin.Kind == kind)
+            .Select(r => new FileRow(r.Pin.Path.Replace('\\', '/'), r.Bytes.LongLength, r.Pin.Sha256,
+                Convert.ToBase64String(r.Bytes))).ToArray();
+        FileRow[] generated = manifest.Outputs.Select(output =>
+        {
+            if (output is null || output.Path is not { Length: > 0 and <= 4096 } ||
+                output.PhysicalPath is not { Length: > 0 and <= 4096 } || !Path.IsPathFullyQualified(output.PhysicalPath) ||
+                output.Bytes is < 0 or > 16 * 1024 * 1024 || !ShaValid(output.Sha256))
+                throw new InvalidDataException("Invalid generated output row.");
+            if ((total += output.Bytes) > 256L * 1024 * 1024) throw new InvalidDataException("Generated output exceeds total bound.");
+            byte[] content = ReadBounded(output.PhysicalPath, 16 * 1024 * 1024);
+            if (content.LongLength != output.Bytes || Sha(content) != output.Sha256)
+                throw new InvalidDataException("Generated output differs from Host pins.");
+            return new FileRow("generated/" + output.Path.Replace('\\', '/'), content.LongLength, output.Sha256, Convert.ToBase64String(content));
+        }).ToArray();
+        FileRow[] sources = Select("source").Concat(generated).ToArray();
+        FileRow[] references = Select("metadataReference");
+        string source = sources.Single(row => row.Path.EndsWith("/Utils.cs", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(row.Path, "Utils.cs", StringComparison.OrdinalIgnoreCase)).Path;
+        var trees = sources.Select(row => CSharpSyntaxTree.ParseText(SourceText(row), parsed.ParseOptions, row.Path)).ToArray();
+        var referencesActual = parsed.MetadataReferences.Select(reference =>
+        {
+            string physical = Full(root, reference.Reference);
+            var row = rows.Single(r => r.Pin.Kind == "metadataReference" &&
+                StringComparer.OrdinalIgnoreCase.Equals(Path.GetFullPath(r.Pin.PhysicalPath), physical));
+            return MetadataReference.CreateFromImage(ImmutableArray.CreateRange(row.Bytes), reference.Properties, filePath: row.Pin.Path);
+        }).ToArray();
+        CSharpCompilation compilation = CSharpCompilation.Create(parsed.CompilationName, trees, referencesActual, parsed.CompilationOptions);
+        if (compilation.GetDiagnostics().Any(d => d.Severity == DiagnosticSeverity.Error))
+            throw new InvalidDataException("Captured Local inputs do not compile under parsed Csc options.");
+        var method = compilation.GetTypeByMetadataName("emu8080.Core.Utils")?.GetMembers("GetValue")
+            .OfType<IMethodSymbol>().Where(m => m.DeclaringSyntaxReferences.Length == 1 &&
+                m.Parameters.Select(p => RoslynHardwareSymbolFingerprint.CanonicalType(p.Type))
+                    .SequenceEqual(["System.Byte", "System.Byte"], StringComparer.Ordinal) &&
+                RoslynHardwareSymbolFingerprint.CanonicalType(m.ReturnType) == "System.UInt16").Take(2).ToArray() ?? [];
+        if (method.Length != 1) throw new InvalidDataException("GetValue(byte, byte) is not a unique source symbol.");
+        var symbol = method[0];
+        var declaration = symbol.DeclaringSyntaxReferences.Single();
+        string sourceDigest = RoslynHardwareSymbolFingerprint.ComputeSourceDigest(declaration.SyntaxTree);
+        string logicalSource = sources.Single(row => string.Equals(row.Path, declaration.SyntaxTree.FilePath, StringComparison.Ordinal)).Path;
+        var identity = new HardwareBindingSource { Repository = origin?.Repository ?? "local", Commit = origin?.Commit ?? manifest.ProjectSha256,
+            Path = logicalSource, Assembly = symbol.ContainingAssembly.Name, Type = "emu8080.Core.Utils", Member = "GetValue",
+            MemberKind = "method", ParameterTypes = ["System.Byte", "System.Byte"], ReturnType = "System.UInt16",
+            GenericArity = 0, SourceDigest = sourceDigest };
+        string symbolSha = RoslynHardwareSymbolFingerprint.ComputeSymbolDigest(symbol, identity, sourceDigest);
+        var symbolIdentity = new SymbolIdentity(identity.Repository, identity.Commit, symbol.ContainingAssembly.Name,
+            "emu8080.Core.Utils", "GetValue", ["System.Byte", "System.Byte"], "System.UInt16", logicalSource, sourceDigest);
+        return new(manifest.GeneratorEvidence is null ? "circuitweave.local-snapshot-request/v1" :
+            "circuitweave.local-snapshot-request/v2", manifest.InvocationId, manifest.AttemptId,
+            project, manifest.ProjectSha256, manifest.SdkVersion, manifest.TargetFramework, manifest.Configuration,
+            manifest.ResponseSha256, manifest.IntentSha256, manifest.ProjectionSha256, manifest.BinlogSha256, manifest.ExecutionSha256, "", symbolSha, symbolIdentity, sources, references, Select("analyzer"),
+            Select("additionalFile"), Select("analyzerConfig"), Select("embeddedFile"), generated, manifest.GeneratorEvidence);
+
+        void Match(string kind, IEnumerable<string> expected)
+        {
+            string[] declared = Ordered(kind);
+            string[] actual = expected.Select(Path.GetFullPath).ToArray();
+            if (!declared.SequenceEqual(actual, StringComparer.OrdinalIgnoreCase))
+                throw new InvalidDataException("Host ordered " + kind + " inputs differ from the pinned response.");
+        }
+    }
+
+    private static CSharpCommandLineArguments ParseResponse(Manifest manifest)
+    {
+        string root = Path.GetDirectoryName(manifest.ProjectPath)!;
+        byte[] response = Convert.FromBase64String(manifest.ResponseBase64);
+        if (response.Length is < 1 or > 16 * 1024 * 1024 || Sha(response) != manifest.ResponseSha256)
+            throw new InvalidDataException("Response bytes differ from the Host pin.");
+        string text = new UTF8Encoding(false, true).GetString(response);
+        if (text.StartsWith('\ufeff')) text = text[1..];
+        string[] argv = CommandLineParser.SplitCommandLineIntoArguments(text, removeHashComments: true).ToArray();
+        if (argv.Length is < 1 or > 8192 || argv.Any(a => a.Length is 0 or > 32768 || a[0] == '@'))
+            throw new InvalidDataException("Nested or excessive response arguments are unsupported.");
+        CSharpCommandLineArguments parsed = CSharpCommandLineParser.Default.Parse(argv, root, null, null);
+        if (parsed.Errors.Any(d => d.Severity == DiagnosticSeverity.Error) || parsed.EmbeddedFiles.Length > 512 ||
+            parsed.SourceFiles.Length is < 1 or > 2048 || parsed.MetadataReferences.Length is < 1 or > 2048)
+            throw new InvalidDataException("Roslyn rejected the captured response file.");
+
+        return parsed;
+    }
+
+    private static Microsoft.CodeAnalysis.Text.SourceText SourceText(FileRow row) =>
+        Microsoft.CodeAnalysis.Text.SourceText.From(PinnedRoslynCandidateInputs.DecodeUtf8Source(Convert.FromBase64String(row.Base64)), Encoding.UTF8);
+    private static string Full(string root, string path) => Path.GetFullPath(path, root);
+    private static byte[] ReadPinned(string path, string sha, int max)
+    {
+        if (!ShaValid(sha)) throw new InvalidDataException("Invalid manifest pin.");
+        byte[] bytes = ReadBounded(path, max);
+        if (!CryptographicOperations.FixedTimeEquals(SHA256.HashData(bytes), Convert.FromHexString(sha))) throw new InvalidDataException("Manifest SHA-256 mismatch.");
+        return bytes;
+    }
+    private static byte[] ReadBounded(string path, int max)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (stream.Length is < 0 || stream.Length > max) throw new InvalidDataException("Input exceeds byte bound.");
+        byte[] bytes = new byte[(int)stream.Length]; stream.ReadExactly(bytes); if (stream.ReadByte() != -1) throw new IOException("Input changed while reading."); return bytes;
+    }
+    private static string HashFile(string path) => Sha(ReadBounded(path, 2 * 1024 * 1024));
+    private static void WriteNew(string path, byte[] bytes)
+    {
+        using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, FileOptions.WriteThrough);
+        stream.Write(bytes); stream.Flush(flushToDisk: true);
+    }
+    private static string Sha(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
+    private static bool ShaValid(string? value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigitLower);
+}
