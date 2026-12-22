@@ -176,4 +176,5 @@ try
 finally { Directory.Delete(dir, recursive: true); }
 
 GraphV2CoreChecks.Run();
+ChannelIntentCoreChecks.Run();
 Console.WriteLine("CircuitWeave→Studio interchange smoke PASS (structural only, NOT RTL proof).");

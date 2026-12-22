@@ -15,10 +15,12 @@ internal static class Sem1ConditionalHelperChecks
         foreach (bool useWhile in new[] { false, true })
         foreach (bool alias in new[] { false, true })
         foreach (int memoryMode in new[] { 0, 1, 2 })
+        foreach (int effectOrder in new[] { 0, 1, 2 })
         {
             bool memoryAlias = memoryMode != 0;
             bool grouped = memoryMode == 2;
-            const string body = """
+            const string increment = "state[address] = unchecked((byte)(state[address] + 1)); ";
+            string body = (effectOrder == 1 ? increment : "") + """
                 if ((i & 1) == 0) {
                     first.Update(state[address], 3, data[address]);
                     result = first.Value;
@@ -27,7 +29,7 @@ internal static class Sem1ConditionalHelperChecks
                     result = second.Value;
                 }
                 state[address] = result;
-                """;
+                """ + (effectOrder == 2 ? increment : "");
             string loop = useWhile
                 ? "int i = 0; while (i < count) { int address = (i & 6) | (i & 1); " + body + " i++; }"
                 : "for (int i = 0; i < count; i++) { int address = (i & 6) | (i & 1); " + body + " }";
@@ -87,11 +89,13 @@ internal static class Sem1ConditionalHelperChecks
                 for (int i = 0; i < count; i++)
                 {
                     int address = (i & 6) | (i & 1);
+                    if (effectOrder == 1) expected[address] = unchecked((byte)(expected[address] + 1));
                     byte datum = memoryAlias ? expected[address] : data[address];
                     int term = (i & 1) == 0 ? expected[address] * 3 + datum : (grouped ? data[address] : datum) * 5 + expected[address];
                     int slot = alias ? 0 : i & 1;
                     result = sums[slot] = unchecked((byte)(sums[slot] + term));
                     expected[address] = result;
+                    if (effectOrder == 2) expected[address] = unchecked((byte)(expected[address] + 1));
                 }
                 var execution = plan.ReferenceState!.RisingEdge(true, false, [count]);
                 execution = execution.RisingEdge(false, true, [count]);
@@ -122,6 +126,25 @@ internal static class Sem1ConditionalHelperChecks
                     !logical.Banks.Values.Any(bank => bank.Elements.SequenceEqual(expected)) ||
                     memoryMode != 1 && !logical.Banks.Values.Any(bank => bank.Elements.SequenceEqual(data)))
                     throw new InvalidOperationException($"SEM1 {(useWhile ? "while" : "for")} alias={alias} HWIR mismatch for count={count}.");
+
+                // Reset the same physical trace after completion, then reset again
+                // in flight. Both resets must restore the original bank image.
+                trace.RisingEdge(true, false, []);
+                if (trace.Reference.Phase != 0 || trace.Reference.EnabledEdges != 0 ||
+                    !trace.Reference.Logical.Banks.Values.Any(bank => bank.Elements.SequenceEqual(state)))
+                    throw new InvalidOperationException("SEM1 HWIR reset did not restore the initial bank.");
+                trace.RisingEdge(false, true, [count]);
+                trace.RisingEdge(true, true, []); // Reset dominates enable.
+                if (trace.Reference.Phase != 0 || trace.Reference.EnabledEdges != 0)
+                    throw new InvalidOperationException("SEM1 in-flight HWIR reset did not clear execution.");
+                trace.RisingEdge(false, true, [count]);
+                for (int edge = 0; !trace.Reference.Logical.OutValid && edge <= trace.Reference.MaximumEnabledEdges; edge++)
+                    trace.RisingEdge(false, true, [count]);
+                var repeated = trace.Reference.Logical;
+                if (!repeated.OutValid || repeated.Result != result ||
+                    !repeated.Banks.Values.Any(bank => bank.Elements.SequenceEqual(expected)) ||
+                    memoryMode != 1 && !repeated.Banks.Values.Any(bank => bank.Elements.SequenceEqual(data)))
+                    throw new InvalidOperationException("SEM1 HWIR reset/replay differs from the oracle.");
 
                 var replay = execution.RisingEdge(true, false, []);
                 replay = replay.RisingEdge(false, true, [count]);

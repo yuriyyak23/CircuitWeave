@@ -43,3 +43,17 @@
 ### X1/G3 · 22.12.2026 · комплект для сверки P1
 
 Хеши локального ELF launcher и наблюдаемого Windows CLI inventory зафиксированы в handoff Core/HB. Для live нужны independently approved installed launcher, exact Linux runtime/tool locks и подтверждение protected peer/containment на том же producer invocation. Текущий WSL delivery claim покрывает challenge/attempt. IPC acceptance для P1 описан в handoff и передан Studio. Live Blocked, applied-run сохраняет typed refusal, Native/Race NotRun.
+
+### X1/G3 · 22.12.2026 · независимая сверка Studio IPC
+
+Статическая сверка Studio: `CSharpHlsBindDataLauncher.c` снимает привилегии и завершает запуск через `execv` bubblewrap. Удерживаемого Linux-родителя в этом пути нет. `WslCgroupProcessRunner` передаёт delivery challenge и callback claim. Они подтверждают доставку по существующему протоколу, но не идентичность Linux peer. PID процесса Windows/wsl.exe не идентифицирует исходный Linux producer.
+
+Для защищённого пути требуется Linux supervisor, удерживающий endpoint и lifetime исходного producer. Проверять credentials принятого Unix-соединения через SO_PEERCRED в соответствующем PID namespace, связывать PID с lifetime/pidfd, pinned executable identity и containment, затем с original invocation/attempt и свежим challenge. У socketpair credentials могут относиться к моменту создания пары, поэтому сам по себе socketpair не доказывает identity подключившегося процесса. Проверку и выдачу lease выполнять на защищённой стороне. Без подтверждённого supervisor, peer и approved runtime сохраняется typed refusal. Studio получает authenticated transport только после утверждения. Candidate pins сами по себе не подтверждают live authority.
+
+Сверка статическая, production Studio не изменён. Native/Race NotRun, live peer evidence EvidenceUnavailable.
+
+### X1/G3 · runtime-lock/v2 · Studio reader
+
+Studio CSharpHlsProducerRuntimeSnapshot.CaptureAsync проверяет build-toolchain/v1 для runtime-lock/v2, включая SDK 11.0.100 и 11.0.101, точные поля и пределы. Core candidate 7b6afcd3fe233dee6a542da231310536b38c6217, lock SHA-256 79b26b2fc5cd0dbabdee8d044a33fd47ab1a14e9e6315258ce3a14dd04c1fd20. Совместимость проверена статически. Capture/generator сохраняют отдельные SDK pins.
+
+Текущий execv → bubblewrap не удерживает защищённый Linux supervisor. GuestPeerLease требует прямой parent-owned Popen, pidfd/starttime, image/cgroup и SO_PEERCRED принятого AF_UNIX соединения. Candidate не утверждён для активации. P1 сохраняет typed refusal. Native/Race NotRun, live evidence EvidenceUnavailable.

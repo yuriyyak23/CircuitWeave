@@ -32,6 +32,8 @@
 
 Штатная доставка обычных результатов подключена через `CSharpHlsProducerHost` и workspace coordinator. `PreparedScalarPublication` сверяет manifest и фактически загруженные артефакты с путями, размерами и SHA-256 Host inventory. При наличии authenticated commit дополнительно сверяются request, manifest и response digests с Host result. Отсутствие такого commit само по себе не подтверждает полномочия публикации. Resumed result требует X2 и точный stage response. Core/HB передают approved G1–G3, R1 и живую authority до подключения U2/R2. Stage, подтверждение публикации и решение о допуске остаются отдельными.
 
+2026-12-22 · Статический аудит обычной доставки U2. `PreparedScalarPublication.CaptureAsync` открывает одну pinned loader snapshot и сверяет Host inventory с manifest и каждым загруженным artifact; `Consume` требует точный project path и одноразовую передачу. `WorkspaceLoadCoordinator.PrepareAsync` сохраняет это состояние при подготовке и проверяет admission. `StudioRoot` сверяет ticket/cancellation, удерживает `PublicationCommitLease` и вызывает claim непосредственно перед синхронной публикацией принятого состояния; отмена или отказ сохраняют last-good. Подтверждённого дефекта normal path не найдено. Это не даёт runtime/G4 свидетельства: external authority остаётся недоступна. Тесты и сборки не запускались.
+
 <a id="u3"></a>
 ## U3 · Сверка исходной попытки в текущей сессии
 

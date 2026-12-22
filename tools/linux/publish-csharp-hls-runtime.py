@@ -16,8 +16,8 @@ import tempfile
 LOCK_SCHEMA = "circuitweave.csharp-hls-runtime-lock/v2"
 LOCK_SCHEMA_V3 = "circuitweave.csharp-hls-runtime-lock/v3"
 LOCK_SCHEMA_V4 = "circuitweave.csharp-hls-runtime-lock/v4"
-SDK_VERSION = "11.0.100"
-SDK_MANIFEST = Path(__file__).resolve().parent / "pins" / "csharp-hls-capture-runtime-inputs.v1.json"
+SDK_VERSION = "11.0.101"
+SDK_MANIFEST = Path(__file__).resolve().parent / "pins" / "csharp-hls-core-sdk-inputs.v2.json"
 CAPTURE_LOCK_NAME = "csharp-hls-capture-runtime-lock.json"
 CAPTURE_RECEIPT_NAME = "csharp-hls-capture-runtime-acquisition-receipt.json"
 PUBLISH_PROFILE = "release-linux-x64-self-contained-v1"
@@ -95,7 +95,7 @@ def locked_project_closure(repo: Path, dotnet: str, project: Path) -> list[tuple
                 if row.get("type") == "Project":
                     if not isinstance(row.get("dependencies", {}), dict):
                         raise RuntimeError(f"Core producer restore lock contains a malformed project edge: {lock_path}")
-                elif (row.get("type") not in ("Direct", "Transitive") or
+                elif (row.get("type") not in ("Direct", "Transitive", "CentralTransitive") or
                       not isinstance(row.get("resolved"), str) or
                       not isinstance(row.get("contentHash"), str) or not row["contentHash"]):
                     raise RuntimeError(f"Core producer restore lock lacks resolved package content hashes: {lock_path}")
@@ -133,7 +133,7 @@ def locked_project_closure(repo: Path, dotnet: str, project: Path) -> list[tuple
 def locked_publish_command(dotnet: str, project: Path, configuration: str,
                            output: Path) -> list[str]:
     return [
-        dotnet, "publish", str(project), "--configuration", configuration,
+        dotnet, "publish", str(project), "--no-restore", "--configuration", configuration,
         "--runtime", "linux-x64", "--self-contained", "true",
         "--output", str(output), "/p:UseAppHost=true", "/p:PublishSingleFile=false",
         "/p:PublishTrimmed=false", "/p:DebugType=None", "/p:DebugSymbols=false",

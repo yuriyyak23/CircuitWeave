@@ -575,6 +575,36 @@ internal static class RamVariantPipelineChecks
                 }
                 catch (TargetInvocationException error) when (error.InnerException is InvalidDataException refusal &&
                     refusal.Message == "Pending-image placement differs from the physical bank binding.") { }
+                int commitIndex = Array.FindIndex(certificate.Schedule.Assignments.ToArray(),
+                    assignment => assignment.OperationId.StartsWith("commit:", StringComparison.Ordinal));
+                if (commitIndex < 0) throw new InvalidOperationException("A2 commit assignment missing.");
+                var assignments = certificate.Schedule.Assignments;
+                void RejectPending(ImmutableArray<ScheduleAssignment> changed, string reason)
+                {
+                    try
+                    {
+                        pending.Invoke(null, [certificate with { Schedule = certificate.Schedule with { Assignments = changed } },
+                            writtenBanks, CancellationToken.None]);
+                        throw new InvalidOperationException("A2 accepted " + reason);
+                    }
+                    catch (TargetInvocationException error) when (error.InnerException is InvalidDataException) { }
+                }
+                RejectPending(assignments.RemoveAt(commitIndex), "missing bank commit");
+                RejectPending(assignments.Add(assignments[captureIndex]), "duplicate bank capture");
+                RejectPending(assignments.SetItem(commitIndex, assignments[commitIndex] with { ResourceInstance = 1 }),
+                    "wrong bank resource instance");
+                RejectPending(assignments.SetItem(captureIndex, assignments[captureIndex] with { ResourceId = "other" }),
+                    "wrong bank resource identity");
+                using (var canceled = new CancellationTokenSource())
+                {
+                    canceled.Cancel();
+                    try
+                    {
+                        pending.Invoke(null, [certificate, writtenBanks, canceled.Token]);
+                        throw new InvalidOperationException("A2 accepted cancelled pending placement.");
+                    }
+                    catch (TargetInvocationException error) when (error.InnerException is OperationCanceledException) { }
+                }
                 try
                 {
                     verify.Invoke(null, [plan, state, allocation, interval,
@@ -603,6 +633,8 @@ internal static class RamVariantPipelineChecks
         try
         {
             var store = new CompilerStageStore(dir.FullName);
+            var compiled = compiler.CompileRamAsync(request, true, store, requireFsm: true).GetAwaiter().GetResult().Result;
+            RamEvidenceMalformedChecks.CheckManifest(compiled);
             var parent = compiler.CompileMemoryBirAsync(request, store, stopAfter: CompilerStep.Hwir).GetAwaiter().GetResult();
             string parentPin = parent.CheckpointSha256 ?? throw new InvalidOperationException("Missing writeback parent.");
             var candidate = compiler.PipelineFullBirRamWritebackAsync(request, store, parentPin, "dedicated", false).GetAwaiter().GetResult();
@@ -645,9 +677,30 @@ internal static class RamVariantPipelineChecks
                 throw new InvalidOperationException("Folded search accepted a changed request pin.");
             }
             catch (InvalidDataException error) when (error.Message == "Folded search requires one bounded admitted RAM report.") { }
+            if (report.Variants.IsEmpty) throw new InvalidOperationException("Missing folded lineage fixture.");
+            var firstVariant = report.Variants[0];
+            var firstRow = report.StructuralRows.Single(row => row.Selection == firstVariant.Selection);
+            void RejectLineage(RamExplorationReport changed)
+            {
+                try
+                {
+                    compiler.ExploreFoldedRamAlternativesWithPrefixAsync(request, store, changed, TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
+                    throw new InvalidOperationException("Folded search accepted changed parent lineage.");
+                }
+                catch (InvalidDataException error) when (error.Message == "Folded search parent differs from the admitted RAM report.") { }
+            }
+            var changedArchitecture = firstVariant with { ArchitectureCheckpointSha256 = firstVariant.BirCheckpointSha256 };
+            RejectLineage(report with { Variants = report.Variants.SetItem(0, changedArchitecture) });
+            var changedHwir = firstVariant with { HwirSha256 = firstVariant.BirSha256 };
+            RejectLineage(report with
+            {
+                Variants = report.Variants.SetItem(0, changedHwir),
+                StructuralRows = report.StructuralRows.Replace(firstRow, firstRow with
+                { Metrics = firstRow.Metrics with { HwirSha256 = changedHwir.HwirSha256 } })
+            });
             if (folded.Rows.Any(row => row.Disposition != RamFoldedDisposition.UnsupportedLoop || row.ScheduleRefusal is not null))
                 throw new InvalidOperationException("Ineligible header was not rejected by folded search.");
-            Console.WriteLine("A2 folded search rejects ineligible header and preserves cancellation/provenance PASS");
+            Console.WriteLine("A2/V1 folded search rejects ineligible header and changed parent architecture/HWIR pins PASS");
             Console.WriteLine("A2 public full-BIR writeback materialization and pinned replay PASS");
         }
         finally { dir.Delete(true); }
@@ -751,5 +804,62 @@ internal static class RamVariantPipelineChecks
         if (reads != 2 || ownedStore.Metrics.LocalWrites != 0 ||
             !File.ReadAllBytes(Path.Combine(directory, pin + ".cw-stage")).SequenceEqual(manifest))
             throw new Exception("Refused ownership check changed the local checkpoint or skipped the authority.");
+        await CheckRetainedStageCopies(compiler, request, directory);
+    }
+
+    private static async Task CheckRetainedStageCopies(HardwareCompiler compiler, HardwareMemoryBirRequest request, string directory)
+    {
+        static string Hash(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
+        string goodDir = Path.Combine(directory, "owned-stage-good");
+        string badDir = Path.Combine(directory, "owned-stage-bad");
+        string recoveryDir = Path.Combine(directory, "owned-stage-recovery");
+        Directory.CreateDirectory(goodDir);
+        Directory.CreateDirectory(badDir);
+        Directory.CreateDirectory(recoveryDir);
+        var retained = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        int commits = 0, opens = 0;
+        var good = new CompilerStageStore(goodDir, (_, offered, _) =>
+        {
+            commits++;
+            using var json = System.Text.Json.JsonDocument.Parse(offered);
+            var root = json.RootElement;
+            byte[] payload = root.GetProperty("Payload").GetBytesFromBase64();
+            if (Hash(payload) != root.GetProperty("PayloadSha256").GetString())
+                throw new Exception("Offered stage payload digest differs from its encoded bytes.");
+            retained.Add(Hash(offered), offered.ToArray());
+            offered[^1] ^= 1; // The callback owns its copy only.
+        }, (address, _) => { opens++; return retained.GetValueOrDefault(address)?.ToArray(); })
+        { RequireRetainedOwnership = true };
+        var published = await compiler.CompileMemoryBirAsync(request, good, stopAfter: CompilerStep.Bir);
+        if (published.BirCheckpointSha256 is not { } address || commits == 0 || opens != commits ||
+            !retained.TryGetValue(address, out var exact) ||
+            !File.ReadAllBytes(Path.Combine(goodDir, address + ".cw-stage")).SequenceEqual(exact))
+            throw new Exception("Published local stage differs from the authoritative retained copy.");
+        int recoveryReads = 0;
+        var recovery = new CompilerStageStore(recoveryDir,
+            (_, _, _) => throw new Exception("Recovery republished a retained stage."),
+            (pin, _) => { recoveryReads++; return retained.GetValueOrDefault(pin)?.ToArray(); })
+        { RequireRetainedOwnership = true };
+        var recovered = await compiler.CompileMemoryBirAsync(request, recovery, address, stopAfter: CompilerStep.Bir);
+        if (recovered.BirCheckpointSha256 != address || recoveryReads == 0)
+            throw new Exception("Exact retained stage recovery failed.");
+        byte[]? corrupted = null;
+        int rejectedCommits = 0;
+        var bad = new CompilerStageStore(badDir, (_, offered, _) =>
+        {
+            rejectedCommits++;
+            offered[^1] ^= 1;
+            corrupted = offered;
+        }, (_, _) => corrupted) { RequireRetainedOwnership = true };
+        try
+        {
+            await compiler.CompileMemoryBirAsync(request, bad, stopAfter: CompilerStep.Bir);
+            throw new Exception("Corrupted retained stage was published.");
+        }
+        catch (InvalidDataException ex) when (ex.Message == "Workspace did not retain the exact compiler stage manifest.") { }
+        if (rejectedCommits != 1 || Directory.EnumerateFiles(badDir, "*.cw-stage").Any() ||
+            File.Exists(Path.Combine(badDir, ".cw-stage.pending")))
+            throw new Exception("Refused retained stage became visible locally.");
+        Console.WriteLine("R1 retained stage owned bytes, mutation refusal and recovery PASS");
     }
 }

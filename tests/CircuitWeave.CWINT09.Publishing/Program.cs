@@ -75,6 +75,8 @@ var root = Path.Combine(Path.GetTempPath(), "cw-int09-" + Guid.NewGuid().ToStrin
 Directory.CreateDirectory(root);
 try
 {
+    await ChannelPublicationChecks.Run(root, request.Target,
+        stages.Where(s => s.Stage == CompilationStage.HardwareIrValidation).ToArray());
     var golden = Path.Combine(root, "golden-source-test-only.cs");
     byte[] goldenBytes = Encoding.UTF8.GetBytes("class Golden { int Sum(int a, int b) => a + b; }\n");
     File.WriteAllBytes(golden, goldenBytes);
@@ -163,6 +165,79 @@ try
         historySecond.SnapshotDigest != historyFirst.SnapshotDigest,
         "valid previous CAS allows an atomic next candidate publication");
     byte[] historyPointer = File.ReadAllBytes(historySecond.StableManifestPath);
+
+    // The host callback is the synchronization point immediately before the move.
+    string authorityRoot = Path.Combine(root, "authority-cas");
+    Directory.CreateDirectory(authorityRoot);
+    var authorityFirst = await historyPublisher.PublishAsync(historyRequest, authorityRoot);
+    var authorityNext = historyRequest with
+    {
+        BuildId = "authority-002", ExpectedManifestSha256 = authorityFirst.ManifestSha256
+    };
+    int claims = 0, moves = 0;
+    Task<bool> Claim(Guid _, CancellationToken __)
+    {
+        claims++;
+        return Task.FromResult(false);
+    }
+    byte[] originalAuthority = File.ReadAllBytes(authorityFirst.StableManifestPath);
+    byte[] competing = originalAuthority.Concat(new byte[] { 32 }).ToArray();
+    try
+    {
+        await historyPublisher.PublishWithResultAsync(authorityNext, authorityRoot, static (r, _) => r,
+            default, Claim, (id, pin, _) =>
+            {
+                moves++;
+                Check(id != Guid.Empty && pin.Length == 64, "move receives staged identity");
+                File.WriteAllBytes(authorityFirst.StableManifestPath, competing);
+                return true;
+            });
+        throw new InvalidOperationException("Changed predecessor was accepted.");
+    }
+    catch (StudioVisualizationException e) when (e.Message.Contains("CWSP1307", StringComparison.Ordinal)) { }
+    Check(moves == 1 && claims == 0 && File.ReadAllBytes(authorityFirst.StableManifestPath).SequenceEqual(competing),
+        "changed predecessor is preserved without retry or claim");
+    File.WriteAllBytes(authorityFirst.StableManifestPath, originalAuthority);
+    // Restore the exact predecessor for the cancellation and successful move cases.
+    var restored = File.ReadAllBytes(authorityFirst.StableManifestPath);
+    Check(Sha(restored) == authorityFirst.ManifestSha256, "restored predecessor identity");
+    using (var cancelMove = new CancellationTokenSource())
+    {
+        moves = 0;
+        try
+        {
+            await historyPublisher.PublishWithResultAsync(authorityNext, authorityRoot, static (r, _) => r,
+                cancelMove.Token, Claim, (_, _, _) => { moves++; cancelMove.Cancel(); return true; });
+            throw new InvalidOperationException("Cancelled move was accepted.");
+        }
+        catch (OperationCanceledException) when (cancelMove.IsCancellationRequested) { }
+        Check(moves == 1 && claims == 0 && File.ReadAllBytes(authorityFirst.StableManifestPath).SequenceEqual(restored),
+            "cancelled move preserves predecessor without claim");
+    }
+    moves = 0;
+    var authorityResult = await historyPublisher.PublishWithResultAsync(authorityNext, authorityRoot,
+        static (r, _) => r, default, Claim, (_, pin, _) => { moves++; return pin.Length == 64; });
+    Check(moves == 1 && claims == 0 && Sha(File.ReadAllBytes(authorityResult.StableManifestPath)) == authorityResult.ManifestSha256,
+        "unchanged predecessor commits once");
+    string creationRoot = Path.Combine(root, "authority-first-creation");
+    Directory.CreateDirectory(creationRoot);
+    string creationPointer = Path.Combine(creationRoot, "studio.project.json");
+    moves = 0;
+    bool creationRefused = false;
+    try
+    {
+        await historyPublisher.PublishWithResultAsync(historyRequest with { RequireMissingManifest = true }, creationRoot,
+            static (r, _) => r, default, Claim, (_, _, _) =>
+            {
+                moves++;
+                File.WriteAllBytes(creationPointer, competing);
+                return true;
+            });
+    }
+    catch (IOException) { creationRefused = true; }
+    Check(creationRefused && moves == 1 && claims == 0 && File.ReadAllBytes(creationPointer).SequenceEqual(competing),
+        "competing first creation is preserved");
+    Console.WriteLine("P1/U3 predecessor after callback PASS");
 
     using (var cancellationDuringPublish = new CancellationTokenSource())
     {

@@ -1,5 +1,11 @@
 using CircuitWeave.CWINT06.BehavioralMultiResultPrototype;
 
+if (args is ["--ram-evidence-malformed"])
+{
+    RamEvidenceMalformedChecks.Run();
+    return;
+}
+
 if (args is ["--packed-helper-alias"])
 {
     PackedHelperAliasChecks.Run();

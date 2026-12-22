@@ -121,7 +121,7 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
         byte[] owned = binding.ToArray();
         if (Hash(owned) != expectedBindingSha256)
             throw new InvalidDataException("Invalid independent review binding.");
-        ContextBinding? link = JsonSerializer.Deserialize<ContextBinding>(owned, Strict);
+        ContextBinding? link = ReadEvidenceJson<ContextBinding>(owned);
         if (link is not { Schema: "circuitweave.ram-evidence-binding/v3", Scope: "Target" } ||
             !HardwareBuildSession.IsSha256(expectedContextSha256) || link.MeasurementContextSha256 != expectedContextSha256 ||
             link.ConstraintsSha256 != Hash(constraints) ||
@@ -187,7 +187,7 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
         byte[] owned = binding.ToArray();
         if (Hash(owned) != expectedBindingSha256)
             throw new InvalidDataException("Invalid independent folded review binding.");
-        ContextBinding? link = JsonSerializer.Deserialize<ContextBinding>(owned, Strict);
+        ContextBinding? link = ReadEvidenceJson<ContextBinding>(owned);
         string candidateDigest = FoldedCandidateDigest(identity);
         if (link is not { Schema: "circuitweave.ram-evidence-binding/v3", Scope: "Target" } ||
             !HardwareBuildSession.IsSha256(expectedContextSha256) ||
@@ -242,6 +242,15 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
         return bytes;
     }
 
+    private static T? ReadEvidenceJson<T>(byte[] bytes) where T : class
+    {
+        try { return JsonSerializer.Deserialize<T>(bytes, Strict); }
+        catch (JsonException error)
+        {
+            throw new InvalidDataException("Malformed RAM evidence binding or manifest.", error);
+        }
+    }
+
     private static readonly JsonSerializerOptions Strict = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase, AllowDuplicateProperties = false,
@@ -285,7 +294,7 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
         byte[] owned = binding.ToArray();
         if (Convert.ToHexStringLower(SHA256.HashData(owned)) != expectedBindingSha256)
             throw new InvalidDataException("External review binding pin mismatch.");
-        Binding? link = JsonSerializer.Deserialize<Binding>(owned, Strict);
+        Binding? link = ReadEvidenceJson<Binding>(owned);
         const string timedBinding = "circuitweave.ram-evidence-binding/v2";
         if (link is not { Schema: "circuitweave.ram-evidence-binding/v1" or timedBinding } ||
             link.Schema == timedBinding && link.Scope != "Target" ||
@@ -310,16 +319,26 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
 
     private static void VerifyTool(ReadOnlySpan<byte> toolImage, string expected, CancellationToken token)
     {
-        using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        while (!toolImage.IsEmpty)
-        {
-            token.ThrowIfCancellationRequested();
-            int count = Math.Min(toolImage.Length, 1024 * 1024);
-            hash.AppendData(toolImage[..count]);
-            toolImage = toolImage[count..];
-        }
-        if (expected != Convert.ToHexStringLower(hash.GetHashAndReset()))
+        if (expected != HashBounded(toolImage, token))
             throw new InvalidDataException("Tool image pin mismatch.");
+    }
+
+    private static string HashBounded(ReadOnlySpan<byte> bytes, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        const int block = 1024 * 1024;
+        if (bytes.Length <= block)
+            return Convert.ToHexStringLower(SHA256.HashData(bytes));
+
+        using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        while (!bytes.IsEmpty)
+        {
+            int count = Math.Min(bytes.Length, block);
+            hash.AppendData(bytes[..count]);
+            token.ThrowIfCancellationRequested();
+            bytes = bytes[count..];
+        }
+        return Convert.ToHexStringLower(hash.GetHashAndReset());
     }
 
     private sealed record Manifest(string Schema, string RunId, string Scope, string Producer,
@@ -374,7 +393,7 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
             throw new InvalidDataException("Invalid evidence inventory bounds.");
         byte[] owned = manifest.ToArray();
         if (Hash(owned) != expectedManifestSha256) throw new InvalidDataException("Evidence manifest pin mismatch.");
-        Manifest report = JsonSerializer.Deserialize<Manifest>(owned, Strict) ?? throw new InvalidDataException("Missing evidence manifest.");
+        Manifest report = ReadEvidenceJson<Manifest>(owned) ?? throw new InvalidDataException("Missing evidence manifest.");
         string schema = timedTarget ? "circuitweave.ram-external-evidence/v2" : "circuitweave.ram-external-evidence/v1";
         if (report.Schema != schema || report.RunId != expectedRunId ||
             timedTarget && (report.Scope != "Target" || !report.Measurements.ContainsKey("latencyCycles") ||
@@ -405,7 +424,7 @@ public sealed record RamEvidenceImport(ExternalEvidenceSubmission Submission, st
             token.ThrowIfCancellationRequested();
             ReadOnlySpan<byte> bytes = artifacts[i].Span;
             if (bytes.Length is < 1 or > 64 * 1024 * 1024 || (total += bytes.Length) > 256 * 1024 * 1024 ||
-                Hash(bytes) != report.Artifacts[i])
+                HashBounded(bytes, token) != report.Artifacts[i])
                 throw new InvalidDataException("External artifact digest or byte budget mismatch.");
         }
         token.ThrowIfCancellationRequested();

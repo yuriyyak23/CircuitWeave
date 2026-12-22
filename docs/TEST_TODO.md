@@ -1347,3 +1347,78 @@ SEM2 canonical re-encode · NotRun. SDK 11.0.101 F Release net11.0, BIR v2/v3 wi
 На Core `80a727ddb1f183f7a66dc8eb16163a50fd010360` добавлен и проверен отдельный harmless preheader memory read, чтобы producer создавал дополнительную CFG фазу и связные transfers. Он сохраняет PASS full-BIR dedicated materializer/replay; connected base для public test теперь 58 operations/24 transfers. HeaderFusionEligible остаётся false, поэтому это не positive folded evidence и не mapping-pin replay.
 
 Две дальнейшие попытки выделить header через внешний preheader control flow отказали на доступной producer границе: ранний return получил `Expected a single byte or int result and explicit transaction memory effects`; ветвевое изменение локального scalar привело к `HWMEM0002: Unbounded index, alias, unsupported effect, or unsupported operation in memory CFG.` Оба варианта удалены, контрольный адресный `--ram-straight-projection` снова PASS. Для folded positive/replay нужны producer-accepted CFG/SSA fixture с отдельным eligible header, без дополнительных возвратов и неподдерживаемых conditional effects. Владелец Core Architecture QA. Mapping-pin replay остаётся NotRun.
+
+V2 raw report cancellation · NotRun. O SDK 11.0.101 Release net11.0, exact candidate/BIR and pinned report inventory including a large artifact. Cancel during SHA-256 computation. Expect cancellation before result is returned. Verify exact digest when uncancelled and refusal on mismatch. Core QA.
+
+V2 malformed pinned evidence · NotRun. O SDK 11.0.101 Release net11.0. Use exact independent digest for malformed binding or manifest JSON, including duplicate fields. Expect InvalidDataException before review result. Core QA.
+
+### QA · повтор A2/SEM1 на текущем HEAD · 22.12.2026
+
+Core HEAD `7b6afcd3fe233dee6a542da231310536b38c6217`. Текущие адресные команды прошли с exit 0:
+
+- `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --ram-straight-projection` — 1015 connected operations accepted, 1023 refused, generator refuses at 127/128 statements, preheader-read fixture Project/Create/Verify/public dedicated materializer/pinned certificate+HWIR replay PASS. Separate verifier exact 1024/1025 and 16384/16385, malformed kind/effect/value/endpoint and direct one-attempt SearchExhausted PASS. Folded cancellation/provenance and ineligible-header refusal PASS; positive folded header/mapping replay remains NotRun.
+- `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --sem1-conditional-helpers` — for/while, helper receiver alias/distinct, RAM AllSameStorage/Disjoint/ExplicitGroups, oracle vs interpreter/HWIR, counts/stalls/reset PASS.
+- `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --memory-access-analysis` — comparison polarity, inclusive and descending induction, immutable limit/changed-limit refusal and prior access guards PASS.
+- `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --packed-helper-alias` — alias/effect SSA order and pinned write/read metadata PASS.
+
+No full suite was run. Connected 16384-transfer Project acceptance and a positive folded materializer remain NotRun because no suitable producer-generated CFG/SSA/allocation fixture is available. Packed effect runtime interpreter consumer and full SEM1 effect matrix remain NotRun. SEM2 authentic archive v2/v3 replay remains EvidenceUnavailable. Owners are Core Architecture QA, Core Frontend/Semantics QA and Core Retention QA respectively. Production `RamEvidenceImport.cs` has a parallel modification and was not changed by this test pass. WinUI remains excluded.
+
+Дополнение к проверке HEAD `7b6afcd3fe233dee6a542da231310536b38c6217`:
+
+- `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --checkpoint-invalid-json` — PASS, exit 0. Malformed checkpoint и cancellation.
+- `dotnet run --project tests/CircuitWeave.Visualization.Smoke/CircuitWeave.Visualization.Smoke.csproj --no-restore -p:UseSharedCompilation=false` — PASS, exit 0. Core-only synthetic Graph v2 producer assertions и Graph v1 smoke. Studio reader compatibility не устанавливает.
+
+### QA · SEM2 RAM BIR replay и retained ownership · 22.12.2026
+
+Core HEAD `7b6afcd3fe233dee6a542da231310536b38c6217`. `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --ram-bir-replay` — PASS, exit 0 (`SEM2 RAM BIR snapshot replay and R1 retained ownership PASS`). Покрыт локальный synthetic fixture, snapshot-bound RAM BIR replay и retained ownership callback. Этот consumer check не подтверждает историческое точное replay writer v2/v3. Подлинные архивные bytes и exact source/metadata/snapshot pins всё ещё требуются от Core QA/Retention.
+
+### QA · V2 malformed pinned evidence · 22.12.2026
+
+Core HEAD `7b6afcd3fe233dee6a542da231310536b38c6217` с локальным изменением `RamEvidenceImport.cs`. Добавлены `RamEvidenceMalformedChecks.cs`, selector в `Program.cs` и вызов проверки manifest в `RamVariantPipelineChecks.cs`. Синтетические malformed binding bytes с точным SHA проходят до JSON reader через OpenBound/OpenBoundContext. Проверены повреждённый JSON, duplicate/unknown fields, отсутствующие обязательные поля, несовпадающий pin и отмена. Manifest cases передаются в Open с реально скомпилированным RAM RTL candidate и точным SHA manifest.
+
+`dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --ram-evidence-malformed` — PASS, exit 0. `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --ram-straight-projection` — PASS, exit 0, включая manifest cases и прежние A2 checks. Это проверка отказа JSON reader. Supplier evidence и реальное измерение остаются EvidenceUnavailable, Core/EDA owner.
+
+Дополнение V2. На реально выпущенном RAM RTL candidate проверен синтетический Target report с артефактом 2 MiB + 17 байт, точным digest и сохранением lut=42. Изменённый последний байт отклонён. Управляемая отмена при чтении элемента inventory отклонена до возврата результата. Отмена непосредственно внутри SHA-256 остаётся NotRun, поскольку точка синхронизации внутри hash API отсутствует. Реальные измерения остаются EvidenceUnavailable, владелец Core/EDA.
+
+`dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --ram-straight-projection` — PASS, exit 0 после исправления CS1061 в тесте. Проверки синтетического отчёта выполнены вместе с A2.
+
+### QA · P1/U3 predecessor после callback
+
+Core HEAD `7b6afcd3fe233dee6a542da231310536b38c6217`. В `tests/CircuitWeave.CWINT09.Publishing/Program.cs` добавлена проверка публичного PublishWithResultAsync с управляемой точкой authorizeMove. Изменённый predecessor отклонён с CWSP1307, конкурентные bytes сохранены, move вызван один раз, claim не вызван. Проверены отмена в callback, успешный commit и конкурирующее первое создание без перезаписи. Использован synthetic managed candidate.
+
+Проверены 13 транзитивных проектов, WinUI отсутствует. `dotnet run --project tests/CircuitWeave.CWINT09.Publishing/CircuitWeave.CWINT09.Publishing.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false` — PASS, exit 0. Первый запуск завершился CS0160 из-за наследования исключения в тесте, исправлено. Symlink-negative — NotRun (IOException на хосте). Protected live authority/independent evidence остаются Blocked, Core Publishing / Studio QA. Production не изменён этой проверкой.
+
+### QA · R1 owned-stage bytes
+
+Core HEAD `7b6afcd3fe233dee6a542da231310536b38c6217`. В `RamVariantPipelineChecks.cs` добавлен публичный compile/replay с synthetic retained authority. Для каждого предложенного manifest сверяется SHA payload, сохраняется независимая копия, затем callback меняет offered array. Локальный checkpoint совпадает с сохранённой копией. Отдельный callback возвращает изменённые bytes и получает отказ до появления локального checkpoint; проверены отсутствие pending и один commit. Recovery из пустого каталога открывает точный pinned BIR без повторной публикации.
+
+`dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --ram-bir-replay` — PASS, exit 0. Это проверка managed store с synthetic authority, независимая защищённая workspace authority остаётся Blocked, Core/HB QA. Исторический SEM2 replay по-прежнему EvidenceUnavailable.
+
+### QA · A3 channel intent и opt-in publication
+
+Core HEAD `7b6afcd3fe233dee6a542da231310536b38c6217`. Добавлены `ChannelIntentCoreChecks.cs` и `ChannelPublicationChecks.cs`, вызовы в соответствующих `Program.cs`. На синтетическом HWIR проверены два канала, порядок, clock, исходные bytes и domain/raw digest, отказы pins, alias/control/hold/orphan, UTF-8/row bounds, duplicate/unknown/missing fields, enum и отмена. Публикация проверяет отсутствие sidecar по умолчанию, совместную индексацию обоих файлов, SHA сохранённых bytes, stale root, повторный opt-in и сохранение pointer при отмене.
+
+`dotnet run --project tests/CircuitWeave.Visualization.Smoke/CircuitWeave.Visualization.Smoke.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false` — PASS, exit 0. `dotnet run --project tests/CircuitWeave.CWINT09.Publishing/CircuitWeave.CWINT09.Publishing.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false` — PASS, exit 0 после исправления пути чтения manifest artifact относительно workspace. Проверенные ранее project references исключают WinUI. Studio reader integration, protocol behavior и IP provenance не подтверждены; нужны Studio QA и независимые Core Export/IP inputs.
+
+### QA · V1 folded parent lineage
+
+Core HEAD `7b6afcd3fe233dee6a542da231310536b38c6217`. В `RamVariantPipelineChecks.cs` изменены отдельно architecture checkpoint pin и HWIR digest родителя с согласованным descriptive metrics. Public folded search отклоняет обе подмены после открытия реального родителя. Отдельно сохраняется проверка request pin и pre-cancelled empty prefix. Полная сериализация непустого отменённого prefix и перестановка нескольких родителей остаются NotRun. Для них нужны несколько admitted variants и управляемая точка отмены между строками, Core/Studio QA.
+
+Проверены 12 транзитивных проектов, WinUI отсутствует. `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --ram-straight-projection` — PASS, exit 0 после исправления CS4033 в синхронном test helper. Положительный folded materializer остаётся NotRun.
+
+### QA · SEM1 порядок RAM effects и HWIR reset
+
+Core HEAD `7b6afcd3fe233dee6a542da231310536b38c6217`. В `Sem1ConditionalHelperChecks.cs` расширена матрица for/while, alias/distinct receiver и трёх схем RAM alias. Проверяются дополнительная запись в тот же адрес до helper и после финальной записи, независимый scalar oracle, interpreter и lockstep HWIR. На том же HWIR trace проверены reset после завершения и reset при enable в ходе транзакции, восстановление исходного банка и повторный результат.
+
+`dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --sem1-conditional-helpers` — PASS, exit 0. Packed-state runtime consumer и независимое G5 остаются NotRun/EvidenceUnavailable, Core Frontend/Semantics QA и независимый qualifier соответственно.
+
+### QA · A2 pending-image handoff refusals
+
+Core HEAD `7b6afcd3fe233dee6a542da231310536b38c6217`. В `RamVariantPipelineChecks.cs` проверка реального producer certificate дополнена отказами при отсутствующем commit, повторном capture, неверном resource instance и resource identity, а также отменой. Положительный handoff проверяется на том же certificate. Это граница RequirePendingImagePlacement, связная граница 16384 transfers остаётся NotRun.
+
+`dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --ram-straight-projection` — PASS, exit 0. Владелец недостающего producer witness — Core Architecture QA.
+
+X1/G3 · NotRun. Ubuntu-24.04 WSL, exact 11.0.101 runtime-lock/v2, approved launcher, firtool lock and parent plan. Negative peers (different PID/starttime/UID/GID, image, cgroup, exited process, reused socketpair from parent) refuse before authority handoff; repeat live checks at commit/claim. G3 authority approval/Studio integration required. No test execution.
+
+### X1/G3 · runtime-lock/v2 SDK compatibility · NotRun
+Studio QA, UIv2 Release x64 win-x64, SDK 11.0.101, bridge flags off. Pins Core 7b6afcd3fe233dee6a542da231310536b38c6217, lock 79b26b2fc5cd0dbabdee8d044a33fd47ab1a14e9e6315258ce3a14dd04c1fd20. Проверить обычный v2 reader на историческом 11.0.100 и новом 11.0.101, отказ при неверных полях/лимитах/версии и изменённом lock. Ожидается принятие корректного pinned inventory и отказ при нарушении. Live peer и P1 требуют утверждённого supervisor и authority, EvidenceUnavailable.
