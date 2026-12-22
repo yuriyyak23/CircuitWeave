@@ -1,6 +1,6 @@
 # QualificationTrustPlan · после RepairPlan
 
-[ADR-0031](../../adr/ADR-0031-optional-qualification.md) принят по [отчёту](../CircuitWeave_RepairPlanTrustChanges.md). Здесь собраны оставшиеся задачи строгой квалификации. Начало — после функционального [RepairPlan](../RepairPlan/README.md). Готовые защищённые компоненты сохраняются. Ни одна запись плана не выдаёт полномочия.
+[ADR-0031](../../adr/ADR-0031-optional-qualification.md) принят по [отчёту](../CircuitWeave_RepairPlanTrustChanges.md). Здесь собраны оставшиеся задачи строгой квалификации. Квалификационная приёмка опирается на функциональный [RepairPlan](../RepairPlan/README.md); подготовка требований, поставок и провайдеров ведётся отдельным направлением. Готовые защищённые компоненты сохраняются. Ни одна запись плана не выдаёт полномочия.
 
 | Фаза | Владелец и работа | Выход |
 |---|---|---|
@@ -21,4 +21,10 @@
 
 ## Что должно быть готово раньше
 
-В RepairPlan остаются CW-RP-01…13, 18, 19 в [P1/P2](../RepairPlan/02-policy.md) и фазах 03–07, CW-RP-14 в [A3](../RepairPlan/07-architecture.md), CW-RP-15/16 в [V1/V2](../RepairPlan/08-variants.md), CW-RP-17 в [COST](../RepairPlan/09-cost.md), CW-RP-20 в индексе и ADR. [HB-RP-01…18](../RepairPlan/01-capture.md) отделяют ordinary capture от witness. Реальное независимое наблюдение выполняется здесь. Минимальный reader и честная проекция статусов нужны до UI настроек. Текущее состояние новых контрактов Proposed, защищённая приёмка Blocked.
+В RepairPlan остаются CW-RP-01…13, 18, 19 в [P1/P2](../RepairPlan/02-policy.md) и фазах 03–07, CW-RP-14 в [A3](../RepairPlan/07-architecture.md), CW-RP-15/16 в [V1/V2](../RepairPlan/08-variants.md), CW-RP-17 в [COST](../RepairPlan/09-cost.md), CW-RP-20 в индексе и ADR. [HB-RP-01…18](../RepairPlan/01-capture.md) отделяют ordinary capture от witness. Реальное независимое наблюдение выполняется здесь. Минимальный reader и честная проекция статусов нужны до UI настроек. Для applied-run/v2 draft 1 согласован ReaderReady Integration. Live writer, ExpectedContext и CAS остаются открыты. Защищённая приёмка требует собственных PQ-входов.
+
+## Граница с функциональной разработкой
+
+UI-RP-01…24 в фазе 01 описывают потребление политик и настроек Studio. Минимальный Local reader, честные статусы и workspace admission относятся к RepairPlan P2/U1–U3. Trust resolver, credentials, независимые pins и квалификационный verdict относятся к PQ. Наличие Settings, reader или локальной истории не подтверждает доступность provider.
+
+Архивы датированных UI-изменений и прежних срезов находятся [вне рабочего плана](../archive/RepairPlan-20261223/QualificationTrustPlan/README.md). Сохраняются PQ-01…20 и требования фаз 02–06. Их перенос не считается исполнением. Нет новых заявлений о deployment, runtime или квалификационной приёмке.
