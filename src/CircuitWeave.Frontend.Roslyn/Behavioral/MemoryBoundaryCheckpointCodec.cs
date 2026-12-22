@@ -13,12 +13,14 @@ internal static class MemoryBoundaryCheckpointCodec
     private const int MaximumCollectionItems = 250_000;
     private static readonly JsonSerializerOptions JsonOptions = CreateOptions();
 
-    internal static byte[] Encode(BehavioralFunctionBoundary boundary)
+    internal static byte[] Encode(BehavioralFunctionBoundary boundary, CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(boundary);
-        BoundaryDto dto = ToDto(boundary);
-        ValidateCounts(dto);
+        token.ThrowIfCancellationRequested();
+        BoundaryDto dto = ToDto(boundary, token);
+        ValidateCounts(dto, token);
         byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(dto, JsonOptions);
+        token.ThrowIfCancellationRequested();
         if (bytes.Length > MaximumBytes)
             throw new InvalidDataException("Behavioral checkpoint exceeds the maximum encoded size.");
         return bytes;
@@ -52,7 +54,7 @@ internal static class MemoryBoundaryCheckpointCodec
                 throw new InvalidDataException("Behavioral checkpoint is not in canonical form.");
             BehavioralFunctionBoundary restored = FromDto(dto, token);
             token.ThrowIfCancellationRequested();
-            if (!bytes.AsSpan().SequenceEqual(Encode(restored)))
+            if (!bytes.AsSpan().SequenceEqual(Encode(restored, token)))
                 throw new InvalidDataException("Behavioral checkpoint does not reproduce its canonical typed BIR.");
             token.ThrowIfCancellationRequested();
             return restored;
@@ -174,7 +176,7 @@ internal static class MemoryBoundaryCheckpointCodec
         }
     }
 
-    private static BoundaryDto ToDto(BehavioralFunctionBoundary b) => new()
+    private static BoundaryDto ToDto(BehavioralFunctionBoundary b, CancellationToken token) => new()
     {
         SchemaVersion = b.MemoryOperations.Any(op => op.Origin is not null) ? 3 :
             b.StateTargets.Any(t => t.InitialBits is not null) ? 2 : SchemaVersion,
@@ -197,7 +199,7 @@ internal static class MemoryBoundaryCheckpointCodec
         StateTargets = b.StateTargets.Select(StateTargetDto.From).ToArray(),
         MemoryTargets = b.MemoryTargets.Select(t => new MemoryTargetDto(Required(t.Id), Required(t.BackingRegionId),
             TypeDto.From(t.ElementType), t.ElementCount, t.ElementOffset, t.CurrentVersion,
-            t.InitialElements.Select(v => v.ToString("x16", System.Globalization.CultureInfo.InvariantCulture)).ToArray(),
+            FormatInitialElements(t.InitialElements, token),
             t.ReadDuringWrite)).ToArray(),
         MemoryAliasProofs = b.MemoryAliasProofs.Select(p => new AliasProofDto(Required(p.LeftTargetId),
             Required(p.RightTargetId), p.Disposition)).ToArray(),
@@ -262,6 +264,22 @@ internal static class MemoryBoundaryCheckpointCodec
     }
 
     private static string Required(string? value) => value ?? throw new InvalidDataException("Behavioral checkpoint contains a null required string.");
+    private static string[] FormatInitialElements(ImmutableArray<ulong> words, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (words.Length > MaximumCollectionItems)
+            throw new InvalidDataException("Behavioral checkpoint collection exceeds its bound.");
+
+        string[] encoded = new string[words.Length];
+        for (int i = 0; i < words.Length; i++)
+        {
+            if ((i & 511) == 0) token.ThrowIfCancellationRequested();
+            encoded[i] = words[i].ToString("x16", System.Globalization.CultureInfo.InvariantCulture);
+        }
+        token.ThrowIfCancellationRequested();
+        return encoded;
+    }
+
     private static ImmutableArray<ulong> ParseInitialElements(string[] words, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();

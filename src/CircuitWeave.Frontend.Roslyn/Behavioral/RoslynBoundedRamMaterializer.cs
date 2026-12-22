@@ -281,7 +281,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                 {
                     cyclicCapture = new(cyclicBoundary, orderedInputPorts, bir.MaximumEdges, cyclicOrigin);
                     string birPin = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(
-                        MemoryBoundaryCheckpointCodec.Encode(cyclicBoundary)));
+                        MemoryBoundaryCheckpointCodec.Encode(cyclicBoundary, cancellationToken)));
                     fsmPlan = BindTransaction(cyclicBoundary, birPin, orderedInputPorts.ToArray(), bir.MaximumEdges,
                         moduleName, semanticId, clockPort, readDataPort, toolchain, cyclicOrigin, cancellationToken);
                     return new(true, null, []);

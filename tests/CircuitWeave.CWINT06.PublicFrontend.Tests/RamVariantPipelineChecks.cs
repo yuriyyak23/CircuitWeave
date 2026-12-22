@@ -584,10 +584,7 @@ internal static class RamVariantPipelineChecks
                 catch (TargetInvocationException error) when (error.InnerException is InvalidDataException refusal &&
                         refusal.Message == "Writeback certificate differs from the selected BIR allocation and placement.") { }
                 if (checkMaterializer)
-                {
-                    Console.WriteLine("A2 fusion branch eligibility=" + string.Join("/", state.GetPhaseBranches().Select(branch => branch.HeaderFusionEligible)));
                     CheckPublicWriteback(request, inputs, bytes);
-                }
             }
             catch (TargetInvocationException error) when (error.InnerException?.GetType().Name == "RamWritebackProfileLimitException" &&
                 error.InnerException.Message == "Full BIR writeback exceeds the periodic operation bound.")

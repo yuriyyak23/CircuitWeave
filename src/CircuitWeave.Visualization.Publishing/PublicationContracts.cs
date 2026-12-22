@@ -1,8 +1,10 @@
+using System.Security.Cryptography;
 using CircuitWeave.Backend;
 using CircuitWeave.Contracts;
 using CircuitWeave.HWIR;
 using CircuitWeave.Orchestration;
 using CircuitWeave.Visualization;
+using CircuitWeave.Visualization.Export;
 
 namespace CircuitWeave.Visualization.Publishing;
 
@@ -25,6 +27,40 @@ public sealed record StudioCompilerPublicationRequest(
     public bool IncludeStructuralGraph { get; init; }
     public string StructuralGraphFormat { get; init; } = StudioVisualizationSchemas.Graph;
     public string? StructuralGraphRootArtifactId { get; init; }
+
+    /// <summary>Prepares both channel declaration artifacts for an opt-in Graph v2
+    /// publication using the caller's independently obtained source intent pin.</summary>
+    public StudioCompilerPublicationRequest WithPinnedChannelIntent(ReadOnlySpan<byte> sourceIntent,
+        string sourceIntentSha256, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!IncludeStructuralGraph || StructuralGraphFormat != StudioVisualizationSchemas.GraphV2 ||
+            StructuralGraphRootArtifactId is not { Length: > 0 } rootId)
+            throw new InvalidDataException("Channel declarations require a retained canonical Graph v2 root.");
+
+        StudioSupplementArtifact[] existing = Supplements?.ToArray() ?? [];
+        StudioSupplementArtifact[] roots = existing.Where(item => item.Id == rootId).Take(2).ToArray();
+        if (roots is not [{ Kind: StudioArtifactKind.HardwareIr, Unindexed: false } root] ||
+            root.Sha256 != Convert.ToHexStringLower(SHA256.HashData(root.Bytes)) ||
+            !root.Bytes.AsSpan().SequenceEqual(new CanonicalHwirSerializer().Serialize(ValidatedDesign)))
+            throw new InvalidDataException("Channel declarations require the exact retained HWIR bytes.");
+
+        (byte[] source, byte[] sidecar) = HwirStudioHierarchyProjection.ProjectDeclaredChannels(
+            ValidatedDesign.Design, sourceIntent, sourceIntentSha256, token);
+        StudioSupplementArtifact sourceArtifact = Document("csharp-hls-sequential-intent", source);
+        StudioSupplementArtifact sidecarArtifact = Document("csharp-hls-channel-intent", sidecar);
+        foreach (var artifact in new[] { sourceArtifact, sidecarArtifact })
+            if (existing.Any(item => string.Equals(item.Id, artifact.Id, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(item.FileName, artifact.FileName, StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidDataException("Channel declaration artifact already exists.");
+
+        token.ThrowIfCancellationRequested();
+        return this with { Supplements = [.. existing, sourceArtifact, sidecarArtifact] };
+
+        static StudioSupplementArtifact Document(string id, byte[] bytes) =>
+            new(id, StudioArtifactKind.CandidateRunProvenance, id + ".json", bytes,
+                Convert.ToHexStringLower(SHA256.HashData(bytes)));
+    }
 }
 
 /// <summary>

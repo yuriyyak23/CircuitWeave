@@ -48,7 +48,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
         if (boundary is null || !ReferenceEquals(boundary, captured.Boundary) ||
             captured.OrderedInputPorts.Length != boundary.Parameters.Count)
             throw new InvalidDataException("Admitted RAM omitted its typed boundary or interface.");
-        byte[] encodedBoundary = MemoryBoundaryCheckpointCodec.Encode(captured.Boundary);
+        byte[] encodedBoundary = MemoryBoundaryCheckpointCodec.Encode(captured.Boundary, token);
         token.ThrowIfCancellationRequested();
         byte[] bytes = EncodeMemoryBir(new MemoryBirEnvelope(
             request.MemoryAliasing == HardwareMemoryAliasing.AllSameStorage ? SharedMemoryBirSchema : MemoryBirSchemaV2,

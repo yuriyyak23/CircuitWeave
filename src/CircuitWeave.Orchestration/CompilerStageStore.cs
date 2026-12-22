@@ -152,8 +152,10 @@ public sealed class CompilerStageStore
             graph.Validate();
             if (payload.Length > MaximumEntryBytes * 3 / 4)
                 throw new InvalidDataException("Compiler stage payload exceeds its byte budget.");
-            string payloadDigest = Convert.ToHexStringLower(HashBytes(payload, token));
-            byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(new Entry(Schema, graph, payloadDigest, payload), Options);
+            // Hash and encode a single owned snapshot of the caller's payload.
+            byte[] ownedPayload = payload.ToArray();
+            string payloadDigest = Convert.ToHexStringLower(HashBytes(ownedPayload, token));
+            byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(new Entry(Schema, graph, payloadDigest, ownedPayload), Options);
             if (bytes.Length > MaximumEntryBytes)
                 throw new InvalidDataException("Compiler stage entry exceeds its byte budget.");
             string digest = Convert.ToHexStringLower(HashBytes(bytes, token));
@@ -296,7 +298,7 @@ public sealed class CompilerStageStore
     private void PublishRetained(CompilerStageGraph graph, byte[] bytes, string digest, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        commitRetained?.Invoke(graph, bytes, token);
+        commitRetained?.Invoke(graph, bytes.ToArray(), token);
         if (!RequireRetainedOwnership) return;
         // A successful submission alone does not establish that the current
         // workspace can open the exact root. Never expose a local cache entry

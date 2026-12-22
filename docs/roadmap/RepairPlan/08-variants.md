@@ -32,6 +32,8 @@ Studio открывает prefix через `StudioRamSearchPrefixV1.Read`. Дл
 
 `OpenRoadWslPhysicalRun.RunRamCandidateAsync` и `OpenRoadWslRuntimeSnapshot` связывают candidate с runtime, lock, collateral и технологическими файлами. Локальный proposed lock не подтверждает поставку. Владелец EDA предоставляет provenance исходников и версии, digest дистрибутива, лицензии, SBOM с digest компонентов и утверждение точного runtime lock. G5 evidence пока `EvidenceUnavailable`.
 
+2026-12-22 · Studio UIv2 V2/V3 presentation audit: `HardwareSourceExportDialog.InspectRamTargetAsync` now labels admitted numeric review values as provider-reported target values and displays estimate/measurement classification as `EvidenceUnavailable`; `FormatMeasurementComparison` applies the same notice. Three UI surfaces label `comparison.TargetMeasurements` as target evidence status. Cycle metric names are not used to infer measurement kind: Core `RamEvidenceImport.OpenBoundTarget` v2 requires an observed cycle pair. Producer/target/tool/context comparison gates remain unchanged, and Core review admission remains `EvidenceUnavailable` / `NotRun`. UI presentation change is Implemented and ProductionConnected in the Studio path; cross-project measured evidence, approved EDA provenance/SBOM, and independent G5 qualification remain EvidenceUnavailable/Blocked. V2 and V3 closure criteria remain open. No wire or evidence verdict changed. Tests and Native/Race are NotRun. BuildConfirmed для этого изменения — Studio 6e1c3e6f2c3a8126d17e80b8c0339a677f7a98f2 с локальными A3 guard и тремя presentation-файлами V2/V3, SDK 11.0.101, UIv2 Release x64 win-x64 --no-restore без bridge flags, 154 предупреждения и 0 ошибок (15.52 s). Прежние сборки сохраняют исходные HEAD и флаги.
+
 <a id="v3"></a>
 ## V3 · Независимое решение
 
@@ -48,3 +50,5 @@ Studio открывает prefix через `StudioRamSearchPrefixV1.Read`. Дл
 V3 зависит от V1, V2, A2, U3, применимой P2 и независимого G5 по точным реализациям на одинаковых входах, target, toolchain и constraints. Владелец квалификации хранит отдельные correctness и physical verdict. Structural и estimated metrics остаются отдельными от измеренных. Core и Studio сохраняют `CandidateOnly` до независимого решения. Защищённые U3/P2 и необходимые входы G5 не готовы, поэтому verdict остаётся `Blocked`.
 
 V1 folded v2 producer checks complete row count and prefix lineage before serialization. BuildConfirmed CLI SDK 11.0.101 Release net11.0 --no-restore, 5060 warnings / 0 errors. Archived exact replay and Native/Race remain NotRun. See Core/HB handoff.
+
+V2 22.12.2026: production OpenROAD WSL lock/runtime paths remain missing. Adjacent experimental lock has a stale apt package-inventory pin. See exact digests and supplier/Studio acceptance in handoff Core/HB. V2 Blocked, V3 CandidateOnly, no native execution.
