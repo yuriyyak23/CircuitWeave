@@ -1,5 +1,15 @@
 # RepairPlan handoff · Studio
 
+## QA continuation · current consumer boundary · 2026-12-23
+
+Studio HEAD `98cb4112acf0f60e56c6895657e1110002852f53`. `git status --short` содержит параллельные пользовательские изменения в `StudioRoot.cs`, `CSharpHlsBuildCoordinator.cs`, `HardwareSourceExportDialog.cs` и `QualificationReadiness.cs`; они сохранены и не затрагивались. WinUI исключён.
+
+A3 synthetic channel-intent consumer уже проверяет чтение synthetic payload, границы 1024/1025/1026, pin mismatches, изменённые intent bytes и cancellation. Это проверяет поведение потребителя, но не production producer witness и не channel-bearing production HWIR. Для продолжения нужны production producer fixture с точными source/metadata/artifact/HWIR pins и protocol facts; владелец Core producer + Studio consumer.
+
+U3 остаётся Blocked: доступные `CircuitWeave.Studio.CandidatePublicationBoundary.Smoke` и `CircuitWeave.Studio.WorkspaceReload.Smoke` не дают штатного UIv2 save/reconciliation seam для доказательства одного `Retain`, one-shot HB claim, exact confirmed pin и pinned open. Требуются approved SDK, предоставляющий `ReconcilePhysicalVariant`, HB authority/pins/deployment и доступная UIv2 save граница. Дополнительные race assertions должны синхронизировать callback/claim и проверять state и invocation counts после поступления этих входов. Владелец Studio Host/UIv2 + HB authority/deployment; Core QA предоставляет CW-COMMITTED/1 producer evidence.
+
+Проверки A3 и U3 повторно не запускались: новый проектный тест не добавлен, так как существующие доступные проверки покрывают synthetic consumer contract, а сквозные утверждённые входы отсутствуют. Предыдущие результаты и ограничения приведены в [TEST_TODO](../../TEST_TODO.md); full suite NotRun.
+
 Владелец передачи — Studio. Ответы поставщика ведутся в [журнале Core/HB](handoff-core-hb.md). Срез Studio `58d3b4f8d4248c0fe8cc3c6a784f262da8901030`. Текущие HEAD и конфигурации сборок закреплены в [индексе](README.md#build).
 
 <a id="studio-recheck"></a>
@@ -426,3 +436,83 @@ PQ UIv2 Settings v3: Implemented и ProductionConnected для `SettingsSetupPag
 ### QualificationTrustPlan 01 · UI-RP-02/04/11/21 · разовый запрос и readiness · Proposed
 
 Studio `df2f4ad608ede18ab05af00178b98a48b091f9d5` плюс P2, V2, Settings v3 и ранее изменённые docs/current. Core `7e6dabf62605fd62a606d517ed08d7077ec08c4f`, HB `23507614c5ead05ee21667b907690d5034db3792`. Studio root владеет Import/HardwareSourceExportDialog, StudioRoot, WorkspaceOperationGates и SettingsSetupPage; readiness_model владеет новым QualificationReadiness.cs. Вход — локальный snapshot settings и текущий workspace owner. Выход — frozen разовый mode/profile для Import preflight и scoped readiness rows. В существующем Import профиль только отображался из дефолта, Settings показывал статическое сообщение. Новый выбор сохраняет legacy только для отдельного явного legacy-запроса, Strict без provider отказывается до Host, остальные explicit ждут advertised v2. Readiness использует текущую production capability, cancellation, timeout и точный draft/ticket, отдельно от tool inspection. Настоящие Host/credentials/observer проверки ждут поставки provider; никакой новой wire schema или capability. UI Release x64 win-x64 SDK 11.0.101 --no-restore без bridge flags после проверки references/assets. Тесты NotRun.
+
+### QualificationTrustPlan 01 · UI-RP-02/04/11/21 · Implemented
+
+Studio итоговый HEAD `98cb4112acf0f60e56c6895657e1110002852f53` плюс финальные локальные изменения Import/QualificationReadiness. Core HEAD `1904b25ecfa66e7aae663a3965b7d3a83899f65f`, HB `dd098dbfb42a4f5a7856999433f9834e7ce163e1`; HEAD изменились параллельно с этапом. Studio root выполнил UI wiring, readiness_model подготовил локальную модель и осуществил передачу в Phase 01. ProductionConnected для разового chooser после выбора исходника и до producer action. Override действует в текущем импорте, defaults не сохраняются заново. Legacy совместим только с Legacy request. Strict Engineering/Qualification возвращает видимый CWHLS2010 PolicyProviderUnavailable, Strict Prototype — InvalidPolicyRequest; локальный explicit — AppliedRunAuthorityUnavailable. При отказе applied=None и publication NotRun. Existing Import gate и RequireAvailableRoute закрывают запуск без downgrade.
+
+`SettingsSetupPage → StudioRoot.CheckQualificationReadinessAsync → QualificationReadiness.Inspect` связывает ответ с immutable draft, operation ticket и workspace revision. Отмена или срок 5 секунд прекращают ожидание. Смена данных, уход из области и shutdown отзывают ticket и сбрасывают вывод. Проверяются совместимость выбора и объявленная production capability, отсутствующий strict provider отмечен отдельно, неполученные live факты остаются NotChecked. Здесь нет вызова compile, credentials или remote authority. Trusted live readiness и активная v2 publication остаются Blocked до Host и provider. WriterReady и CrossProjectIntegrated не заявлены.
+
+BuildConfirmed: SDK 11.0.101, UIv2 Release x64 win-x64 --no-restore без bridge flags, 14 projects/assets. Первая сборка 155 warnings и 0 errors (31.72 s), инкрементальная после финальной правки 0/0 (3.15 s). Добавился анализатор REACTOR_DIALOG_001 на текущий native picker modal. Tests, Native/Race и UI smoke NotRun. Сценарии в TEST_TODO.
+
+### QualificationTrustPlan 01 · UI-RP-13/21 · binding до вызова Host
+
+Studio `98cb4112acf0f60e56c6895657e1110002852f53` с локальными уточнениями Import/Readiness. Studio root занимает StudioRoot, HardwareSourceExportDialog и CSharpHlsBuildCoordinator. Передача внутри UIv2: chooser → coordinator preflight с исходным admission ticket, UI revision и новым attempt UUID. Явный запрос до этого проходил только через UI assessment. На текущем срезе Core capability отсутствует: ни Local, ни Strict не достигают Host и не переключаются на LegacyStrict. Wire, pins и provider contract не меняются. Сборка UI Release x64 win-x64 --no-restore без bridge flags после refs/assets. Tests NotRun.
+
+Implemented / ProductionConnected для UIv2 preflight: передача разового mode/profile в PreparePolicyAttempt, проверка исходного владельца после chooser, видимый номер локального attempt и Studio UI revision при CWHLS2010. UUID preflight не выдаётся за Core execution attempt. WriterReady и CrossProjectIntegrated ждут точного Host context и v2 capability. BuildConfirmed UIv2 Release x64 win-x64 --no-restore без bridge flags: 155 warnings, 0 errors, 13.45 s. Phase 01 актуализирована readiness_model. Tests/Native/Race NotRun.
+
+### QualificationTrustPlan 01 · Verification · UI-RP-12/13/19
+
+Studio owner: root — StudioRoot/WorkspaceRouter/HardwareSourceExportDialog, readiness_model — VerificationWorkspacePage. Данные preflight поступают из прежнего PolicyAttempt по exact admission ticket и revision, пока владелец прежний. Verification показывает последнюю локальную попытку отказа для того же workspace отдельно от исторических полей публикации. При смене workspace запись перестаёт отображаться. P2 applied-run reader ждёт trusted Host и writer, захваченные bytes не используются как applied policy. Wire/flags/права не меняются.
+
+Verification Implemented / ProductionConnected для последнего локального отказа и historical Unknown. UIv2 Release x64 win-x64 --no-restore без bridge flags: 155 warnings, 0 errors, 12.35 s. Durable history, Host-applied policy и independent verdict ждут своих источников. CrossProjectIntegrated не заявлен. Tests/Native/Race NotRun, сценарии в TEST_TODO, scope Phase 01 актуализирован readiness_model.
+
+### QualificationTrustPlan 01 · UI-RP-22 · durable attempt history · Proposed
+
+Studio owns a user-local append-only journal and Verification projection. One immutable file per attempt under a scope derived from the admitted project ID and local publication path. No workspace imports, credential data or policy grants. Initial producer is the current guarded preflight refusal; implementation and evidence pins are absent for this path. Host-applied execution and verdict rows require a trusted exact admission source. readiness_model owns VerificationWorkspacePage; root owns the journal and StudioRoot. Production UIv2 Release x64 win-x64 --no-restore; tests NotRun.
+
+UI-RP-22 partial Implemented / ProductionConnected for local refusal history. Atomic create-only publication of one bounded JSON file per refusal captures attempt/revision/time/request/outcomes and a reason. Workspace scope is project ID plus normalized local publication path. Verification reads recent 32 asynchronously and discards results for a retired scope. Attempts outside an admitted workspace remain session-only. No positive implementation-bound evidence or verdict accepted by this journal yet. BuildConfirmed UIv2 Release x64 win-x64 --no-restore without bridge flags, 158 warnings, 0 errors, 13.15 s. Tests, UI smoke and Native/Race NotRun. Phase 01 updated by readiness_model, QA in TEST_TODO.
+
+### QualificationTrustPlan 01 · UI-RP-22 · authenticated scalar publication history
+
+Studio history records a successful scalar delivery after workspace admission when the existing authenticated commit includes the original nonempty publication claim UUID, a successful process exit and complete output. Host request, manifest and response pins are checked by PreparedScalarPublication. History adds CandidateOnly, exact RTL SHA as the implementation reference, and the admitted HWIR and RTL artifact IDs with raw SHA. Verification enables navigation only on the current accepted manifest and matching artifact ID/SHA. Policy and qualification stay Unknown for this legacy execution. v1 refusal history remains readable. No v2 or independent verdict integration. Tests/Native/Race NotRun.
+
+### QualificationTrustPlan 01 · UI-RP-03/05–11/20 · opaque local provider references
+
+Studio 94112d883fde4751fc66e486c428dbd4a4caa0e1 plus prior authenticated scalar history and settings changes. Settings payload v3 advances nested QualificationTrust version 1 → 2. v1 remains readable. Seven optional IDs for local authority, independent provider, transport, credential-store binding, trust roots, deployment manifest and observer have a 128-character ASCII identifier bound. Runtime paths, endpoints, secrets and certificate bytes are not inputs to this store. Settings draft and existing atomic preference writer own commit. Readiness reports missing reference separately from unresolved reference, while live Host capability/provider remains unavailable. No public wire change or provider activation. Tests NotRun.
+
+Implemented / ProductionConnected for local preference storage, staged Settings controls (readiness_model), and passive prerequisite display. The v2 nested object rejects unknown and duplicate fields and invalid IDs. UIv2 Release x64 win-x64 --no-restore without bridge flags completed at 158 warnings/0 errors (22.55 s), final incremental 0/0 (2.42 s). Strict remains gated pending trusted resolver and live authority. Native/Race, UI smoke and tests NotRun.
+
+### QualificationTrustPlan 01 · UI-RP-22 · history navigation
+
+Verification pages the existing append-only journal by timestamp and attempt UUID, 32 records per page, with Older/Latest navigation. Enumeration checks the current cancellation token and completion remains scoped to session/revision/attempt and page. Existing files, scope and wire are unchanged. Studio UIv2 Release x64 win-x64 --no-restore reported 158 warnings and 0 errors (29.70 s). Tests and Native/Race NotRun. HB Local attempt envelope remains Proposed and P2 writer remains absent. Phase 01 updated by readiness_model.
+
+### QualificationTrustPlan 01 · UI-RP-19/22 · scalar provenance in Verification history
+
+Journal v3 preserves the existing authenticated scalar attempt with accepted root ID, request/snapshot SHA-256, producer image/source SHA-256 and exact raw receipt SHA-256. Existing v1/v2 entries remain readable. V3 artifact links require the current pinned manifest, matching root and RTL implementation, and exact artifact ID/SHA-256. No qualification, deployment or applied policy grant. Scope of accepted outcomes is unchanged. UIv2 Release x64 win-x64 --no-restore, 158 warnings, 0 errors (19.51 s). Phase 01 updated by readiness_model. Tests/Native/Race NotRun. P2 writer and independent verdict source remain open.
+
+### QualificationTrustPlan 01 · UI-RP-22 · journal replay and partial reads
+
+Verification history serializes Studio append operations for the same workspace in the same Windows session. Replaying a matching attempt returns its first entry and rejects an attempt with conflicting recorded outcome or evidence. No migration or rewrite of existing files. Unreadable records are counted and skipped for display; cursor advances across them and artifact navigation stays restricted to admitted pins. All v1–v3 rows stay supported. UIv2 Release x64 win-x64 --no-restore, 158 warnings, 0 errors (17.76 s). Phase 01 updated by readiness_model. Tests/Native/Race NotRun. P2 writer/Host and independent verdict remain external inputs.
+
+### QualificationTrustPlan 01 · UI-RP-08 · local manifest inspection
+
+SettingsSetupPage → StudioRoot.PickSetupPathAsync → ProjectPicker.PickLocalJsonAsync → QualificationManifestInspection. Explicit selection, immutable raw read via secure file tree, 1 MiB/depth 32, object-only JSON, duplicate rejection and raw SHA-256. Five-second cancellation bounds the UI wait. Result belongs to the exact draft, revision and picker ticket. The opaque saved reference stays independent, approval NotChecked. No signed manifest or credential is admitted by this preview. UIv2 Release x64 win-x64 --no-restore 158 warnings, 0 errors (13.55 s). Tests/Native/Race NotRun. Existing authority, live providers and verdict inputs remain open.
+
+### QualificationTrustPlan 01 · UI-RP-05/06/07/20 · public DER metadata
+
+Settings picker → StudioRoot.PickSetupPathAsync → QualificationManifestInspection.ReadCertificateAsync. Local .cer, 64 KiB, exact single raw DER via established certificate loader, no key handling. Output SHA-256, UTC validity dates, CA basic constraints and explicitly listed clientAuth/serverAuth EKU. Scoped to current draft/revision and picker ticket with five-second wait. Chain/revocation NotChecked; entries do not set authority, install roots, resolve credential references or connect a provider. UIv2 Release x64 win-x64 --no-restore 158 warnings, 0 errors (15.46 s). Tests and Native/Race NotRun. Phase 01 updated by readiness_model.
+
+### QualificationTrustPlan 01 · UI-RP-22 · scheduled attempt journal
+
+HardwareSourceExportDialog.OpenScheduledAsync passes the authenticated attempt evidence only when exit/result bytes, request and manifest pins match the live Host receipt. After workspace admission StudioRoot records the original UUID/revision and CandidateOnly under journal v4. Verification links exact scheduled HWIR and optional RTL. RTL SHA identifies the emitted implementation when present; HWIR-only entries explicitly use the HWIR SHA. Linked bytes require the current admitted scheduled result, manifest and exact artifact pin. Historical reopen alone does not append. Applied policy and qualification remain Unknown. BuildConfirmed UIv2 Release x64 win-x64 --no-restore 158 warnings, 0 errors (20.28 s). Tests/Native/Race NotRun. P2 and independent verdict still require live inputs.
+
+### QualificationTrustPlan 01 · UI-RP-22 · packed attempt journal
+
+OpenPackedAsync → guarded StudioRoot delivery → existing ValidateArtifacts admission → journal v5. Shared live Host commit matching with scheduled import, original claim UUID, CandidateOnly and exact packed catalog HWIR/RTL pair. Verification rechecks current manifest, catalog pair and artifact pins. No change to Core/HB wire, active policy, trust or verdict. UIv2 Release x64 win-x64 --no-restore, 158 warnings and 0 errors (15.58 s). Native/Race, UI smoke and tests NotRun. Live P2 and independent verdict inputs remain open.
+
+### QualificationTrustPlan 01 · UI-RP-19/22 · transition provenance references
+
+History v6/v7 for scheduled/packed records the admitted transition-provenance artifact SHA alongside the implementation and attempt. The artifact link shares the exact manifest/implementation/artifact checks; prior rows and replay behavior stay intact. Current Core/HB handoff still has writer disabled pending live ExpectedContext and CAS. UIv2 Release x64 win-x64 --no-restore 158 warnings, 0 errors (13.56 s). Tests/Native/Race NotRun.
+
+### QualificationTrustPlan 01 · UI-RP-19/22 · read-only provenance text
+
+WorkspaceRouter.RenderArtifact → ArtifactDocumentPanel → VerifiedArtifactTextPreviewReader now supports CandidateRunProvenance with the existing admitted identity and 256 KiB UTF-8 bounds. This closes the preview gap for history links. UIv2 Release x64 win-x64 --no-restore 158 warnings, zero errors (13.32 s). Tests and UI smoke NotRun. H2/H3 Local attempt v2 is Proposed, P2 publication and independent verdict still require external inputs.
+
+### QualificationTrustPlan 01 · UI-RP-19/22 · Host response binding in journal
+
+New v6/v7 records preserve the authenticated Host request and response SHA-256 alongside the existing claim and manifest. Verification exposes both pins, and scheduled links additionally compare them with the current admitted scheduled result. Old rows remain valid without these pins and remain immutable on replay; conflicting recorded Host pins are refused. Core H2/H3 Local attempt v2 is diagnostic ReaderReady only, P2 writer remains unavailable. UIv2 Release x64 win-x64 --no-restore: 158 warnings, 0 errors (15.26 s). Tests and Native/Race NotRun.
+
+### QualificationTrustPlan 01 · UI-RP-22 · backend failure history
+
+The existing bounded BackendFailed diagnostic now reaches the local Verification journal (v8) through the current import owner. Requires matched expected snapshot, original nonempty Core invocation, request and snapshot digests, and publication/verification NotRun. Partial HWIR SHA is displayed as a reported diagnostic only. No implementation or artifact access is granted. UIv2 Release x64 win-x64 --no-restore: 158 warnings, zero errors (14.74 s). Tests and Native/Race NotRun. Current Core/HB Local attempt v2 remains diagnostic; live P2 writer and independent verdict remain external.

@@ -16,6 +16,12 @@ Studio ToolProviders сохраняет WslCgroupProcessRunner, bubblewrap, ми
 
 Lease разрешает запуск внутри trusted in-process host. Публикация зависит от будущего Host ExpectedContext, exact capture admission, исходного claim и workspace CAS. Production Core CLI, MSBuild child IPC, Windows/WSL end-to-end containment и cleanup общих ресурсов требуют отдельного подключения и приёмки. Для Windows caller host предоставляет provisioned AppContainer identity, разрешённые чтения и отдельный пустой TEMP. Сборки H/HP подтверждают одну конфигурацию. Native/Race `NotRun`.
 
+### X1 · Local MSBuild IPC v1
+
+`LocalMsBuildCompiler.RunAsync` запускает выбранный MSBuild в Job. У CscLaunchProbe есть явный режим клиента с одноразовым current-user Named Pipe. Host сверяет PID с kernel pipe handle, проверяет image path, членство в своём Job и прямого родителя MSBuild под открытыми process handles. Канал передаёт ограниченные argv и код возврата. Local lease, выбор `csc.dll` и право запуска остаются внутри Host. Обрыв соединения отзывает попытку. Возврат требует ACK от probe и завершения дерева MSBuild. Этот вариант принимает один вызов Csc доверенного MSBuild проекта и его доверенных imports/tasks. Сам Csc работает через существующие AppContainer и отдельный Job.
+
+Core CLI и Studio ещё не получают live ExpectedContext. Workspace CAS и writer остаются закрыты. WSL и передача возобновлённой стадии требуют отдельного маршрута. Native/Race `NotRun`.
+
 
 <a id="x1"></a>
 ## X1 · Доверенный launcher

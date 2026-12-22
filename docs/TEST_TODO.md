@@ -1768,6 +1768,22 @@ Core `7e6dabf62605fd62a606d517ed08d7077ec08c4f` с локальным typed pref
 
 HB `23507614c5ead05ee21667b907690d5034db3792` с локальным разделением чтения фактов, H/HP Release net11.0, SDK 11.0.101 без RID/legacy fixtures. Проверить совпадающие known pins bridge/CoreLib/process image, изменённый digest, отказ на bad SHA до PE metadata, изменение длины после её чтения, отмену и отказ на redirected image. Для managed образов сверить MVID и assembly version в том же открытом файле. Protected deployment и lease проходят исходную независимую проверку. Для live приёмки нужен approved комплект владельца deployment; локальные H/HP build digests закреплены в handoff. Native/Race NotRun.
 
+### QA · повтор A2, SEM1 и SEM2 на current Core HEAD · Core 1904b25ecfa66e7aae663a3965b7d3a83899f65f
+
+Проверены текущие файлы на HEAD `1904b25ecfa66e7aae663a3965b7d3a83899f65f`; рабочая копия чистая до этой записи. `dotnet build tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore --disable-build-servers -m:1 -p:NoWarn=1591 -p:UseSharedCompilation=false -p:EnableSourceLink=false -p:EnableSourceControlManagerQueries=false -p:DebugType=none -v:minimal` — PASS, 0 warnings, 0 errors, 8.29 s.
+
+`dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-build --no-restore -- --ram-straight-projection` — PASS, exit 0. Повторно подтверждены full-BIR dedicated materializer/replay, generated Project 58–1015 operations и 1023/overflow refusals, malformed verifier, exact verifier collection limits, aliased backing-pool refusals с distinct-pool positive control и `SearchExhausted`. Это не закрывает ровно 16384 valid connected transfers и positive folded route/materializer; согласованный producer witness нужен от Core Architecture QA.
+
+`dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:UseSharedCompilation=false -p:EnableSourceLink=false -p:NoWarn=1591 -- --sem1-conditional-helpers` — PASS, exit 0, транзитивная сборка вывела nullable/analyzer warnings. `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-build --no-restore -- --packed-helper-alias` — PASS, exit 0. Поддерживаемые for/while, alias/disjoint/grouped memory, effect placements, interpreter/HWIR, reset/replay, source-order and HWIR-mapping assertions сохраняются; полная effect matrix/G5 и отдельный packed-state interpreter consumer остаются NotRun/EvidenceUnavailable.
+
+`dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-build --no-restore -- --sem2-historical` — PASS, exit 0 для historical writer typed v2 `sem2-2304b5c` и typed v3 `sem2-df4edbc`, с сохранёнными exact synthetic source/metadata/BIR/boundary pins. Production snapshot-bound archive с исходной provenance всё ещё отсутствует: EvidenceUnavailable, владелец Core QA/Retention. Полный suite не запускался; WinUI не читался, не строился и не запускался.
+
+Рабочая матрица продолжения: A2 exact connected Project 16384 transfers и positive folded route — NotRun, нужен согласованный producer witness (Core Architecture QA); SEM1 полный effect-order matrix/G5 и packed-state interpreter consumer — NotRun, доступные for/while, alias, effects, interpreter/HWIR и packed alias наборы уже PASS, нужен поддерживаемый consumer boundary (Core Frontend/Semantics QA); SEM2 authentic production archive replay — EvidenceUnavailable, нужны source/metadata-pinned writer fixtures (Core QA/Retention); U3 exact reconciliation, one-shot claim/Retain, race and pinned open — Blocked, нужен approved SDK с `ReconcilePhysicalVariant`, HB authority/pins/deployment и UIv2 save seam (Studio Host/UIv2 + HB); A3 synthetic consumer pins/bounds/cancel — PASS, production producer witness и channel-bearing HWIR остаются NotRun (Core producer/Studio consumer owners).
+
+Вызваны субагенты с отдельными границами: SEM1 сверил `Sem1ConditionalHelperChecks.cs` и `PackedHelperAliasChecks.cs` и не добавлял дубль; U3 обнаружил, что `CWINT09.Publishing` не является U3 seam и что доступные CandidatePublicationBoundary/WorkspaceReload smoke не имеют approved reconciliation boundary; A3 сверил текущий ChannelIntent consumer smoke (Studio HEAD `98cb4112acf0f60e56c6895657e1110002852f53`) и не добавлял дубль синтетических bounds/pin/cancel тестов. Причины и владельцы приведены в матрице выше. Синтетический consumer input не засчитывается как production witness.
+
+Полный HEAD перед записью: Core `1904b25ecfa66e7aae663a3965b7d3a83899f65f`; Studio `98cb4112acf0f60e56c6895657e1110002852f53`. Фактический Core `git status --short`: `M docs/TEST_TODO.md`, `M docs/roadmap/QualificationTrustPlan/01-ui-v2.md`, `M docs/roadmap/RepairPlan/01-capture.md`, `M docs/roadmap/RepairPlan/04-host.md`, `M docs/roadmap/RepairPlan/handoff-core-hb.md`, `M docs/roadmap/RepairPlan/handoff-studio.md`. Фактический Studio status: `M src/CircuitWeave.Studio.UIv2/Application/StudioRoot.cs`, `M src/CircuitWeave.Studio.UIv2/Import/CSharpHlsBuildCoordinator.cs`, `M src/CircuitWeave.Studio.UIv2/Import/HardwareSourceExportDialog.cs`, `M src/CircuitWeave.Studio.UIv2/Settings/QualificationReadiness.cs`; эти параллельные правки сохранены. HB repo path недоступен в текущем workspace, поэтому его HEAD/status здесь не подтверждены. WinUI не читался, не собирался и не запускался.
+
 ### 2026-12-22 · X1/H1 · LocalCompilerHost Windows lifetime · NotRun
 
 HB `23507614c5ead05ee21667b907690d5034db3792` плюс LocalCompilerHost/CscCaptureHost, H/HP Release net11.0 SDK 11.0.101 без RID/legacy fixtures. Использовать явно разрешённые AppContainer SID и ACL, выделенный пустой TEMP, canonical fixed-volume root, exact dotnet/SDK csc/supporting pins из доверенного host и bounded прямые Csc args. Проверить тот же invocation, attempt, digest и generation при completion; чужой host, повторное потребление, revoke до и после начала, deadline при задержанном callback, отмена до resume, child descendants, job assignment failure, подмена/рост файла и cleanup failure отказывают до выдачи completion. Сверить PID/creation time и отсутствие чужого shared compiler. Отказ для response files и shared options. Freeze selection после выдачи lease. Финальная привязка MSBuild graph/response/runtime и generated output, WSL containment, read of P2 and atomic workspace CAS остаются в RP31-H/XRU/P. H/HP digest и build flags в handoff. Native/Race NotRun.
@@ -1775,3 +1791,100 @@ HB `23507614c5ead05ee21667b907690d5034db3792` плюс LocalCompilerHost/CscCapt
 ### 2026-12-22 · Qualification & Trust UIv2 v3 · NotRun
 
 UI-RP-01/02/04/23/24. SDK 11.0.101, Release x64 win-x64, без bridge flags. Открыть локальные preference payload v1 и v2, проверить прежний mode и Standard как default для будущего v2. Сохранить v3, закрыть и повторно открыть Settings. Проверить Cancel, Reset, отдельное изменение профиля и appearance, отказ на LegacyStrict + ExtendedLocal, сохранение неизвестной версии при обычном открытии workspace, отказ при alias/duplicate qualification fields. Открыть C# import с explicit mode и ExtendedLocal. Проверить snapshot выбранного профиля в окне и блокировку запуска до compatible v2. LegacyStrict читает старый workspace с historical Unknown. Strict Independent и live readiness проверить отдельными сценариями после подключения провайдеров. Тесты и smoke этого этапа NotRun.
+
+### QualificationTrustPlan 01 · разовый Evidence Profile и readiness · NotRun
+
+UI-RP-02/04/11/21, Studio `98cb4112acf0f60e56c6895657e1110002852f53` плюс финальная правка Import/QualificationReadiness, SDK 11.0.101, Release x64 win-x64 без bridge flags. Открыть C# import с сохранённым режимом; проверить Standard → Extended Local → Strict Independent и отмену выбора. При отсутствии provider ожидается PolicyProviderUnavailable для явного strict Engineering/Qualification, InvalidPolicyRequest для strict Prototype и AppliedRunAuthorityUnavailable для local explicit. Ни один отказ не запускает LegacyStrict или компиляцию. Для LegacyStrict проверить явную пару с Legacy request и сохранение прежнего маршрута. Закрыть окно и проверить сохранённые настройки и новый выбор.
+
+Settings: проверить readiness для Standard, Extended Local и Strict Independent. Сверить scope и timestamp, отличить missing capability/provider от not checked. При удержании операции до 5 секунд проверить timeout, затем доставить поздний ответ. Отдельно отменить, сменить draft, категорию и workspace revision до доставки и начать следующий запрос. Устаревший ответ не меняет UI. Проверка не запускает инструменты, не выдаёт release grant или verdict. Live provider scenarios ждут Core Host и PQ credentials. Tests и native smoke NotRun.
+
+### QualificationTrustPlan 01 · PolicyAttempt binding · NotRun
+
+UIv2 Release x64 win-x64. Выбрать Evidence Profile и завершить chooser при живом ticket. Сопоставить новый UUID с исходным Studio UI revision, ticket, mode и profile. При смене workspace или отмене во время chooser не допускать возвращённый выбор. Повторить явный запрос с той же настройкой и проверить отдельный UUID. Standard/ExtendedLocal без capability и Strict без provider должны вернуть CWHLS2010 до вызова Host, applied=None, publication NotRun. Явная legacy-пара сохраняет прежний маршрут. Проверки NotRun.
+
+### X1/H1–H3 · Local MSBuild IPC v1 · NotRun
+
+HB `dd098dbfb42a4f5a7856999433f9834e7ce163e1` с финальными локальными CscCaptureHost, LocalCompilerHost и LocalMsBuildCompiler. H/HP Release net11.0 SDK 11.0.101 без RID/legacy fixtures, exact DLL pins в handoff. На доверенном Windows project/TFM/RID/configuration с Csc, AppContainer и раздельными TEMP, response/generated/capture roots подтвердить связку MSBuild PID/creation → probe PID/creation/live Job → тот же selected SDK csc. Проверить чужой процесс того же пользователя, подмену probe, повторный запрос, разрыв до и после compiler result, отмену/expiry и неподтверждённое завершение дерева. Проверить исходный response до 2 МиБ, лишние direct argv, вложенный response, изменение bytes, свежий generated root, empty receipt и failed compile без receipt. Сравнить ordered source/reference/analyzer и SDK closure отдельными H2/H3 входами, включая повтор unchanged Actual8080. Live ExpectedContext и CAS требуются до writer, ни одна ошибка не выдаёт claim. Native/Race NotRun.
+
+### QualificationTrustPlan 01 · Verification policy by attempt · NotRun
+
+UIv2 Release x64 win-x64. Send explicit Standard/ExtendedLocal without capability and StrictIndependent without provider. After closing Import, open Verification for the same workspace. Match attempt UUID and original revision with the refusal; check requested mode/profile, applied None, compilation/qualification NotRun, and the missing prerequisites. A repeat refusal should replace the displayed latest attempt and show its own UUID. Switch workspace/root or cancel/supersede the chooser before delivery; do not attach the refusal to the new workspace. Reopen an older publication and inspect Unknown for unconfirmed policy/outcomes, including a publication with merely captured applied-run bytes. Check that the ordinary Verification report and traceability views remain available. NotRun.
+
+### H2/H3 · Local ordered Csc inputs и private import log · NotRun
+
+H/HP Release net11.0, SDK 11.0.101 без RID/legacy fixtures. На той же Local lease включить private import log для trusted project. Сверить scope, embedded import graph и exact response с упорядоченными source/reference/analyzer inputs, bytes (включая encoding), SHA, generated inventory и ref pack. Проверить unsupported options, alias, дубли, replacement/cancellation, missing/oversize log и mismatch snapshot/symbol. Допуск exact/reuse закрыт до полного сравнения. Проверить, что log не входит в workspace publishing. Native/Race NotRun.
+
+### QualificationTrustPlan 01 · Verification local durable history · NotRun
+
+Record two explicit refused attempts from an admitted workspace, restart Studio, reopen exact project ID and local publication path, and compare UUID/revision/mode/profile/outcomes/reason for each entry. Repeat with a different workspace, concurrent append, a failed write, malformed/oversize entry, stale read after navigation, and orphan temporary file. The old entries remain immutable. A preflight refusal has no implementation or evidence reference. Positive Host execution, implementation-bound evidence navigation and independent verdict history require a separate exact admitted record. UI, Native/Race and tests NotRun.
+
+### QualificationTrustPlan 01 · authenticated scalar publication history · NotRun
+
+Use the scalar import route with live publication claim. Match the Verification history UUID to the authenticated Host claim and the HWIR/RTL ID and SHA-256 to the accepted manifest. Reopen that publication and open the two exact artifacts from history. With a different manifest or stale workspace, leave links unavailable. Preserve existing v1 refused entries. Old receipts missing the claim UUID leave no successful history row. No applied policy or qualification is inferred from a CandidateOnly publication. UI/Native/Race NotRun.
+
+### H2/H3 · local import replay and ordered snapshot reader · NotRun
+
+На одной Windows Local lease сохранить private binlog и DeclaredInputs; статически сравнить import projection и SDK selection, исходный response SHA и affected root. Проверить raw SHA mismatch, truncation/oversize/decompression limit, неверный project context, перестановку source/reference, replacement bytes, snapshot/symbol mismatch, отказ на generated/project-reference snapshots. Для положительного flat scalar входа ожидается InputsMatched, closure Incomplete и publication NotRun. Exact closure и production admission требуют связи с Host output той же попытки. C/HG Release net11.0 SDK 11.0.101 без RID/bridge flags. Native/Race NotRun.
+
+### QualificationTrustPlan 01 · provider references in local Settings · NotRun
+
+Open nested settings v1 and migrate with empty provider references. Save nested v2, change evidence profile and reopen, compare every ID; Cancel discards and Reset clears references. Verify refusal for paths, endpoint URLs, duplicates, unknown members and overlong IDs, and preservation of later versions. Compare unset references with present but unresolved references in readiness. Workspace import cannot set these IDs; configured IDs cannot activate strict or grant authority. Verify protected resolution after Host/deployment configuration is supplied.
+
+### H2/H3 · Local attempt envelope join · NotRun
+
+Одна Local Windows attempt, Core 1904b25ecfa66e7aae663a3965b7d3a83899f65f и HB a6d356085bf8f62153d5804f9fc2584c02b53d5d с локальными изменениями из handoff. Запустить HG projection с binlog pin Host Completion, затем EncodeObservation с projection SHA и exact flat scalar logical paths, передать Core CLI с отдельно закреплённым SHA envelope. Ожидается InputsMatched/Incomplete для той же попытки. Отдельно заменить projection другой попыткой, raw binlog pin/length, project root, SDK/TFM/configuration, snapshot/symbol или переставить declared inputs. Проверить отказ на RID, неподдерживаемые analyzer inputs и duplicate/oversized JSON. Writer/CAS не вызываются. Native/Race NotRun.
+
+### QualificationTrustPlan 01 · Verification history cursor · NotRun
+
+Record more than 64 refused or authenticated attempts, including equal observation ticks with distinct UUIDs. Navigate older pages and return to latest. Check no missing or duplicate rows across page boundaries and append a new attempt while on an older page. Change workspace during a read and verify no stale history is shown. Evidence opening retains same manifest and artifact SHA requirements.
+
+### QualificationTrustPlan 01 · Verification scalar provenance · NotRun
+
+Admit a scalar publication with a confirmed claim and approved producer image/source pins. Match one history v3 row against the original claim, admitted root, request, snapshot, producer pins and raw receipt digest. Verify both exact artifact links and refusal of a link that instead targets another root in the same manifest. Reopen older v1/v2 history and verify browsing remains available. No applied policy or verdict should be derived from this provenance. NotRun.
+
+### H2/H3 · Host → HG → Core, embedded imports · NotRun
+
+Windows Host-owned scope, pinned HG/Core/dotnet and dependencies, production flat snapshot with exact SymbolDigest и private AppContainer roots. Выполнить один RunAndVerifyAsync и сверить IDs, raw binlog pin, positive import paths и SHA raw embedded bytes, response, ordered input bytes и Core projection. Проверить отмену/expiry между детьми, failed child/drain, archive duplicate/missing/oversize и чужой projection. При отсутствии resolver/runtime, assets/lock или final Analyzer lineage exact closure/reuse остаются закрыты. SDK 11.0.101 Release net11.0, H/HP/HG/C без RID. Writer/CAS не вызываются. Native/Race NotRun.
+
+### QualificationTrustPlan 01 · Verification journal replay and partial read · NotRun
+
+Deliver the same authenticated scalar claim twice to the same workspace with two observed timestamps, including concurrent Studio windows in one Windows session. Expect one original row and unchanged evidence. A contradictory row for the same attempt is refused. Place one damaged row between valid records, then repeat with all 32 rows of a page damaged. Valid rows stay visible, unavailable count is shown and Older still advances. Confirm no writes during browsing, no links for unreadable rows and no result after workspace retirement. Tests/Native/Race NotRun.
+
+### QualificationTrustPlan 01 · UI-RP-08 · deployment manifest inspection · NotRun
+
+Choose a bounded local JSON object through Qualification & Trust and compare SHA-256 against its raw bytes, including whitespace. Reject repeated members, invalid JSON, a non-object root, over 1 MiB, depth over 32, a linked or unreadable file and content length drift. Switch category, edit draft or close Settings while inspection is pending; no previous completion appears in the new scope. Timeout at 5 s; preserve the saved opaque manifest reference and show approval NotChecked. No signing, trust activation, compile or provider call. UI/Native/Race and tests NotRun.
+
+### QualificationTrustPlan 01 · UI-RP-05/06/07/20 · public certificate preview · NotRun
+
+Choose CA, client, server and no-EKU public DER .cer files and compare the reported SHA-256, UTC validity dates, CA constraints and explicit EKU flags. Refuse PFX/PEM renamed to .cer, concatenated/trailing bytes, inaccessible or linked files, and sizes over 64 KiB. Change draft or navigate while reading and check no stale result. The preview leaves trust/credentials unchanged and reports chain/revocation NotChecked. UI/Native/Race and tests NotRun.
+
+### H2/H3 · Actual8080 final Csc analyzers и restore input pins · NotRun
+
+Путь и проект/assets SHA в записи Actual8080 preflight. Проверить одну новую Local попытку с актуальными runtime/SDK pins и private AppContainer scope; сверить Csc task identity, порядок всех фактических Analyzer items и bytes/SHA тех же /analyzer args, отсутствие события не интерпретировать как пустой список. Отдельно проверить drift assets/lock path, digest, resolver SDK path и MVID совпавшего loaded image, missing asset property и failed task. Historical 10 Analyzer rows используются только для сравнения. Полный resolver/runtime coverage и generator snapshot admission обязательны до end-to-end verdict. H/HP/HG/C SDK 11.0.101 Release net11.0, flags и refs в handoff. Native/Race NotRun.
+
+### QualificationTrustPlan 01 · Verification scheduled candidate history · NotRun
+
+Complete scheduled HWIR-only and scheduled HWIR+RTL import with original authenticated publication claim. Match history v4 UUID, manifest, and implementation SHA to the accepted transition result. Confirm the HWIR-only row links only HWIR and the RTL row links both artifacts. A missing claim, mismatched response or rejected workspace yields no scheduled history entry. Reopen exact admitted files to check evidence links and reject changed implementation/artifact digests. Applied policy and qualification remain Unknown. Tests/UI/Native/Race NotRun.
+
+### QualificationTrustPlan 01 · Verification packed history · NotRun
+
+Import a packed candidate with a live authenticated claim. Match the journal UUID and revision to the original claim, and the HWIR/RTL IDs and digests to the admitted packed catalog. Reopen exact bytes and verify both links; a different catalog, manifest, missing claim or rejected delivery must not supply a link or new history row. Existing v1–v4 entries remain readable. Applied policy and qualification remain Unknown. Tests/UI/Native/Race NotRun.
+
+### QualificationTrustPlan 01 · Verification transition provenance links · NotRun
+
+Admit a scheduled and a packed publication with authenticated claim. Compare the transition-provenance artifact digest in each journal row to the admitted manifest. Reopen exact publication bytes and inspect the provenance link. Verify no link against a stale or different manifest or a mismatched implementation. Replay an old v4/v5 attempt and retain its original row. Tests/Native/Race NotRun.
+
+### QualificationTrustPlan 01 · Verification provenance text preview · NotRun
+
+Open a pinned transition-provenance link from a scheduled/packed attempt. Verify it displays bounded read-only UTF-8 rather than metadata alone, with same ID/SHA/length at read time. Change bytes or revision before read completes; verify the preview refuses or discards the result. Include invalid UTF-8, text above the existing 256 KiB preview limit, and a provenance file with no declared digest. No outcome or trust is inferred from viewing the text. Tests/UI smoke NotRun.
+
+### QualificationTrustPlan 01 · Verification Host response binding · NotRun
+
+Record authenticated scheduled and packed candidates and compare journal request/response SHA-256 with the authenticated claim. Reopen a scheduled publication with matching manifest but a different result binding and check that its history artifact links are unavailable. Replay the same attempt against an older v6/v7 record without Host pins, then against a new record with conflicting pins. The former preserves the original and the latter is refused. Tests NotRun.
+
+### 2026-12-23 H2/H3 Local attempt v2 · NotRun
+Core 1904b25ecfa66e7aae663a3965b7d3a83899f65f и HB a365bf100a5ef5a2dbde2140506964b81464cdfd + local edits. DLL SHA и flags в handoff-core-hb за 23 декабря. Windows private AppContainer/Job, SDK 11.0.101, Actual8080 standalone fresh request. Сравнить final 10 vs early 2 Analyzer rows, ordered additional/config/embedded, пустой и отсутствующий receipt, extra/missing generated file, hint/type, подмену project SHA, runtime MVID/SHA, assets/lock без pin, отмену до HG/Core drain. Ожидается отказ при расхождении, неизвестные loads оставляют Incomplete. При совпадении InputsMatched, publication NotRun. Проверить чтение v1 и отказ applied-run. Native/Race NotRun.
+
+### QualificationTrustPlan 01 · Verification backend failure history · NotRun
+
+Trigger a legacy C# HLS backend failure whose bounded diagnostic matches the expected snapshot. Reopen the same admitted workspace and match the original invocation, request and snapshot pins, BackendFailed and qualification NotRun. Partial HWIR appears as a diagnostic digest without an artifact link. Repeat an invocation, then try a ReportedOnly snapshot and a stale import owner. Verify one original row and no entries for the latter cases. UI/Native/Race NotRun.

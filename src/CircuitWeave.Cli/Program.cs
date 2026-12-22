@@ -552,6 +552,8 @@ public static class Program
             return CSharpHlsSemanticRequestCommand.Run(args);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "exact-capture-bind")
             return CSharpHlsExactCaptureBindingV1.Run(args);
+        if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "verify-local-capture")
+            return await CSharpHlsCompileService.VerifyLocalCaptureAsync(args).ConfigureAwait(false);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "bind-companion")
             return CSharpHlsCompanionBindCommand.Run(args);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "capture-project")
