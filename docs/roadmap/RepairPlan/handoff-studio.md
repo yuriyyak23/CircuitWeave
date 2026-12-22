@@ -516,3 +516,11 @@ New v6/v7 records preserve the authenticated Host request and response SHA-256 a
 ### QualificationTrustPlan 01 · UI-RP-22 · backend failure history
 
 The existing bounded BackendFailed diagnostic now reaches the local Verification journal (v8) through the current import owner. Requires matched expected snapshot, original nonempty Core invocation, request and snapshot digests, and publication/verification NotRun. Partial HWIR SHA is displayed as a reported diagnostic only. No implementation or artifact access is granted. UIv2 Release x64 win-x64 --no-restore: 158 warnings, zero errors (14.74 s). Tests and Native/Race NotRun. Current Core/HB Local attempt v2 remains diagnostic; live P2 writer and independent verdict remain external.
+
+### 2026-12-23 · Studio UI-RP-22 · history lookup
+
+Implemented / ProductionConnected in VerificationWorkspacePage and PolicyAttemptHistory.Read. Workspace-scoped exact attempt UUID or implementation SHA-256 lookup across pages of the existing local journal. Publication status reflects the stored admitted manifest pin. Evidence navigation retains current admission and artifact pin checks. No schema or capability change. Studio HEAD dab5a04ecb818891a4d88f80351c5e3102bdaabc with local edits. Core HEAD 1904b25ecfa66e7aae663a3965b7d3a83899f65f. BuildConfirmed UIv2 Release Platform=x64 win-x64 --no-restore, default defines, 159 warnings and zero errors. Native/Race/Test NotRun. CrossProjectIntegrated pending live Host applied-run/v2 and independently verified verdict. Readiness agent updated Phase 01.
+
+### Studio · UI-RP-19/22 · historical missing evidence
+
+Implemented / ProductionConnected in VerificationWorkspacePage.PolicyHistoryView from validated local journal records. Studio HEAD 5ae5e50b83405d524ef85abf338d94966c2f3433 plus local page edit. Each saved refusal shares the live refusal prerequisite text. An admitted legacy candidate with unknown qualification displays the absence of a confirmed verdict in that record. No journal version, capability, writer or downgrade change. BuildConfirmed UIv2 Release x64 win-x64 --no-restore, 159 warnings / 0 errors. Tests / Native / Race NotRun. Live applied-run/v2 and independent verdict remain external dependencies.

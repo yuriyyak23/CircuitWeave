@@ -1888,3 +1888,7 @@ Core 1904b25ecfa66e7aae663a3965b7d3a83899f65f и HB a365bf100a5ef5a2dbde21405069
 ### QualificationTrustPlan 01 · Verification backend failure history · NotRun
 
 Trigger a legacy C# HLS backend failure whose bounded diagnostic matches the expected snapshot. Reopen the same admitted workspace and match the original invocation, request and snapshot pins, BackendFailed and qualification NotRun. Partial HWIR appears as a diagnostic digest without an artifact link. Repeat an invocation, then try a ReportedOnly snapshot and a stale import owner. Verify one original row and no entries for the latter cases. UI/Native/Race NotRun.
+
+- 2026-12-23 — Studio UI-RP-22, NotRun (Native/Race). UIv2 Release x64 win-x64. Find older rows by exact attempt UUID and implementation SHA-256, page and clear the filter, and switch workspaces during a search. Expected: only the current workspace and exact identity are displayed. Check publication of admitted rows and NotRun on preflight and backend failures. Mismatched artifact pins prevent opening evidence.
+
+- 2026-12-23 — UI-RP-19/22, NotRun. Reopen Verification and locate saved provider and authority refusals by UUID. Expect distinct missing prerequisites after the live preflight is gone. For an admitted legacy candidate, expect CandidateOnly, Admitted, Unknown qualification and an explicit missing recorded verdict for the selected attempt and implementation.
