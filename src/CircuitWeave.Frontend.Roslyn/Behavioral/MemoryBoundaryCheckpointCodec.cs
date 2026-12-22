@@ -50,7 +50,7 @@ internal static class MemoryBoundaryCheckpointCodec
             token.ThrowIfCancellationRequested();
             if (!bytes.AsSpan().SequenceEqual(canonical))
                 throw new InvalidDataException("Behavioral checkpoint is not in canonical form.");
-            BehavioralFunctionBoundary restored = FromDto(dto);
+            BehavioralFunctionBoundary restored = FromDto(dto, token);
             token.ThrowIfCancellationRequested();
             if (!bytes.AsSpan().SequenceEqual(Encode(restored)))
                 throw new InvalidDataException("Behavioral checkpoint does not reproduce its canonical typed BIR.");
@@ -211,7 +211,7 @@ internal static class MemoryBoundaryCheckpointCodec
             Required(v.TargetId), v.Version, Required(v.SourceVersionId))).ToArray()
     };
 
-    private static BehavioralFunctionBoundary FromDto(BoundaryDto d)
+    private static BehavioralFunctionBoundary FromDto(BoundaryDto d, CancellationToken token)
     {
         BehavioralFunctionBody body = new BehavioralFunctionBody(d.Body.EntryBlock,
             Array.AsReadOnly(d.Body.Blocks.Select(b => new BehavioralFunctionBodyBlock(b.Id,
@@ -236,7 +236,7 @@ internal static class MemoryBoundaryCheckpointCodec
             MemoryTargets = Array.AsReadOnly(d.MemoryTargets.Select(t => new BehavioralMemoryRegionTarget(t.Id,
                 t.BackingRegionId, t.ElementType.ToModel(), t.ElementCount, t.ElementOffset, t.CurrentVersion)
             {
-                InitialElements = t.InitialElements.Select(ParseUlong).ToImmutableArray(), ReadDuringWrite = t.ReadDuringWrite
+                InitialElements = ParseInitialElements(t.InitialElements, token), ReadDuringWrite = t.ReadDuringWrite
             }).ToArray()),
             MemoryAliasProofs = Array.AsReadOnly(d.MemoryAliasProofs.Select(p => new BehavioralMemoryAliasProof(
                 p.LeftTargetId, p.RightTargetId, p.Disposition)).ToArray()),
@@ -262,6 +262,19 @@ internal static class MemoryBoundaryCheckpointCodec
     }
 
     private static string Required(string? value) => value ?? throw new InvalidDataException("Behavioral checkpoint contains a null required string.");
+    private static ImmutableArray<ulong> ParseInitialElements(string[] words, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var result = ImmutableArray.CreateBuilder<ulong>(words.Length);
+        for (int i = 0; i < words.Length; i++)
+        {
+            if ((i & 511) == 0) token.ThrowIfCancellationRequested();
+            result.Add(ParseUlong(words[i]));
+        }
+        token.ThrowIfCancellationRequested();
+        return result.MoveToImmutable();
+    }
+
     private static ulong ParseUlong(string value) => value.Length == 16 && ulong.TryParse(value,
         System.Globalization.NumberStyles.AllowHexSpecifier, System.Globalization.CultureInfo.InvariantCulture, out ulong parsed)
         ? parsed : throw new InvalidDataException("Behavioral checkpoint contains an invalid 64-bit memory word.");

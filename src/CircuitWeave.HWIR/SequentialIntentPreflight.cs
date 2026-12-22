@@ -324,6 +324,7 @@ public sealed class HwSequentialIntentPreflight
                 HwPortContract? ready = module.Ports.FirstOrDefault(p => p.Name == b.ReadyPort);
                 HwPortContract? payload = module.Ports.FirstOrDefault(p => p.Name == b.PayloadPort);
                 if (channel.Valid != b.ValidPort || channel.Ready != b.ReadyPort ||
+                    b.PayloadPort == b.ValidPort || b.PayloadPort == b.ReadyPort ||
                     channel.ClockDomain != clock.ClockPort ||
                     valid?.Type != new HwBitVectorType(1) ||
                     ready?.Type != new HwBitVectorType(1) ||

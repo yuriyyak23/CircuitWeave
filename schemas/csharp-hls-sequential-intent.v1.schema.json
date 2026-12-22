@@ -1,0 +1,245 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitweave.dev/schemas/csharp-hls-sequential-intent.v1.schema.json",
+  "description": "Proposed A3 declaration. Consumers enforce exact-byte pins, 256 KiB UTF-8, depth 8, 1024 UTF-8 bytes per identifier, strict member uniqueness and HWIR cross-checks.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "canonicalHwirSha256",
+    "goldenSourceSha256",
+    "clocks",
+    "memories",
+    "channels",
+    "cpu"
+  ],
+  "properties": {
+    "version": {
+      "const": "cw-sequential-intent/v1"
+    },
+    "canonicalHwirSha256": {
+      "description": "Domain-separated HWIR identity: SHA-256 of UTF-8 CircuitWeave/HWIR/canonical/v1 followed by LF and the exact canonical HWIR bytes. The separately admitted file SHA-256 hashes only the bytes.",
+      "$ref": "#/$defs/sha256"
+    },
+    "goldenSourceSha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "clocks": {
+      "type": "array",
+      "maxItems": 512,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "moduleId",
+          "clockPort",
+          "edge",
+          "reset",
+          "enablePort",
+          "stallPort"
+        ],
+        "properties": {
+          "moduleId": {
+            "$ref": "#/$defs/id"
+          },
+          "clockPort": {
+            "$ref": "#/$defs/id"
+          },
+          "edge": {
+            "enum": [
+              "Rising",
+              "Falling"
+            ]
+          },
+          "reset": {
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "signal",
+                  "kind",
+                  "polarity",
+                  "value"
+                ],
+                "properties": {
+                  "signal": {
+                    "$ref": "#/$defs/id"
+                  },
+                  "kind": {
+                    "enum": [
+                      "Synchronous",
+                      "Asynchronous"
+                    ]
+                  },
+                  "polarity": {
+                    "enum": [
+                      "ActiveHigh",
+                      "ActiveLow"
+                    ]
+                  },
+                  "value": {
+                    "type": "string"
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "enablePort": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/id"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "stallPort": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/id"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "memories": {
+      "type": "array",
+      "maxItems": 512,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "moduleId",
+          "memoryNodeId",
+          "readAddressPort",
+          "readDataPort",
+          "readEnablePort",
+          "writeAddressPort",
+          "writeDataPort",
+          "writeEnablePort"
+        ],
+        "properties": {
+          "moduleId": {
+            "$ref": "#/$defs/id"
+          },
+          "memoryNodeId": {
+            "$ref": "#/$defs/id"
+          },
+          "readAddressPort": {
+            "$ref": "#/$defs/id"
+          },
+          "readDataPort": {
+            "$ref": "#/$defs/id"
+          },
+          "readEnablePort": {
+            "$ref": "#/$defs/id"
+          },
+          "writeAddressPort": {
+            "$ref": "#/$defs/id"
+          },
+          "writeDataPort": {
+            "$ref": "#/$defs/id"
+          },
+          "writeEnablePort": {
+            "$ref": "#/$defs/id"
+          }
+        }
+      }
+    },
+    "channels": {
+      "type": "array",
+      "maxItems": 512,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "moduleId",
+          "channelNodeId",
+          "payloadPort",
+          "validPort",
+          "readyPort",
+          "holdPayloadWhileStalled"
+        ],
+        "properties": {
+          "moduleId": {
+            "$ref": "#/$defs/id"
+          },
+          "channelNodeId": {
+            "$ref": "#/$defs/id"
+          },
+          "payloadPort": {
+            "$ref": "#/$defs/id"
+          },
+          "validPort": {
+            "$ref": "#/$defs/id"
+          },
+          "readyPort": {
+            "$ref": "#/$defs/id"
+          },
+          "holdPayloadWhileStalled": {
+            "const": true
+          }
+        }
+      }
+    },
+    "cpu": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "smtContexts",
+            "typedLanes",
+            "hardPinnedLane",
+            "rank4Disposition",
+            "storeReplayStatus",
+            "trapRetireStatus"
+          ],
+          "properties": {
+            "smtContexts": {
+              "const": 4
+            },
+            "typedLanes": {
+              "const": 8
+            },
+            "hardPinnedLane": {
+              "const": 6
+            },
+            "rank4Disposition": {
+              "const": "unresolved"
+            },
+            "storeReplayStatus": {
+              "const": "unqualified"
+            },
+            "trapRetireStatus": {
+              "const": "unqualified"
+            }
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}

@@ -277,6 +277,13 @@ public sealed class HardwareIrStructuralPreflight
                     case HwChannelNode channel:
                         HasSignal(channel.Id, channel.Valid);
                         HasSignal(channel.Id, channel.Ready);
+                        HwBitVectorType controlType = new(1);
+                        if (channel.Valid == channel.Ready || channel.Valid == channel.Id || channel.Ready == channel.Id ||
+                            channel.Valid is { } valid && symbols.TryGetValue(valid, out HwBitVectorType? validType) &&
+                            validType != controlType ||
+                            channel.Ready is { } ready && symbols.TryGetValue(ready, out HwBitVectorType? readyType) &&
+                            readyType != controlType)
+                            Error("HWI0107", $"Channel '{channel.Id}' requires distinct unsigned one-bit valid and ready signals.");
                         if (string.IsNullOrWhiteSpace(channel.ClockDomain))
                             Error("HWI0107", $"Channel '{channel.Id}' has no clock domain.");
                         break;

@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitweave.dev/schemas/csharp-hls-channel-intent.v1.schema.json",
+  "description": "Proposed A3 declaration. Consumers enforce exact-byte pins, 256 KiB UTF-8, depth 8, 1024 UTF-8 bytes per identifier, strict member uniqueness and HWIR cross-checks.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "canonicalHwirSha256",
+    "sequentialIntentSha256",
+    "channels"
+  ],
+  "properties": {
+    "schema": {
+      "const": "circuitweave.csharp-hls-channel-intent/v1"
+    },
+    "canonicalHwirSha256": {
+      "description": "Domain-separated HWIR identity: SHA-256 of UTF-8 CircuitWeave/HWIR/canonical/v1 followed by LF and the exact canonical HWIR bytes. The separately admitted file SHA-256 hashes only the bytes.",
+      "$ref": "#/$defs/sha256"
+    },
+    "sequentialIntentSha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "channels": {
+      "type": "array",
+      "maxItems": 512,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "moduleId",
+          "channelNodeId",
+          "payloadPort",
+          "validPort",
+          "readyPort",
+          "holdPayloadWhileStalled",
+          "clockPort",
+          "protocol"
+        ],
+        "properties": {
+          "moduleId": {
+            "$ref": "#/$defs/id"
+          },
+          "channelNodeId": {
+            "$ref": "#/$defs/id"
+          },
+          "payloadPort": {
+            "$ref": "#/$defs/id"
+          },
+          "validPort": {
+            "$ref": "#/$defs/id"
+          },
+          "readyPort": {
+            "$ref": "#/$defs/id"
+          },
+          "holdPayloadWhileStalled": {
+            "const": true
+          },
+          "clockPort": {
+            "$ref": "#/$defs/id"
+          },
+          "protocol": {
+            "const": "ready-valid"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}

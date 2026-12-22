@@ -3,10 +3,30 @@
 <a id="r1"></a>
 ## R1 · Retained checkpoint и live lease
 
+[Очередь, пункт 5](../RepaiePlanErrorsTask/README.md)
+
+**Риск или наблюдаемый сбой.** GC или другой writer может вытеснить retained root во время чтения или после restart.
+
+**Исправление.** Core/HB сверяют адрес, owner и поколение ledger под AuthorityLock, удерживают lease через использование root. При неизвестном результате перепроверяют исходную запись.
+
+**Критерий закрытия.** Зафиксировать ledger до и после конкуренции, restart и GC. Живой root достижим, истёкший lease исключает выдачу. Требуется G1 для protected пути.
+
+### Текущее состояние R1
+
 `CompilerStageStore.Open/Retain/Collect` и `PersistentHardwareMemoryStages` обеспечивают локальное удержание, а HB исполняет retained callback под `AuthorityLock` после проверки ownership и адреса. Неизвестная публикация корня сверяется одним bounded readback по исходным generation, ledger digest и closure без повторного Advance. Отмена, отсутствующий корень и повреждение дают различимые отказы. Защищённая цепочка ждёт approved SDK, живую workspace authority и G4 для синхронизации, restart/GC и competing writers. Native/Race — `NotRun`.
 
 <a id="r2"></a>
 ## R2 · Публикация resumed result
+
+[Очередь, пункт 5](../RepaiePlanErrorsTask/README.md)
+
+**Риск или наблюдаемый сбой.** После reopen результат может ссылаться на сменившийся root или просроченную аренду.
+
+**Исправление.** Core/HB принимают exact receipt X2, сверяют неизвестный Advance до Release, повторно проверяют срок аренды и отмену при выдаче resumed result.
+
+**Критерий закрытия.** Связать retained identity, receipt и подтверждённое поколение публикации. При неопределённом исходе передать исходную попытку в U3.
+
+### Текущее состояние R2
 
 `ResumeApprovedAsync` → `ReopenCoreAsync` проверяет input identity, retention и живой lease. Core сверяет неизвестный Advance до Release, который сам может продвинуть ledger. Перед выдачей receipt проверяются отмена и срок последней аренды после Release. Подключение к штатной публикации resumed result ждёт точный typed результат X2 и G4. Неизвестный исход удерживает исходную попытку для сверки в текущей сессии, без повторного CAS. Для допуска нужны точный receipt, live lease и одноразовый claim. Удержание исходной физической попытки и допуск UI описаны в [U3](05-workspace.md#u3).
 

@@ -31,6 +31,7 @@ public sealed record CSharpHlsCompileResponse(CompilerOutcome Outcome, string? P
 {
     // Transport-only. Populated exclusively by the successful publication transaction.
     internal string? CommittedManifestSha256 { get; init; }
+    internal CSharpHlsAppliedRunV1.CommittedPins? AppliedRunPins { get; init; }
     internal (Guid Id, string? Predecessor)? UnconfirmedAttempt { get; init; }
     /// <summary>Present only for an admitted scalar-stage-v2 request reaching variant execution.</summary>
     [System.Text.Json.Serialization.JsonIgnore]

@@ -357,7 +357,39 @@ internal static class RamVariantPipelineChecks
         if (exhausted.Outcome != ModuloScheduleOutcome.SearchExhausted || exhausted.Attempts != 1 ||
             exhausted.Certificate is not null)
             throw new InvalidOperationException("A one-attempt modulo search did not preserve SearchExhausted.");
+        Type modulo = typeof(ModuloScheduling);
+        MethodInfo enabled = modulo.GetMethod("ScheduleEnabledModulo", BindingFlags.Static | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("Enabled modulo scheduler entry point is missing.");
+        foreach (ScheduleDependence malformed in new[]
+        {
+            new ScheduleDependence("source", "source", 2, 1, (ScheduleDependenceKind)99),
+            new ScheduleDependence("source", "target", 0, 0, ScheduleDependenceKind.EffectOrder),
+            new ScheduleDependence("source", "source", 2, 1, ScheduleDependenceKind.Value),
+            new ScheduleDependence("missing", "source", 2, 1, ScheduleDependenceKind.Control)
+        })
+        {
+            ScheduleProblemInput malformedProblem = new("clk", 0, 1,
+                [new("source", 1, null, true, null, 0), new("target", 0, null, true, null, 0)], [malformed], []);
+            var malformedAssignments = malformedProblem.Operations
+                .Select(operation => new ScheduleAssignment(operation.Id, 0, null, null)).ToImmutableArray();
+            var malformedCertificate = new ScheduleCertificate(
+                ScheduleCertificateVerifier.ComputeEnabledCyclesDigest(malformedProblem, new Dictionary<string, ResourceDescriptor>()),
+                malformedAssignments);
+            ScheduleCertificateCheck malformedCheck = ScheduleCertificateVerifier.VerifyEnabledModuloCycles(
+                malformedProblem, malformedCertificate, new Dictionary<string, ResourceDescriptor>());
+            if (malformedCheck.Feasible || string.IsNullOrWhiteSpace(malformedCheck.Refusal))
+                throw new InvalidOperationException($"Enabled-modulo verifier accepted malformed dependence {malformed.Kind}.");
+            try
+            {
+                enabled.Invoke(null, [malformedProblem, new Dictionary<string, ResourceDescriptor>(), malformedAssignments,
+                    CancellationToken.None]);
+                throw new InvalidOperationException($"Enabled scheduler converted malformed {malformed.Kind} dependence into a schedule bound.");
+            }
+            catch (TargetInvocationException error) when (error.InnerException is InvalidDataException refusal &&
+                refusal.Message == "Invalid recurrence dependence.") { }
+        }
         Console.WriteLine("A2 enabled-modulo verifier limits 1024/1025 operations and 16384/16385 dependences PASS");
+        Console.WriteLine("A2 malformed modulo kind/effect/value/identity refusals PASS");
         Console.WriteLine("A2 modulo search budget preserves SearchExhausted PASS");
     }
 
@@ -382,6 +414,9 @@ internal static class RamVariantPipelineChecks
                     }
                 }
                 """;
+            if (statements == 4)
+                generatedSource = generatedSource.Replace("byte result = 0;", "byte result = 0; byte seed = state[0];", StringComparison.Ordinal)
+                    .Replace("result + state[address] + data[address]", "result + state[address] + data[address] + seed", StringComparison.Ordinal);
             (int operations, int transfers, bool projectionAccepted) = Probe(generatedSource, statements == 4);
             if (statements <= 125 && (operations <= 0 || !projectionAccepted) ||
                 statements == 126 && (operations != 1023 || projectionAccepted) ||
@@ -549,7 +584,10 @@ internal static class RamVariantPipelineChecks
                 catch (TargetInvocationException error) when (error.InnerException is InvalidDataException refusal &&
                         refusal.Message == "Writeback certificate differs from the selected BIR allocation and placement.") { }
                 if (checkMaterializer)
+                {
+                    Console.WriteLine("A2 fusion branch eligibility=" + string.Join("/", state.GetPhaseBranches().Select(branch => branch.HeaderFusionEligible)));
                     CheckPublicWriteback(request, inputs, bytes);
+                }
             }
             catch (TargetInvocationException error) when (error.InnerException?.GetType().Name == "RamWritebackProfileLimitException" &&
                 error.InnerException.Message == "Full BIR writeback exceeds the periodic operation bound.")

@@ -196,6 +196,19 @@ internal static class RoslynMemoryAccessAnalysisChecks
             "Bounded for-loop helper probe did not preserve the exact extent.");
         Require(Probe("int i = 0; while (i < 4) { var x = memory[i]; i++; }") is (true, 4),
             "Bounded while-loop helper probe did not preserve the exact extent.");
+        foreach (string equivalent in new[]
+        {
+            "int i = 0; while (4 > i) { var x = memory[i]; i++; }",
+            "int i = 0; while (i <= 3) { var x = memory[i]; i++; }",
+            "int i = 0; while (3 >= i) { var x = memory[i]; i++; }",
+            "for (int i = 3; i >= 0; i--) { var x = memory[i]; }"
+        })
+            Require(Probe(equivalent) is (true, 4),
+                "Equivalent comparison polarity or inclusive induction did not preserve its range: " + equivalent);
+        Require(Probe("int i = 0; int end = 4; while (i < end) { var x = memory[i]; i++; }") is (true, 4),
+            "A unique non-ref initializer for the loop limit was not followed.");
+        Require(!Probe("int i = 0; int end = 4; while (i < end) { var x = memory[i]; end++; i++; }").Accepted,
+            "A loop-modified local limit was accepted as an induction bound.");
         Require(Probe("for (int i = 0; i < 4; i++) { if (i == 2) { var x = memory[i]; } }") is (true, 4),
             "Conditional access inside a bounded loop did not retain the loop extent.");
         Require(Probe("int i = 0; while (i < 4) { if ((i & 1) == 0) { var x = memory[i]; } i++; }") is (true, 4),

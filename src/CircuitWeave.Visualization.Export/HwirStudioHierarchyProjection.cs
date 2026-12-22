@@ -28,6 +28,46 @@ public static class HwirStudioHierarchyProjection
             Hierarchy = ProjectValidated(design, token) };
     }
 
+    /// <summary>Prepares source and channel declaration bytes from the same independently
+    /// pinned intent. The caller decides whether to attach the pair to an admitted publication.</summary>
+    public static (byte[] SourceIntent, byte[] ChannelIntent) ProjectDeclaredChannels(
+        HwDesign design, ReadOnlySpan<byte> sourceIntent, string sourceIntentSha256,
+        CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        if (sourceIntent.Length is < 1 or > 256 * 1024)
+            throw Invalid("Invalid source intent size.");
+
+        byte[] source = sourceIntent.ToArray();
+        HwSequentialIntentV1 intent = HwSequentialIntentReader.ReadPinned(source, sourceIntentSha256, design, token);
+        var clocks = intent.Clocks.ToDictionary(clock => clock.ModuleId, clock => clock.ClockPort, StringComparer.Ordinal);
+        var rows = intent.Channels.OrderBy(row => row.ModuleId, StringComparer.Ordinal)
+            .ThenBy(row => row.ChannelNodeId, StringComparer.Ordinal)
+            .Select(row => new
+            {
+                moduleId = row.ModuleId,
+                channelNodeId = row.ChannelNodeId,
+                clockPort = clocks[row.ModuleId],
+                payloadPort = row.PayloadPort,
+                validPort = row.ValidPort,
+                readyPort = row.ReadyPort,
+                protocol = "ready-valid",
+                holdPayloadWhileStalled = row.HoldPayloadWhileStalled
+            }).ToArray();
+        byte[] sidecar = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            schema = "circuitweave.csharp-hls-channel-intent/v1",
+            canonicalHwirSha256 = intent.CanonicalHwirSha256,
+            sequentialIntentSha256 = sourceIntentSha256,
+            channels = rows
+        });
+        if (sidecar.Length > 256 * 1024)
+            throw Invalid("Channel intent exceeds its byte bound.");
+
+        token.ThrowIfCancellationRequested();
+        return (source, sidecar);
+    }
+
     internal static StudioHierarchy ProjectValidated(HwDesign design, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();

@@ -3,6 +3,16 @@
 <a id="h1"></a>
 ## H1 · Утверждённая поставка
 
+[Очередь, пункт 1](../RepaiePlanErrorsTask/README.md)
+
+**Риск или наблюдаемый сбой.** В ExecutionV2 нет доверенной поставки для AttemptId. Локальные хеши могут относиться к другому HEAD.
+
+**Исправление.** HB governance сверяет protected ref, Core/HB commits, manifest, selection, sdkDirectories, invocation, SID и независимые pins ключей. После проверки ACL администратор применяет подписанный комплект через provision-execution-v2.ps1.
+
+**Критерий закрытия.** ReadPolicy и ReadSigners принимают комплект для одного ID. Сохранить digest подписанного deployment и результат проверки. До этого H3, R1 и X2 закрыты.
+
+### Текущее состояние H1
+
 G1 `Blocked`. ExecutionV2 подготовлен для первоначальной установки через `provision-execution-v2.ps1`: проверяются principals/signers, подпись governance, защищённый ref, Core/HB commits и deployment pins manifest, selection, SDK directories и invocation. Установщик записывает deployment и signer pins в HKLM64 и не выдаёт admission. Повторная сверка HKLM64 ExecutionV2 не обнаружила значений политики. Утверждённые inputs для новой попытки не предоставлены. Установка `NotRun`.
 
 Новый локальный комплект `CW-HC-callbacks-v2-9d79fd6/SHA256SUMS` и `Tools/RoslynWitness/CallbacksV2.sha256` содержит шесть pins. По сравнению с `Tools/RoslynWitness/LocalBuild.sha256` изменены `HardwareBridge.CSharpCapture.dll` и `Microsoft.CodeAnalysis.dll`; четыре остальных файла совпадают. Для G1 требуется независимо утвердить весь новый комплект HC, Core/HB и runtime/manifest/selection/invocation pins, подписанный protected deployment, principals, signer pins и ACL. Для G2 отдельно требуется подтверждение callbacks в фактической попытке. Локальный manifest остаётся идентификатором сборки.
@@ -13,6 +23,16 @@ G1 `Blocked`. ExecutionV2 подготовлен для первоначальн
 
 <a id="h2"></a>
 ## H2 · SDK/import closure
+
+[Очередь, пункт 2](../RepaiePlanErrorsTask/README.md)
+
+**Риск или наблюдаемый сбой.** Расположение проекта меняет imports. Внутри Core возникает NU1008. Для standalone изменились 10 analyzer и 176 reference pins.
+
+**Исправление.** HB и Core сверяют standalone root, SDK 11.0.101, ref pack 11.0.1, assets, signed NuGet и порядок Update/Remove. Observer сопоставляет sdkResolutions, runtime images, environment и отрицательные пробы внутри и вне EvaluationContext с kernel events по evaluator key и времени.
+
+**Критерий закрытия.** Приложить evaluation digest и обе трассы без потерь. Каждое обязательное отсутствие подтверждено завершённым Open с соответствующим status. Расхождение с inventory или пропуск события блокирует G2.
+
+### Текущее состояние H2
 
 `SdkImportClosureV1.Verify` пишет diagnostic `sdkImportClosure.evaluationEvidence` v1. HB `CoreHlsCaptureEngineV1.ValidateGraphClosure` и Core `CSharpHlsSdkImportClosureV1Reader.Read` сверяют pinned MSBuild, process/environment, negative probes и SDK resolution по каждому SDK import. Для прежних graph v2 без evidence блока действует прежняя проверка. Граф до 64 МиБ, блок до 65 536 строк и 4096 символов на поле.
 
@@ -34,6 +54,16 @@ G1 остаётся Blocked с пустой машинной политикой.
 
 <a id="h3"></a>
 ## H3 · Csc и генераторы
+
+[Очередь, пункт 3](../RepaiePlanErrorsTask/README.md)
+
+**Риск или наблюдаемый сбой.** Пустой generated output допускает вызов без файлов, пропуск или reuse. События от разных попыток могут иметь одинаковый PID.
+
+**Исправление.** HP связывает reservation, ChildProcessKey, PID/FILETIME, LPAC, Job и TID. Core сверяет response, чтения всех входов, включая generated и dependencies, и полное чтение analyzer до Initialize. Учитывать Enter/Return отдельно от CachedNode, CachedTable и CachedEntry.
+
+**Критерий закрытия.** Нужны подписанный v4, точный digest каждого HC node и независимое подтверждение observer в том же интервале H2. При утрате live Job/TID архив runtime/v3 недостаточен для нового admission.
+
+### Текущее состояние H3
 
 Core `CSharpHlsRequestV2` требует полного покрытия project graph, включая нулевой generator output. `CSharpHlsCompileService.VerifyGeneratorAttestations` вызывает `HasUnconfirmedWithPinnedRequests`; exact Csc binding проходит через `CSharpHlsSdkImportClosureV1Reader.CorrelateCsc` и `CSharpHlsExactCaptureBindingV1.ReviewExecution`. Generator request pins передаются через bind-companion, request-from-capture и produce.
 
@@ -80,3 +110,8 @@ G1 Blocked. В ExecutionV2 нет политики. Для новой попыт
 MSBuild 18.12.4 из SDK 11.0.101 вычислил 7 Compile, 2 Analyzer и 0 AdditionalFiles в исходной папке. Импортируются Core Directory.Build.props и Directory.Packages.props. Изолированный offline restore с отдельным obj завершился NU1008 из-за явной версии Microsoft.Extensions.Logging.Abstractions при включённом CPM. При прежнем расположении ResolveTargetingPackAssets также отказал NETSDK1004 из-за отсутствия assets.
 
 Побайтовая копия проекта и исходников вне дерева Core разрешила зависимости из локального NuGet-кэша. ResolveReferences дал 176 ReferencePath, 10 Analyzer и 7 Compile. Диагностический снимок фиксирует SHA-256 135 файлов из preprocessing, assets, MSBuild и разрешённых входов. Все 7 исходников совпали с историческими pins. Все 186 бинарных зависимостей отличаются. Два analyzer принадлежат SDK, остальные восемь и все 176 references относятся к ref pack. Старый ref pack 11.0.0 отсутствует в проверенных расположениях. Для отдельной попытки требуется утвердить standalone source root, 11.0.101/11.0.1 и сверить closure в той же попытке через SdkImportClosureV1.Verify → ValidateGraphClosure → CSharpHlsSdkImportClosureV1Reader.Read. G2 EvidenceUnavailable для OS probes и target-time Csc. G1/H3/X2 Blocked, Native/Race NotRun.
+
+
+### H1/G1 · повторная сверка комплектности · 22.12.2026
+
+Владелец проверки Core/HB. Сверка 4462 путей показала 51 изменённый SHA-256: 12 файлов в корне EvaluatedProjectGraph и 39 satellites; отсутствующих путей нет. EvaluatedProjectGraph.dll изменился с ba6295ca5bbe7a7dd6b84fec83d28e68e1bc0a766e044f72dbeba2e095066fbc на 859d521bd07f5299dfcbc2adc4d4dcec12871d88976b116847e38169fb41ab07. Это расхождение блокирует H1 для прежнего точного комплекта. Нужен прежний точный комплект либо заново утверждённые manifest и controller plan, согласованные с текущими pins. Issuer выдачу не выполнял. Состояние registry и подписей остаётся как в предыдущей проверке G1. G1 Blocked, H2/H3/X2 Blocked, EvidenceUnavailable, Native/Race NotRun.

@@ -3,10 +3,30 @@
 <a id="a1"></a>
 ## A1 · Календарь
 
+[Очередь, пункт 9](../RepaiePlanErrorsTask/README.md)
+
+**Риск или наблюдаемый сбой.** Новая форма lowering может нарушить зависимости или занять один ресурс дважды.
+
+**Исправление.** Core Orchestration строит календарь по зависимостям, latency, доступности портов и ограничениям ресурсов, проверяет границы до выделения структур.
+
+**Критерий закрытия.** Сохранить календарь и заключение verifier для принятой формы. Для конфликта указать ресурс, цикл и причину отказа до A2.
+
+### Текущее состояние A1
+
 `FunctionalUnitReservation.Calendar` учитывает binding, lanes, порты и occupancy. `ModuloScheduling` классифицирует recurrence и resource bounds отдельно от исчерпания поиска и отказа фиксированной позиции. Новые сочетания требуют проверки legality на точном BIR и resource schema.
 
 <a id="a2"></a>
 ## A2 · Поддерживаемое modulo lowering
+
+[Очередь, пункт 9](../RepaiePlanErrorsTask/README.md)
+
+**Риск или наблюдаемый сбой.** Mixed-use и overlap могут изменить порядок RAM effects между итерациями.
+
+**Исправление.** Core сверяет календарь, verifier и materializer для одной allocation. Проверяет конфликтующие обращения, переходы через период и границы лимитов.
+
+**Критерий закрытия.** Нужны воспроизводимый schedule и replay с теми же state/effects. При неподтверждённой legality отказаться до A3/V3.
+
+### Текущее состояние A2
 
 `ModuloScheduling`, `ScheduleCertificateVerifier` и RAM materializer используют ограниченный профиль. Exact replay связывает BIR, certificate, mapping и HWIR. Календарь проверяет зависимости, iteration distance и resource occupancy. II ограничен 1–1024, до 64 II в диапазоне и 100 000 попыток.
 
@@ -15,8 +35,22 @@ Mixed-use replay, граничные лимиты и общий overlap оста
 <a id="a3"></a>
 ## A3 · Core → Studio export
 
+[Очередь, пункт 10](../RepaiePlanErrorsTask/README.md)
+
+**Риск или наблюдаемый сбой.** Одинаковые имена сигналов в разных instances допускают ошибочную физическую привязку.
+
+**Исправление.** Core export передаёт mapping и clock/reset по InstancePathId, protocol по ModuleId/ChannelNodeId и pins HWIR/intent/export. Studio проверяет целостность ссылок. Поставщик IP подтверждает digest и provenance.
+
+**Критерий закрытия.** Для каждого endpoint есть однозначная связь, домен и протокол. Неполная provenance сохраняет ограничение на квалификацию внешнего IP.
+
+### Текущее состояние A3
+
 `HwirStudioHierarchyProjection.ProjectValidated` экспортирует Graph v2. Прямой Studio-путь `StudioWorkspaceLoader.OpenCoreAsync` → `StudioHierarchyValidator.Validate` проверяет pinned HWIR до показа и admission. Проверяются exact paths, edges и типизированные связи портов. В каждом из максимум 32 clock domains проверяются edge и optional `resetName`, прежде чем UI ограничит показ первыми восемью доменами. Для каждого register проверяются reset signal, kind и polarity. Лимиты — 4096 occurrences, 65 536 bindings/channels суммарно, глубина 128 и segment 1024 байта. Graph v1/v2 чтение сохраняется. Канальный control проверяется структурно. Доказательство stall semantics не заявляется.
 
 Core Orchestration через `ProjectGraph` отклоняет связь внешнего экземпляра с нетипизированным родительским сигналом. Типизированная связь, требующая внешнего контракта, возвращает `ExternalContractUnavailable`. Export собран транзитивно в CLI Release net11.0, SDK 11.0.101, `--no-restore` без bridge flags, 5911 предупреждений и 0 ошибок. Native/race — `NotRun`.
 
 Расширение mapping остаётся `Proposed`. Core Architecture/Export должен передать версию, схему, лимиты, pins canonical HWIR/intent и export, mapping и clock/reset по `InstancePathId`, protocol по `ModuleId/ChannelNodeId`. Core `CanonicalHwirCodec` и `HardwareSemantics` остаются authoritative источниками canonical bytes и семантики. Studio Graph v2 reader production-connected и сверяет HWIR-bound projection. Текущий контракт не предоставляет отдельный external IP identity/digest и authority provenance для независимой проверки. Поставщик IP должен передать эти pins и authority provenance. Stall semantics и provenance остаются `EvidenceUnavailable` до согласованного расширения mapping и независимого решения.
+
+Статическая сверка на 2026-12-22: Core `HwirStudioHierarchyProjection.ProjectValidated` и Studio `StudioHierarchyValidator.Validate` согласованы по exact ordered instance, binding и channel rows. Для внешних binding producer выдаёт `ExternalContractUnavailable`, reader проверяет это состояние и связанные signal/port facts. Channel export несёт valid/ready, clock domain и тип payload, однако текущая HWIR schema не декларирует explicit channel protocol. Loader выполняет валидацию до freeze графа, а UI показывает полученные clock/reset declarations в `ObjectInspectorPanel`. Отдельные external IP identity/digest и authority provenance остаются отсутствующим входом. Это статическая сверка, без runtime evidence и закрытия A3. Build не обновлялся; Native/Race `NotRun`.
+
+A3 structural preflight отклоняет многобитный valid или ready до admission через общий HWIR validator. Graph v2 не менялся. E Release net11.0 SDK 11.0.101, 301 предупреждение, 0 ошибок. Explicit protocol, mapping и external IP provenance открыты. [Передача A3](handoff-core-hb.md).

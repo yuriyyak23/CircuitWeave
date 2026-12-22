@@ -80,6 +80,20 @@ public sealed class StudioSnapshotPublisher(
             authorizeClaim);
     }
 
+    /// <summary>Recheck the host's live publication authority for the exact staged manifest
+    /// under the workspace lock before replacing its pointer. Recovery retains its separate claim.</summary>
+    public Task<TResult> PublishWithResultAsync<TResult>(
+        StudioCompilerPublicationRequest request, string workspaceRoot,
+        Func<StudioPublicationReceipt, IReadOnlyList<StudioArtifactReference>, TResult> prepareResult,
+        CancellationToken cancellationToken, Func<Guid, CancellationToken, Task<bool>> authorizeClaim,
+        Func<Guid, string, CancellationToken, bool> authorizeMove)
+    {
+        ArgumentNullException.ThrowIfNull(authorizeClaim);
+        ArgumentNullException.ThrowIfNull(authorizeMove);
+        return PublishCoreAsync(request, workspaceRoot, prepareResult, cancellationToken, syntheticDemo: false,
+            authorizeClaim, authorizeMove);
+    }
+
     /// <summary>Fixed, source-free Studio interchange example. No caller-supplied design,
     /// journal, backend evidence or promotion can enter this path.</summary>
     public Task<StudioPublicationReceipt> PublishDemoAsync(string workspaceRoot, CancellationToken token = default)
@@ -99,12 +113,13 @@ public sealed class StudioSnapshotPublisher(
     private async Task<TResult> PublishCoreAsync<TResult>(StudioCompilerPublicationRequest request,
         string workspaceRoot, Func<StudioPublicationReceipt, IReadOnlyList<StudioArtifactReference>, TResult> prepareResult,
         CancellationToken cancellationToken, bool syntheticDemo,
-        Func<Guid, CancellationToken, Task<bool>>? authorizeClaim = null)
+        Func<Guid, CancellationToken, Task<bool>>? authorizeClaim = null,
+        Func<Guid, string, CancellationToken, bool>? authorizeMove = null)
     {
         using var attempt = new PublicationAttempt<TResult>();
         try
         {
-            return await StageAndMoveAsync(request, workspaceRoot, prepareResult, cancellationToken, syntheticDemo, attempt)
+            return await StageAndMoveAsync(request, workspaceRoot, prepareResult, cancellationToken, syntheticDemo, attempt, authorizeMove)
                 .ConfigureAwait(false);
         }
         catch (CompilerPublicationUnconfirmedException unknown) when (attempt.Owns(unknown))
@@ -115,7 +130,8 @@ public sealed class StudioSnapshotPublisher(
 
     private async Task<TResult> StageAndMoveAsync<TResult>(StudioCompilerPublicationRequest request,
         string workspaceRoot, Func<StudioPublicationReceipt, IReadOnlyList<StudioArtifactReference>, TResult> prepareResult,
-        CancellationToken cancellationToken, bool syntheticDemo, PublicationAttempt<TResult> attempt)
+        CancellationToken cancellationToken, bool syntheticDemo, PublicationAttempt<TResult> attempt,
+        Func<Guid, string, CancellationToken, bool>? authorizeMove)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(prepareResult);
@@ -485,6 +501,8 @@ public sealed class StudioSnapshotPublisher(
             proposal.Flush(flushToDisk: true);
             FileStream? witness = attempt.Witness = PublicationFileIdentity.RetainForMove(proposal);
             cancellationToken.ThrowIfCancellationRequested();
+            if (authorizeMove is not null && !authorizeMove(attemptId, receipt.ManifestSha256, cancellationToken))
+                throw Refuse("Host authority refused the staged publication.");
             // A callback or external writer may have changed the pointer while
             // the new snapshot was staged. Never overwrite an unexpected creation.
             if (previousPointer is not null)
@@ -494,6 +512,7 @@ public sealed class StudioSnapshotPublisher(
                     throw Refuse("CWSP1307: Project pointer changed during publication.");
             }
             PublicationFileIdentity.RequireProposal(witness, temporaryManifest, currentManifestBytes, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             long started = System.Diagnostics.Stopwatch.GetTimestamp();
             try
             {

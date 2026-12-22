@@ -132,8 +132,43 @@ internal static class CSharpHlsPublicationService
     internal static async Task<CSharpHlsCompileResponse> PublishAsync(StudioCompilerPublicationRequest publication,
         string workspace, string requestSha256, string companionSha256, string hwirArtifactId, string hwirSha256,
         HlsProfileResult profile, Guid invocation, Func<CSharpHlsCompilationResult, string> prepare, CancellationToken token,
-        Func<Guid, CancellationToken, Task<bool>>? authorizeClaim = null, bool streamReceipt = false)
+        Func<Guid, CancellationToken, Task<bool>>? authorizeClaim = null, bool streamReceipt = false,
+        CSharpHlsAppliedRunV1.PreparedEvidence? appliedRun = null)
     {
+        Func<Guid, string, CancellationToken, bool>? authorizeMove = null;
+        CSharpHlsAppliedRunV1.CommittedPins? authorizedPins = null;
+        if (appliedRun is not null)
+        {
+            if (authorizeClaim is null || invocation == Guid.Empty || invocation != appliedRun.Invocation ||
+                requestSha256 != appliedRun.Pins.RequestSha256 || publication.SourceDigest != appliedRun.Pins.SnapshotSha256 ||
+                appliedRun.Decision.EffectiveMode is not { } mode)
+                throw new InvalidDataException("Applied run does not match the authorized publication.");
+            publication = CSharpHlsAppliedRunV1.PreparePublication(publication, appliedRun.Decision,
+                appliedRun.Session, appliedRun.SessionBytes.Span, appliedRun.ResultBytes.Span, appliedRun.Pins, token);
+            var expected = new CSharpHlsAppliedRunV1.ClaimPins(appliedRun.Pins,
+                publication.Supplements!.Single(item => item.Id == "csharp-hls-applied-run").Sha256,
+                appliedRun.Session.RunId, appliedRun.Session.ProducerId, appliedRun.Session.SemanticProfile,
+                mode, appliedRun.Decision.PolicySha256,
+                publication.Supplements!.Single(item => item.Id == "csharp-hls-run-policy-result").Sha256);
+            var recover = authorizeClaim;
+            authorizeMove = (attempt, manifest, ct) =>
+            {
+                var proposal = new CSharpHlsAppliedRunV1.Proposal(invocation, attempt, manifest);
+                if (appliedRun.Lease.ReadLivePins(proposal, ct) is not { } actual || actual != expected)
+                    return false;
+                authorizedPins = new(proposal, actual);
+                return true;
+            };
+            authorizeClaim = async (attempt, ct) =>
+            {
+                if (authorizedPins is not { } original || original.Publication.Attempt != attempt ||
+                    appliedRun.Lease.ReadLivePins(original.Publication, ct) != original.Pins ||
+                    !await recover(attempt, ct).ConfigureAwait(false))
+                    return false;
+                ct.ThrowIfCancellationRequested();
+                return appliedRun.Lease.ReadLivePins(original.Publication, ct) == original.Pins;
+            };
+        }
         CompilerPublication<(string Payload, string Manifest)> publicationResult = await CompilerPublication<(string Payload, string Manifest)>.CommitAsync(ct =>
             PrepareAndCommitAsync(publication, workspace, requestSha256, companionSha256, hwirArtifactId,
                 hwirSha256, profile, invocation, result =>
@@ -142,13 +177,32 @@ internal static class CSharpHlsPublicationService
                     if (authorizeClaim is not null && !CSharpHlsProduceCommand.FitsCommittedFrame(payload, streamReceipt))
                         throw new InvalidDataException("Core publication response exceeds the live receipt capacity.");
                     return (payload, result.Publication.ManifestSha256);
-                }, ct, authorizeClaim),
+                }, ct, authorizeClaim, authorizeMove),
             token).ConfigureAwait(false);
+        CSharpHlsAppliedRunV1.CommittedPins? handoffPins = null;
+        if (publicationResult.Outcome == PublicationOutcome.Committed && appliedRun is not null &&
+            authorizedPins is { } original && original.Publication.ManifestSha256 == publicationResult.Result.Manifest)
+        {
+            try
+            {
+                if (appliedRun.Lease.ReadLivePins(original.Publication, token) == original.Pins)
+                    handoffPins = original;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or
+                InvalidOperationException or OperationCanceledException)
+            {
+                // Publication is already committed. Loss of lease prevents policy
+                // disclosure, but cannot undo or reclassify the committed manifest.
+            }
+        }
         return publicationResult.Outcome switch
         {
             PublicationOutcome.Committed => new(CompilerOutcome.CandidateOnly, publicationResult.Result.Payload,
                 Publication: PublicationOutcome.Committed)
-                { CommittedManifestSha256 = publicationResult.Result.Manifest },
+                {
+                    CommittedManifestSha256 = publicationResult.Result.Manifest,
+                    AppliedRunPins = handoffPins
+                },
             PublicationOutcome.Cancelled => new(CompilerOutcome.Cancelled, JsonSerializer.Serialize(new
                 { status = "Cancelled", publication = "Cancelled" }), true, PublicationOutcome.Cancelled),
             PublicationOutcome.CommitUnknown => UnconfirmedResponse(publicationResult.Unconfirmed!),
@@ -174,7 +228,7 @@ internal static class CSharpHlsPublicationService
     private static Task<TResult> PrepareAndCommitAsync<TResult>(StudioCompilerPublicationRequest publication,
         string workspace, string requestSha256, string companionSha256, string hwirArtifactId, string hwirSha256,
         HlsProfileResult profile, Guid invocation, Func<CSharpHlsCompilationResult, TResult> prepare, CancellationToken token,
-        Func<Guid, CancellationToken, Task<bool>>? authorizeClaim)
+        Func<Guid, CancellationToken, Task<bool>>? authorizeClaim, Func<Guid, string, CancellationToken, bool>? authorizeMove)
     {
         if (publication.SourceDigest is not { } snapshot || !CSharpHlsCompileService.Digest(snapshot) ||
             !CSharpHlsCompileService.Digest(requestSha256) || !CSharpHlsCompileService.Digest(hwirSha256) ||
@@ -186,6 +240,8 @@ internal static class CSharpHlsPublicationService
         string? indexSha256 = indexBytes is null ? null : CSharpHlsDesignIndexCodecV1.Sha256(indexBytes);
         var publisher = new StudioSnapshotPublisher();
         string root = Path.GetFullPath(workspace);
+        if (authorizeMove is not null)
+            return publisher.PublishWithResultAsync(publication, root, PrepareResult, token, authorizeClaim!, authorizeMove);
         return authorizeClaim is null
             ? publisher.PublishWithResultAsync(publication, root, PrepareResult, token)
             : publisher.PublishWithResultAsync(publication, root, PrepareResult, token, authorizeClaim);

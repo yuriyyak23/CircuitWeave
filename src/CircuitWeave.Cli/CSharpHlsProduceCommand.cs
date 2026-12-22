@@ -279,8 +279,12 @@ internal static class CSharpHlsProduceCommand
             }
 
             Guid? claimedAttempt = null;
+            int claimStarted = 0;
             async Task<bool> AuthorizeClaimAsync(Guid attempt, CancellationToken token)
             {
+                token.ThrowIfCancellationRequested();
+                if (attempt == Guid.Empty || Interlocked.Exchange(ref claimStarted, 1) != 0)
+                    return false;
                 if (!await ReadClaimDecisionAsync(deliveryInput!, challenge!, attempt, token).ConfigureAwait(false))
                     return false;
                 token.ThrowIfCancellationRequested();

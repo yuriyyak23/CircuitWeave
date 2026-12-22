@@ -1,5 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using CircuitWeave.Visualization;
+using CircuitWeave.Visualization.Publishing;
 using Policy = CircuitWeave.Cli.CSharpHlsRunPolicyReaderV1;
 
 namespace CircuitWeave.Cli;
@@ -15,6 +17,91 @@ internal static class CSharpHlsAppliedRunV1
         string IsolationReceiptSha256, string CompilationSha256, string InventorySha256, string DesignSetSha256,
         string? SessionLockSha256, string? IndependentDecisionSha256);
 
+    internal sealed record ClaimPins(Pins Execution, string AppliedRunSha256, string RunId,
+        string ProducerId, string SemanticProfile, Policy.ValidationMode Mode, string PolicySha256, string ResultSha256);
+
+    internal sealed record Proposal(Guid Invocation, Guid Attempt, string ManifestSha256);
+    internal sealed record CommittedPins(Proposal Publication, ClaimPins Pins);
+
+    // In-memory parent transaction only. The authority callback must obtain its facts
+    // independently of the producer's PreparedEvidence and keep the launch lease live.
+    internal interface IInvocationLease
+    {
+        ClaimPins? ReadLivePins(Proposal publication, CancellationToken token);
+    }
+
+    internal sealed class ParentInvocationLease(Guid invocation,
+        Func<Proposal, CancellationToken, ClaimPins?> readAuthority) : IInvocationLease, IDisposable
+    {
+        private readonly object gate = new();
+        private Proposal? proposal;
+        private ClaimPins? pins;
+        private bool disposed;
+
+        public ClaimPins? ReadLivePins(Proposal publication, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            lock (gate)
+            {
+                if (disposed || invocation == Guid.Empty || publication.Invocation != invocation ||
+                    publication.Attempt == Guid.Empty || !Hash(publication.ManifestSha256) ||
+                    proposal is not null && proposal != publication)
+                    return null;
+
+                ClaimPins? current = readAuthority(publication, token);
+                token.ThrowIfCancellationRequested();
+                if (disposed || current is null || pins is not null && pins != current)
+                    return null;
+
+                proposal = publication;
+                pins = current;
+                return current;
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (gate)
+            {
+                disposed = true;
+                proposal = null;
+                pins = null;
+            }
+        }
+    }
+
+    internal sealed record PreparedEvidence(Guid Invocation, Policy.PolicyDecision Decision, Policy.Session Session,
+        ReadOnlyMemory<byte> SessionBytes, ReadOnlyMemory<byte> ResultBytes, Pins Pins, ParentInvocationLease Lease);
+
+    // Prepare all three documents before giving the existing publisher a single request.
+    // The caller must independently verify invocation authority, inventory and lease at commit.
+    internal static StudioCompilerPublicationRequest PreparePublication(
+        StudioCompilerPublicationRequest publication, Policy.PolicyDecision decision, Policy.Session expected,
+        ReadOnlySpan<byte> sessionBytes, ReadOnlySpan<byte> resultBytes, Pins pins, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (sessionBytes.Length is < 1 or > MaximumBytes || resultBytes.Length is < 1 or > MaximumBytes)
+            throw new InvalidDataException("Policy evidence exceeds the wire budget.");
+
+        byte[] session = sessionBytes.ToArray(), result = resultBytes.ToArray();
+        byte[] envelope = Encode(decision, expected, session, result, pins);
+        StudioSupplementArtifact[] documents = [
+            Document("csharp-hls-run-policy-session", session),
+            Document("csharp-hls-run-policy-result", result),
+            Document("csharp-hls-applied-run", envelope)
+        ];
+        StudioSupplementArtifact[] existing = publication.Supplements?.ToArray() ?? [];
+        foreach (var document in documents)
+            if (existing.Any(item => string.Equals(item.Id, document.Id, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(item.FileName, document.FileName, StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidDataException("Applied policy document already exists in the publication.");
+
+        token.ThrowIfCancellationRequested();
+        return publication with { Supplements = [.. existing, .. documents] };
+    }
+
+    private static StudioSupplementArtifact Document(string id, byte[] bytes) =>
+        new(id, StudioArtifactKind.CandidateRunProvenance, id + ".json", bytes, Digest(bytes));
     // The host checks receipt authority and applicability before reaching this boundary.
     internal static byte[] Encode(Policy.PolicyDecision decision, Policy.Session expected,
         ReadOnlySpan<byte> sessionBytes, ReadOnlySpan<byte> resultBytes, Pins pins)

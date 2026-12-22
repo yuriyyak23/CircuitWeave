@@ -3,13 +3,43 @@
 <a id="sem1"></a>
 ## SEM1 · Поддерживаемая семантика
 
+[Очередь, пункт 8](../RepaiePlanErrorsTask/README.md)
+
+**Риск или наблюдаемый сбой.** Расширение CFG может менять порядок эффектов при alias или ветвлении.
+
+**Исправление.** Core semantics описывает допустимые переходы, чтения и записи, сравнивает состояние BIR и interpreter на границе шага.
+
+**Критерий закрытия.** Зафиксировать совпадение состояния и порядка эффектов. Неопределённый alias или неподдерживаемый CFG получает явный отказ до A1.
+
+### Текущее состояние SEM1
+
 Core исполняет поддерживаемые CFG и memory SSA через BIR, interpreter и materializer. Расширение helper loops, alias/lifetime и state/effect ordering требует доказанного соответствия конкретных переходов до lowering. Независимая эквивалентность unchanged MAC остаётся входом G5.
 
 <a id="sem2"></a>
 ## SEM2 · Persist и exact replay
+
+[Очередь, пункт 8](../RepaiePlanErrorsTask/README.md)
+
+**Риск или наблюдаемый сбой.** Архив может воспроизводиться с иными source, metadata или начальной RAM.
+
+**Исправление.** Core сверяет snapshot, версии v2/v3, source и metadata pins, состояние и эффекты SEM1 до materialization. Сохраняет отмену при чтении RAM.
+
+**Критерий закрытия.** Приложить identity BIR и результат exact replay для каждого поддержанного профиля. Несовпадение блокирует reuse в A1–A3.
+
+### Текущее состояние SEM2
 
 Production replay проходит через `BoundedRoslynHardwareFrontend.ReadMemoryBirEnvelope` и `MemoryBoundaryCheckpointCodec.Decode`. Reader проверяет размеры, schema, canonical form, digest, snapshot binding, source provenance, receiver state и RAM images до materialization. Snapshot-bound маршрутам требуется pin. Envelope ограничен 8 МиБ, boundary — 16 МиБ. Поддерживаемые архивные формы продолжают читаться.
 
 Сравнение больших admitted RAM images проверяет cancellation каждые 4096 байт. Это реализовано и подключено в production replay. Core CLI Release net11.0, SDK 11.0.101, `--no-restore -p:TargetFramework=net11.0`, без bridge flags собран транзитивно с Frontend.Roslyn, 5911 предупреждений и 0 ошибок. Native/race — `NotRun`.
 
 Архивный replay v2/v3 остаётся `NotRun`. Владелец Core QA предоставляет historical writer checkpoints, source/metadata pins и expected canonical graphs. Эквивалентность unchanged MAC требует независимого G5 и остаётся `EvidenceUnavailable`.
+
+### SEM2 · Production-path review · 22.12.2026
+
+Core owner reviewed `src/CircuitWeave.Frontend.Roslyn/Behavioral/MemoryBirPersistence.cs`: persistence readers call `ReadMemoryBirEnvelope`, which validates snapshot envelope and pin before `MemoryBoundaryCheckpointCodec.Decode`. The decode result is checked against source origin, pinned source spans, receiver state, RAM/backing identities and port contract before materialization. No concrete production mismatch was confirmed in this review, so no production files changed.
+
+Selective build of `src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj` with SDK 11.0.101, Release, `--no-restore -p:TargetFramework=net11.0` completed with 0 errors. Tests and native/race checks were not run.
+
+SEM2 archive acceptance remains `NotRun`. Core QA owns the required historical archive supply: writer-produced v2/v3 checkpoints, matching source and metadata pins, and expected canonical graphs for each supported profile. Closure requires replay of those exact inputs with matching BIR identity and result. Until supplied and compared, SEM2 evidence is unavailable and reuse in A1–A3 remains blocked.
+
+Decode проверяет отмену при преобразовании каждого блока из 512 RAM words. Код результатов, схемы и canonical bytes сохранены. F Release net11.0 SDK 11.0.101 --no-restore, 1024 предупреждения и 0 ошибок. Архивная приёмка и Native/Race NotRun.

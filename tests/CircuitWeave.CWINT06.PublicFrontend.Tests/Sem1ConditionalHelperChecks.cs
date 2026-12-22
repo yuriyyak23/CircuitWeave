@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text;
 using CircuitWeave.Contracts;
@@ -71,10 +72,13 @@ internal static class Sem1ConditionalHelperChecks
                 ?? throw new InvalidOperationException("Missing SEM1 transaction plan.");
             if (plan.ReferenceState?.BankLayouts.Length != (memoryMode == 1 ? 1 : 2))
                 throw new InvalidOperationException($"SEM1 memory alias={memoryAlias} did not retain the expected physical banks.");
+            var dir = Directory.CreateTempSubdirectory("cw-sem1-helper-");
+            try
+            {
             using var work = new BoundedManagedWorkScheduler(1);
             var compiler = new HardwareCompiler(Pin(bytes), Pin(bytes), new BoundedRoslynHardwareFrontend(inputs),
                 work, new CircuitWeave.Backend.Circt.ClockedRegisterSystemVerilogEmitter().Emit);
-            var compiled = compiler.CompileRamAsync(request, false, requireFsm: true).GetAwaiter().GetResult().Result;
+            var compiled = compiler.CompileRamAsync(request, false, new CompilerStageStore(dir.FullName), requireFsm: true).GetAwaiter().GetResult().Result;
             foreach (byte count in new byte[] { 0, 1, 2, 5, 10 })
             {
                 var expected = state.ToArray();
@@ -130,6 +134,8 @@ internal static class Sem1ConditionalHelperChecks
                 if (!state.SequenceEqual(originalState) || !data.SequenceEqual(originalData))
                     throw new InvalidOperationException("SEM1 execution mutated caller-owned input arrays.");
             }
+            }
+            finally { dir.Delete(true); }
         }
         Console.WriteLine("SEM1 conditional receiver and RAM alias/disjoint for/while and count boundaries PASS");
     }

@@ -2,13 +2,35 @@
 
 Цель — возобновлять компиляцию по одобренным входам, публиковать выбранный результат с сохранением identity и сравнивать реализации одного BIR по проверяемым данным. Область включает Core, HardwareBridge и Studio UIv2, Integration, ToolProviders и необходимые публичные компоненты. WinUI вне области.
 
-| Репозиторий | HEAD на момент сверки | Значимые локальные изменения |
+| Репозиторий | Исторический HEAD сборки | Значимые локальные изменения |
 |---|---|---|
 | Core | 4e6a32c9ca4d949e70b73655143a3c668ab4401d | Локально CompilerWitness, KernelTrace, план, журналы и TEST_TODO, параллельный QA |
 | Studio | 577d68a8e3878f578f328fce99f96ddce4bccf54 | Параллельная правка UIv2 |
 | HB | 52d98c36af839df07be8c80cdb97e5ab50f52a86 | Локально CscCaptureHost, ScopedExecutionHost, Build.ps1, README и JobV2.sha256 |
 
 HEAD фиксируют координаты чтения. Утверждённая поставка закрепляет отдельно проверенные DLL, CLI и launcher.
+
+## Работа с открытыми ошибками
+
+Исходный список — [12 пунктов Core/HB](../RepaiePlanErrorsTask/README.md). В каждой фазе у ID указаны риск, исправление и проверяемый результат. Описанный риск требует сверки с текущим вызовом. Для подтверждённого сбоя запишите вход, ожидаемое и наблюдаемое поведение, причину и место отказа. Закрывайте каждый ID по артефакту своего критерия. Для общего пункта очереди сохраняйте открытыми остальные ID до их приёмки.
+
+| Пункт очереди | Фаза и ответственный | Что передать при закрытии |
+|---|---|---|
+| 1–3 | [H1–H3](01-capture.md) · HB governance, issuer, независимый observer | Подписанная поставка, issued receipt и единый интервал SDK/Csc |
+| 4 | [P1/P2](02-policy.md) · Core policy и Studio | Атомарный applied-run и результат чтения |
+| 5 | [R1/R2](03-retention.md) · Core/HB | Ledger, lease, подтверждение resumed publication |
+| 6 | [X1/X2](04-host.md) · host, HB authority и Studio | Проверенный launcher, IPC и принятый receipt |
+| 7 | [U1–U3](05-workspace.md) · Publishing, HB и Studio | Исходная попытка, claim, итог ledger и состояние UI |
+| 8 | [SEM1/SEM2](06-semantics.md) · Core semantics | Состояние, эффекты и архивный replay |
+| 9–10 | [A1–A3](07-architecture.md) · Orchestration, export и IP supplier | Календарь, materialization, mapping и provenance |
+| 11 | [V1–V3](08-variants.md) · comparison, EDA и квалификатор | Replay, поставка и независимое решение |
+| 12 | [COST1/COST2](09-cost.md) · владелец измеряемой операции | Сопоставимые серии до и после изменения |
+
+### Точка продолжения G1/G2
+
+На 22.12.2026 повторная проверка HKLM64 ExecutionV2 дала 0 значений и 0 подразделов. В доступных каталогах передачи для AttemptId 8ad27d92-bdc4-480f-b0fd-2e4c52f7e41d найдены только подготовительные документы. Статус Proposed. У черновика плана 12 незаполненных полей. Повторная сверка 4462 путей выявила 51 изменённый SHA-256 в EvaluatedProjectGraph. Владелец G1 должен передать прежние байты или утвердить обновлённый комплект. После поступления подписанных входов сверить их с [manifest и планом](handoff-core-hb.md#actual8080-manifest-plan), проверить точный комплект и выполнить выдачу через issuer. G2 требует живой интервал той же попытки. Параллельно доступны подготовка P1, SEM1/SEM2 и согласование X1.
+
+Срез документации Core 87eec2b7d892e6e989de5d60f065db0e6c17280e, HB 3993446a1efdefc3f2c8b0169edf0e769ecc19e7, Studio 1b4c45ebb4e8ed44f69b037ffbff7345a9af917e. Сборочные результаты ниже относятся к собственным ревизиям.
 
 ## Граф исполнения
 
@@ -73,7 +95,7 @@ HEAD фиксируют координаты чтения. Утверждённ�
 <a id="build"></a>
 ## Выборочные сборки и границы
 
-H2/H3 на указанных HEAD с локальными изменениями. SDK 11.0.101, Release net11.0, --no-restore без bridge flags. Проверены транзитивные ссылки и assets C/H/HP. Последняя выборочная сборка C 895 предупреждений и 0 ошибок, HP 0/0, H 0/0 и HC 0/0. HC win-x64 использует локальные reference assemblies и H, подавлен RSEXPERIMENTAL006. Все шесть файлов совпали с JobV2.sha256. Предыдущие комплекты сохранены с LocalBuild.sha256 и CallbacksV2.sha256. G1/G2 и live X2 Blocked. [Передача G2](handoff-core-hb.md#hc-job).
+H2/H3 на исторических HEAD с локальными изменениями. SDK 11.0.101, Release net11.0, --no-restore без bridge flags. Проверены транзитивные ссылки и assets C/H/HP. Последняя выборочная сборка C 895 предупреждений и 0 ошибок, HP 0/0, H 0/0 и HC 0/0. HC win-x64 использует локальные reference assemblies и H, подавлен RSEXPERIMENTAL006. Все шесть файлов совпали с JobV2.sha256. Предыдущие комплекты сохранены с LocalBuild.sha256 и CallbacksV2.sha256. G1/G2 и live X2 Blocked. [Передача G2](handoff-core-hb.md#hc-job).
 
 HC собран дважды в разных каталогах с одинаковыми SHA-256 шести файлов по HB Tools/RoslynWitness/LocalBuild.sha256. Release net11.0 win-x64, 0 предупреждений и 0 ошибок с подавлением RSEXPERIMENTAL006. Локальный unsigned witness не даёт admission.
 

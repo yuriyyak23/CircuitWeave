@@ -175,4 +175,5 @@ try
 }
 finally { Directory.Delete(dir, recursive: true); }
 
+GraphV2CoreChecks.Run();
 Console.WriteLine("CircuitWeave→Studio interchange smoke PASS (structural only, NOT RTL proof).");

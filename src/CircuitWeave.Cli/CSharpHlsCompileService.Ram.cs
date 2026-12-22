@@ -63,12 +63,25 @@ public sealed partial class CSharpHlsCompileService
             RamFoldedSearchProgress progress = remaining <= TimeSpan.Zero || baseline.Variants.IsEmpty
                 ? new RamFoldedSearchProgress([], baseline.Variants.IsEmpty)
                 : await compiler.ExploreFoldedRamAlternativesWithPrefixAsync(input, store, baseline, remaining, searchToken).ConfigureAwait(false);
-            bool fullyCompleted = progress.IsComplete && progress.Rows.Length == baseline.Variants.Length;
+            if (progress.Rows.Length > baseline.Variants.Length ||
+                progress.IsComplete && progress.Rows.Length != baseline.Variants.Length)
+                throw new InvalidDataException("Folded search completion differs from the admitted baseline.");
+            for (int i = 0; i < progress.Rows.Length; i++)
+            {
+                RamFoldedSearchRow row = progress.Rows[i];
+                RamVariantCheckpoint parent = baseline.Variants[i];
+                if (row.Selection != parent.Selection ||
+                    row.ParentArchitectureCheckpointSha256 != parent.ArchitectureCheckpointSha256 ||
+                    row.ParentHwirCheckpointSha256 != parent.HwirCheckpointSha256 ||
+                    row.ParentHwirSha256 != parent.HwirSha256)
+                    throw new InvalidDataException("Folded search prefix differs from the admitted baseline order or lineage.");
+            }
+            bool fullyCompleted = progress.IsComplete;
             bool WasCancelled() => _token.IsCancellationRequested ||
                 (!fullyCompleted && (progress.Cancelled || searchToken.IsCancellationRequested || StopRequested()));
             CSharpHlsCompileResponse Encode(bool cancelled) => StructuralReport(baseline, intent, compiler.MemoryMetrics,
                 store.Metrics, includePortLineage: true, includeComparison: true, foldedAlternatives: progress.Rows,
-                foldedComplete: progress.IsComplete && !cancelled, foldedCancelled: cancelled,
+                foldedComplete: fullyCompleted && !cancelled, foldedCancelled: cancelled,
                 effectiveToken: fullyCompleted ? _token : searchToken);
             try
             {
