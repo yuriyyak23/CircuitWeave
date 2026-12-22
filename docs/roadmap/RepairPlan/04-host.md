@@ -57,3 +57,5 @@
 Studio CSharpHlsProducerRuntimeSnapshot.CaptureAsync проверяет build-toolchain/v1 для runtime-lock/v2, включая SDK 11.0.100 и 11.0.101, точные поля и пределы. Core candidate 7b6afcd3fe233dee6a542da231310536b38c6217, lock SHA-256 79b26b2fc5cd0dbabdee8d044a33fd47ab1a14e9e6315258ce3a14dd04c1fd20. Совместимость проверена статически. Capture/generator сохраняют отдельные SDK pins.
 
 Текущий execv → bubblewrap не удерживает защищённый Linux supervisor. GuestPeerLease требует прямой parent-owned Popen, pidfd/starttime, image/cgroup и SO_PEERCRED принятого AF_UNIX соединения. Candidate не утверждён для активации. P1 сохраняет typed refusal. Native/Race NotRun, live evidence EvidenceUnavailable.
+
+Независимая статическая сверка WSL inventory: 334 файла, 128676701 байт, 0 несовпадений SHA-256 и размеров. Core 7b6afcd3fe233dee6a542da231310536b38c6217, lock 79b26b2fc5cd0dbabdee8d044a33fd47ab1a14e9e6315258ce3a14dd04c1fd20. Запуск и утверждение профиля не выполнялись, live evidence EvidenceUnavailable, тесты NotRun.
