@@ -1953,3 +1953,16 @@ P2/U3 PersistRetained Local v1 NotRun — cancellation/expiry during writes, pro
 P2/U3 shared workspace CAS lock Local gate NotRun. Cancellation/expiry during lock wait, claim/origin mismatch, stale ledger generation, concurrent ProjectPin writer, change immediately after validation returns. Validation must not be reusable as authority for later CAS. Writer remains off.
 P2/U3 CommitCore guard NotRun — cancellation/expiry after Prepared write and before authority advance; verify no confirmed commit and no retained lease delivery. Local scope callback wiring pending.
 Local store admission NotRun. Capacity, duplicate attempt, expiry before authority advance, cancellation after prepared, corrupted input, GC, restart, original predecessor conflict. Active lease cleanup/recovery and full closure persistence pending.
+Local lease lifecycle NotRun — cancellation/expiry before Dispose, duplicate disposal, mismatching LeaseId, absent active lease after GC, cleanup failure/CommitUnknown. Ensure revoked in-process handle cannot authorize commit even if durable cleanup fails.
+
+- Studio UI-RP-22, NotRun. Add a malformed-length JSON filename to a local history directory, search by UUID and page through records. Expect the unavailable count to include the malformed file without displaying its content.
+Local readback NotRun — expired/removed/mismatched lease, corruption, oversized blob, cancellation during final read, foreign attempt. Read bytes must not renew Host scope or authorize CAS.
+
+- Studio UI-RP-22, NotRun. Rename a valid journal file to another canonical-length attempt filename, then search the original UUID. Expect unavailable count, no result under either identity, and cancellation on workspace change during scan.
+
+- Studio UI-RP-22, NotRun. Search an attempt with multiple pages and a renamed mismatched journal file newer than the cursor. Expect the unavailable count on both pages and unchanged pagination.
+Local admission CommitUnknown NotRun. Ensure exact original proposal readback, preserved origin metadata, no second CAS on retry, expiration during readback refuses lease delivery.
+P2/U3 pending cleanup identity NotRun — revoke before/after registration, admission commit success followed by expiry before delivery, Dispose concurrent with admission. Cleanup identity must never grant capture read authority; CommitUnknown must not authorize second admission.
+LocalAdmissionContext NotRun — concurrent ledger change between initial preflight and locked read must refuse, expiry after last byte must refuse, returned context observation must not authorize later CAS.
+ResolvedLocalPolicy NotRun — unknown enum/version, malformed/duplicate provider and observation IDs, Prototype strict rejection, unavailable required providers, immutable request after resolve, empty observation set with honest completeness. Host constraints and digest integration pending.
+Resolved policy encoding NotRun — canonical bytes/digest stable, ordered observations/providers, boundary65536, no Applied grant on successful resolution, SDK/CLI duplicate and unknown request refusals unchanged.

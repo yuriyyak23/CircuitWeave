@@ -18,6 +18,13 @@ namespace CircuitWeave.Cli;
 /// <summary>Builds a diagnostic input snapshot from one Host attempt. This schema is never a production request.</summary>
 internal static class CSharpHlsLocalRequestFactory
 {
+    internal static int VerifyPolicy(string path, string digest)
+    {
+        byte[] raw = ReadPinned(path, digest, 65_536);
+        if (!CircuitWeave.Contracts.CSharpHlsResolvedLocalPolicy.TryReadCanonical(raw, out _))
+            throw new InvalidDataException("Invalid canonical Local policy.");
+        return 0;
+    }
     private const int MaxManifestBytes = 256 * 1024;
     private const int MaxRequestBytes = 384 * 1024 * 1024;
     private static readonly JsonSerializerOptions Json = new()
@@ -108,6 +115,13 @@ internal static class CSharpHlsLocalRequestFactory
                 string captureRoot = Path.GetDirectoryName(Path.GetFullPath(manifestPath))!;
                 string intentPath = Path.Combine(Path.GetDirectoryName(captureRoot)!, "intent.json");
                 using var intent = JsonDocument.Parse(ReadPinned(intentPath, manifest.IntentSha256, 4 * 1024 * 1024));
+                if (intent.RootElement.TryGetProperty("policyPin", out var policyPin) && policyPin.ValueKind != JsonValueKind.Null)
+                {
+                    byte[] policyBytes = ReadPinned(policyPin.GetProperty("path").GetString()!,
+                        policyPin.GetProperty("sha256").GetString()!, 65_536);
+                    if (!CircuitWeave.Contracts.CSharpHlsResolvedLocalPolicy.TryReadCanonical(policyBytes, out _))
+                        throw new InvalidDataException("Local policy differs from the canonical resolved Host selection.");
+                }
                 var frozenContext = intent.RootElement.GetProperty("semanticContext");
                 if (intent.RootElement.GetProperty("id").GetGuid() != manifest.AttemptId ||
                     frozenContext.ValueKind != JsonValueKind.Object ||

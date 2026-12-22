@@ -574,3 +574,23 @@ Implemented / ProductionConnected through PolicyAttemptHistory.PublishEntry. Rep
 ### Studio · UI-RP-19/22 · backend checkpoint digest
 
 Implemented / ProductionConnected through StudioRoot backend callback, PolicyAttemptHistory.RecordBackendFailure and VerificationWorkspacePage. Local journal v9 adds reported checkpoint SHA with the same 16 KiB/depth 16 bound and original invocation/request/snapshot binding; v8 remains readable and immutable. No producer schema, route, or capability change. Studio c128f04bffc401a368693002660f269bc8724364 plus local edits. BuildConfirmed UIv2 Release x64 win-x64 --no-restore 160/0. Test/Native/Race NotRun. P2 and independent verdict still unavailable.
+
+### Studio UI-RP-22 · malformed history filenames
+
+Implemented / ProductionConnected in PolicyAttemptHistory.Read. Malformed-length JSON filenames count as unavailable across filters and pages. Studio HEAD 16975d502170c471d15107a79dd318175cadf9ad plus local edit. BuildConfirmed UIv2 Release x64 win-x64 --no-restore 160 warnings / 0 errors. Native/Race/Test NotRun. P2 writer remains unavailable pending full capture closure and ExpectedContext.
+
+### Studio UI-RP-22 · UUID search integrity
+
+Implemented / ProductionConnected through PolicyAttemptHistory.Read. UUID search validates other candidate filenames before excluding them and counts unreadable or identity-mismatched files. Reads remain individually 16 KiB bounded and cancellation is checked between files. Studio HEAD 16975d502170c471d15107a79dd318175cadf9ad plus local edits. BuildConfirmed UIv2 Release x64 win-x64 --no-restore 160 warnings / 0 errors. Native/Race/Test NotRun. Cost of UUID search now scales with journal size.
+
+### Studio UI-RP-22 · UUID search across cursors
+
+Implemented / ProductionConnected through PolicyAttemptHistory.Read. Filename and entry mismatches outside the selected attempt are counted before cursor filtering. Studio HEAD 16975d502170c471d15107a79dd318175cadf9ad plus local edits. BuildConfirmed UIv2 Release x64 win-x64 --no-restore 160 warnings / 0 errors. Native/Race/Test NotRun.
+
+### 2026-12-23 · Studio P2 draft 1 · сверка Local policy pin
+
+Studio owner root, Studio HEAD 16975d502170c471d15107a79dd318175cadf9ad с локальной правкой PolicyAttemptHistory.Read. Core HEAD 038cbbf7c25b584b5b60bd3c101ec4687da6cddb и HB HEAD 26446d61ab2b30690e6f22b91b181fe0be1aafd0 с локальными изменениями по свежей передаче. Независимый agent independent_review проверил узел Host policy pin. Studio Integration CSharpHlsRunPolicyCompatibility.TryReadAppliedRunV2 → CSharpHlsAppliedRunV2Reader.TryRead остаётся ReaderReady только для draft 1, шесть raw документов до 65536 bytes каждый, depth 16, 128 checks, expected SHA вне payload. Local Standard/ExtendedLocal; explicit route не объявлен, отказ AppliedRunAuthorityUnavailable сохранён.
+
+Новый Host ImagePin подтверждает только удержание исходных policy bytes и сам по себе не даёт Applied. Для production caller нужны policy/session/execution/result/manifest/commit и их независимые pins, exact invocation/attempt/claim, request/snapshot, producer/runtime/compilation/isolation/design-set и workspace manifest, deadline, исходный predecessor, ledger generation, подтверждённый commit и живой scope. Core/HB owner: передать согласованный комплект с источником каждого pin, route/flags и mutation-bound CAS для той же попытки. Studio сохранит ticket/lease до admission и активирует capability только после совместимости writer и reader. Несовпадение или отсутствие входа оставляет typed refusal; rollback отзывает capability. Обычная диагностика Local retention не является публикацией. Protected/resumed/recovery остаются EvidenceUnavailable.
+
+Новых production edits или сборок этого прохода нет; Native/Race/Tests NotRun. Независимый V2 local OpenROAD остаётся подтверждённым исключительно для ранее записанного scalar_addw workload; A3 ждёт production channel-bearing HWIR. Следующие доступные Studio узлы зависят от этих входов. UI-RP-01–24 и P2 не объявлены Integrated.

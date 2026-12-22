@@ -55,24 +55,10 @@ public sealed partial class CSharpHlsCompileService
             request = new(mode.Value, profile.Value);
         }
 
-        var providers = request.ProviderIds;
-        if (!Enum.IsDefined(request.Mode) || !Enum.IsDefined(request.Profile) ||
-            request.RequirementsVersion is not { Length: > 0 and <= 256 } ||
-            !providers.IsDefaultOrEmpty &&
-            (providers.Length > 128 ||
-             providers.Any(id => id is not { Length: > 0 and <= 256 } ||
-                 id.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('.' or '-' or '_'))) ||
-             providers.Distinct(StringComparer.Ordinal).Count() != providers.Length) ||
-            request is { Mode: CSharpHlsRunMode.Prototype, Profile: CSharpHlsEvidenceProfile.StrictIndependent })
-            return RunPolicyV2Refusal(null, CSharpHlsPolicyRefusal.InvalidPolicyRequest);
-
-        if (providers.IsDefault)
-            request = request with { ProviderIds = [] };
-        if (request.RequirementsVersion != CSharpHlsRunPolicyRequest.CurrentRequirementsVersion)
-            return RunPolicyV2Refusal(request, CSharpHlsPolicyRefusal.UnsupportedPolicyRequirements);
-        if (request.Profile == CSharpHlsEvidenceProfile.StrictIndependent || !providers.IsDefaultOrEmpty)
-            return RunPolicyV2Refusal(request, CSharpHlsPolicyRefusal.PolicyProviderUnavailable);
-
+        if (!CSharpHlsResolvedLocalPolicy.TryResolve(request, [], out var resolved, out var refusal))
+            return RunPolicyV2Refusal(refusal == CSharpHlsPolicyRefusal.InvalidPolicyRequest ? null : request,
+                refusal ?? CSharpHlsPolicyRefusal.InvalidPolicyRequest);
+        request = resolved!.Requested;
         return RunPolicyV2Refusal(request, CSharpHlsPolicyRefusal.AppliedRunAuthorityUnavailable);
     }
 

@@ -552,6 +552,8 @@ public static class Program
             return CSharpHlsSemanticRequestCommand.Run(args);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "exact-capture-bind")
             return CSharpHlsExactCaptureBindingV1.Run(args);
+        if (args is ["csharp-hls", "verify-local-policy", var policyPath, var policyDigest])
+            return CSharpHlsLocalRequestFactory.VerifyPolicy(policyPath, policyDigest);
         if (args is ["csharp-hls", "compile-local-scalar", var localCompileIndex, var localCompilePin,
             var localCompileSnapshot, var localContext, var localContextPin, var localResult])
             return CSharpHlsLocalRequestFactory.Bind(localCompileIndex, localCompilePin, localCompileSnapshot,
