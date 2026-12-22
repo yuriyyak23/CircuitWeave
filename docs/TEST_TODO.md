@@ -1422,3 +1422,16 @@ X1/G3 · NotRun. Ubuntu-24.04 WSL, exact 11.0.101 runtime-lock/v2, approved laun
 
 ### X1/G3 · runtime-lock/v2 SDK compatibility · NotRun
 Studio QA, UIv2 Release x64 win-x64, SDK 11.0.101, bridge flags off. Pins Core 7b6afcd3fe233dee6a542da231310536b38c6217, lock 79b26b2fc5cd0dbabdee8d044a33fd47ab1a14e9e6315258ce3a14dd04c1fd20. Проверить обычный v2 reader на историческом 11.0.100 и новом 11.0.101, отказ при неверных полях/лимитах/версии и изменённом lock. Ожидается принятие корректного pinned inventory и отказ при нарушении. Live peer и P1 требуют утверждённого supervisor и authority, EvidenceUnavailable.
+
+### QA · SEM2 historical writer replay
+
+Core HEAD `2c195d27342e58100477b651f99cb110a98e36ab`. Из исторического commit `df4edbce4ede09244d9b0f2e9ae9987c50ca5587` через git archive извлечены только разрешённые Core projects. Writer SDK 11.0.101 создал синтетический исходник и настоящий historical BIR с typed schema 3, затем исторический materializer выдал canonical HWIR digest. Fixtures, код writer и pins сохранены в `tests/fixtures/sem2-df4edbc`. Это новый вывод исторического writer, происхождение исходного production архива не заявляется.
+
+`dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --sem2-historical` — PASS, exit 0. Проверены source/metadata/BIR/boundary pins, открытие и совпадение historical HWIR digest, отказ при неподходящем snapshot. Первый запуск имел ошибку регистра JSON property в тесте, исправлено. Проверены 12 транзитивных проектов, WinUI отсутствует. Typed schema 2 historical fixture и исходный snapshot-bound архив остаются EvidenceUnavailable, Core QA/Retention.
+Повтор на HEAD 851471e7925caa8be31a03747374ed4905f2e95c после параллельной интеграции fixtures и теста — PASS, exit 0 той же команды --sem2-historical. Изменения интеграции сохранены.
+
+### QA · SEM2 historical typed v2 и v3
+
+На HEAD `851471e7925caa8be31a03747374ed4905f2e95c` добавлен `tests/fixtures/sem2-2304b5c`. Изолированный writer из commit `2304b5c847697fe818a7d8794050d376d90101a0` создал typed schema 2 с pinned receiver image, двумя RAM banks и helper update. Сохранены точные source, BIR, код writer, metadata SHA и canonical HWIR SHA. Текущий materializer воспроизвёл оба исторических HWIR digest для schema 2 и 3. Проверены отказ snapshot mismatch и отмена v2. Оба fixture созданы историческими writer на синтетических исходниках. Исходный production snapshot-bound архив остаётся EvidenceUnavailable, Core QA/Retention.
+
+`dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --sem2-historical` — PASS, exit 0. Проверены 12 транзитивных проектов, WinUI отсутствует. Исторический writer запускался отдельно из git archive разрешённых проектов.

@@ -1,0 +1,8 @@
+public static class MemoryFixture {
+ public sealed class Counter { public byte Value; public void Update(byte input, int factor, byte delta) { Value = unchecked((byte)(Value + input * factor + delta)); } }
+ public static byte Step(Counter counter, byte[] state, byte[] other, byte count) {
+  byte result = 0;
+  for (int i = 0; i < count; i++) { int address = i & 3; counter.Update(state[address], 3, other[address]); result = counter.Value; state[address] = result; }
+  return result;
+ }
+}

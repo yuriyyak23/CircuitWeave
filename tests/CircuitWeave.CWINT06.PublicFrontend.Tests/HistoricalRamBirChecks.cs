@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Collections.Immutable;
 using CircuitWeave.Contracts;
 using CircuitWeave.Frontend;
 using CircuitWeave.Frontend.Roslyn;
@@ -45,6 +46,55 @@ internal static class HistoricalRamBirChecks
             throw new InvalidOperationException("Unbound historical checkpoint accepted as snapshot-bound.");
         }
         catch (InvalidDataException) { }
+        RunVersion2(metadata);
         Console.WriteLine("SEM2 historical df4edbc typed v3 boundary replay PASS");
+    }
+
+    private static void RunVersion2(byte[] metadata)
+    {
+        static string Hash(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
+        static void Check(bool condition, string detail)
+        {
+            if (!condition) throw new InvalidOperationException("SEM2 historical v2: " + detail);
+        }
+        string dir = Path.Combine(AppContext.BaseDirectory, "fixtures", "sem2-2304b5c");
+        byte[] source = File.ReadAllBytes(Path.Combine(dir, "MemoryFixture.cs.txt"));
+        byte[] bir = File.ReadAllBytes(Path.Combine(dir, "memory-bir.json"));
+        Check(Hash(source) == "18d5a41f060f4c6d9b0639376ff12df02e031358d606bdbe4ca72e17d60d720a" &&
+            Hash(metadata) == "7a814fec49febc8ab284bfebc59c4cc4bd0cdda9786099012937b86944a99d44" &&
+            Hash(bir) == "cdafbb05b7cc6aa7bb84fae1d3e9091134994edbb12ad5dd5a4b45822c0f9c87", "source/metadata/BIR pins");
+        using var envelope = JsonDocument.Parse(bir);
+        byte[] boundary = envelope.RootElement.GetProperty("Boundary").GetBytesFromBase64();
+        using var typed = JsonDocument.Parse(boundary);
+        Check(typed.RootElement.GetProperty("schemaVersion").GetInt32() == 2 &&
+            Hash(boundary) == "f1848674190d55251a6b04a16690798e7909a537c82a48134a6cf7f6b61e5507", "typed boundary pin");
+        var inputs = new PinnedRoslynCandidateInputs("MemoryFixture.cs", "MemoryFixture",
+            [("MemoryFixture.cs", source, Hash(source))], [("refs/core.dll", metadata, Hash(metadata))]);
+        var binding = inputs.DescribeSource("historical-fixture", "0123456789abcdef0123456789abcdef01234567",
+            "MemoryFixture", "Step", ["MemoryFixture.Counter", "byte[]", "byte[]", "System.Byte"], "System.Byte");
+        var request = new HardwareMemoryBirRequest(binding, "ram", "ram-step", "clk", "read_data",
+            new byte[] { 1, 2, 3, 4 }, new Dictionary<int, ReadOnlyMemory<byte>> { [2] = new byte[] { 4, 3, 2, 1 } },
+            HardwareMemoryAliasing.Disjoint, new("11.0.101", "15.0", HwClockedProfiles.BoundedRam1R1W, "fixture", "1.0"))
+        { Receivers = [new RamReceiverImage(0, "counter", ImmutableSortedDictionary<string, int>.Empty.Add("Value", 7))] };
+        IPersistentHardwareMemoryFrontend frontend = new BoundedRoslynHardwareFrontend(inputs);
+        Check(frontend.GetMemoryBirSha256(request, bir, default) == Hash(boundary), "opened boundary identity");
+        var replay = frontend.MaterializeMemoryBir(request, bir, default);
+        Check(replay.Accepted && replay.Validated?.CanonicalDigest ==
+            "2ad2d5e3ce6765bdc0752b999f7244665a44fc681085b6c5d76d83f1221507ee", "historical canonical HWIR");
+        try
+        {
+            frontend.MaterializeMemoryBir(request with { SemanticSnapshotSha256 = new string('0', 64) }, bir, default);
+            throw new InvalidOperationException("Unbound v2 checkpoint accepted as snapshot-bound.");
+        }
+        catch (InvalidDataException) { }
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        try
+        {
+            frontend.MaterializeMemoryBir(request, bir, cancelled.Token);
+            throw new InvalidOperationException("Cancelled historical v2 replay succeeded.");
+        }
+        catch (OperationCanceledException) when (cancelled.IsCancellationRequested) { }
+        Console.WriteLine("SEM2 historical 2304b5c typed v2 boundary replay PASS");
     }
 }
