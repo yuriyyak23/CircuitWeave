@@ -366,10 +366,10 @@ internal static class CSharpHlsLocalRequestFactory
             {
                 string requester = load.GetProperty("requestingAssembly").GetString()?.Split(',', 2)[0] ?? "";
                 string[] pins = owners[requester].Select(x => x.Sha256).Distinct(StringComparer.Ordinal).Take(2).ToArray();
-                return new { load, analyzerSha256 = pins is [var digest] ? digest : null };
+                return new { load = load.Clone(), analyzerSha256 = pins is [var digest] ? digest : null };
             }).Where(x => x.analyzerSha256 is not null).ToArray();
         var generatorRuns = callbacks.EnumerateArray().Where(x => x.GetProperty("kind").GetString() == "GeneratorStart")
-            .Concat(callbacks.EnumerateArray().Where(x => x.GetProperty("kind").GetString() == "GeneratorStop")).ToArray();
+            .Concat(callbacks.EnumerateArray().Where(x => x.GetProperty("kind").GetString() == "GeneratorStop")).Select(row => row.Clone()).ToArray();
         return new
         {
             projectionSha256 = sha, rawSha256 = trace.GetProperty("rawSha256").GetString(),

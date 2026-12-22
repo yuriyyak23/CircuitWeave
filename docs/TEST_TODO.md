@@ -1935,3 +1935,10 @@ H3 Local Analyzer provenance NotRun. Pins попыток 08d5caee7df74139a567ff1
 - Studio UI-RP-21/22, NotRun. Reappend one refusal under the same attempt and revision, then under a different revision. Retry with multiple files for the exact UUID. Expect idempotency only for a single equivalent record, conflict otherwise, and no existing bytes changed.
 
 - Studio UI-RP-19/22, NotRun. Record a snapshot-matched CWHLS2018 with a reported checkpoint SHA, reopen and find it by invocation UUID. Expect v9 diagnostic SHA only, no protected artifact link or implementation pin. Confirm v8 remains readable and replay preserves its bytes.
+
+### QA · SEM1 Roslyn memory SSA cancellation · Core 033d9f7d5963d3c6d3874cb74cadd32f5f085ea8 · 2026-12-23
+
+В `tests/CircuitWeave.CWINT06.BehavioralMultiResultPrototype/RoslynMemoryAccessAnalysisChecks.cs` добавлен pinned source binding для штатного `AnalyzeMemorySsa` с уже отменённым token. Ожидается и получен `OperationCanceledException`. Существующая проверка отдельно отменяет `HwMemoryRegionAnalyzerV1.AnalyzeControlFlow` в fixed-point loop через управляемую enumerating collection.
+
+`dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:UseSharedCompilation=false -p:EnableSourceLink=false -p:NoWarn=1591 -- --memory-access-analysis` — PASS, exit 0. Selector также подтвердил 512 effects, 513 refusal и CFG/SSA boundaries. Транзитивная сборка вывела nullable/analyzer/XML warnings. Проверена linked project reference; полный package NotRun. Это подтверждает pre-cancelled вход и внутреннюю fixed-point cancellation, но не задержанную отмену во время Roslyn CFG/SSA построения. Остаток SEM1 full effect matrix/G5 и packed-state runtime interpreter consumer остаётся NotRun/EvidenceUnavailable.
+H3 Local EventPipe NotRun. Точный SDK/DLL и попытка 4c261f51e6b842d3ab38b4be468cb216 в handoff. Очередь: подмена PID/raw/projection, превышение размеров, потеря событий, multi-context load, неизвестный requester, отсутствие либо парность callbacks, отмена до projection drain. При отсутствии callback статус Unavailable, старое чтение сохранено.

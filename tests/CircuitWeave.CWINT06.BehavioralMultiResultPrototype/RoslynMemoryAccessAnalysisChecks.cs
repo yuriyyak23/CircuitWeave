@@ -106,6 +106,19 @@ internal static class RoslynMemoryAccessAnalysisChecks
     {
         var region = new HwMemoryRegionV1("bytes", 4);
         var view = new HwMemoryViewV1("bytes.whole", "bytes", 0, 4);
+        var (roslynFrontend, roslynBinding) = Build(
+            "public static class MemoryFixture { public static byte Read(byte[] memory) => memory[0]; }",
+            "Read", ["byte[]"]);
+        using (var preCancelled = new CancellationTokenSource())
+        {
+            preCancelled.Cancel();
+            try
+            {
+                roslynFrontend.AnalyzeMemorySsa(roslynBinding, 0, region, view, preCancelled.Token);
+                throw new InvalidOperationException("Roslyn memory SSA ignored pre-cancelled analysis.");
+            }
+            catch (OperationCanceledException) when (preCancelled.IsCancellationRequested) { }
+        }
         static HwMemoryAccessV1 Access(int index, HwMemoryAccessKind kind) =>
             new("a" + index.ToString(System.Globalization.CultureInfo.InvariantCulture), "bytes.whole",
                 0, 1, index, kind);
