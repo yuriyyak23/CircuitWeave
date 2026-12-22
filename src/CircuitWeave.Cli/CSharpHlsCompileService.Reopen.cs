@@ -242,9 +242,9 @@ public sealed partial class CSharpHlsCompileService
                 approvedRevision.ProjectId != approved.Project.ProjectId ||
                 approvedRevision.Schema != "hardwarebridge/project-pin/v1" ||
                 frozen.Keys.Any(k => k.StartsWith("--bridge-", StringComparison.Ordinal) ||
-                    k.StartsWith("--run-policy-", StringComparison.Ordinal) ||
+                    IsRunPolicyOption(k) ||
                     k.StartsWith("--capture-receipt", StringComparison.Ordinal) ||
-                    k is "--snapshot-input" or "--validation-mode" or "--schedule-circt") ||
+                    k is "--snapshot-input" or "--schedule-circt") ||
                 !allowScalarMapping && frozen.GetValueOrDefault("--result-format") is ("scalar-mapping-v3" or "scalar-mapping-v4") ||
                 (transition is not null
                 ? !ScalarResumeInputV1.Pin(transitionPin) || transitionPin == approved.RequestSha256 ||

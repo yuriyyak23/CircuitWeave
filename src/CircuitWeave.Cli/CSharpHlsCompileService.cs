@@ -21,6 +21,7 @@ namespace CircuitWeave.Cli;
 public sealed record CSharpHlsCompileInput(string RequestPath, string RequestSha256, string Workspace,
     IReadOnlyDictionary<string, string> Options)
 {
+    public CSharpHlsRunPolicyRequest? RunPolicy { get; init; }
     internal byte[]? OwnedSchedule { get; init; }
     internal bool UseStreamReceipt { get; init; }
     internal Func<Guid, CancellationToken, Task<bool>>? AuthorizePublicationClaim { get; init; }
@@ -29,6 +30,8 @@ public sealed record CSharpHlsCompileInput(string RequestPath, string RequestSha
 public sealed record CSharpHlsCompileResponse(CompilerOutcome Outcome, string? Payload, bool StandardError = false,
     PublicationOutcome Publication = PublicationOutcome.NotRun)
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public CSharpHlsRunPolicyAssessment? RunPolicyAssessment { get; internal init; }
     // Transport-only. Populated exclusively by the successful publication transaction.
     internal string? CommittedManifestSha256 { get; init; }
     internal CSharpHlsAppliedRunV1.CommittedPins? AppliedRunPins { get; init; }
@@ -179,6 +182,8 @@ public sealed partial class CSharpHlsCompileService
             string.IsNullOrWhiteSpace(input.Workspace) || !Digest(input.RequestSha256))
             return new(CompilerOutcome.Refused, "Expected the request, SHA-256 pin and workspace.", true);
         Dictionary<string, string> optional = new Dictionary<string, string>(input.Options, StringComparer.Ordinal);
+        if (PreflightRunPolicyV2(input.RunPolicy, optional) is { } policyRefusal)
+            return policyRefusal;
         if (optional.Values.Any(value => value is null))
             return new(CompilerOutcome.Refused, "Missing option value.", true);
         if (optional.Keys.Any(key => key is not ("--ram-cooperative-stop-file" or "--ram-candidate-pin-format" or "--expected-manifest-sha256" or "--require-missing-manifest" or "--ram-prefix-budget-ms" or "--writeback-hwir-sha256" or "--studio-graph-format" or "--fixed-binding-format" or "--root-sandbox-request" or "--root-sandbox-request-sha256" or "--generator-attestation-public-key" or "--generator-attestation-public-key-sha256" or

@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using CircuitWeave.Contracts;
 using CircuitWeave.Orchestration;
 using CircuitWeave.Visualization.Publishing;
 using Policy = CircuitWeave.Cli.CSharpHlsRunPolicyReaderV1;
@@ -8,6 +9,85 @@ namespace CircuitWeave.Cli;
 
 public sealed partial class CSharpHlsCompileService
 {
+    internal const string AppliedRunV2Format = "applied-run/v2";
+
+    internal static bool IsRunPolicyOption(string name) =>
+        name.StartsWith("--run-policy-", StringComparison.Ordinal) ||
+        name is "--validation-mode" or "--evidence-profile";
+
+    internal static bool IsV2PolicyOption(string name, string value) =>
+        name == "--evidence-profile" || name == "--run-policy-format" && value == AppliedRunV2Format;
+
+    private static CSharpHlsCompileResponse? PreflightRunPolicyV2(CSharpHlsRunPolicyRequest? request,
+        IReadOnlyDictionary<string, string> options)
+    {
+        bool v2 = options.GetValueOrDefault("--run-policy-format") == AppliedRunV2Format;
+        if (request is null && !v2 && !options.ContainsKey("--evidence-profile"))
+            return null;
+
+        if (request is not null)
+        {
+            if (options.Keys.Any(IsRunPolicyOption))
+                return RunPolicyV2Refusal(null, CSharpHlsPolicyRefusal.InvalidPolicyRequest);
+        }
+        else
+        {
+            if (!v2 || options.Keys.Any(name => IsRunPolicyOption(name) &&
+                name is not ("--run-policy-format" or "--validation-mode" or "--evidence-profile")))
+                return RunPolicyV2Refusal(null, CSharpHlsPolicyRefusal.InvalidPolicyRequest);
+
+            CSharpHlsRunMode? mode = options.GetValueOrDefault("--validation-mode") switch
+            {
+                "Prototype" => CSharpHlsRunMode.Prototype,
+                "Engineering" => CSharpHlsRunMode.Engineering,
+                "Qualification" => CSharpHlsRunMode.Qualification,
+                _ => null
+            };
+            CSharpHlsEvidenceProfile? profile = options.GetValueOrDefault("--evidence-profile", "Standard") switch
+            {
+                "Standard" => CSharpHlsEvidenceProfile.Standard,
+                "ExtendedLocal" => CSharpHlsEvidenceProfile.ExtendedLocal,
+                "StrictIndependent" => CSharpHlsEvidenceProfile.StrictIndependent,
+                _ => null
+            };
+            if (mode is null || profile is null)
+                return RunPolicyV2Refusal(null, CSharpHlsPolicyRefusal.InvalidPolicyRequest);
+            request = new(mode.Value, profile.Value);
+        }
+
+        var providers = request.ProviderIds;
+        if (!Enum.IsDefined(request.Mode) || !Enum.IsDefined(request.Profile) ||
+            request.RequirementsVersion is not { Length: > 0 and <= 256 } ||
+            !providers.IsDefaultOrEmpty &&
+            (providers.Length > 128 ||
+             providers.Any(id => id is not { Length: > 0 and <= 256 } ||
+                 id.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('.' or '-' or '_'))) ||
+             providers.Distinct(StringComparer.Ordinal).Count() != providers.Length) ||
+            request is { Mode: CSharpHlsRunMode.Prototype, Profile: CSharpHlsEvidenceProfile.StrictIndependent })
+            return RunPolicyV2Refusal(null, CSharpHlsPolicyRefusal.InvalidPolicyRequest);
+
+        if (providers.IsDefault)
+            request = request with { ProviderIds = [] };
+        if (request.RequirementsVersion != CSharpHlsRunPolicyRequest.CurrentRequirementsVersion)
+            return RunPolicyV2Refusal(request, CSharpHlsPolicyRefusal.UnsupportedPolicyRequirements);
+        if (request.Profile == CSharpHlsEvidenceProfile.StrictIndependent || !providers.IsDefaultOrEmpty)
+            return RunPolicyV2Refusal(request, CSharpHlsPolicyRefusal.PolicyProviderUnavailable);
+
+        return RunPolicyV2Refusal(request, CSharpHlsPolicyRefusal.AppliedRunAuthorityUnavailable);
+    }
+
+    internal static CSharpHlsCompileResponse RunPolicyV2Refusal(CSharpHlsRunPolicyRequest? request,
+        CSharpHlsPolicyRefusal reason) =>
+        new(CompilerOutcome.Refused, JsonSerializer.Serialize(new
+        {
+            schema = "circuitweave.csharp-hls-policy-preflight-refusal/v1",
+            status = "Refused", code = "CWHLS2010",
+            requestedMode = request?.Mode.ToString(), requestedProfile = request?.Profile.ToString(),
+            requirementsVersion = request?.RequirementsVersion,
+            appliedMode = (string?)null, appliedProfile = (string?)null, authority = "None",
+            reasonCode = reason.ToString(), compilation = "NotRun", publication = "NotRun", verification = "NotRun"
+        }), true) { RunPolicyAssessment = new(request, reason) };
+
     private static CSharpHlsCompileResponse PolicyRefusal(string? mode, string reasonCode, string message) =>
         new(CompilerOutcome.Refused, JsonSerializer.Serialize(new
         {

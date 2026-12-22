@@ -261,12 +261,34 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
             (boundary.ExactSymbol != request.Source.SymbolDigest ||
              boundary.SemanticTextSha256 != request.Source.SourceDigest))
             throw new InvalidDataException("Straight-line memory BIR differs from the admitted source and symbol pins.");
-        if (boundary.MemoryOperations.Any(operation => operation.Origin is not null))
+        bool boundCyclic = boundInput is not null && entry.MaximumEnabledEdges is not null;
+        bool hasSourceSpans = boundary.MemoryOperations.Any(operation => operation.Origin is not null);
+        RoslynProjectCompilationNode? sourceOwner = null;
+        if (boundCyclic || hasSourceSpans)
         {
             RoslynProjectCompilationNode[] owners = inputs.CompileSourceNodes(token).Where(node =>
                 node.Compilation.AssemblyName == origin.Assembly && node.PinnedTrees.ContainsKey(origin.Path)).Take(2).ToArray();
             if (owners is not [var owner])
-                throw new InvalidDataException("Memory source spans require exactly one pinned Roslyn owner.");
+                throw new InvalidDataException("Memory checkpoint source requires exactly one pinned Roslyn owner.");
+            sourceOwner = owner;
+        }
+        if (boundCyclic)
+        {
+            ExactRoslynMethodResolution resolved;
+            try
+            {
+                resolved = new RoslynHardwareSymbolResolver().ResolveWithEvidence(sourceOwner!.Compilation, request.Source);
+            }
+            catch (RoslynHardwareResolutionException exception)
+            {
+                throw new InvalidDataException("Snapshot-bound cyclic BIR source or symbol pins do not resolve.", exception);
+            }
+            if (boundary.ExactSymbol != resolved.Method.ToDisplayString(Microsoft.CodeAnalysis.SymbolDisplayFormat.FullyQualifiedFormat))
+                throw new InvalidDataException("Snapshot-bound cyclic BIR selected symbol differs from the admitted Roslyn symbol.");
+        }
+        if (hasSourceSpans)
+        {
+            RoslynProjectCompilationNode owner = sourceOwner!;
 
             (string Sha256, int Length) ReadPinnedSource(string path)
             {

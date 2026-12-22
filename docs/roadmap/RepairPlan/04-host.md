@@ -1,5 +1,22 @@
 # 04 · Изолированный host и typed stage
 
+## X1/X2 · локальная приёмка после ADR-0031
+
+**X1.** Владелец Host вводит внутреннюю фабрику ограниченной invocation lease перед [CompileCoreAsync](../../../src/CircuitWeave.Cli/CSharpHlsCompileService.cs). Реестр связывает одноразовый challenge, attempt, request, workspace root, права чтения и записи, поколение, deadline и CancellationToken. Не принимать полномочия из JSON. Для доверенного вызова в процессе передавать непрозрачный handle. Для отдельного процесса использовать приватный канал с ограничением доступа и привязкой к запущенному child. Передать только handles, нужные конкретной стадии. Отклонить повторное подключение. Сначала подтвердить Local в процессе, затем отдельно подтвердить WSL.
+
+Studio ToolProviders сохраняет WslCgroupProcessRunner, bubblewrap, минимальные mounts, лимиты и очистку дерева. Host наблюдает завершение, сверяет фактические runtime и exit status. На timeout, отмене или разрыве закрыть право публикации, остановить дерево, дождаться cleanup и пометить незавершённый результат. Если доступен только PID посредника без контроля lifecycle, не объявлять такой маршрут поддержанным. Независимая аттестация конечного гостя вынесена в [PQ-08](../QualificationTrustPlan/04-protected-host.md).
+
+**X2.** После H3/R1 взять из [Reopen](../../../src/CircuitWeave.Cli/CSharpHlsCompileService.Reopen.cs) неизменённые bytes retained-stage/v1. Версию authority указать во внешнем envelope. Проверить лимиты всей стадии, run, revision, origin, stage SHA и фактическую policy. Обновить lease до передачи и проверить срок после последнего чтения. Получатель сверяет с контекстом host, удерживает lease до решения U2 и освобождает его при любом исходе. Повторная доставка читает прежний outcome. Запрещены повторное выполнение и новый claim из-за потери ответа.
+
+Приёмка требует наблюдаемого lifecycle, bounded delivery и отказа при чужом attempt, истёкшем lease и подмене stage. Далее сохранены требования защищённой версии и история.
+
+### X1 · Windows in-process compiler launch · 22.12.2026
+
+В HardwareBridge `LocalCompilerHost.Issue` закрепляет invocation, attempt, request SHA, root, generation, deadline и immutable compiler selection. Выданный `LaunchLease` принимается один раз только своим host. Host lifetime cancellation, `Dispose` и истечение срока закрывают запуск и выдачу completion. Windows compiler process начинается suspended, проходит проверку токена AppContainer и назначается в ограниченный Job до resume. При отмене host завершает Job и проверяет опустошение. Успешная выдача completion требует завершения дерева и повторной сверки закреплённых runtime files.
+
+Lease разрешает запуск внутри trusted in-process host. Публикация зависит от будущего Host ExpectedContext, exact capture admission, исходного claim и workspace CAS. Production Core CLI, MSBuild child IPC, Windows/WSL end-to-end containment и cleanup общих ресурсов требуют отдельного подключения и приёмки. Для Windows caller host предоставляет provisioned AppContainer identity, разрешённые чтения и отдельный пустой TEMP. Сборки H/HP подтверждают одну конфигурацию. Native/Race `NotRun`.
+
+
 <a id="x1"></a>
 ## X1 · Доверенный launcher
 

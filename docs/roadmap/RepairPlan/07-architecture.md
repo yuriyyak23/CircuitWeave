@@ -1,5 +1,12 @@
 # 07 · Ресурсы, расписание и mapping
 
+## A1–A3 · приёмка после ADR-0031
+
+CW-RP-14. На production channel-bearing HWIR получить исходный BIR, snapshot и явную ожидаемую спецификацию от проекта. До генерации закрепить digest спецификации в host request. [ReadPinned](../../../src/CircuitWeave.HWIR/HwSequentialIntentReader.cs) и [preflight](../../../src/CircuitWeave.HWIR/SequentialIntentPreflight.cs) проверяют соответствие дизайну. Запретить вывод intent из проверяемого результата. При отсутствии intent оставить protocol unavailable, при противоречии отклонить соответствующий экспорт.
+
+В [PublicationContracts](../../../src/CircuitWeave.Visualization.Publishing/PublicationContracts.cs) проверить семантику WithPinnedChannelIntent. Если она требует независимого источника, выделить typed local binding и общий валидатор без повышения статуса. Сохранить Graph v2 и отдельный bounded sidecar. Передать Studio artifact IDs, SHA исходных байтов, domain-separated HWIR SHA, provenance и scope. Reader проверяет обе привязки и disclosure до отображения protocol. Неизвестный scope скрывает утверждение. Mapping, порты и handshake проверяются функционально. Независимый intent и внешнее IP → [PQ-13](../QualificationTrustPlan/05-physical.md). A1/A2 и ограничения ниже сохраняются.
+
+
 <a id="a1"></a>
 ## A1 · Календарь
 
@@ -74,3 +81,7 @@ A3 structural preflight отклоняет многобитный valid или r
 ### 2026-12-22 · A2 · один ResourceId на backing pool
 
 Периодический scheduler и независимый verifier отклоняют второй `ResourceId` для пары `(Kind, BackingId)` до lower bounds, digest и occupancy. Другой `Kind` для того же backing сохраняется как отдельный порт. Формат сертификата и лимиты не менялись. Прямой путь `RamWritebackSchedule.CreateCertificate` → `ScheduleEnabledModulo` и `VerifyProjection` → `VerifyEnabledModuloCycles` проверяет placement до `VerifiedHeaderFusionPlacement`, materializer и replay. Core `f7b5c5e85a73fee6a5ee745793f9b2c2bcbc790f` с локальными правками `ModuloScheduling.cs` и `ScheduleCertificateVerifier.cs`. O Release net11.0, SDK 11.0.101, `--no-restore`, без bridge flags, 8 production references/assets, 1498 предупреждений и 0 ошибок (2.08 s). Exact snapshot-bound mixed-use и controlled-overlap evidence недоступно. Native/Race и tests `NotRun`.
+
+### 2026-12-22 · A3 · Studio consumer state
+
+Studio `StudioChannelIntentReader.Read` requires an independently supplied SHA-256 for the exact sequential-intent bytes. The bounded reader validates the ordered channel set against the canonical HWIR, including clock, payload, valid and ready ports. `StudioWorkspaceLoader.OpenCoreAsync` captures both intent artifacts from admitted inventory into the immutable session/admission; `ObjectInspectorPanel` keeps protocol disclosure unavailable without the independent intent pin. Core's `ProjectDeclaredChannels` and `WithPinnedChannelIntent` prepare the opt-in pair, but no production caller activates that writer. The current local inputs lack an exact production channel-bearing HWIR/BIR/snapshot and independently pinned project intent, so live cross-project integration remains blocked. Independent intent/IP qualification remains in PQ-13.

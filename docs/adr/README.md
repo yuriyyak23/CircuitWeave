@@ -43,3 +43,5 @@ Changes that alter source matching, hardware semantics, clock/memory behavior or
 ## Active research
 
 - [M2 transition semantics study](../implementation/CW_HLS_M2_transition_semantics_study_2026-12-03.md) — research only; no behavioral model or HWIR expansion authorized
+
+[ADR-0031 · Инженерная приёмка и независимая квалификация](ADR-0031-optional-qualification.md) · принято для RepairPlan 22.12.2026. Дополняет ADR-0023 и ADR-0027. Старые wire-контракты сохраняют прежние требования.

@@ -59,6 +59,11 @@ if (args is ["--policy-refusal-v3"] || args is ["--policy-refusal-v3", _])
     PolicyRefusalChecks.Run(args.Length == 2 ? args[1] : null);
     return;
 }
+if (args is ["--policy-preflight-v2"])
+{
+    await RunPolicyPreflightChecks.Run();
+    return;
+}
 
 CompileServiceChecks.Run();
 

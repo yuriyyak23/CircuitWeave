@@ -214,15 +214,34 @@ internal static class CSharpHlsProduceCommand
             args[2] != "--request" || args[4] != "--request-sha256" || args[6] != "--workspace")
         {
             Console.Error.WriteLine(Usage);
+            Console.Error.WriteLine("Proposed v2 policy preflight: --run-policy-format applied-run/v2 --validation-mode Prototype|Engineering|Qualification [--evidence-profile Standard|ExtendedLocal|StrictIndependent]. Default: Standard. Execution authority is unavailable.");
             return 2;
         }
+        bool v2Preflight = false;
+        for (int i = 8; i < args.Length; i += 2)
+            v2Preflight |= CSharpHlsCompileService.IsV2PolicyOption(args[i], args[i + 1]);
+
         Dictionary<string, string> optional = new(StringComparer.Ordinal);
         for (int i = 8; i < args.Length; i += 2)
             if (!optional.TryAdd(args[i], args[i + 1]))
             {
+                if (v2Preflight)
+                {
+                    Console.Error.WriteLine(CSharpHlsCompileService.RunPolicyV2Refusal(null,
+                        CircuitWeave.Contracts.CSharpHlsPolicyRefusal.InvalidPolicyRequest).Payload);
+                    return 2;
+                }
                 Console.Error.WriteLine(Usage);
                 return 2;
             }
+
+        if (v2Preflight)
+        {
+            CSharpHlsCompileResponse refusal = await CSharpHlsCompileService.CompileAsync(
+                new(args[3], args[5], args[7], optional)).ConfigureAwait(false);
+            Console.Error.WriteLine(refusal.Payload ?? Usage);
+            return 2;
+        }
 
         using CancellationTokenSource cancellation = new CancellationTokenSource();
         void Cancel(object? sender, ConsoleCancelEventArgs e)

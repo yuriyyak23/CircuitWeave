@@ -1,5 +1,14 @@
 # 08 · Variants и независимые свидетельства
 
+## V1–V3 · приёмка после ADR-0031
+
+- **V1.** Если готового variant.cw-ram нет, сформировать production archive из штатного RAM flow. В [Validate](../../../src/CircuitWeave.Cli/CSharpHlsOpenRamVariantsCommand.cs) проверить исходные BIR/snapshot, lineage, ordered comparison, фактический runtime и bounded prefix. Не превращать prefix или failed HWIR в полный успешный набор. Принять после воспроизводимого replay и отказа при изменении порядка или входов.
+- **V2.** Явно выбрать Actual8080 через ExternalToolStartupSettings. В [physical caller](/C:/Users/Yuriy/Desktop/CircuitWeave-Studio-main/src/CircuitWeave.Studio.ToolProviders/External/OpenRoadWslPhysicalRun.cs) оставить ValidateProfile и CaptureAsync. Записать Yosys, OpenROAD, PDK, libraries, constraints, netlist, команду, exit, отчёты и их digest. Проверять право локального использования и допустимость инструмента. Успех требует реального завершённого запуска. Supplier approval → [PQ-14/15](../QualificationTrustPlan/05-physical.md).
+- **V3.** Сопоставлять только версии с общими target, constraints, units и сопоставимой методикой. Studio различает измеренное, provider-reported и неизвестное, запрещает рейтинг по отсутствующим значениям. Выход — функционально проверенная кандидатная реализация CandidateOnly. Независимое заключение G5 → [PQ-16](../QualificationTrustPlan/05-physical.md) и [PQ-17](../QualificationTrustPlan/06-verdict.md).
+
+Далее сохранены подробности и история строгой приёмки.
+
+
 <a id="v1"></a>
 ## V1 · Bounded comparison и exact replay
 
@@ -78,3 +87,7 @@ Core `CSharpHlsOpenRamVariantsCommand.Validate` для variant-set/v5 сверя
 ### 2026-12-22 · V2 · Actual8080 OpenROAD tuple
 
 Studio `7303b17881eb6da90ee337e1c50950369e63e03b` содержит отдельный proposed профиль `samples/Actual8080`. Static inventory сверяет 458 файлов и 233367374 байта, zero drift. Lock SHA-256 `fe1f321f1b93f922200968146c8725835bebceb0d1bbb7a6546e9873eb4ef78b`, profile identity `db3d3dc20fa3edd2c97a02102da6bb2ba6906f01dff658db9732f76d8739aa4`; три collateral pins совпали. Этот tuple уточняет историческое отсутствие путей в другом sample. Approval package/provenance, licenses, SBOM и native evidence ждём от supplier. V2 Blocked, V3 сохраняет `CandidateOnly` до G5. Сборки не выполнялись; Native/Race и тесты `NotRun`.
+
+### 2026-12-22 · V2 · локальный запуск со стороны Studio
+
+Явный startup profile Actual8080 использован со штатным UIv2 маршрутом `OpenRoadWslPhysicalRun.RunAsync` на `scalar_addw_preview` из HybridCPU. Tcl metrics-only завершается штатно, Base64 выдаётся через закрытые файлы guest tmpfs после завершения обоих OpenROAD процессов. Изолированный запуск Ubuntu-24.04 дал `CompletedUnqualified`, 150 mapped/placed, experimental slack −1.454103 ns, router-reported 0 DRC. У GetLow отсутствует SKY130 cell mapping. Independent DRC и G5 остаются NotRun. ZIP со входами и отчётами `artifacts/repairplan-review-20261222/actual8080-profile-scalar-addw-openroad.zip`, SHA `63447b2efc9fb3e06e4b76d652b578a79430674318ca489227cddf6f5251b56d`; 21 entry digest и длина подтверждены по receipt. Exact tuple и scope в handoff Studio.

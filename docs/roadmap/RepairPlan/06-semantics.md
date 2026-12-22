@@ -1,5 +1,10 @@
 # 06 · Семантика и BIR
 
+## SEM1/SEM2 · приёмка после ADR-0031
+
+Изменения профиля не должны менять BIR. Сравнить путь формирования snapshot и ключей до lowering с [матрицей инвалидации](../../adr/ADR-0031-optional-qualification.md). В MemoryBoundaryCheckpointCodec и MemoryBirPersistence проверять version, symbol, source и ordered metadata до materialization. Производственный архив должен включать исходную попытку, ожидаемый canonical graph и пределы. Повторить для alias/effects и разных ветвей CFG. Синтетические v2/v3 относятся к указанным в QA ревизиям. Независимая аттестация исполнения вынесена, функциональная матрица ниже сохраняется.
+
+
 <a id="sem1"></a>
 ## SEM1 · Поддерживаемая семантика
 
@@ -55,3 +60,7 @@ Decode проверяет отмену при преобразовании ка�
 ### 2026-12-22 · SEM2 · snapshot-bound straight-line source identity
 
 После `MemoryBoundaryCheckpointCodec.Decode` snapshot-bound straight-line BIR (без `MaximumEnabledEdges`) сверяет `ExactSymbol` и `SemanticTextSha256` с `request.Source.SymbolDigest` и `SourceDigest` до проверки SHA и lowering. Wire и cyclic/unbound формы сохранены. Core `f7b5c5e85a73fee6a5ee745793f9b2c2bcbc790f` с локальной `MemoryBirPersistence.cs`; F Release net11.0, SDK 11.0.101, `--no-restore`, 9 production projects после проверки refs/assets, 1024 warnings, 0 errors, 2.99 s. Production archive v2/v3 с exact source/metadata и expected canonical graph ожидается от Core semantics/QA; Native/Race и тесты `NotRun`.
+
+### 2026-12-22 · SEM2 · привязка циклического BIR к выбранному символу
+
+Для snapshot-bound cyclic v2/shared `ReadMemoryBirEnvelope` разрешает `HardwareMemoryBirRequest.Source` в единственной закреплённой Roslyn compilation и сверяет полностью квалифицированное имя выбранного метода с boundary до materialization. Ошибка resolver завершается `InvalidDataException`. Для cyclic BIR с несколькими исходниками semantic digest относится к source closure. Полнота closure и ожидаемый canonical graph остаются предметом replay-приёмки. F на Core `7e6dabf62605fd62a606d517ed08d7077ec08c4f` с локальным SEM2 и P1, SDK 11.0.101, Release net11.0, `--no-restore` без RID и bridge flags, 1024 предупреждения и 0 ошибок. Архивный и production replay, Native/Race и тесты `NotRun`.
