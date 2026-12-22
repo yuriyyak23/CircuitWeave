@@ -368,16 +368,86 @@ internal static class CSharpHlsLocalRequestFactory
                 string[] pins = owners[requester].Select(x => x.Sha256).Distinct(StringComparer.Ordinal).Take(2).ToArray();
                 return new { load = load.Clone(), analyzerSha256 = pins is [var digest] ? digest : null };
             }).Where(x => x.analyzerSha256 is not null).ToArray();
-        var generatorRuns = callbacks.EnumerateArray().Where(x => x.GetProperty("kind").GetString() == "GeneratorStart")
-            .Concat(callbacks.EnumerateArray().Where(x => x.GetProperty("kind").GetString() == "GeneratorStop")).Select(row => row.Clone()).ToArray();
+        var generatorRuns = callbacks.EnumerateArray().Where(x =>
+            x.GetProperty("kind").GetString() is "GeneratorStart" or "GeneratorStop").Select(row => row.Clone()).ToArray();
+        var outputRuns = new List<object>();
+        string? reportSha = null;
+        if (host.TryGetProperty("generatorReport", out var reportPin) && reportPin.ValueKind == JsonValueKind.Object)
+        {
+            string path = prefix + ".csc-report.json";
+            if (!StringComparer.OrdinalIgnoreCase.Equals(reportPin.GetProperty("path").GetString(), path))
+                throw new InvalidDataException("Unexpected compiler report location.");
+            reportSha = reportPin.GetProperty("sha256").GetString()!;
+            using var reportDoc = JsonDocument.Parse(ReadPinned(path, reportSha, 4 * 1024 * 1024));
+            var report = reportDoc.RootElement;
+            if (report.GetProperty("schema").GetString() != "hardwarebridge/local-csc-report/v1" ||
+                report.GetProperty("processId").GetInt32() != host.GetProperty("processId").GetInt32() ||
+                !ParseResponse(manifest).ReportAnalyzer)
+                throw new InvalidDataException("The selected compiler did not request this timing report.");
+            var timings = ReadGeneratorTimings(report.GetProperty("report").GetString()!);
+            var analyzerInputs = manifest.Inputs.Where(x => x.Kind == "analyzer").ToArray();
+            foreach (var output in declarations.Outputs)
+            {
+                if (output.AnalyzerSha256 is null || output.GeneratorType is null) continue;
+                string[] paths = analyzerInputs.Where(input => input.Sha256 == output.AnalyzerSha256)
+                    .Select(input => input.PhysicalPath).Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToArray();
+                if (paths is not [var analyzerPath]) continue;
+                var loaded = loads.EnumerateArray().Where(row => row.GetProperty("success").GetBoolean() &&
+                    StringComparer.OrdinalIgnoreCase.Equals(row.GetProperty("path").GetString(), analyzerPath))
+                    .Select(row => row.GetProperty("resultAssembly").GetString()).Distinct().Take(2).ToArray();
+                if (loaded is not [string assembly] || !assembly.StartsWith(output.GeneratorAssembly + ", ", StringComparison.Ordinal) ||
+                    !timings.TryGetValue((assembly, output.GeneratorType), out int line) || line <= 0) continue;
+                outputRuns.Add(new
+                {
+                    source = "CscReportAnalyzer", reportLine = line, assembly, output.GeneratorType,
+                    output.AnalyzerSha256, output.HintName, output.Path, output.Sha256
+                });
+            }
+        }
         return new
         {
             projectionSha256 = sha, rawSha256 = trace.GetProperty("rawSha256").GetString(),
             providerEventsLost = lost, reportedAssemblyLoads = loads.GetArrayLength(),
             runtimeDependencyCoverage = dependencies.Length == 0 ? "Unavailable" : "ObservedSubset",
-            generatorExecutionCoverage = generatorRuns.Length == 0 ? "Unavailable" : "ObservedSubset",
+            generatorExecutionCoverage = outputRuns.Count > 0 ? "CompilerReported" :
+                generatorRuns.Length == 0 ? "Unavailable" : "ObservedSubset",
+            reportSha256 = reportSha, outputRuns,
             analyzerDependencyLoads = dependencies, generatorRuns
         };
+    }
+
+    private static Dictionary<(string Assembly, string Type), int> ReadGeneratorTimings(string report)
+    {
+        var result = new Dictionary<(string, string), int>();
+        using var reader = new StringReader(report);
+        bool inTable = false;
+        string? assembly = null;
+        int lineNumber = 0;
+        while (reader.ReadLine() is { } line)
+        {
+            if (++lineNumber > 32768 || line.Length > 16384) throw new InvalidDataException("Excessive compiler report.");
+            string[] columns = line.Split(' ', 3, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (columns.Length != 3) { assembly = null; continue; }
+            if (columns[2] is "Generator" or "Генератор" && columns[1] == "%")
+            {
+                inTable = true;
+                assembly = null;
+                continue;
+            }
+            if (line.TrimEnd().EndsWith("%   Генератор", StringComparison.Ordinal) ||
+                line.TrimEnd().EndsWith("%   Generator", StringComparison.Ordinal))
+            {
+                inTable = true;
+                assembly = null;
+                continue;
+            }
+            if (!inTable || !columns[0].All(ch => char.IsAsciiDigit(ch) || ch is '.' or ',' or '<') ||
+                !columns[1].All(ch => char.IsAsciiDigit(ch) || ch == '<')) continue;
+            if (columns[2].Contains(", Version=", StringComparison.Ordinal)) assembly = columns[2];
+            else if (assembly is not null && !result.TryAdd((assembly, columns[2]), lineNumber))
+                result[(assembly, columns[2])] = -1;
+        }
+        return result;
     }
 
     private static void VerifyGeneratorEvidence(string prefix, Manifest manifest, GeneratorEvidence evidence, JsonElement host)
