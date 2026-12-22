@@ -1504,3 +1504,15 @@ Core QA. Для одного BIR и одинакового admitted target conte
 ### V2 · границы чтения OpenROAD runtime lock и collateral · NotRun
 
 Studio/Core QA. На точном утверждённом профиле сверить идентичные SHA lock, runtime, Liberty и обоих LEF после bounded capture. Прервать чтение на коротком вводе и при изменении длины между проверкой и EOF. Подтвердить отказ до private staging, ограничение чтения закреплённой длиной, отмену и отсутствие producer observation. Сохранить отказ для правильной длины с неверным SHA и для лишнего inventory файла. S Release net11.0 SDK 11.0.101 без bridge flags. Native/Race NotRun, live V2 EvidenceUnavailable.
+
+### H2 · рост или укорочение закреплённого входа при хешировании · NotRun
+
+HB QA. Через HG проверить изменяющийся SDK файл и .nupkg на Linux. Хеширование читает до pinned length и проверяет EOF. Рост, укорочение и несовпадение digest должны прервать admission. Для неизменных файлов проверить сохранение SHA-256 и NuGet archive/content hash. HG Release net11.0 SDK 11.0.101 с отдельным ArtifactsPath. Live EvidenceUnavailable.
+
+### H2 · exact NuGet sidecar · NotRun
+
+HB QA. При неизменных .nupkg и .nupkg.sha512 подтвердить совпадение archive SHA-512 и NuGet content hash. При том же размере и изменённом SHA-256 sidecar, коротком чтении или росте ожидается отказ до package admission. Проверить прежнюю BOM/Trim семантику с независимо закреплёнными bytes. HG Release net11.0 с отдельным ArtifactsPath.
+
+### H2 · evaluation manifest exact read · NotRun
+
+HB QA. Проверить manifest на границе 2 МиБ и за ней, короткое чтение, рост при чтении, неизменную длину с неверным SHA и исходный одобренный manifest. При отказе SDK evaluation не начинается. HG Release net11.0 SDK 11.0.101 с отдельным ArtifactsPath.

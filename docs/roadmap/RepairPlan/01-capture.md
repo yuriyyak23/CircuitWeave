@@ -123,3 +123,9 @@ MSBuild 18.12.4 из SDK 11.0.101 вычислил 7 Compile, 2 Analyzer и 0 Ad
 ### 2026-12-22 · H1/G1 · архив governance review · Proposed
 
 Локальный ZIP на 61 entry проверен по указанному комплекту: `CW-HC-job-v2-52d98c3/Actual8080-8ad27d92-bdc4-480f-b0fd-2e4c52f7e41d.governance-review.zip`, SHA-256 `299482e88932c18d43a77ace3c1935845a97237481fc08508e4b48cfac6fedcd`. Включены 51 восстановленных HG-файл и материалы review. По исходным рабочим путям совпадают 4411 из 4462 файлов; 51 восстановлены только в candidate. Двенадцать полей ждут controller. Архив не утверждён и не подписан, issuer не вызывался; H1/G1 остаётся `Blocked`, установка `NotRun`.
+
+### 2026-12-22 · H1/H2 · кандидат новой поставки и варианты manifest · Proposed
+
+Static candidate `Actual8080-HG-H2-manifest-candidate.json` (SHA-256 `2f47f80214ff779905c39b5e637c2dd8c7dff216a29fdd273dc657ae428b73b`) совпал по размеру и SHA-256 для 4458/4458 входов, 669020468 байт: 4324 штатных файла, 19 entries `Actual8080-original-root-inputs.zip` и 115 entries `HG-H2-bounded-read-candidate.zip`. Кандидат заменяет 8 HG pins и исключает четыре отсутствующих `runtimeconfig.dev.json`; предложенная карта размещения `Actual8080-HG-H2-candidate-placement.csv` имеет SHA-256 `23f356e48042d1dc40ea8cbc94ca655ee74ddfda0cfcf2e3a0edeeee75fc0865`.
+
+Остаются два governance-варианта: восстановить exact исторические bytes по утверждённым исходным путям и заново сверить комплект на месте; либо утвердить новый manifest, selection и root tuple, затем подписать controller plan для их точных pins. Ни placement, ни manifest, ни plan не утверждены; подписи и issuer выдачи отсутствуют. Установка и live observer NotRun; H1/G1, H2 и H3 Blocked, EvidenceUnavailable, Native/Race NotRun. См. последний H1/H2 блок в `handoff-core-hb.md`; нужен вход HB deployment/governance с решением и подписанным deployment/controller plan.
