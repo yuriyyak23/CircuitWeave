@@ -128,7 +128,7 @@ internal static class CSharpHlsLocalRequestFactory
                 context.Root.ReturnType != snapshot.Symbol.ReturnType || context.Root.GenericArity != 0 ||
                 context.SourceIdentity.Commit.Length != 40 || context.SourceIdentity.Commit.Any(c => !Uri.IsHexDigit(c)) ||
                 string.IsNullOrWhiteSpace(context.SourceIdentity.Repository) ||
-                Sha(context.CompanionBytes) != context.CompanionSha256 || snapshot.GeneratedFiles.Length != 0)
+                Sha(context.CompanionBytes) != context.CompanionSha256 || !compile && snapshot.GeneratedFiles.Length != 0)
                 throw new InvalidDataException("Semantic context differs from the verified Local snapshot.");
 
             var definition = CSharpHlsCompanionSchemas.Parse(context.CompanionBytes);
@@ -146,9 +146,20 @@ internal static class CSharpHlsLocalRequestFactory
                 throw new InvalidDataException("Compiler options exceed the Local companion binding scope.");
             static (string Path, byte[] Bytes, string Sha256)[] Rows(FileRow[] files) =>
                 files.Select(f => (f.Path, Convert.FromBase64String(f.Base64), f.Sha256)).ToArray();
+            string? analyzerProvenanceSha256 = null;
+            string? generatorInputsDigest = null;
+            if (compile)
+            {
+                byte[] provenance = EncodeAnalyzerProvenance(snapshot, manifest, manifestPath, manifestSha256);
+                analyzerProvenanceSha256 = Sha(provenance);
+                _ = ReadPinned(snapshotPath + ".analyzers.json", analyzerProvenanceSha256, 8 * 1024 * 1024);
+                if (snapshot.GeneratedFiles.Length > 0)
+                    generatorInputsDigest = AdmitGeneratedSources(snapshot, manifest, provenance);
+            }
             var inputs = new PinnedRoslynCandidateInputs(snapshot.Symbol.SourcePath, snapshot.Symbol.Assembly,
                 Rows(snapshot.Sources), Rows(snapshot.MetadataReferences), parsed.ParseOptions.PreprocessorSymbolNames.Order(StringComparer.Ordinal),
                 snapshot.Configuration, snapshot.TargetFramework, snapshot.ProjectSha256, "ProjectEvaluated", "SdkDefaults",
+                generatorInputsDigest: generatorInputsDigest,
                 nullableMode: parsed.CompilationOptions.NullableContextOptions.ToString().ToLowerInvariant(),
                 languageVersion: context.Toolchain.LanguageVersion, outputType: "Library");
             var toolchain = new HwToolchainIdentity(snapshot.SdkVersion, context.Toolchain.LanguageVersion,
@@ -165,9 +176,7 @@ internal static class CSharpHlsLocalRequestFactory
                 throw new InvalidDataException("Production companion resolved different source bytes.");
             if (compile)
             {
-                byte[] provenance = EncodeAnalyzerProvenance(snapshot, manifest, manifestPath, manifestSha256);
-                string analyzerProvenanceSha256 = Sha(provenance);
-                _ = ReadPinned(snapshotPath + ".analyzers.json", analyzerProvenanceSha256, 8 * 1024 * 1024);
+
                 string selector = root.MetadataType + "." + root.Member + "(" +
                     string.Join(",", root.ParameterTypes) + "):" + root.ReturnType;
                 using var lifetime = new CancellationTokenSource();
@@ -314,6 +323,43 @@ internal static class CSharpHlsLocalRequestFactory
             matched++;
         }
         if (matched == 0) throw new InvalidDataException("No resolved imports.");
+    }
+
+    private static string AdmitGeneratedSources(Request snapshot, Manifest manifest, byte[] provenance)
+    {
+        using var document = JsonDocument.Parse(provenance);
+        var observation = document.RootElement.GetProperty("observation");
+        if (snapshot.GeneratorEvidence?.Status != GeneratorOutputStatus.ObservedOutputs ||
+            !observation.TryGetProperty("generatorExecutionCoverage", out var coverage) ||
+            coverage.GetString() != "CompilerReported" ||
+            observation.GetProperty("providerEventsLost").GetInt32() != 0 ||
+            !ShaValid(observation.GetProperty("reportSha256").GetString()) ||
+            snapshot.GeneratedFiles.Length != manifest.Outputs.Length ||
+            snapshot.GeneratedFiles.Length > 2048)
+            throw new InvalidDataException("Local generated source evidence is incomplete.");
+
+        var generated = snapshot.GeneratedFiles.ToDictionary(row => row.Path, StringComparer.OrdinalIgnoreCase);
+        var runs = observation.GetProperty("outputRuns");
+        if (runs.GetArrayLength() != generated.Count)
+            throw new InvalidDataException("Compiler report does not cover every generated source.");
+        foreach (var run in runs.EnumerateArray())
+        {
+            string path = "generated/" + run.GetProperty("path").GetString()!.Replace('\\', '/');
+            if (!generated.Remove(path, out var file) || file.Path != path ||
+                file.Sha256 != run.GetProperty("sha256").GetString() ||
+                run.GetProperty("source").GetString() != "CscReportAnalyzer" ||
+                run.GetProperty("reportLine").GetInt32() < 1 ||
+                !snapshot.Analyzers.Any(row => row.Sha256 == run.GetProperty("analyzerSha256").GetString()))
+                throw new InvalidDataException("Generated source does not match the observed compiler run.");
+        }
+        // The frontend already hashes ordered source bytes, including the generated trees.
+        // Add ordered generator inputs without attempt-specific paths or evidence pins.
+        return Sha(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            schema = "circuitweave.local-generator-inputs/v1",
+            inputs = manifest.Inputs.Where(row => row.Kind is "analyzer" or "additionalFile" or "analyzerConfig")
+                .Select(row => new { row.Kind, row.Path, row.Bytes, row.Sha256 })
+        }, Json));
     }
 
     private static byte[] EncodeAnalyzerProvenance(Request snapshot, Manifest manifest, string manifestPath, string manifestSha256)
