@@ -1,0 +1,196 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://circuitweave.dev/schemas/csharp-hls-g3-applied-pin-handoff.v1.schema.json",
+  "description": "Proposed authenticated payload. Verify HMAC, payload byte bounds, depth 8, duplicate names, exact original tuple and independent pins before disclosure.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "challenge",
+    "manifestSha256",
+    "runtimeLockSha256",
+    "supervisorApprovalSha256",
+    "producerExecutableSha256",
+    "producerImageSha256",
+    "producerSourceSnapshotSha256",
+    "envelopeSha256",
+    "schema",
+    "invocation",
+    "attempt",
+    "requestPins",
+    "appliedPins"
+  ],
+  "properties": {
+    "challenge": {
+      "$ref": "#/$defs/sha256"
+    },
+    "manifestSha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "runtimeLockSha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "supervisorApprovalSha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "producerExecutableSha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "producerImageSha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "producerSourceSnapshotSha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "envelopeSha256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "schema": {
+      "const": "circuitweave.g3-applied-pin-handoff/v1"
+    },
+    "invocation": {
+      "$ref": "#/$defs/guid"
+    },
+    "attempt": {
+      "$ref": "#/$defs/guid"
+    },
+    "requestPins": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requestSha256",
+        "snapshotSha256",
+        "producerImageSha256",
+        "producerSourceSnapshotSha256",
+        "sessionBytesSha256",
+        "semanticProfile"
+      ],
+      "properties": {
+        "requestSha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "snapshotSha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "producerImageSha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "producerSourceSnapshotSha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "sessionBytesSha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "semanticProfile": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      }
+    },
+    "appliedPins": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requestSha256",
+        "snapshotSha256",
+        "sessionSha256",
+        "isolationReceiptSha256",
+        "compilationSha256",
+        "inventorySha256",
+        "designSetSha256",
+        "policySha256",
+        "resultSha256",
+        "sessionLockSha256",
+        "independentDecisionSha256",
+        "runId",
+        "producerId",
+        "semanticProfile",
+        "mode"
+      ],
+      "properties": {
+        "requestSha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "snapshotSha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "sessionSha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "isolationReceiptSha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "compilationSha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "inventorySha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "designSetSha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "policySha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "resultSha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "sessionLockSha256": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/sha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "independentDecisionSha256": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/sha256"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "runId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "producerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "semanticProfile": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "mode": {
+          "enum": [
+            "Prototype",
+            "Engineering",
+            "Qualification"
+          ]
+        }
+      }
+    }
+  },
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "guid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "not": {
+        "const": "00000000-0000-0000-0000-000000000000"
+      }
+    }
+  }
+}

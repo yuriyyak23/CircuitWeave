@@ -377,7 +377,14 @@ public sealed class CompilerStageStore
                                 !retained.AsSpan().SequenceEqual(local))
                                 throw new InvalidDataException("Local checkpoint does not match its retained copy.");
                             token.ThrowIfCancellationRequested();
-                            File.Delete(file.FullName);
+                            try { File.Delete(file.FullName); }
+                            catch (IOException error) when (OperatingSystem.IsWindows() &&
+                                error.HResult == unchecked((int)0x80070020))
+                            {
+                                // An open local reader can prevent deletion on Windows.
+                                token.ThrowIfCancellationRequested();
+                                return;
+                            }
                             removed++;
                             removedBytes += local.LongLength;
                         }, token);

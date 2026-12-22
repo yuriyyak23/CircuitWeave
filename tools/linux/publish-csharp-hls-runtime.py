@@ -479,6 +479,7 @@ def main() -> int:
                 "tools/linux/run-csharp-hls-generator-route.py",
                 "tools/linux/run-csharp-hls-generator-observe.py",
                 "tools/linux/issue-cgroup-v2-host-attestation.py",
+                "tools/linux/csharp-hls-guest-peer.py",
             )
             for relative in helper_paths:
                 source = repo / relative
