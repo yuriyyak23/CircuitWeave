@@ -37,3 +37,11 @@ Studio `TryReadRetainedRamResumeInputsAsync` сверяет SHA-256 запрос
 ### 2026-12-22 · R1 · Локальная очистка при параллельном чтении
 
 На Windows collector оставляет занятую локальную копию до следующего прохода, если удаление после проверки retained bytes возвращает ERROR_SHARING_VIOLATION. Остальные копии обрабатываются в том же проходе. Изменение подключено через --bridge-collect. Core 4ccb5922588a12629e347f3e64dbc8ebd5f3a813, сборка O Release net11.0 SDK 11.0.101 --no-restore прошла с 2956 предупреждениями и 0 ошибок. Native/Race NotRun. Для protected R1 остаются нужны G1 и live authority. R2 ждёт X2 и G4.
+
+### 2026-12-22 · R1 · ограниченное чтение recovery floor
+
+HB `ReadRecoveryFloor` теперь выделяет буфер по единожды проверенной длине 33–4096 байт, выполняет точное чтение и проверяет EOF и неизменность длины. Усечение нормализуется в `InvalidDataException`. Подписанная запись и CAS не менялись. Вызов подключён через `Load` при restart и `ReconcileProjectPin`. HB `2ef8f4b28b6bf0bcc47e6f62d3306bb3084edd81` с локальным изменением `SourceSnapshot/CoreHlsSdkProjectCaptureAdapterV1.cs`. Сборка H Release net11.0, SDK 11.0.101, `--no-restore`, без bridge flags, 0 ProjectReference, 0 предупреждений и 0 ошибок. Protected R1 ждёт утверждённый deployment и ledger evidence живой аренды. R2 ждёт X2/G4. Native/Race и тесты `NotRun`.
+
+### 2026-12-22 · R1 · ограниченное чтение Core retention inputs
+
+`HardwareBridgeStageRetention.ReadBounded` теперь выделяет буфер по единожды проверенной длине, выполняет точное чтение с EOF и сверяет длину после чтения. Отмена проверяется до возврата bytes, при ошибке буфер очищается. Через `HardwareBridgeStageRetention.Open` это покрывает reopen manifest размером от 1 байта до 1 МиБ и key ровно 32 байта до открытия HB workspace. Схема и pins не менялись. Core `fbf80bef58be0f89535d5d7ac4d7686a569c6afa` с локальными правками P1/U3, V1 и R1. Метод собирается только при `HARDWAREBRIDGE_CAPTURE_HOST`; индекс требует independently approved SDK DLL/SHA и три bridge flags, поэтому BuildConfirmed для этого пути пока отсутствует. Protected R1 ждёт G1 и ledger evidence живой аренды, R2 ждёт X2/G4. Native/Race и тесты `NotRun`.

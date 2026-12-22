@@ -188,7 +188,7 @@ internal static class CSharpHlsPublicationService
                 if (appliedRun.Lease.ReadLivePins(original.Publication, token) == original.Pins)
                     handoffPins = original;
             }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or
+            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
                 InvalidOperationException or OperationCanceledException)
             {
                 // Publication is already committed. Loss of lease prevents policy

@@ -27,7 +27,7 @@ internal sealed class HardwareBridgeStageRetention : IDisposable
 #if HARDWAREBRIDGE_CAPTURE_HOST
         token.ThrowIfCancellationRequested();
         VerifyCaptureAssembly(token);
-        byte[] manifest = ReadBounded(options[Required[2]], 1024 * 1024);
+        byte[] manifest = ReadBounded(options[Required[2]], 1, 1024 * 1024, token);
         if (Convert.ToHexStringLower(SHA256.HashData(manifest)) != options[Required[3]])
             throw new InvalidDataException("Bridge reopen manifest address mismatch.");
         using var json = JsonDocument.Parse(manifest, new JsonDocumentOptions { AllowDuplicateProperties = false });
@@ -55,7 +55,7 @@ internal sealed class HardwareBridgeStageRetention : IDisposable
             throw new InvalidDataException("Bridge retention differs from the admitted capture, snapshot or compiler graph.");
         // Stage ownership is queried live below. Never authorize a local file
         // using the historical compilerStageRoots inventory in the manifest.
-        byte[] key = ReadBounded(options[Required[1]], 32);
+        byte[] key = ReadBounded(options[Required[1]], 32, 32, token);
         try
         {
             var engine = new CoreHlsCaptureEngineV1(options[Required[0]], key, create: false);
@@ -123,19 +123,32 @@ internal sealed class HardwareBridgeStageRetention : IDisposable
         this.expected = expected;
     }
 
-    private static byte[] ReadBounded(string path, int limit)
+    private static byte[] ReadBounded(string path, int minimum, int maximum, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         var file = new FileInfo(path);
         for (FileSystemInfo? item = file; item is not null;
              item = item is FileInfo leaf ? leaf.Directory : ((DirectoryInfo)item).Parent)
             if (!item.Exists || (item.Attributes & FileAttributes.ReparsePoint) != 0)
                 throw new InvalidDataException("Missing or linked Bridge input.");
         using var input = File.OpenRead(file.FullName);
-        if (input.Length is < 1 || input.Length > limit || limit == 32 && input.Length != 32) throw new InvalidDataException("Invalid Bridge input size.");
-        var bytes = new byte[(int)input.Length];
-        input.ReadExactly(bytes);
-        if (input.ReadByte() != -1) throw new InvalidDataException("Bridge input changed while reading.");
-        return bytes;
+        long length = input.Length;
+        if (length < minimum || length > maximum)
+            throw new InvalidDataException("Invalid Bridge input size.");
+        var bytes = new byte[(int)length];
+        try
+        {
+            input.ReadExactly(bytes);
+            if (input.ReadByte() != -1 || input.Length != length)
+                throw new InvalidDataException("Bridge input changed while reading.");
+            token.ThrowIfCancellationRequested();
+            return bytes;
+        }
+        catch
+        {
+            CryptographicOperations.ZeroMemory(bytes);
+            throw;
+        }
     }
 #endif
 

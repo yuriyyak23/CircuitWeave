@@ -201,7 +201,9 @@ public static class ScheduleCertificateVerifier
 
         Dictionary<string, int> capacities = new(StringComparer.Ordinal);
         foreach (ScheduleResourceCapacity? resource in problem.Resources)
-            if (resource is null || resource.Capacity < 1 ||
+        {
+            token.ThrowIfCancellationRequested();
+            if (resource is null || string.IsNullOrEmpty(resource.Id) || resource.Capacity < 1 ||
                 resource.IssueIntervalCycles is < 1 or > MaxResourceOccupancy ||
                 (!enabled && !Identity(resource.Id)) ||
                 enabled && (!descriptors!.TryGetValue(resource.Id, out ResourceDescriptor? descriptor) ||
@@ -211,6 +213,7 @@ public static class ScheduleCertificateVerifier
                     descriptor.BackingId.Length > 4096) ||
                 !capacities.TryAdd(resource.Id, resource.Capacity))
                 return Refuse("Resource capacity/issue-interval model is invalid or unsupported.");
+        }
         foreach (ScheduleOperationProfile operation in operations.Values)
             if (operation.RequiredResourceId is { } resourceId && !capacities.ContainsKey(resourceId))
                 return Refuse($"Operation '{operation.Id}' names an unknown resource.");

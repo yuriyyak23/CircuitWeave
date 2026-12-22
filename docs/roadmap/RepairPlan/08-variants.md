@@ -62,3 +62,7 @@ V2 22.12.2026: production OpenROAD WSL lock/runtime paths remain missing. Adjace
 ### 2026-12-22 · V2 · OpenROAD snapshot с ограниченным чтением
 
 Studio ограничивает выделение буфера lock проверенной длиной. Runtime и collateral хешируются по точной длине с проверкой EOF, чтобы изменение файла при чтении давало отказ до private staging. Lock schema и pins сохраняются. V2 ждёт утверждённые поставщиком package/runtime lock, provenance, лицензии, SBOM и collateral. Provider-reported данные сохраняют прежний статус, V3 остаётся CandidateOnly до G5. Native/Race NotRun.
+
+### 2026-12-22 · V1 · повторная сверка kind в inventory
+
+В Core `CSharpHlsOpenRamVariantsCommand.Validate` добавлена проверка kind для variant-set/v5. Reader сверяет camelCase kind дочернего manifest с enum kind в публикации и проверяет ожидаемые типы для transition-design, transition-rtl, ram-architecture-lineage, ram-allocation, ram-loop-bound и transition-provenance. Проверка выполняется при open/compare и через `ValidatePending` перед commit. Формат не менялся, v1–v4 сохраняют прежний маршрут. Core `fbf80bef58be0f89535d5d7ac4d7686a569c6afa` с локальными V1 и P1/U3 изменениями; C Release net11.0, SDK 11.0.101, `--no-restore`, без bridge flags, 19 transitive project/assets, 895 предупреждений и 0 ошибок. Exact архив `variant.cw-ram` с BIR и pins остаётся `EvidenceUnavailable`; replay и comparison acceptance — `NotRun`. Native/Race и тесты `NotRun`.

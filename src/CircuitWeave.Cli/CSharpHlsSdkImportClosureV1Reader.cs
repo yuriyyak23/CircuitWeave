@@ -12,6 +12,9 @@ internal static class CSharpHlsSdkImportClosureV1Reader
 {
     internal const long MaximumInventoryBytes = 4L * 1024 * 1024 * 1024;
     private const int MaxBytes = 64 * 1024 * 1024;
+    // Per-node bounds of HardwareBridge ItemOperationTrace.
+    private const int MaximumItemOperationEffects = 4096;
+    private const int MaximumItemSnapshotItems = 65_536;
     private static StringComparer PathComparer => OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 
@@ -526,9 +529,10 @@ internal static class CSharpHlsSdkImportClosureV1Reader
         foreach (JsonElement import in node.GetProperty("imports").EnumerateArray())
             sources.Add(Text(import, "path"));
         JsonElement effects = observations.GetProperty("updateEffects");
-        if (effects.ValueKind != JsonValueKind.Array || effects.GetArrayLength() > 65_536)
+        if (effects.ValueKind != JsonValueKind.Array || effects.GetArrayLength() > MaximumItemOperationEffects)
             throw new InvalidDataException("Invalid ordered item observation inventory.");
         int sequence = 0;
+        long remainingSnapshotItems = MaximumItemSnapshotItems;
         foreach (JsonElement effect in effects.EnumerateArray())
         {
             RequireObject(effect, "sequence", "operation", "kind", "source", "line", "column", "expression",
@@ -545,9 +549,11 @@ internal static class CSharpHlsSdkImportClosureV1Reader
                 Text(effect, "source").Length > 4096 || !sources.Contains(CanonicalPath(Text(effect, "source"))) ||
                 effect.GetProperty("line").GetInt32() <= 0 ||
                 effect.GetProperty("column").GetInt32() <= 0 || !IsDigest(beforeSha) || !IsDigest(afterSha) ||
-                before < 0 || after < 0 || operation == "Update" && after != before ||
+                before < 0 || after < 0 || before > remainingSnapshotItems || after > remainingSnapshotItems - before ||
+                operation == "Update" && after != before ||
                 operation == "Remove" && (after > before || after == before && beforeSha != afterSha))
                 throw new InvalidDataException("Invalid ordered item observation.");
+            remainingSnapshotItems -= before + after;
         }
     }
 

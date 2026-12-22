@@ -1536,3 +1536,27 @@ Core QA. При размере predecessor/successor списка больше �
 ### U3 · claim exact RAM и приватные дочерние публикации · NotRun
 
 Core/Studio QA. На approved комплекте запросить live claim для отдельной exact/ranked RAM publication. При неопределённом подтверждении после Move проверить одну привязку claim к исходному attempt и exact receipt, bounded отказ при превышении frame до CAS и CommitUnknown при сбое доставки. В составе RAM set подтвердить, что приватные children не потребляют claim, а исходный stable set может получить единственный. Проверить отмену, сохранение last-good и отсутствие повторного CAS или Move. Native/Race NotRun, G4 EvidenceUnavailable.
+
+### P1/U3 · malformed authority read после подтверждённого commit · NotRun
+
+Core/Studio QA. На approved live path authority принимает exact proposal до commit, но при финальной проверке pins возвращает InvalidDataException. Ожидается исходная Committed публикация с exact manifest, отсутствие AppliedRunPins и disclosure, один переход ledger. До commit тот же отказ должен исключить запись. Прежняя GUI state сохраняется при отказе admission. Native/Race NotRun, live EvidenceUnavailable.
+
+### 2026-12-22 · V1 · RAM variant-set/v5 artifact kind · NotRun
+
+Core CLI Release net11.0, SDK 11.0.101. На одном комплекте v5 проверить `open-ram-variants`, `compare-ram-variants` и pre-commit `ValidatePending`. Сохранить валидный manifest pin для каждого сценария. Проверить согласованные kinds в разных wire casing, затем сменить kind только в одном inventory с сохранением ID/path/size/artifact bytes, сменить kind у обязательного RAM evidence в обоих inventory, подставить число и неизвестное имя. Ожидается отказ для всех подмен до отчёта либо CAS. Правильный v5 сохраняет порядок и значения строк, v1–v4 сохраняют прежнее чтение. Вход для отдельной exact replay приёмки — production `variant.cw-ram`, BIR/snapshot/runtime pins и ожидаемое сравнение. Native/Race NotRun.
+
+### 2026-12-22 · R1 · HB recovery floor при reopen/reconcile · NotRun
+
+В утверждённом HB workspace с remote authority на одной исходной попытке сверить `ReadRecoveryFloor` при restart и `ReconcileProjectPin` при потере ACK. Валидная machine `generation.v1` длиной 33–4096 байт должна давать прежний точный head после проверки slot/workspace. Сценарии с длиной 32/4097, усечением или ростом после проверки длины, дополнительным байтом, изменённой записью либо floor другого workspace должны отказывать. Проверить при доступном конкурентном writer и подтвердить прежний original generation/ledger, отсутствие повторного Advance и отсутствие выдачи retained root при отказе. Native/Race NotRun, live G1 и R1 ledger evidence ожидаются от HB deployment/authority.
+
+### 2026-12-22 · R1 · Core retained manifest и workspace key · NotRun
+
+На Core CLI с утверждённым HB SDK выполнить штатный retained open с исходными request/retention pins. Входы — manifest от 1 байта до 1 МиБ и key ровно 32 байта. Проверить валидный manifest с pinned SHA и key, manifest 0 и 1 МиБ + 1, key 31/33 байта, shrink/grow после чтения длины и отмену до возврата bytes. Превышение лимита, EOF раньше размера, лишний байт, изменившаяся длина и отмена должны исключать открытие HB workspace. Сохранить исходный lease/ledger и refusal. Проверка Native/Race и protected build ждёт независимо утверждённые SDK DLL/SHA и G1.
+
+### 2026-12-22 · A2 · отсутствующий resource ID в enabled verifier · NotRun
+
+Core Verification/Orchestration, SDK 11.0.101, Release net11.0. В `VerifyEnabledModuloCycles` подать bounded problem с ресурсом без ID или с пустым ID и словарём typed descriptors стандартного .NET. Ожидается `Feasible=false` с отказом resource model до lookup/digest и до создания `VerifiedHeaderFusionPlacement`. Для валидных ID, включая typed RAM pool, сверить прежний problem digest, assignment и результат. В штатном folded replay сохранять exact BIR/certificate/mapping/HWIR. Mixed-use и controlled overlap требуют отдельного connected witness. Native/Race NotRun.
+
+### 2026-12-22 · H2 · per-node Update/Remove snapshot budget · NotRun
+
+Core CLI Release net11.0, SDK 11.0.101. Через `CSharpHlsExactCaptureBindingV1` проверить pinned closure с 4096/4097 показанными Update/Remove rows в одном node и последовательными sequence. Для второго набора независимо проверить сумму beforeCount/afterCount 65 536/65 537 в одном node, включая несколько snapshots с допустимыми индивидуальными counts. До границы ожидается прежний Incomplete, выше — отказ до diagnostic index и Csc correlation. Проверить прежнее чтение v2 без observations и отсутствие изменения pins для admitted v3. Live SDK/OS probes, signed NuGet и independent observer interval на approved Actual8080 остаются отдельной приёмкой H2/G2. Native/Race NotRun.

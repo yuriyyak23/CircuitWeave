@@ -62,3 +62,9 @@ Core ParentInvocationLease реализован как внутренний auth
 
 BuildConfirmed на Core HEAD 87eec2b7d892e6e989de5d60f065db0e6c17280e, SDK 11.0.101, CLI Release net11.0 --no-restore без bridge flags: 895 предупреждений, 0 ошибок. Тесты не запускались, Native/Race NotRun. Следующий узел принадлежит Core Host/IPC owner: передать live ParentInvocationLease для exact producer invocation и pins, удерживаемые до завершения manifest claim.
 
+
+### 2026-12-22 · P2 · сверка лимитов reader
+
+На Studio `7303b17881eb6da90ee337a786a55df91254952a` текущий `StudioAppliedRunPublication.CaptureAsync` применяет предел 65 536 байт и JSON depth 8 ко всем трём документам. `CSharpHlsRunPolicyReader` также разбирает session/result с depth 8. Запись выше о depth 32 описывает прежний срез. Core `fbf80bef58be0f89535d5d7ac4d7686a569c6afa` с локальной правкой `CSharpHlsCompilationResult.cs` использует depth 8 для session/result. Wire v1 сохранён.
+
+Критерий P2 Integrated — одно раскрытие applied mode после проверки того же admitted комплекта с независимо переданными pins исходной попытки и принятым live G3. P2 сохраняет ReaderReady, положительное раскрытие Blocked. Core Host/HB deployment ожидается с утверждёнными launcher, CA и leaf credentials, independently supplied leaf pins и источником полномочий для `ParentInvocationLease`. От Studio deployment требуется утверждённый endpoint и исходный `ExpectedContext` того же запуска.

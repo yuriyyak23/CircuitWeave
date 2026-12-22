@@ -1,6 +1,7 @@
 using CircuitWeave.Frontend;
 using CircuitWeave.HWIR;
 using CircuitWeave.Orchestration;
+using CircuitWeave.Visualization;
 using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -156,6 +157,8 @@ internal static class CSharpHlsOpenRamVariantsCommand
                 Require(reported.TryGetValue(id, out JsonElement reference) &&
                     Text(row, "relativePath") == Text(reference, "relativePath") &&
                     Pin(row, "sha256") == Pin(reference, "sha256") && Length(row) == Length(reference));
+                if (current)
+                    Require(MatchesArtifactKind(id, row, reference));
                 byte[] verified = VerifyArtifact(row);
                 if (id is "ram-architecture-lineage" or "ram-allocation" or "ram-loop-bound" or
                     "transition-provenance" or "transition-design") evidence.Add(id, verified);
@@ -286,6 +289,24 @@ internal static class CSharpHlsOpenRamVariantsCommand
 
     private static Dictionary<string, JsonElement> Inventory(JsonElement value) =>
         value.GetProperty("artifacts").EnumerateArray().ToDictionary(a => Text(a, "id"), StringComparer.Ordinal);
+
+    private static bool MatchesArtifactKind(string id, JsonElement manifestEntry, JsonElement reportedEntry)
+    {
+        string reportedKind = Text(reportedEntry, "kind");
+        if (!Enum.TryParse(reportedKind, out StudioArtifactKind kind) || !Enum.IsDefined(kind) ||
+            reportedKind != kind.ToString() ||
+            Text(manifestEntry, "kind") != JsonNamingPolicy.CamelCase.ConvertName(reportedKind))
+            return false;
+
+        return id switch
+        {
+            "transition-design" => kind == StudioArtifactKind.HardwareIr,
+            "transition-rtl" => kind == StudioArtifactKind.SystemVerilog,
+            "ram-architecture-lineage" or "ram-allocation" or "ram-loop-bound" or "transition-provenance" =>
+                kind == StudioArtifactKind.CandidateRunProvenance,
+            _ => true
+        };
+    }
 
     private static long Length(JsonElement row) => row.GetProperty("byteLength").GetInt64();
     private static string Text(JsonElement row, string key) => row.GetProperty(key).GetString()
