@@ -1516,3 +1516,23 @@ HB QA. При неизменных .nupkg и .nupkg.sha512 подтвердит�
 ### H2 · evaluation manifest exact read · NotRun
 
 HB QA. Проверить manifest на границе 2 МиБ и за ней, короткое чтение, рост при чтении, неизменную длину с неверным SHA и исходный одобренный manifest. При отказе SDK evaluation не начинается. HG Release net11.0 SDK 11.0.101 с отдельным ArtifactsPath.
+
+### H2 · exact bytes project.assets.json и packages.lock.json · NotRun
+
+HB QA. Для каждого документа проверить unchanged digest, UTF-8 BOM, подмену содержимого при той же длине, короткое чтение и рост файла после открытия. Отказ должен произойти до разбора и построения package closure. Сверить прежнее поведение для valid lock и отказ при duplicate fields. HG Release net11.0 SDK 11.0.101, отдельный ArtifactsPath. Native/Race NotRun.
+
+### A1 · координаты конфликта фиксированного размещения · NotRun
+
+Core Architecture QA, O/C Release net11.0 SDK 11.0.101. Через direct RAM writeback получить отказ при двух занятиях одной lane на одном периодическом слоте. Сверить operation, resource, lane и slot в message при прежнем reasonCode FixedPlacementConflict. Для отказа по dependence проверить исходную пару producer/consumer из verifier. Сверить сохранение typed reason для ResourceBound/RecurrenceBound и exact certificate для корректного placement. Связный BIR, runtime и Native/Race NotRun.
+
+### SEM1 · отмена во время memory SSA · NotRun
+
+Core QA. На связанном BIR с loop-carried phi и alias/effect dependencies проверить отмену в проходе доминаторов и fixed point reaching reads/writes. Ожидается OperationCanceledException до выдачи analyzedGraph и BIR. Для живого токена сверить прежний порядок эффектов, reaching definitions, версии и canonical BIR. F Release net11.0 SDK 11.0.101, Native/Race NotRun.
+
+### SEM1 · границы CFG до обхода рёбер и эффектов · NotRun
+
+Core QA. При размере predecessor/successor списка больше числа блоков или сумме 513 effects в нескольких блоках подтвердить HWMEM0003 до перечисления этих коллекций и построения SSA. Проверить граф с ровно 512 effects и допустимым числом рёбер, включая back edge. Для admitted входа сравнить versions, phi и effect dependencies с прежним результатом. F Release net11.0, SDK 11.0.101.
+
+### U3 · claim exact RAM и приватные дочерние публикации · NotRun
+
+Core/Studio QA. На approved комплекте запросить live claim для отдельной exact/ranked RAM publication. При неопределённом подтверждении после Move проверить одну привязку claim к исходному attempt и exact receipt, bounded отказ при превышении frame до CAS и CommitUnknown при сбое доставки. В составе RAM set подтвердить, что приватные children не потребляют claim, а исходный stable set может получить единственный. Проверить отмену, сохранение last-good и отсутствие повторного CAS или Move. Native/Race NotRun, G4 EvidenceUnavailable.

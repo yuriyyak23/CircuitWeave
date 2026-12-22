@@ -19,7 +19,9 @@ internal sealed class RamWritebackProfileLimitException(string message) : Invali
 public sealed class RamWritebackScheduleRefusedException : InvalidOperationException
 {
     internal RamWritebackScheduleRefusedException(int initiationInterval, ModuloScheduleResult result)
-        : base($"Writeback modulo schedule rejected: {result.Outcome}.")
+        : base(result.PlacementRefusal is { } detail
+            ? $"Writeback modulo schedule rejected: {result.Outcome}. {detail}"
+            : $"Writeback modulo schedule rejected: {result.Outcome}.")
     {
         InitiationInterval = initiationInterval;
         Outcome = result.Outcome;

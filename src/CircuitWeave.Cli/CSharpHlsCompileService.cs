@@ -973,7 +973,8 @@ public sealed partial class CSharpHlsCompileService
                                 producerImageSha256, producerSourceSnapshotSha256, variantWorkspace, captureSupplements,
                                 true, null, null, memoryBirCheckpointSha256: item.BirCheckpointSha256,
                                 ramBirSha256: item.BirSha256, ramSharedOpcode: variantOutcome.Profile.Allocation!.Opcode,
-                                architecturePin: item.ArchitectureCheckpointSha256, hwirPin: item.HwirCheckpointSha256, publicationSuffix: suffix).ConfigureAwait(false);
+                                architecturePin: item.ArchitectureCheckpointSha256, hwirPin: item.HwirCheckpointSha256,
+                                publicationSuffix: suffix, isVariantSetChild: true).ConfigureAwait(false);
                             if (response.Publication != PublicationOutcome.Committed)
                             {
                                 if (response.Publication == PublicationOutcome.CommitUnknown)

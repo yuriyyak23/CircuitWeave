@@ -178,8 +178,14 @@ public static class HwMemoryRegionAnalyzerV1
     /// <summary>Builds bounded memory SSA over a CFG and inserts merge and loop-carried phis.</summary>
     public static HwMemorySsaAnalysisV1 AnalyzeControlFlow(HwMemoryRegionV1? region,
         IReadOnlyList<HwMemoryViewV1>? views, IReadOnlyList<HwMemoryEffectBlockV1>? blocks,
-        string? entryBlockId)
+        string? entryBlockId) => AnalyzeControlFlow(region, views, blocks, entryBlockId, default);
+
+    /// <summary>Builds memory SSA and observes cancellation during control-flow and effect analysis.</summary>
+    public static HwMemorySsaAnalysisV1 AnalyzeControlFlow(HwMemoryRegionV1? region,
+        IReadOnlyList<HwMemoryViewV1>? views, IReadOnlyList<HwMemoryEffectBlockV1>? blocks,
+        string? entryBlockId, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         List<HwDiagnostic> diagnostics = [];
         void Refuse(string message) => diagnostics.Add(new("HWMEM0003", HwDiagnosticSeverity.Error, message));
         if (region is null || string.IsNullOrWhiteSpace(region.Id) || region.Extent is 0 or > 1_048_576 ||
@@ -197,11 +203,25 @@ public static class HwMemoryRegionAnalyzerV1
                 Refuse("Memory SSA views must have unique identities within the declared region.");
 
         Dictionary<string, HwMemoryEffectBlockV1> blockMap = new(StringComparer.Ordinal);
+        int remainingAccesses = MaxAccesses;
         foreach (HwMemoryEffectBlockV1? block in blocks)
+        {
+            token.ThrowIfCancellationRequested();
             if (block is null || string.IsNullOrWhiteSpace(block.Id) || block.Predecessors is null ||
-                block.Successors is null || block.Accesses is null || block.Accesses.Count > MaxAccesses ||
+                block.Successors is null || block.Accesses is null ||
+                block.Predecessors.Count > blocks.Count || block.Successors.Count > blocks.Count ||
                 !blockMap.TryAdd(block.Id, block))
+            {
                 Refuse("Memory SSA blocks must have unique identities and bounded edge/effect collections.");
+                continue;
+            }
+            if (block.Accesses.Count > remainingAccesses)
+            {
+                Refuse("Memory SSA access count exceeds its global bound.");
+                break;
+            }
+            remainingAccesses -= block.Accesses.Count;
+        }
         if (diagnostics.Count != 0 || !blockMap.ContainsKey(entryBlockId!))
         {
             if (diagnostics.Count == 0) Refuse("Memory SSA entry block is unknown.");
@@ -211,6 +231,7 @@ public static class HwMemoryRegionAnalyzerV1
         HashSet<string> allAccessIds = new(StringComparer.Ordinal);
         foreach (HwMemoryEffectBlockV1 block in blockMap.Values)
         {
+            token.ThrowIfCancellationRequested();
             if (block.Predecessors.Distinct(StringComparer.Ordinal).Count() != block.Predecessors.Count ||
                 block.Successors.Distinct(StringComparer.Ordinal).Count() != block.Successors.Count ||
                 block.Predecessors.Any(id => string.IsNullOrWhiteSpace(id) || !blockMap.ContainsKey(id)) ||
@@ -218,8 +239,6 @@ public static class HwMemoryRegionAnalyzerV1
                 block.Accesses.Any(access => access is null || string.IsNullOrWhiteSpace(access.Id) ||
                     !allAccessIds.Add(access.Id)))
                 Refuse("Memory SSA CFG edges or access identities are malformed or duplicated.");
-            if (allAccessIds.Count > MaxAccesses)
-                Refuse("Memory SSA access count exceeds its global bound.");
             foreach (string successor in block.Successors)
                 if (!string.IsNullOrWhiteSpace(successor) && blockMap.TryGetValue(successor, out HwMemoryEffectBlockV1? successorBlock) &&
                     !successorBlock.Predecessors.Contains(block.Id, StringComparer.Ordinal))
@@ -275,7 +294,7 @@ public static class HwMemoryRegionAnalyzerV1
             return new([], [], new Dictionary<string, string>(), new Dictionary<string, string>(), diagnostics);
         }
 
-        HashSet<(string Latch, string Header)> backEdges = FindBackEdges(blockMap, entryBlockId!);
+        HashSet<(string Latch, string Header)> backEdges = FindBackEdges(blockMap, entryBlockId!, token);
         HashSet<string> loopHeaders = backEdges.Select(edge => edge.Header).ToHashSet(StringComparer.Ordinal);
         Dictionary<string, int> indegree = blockMap.ToDictionary(pair => pair.Key, pair =>
             pair.Value.Predecessors.Count(pred => !backEdges.Contains((pred, pair.Key))), StringComparer.Ordinal);
@@ -329,6 +348,7 @@ public static class HwMemoryRegionAnalyzerV1
             bool changed = false;
             foreach (string blockId in order)
             {
+                token.ThrowIfCancellationRequested();
                 HwMemoryEffectBlockV1 block = blockMap[blockId];
                 HashSet<string> writes = blockId == entryBlockId
                     ? new(StringComparer.Ordinal)
@@ -338,6 +358,7 @@ public static class HwMemoryRegionAnalyzerV1
                     : block.Predecessors.SelectMany(id => reachingReadsByBlock[id]).ToHashSet(StringComparer.Ordinal);
                 foreach (HwMemoryAccessV1 access in orderedAccesses[blockId])
                 {
+                    token.ThrowIfCancellationRequested();
                     if (access.Kind == HwMemoryAccessKind.Write)
                     {
                         if (!access.IsPossibleRange)
@@ -375,6 +396,7 @@ public static class HwMemoryRegionAnalyzerV1
 
         foreach (string blockId in order)
         {
+            token.ThrowIfCancellationRequested();
             HwMemoryEffectBlockV1 block = blockMap[blockId];
             string current = entries[blockId];
             HashSet<string> reachingWrites = blockId == entryBlockId
@@ -389,6 +411,7 @@ public static class HwMemoryRegionAnalyzerV1
             // consumed its WAR/WAW dependencies. Earlier reads still need their RAW edges.
             foreach (HwMemoryAccessV1 access in orderedAccesses[blockId])
             {
+                token.ThrowIfCancellationRequested();
                 string before = current;
                 HashSet<string> dependencies = new HashSet<string>(StringComparer.Ordinal);
                 IEnumerable<string> priorEffects = access.Kind == HwMemoryAccessKind.Read
@@ -443,7 +466,8 @@ public static class HwMemoryRegionAnalyzerV1
             return versions.Length == 1 ? versions[0] : fallback;
         }
 
-        static HashSet<(string Latch, string Header)> FindBackEdges(IReadOnlyDictionary<string, HwMemoryEffectBlockV1> graph, string entry)
+        static HashSet<(string Latch, string Header)> FindBackEdges(
+            IReadOnlyDictionary<string, HwMemoryEffectBlockV1> graph, string entry, CancellationToken token)
         {
             // A back edge is an edge to a node that dominates its source. Dominators are
             // computed by bounded set intersection on this deliberately small CFG.
@@ -456,6 +480,7 @@ public static class HwMemoryRegionAnalyzerV1
                 changed = false;
                 foreach (string id in nodes.Where(id => id != entry))
                 {
+                    token.ThrowIfCancellationRequested();
                     HashSet<string> next = graph[id].Predecessors.Select(p => dom[p].AsEnumerable())
                         .Aggregate((a, b) => a.Intersect(b, StringComparer.Ordinal)).ToHashSet(StringComparer.Ordinal);
                     next.Add(id);

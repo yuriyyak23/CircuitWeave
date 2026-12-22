@@ -14,6 +14,7 @@ public sealed record ModuloScheduleResult(ScheduleCertificate? Certificate, int 
     /// <summary>Minimum positive integer II permitted by dependence cycles alone.
     /// Null means a positive separation cycle has zero iteration distance.</summary>
     public long? RecurrenceMinimumII { get; internal init; }
+    internal string? PlacementRefusal { get; init; }
 }
 
 public sealed record ModuloTrial(int InitiationInterval, ModuloScheduleResult Result);
@@ -115,7 +116,12 @@ public static class ModuloScheduling
                 operation.ResultLatencyCycles!.Value, operation.ResourceOccupancyCycles, resource.IssueIntervalCycles, ii);
             if (!calendar.TryReserve(binding, descriptors[id], assignment.StartCycle, out long conflict, token))
             {
-                if (conflict >= 0) return Result(null, attempts, ModuloScheduleOutcome.FixedPlacementConflict);
+                if (conflict >= 0)
+                    return Result(null, attempts, ModuloScheduleOutcome.FixedPlacementConflict) with
+                    {
+                        PlacementRefusal = FormattableString.Invariant(
+                            $"Operation '{assignment.OperationId}' conflicts on resource '{id}', lane {binding.Instance}, at periodic slot {conflict}.")
+                    };
                 throw new InvalidDataException("Invalid fixed enabled-cycle reservation.");
             }
         }
@@ -124,7 +130,8 @@ public static class ModuloScheduling
         ScheduleCertificateCheck check = ScheduleCertificateVerifier.VerifyEnabledModuloCycles(problem, certificate, descriptors, token);
         token.ThrowIfCancellationRequested();
         if (check.DependencePlacementConflict)
-            return Result(null, attempts, ModuloScheduleOutcome.FixedPlacementConflict);
+            return Result(null, attempts, ModuloScheduleOutcome.FixedPlacementConflict) with
+                { PlacementRefusal = check.Refusal };
         if (!check.Feasible)
             throw new InvalidDataException($"Fixed enabled-cycle placement rejected: {check.Refusal}");
         return Result(certificate, attempts, ModuloScheduleOutcome.Scheduled);

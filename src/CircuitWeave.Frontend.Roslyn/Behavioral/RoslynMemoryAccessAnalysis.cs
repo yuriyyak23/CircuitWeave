@@ -695,7 +695,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 return Refuse("Memory CFG has no returning or exiting source path.");
 
             HwMemorySsaAnalysisV1 analysis = HwMemoryRegionAnalyzerV1.AnalyzeControlFlow(
-                region, [view], blocks.AsReadOnly(), "entry");
+                region, [view], blocks.AsReadOnly(), "entry", cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             analyzedGraph = graph;
             return new(exact.SymbolDigest, memory.Ordinal,
                 memory.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), region.Id,

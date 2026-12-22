@@ -307,7 +307,8 @@ public sealed partial class CSharpHlsCompileService
         string? memoryBirCheckpointSha256 = null, string? ramBirSha256 = null,
         string? ramSharedOpcode = null, string? architecturePin = null, string? hwirPin = null, string? publicationSuffix = null,
         RankedApproval? approval = null, string? expectedManifestSha256 = null, bool requireMissingManifest = false,
-        bool includeFixedBindings = false, bool includeScheduledGraph = false, bool includeRamGraph = false)
+        bool includeFixedBindings = false, bool includeScheduledGraph = false, bool includeRamGraph = false,
+        bool isVariantSetChild = false)
     {
         _token.ThrowIfCancellationRequested();
         if (compilation.Outcome != CompilerOutcome.CandidateOnly)
@@ -805,6 +806,6 @@ public sealed partial class CSharpHlsCompileService
         return await CSharpHlsPublicationService.PublishAsync(publication, workspace, requestSha256, request.Companion.Sha256,
             "transition-design", digest, new ClockedProfileResult(evidence.profileId, architecture, variant?.Profile,
                 transactionCompletion, transactionTiming), compilation.Invocation, PrepareResponse, _token,
-            publicationSuffix is null ? _authorizePublicationClaim : null, _useStreamReceipt).ConfigureAwait(false);
+            isVariantSetChild ? null : _authorizePublicationClaim, _useStreamReceipt).ConfigureAwait(false);
     }
 }
