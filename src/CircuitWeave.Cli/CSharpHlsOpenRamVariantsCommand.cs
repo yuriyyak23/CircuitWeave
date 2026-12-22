@@ -37,20 +37,24 @@ internal static class CSharpHlsOpenRamVariantsCommand
             token.ThrowIfCancellationRequested();
             if (compare)
             {
-                Console.WriteLine(JsonSerializer.Serialize(new
+                string report = JsonSerializer.Serialize(new
                 {
                     schema = "circuitweave.ram-variant-comparison/v1", status = "Compared",
                     manifest = path, manifestSha256 = pin, requestSha256 = request, snapshotSha256 = snapshot,
                     birSha256 = bir, birCheckpointSha256 = checkpoint,
                     variants = comparisons.Select(row => row.Report).ToArray(),
                     pareto = RamStructuralComparison.Pareto(comparisons.Select(row => row.Structural), token)
-                }, Wire));
+                }, Wire);
+                token.ThrowIfCancellationRequested();
+                Console.WriteLine(report);
                 return 0;
             }
-            Console.WriteLine(JsonSerializer.Serialize(new
+            string opened = JsonSerializer.Serialize(new
             {
                 status = "Opened", manifest = path, manifestSha256 = pin, publication = set
-            }));
+            });
+            token.ThrowIfCancellationRequested();
+            Console.WriteLine(opened);
             return 0;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -326,6 +330,7 @@ internal static class CSharpHlsOpenRamVariantsCommand
         token.ThrowIfCancellationRequested();
         Require(stream.ReadByte() == -1 && stream.Length == length);
         if (hash is not null) Require(Convert.ToHexStringLower(hash.GetHashAndReset()) == expectedPin);
+        token.ThrowIfCancellationRequested();
         return bytes;
     }
 

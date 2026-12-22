@@ -52,3 +52,13 @@ V3 зависит от V1, V2, A2, U3, применимой P2 и независ
 V1 folded v2 producer checks complete row count and prefix lineage before serialization. BuildConfirmed CLI SDK 11.0.101 Release net11.0 --no-restore, 5060 warnings / 0 errors. Archived exact replay and Native/Race remain NotRun. See Core/HB handoff.
 
 V2 22.12.2026: production OpenROAD WSL lock/runtime paths remain missing. Adjacent experimental lock has a stale apt package-inventory pin. See exact digests and supplier/Studio acceptance in handoff Core/HB. V2 Blocked, V3 CandidateOnly, no native execution.
+
+2026-12-22 · V3 duplicate implementation guard: `RamTargetComparison.Rank` now rejects repeated HWIR/RTL digest pairs across the full candidate inventory, including non-first rows. Core 4ccb5922588a12629e347f3e64dbc8ebd5f3a813 with existing local changes; SDK 11.0.101 Release net11.0 `--no-restore`, 8 production references/assets, 1038 warnings and 0 errors. No CLI or Studio production caller is connected; G5 remains Blocked and CandidateOnly is retained. Tests and Native/Race NotRun.
+
+### 2026-12-22 · V1 · cancellation before result emission
+
+`CSharpHlsOpenRamVariantsCommand.Run` checks cancellation after manifest validation and before writing open/compare output. Exact archive closure still requires the production `variant.cw-ram` input with BIR and pins. Core 4ccb5922588a12629e347f3e64dbc8ebd5f3a813, CLI Release net11.0, SDK 11.0.101, --no-restore, no bridge flags, 19 references/assets, 1692 warnings and 0 errors. Native/Race NotRun.`
+
+### 2026-12-22 · V2 · OpenROAD snapshot с ограниченным чтением
+
+Studio ограничивает выделение буфера lock проверенной длиной. Runtime и collateral хешируются по точной длине с проверкой EOF, чтобы изменение файла при чтении давало отказ до private staging. Lock schema и pins сохраняются. V2 ждёт утверждённые поставщиком package/runtime lock, provenance, лицензии, SBOM и collateral. Provider-reported данные сохраняют прежний статус, V3 остаётся CandidateOnly до G5. Native/Race NotRun.

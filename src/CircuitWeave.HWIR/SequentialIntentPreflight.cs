@@ -326,12 +326,15 @@ public sealed class HwSequentialIntentPreflight
                 if (channel.Valid != b.ValidPort || channel.Ready != b.ReadyPort ||
                     b.PayloadPort == b.ValidPort || b.PayloadPort == b.ReadyPort ||
                     channel.ClockDomain != clock.ClockPort ||
-                    valid?.Type != new HwBitVectorType(1) ||
-                    ready?.Type != new HwBitVectorType(1) ||
+                    valid is not { Kind: HwSignalKind.Data or HwSignalKind.Channel or HwSignalKind.Memory } ||
+                    ready is not { Kind: HwSignalKind.Data or HwSignalKind.Channel or HwSignalKind.Memory } ||
+                    payload is not { Kind: HwSignalKind.Data or HwSignalKind.Channel or HwSignalKind.Memory } ||
+                    valid.Type != new HwBitVectorType(1) ||
+                    ready.Type != new HwBitVectorType(1) ||
                     valid.Direction == ready.Direction ||
                     valid.Direction == HwPortDirection.InOut ||
                     ready.Direction == HwPortDirection.InOut ||
-                    payload?.Type != channel.PayloadType ||
+                    payload.Type != channel.PayloadType ||
                     payload.Direction != valid.Direction || !b.HoldPayloadWhileStalled)
                     Fail("CW-INT13-015", "Ready-valid direction/payload/hold contract is incomplete or ambiguous.");
             }

@@ -112,7 +112,7 @@ public sealed partial class CSharpHlsCompileService
     }
 
     private static JsonElement ReadVariantPublication(CSharpHlsCompileResponse response, RamVariantCheckpoint variant,
-        string request, string snapshot, string workspace)
+        string request, string snapshot, string workspace, CancellationToken token)
     {
         if (response.Outcome != CompilerOutcome.CandidateOnly || response.Publication != PublicationOutcome.Committed || response.Payload is null)
             throw new InvalidDataException("RAM variant publication did not commit.");
@@ -125,7 +125,7 @@ public sealed partial class CSharpHlsCompileService
             root.GetProperty("hwirSha256").GetString() != variant.HwirSha256 ||
             root.GetProperty("manifestSha256").GetString() is not { } manifestPin || !Digest(manifestPin))
             throw new InvalidDataException("RAM variant manifest pins differ from the committed candidate.");
-        _ = CSharpHlsOpenRamVariantsCommand.ReadPinned(expected, manifestPin, 8 * 1024 * 1024);
+        _ = CSharpHlsOpenRamVariantsCommand.ReadPinned(expected, manifestPin, 8 * 1024 * 1024, token);
         Dictionary<string, string?> artifacts = root.GetProperty("artifacts").EnumerateArray()
             .ToDictionary(a => a.GetProperty("id").GetString()!, a => a.GetProperty("sha256").GetString());
         if (variant.RtlSha256 is null || artifacts.GetValueOrDefault("transition-rtl") != variant.RtlSha256 ||
@@ -133,7 +133,9 @@ public sealed partial class CSharpHlsCompileService
             new[] { "ram-allocation", "ram-loop-bound", "ram-architecture-lineage" }
                 .Any(id => !Digest(artifacts.GetValueOrDefault(id) ?? "")))
             throw new InvalidDataException("RAM variant artifact pins or lineage are incomplete.");
-        return root.Clone();
+        JsonElement publication = root.Clone();
+        token.ThrowIfCancellationRequested();
+        return publication;
     }
 
     private async Task CommitVariantSetAsync(string path, byte[] manifest, string? previousSet, CancellationToken token)

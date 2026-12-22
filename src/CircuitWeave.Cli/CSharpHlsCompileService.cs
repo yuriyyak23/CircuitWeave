@@ -980,7 +980,7 @@ public sealed partial class CSharpHlsCompileService
                                     pending.Complete(); // A published child pointer may already reference this generation.
                                 return response;
                             }
-                            publications.Add(ReadVariantPublication(response, item, requestSha256, parsed.SnapshotDigest!, variantWorkspace));
+                            publications.Add(ReadVariantPublication(response, item, requestSha256, parsed.SnapshotDigest!, variantWorkspace, _token));
                         }
                     }
                     var report = new

@@ -33,3 +33,7 @@
 Владельцы Core Orchestration/CLI и HB Capture. Активная защищённая цепочка требует [G1–G3](README.md#gates).
 
 Studio `TryReadRetainedRamResumeInputsAsync` сверяет SHA-256 запроса и pin записи до обращения к HB за authoritative checkpoint, затем повторно сверяет запись. Сохраняет request/snapshot origin для exact replay. При изменении записи или запроса возвращает отказ. Защищённый resume остаётся заблокирован до X2, live authority/lease и G4.
+
+### 2026-12-22 · R1 · Локальная очистка при параллельном чтении
+
+На Windows collector оставляет занятую локальную копию до следующего прохода, если удаление после проверки retained bytes возвращает ERROR_SHARING_VIOLATION. Остальные копии обрабатываются в том же проходе. Изменение подключено через --bridge-collect. Core 4ccb5922588a12629e347f3e64dbc8ebd5f3a813, сборка O Release net11.0 SDK 11.0.101 --no-restore прошла с 2956 предупреждениями и 0 ошибок. Native/Race NotRun. Для protected R1 остаются нужны G1 и live authority. R2 ждёт X2 и G4.

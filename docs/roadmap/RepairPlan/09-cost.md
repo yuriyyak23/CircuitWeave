@@ -33,3 +33,9 @@ Measured baseline открыт и зависит от R1/R2. Владельцы 
 ### Текущее состояние COST2
 
 Оптимизация зависит от измеренного COST1 baseline. Сравнение использует ту же операцию, входы, pins и applied policy, сохраняя retention, isolation, provenance и cancellation. Пока baseline отсутствует, COST2 остаётся `Blocked`.
+
+### 2026-12-22 · COST1 · Подтверждение ledger
+
+Studio записывает время от начала CommitObserved до подтверждения ledger перед TransferLease. Измерение сохраняет исходный UUID. LedgerAdvanced сравнивает authenticated revision, поданную в ReplaceProjectPin после acquire, с подтверждённой revision. Это позволяет отделить вызов без изменения ledger от принятого перехода. ConfirmedByReconciliation отмечает подтверждение исходной попытки через readback. Существующее полное время вызова и результат lease сохраняются.
+
+BuildConfirmed только для модели ToolProviders без bridge flags. Реализация protected ветки требует утверждённые SDK DLL/SHA. Серию для COST1 ещё нужно провести после R1/R2. COST2 ждёт этой серии. Native/Race NotRun.

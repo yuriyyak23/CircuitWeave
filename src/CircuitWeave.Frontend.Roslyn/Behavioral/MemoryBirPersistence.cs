@@ -55,7 +55,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
             encodedBoundary, captured.Origin,
             captured.OrderedInputPorts, captured.MaximumEnabledEdges, null), request);
         return new(new(true, null, validation.Diagnostics), bytes)
-            { BirSha256 = Convert.ToHexStringLower(SHA256.HashData(encodedBoundary)) };
+            { BirSha256 = HashBoundary(encodedBoundary, token) };
     }
 
     string IPersistentHardwareMemoryFrontend.SelectMemoryArchitecture(HardwareMemoryBirRequest request,
@@ -324,6 +324,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
                     throw new InvalidDataException("Memory image differs from the admitted bank.");
             }
         }
+        token.ThrowIfCancellationRequested();
         return entry;
     }
 

@@ -15,7 +15,7 @@ internal sealed class BoundedHwirSemanticValidator : IHardwareIrValidator
 {
     private const string BoundedRamProfile = HwClockedProfiles.BoundedRam1R1W;
     private const int MaxModules = 81;
-    private const int MaxNodes = 2048;
+    private const int MaxNodes = FailClosedHardwareIrValidator.MaximumModuleNodesAndInstances;
     private const int MaxPorts = 1024;
     private const int MaxInstances = 128;
     private const int MaxWidth = 256;

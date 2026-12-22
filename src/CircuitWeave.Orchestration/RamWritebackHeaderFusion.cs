@@ -6,7 +6,7 @@ using CircuitWeave.Verification.Scheduling;
 namespace CircuitWeave.Orchestration;
 
 internal sealed class RamFoldedNodeBudgetException()
-    : Exception("Folded-header lowering exceeds the canonical HWIR node limit.");
+    : Exception("Folded-header lowering exceeds the HWIR validation node limit.");
 
 /// <summary>Fuse a checked scalar loop header into the preceding latch edge.</summary>
 internal static class RamWritebackHeaderFusion
@@ -21,9 +21,9 @@ internal static class RamWritebackHeaderFusion
         static InvalidDataException Invalid() => new("Unsupported RAM header-fusion HWIR or phase transfer.");
         if (pendingImage.Design.Modules is not [var module] || module.Instances.Count != 0)
             throw Invalid();
-        const int maximumCanonicalNodes = 4096;
         const int latchBranchEdges = 2;
-        int generatedNodeBudget = maximumCanonicalNodes - module.Nodes.Count - latchBranchEdges;
+        int generatedNodeBudget = FailClosedHardwareIrValidator.MaximumModuleNodesAndInstances -
+            module.Nodes.Count - latchBranchEdges;
         static RamFoldedNodeBudgetException NodeBudgetExceeded() => new();
         if (generatedNodeBudget < 1)
             throw NodeBudgetExceeded();

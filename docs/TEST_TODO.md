@@ -1472,3 +1472,35 @@ Core Architecture QA, Core 0dbc5008d7ac8c451a2d035d5747cec5056a0e75, выбор�
 Studio HEAD `93bf2dccd9e841ba425334e1c50950369e63e03b`. В `tests/CircuitWeave.Studio.ToolProviders.Smoke/ProducerRuntimeLockV2Smoke.cs` добавлен synthetic SDK lock reader selector. Проверяются точные SDK 11.0.100 и 11.0.101, malformed/unknown поля, неподдержанный SDK, digest casing, limits, типы чисел, publish profile, неверный внешний lock pin и изменённый inventory файл. Synthetic apphost и launcher не исполняются. Это проверяет managed reader, без live Core supervisor или защищённого peer.
 
 Перед запуском подтверждены 9 транзитивных project references без WinUI. Первый `dotnet run ... --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --producer-runtime-lock-v2-smoke` был прерван после долгого compile, когда SourceLink пытался писать общий `obj/...sourcelink.json`; результата теста нет. Адресная сериализованная сборка `dotnet build tests/CircuitWeave.Studio.ToolProviders.Smoke/CircuitWeave.Studio.ToolProviders.Smoke.csproj --no-restore --disable-build-servers -m:1 -p:NoWarn=1591 -p:UseSharedCompilation=false -p:NuGetAudit=false -p:EnableSourceLink=false -p:EnableSourceControlManagerQueries=false -p:DebugType=none -v:minimal` — PASS, 0 warnings, 0 errors, 7m09.91s. Затем `dotnet run --project tests/CircuitWeave.Studio.ToolProviders.Smoke/CircuitWeave.Studio.ToolProviders.Smoke.csproj --no-build --no-restore -- --producer-runtime-lock-v2-smoke` — PASS, exit 0. ReaderReady synthetic boundary подтверждён. Предоставленный 334-file protected runtime v2 lock, SDK payload pin и live route остаются NotRun/EvidenceUnavailable, Core QA владеет exact inputs.
+
+### R1 · локальный collector при параллельном чтении · NotRun
+
+Core QA, Windows, Core 4ccb5922588a12629e347f3e64dbc8ebd5f3a813, O Release net11.0 SDK 11.0.101. Подтвердить точные retained bytes двух локальных копий. Удерживать читателя первой копии с FileShare.Read через проход --bridge-collect. Первая копия должна остаться, вторая удалиться, счётчик удалений должен отражать только вторую. Закрыть читателя и убедиться, что следующий проход удаляет первую копию. Сверить неизменный authoritative ledger и читаемость обоих retained roots. Проверить отмену и отказ при несовпадающей копии. Native/Race NotRun.
+
+### A3 · kind канальных портов в pinned intent · NotRun
+
+Core/Studio QA. Для HWIR с Graph v2 и согласованным origin, clock, pin и противоположными направлениями valid/ready заменить по одному порту payload, valid или ready на типово и направленно совместимый Clock/Reset. WithPinnedChannelIntent должен отказать до выдачи обоих документов с причиной CW-INT13-015 на preflight. Проверить вариант с Clock в роли однобитного входного payload. Для прежней корректной привязки Data/Channel/Memory сверить exact source, sidecar и pins, затем disclosure в Studio только с независимым pin. Graph v2 без opt-in должен сохранить прежнее поведение. Live EvidenceUnavailable.
+
+### SEM2 · отмена перед выдачей BIR или архитектуры · NotRun
+
+Core QA. На production snapshot-bound RAM checkpoint с exact source/metadata проверить отмену во время HashBoundary после сериализации и при сравнении последнего блока RAM. Ожидается OperationCanceledException до выдачи BIR с digest или архитектуры. При живом токене сверить exact checkpoint bytes, SHA BIR и canonical HWIR для того же комплекта. SDK 11.0.101, F Release net11.0. Архив v2/v3 EvidenceUnavailable.
+
+### V1 · отмена при повторном чтении manifest и перед stdout · NotRun
+
+Core QA. На exact сохранённом RAM set с admitted BIR, runtime pins и ordered comparison отменить сборку набора при очередном чтении manifest дочернего результата после его публикации. Проверить отмену до установки нового stable set и сохранение прежнего set. Для open/compare отменить после проверки последнего артефакта при сериализации ответа и подтвердить exit 130 без отчёта в stdout. В обычном режиме сверить прежний ordered comparison и точные replay bytes. C Release net11.0 SDK 11.0.101 без bridge flags. Native/Race NotRun, production archive EvidenceUnavailable.
+
+### COST1 · граница подтверждения ledger и исходный UUID · NotRun
+
+Studio/Core/HB QA. После R1/R2 на одинаковых request/project/snapshot/capture/graph, selection/stage/runtime pins и applied policy сохранять исходный UUID операции и exact input revision после acquire. Проверить две успешные формы подтверждения: прямой ответ и readback исходной попытки. Время подтверждения должно заканчиваться до передачи lease и UI admission. Развести changed ledger и idempotent no-op, оставить отмены, неподтверждённый CommitUnknown, readback и отсутствие доставки отдельными исходами. Зафиксировать единицы, повторы, cold/warm и причины исключения. При неподтверждённом исходе не выдавать длительность подтверждения и не выполнять повторный CAS. Точную production серию пометить EvidenceUnavailable до approved live deployment.
+
+### A2 · лимит семантического validator в folded-header lowering · NotRun
+
+Core Architecture QA, O Release net11.0 SDK 11.0.101 без bridge flags. На связном BIR/allocation и verified folded placement подобрать валидированный pending image, для которого итог folded HWIR имеет 2048 nodes при нуле instances. Проверить сохранение canonical HWIR, certificate и mapping при exact replay. Согласованный вариант с прогнозируемыми 2049 nodes должен получить NodeBudgetRefused при folded search до вызова validator и emission. Обычный replay должен вернуть InvalidDataException. Сверить, что canonical codec сохраняет собственный предел 4096. Не засчитывать искусственный массив несвязанных nodes как принятую форму. Witness и Native/Race NotRun.
+
+### V3 · distinct implementations во всём target ranking · NotRun
+
+Core QA. Для одного BIR и одинакового admitted target context открыть три независимо закреплённых observations с разными selection и exact invocation. Пары HWIR/RTL во второй и третьей строках совпадают и обе отличаются от первой. Rank должен отклонить набор в любом порядке. Для трёх разных пар сохраняются прежние порядок, цели и candidate status. Повторить с неполным набором без продвижения qualification. O Release net11.0 SDK 11.0.101 без bridge flags. Независимые observations и G5 EvidenceUnavailable.
+
+### V2 · границы чтения OpenROAD runtime lock и collateral · NotRun
+
+Studio/Core QA. На точном утверждённом профиле сверить идентичные SHA lock, runtime, Liberty и обоих LEF после bounded capture. Прервать чтение на коротком вводе и при изменении длины между проверкой и EOF. Подтвердить отказ до private staging, ограничение чтения закреплённой длиной, отмену и отсутствие producer observation. Сохранить отказ для правильной длины с неверным SHA и для лишнего inventory файла. S Release net11.0 SDK 11.0.101 без bridge flags. Native/Race NotRun, live V2 EvidenceUnavailable.

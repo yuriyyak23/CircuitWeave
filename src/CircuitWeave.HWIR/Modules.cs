@@ -68,6 +68,9 @@ public interface IHardwarePass
 /// <summary>Bounded HWIR admission; never grants RTL equivalence or proof status.</summary>
 public sealed class FailClosedHardwareIrValidator : IHardwareIrValidator
 {
+    /// <summary>Maximum combined number of nodes and instances in one admitted module.</summary>
+    public const int MaximumModuleNodesAndInstances = 2048;
+
     public HwValidationResult Validate(HwDesign design, CancellationToken cancellationToken = default)
         => new BoundedHwirSemanticValidator().Validate(design, cancellationToken);
 

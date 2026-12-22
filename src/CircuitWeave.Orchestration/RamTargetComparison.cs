@@ -58,6 +58,7 @@ public static class RamTargetComparison
         if (rows.Length == 0 || rows.Length > maximumRows)
             throw new ArgumentException("Expected a bounded nonempty candidate inventory.", nameof(candidates));
         HashSet<string> selections = new HashSet<string>(StringComparer.Ordinal);
+        HashSet<(string Hwir, string Rtl)> implementations = new();
         List<RamEvidenceImport.TargetObservation> observations = new List<RamEvidenceImport.TargetObservation>();
         ImmutableDictionary<string, RamEquivalenceReview>.Builder reviews = ImmutableDictionary.CreateBuilder<string, RamEquivalenceReview>(StringComparer.Ordinal);
         foreach (RamRankingCandidate row in rows)
@@ -95,6 +96,8 @@ public static class RamTargetComparison
                 observation.RequestSha256 != compilation.RequestSha256 ||
                 observation.BirSha256 != compilation.Profile.Allocation.BirSha256)
                 throw new InvalidDataException("Target observation differs from the issued candidate.");
+            if (!implementations.Add((evidence.Submission.HwirDigest, evidence.Submission.RtlDigest)))
+                throw new InvalidDataException("RAM observations require distinct physical implementations.");
             if (observations.Count != 0)
                 observations[0].Compare(observation);
             observations.Add(observation);
