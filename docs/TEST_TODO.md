@@ -1560,3 +1560,163 @@ Core Verification/Orchestration, SDK 11.0.101, Release net11.0. В `VerifyEnable
 ### 2026-12-22 · H2 · per-node Update/Remove snapshot budget · NotRun
 
 Core CLI Release net11.0, SDK 11.0.101. Через `CSharpHlsExactCaptureBindingV1` проверить pinned closure с 4096/4097 показанными Update/Remove rows в одном node и последовательными sequence. Для второго набора независимо проверить сумму beforeCount/afterCount 65 536/65 537 в одном node, включая несколько snapshots с допустимыми индивидуальными counts. До границы ожидается прежний Incomplete, выше — отказ до diagnostic index и Csc correlation. Проверить прежнее чтение v2 без observations и отсутствие изменения pins для admitted v3. Live SDK/OS probes, signed NuGet и independent observer interval на approved Actual8080 остаются отдельной приёмкой H2/G2. Native/Race NotRun.
+
+### 2026-12-22 · U3 · исходный срок сверки RAM set · NotRun
+
+Core CLI Release net11.0. Для одного RAM set commit задержать callback таймера и завершить чтение witness после 15 s от исходного Move. Ожидается CommitUnknown с тем же AttemptId, proposed/predecessor pins, удержанием исходной генерации и сохранением last-good. При истёкшем сроке до claim проверить отсутствие нового claim; при истечении во время claim сохранить единый attempt и отсутствие повторного Move/CAS. Отдельно проверить подтверждение до срока и ветку подтверждённого private proposal при Move error. Protected G4 требует approved Core/HB DLL/SHA, runtime и живой lease. Native/Race NotRun.
+
+### 2026-12-22 · SEM2 · primary source pin в BIR v3 · NotRun
+
+Через retained `OpenTransactionPlan` и materialization переоткрыть snapshot-bound BIR v3 с основным pinned Roslyn tree и операциями памяти только в pinned helper. При exact primary SHA из request и точных helper spans ожидается прежний canonical BIR/HWIR. При расхождении primary SHA с request либо compilation tree отказать до planning/materializer, даже если helper spans совпадают. Проверить вариант с primary spans, helper mismatch и historical v2 без spans как отдельный replay. Нужен production archive от Core Retention/QA; Native/Race NotRun.
+
+### 2026-12-22 · X1 · живой UID/GID guest · NotRun
+
+На approved Linux launcher для исходных invocation/challenge и того же конечного PID проверить `GuestPeerLease` при соединении и повторных pre-CAS, recovery и delivery checks. Все четыре real/effective/saved/FS UID и GID должны совпасть с deployment pins. Несовпадающий ID, исчезнувшая или неоднозначная строка status и завершение PID должны исключить выдачу даже при исходном SO_PEERCRED. Сверить тот же pinned executable, cgroup, lifetime и IPC. Production evidence ждёт approved lock, launcher и authority. Native/Race NotRun.
+
+### QA · SEM1 Memory SSA consumer bounds и cancellation · Core f7b5c5e85a73fee6a5ee745793f9b2c2bcbc790f
+
+В `tests/CircuitWeave.CWINT06.BehavioralMultiResultPrototype/RoslynMemoryAccessAnalysisChecks.cs` добавлен и через linked `--memory-access-analysis` включён synthetic direct consumer test для `HwMemoryRegionAnalyzerV1.AnalyzeControlFlow`. Loop CFG с back edge и exactly 512 effects сохраняет phi и reaching-write dependencies. 513 effects в нескольких блоках получает HWMEM0003. Instrumented predecessor и successor lists с размером больше числа blocks дают HWMEM0003 до перечисления. Controlled collection отменяет токен в момент materialization ordered loop effects; SSA fixed-point pass наблюдает отмену и выбрасывает `OperationCanceledException`, без выдачи результата. Это consumer boundary с synthetic CFG; отмена внутри source dominator construction и BIR/source-bound loop-carried witness не проверялись. Они остаются NotRun.
+
+`dotnet build tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore --disable-build-servers -m:1 -p:NoWarn=1591 -p:UseSharedCompilation=false -p:EnableSourceLink=false -p:EnableSourceControlManagerQueries=false -p:DebugType=none -v:minimal` — PASS, 0 warnings, 0 errors, 3.99 s для финальной редакции теста.
+
+`dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-build --no-restore -- --memory-access-analysis` — PASS, exit 0. Прямые project references просмотрены; в цепочке нет `CircuitWeave.Studio.WinUI`. Полный suite не запускался. Production не изменён.
+
+### QA · A2 resource identity в enabled modulo verifier · Core f7b5c5e85a73fee6a5ee745793f9b2c2bcbc790f
+
+В `RamVariantPipelineChecks.CheckModuloVerifierBounds` добавлены refusal cases для `null` и пустого `ScheduleResourceCapacity.Id` с stale digest. Ожидается точный resource-model refusal до digest comparison; оба случая PASS. Валидный `mul/32/u` typed RAM pool сверяет повторяемость enabled digest, сохранение assignment и одинаковый Feasible result. Это покрытие verifier boundary. Отдельная штатная folded BIR/certificate/mapping replay ветка уже подтверждается selector, но mixed-use, controlled overlap и exact 16384 connected `Project` transfers остаются NotRun; нужен Core Architecture QA witness.
+
+`dotnet build tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore --disable-build-servers -m:1 -p:NoWarn=1591 -p:UseSharedCompilation=false -p:EnableSourceLink=false -p:EnableSourceControlManagerQueries=false -p:DebugType=none -v:minimal` — PASS, 0 warnings, 0 errors, 5.21 s.
+
+`dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-build --no-restore -- --ram-straight-projection` — PASS, exit 0. Вывод включает connected dedicated materializer/pinned replay, operation/transfer boundaries, malformed verifier dependence refusals, `SearchExhausted` и новые resource identity assertions. Полный suite не запускался, production не изменён.
+
+### QA · A3 channel port byte boundary вне intent · Core f7b5c5e85a73fee6a5ee745793f9b2c2bcbc790f
+
+В `tests/CircuitWeave.Visualization.Smoke/ChannelIntentCoreChecks.cs` добавлен synthetic canonical HWIR module с extra input port, не названным в sequential intent. Положительные 1024 ASCII UTF-8 bytes проходят и сохраняют source bytes, canonical HWIR domain pin и sequential-intent SHA в sidecar. 1025 bytes (`я` × 512 + `x`) и 1026 bytes (`я` × 513) получают штатный refusal. Существующий refusal helper расширен для reader `InvalidDataException` и projection `StudioVisualizationException`. `Program.cs` получил адресный selector `--channel-intent`.
+
+`dotnet build tests/CircuitWeave.Visualization.Smoke/CircuitWeave.Visualization.Smoke.csproj --no-restore --disable-build-servers -m:1 -p:NoWarn=1591 -p:UseSharedCompilation=false -p:EnableSourceLink=false -p:EnableSourceControlManagerQueries=false -p:DebugType=none -v:minimal` — PASS, 0 warnings, 0 errors.
+
+`dotnet run --project tests/CircuitWeave.Visualization.Smoke/CircuitWeave.Visualization.Smoke.csproj --no-build --no-restore -- --channel-intent` — PASS, exit 0. Первая итерация harness завершилась exit 1 на expected refusal, потому что helper ловил только `InvalidDataException`, тогда как byte-bound refusal выдаёт `StudioVisualizationException`; helper исправлен. Между итерациями адресный build один раз завершился CS0246 из-за отсутствовавшего `CircuitWeave.Visualization` using, добавлен using, финальный build прошёл. Полный A3 production HWIR/snapshot с independently pinned intent и cross-project Studio consumer остаётся NotRun; synthetic boundary не доказывает production witness. Владелец Core/Studio A3 QA.
+
+Studio consumer boundary дополнена отдельным новым проектом `tests/CircuitWeave.Studio.ChannelIntent.Smoke` на Studio HEAD `7303b17881eb6da90ee337a786a55df91254952a`. Он вызывает `StudioChannelIntentReader.Read` на synthetic canonical HWIR, pinned sequential intent и sidecar. Ровно 1024-byte extra port вне intent читается с ожидаемой channel mapping; 1025/1026-byte extra port отвергается при согласованных пересчитанных pins; неверный sidecar pin отказывается. ProjectReference только на `CircuitWeave.Studio.Integration`, транзитивный reference list не включает WinUI.
+
+`dotnet restore tests/CircuitWeave.Studio.ChannelIntent.Smoke/CircuitWeave.Studio.ChannelIntent.Smoke.csproj --disable-parallel` — PASS, 4 из 5 проектов restored; требовался отсутствовавший assets file нового smoke проекта. `dotnet build tests/CircuitWeave.Studio.ChannelIntent.Smoke/CircuitWeave.Studio.ChannelIntent.Smoke.csproj --no-restore --disable-build-servers -m:1 -p:NoWarn=1591 -p:UseSharedCompilation=false -p:NuGetAudit=false -p:EnableSourceLink=false -p:EnableSourceControlManagerQueries=false -p:DebugType=none -v:minimal` — PASS, 0 warnings, 0 errors. `dotnet run --project tests/CircuitWeave.Studio.ChannelIntent.Smoke/CircuitWeave.Studio.ChannelIntent.Smoke.csproj --no-build --no-restore` — PASS, exit 0. Эта связанная consumer smoke остаётся synthetic reader boundary: production Core HWIR/BIR/snapshot и independently approved intent/pins не предоставлены. Полный A3 ProductionConnected/CrossProjectIntegrated остаётся NotRun, owner Core/Studio A3 QA.
+
+После первоначального consumer PASS дополнен refusal matrix на stale independent HWIR artifact pin, stale sequential-intent pin, изменённые intent bytes при исходном pin и уже отменённый token. Финальный Studio build на том же HEAD повторён: `dotnet build tests/CircuitWeave.Studio.ChannelIntent.Smoke/CircuitWeave.Studio.ChannelIntent.Smoke.csproj --no-restore --disable-build-servers -m:1 -p:NoWarn=1591 -p:UseSharedCompilation=false -p:NuGetAudit=false -p:EnableSourceLink=false -p:EnableSourceControlManagerQueries=false -p:DebugType=none -v:minimal` — PASS, 0 warnings/errors, 2.60 s; `dotnet run --project tests/CircuitWeave.Studio.ChannelIntent.Smoke/CircuitWeave.Studio.ChannelIntent.Smoke.csproj --no-build --no-restore` — PASS, exit 0. Console подтверждает exact pins, cancellation и 1024/1025/1026-byte boundary. Synthetic/live limitation выше не меняется.
+
+### QA · повтор SEM1 alias/effects и A2 projection · Core f7b5c5e85a73fee6a5ee745793f9b2c2bcbc790f
+
+Рабочая матрица: A2 `16384 connected phase transfers` — прежнее покрытие: валидный извлечённый latch BIR/CFG/SSA/allocation до 1015 operations, exact 1025-operation и 16385-transfer refusals, materializer/certificate/HWIR retained replay, verifier bounds 1024/1025 и 16384/16385, `SearchExhausted` — этот адресный прогон подтвердил перечисленное, но ровно 16384 валидных связанных Project transfers и положительный folded mapping/materializer/replay остаются NotRun; нужен producer witness от Core Architecture QA. SEM1 helper alias/effect — existing connected for/while execution and HWIR checks плюс packed helper SSA/HWIR boundary — повторно PASS на текущем HEAD; полный effect-order matrix/G5 остаются NotRun/EvidenceUnavailable.
+
+`dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:UseSharedCompilation=false -p:EnableSourceLink=false -p:NoWarn=1591 -- --sem1-conditional-helpers` — PASS, exit 0. Промежуточная сборка показала nullable/analyzer warnings в транзитивных проектах; selector подтвердил for/while, alias/disjoint/grouped RAM, ноль/максимум итераций, interpreter/HWIR, reset и replay.
+
+`dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-build --no-restore -- --packed-helper-alias` — PASS, exit 0; source order для aliased helper effects, read-before-write dependency, argument evaluation и generated HWIR mapping/refusals.
+
+`dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-build --no-restore -- --ram-straight-projection` — PASS, exit 0. Connected generated Project принял 58/143/527/783/999/1007/1015 operations и отверг 1023/overflow inputs; dedicated public materializer и pinned replay PASS; malformed modulo guards и однопопыточный `SearchExhausted` PASS. Oversized 16385 inventory отказал до проверки тела oversized данных; это не доказывает ровно 16384 valid connected transfers.
+
+Ошибочная команда `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-build --no-restore -- --ram-latch-projection` использовала отсутствующий selector и поэтому запустила default program; exit 1 в `CompileRamVariantsAsync` с `Transaction control differs from the BIR loop witness.` Не засчитывать как A2 результат. Повторить failing baseline отдельно после согласования актуального RAM fixture; владелец Core Architecture QA. Полный suite не запускался. Production edits не делались. WinUI не читался и не затрагивался.
+
+### 2026-12-22 · A3 · порты канального модуля вне intent · NotRun
+
+На production canonical HWIR с Graph v2 и independently pinned sequential intent проверить `WithPinnedChannelIntent` → `ProjectDeclaredChannels` → Studio `StudioChannelIntentReader.Read`. Оставить valid/ready/payload и pins согласованными для каждого case, варьировать имя другого порта канального модуля на 1024/1025 UTF-8 bytes, включая многобайтные символы. Отдельно проверить лимит module ID. 1025 должен отказать до выдачи sidecar, допустимый вход сохраняет exact raw HWIR digest, domain-separated HWIR SHA и приёмку прежнего формата Studio. Production BIR/snapshot и independent intent остаются входом. Native/Race NotRun.
+
+### 2026-12-22 · COST1 · точный вход ReplaceProjectPin · NotRun
+
+Studio/Core/HB QA. После R1/R2 на утверждённой protected сборке проверить повторный Replace при продвижении ledger во время input acquire. В measurement исходного UUID сравнить reviewed pin, `PreCommitGeneration`/`PreCommitLedgerSha256` и confirmed pin. PreCommit должен совпасть с authenticated revision, которую передали в `ReplaceProjectPin`; для no-op `LedgerAdvanced=false` даже при более поздней входной generation, для реального перехода сравнить исходный и подтверждённый ledger. Отдельно проверить отмену, Busy и ошибку до чтения revision (PreCommit null), а также CommitUnknown и подтверждение через readback (точная исходная revision без повторного CAS). Время Task.Run, AcquireDeployment и HB lock/IO проверять отдельно от подтверждения ledger. Native/Race NotRun.
+
+### 2026-12-22 · COST1 · метрики одной операции HB ReplaceProjectPin · NotRun
+
+В approved HB SDK после R1/R2 выполнить measured ReplaceProjectPin с UUID Studio и exact pre-CAS revision. Сверить scope authority lock acquisition/hold и read/commit ticks, bytes и counts с исходным вызовом. Для прогретого no-op без recovery ожидается read, ноль commit и тот же project pin. Для смены capture ожидается accepted advance и ненулевые prepared bytes. Сверить при конкурирующем UUID другого workspace, исключении и повторном вызове на том же потоке, чтобы данные не перетекали в другой sample. Ошибка до начала workspace scope оставляет measurement пустым, отказ внутри scope сохраняет наблюдённые частичные диагностические данные. CommitUnknown сохраняет исходную попытку, без повторного CAS. Сравнить legacy overload и новый SDK API по результатам/отказам на исходной revision. Native/Race NotRun.
+
+### 2026-12-22 · COST1 · Studio consumer HB per-attempt measurement · NotRun
+
+После R1/R2 на утверждённой HB DLL/SHA собрать ToolProviders с `BridgeProjectPinMeasurementsV1=true`. На одном `LeaseObservedProjectAsync` сопоставить UUID из Studio Origin и HB sample, pre-CAS generation/ledger и исходный retain/replace. Для no-op и смены capture сверить HB lock acquisition/hold и Ledger/Prepared read/commit. Для старого SDK и выключенного opt-in исходный `ReplaceProjectPin` вызывается один раз, HB sample отсутствует. При неверном UUID диагностическое измерение отбрасывается без повторной записи и без изменения подтверждённого pin. Для отказа после начала HB scope сохранить только имеющуюся diagnostic measurement; CommitUnknown остаётся на исходной попытке. Busy и отмену до HB считать отдельными исходами. Зависимости: independently approved SDK, R1/R2, baseline остаётся NotRun; Native/Race NotRun.
+
+### 2026-12-22 · P1 · отзыв при текущем ReadLivePins · NotRun
+
+Core CLI Release net11.0. На одном ParentInvocationLease в исходном invocation/attempt/manifest удержать authority callback на границе до CAS, затем отдельно при recovery и при выдаче после committed. В другом потоке выполнить Dispose и убедиться, что он завершается до возврата callback. Поздний результат должен дать отказ и no AppliedRunPins; подтверждённая публикация остаётся Committed, CommitUnknown сохраняет исходную попытку, повторного CAS нет. Проверить отмену, смену attempt/manifest и обычный последовательный read. G3 live acceptance требует утверждённые launcher/runtime, endpoint/credentials и independent pin authority. Native/Race NotRun.
+
+### 2026-12-22 · X2 · истечение после проверки InputLease · NotRun
+
+В protected `ResumeApprovedAsync` оставить исходные invocation/attempt/request/snapshot, retained identity и pins прежними. После `ReopenCoreAsync` с ещё допустимым deadline задержать внешний `inputs.CheckLive` до истечения последней аренды. Ожидается `AuthorityUnavailable` без typed receipt; отмена сохраняет существующий Cancelled. Контроль до срока сохраняет exact reopened-stage/v1 bytes без поля deadline на wire. Проверить, что Release проходит один раз и подтверждение не подменяет original attempt. Нужны approved HB DLL/SHA, G1–G3/R1 и решение live transport. Native/Race NotRun.
+
+### 2026-12-22 · H3 · полное чтение unsigned HC node · NotRun
+
+В Core `ReviewExecution` для measured compiler-witness/v2 + runtime/v3 использовать exact signed node и независимо закреплённый launch SHA. Сверить успешные reads того же parent process key после child exit в рамках одного validated interval. Один непрерывный read либо части, покрывающие весь сериализованный node, должны подтверждать доступ. Усечённый диапазон, пропуск, выход за размер или чтение другим процессом должны давать отказ до admission. Для v1 исторический scope сохранить. Не выдавать static replay за live observer или проверку file-object identity. G1/H2/G3 и Native/Race NotRun.
+
+### 2026-12-22 · V3 · distinct implementations при неполном наборе observations · NotRun
+
+Через `RamTargetComparison.Rank` проверить exact issued candidates одного request/snapshot/BIR с различными selection. Повтор exact HWIR/RTL pair должен давать отказ до ranking, даже если у одной либо обеих строк нет target observation. Для различных implementations без полного набора наблюдений ожидается прежний NotRun; полный сопоставимый набор остаётся review-only. V1/V2/A2/U3, применимая P2 и независимый G5 требуются отдельно. Native/Race NotRun.
+
+### QA · V3 no-evidence ranking с двумя exact issued implementations · Core f7b5c5e85a73fee6a5ee745793f9b2c2bcbc790f
+
+В `RamVariantPipelineChecks.CheckPublicWriteback` дважды вызван штатный RAM producer: dedicated checkpoint и отдельный `add` architecture checkpoint, оба по одному source/snapshot/BIR. Получены exact issued `CompilationResult` с distinct HwirSha256 и одним BirSha256. Передавая оба в `RamTargetComparison.Rank` без target observations, проверяем ровно `NotRun/CompleteComparableTargetObservationsRequired`, пустые selections/Pareto/ordered observations. PASS. Первый fixture вариант передал `add` temporal selection в dedicated architecture checkpoint и получил ожидаемый production отказ `Memory temporal unit differs from the admitted architecture checkpoint`; setup исправлен на отдельный `add` checkpoint, ranking в финальном запуске проходит.
+
+`dotnet build tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore --disable-build-servers -m:1 -p:NoWarn=1591 -p:UseSharedCompilation=false -p:EnableSourceLink=false -p:EnableSourceControlManagerQueries=false -p:DebugType=none -v:minimal` — PASS, 0 warnings, 0 errors, 5.06 s.
+
+`dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-build --no-restore -- --ram-straight-projection` — PASS, exit 0. Итоговый selector включает новые V3 assertions, A2 connected materializer/pinned replay, malformed verifier, limits и `SearchExhausted`. Duplicate exact HWIR/RTL pair при разных selection остаётся NotRun: в штатных dedicated/add producer outputs пара различается, а clone не заменяет issued result. Для проверки нужна штатная публикация двух разных selections с одинаковой exact HWIR/RTL pair. Review-only ranking, V1/V2/A2/U3/P2/G5 также остаются отдельными зависимостями.
+
+### 2026-12-22 · H3 · граница хеширования Csc файлов · NotRun
+
+Через штатный Csc capture сверить exact valid inputs, outputs и unsigned HC node с прежними pins и с observation чтения. Усечение, лишние bytes, изменение длины или отмена во время чтения должны исключить pin для повреждённого файла. Проверить прежние per-file/aggregate limits отдельно, включая пустой допустимый input и границы unsigned node. Live H3 остаётся зависимым от G1/G2 и independent interval. Native/Race NotRun.
+
+### 2026-12-22 · U1 · однозначность файлов CAS snapshot · NotRun
+
+Через текущую публикацию и read-only recovery проверить valid snapshot с indexed и unindexed artifacts. При duplicate property во внутреннем manifest либо двух файлах, отличающихся только регистром (включая unindexed), ожидать отказ CWSP1309 до принятия snapshot, даже если его bytes адресованы и pointer согласован. Проверить прежнее чтение валидного snapshot, исходный attempt в recovery, last-good и отсутствие повторного CAS. Для live приёмки нужны approved Core/HB DLL/SHA, runtime и G4. Native/Race NotRun.
+
+### QA · U1 current CAS duplicate manifest property и case-colliding paths · Core f7b5c5e85a73fee6a5ee745793f9b2c2bcbc790f
+
+В `tests/CircuitWeave.CWINT09.Publishing/Program.cs` на штатно опубликованном synthetic snapshot добавлены два refusal cases. Внутреннему `studio.project.json` добавлен duplicate `schemaVersion` property при восстановленном current pointer; subsequent CAS получает `CWSP1309`, last-good pointer bytes остаются exact. Затем stable pointer изменён так, чтобы две artifact paths совпадали под `OrdinalIgnoreCase`, с пересчитанным pointer SHA; current-CAS refusal снова `CWSP1309` и publisher не ремонтирует/не перезаписывает pointer. Это проверяет managed publisher boundary, без protected recovery authority.
+
+`dotnet build tests/CircuitWeave.CWINT09.Publishing/CircuitWeave.CWINT09.Publishing.csproj --no-restore --disable-build-servers -m:1 -p:NoWarn=1591 -p:UseSharedCompilation=false -p:EnableSourceLink=false -p:EnableSourceControlManagerQueries=false -p:DebugType=none -v:minimal` — PASS, 0 errors, 2 nullable warnings в `StudioCompilationPublicationService.cs` (parallel production modification), 7.75 s.
+
+`dotnet run --project tests/CircuitWeave.CWINT09.Publishing/CircuitWeave.CWINT09.Publishing.csproj --no-build --no-restore` — PASS, exit 0. Включённый suite подтвердил A3 opt-in paired publication, P1/U3 predecessor и cancellation/last-good. Дополнительно тест включил Windows case-sensitive mode на пустой synthetic snapshot directory, создал два физических unindexed файла `CaseOnly-U1.bin` и `caseonly-u1.bin`, подтвердил раздельное перечисление, затем получил CWSP1309 от штатного publisher с сохранением stable pointer. Console: `U1 physical unindexed case-only file collision PASS`. Protected G4/read-only recovery, original attempt correlation, отсутствие повторного CAS на protected маршруте и Native/independent evidence остаются NotRun по исходному U1 критерию.
+
+### QA · повтор SEM1, SEM2 и A2 адресных selectors · Core f7b5c5e85a73fee6a5ee745793f9b2c2bcbc790f
+
+Свежий адресный прогон подтвердил существующую SEM1 матрицу: conditional helper receiver на `for`/`while`, alias и независимые receiver, disjoint/aliased/grouped memory, эффект до/после helper, 0/1/2/5/10 iterations, interpreter против generated HWIR, stalls, reset и replay. `PackedHelperAliasChecks` отдельно утверждает точный порядок aliased helper write/read/write, read-before-write dependency, аргумент до helper, generated HWIR state mapping и отказ для unproven/reassigned receiver. Это покрытие конкретных supported сценариев, но не полный effect-order matrix/G5 и не interpreter consumer для packed-state projection.
+
+`dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:UseSharedCompilation=false -p:EnableSourceLink=false -p:NoWarn=1591 -- --sem1-conditional-helpers` — PASS, exit 0. Компиляция транзитивных проектов вывела nullable/analyzer warnings; selector прошёл.
+
+Подлинные исторические writer fixtures SEM2 с синтетическими исходниками и точными source/metadata/BIR/boundary pins: `sem2-2304b5c` typed schema v2 и `sem2-df4edbc` typed schema v3. Проверено canonical HWIR replay и refusal mismatch/cancellation cases, где контракт fixture это задаёт. `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-build --no-restore -- --sem2-historical` — PASS, exit 0, вывод PASS для обоих historical writer fixtures. Это не production snapshot archive; exact production BIR/snapshot с согласованными metadata pins остаётся EvidenceUnavailable, владелец Core QA/Retention.
+
+`dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-build --no-restore -- --ram-straight-projection` — PASS, exit 0: доступный generated Project range 58–1015 operations, отказ 1023/overflow, full-BIR dedicated materializer и pinned replay, verifier malformed/limits и `SearchExhausted`. Это не доказывает ровно 16384 valid connected transfers и positive folded mapping/materializer; нужен согласованный producer witness от Core Architecture QA. Эти пункты остаются NotRun.
+
+Полный suite не запускался. Production code в этом QA проходе не менялся. WinUI не читался, не строился и не запускался.
+
+### QA · A2 duplicate physical resource backing pool · Core f7b5c5e85a73fee6a5ee745793f9b2c2bcbc790f
+
+После параллельной правки `ModuloScheduling`/`ScheduleCertificateVerifier` в `RamVariantPipelineChecks.CheckDuplicateBackingPools` добавлена paired consumer проверка: два отдельных functional-unit resource ID с одинаковыми `(Kind, BackingId)` получают отказ в verifier до принятия certificate и scheduler выбрасывает точный duplicate-pool отказ; два resource ID с различными backing pools принимаются scheduler/verifier. Это проверяет новое resource identity правило и positive control, но не закрывает A2 connected 16384-transfer Project или folded producer→materializer/replay.
+
+Перед запуском подтверждены Core test-project references; WinUI отсутствует. `dotnet build tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore --disable-build-servers -m:1 -p:NoWarn=1591 -p:UseSharedCompilation=false -p:EnableSourceLink=false -p:EnableSourceControlManagerQueries=false -p:DebugType=none -v:minimal` — PASS, 0 errors, 71 транзитивных nullable/analyzer/XML warnings, 35.26 s. `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-build --no-restore -- --ram-straight-projection` — PASS, exit 0; stdout содержит `A2 enabled scheduler/verifier reject aliased backing pools and accept distinct pools PASS`. Первичная попытка fixture с slash ID отказала на существующем scheduler identity grammar; тест исправлен на валидные standard IDs до итоговой успешной сборки и запуска. Production changes не редактировались в этом QA проходе.
+
+### 2026-12-22 · R1 · отмена ожидания retained snapshot gate · NotRun
+
+Удержать общий gate того же HB snapshot store в одном вызове. Отменить ожидающий FindCompilerCheckpoints или WithRetainedCompilerCheckpoint и проверить OperationCanceledException до освобождения владельца gate, без вызова CaptureWorkspace и callback. Отдельно проверить отмену на границе успешного входа, успешный повторный read после освобождения и синхронное удержание AuthorityLock с конкурирующим GC. Для protected evidence использовать approved G1 и одну live workspace authority с исходными ledger pins. Native/Race NotRun.
+
+### 2026-12-22 · V1 · дочерние artifact paths и точная длина · NotRun
+
+Для open/compare v5 и ValidatePending проверить два разных ID с одинаковым relativePath, paths, отличающиеся только регистром, и ID для внутреннего studio.project.json. Обновить дочерний и внешний pins в каждой записи, чтобы отказ исходил из проверки inventory. Для корректно pinned payload с неправильной заявленной длиной ожидать отказ до выделения буфера; отдельно проверить рост, усечение и отмену при чтении. Сверить прежние ordered comparison и bounded prefix при exact replay из production variant.cw-ram с исходным BIR/snapshot и runtime pins. Native/Race NotRun.
+
+### 2026-12-22 · A2 · один ResourceId на backing pool · NotRun
+
+Для exact enabled-modulo problem подать два ResourceId одинакового Kind и BackingId. Включить варианты с совпадающими cycle residue/lane и с unused alias; scheduler должен отказать до расчёта lower bound, verifier должен вернуть Feasible=false, даже если digest пересчитан. Проверить distinct backing IDs и MemoryReadPort/MemoryWritePort для одного банка, прежнее exact folded replay с тем же BIR/allocation и перенос occupancy через границу II. Mixed-use и controlled overlap подтверждать в отдельном production snapshot-bound replay. Native/Race NotRun.
+
+### 2026-12-22 · SEM2 · внутренняя identity snapshot-bound straight-line RAM · NotRun
+
+На writer-produced snapshot-bound straight-line RAM проверить exact reopen, включая guarded store. Отдельно изменить ExactSymbol или SemanticTextSha256 во внутреннем canonical BIR, сохранив исходные snapshot, внешний origin и остальные поля. Подать checkpoint по корректно адресованной записи и ожидать InvalidDataException до выдачи BIR SHA или materializer. Архивные unbound v2/v3 и cyclic closure проверить отдельно с их исходными pins. Production archive с exact source/metadata и expected canonical graph ожидается от Core semantics/QA. Native/Race NotRun.
+
+### 2026-12-22 · U3 · монотонный срок Studio publication witness · NotRun
+
+Для одного File.Move задержать сверку witness до истечения 15 s, пока callback таймера ещё не обработан. Проверить normal post-Move, failed-Move readback с exact installed bytes, failed-Move readback с исходным proposal still private и host claim с задержкой до/после readback. После deadline результат CommitUnknown с исходными attempt/proposed/predecessor pins, без повторного Move/CAS, выдачи результата или замены last-good. Сверить подтверждение до deadline и явную отмену caller. G4 требует approved Core/HB DLL/SHA, runtime pins и live evidence той же попытки. Native/Race NotRun.
+
+### 2026-12-22 · R2 · отмена входа в HB snapshot gate при renewal и сверке pin · NotRun
+
+Удержать gate того же snapshot store конкурентным вызовом. Отменить ожидающий RenewLease, ReadProjectPin/ReconcileProjectPin и ClaimProjectReplacement. Каждый должен выйти до освобождения владельца gate с OperationCanceledException, не выполняя renewal advance, readback или claim. Проверить отмену у границы входа, повторное authoritative read и успешную одноразовую сверку после освобождения. При потерянном ACK подтвердить исходную generation и отсутствие повторного CAS. Для resumed acceptance нужны approved X2/G4, точный receipt и live authority. Native/Race NotRun.
+
+### 2026-12-22 · H3 · exact bounded Csc response и копия · NotRun
+
+На исходной Csc попытке проверить exact response до 2 МиБ и совпадение сохранённых responseBytes/SHA, argv и consumed inputs. Проверить пустой файл, длину 2 МиБ+1, усечение или рост после снятия длины, изменившуюся копию и отмену при её проверке. Для несогласованного response ожидается отказ до launch дочернего Csc и до выдачи принятого response-snapshot. В live приёмке связать тот же response и оригинальные receipts с единственным подписанным интервалом H2/H3. Native/Race NotRun.
+
+### 2026-12-22 · P1 · отмена ожидающего чтения live pins · NotRun
+
+Удержать первое чтение authority внутри callback, начать второе для того же lease. Отдельно отменить токен второго чтения и отозвать lease через Dispose с default token у второго. Ожидать соответственно OperationCanceledException и null до завершения первого callback, без второго обращения к authority. Поздний результат первого после Dispose не закрепляется. Проверить последовательные чтения с тем же invocation/attempt/manifest и pins, и отказ на drift после claim. Live acceptance ждёт protected caller и approved G3. Native/Race NotRun.

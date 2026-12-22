@@ -59,6 +59,13 @@ class GuestPeerLease:
         groups = (proc / "cgroup").read_text().splitlines()
         if groups != ["0::" + self._cgroup]:
             raise PermissionError("Producer containment differs from the launch plan")
+        # SO_PEERCRED describes the connection. Recheck the process's real,
+        # effective, saved and filesystem IDs at each lease boundary.
+        status = (proc / "status").read_text().splitlines()
+        for field, pinned in (("Uid:", self._uid), ("Gid:", self._gid)):
+            rows = [line.split()[1:] for line in status if line.startswith(field)]
+            if rows != [[str(pinned)] * 4]:
+                raise PermissionError("Producer credentials differ from the launch plan")
         with (proc / "exe").open("rb") as image:
             if hashlib.file_digest(image, "sha256").hexdigest() != self._sha:
                 raise PermissionError("Producer executable differs from the launch pin")

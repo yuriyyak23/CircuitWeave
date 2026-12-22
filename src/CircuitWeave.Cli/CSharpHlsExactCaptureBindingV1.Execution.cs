@@ -469,8 +469,8 @@ internal static partial class CSharpHlsExactCaptureBindingV1
                 {
                     if (witness is null || kernel is null || targetPins is null || imagePath is null)
                         throw Invalid("HC node requires signed v4 evidence");
-                    CheckWitnessAccess(kernel, launch, compilerLaunch, imagePath, targetPins, witness);
-                    witness.CheckLaunchDigest(localNode.GetString());
+                    int nodeLength = witness.CheckLaunchDigest(localNode.GetString());
+                    CheckWitnessAccess(kernel, launch, compilerLaunch, imagePath, targetPins, witness, nodeLength);
                 }
                 if (kernel is not null)
                 {

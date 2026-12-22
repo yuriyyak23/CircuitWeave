@@ -49,6 +49,7 @@ public sealed record CSharpHlsCompileResponse(CompilerOutcome Outcome, string? P
     /// <summary>Frozen Host transport. The embedded stage payload retains its original byte identity.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public ReopenedStageReceiptV1? ReopenedStage { get; internal init; }
+    internal DateTimeOffset? ReopenedStageDeadline { get; init; }
 #if BRIDGE_PROTECTED_DEPLOYMENT_V1
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public UnconfirmedWorkspaceAdvance? UnconfirmedAdvance { get; internal init; }

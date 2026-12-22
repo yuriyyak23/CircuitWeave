@@ -57,3 +57,15 @@
 
 Core CLI Release net11.0 `--no-restore` без bridge flags собран локально с SDK 11.0.101, exit 0, 5911 предупреждений и 0 ошибок. ToolProviders, Integration и UIv2 также собраны без bridge flags для среза Studio с проверкой полного лимита pipe-v3. Защищённый запуск ждёт утверждённые Core/HB DLL/SHA и launcher/runtime pins, G4 и применимую P2. Native execution и race acceptance — `NotRun`. [Команды и границы сборок](README.md#build) · [QA](../../TEST_TODO.md).
 
+
+### 2026-12-22 · U3 · срок сверки RAM set
+
+`ConfirmVariantSetInstallationAsync` проверяет монотонный срок 15 секунд от исходного Move до чтения, claim и после проверки исходного proposal witness, включая подтверждение private proposal. По истечении срока результат остаётся `CommitUnknown` с исходным attempt и pins. Claim, CAS и wire не менялись. Core `f7b5c5e85a73fee6a5ee745793f9b2c2bcbc790f` с локальной правкой U3; C Release net11.0, SDK 11.0.101, `--no-restore`, без bridge flags, 19 project assets, 5911 warnings и 0 errors. G4 ждёт approved DLL/SHA, runtime и live acceptance. Native/Race и тесты `NotRun`.
+
+### 2026-12-22 · U1 · Integrity проверки manifest и полного каталога
+
+В Core `StudioCurrentSnapshotIntegrity.VerifyAsync` проверяет внутренний manifest при publisher pre-CAS проверке текущего snapshot и при recovery через `VerifyInstalledAsync`, в том числе для read-only сверки исходной попытки U3. Дубликаты свойств manifest и коллизии имён без учёта регистра во всех фактических файлах, включая неиндексированные, дают отказ `CWSP1309`. Прежние форматы и лимиты сохранены. Core `f7b5c5e85a73fee6a5ee745793f9b2c2bcbc790f` с локальной правкой StudioCurrentSnapshotIntegrity.cs; CLI Release SDK 11.0.101 `--no-restore`, 1005 warnings, 0 errors. U1 admission остаётся EvidenceUnavailable до G4 и проверки исходной попытки. Native/Race и тесты `NotRun`.
+
+### 2026-12-22 · U3 · срок publisher recovery
+
+`StudioSnapshotPublisher` применяет единый монотонный deadline 15 секунд от исходного Move до и после обычной проверки witness, readback после ошибки Move, включая подтверждение ещё private proposal, и readback после consume единственного claim. Просрочка сохраняет `CommitUnknown` с исходными attempt и pins. Повторных Move/CAS и wire изменений нет. Core `f7b5c5e85a73fee6a5ee745793f9b2c2bcbc790f` с локальной правкой `StudioSnapshotPublisher.cs`; C Release net11.0, SDK 11.0.101, `--no-restore`, 19 production projects после проверки refs/assets, 1005 warnings и 0 errors (4.77 s). G4 ждёт approved DLL/SHA, runtime и live evidence. Native/Race и тесты `NotRun`.

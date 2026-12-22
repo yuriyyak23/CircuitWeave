@@ -40,6 +40,21 @@ public static class HwirStudioHierarchyProjection
 
         byte[] source = sourceIntent.ToArray();
         HwSequentialIntentV1 intent = HwSequentialIntentReader.ReadPinned(source, sourceIntentSha256, design, token);
+        HashSet<string> channelModules = intent.Channels.Select(row => row.ModuleId).ToHashSet(StringComparer.Ordinal);
+        foreach (HwModule module in design.Modules)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!FitsIdentifier(module.Id))
+                throw Invalid("Channel intent HWIR module identifier exceeds its byte bound.");
+            if (!channelModules.Contains(module.Id)) continue;
+            foreach (HwPortContract port in module.Ports)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!FitsIdentifier(port.Name))
+                    throw Invalid("Channel intent HWIR port identifier exceeds its byte bound.");
+            }
+        }
+
         var clocks = intent.Clocks.ToDictionary(clock => clock.ModuleId, clock => clock.ClockPort, StringComparer.Ordinal);
         var rows = intent.Channels.OrderBy(row => row.ModuleId, StringComparer.Ordinal)
             .ThenBy(row => row.ChannelNodeId, StringComparer.Ordinal)
@@ -66,6 +81,9 @@ public static class HwirStudioHierarchyProjection
 
         token.ThrowIfCancellationRequested();
         return (source, sidecar);
+
+        static bool FitsIdentifier(string value) =>
+            !string.IsNullOrWhiteSpace(value) && Encoding.UTF8.GetByteCount(value) <= MaximumSegmentBytes;
     }
 
     internal static StudioHierarchy ProjectValidated(HwDesign design, CancellationToken token)

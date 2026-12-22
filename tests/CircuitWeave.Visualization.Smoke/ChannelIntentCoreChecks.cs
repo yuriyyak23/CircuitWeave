@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using CircuitWeave.Contracts;
 using CircuitWeave.HWIR;
+using CircuitWeave.Visualization;
 using CircuitWeave.Visualization.Export;
 
 internal static class ChannelIntentCoreChecks
@@ -18,7 +19,7 @@ internal static class ChannelIntentCoreChecks
         static void Refuses(Action action, string detail)
         {
             try { action(); }
-            catch (InvalidDataException) { return; }
+            catch (Exception error) when (error is InvalidDataException or StudioVisualizationException) { return; }
             throw new Exception("A3 expected refusal: " + detail);
         }
         var bit = new HwBitVectorType(1);
@@ -83,6 +84,38 @@ internal static class ChannelIntentCoreChecks
         RejectIntent(intent with { Channels = [intent.Channels[0] with { PayloadPort = new string('я', 513) }, intent.Channels[1]] },
             "UTF-8 identifier bound");
         RejectIntent(intent with { Channels = Enumerable.Repeat(intent.Channels[0], 513).ToArray() }, "row bound");
+
+        void CheckUnreferencedPortBoundary(string portName, bool accepted, string detail)
+        {
+            HwPortContract[] expandedPorts = [.. ports, new(portName, HwPortDirection.Input, word)];
+            HwModule expandedModule = module with
+            {
+                Ports = expandedPorts,
+                Contract = module.Contract! with { Ports = expandedPorts }
+            };
+            HwDesign expandedDesign = design with { Modules = [expandedModule] };
+            string expandedDomainPin = codec.ComputeSha256(expandedDesign);
+            HwSequentialIntentV1 expandedIntent = intent with { CanonicalHwirSha256 = expandedDomainPin };
+            byte[] expandedSource = JsonSerializer.SerializeToUtf8Bytes(expandedIntent, options);
+            if (!accepted)
+            {
+                Refuses(() => HwirStudioHierarchyProjection.ProjectDeclaredChannels(
+                    expandedDesign, expandedSource, Hash(expandedSource)), detail);
+                return;
+            }
+
+            var expandedProjection = HwirStudioHierarchyProjection.ProjectDeclaredChannels(
+                expandedDesign, expandedSource, Hash(expandedSource));
+            using JsonDocument expandedSidecar = JsonDocument.Parse(expandedProjection.ChannelIntent);
+            Check(expandedProjection.SourceIntent.SequenceEqual(expandedSource) &&
+                expandedSidecar.RootElement.GetProperty("canonicalHwirSha256").GetString() == expandedDomainPin &&
+                expandedSidecar.RootElement.GetProperty("sequentialIntentSha256").GetString() == Hash(expandedSource),
+                "accepted unreferenced port changed source/sidecar pin binding: " + detail);
+        }
+
+        CheckUnreferencedPortBoundary(new string('x', 1024), accepted: true, "exactly 1024 UTF-8 bytes");
+        CheckUnreferencedPortBoundary(new string('я', 512) + "x", accepted: false, "multibyte unreferenced port at 1025 UTF-8 bytes");
+        CheckUnreferencedPortBoundary(new string('я', 513), accepted: false, "multibyte unreferenced port at 1026 UTF-8 bytes");
         string json = Encoding.UTF8.GetString(source);
         foreach (string malformed in new[]
         {

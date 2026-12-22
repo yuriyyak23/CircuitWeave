@@ -192,7 +192,7 @@ internal sealed class CompilerWitnessReader
 
     // HC emits one payload per process. Project the authenticated aggregate
     // back to that exact shape, retaining input, callback and hint ordering.
-    internal void CheckLaunchDigest(string? digest)
+    internal int CheckLaunchDigest(string? digest)
     {
         if (matched is null || digest is not { Length: 64 }) throw Invalid("missing HC node");
         if (matched.Actions is not null && (!eventDigests.Remove(matched.ChildPid, out var end) || end != digest))
@@ -200,6 +200,7 @@ internal sealed class CompilerWitnessReader
         byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(scope with { Nodes = [matched] }, Wire);
         if (bytes.Length > 12 * 1024 * 1024 - 2048 ||
             Convert.ToHexStringLower(SHA256.HashData(bytes)) != digest) throw Invalid("HC node bytes");
+        return bytes.Length;
     }
     private readonly Dictionary<string, string> currentGenerators = new(StringComparer.Ordinal);
     internal void CheckGenerator(string identity, string analyzerSha256)

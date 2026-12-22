@@ -53,6 +53,7 @@ public static class ModuloScheduling
             throw new InvalidDataException("Invalid enabled-cycle scheduling bounds.");
         int ii = problem.InitiationInterval.Value;
         Dictionary<string, ScheduleResourceCapacity> resources = new Dictionary<string, ScheduleResourceCapacity>(StringComparer.Ordinal);
+        HashSet<(ResourceKind Kind, string BackingId)> backingPools = [];
         foreach (ScheduleResourceCapacity? resource in problem.Resources)
         {
             token.ThrowIfCancellationRequested();
@@ -62,6 +63,8 @@ public static class ModuloScheduling
                 descriptor is not { IsValid: true, TimeDomain: ResourceTimeDomain.EnabledCycles } ||
                 descriptor.ResourceId != resource.Id || descriptor.Capacity != resource.Capacity || descriptor.BackingId.Length > 4096)
                 throw new InvalidDataException("Invalid enabled-cycle resource descriptor.");
+            if (!backingPools.Add((descriptor.Kind, descriptor.BackingId)))
+                throw new InvalidDataException("Enabled-cycle resource IDs must name distinct backing pools.");
         }
         Dictionary<string, ScheduleOperationProfile> operations = new Dictionary<string, ScheduleOperationProfile>(StringComparer.Ordinal);
         Dictionary<string, long> demand = new Dictionary<string, long>(StringComparer.Ordinal);

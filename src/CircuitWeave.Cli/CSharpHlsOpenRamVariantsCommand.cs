@@ -151,6 +151,15 @@ internal static class CSharpHlsOpenRamVariantsCommand
             Dictionary<string, JsonElement> reported = Inventory(publication);
             Require(inventory.Count == reported.Count);
             string prefix = "snapshots/" + Pin(publication, "studioSnapshot") + "/";
+            if (current)
+            {
+                HashSet<string> paths = new(StringComparer.OrdinalIgnoreCase) { prefix + "studio.project.json" };
+                foreach (JsonElement row in inventory.Values)
+                {
+                    token.ThrowIfCancellationRequested();
+                    Require(paths.Add(Text(row, "relativePath")));
+                }
+            }
             Dictionary<string, byte[]> evidence = new Dictionary<string, byte[]>(StringComparer.Ordinal);
             foreach ((string? id, JsonElement row) in inventory)
             {
@@ -209,7 +218,8 @@ internal static class CSharpHlsOpenRamVariantsCommand
                 Require(name.Length > 0 && name is not ("." or "..") &&
                     name.IndexOfAny(['/', '\\', ':']) < 0 && name == Path.GetFileName(name));
                 long length = Length(row);
-                byte[] bytes = ReadPinned(Path.Combine(folder, relative), Pin(row, "sha256"), 64 * 1024 * 1024, token);
+                byte[] bytes = ReadSetBytes(Path.Combine(folder, relative), 64 * 1024 * 1024, token,
+                    Pin(row, "sha256"), current ? length : null);
                 Require(bytes.LongLength == length);
                 return bytes;
             }
@@ -330,14 +340,15 @@ internal static class CSharpHlsOpenRamVariantsCommand
 
     // Sample the length once. Growth between a bounds check and allocation
     // must not bypass the per-file limit, including on a shared Linux volume.
-    internal static byte[] ReadSetBytes(string path, int maximum, CancellationToken token, string? expectedPin = null)
+    internal static byte[] ReadSetBytes(string path, int maximum, CancellationToken token,
+        string? expectedPin = null, long? expectedLength = null)
     {
         token.ThrowIfCancellationRequested();
         for (string? entry = path; entry is not null; entry = Path.GetDirectoryName(entry))
             Require((File.GetAttributes(entry) & FileAttributes.ReparsePoint) == 0);
         using FileStream stream = File.OpenRead(path);
         long length = stream.Length;
-        Require(length > 0 && length <= maximum);
+        Require(length > 0 && length <= maximum && (expectedLength is null || length == expectedLength));
         byte[] bytes = new byte[(int)length];
         using var hash = expectedPin is null ? null : IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         for (int offset = 0; offset < bytes.Length;)

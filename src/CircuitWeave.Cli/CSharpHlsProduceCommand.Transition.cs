@@ -189,7 +189,8 @@ public sealed partial class CSharpHlsCompileService
         bool moveAcknowledged = moveError is null;
         using var reconciliation = CancellationTokenSource.CreateLinkedTokenSource(
             moveAcknowledged ? caller : CancellationToken.None);
-        TimeSpan remaining = TimeSpan.FromSeconds(15) - System.Diagnostics.Stopwatch.GetElapsedTime(started);
+        TimeSpan timeout = TimeSpan.FromSeconds(15);
+        TimeSpan remaining = timeout - System.Diagnostics.Stopwatch.GetElapsedTime(started);
         if (remaining <= TimeSpan.Zero)
             reconciliation.Cancel();
         else
@@ -211,6 +212,7 @@ public sealed partial class CSharpHlsCompileService
                         // caller still holds both the commit lock and the move witness.
                         claiming = true;
                         using var claim = CancellationTokenSource.CreateLinkedTokenSource(reconciliation.Token, caller);
+                        CheckDeadline(claim.Token);
                         if (_authorizePublicationClaim is null)
                             await Task.Delay(1350, claim.Token).ConfigureAwait(false);
                         else
@@ -237,7 +239,7 @@ public sealed partial class CSharpHlsCompileService
             }
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
-            JsonException or OperationCanceledException or KeyNotFoundException or InvalidOperationException or FormatException or ArgumentException)
+            JsonException or OperationCanceledException or TimeoutException or KeyNotFoundException or InvalidOperationException or FormatException or ArgumentException)
         {
             throw new CompilerPublicationUnconfirmedException(proposed, observed,
                 moveError is null ? error : new AggregateException(moveError, error))
@@ -250,9 +252,16 @@ public sealed partial class CSharpHlsCompileService
         static bool RetryableVariantSetRead(IOException error) =>
             error is not (FileNotFoundException or DirectoryNotFoundException or EndOfStreamException or PathTooLongException);
 
-        bool CheckInstalled(CancellationToken token)
+        void CheckDeadline(CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
+            if (System.Diagnostics.Stopwatch.GetElapsedTime(started) >= timeout)
+                throw new TimeoutException("RAM set publication reconciliation exceeded its original deadline.");
+        }
+
+        bool CheckInstalled(CancellationToken token)
+        {
+            CheckDeadline(token);
             byte[] current;
             try
             {
@@ -277,7 +286,7 @@ public sealed partial class CSharpHlsCompileService
                 if (confirmed.AsSpan().SequenceEqual(manifest))
                 {
                     PublicationFileIdentity.RequireProposal(witness, path, manifest, token);
-                    token.ThrowIfCancellationRequested();
+                    CheckDeadline(token);
                     return true;
                 }
             }
@@ -291,6 +300,7 @@ public sealed partial class CSharpHlsCompileService
             if (witness is null)
                 throw new InvalidDataException("RAM set recovery requires the original proposal handle.");
             PublicationFileIdentity.RequireProposal(witness, temporary, manifest, token);
+            CheckDeadline(token);
             return false;
         }
     }

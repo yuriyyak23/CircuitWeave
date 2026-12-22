@@ -1,6 +1,8 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 using CircuitWeave.Backend;
 using CircuitWeave.Bindings;
 using CircuitWeave.Components;
@@ -338,6 +340,96 @@ try
     Check(File.ReadAllBytes(historySecond.StableManifestPath).SequenceEqual(historyPointer),
         "self-contained manifest mutation cannot replace the pointer");
     File.WriteAllBytes(internalManifest, intactInternal);
+
+    using (JsonDocument intactDocument = JsonDocument.Parse(intactInternal))
+    {
+        string schema = intactDocument.RootElement.GetProperty("schemaVersion").GetString()
+            ?? throw new InvalidDataException("CAS fixture has no schema version.");
+        string duplicatePropertyText = Encoding.UTF8.GetString(intactInternal).Replace(
+            "\"schemaVersion\":", "\"schemaVersion\":\"" + schema + "\",\"schemaVersion\":",
+            StringComparison.Ordinal);
+        Check(duplicatePropertyText != Encoding.UTF8.GetString(intactInternal),
+            "duplicate-property fixture found the internal manifest schema field");
+        File.WriteAllBytes(internalManifest, Encoding.UTF8.GetBytes(duplicatePropertyText));
+    }
+    await RefuseCurrentCas("duplicate self-contained CAS manifest property",
+        historyNext, "CWSP1309");
+    Check(File.ReadAllBytes(historySecond.StableManifestPath).SequenceEqual(historyPointer),
+        "duplicate manifest property cannot replace the last pointer");
+    File.WriteAllBytes(internalManifest, intactInternal);
+
+    using (JsonDocument pointerDocument = JsonDocument.Parse(historyPointer))
+    {
+        JsonElement artifacts = pointerDocument.RootElement.GetProperty("artifacts");
+        JsonElement firstArtifact = artifacts[0], secondArtifact = artifacts[1];
+        string firstPath = firstArtifact.GetProperty("relativePath").GetString()!;
+        string secondPath = secondArtifact.GetProperty("relativePath").GetString()!;
+        string firstName = firstPath[(firstPath.LastIndexOf('/') + 1)..];
+        string secondName = secondPath[(secondPath.LastIndexOf('/') + 1)..];
+        Check(!firstName.Equals(secondName, StringComparison.OrdinalIgnoreCase),
+            "case-collision fixture starts with distinct artifact names");
+        string collisionPointerText = Encoding.UTF8.GetString(historyPointer).Replace(
+            secondPath, secondPath[..(secondPath.LastIndexOf('/') + 1)] + firstName.ToUpperInvariant(),
+            StringComparison.Ordinal);
+        Check(collisionPointerText != Encoding.UTF8.GetString(historyPointer),
+            "case-collision fixture changed one artifact path");
+        byte[] collisionPointer = Encoding.UTF8.GetBytes(collisionPointerText);
+        File.WriteAllBytes(historySecond.StableManifestPath, collisionPointer);
+        await RefuseCurrentCas("case-colliding current pointer artifact paths with refreshed pointer digest",
+            historyNext with { ExpectedManifestSha256 = Sha(collisionPointer) }, "CWSP1309");
+        Check(File.ReadAllBytes(historySecond.StableManifestPath).SequenceEqual(collisionPointer),
+            "publisher did not repair a case-colliding current pointer");
+        File.WriteAllBytes(historySecond.StableManifestPath, historyPointer);
+    }
+
+    string caseSensitiveRoot = Path.Combine(root, "case-sensitive-inventory");
+    string caseSensitiveSnapshot = Path.Combine(caseSensitiveRoot, "snapshots",
+        Path.GetFileName(historySecond.SnapshotDirectory));
+    Directory.CreateDirectory(caseSensitiveSnapshot);
+    string upperCasePayload = Path.Combine(caseSensitiveSnapshot, "CaseOnly-U1.bin");
+    string lowerCasePayload = Path.Combine(caseSensitiveSnapshot, "caseonly-u1.bin");
+    bool caseSensitiveDirectory = CaseSensitiveDirectory.TryEnable(caseSensitiveSnapshot);
+    if (caseSensitiveDirectory)
+    {
+        try
+        {
+            File.WriteAllBytes(Path.Combine(caseSensitiveRoot, "studio.project.json"), historyPointer);
+            File.Copy(internalManifest, Path.Combine(caseSensitiveSnapshot, "studio.project.json"));
+            byte[] collisionBytes = Encoding.UTF8.GetBytes("synthetic unindexed case-only collision");
+            File.WriteAllBytes(upperCasePayload, collisionBytes);
+            File.WriteAllBytes(lowerCasePayload, collisionBytes);
+            Check(File.Exists(upperCasePayload) && File.Exists(lowerCasePayload) &&
+                Directory.EnumerateFiles(caseSensitiveSnapshot)
+                    .Count(path => Path.GetFileName(path).Equals("CaseOnly-U1.bin", StringComparison.OrdinalIgnoreCase)) == 2,
+                "case-sensitive snapshot contains both physical unindexed names");
+            try
+            {
+                await historyPublisher.PublishAsync(historyRequest with
+                {
+                    BuildId = "case-collision",
+                    ExpectedManifestSha256 = Sha(historyPointer)
+                }, caseSensitiveRoot);
+                throw new InvalidOperationException("Physical case-colliding snapshot was accepted.");
+            }
+            catch (StudioVisualizationException ex)
+            {
+                Check(ex.Message.Contains("CWSP1309", StringComparison.Ordinal),
+                    "physical case-colliding snapshot returns CWSP1309");
+            }
+            Check(File.ReadAllBytes(Path.Combine(caseSensitiveRoot, "studio.project.json")).SequenceEqual(historyPointer),
+                "physical case-colliding inventory cannot replace the last pointer");
+            Console.WriteLine("U1 physical unindexed case-only file collision PASS");
+        }
+        finally
+        {
+            if (File.Exists(upperCasePayload)) File.Delete(upperCasePayload);
+            if (File.Exists(lowerCasePayload)) File.Delete(lowerCasePayload);
+        }
+    }
+    else
+    {
+        Console.WriteLine("U1 physical case-only file collision NotRun: case-sensitive directory mode unavailable");
+    }
 
     // Even with a freshly recalculated expected SHA, a reworded current
     // pointer is not the exact pointer derived from the snapshot's manifest.
@@ -695,5 +787,39 @@ sealed class ProbeComponent : HwComponent
             var result = builder.Output<U8>("result");
             builder.Assign(result, Hw.Add(Hw.Read(lhs), Hw.Read(rhs)));
         });
+}
+
+static class CaseSensitiveDirectory
+{
+    private const uint FileCaseSensitiveInfo = 23;
+    private const uint CaseSensitiveDirectoryFlag = 1;
+    private const uint FileReadAttributes = 0x80;
+    private const uint FileWriteAttributes = 0x100;
+    private const uint ShareReadWriteDelete = 0x7;
+    private const uint OpenExisting = 3;
+    private const uint BackupSemantics = 0x02000000;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Information { public uint Flags; }
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeFileHandle CreateFile(string path, uint access, uint share, nint security,
+        uint creation, uint flags, nint template);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetFileInformationByHandle(SafeFileHandle handle, uint informationClass,
+        ref Information information, uint size);
+
+    public static bool TryEnable(string path)
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+        using SafeFileHandle handle = CreateFile(path, FileReadAttributes | FileWriteAttributes,
+            ShareReadWriteDelete, 0, OpenExisting, BackupSemantics, 0);
+        if (handle.IsInvalid) return false;
+        Information information = new() { Flags = CaseSensitiveDirectoryFlag };
+        return SetFileInformationByHandle(handle, FileCaseSensitiveInfo, ref information,
+            (uint)Marshal.SizeOf<Information>());
+    }
 }
 

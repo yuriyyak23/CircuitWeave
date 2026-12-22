@@ -200,6 +200,7 @@ public static class ScheduleCertificateVerifier
         }
 
         Dictionary<string, int> capacities = new(StringComparer.Ordinal);
+        HashSet<(ResourceKind Kind, string BackingId)>? backingPools = periodicEnabled ? [] : null;
         foreach (ScheduleResourceCapacity? resource in problem.Resources)
         {
             token.ThrowIfCancellationRequested();
@@ -210,7 +211,8 @@ public static class ScheduleCertificateVerifier
                     descriptor is not { IsValid: true, TimeDomain: ResourceTimeDomain.EnabledCycles } ||
                     !Identity(resource.Id) && !(descriptor.Kind == ResourceKind.FunctionalUnit && RamPoolIdentity(resource.Id)) ||
                     descriptor.ResourceId != resource.Id || descriptor.Capacity != resource.Capacity ||
-                    descriptor.BackingId.Length > 4096) ||
+                    descriptor.BackingId.Length > 4096 ||
+                    backingPools is not null && !backingPools.Add((descriptor.Kind, descriptor.BackingId))) ||
                 !capacities.TryAdd(resource.Id, resource.Capacity))
                 return Refuse("Resource capacity/issue-interval model is invalid or unsupported.");
         }

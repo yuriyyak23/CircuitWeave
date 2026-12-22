@@ -76,6 +76,8 @@ public static class RamTargetComparison
             string selection = compilation.Profile!.Allocation!.Opcode ?? "dedicated";
             if (!selections.Add(selection))
                 throw new InvalidDataException("Duplicate physical selection.");
+            if (!implementations.Add((issued.HwirSha256, issued.RtlSha256!)))
+                throw new InvalidDataException("RAM ranking requires distinct issued physical implementations.");
             if (row.Equivalence is { } pair)
             {
                 ArgumentNullException.ThrowIfNull(pair.Reference);
@@ -96,8 +98,6 @@ public static class RamTargetComparison
                 observation.RequestSha256 != compilation.RequestSha256 ||
                 observation.BirSha256 != compilation.Profile.Allocation.BirSha256)
                 throw new InvalidDataException("Target observation differs from the issued candidate.");
-            if (!implementations.Add((evidence.Submission.HwirDigest, evidence.Submission.RtlDigest)))
-                throw new InvalidDataException("RAM observations require distinct physical implementations.");
             if (observations.Count != 0)
                 observations[0].Compare(observation);
             observations.Add(observation);

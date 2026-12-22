@@ -25,7 +25,8 @@ internal static partial class CSharpHlsExactCaptureBindingV1
         Dictionary<int, DateTimeOffset>? WitnessStarts);
 
     private static void CheckWitnessAccess(KernelReplay kernel, Launch launch, JsonElement start,
-        string compiler, Dictionary<string, JsonElement> inventory, CompilerWitnessReader witness)
+        string compiler, Dictionary<string, JsonElement> inventory, CompilerWitnessReader witness,
+        int nodeLength)
     {
         string? temp = start.GetProperty("childTempDirectory").GetString();
         if (temp is null || !Path.IsPathFullyQualified(temp) || Path.GetFullPath(temp) != temp ||
@@ -35,7 +36,8 @@ internal static partial class CSharpHlsExactCaptureBindingV1
         string request = Path.Combine(temp, "hc-" + launch.LaunchRunId + ".json");
         var child = kernel.Processes[launch.ChildProcessKey];
         var loaded = kernel.Images[child.Key].Select(i => i.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        bool requestRead = false, outputRead = false;
+        bool requestRead = false;
+        List<KernelCompletion> outputReads = new();
         foreach (var file in kernel.Files)
         {
             if (file.Status != 0) continue;
@@ -51,28 +53,19 @@ internal static partial class CSharpHlsExactCaptureBindingV1
             }
             if (io.Key == launch.ParentProcessKey && io.Time >= child.End &&
                 string.Equals(io.Path, request + ".unsigned.json", StringComparison.OrdinalIgnoreCase))
-                outputRead = true;
+                outputReads.Add(file);
         }
-        if (!requestRead || !outputRead) throw new InvalidDataException("Missing HC request or output read.");
+        if (!requestRead || outputReads.Count == 0) throw new InvalidDataException("Missing HC request or output read.");
         if (kernel.WitnessStarts is { } timeline)
         {
+            if (!CoversFile(outputReads, nodeLength))
+                throw new InvalidDataException("Incomplete unsigned HC node read in the observed interval.");
             var witnessStart = timeline[child.Pid];
             var reads = kernel.Files.Where(f => f.Status == 0 && f.Request.Key == child.Key &&
                 f.Request.Operation == "Read" && f.Information > 0 && f.Request.Time >= witnessStart)
                 .ToLookup(f => f.Request.Path, StringComparer.OrdinalIgnoreCase);
             witness.CheckAnalyzerReads(child.Key, start.GetProperty("workingDirectory").GetString()!,
-                (path, length, deadline) =>
-                {
-                    long prefix = 0;
-                    foreach (var file in reads[path].Where(f => f.Time <= deadline).OrderBy(f => f.Request.Offset))
-                    {
-                        long offset = file.Request.Offset;
-                        if (offset < 0 || offset > prefix || offset > length || file.Information > (ulong)(length - offset))
-                            return false;
-                        prefix = Math.Max(prefix, offset + (long)file.Information);
-                    }
-                    return prefix == length;
-                });
+                (path, length, deadline) => CoversFile(reads[path].Where(f => f.Time <= deadline), length));
         }
         foreach (string name in new[] { "csc.dll", "csc.runtimeconfig.json", "HardwareBridge.CSharpCapture.dll",
                      "Microsoft.CodeAnalysis.dll", "Microsoft.CodeAnalysis.CSharp.dll" })
@@ -81,6 +74,19 @@ internal static partial class CSharpHlsExactCaptureBindingV1
             if (!inventory.TryGetValue(path, out var pin) || pin.GetProperty("byteLength").GetInt64() <= 0 ||
                 !loaded.Contains(path)) throw new InvalidDataException("Missing pinned HC companion access: " + name);
         }
+    }
+
+    private static bool CoversFile(IEnumerable<KernelCompletion> reads, long length)
+    {
+        long prefix = 0;
+        foreach (var file in reads.OrderBy(f => f.Request.Offset))
+        {
+            long offset = file.Request.Offset;
+            if (offset < 0 || offset > prefix || offset > length || file.Information > (ulong)(length - offset))
+                return false;
+            prefix = Math.Max(prefix, offset + (long)file.Information);
+        }
+        return prefix == length;
     }
 
     private static KernelReplay ReviewKernelTraces(byte[] fileBytes, byte[] runtimeBytes, Observer observer,

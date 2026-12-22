@@ -17,6 +17,10 @@ internal static class StudioCurrentSnapshotIntegrity
     private const long MaxArtifactBytes = 32L * 1024 * 1024;
     private const long MaxTotalBytes = 128L * 1024 * 1024;
     internal const int MaxManifestBytes = 4 * 1024 * 1024;
+    private static readonly JsonSerializerOptions ManifestReadOptions = new(StudioVisualizationJson.Options)
+    {
+        AllowDuplicateProperties = false
+    };
 
     internal static async Task<byte[]> ReadManifestAsync(string path, CancellationToken token)
     {
@@ -115,15 +119,16 @@ internal static class StudioCurrentSnapshotIntegrity
         SortedDictionary<string, (long Length, string Sha256)> found =
             new(StringComparer.Ordinal);
         Dictionary<string, (long Length, DateTime Written)> inventory = new(StringComparer.Ordinal);
+        names.Clear();
         byte[]? originalManifest = null;
         long totalBytes = 0;
         foreach (string path in actual)
         {
             cancellationToken.ThrowIfCancellationRequested();
             string name = Path.GetFileName(path);
-            if (!ValidFileName(name) || !File.Exists(path) ||
+            if (!ValidFileName(name) || !names.Add(name) || !File.Exists(path) ||
                 (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
-                throw Refuse("Current CAS snapshot contains unsafe, linked or nonfile payload.");
+                throw Refuse("Current CAS snapshot contains unsafe, duplicate, linked or nonfile payload.");
 
             FileInfo info = new(path);
             if (info.Length is < 1 or > MaxArtifactBytes ||
@@ -173,7 +178,7 @@ internal static class StudioCurrentSnapshotIntegrity
         try
         {
             StudioProjectManifest? detached = JsonSerializer.Deserialize<StudioProjectManifest>(
-                originalManifest, StudioVisualizationJson.Options);
+                originalManifest, ManifestReadOptions);
             if (detached is null || detached.SchemaVersion != StudioVisualizationSchemas.Project ||
                 detached.ProjectId != current.ProjectId ||
                 detached.Artifacts is null || detached.Artifacts.Count != current.Artifacts.Count ||

@@ -66,3 +66,15 @@ Studio ограничивает выделение буфера lock прове�
 ### 2026-12-22 · V1 · повторная сверка kind в inventory
 
 В Core `CSharpHlsOpenRamVariantsCommand.Validate` добавлена проверка kind для variant-set/v5. Reader сверяет camelCase kind дочернего manifest с enum kind в публикации и проверяет ожидаемые типы для transition-design, transition-rtl, ram-architecture-lineage, ram-allocation, ram-loop-bound и transition-provenance. Проверка выполняется при open/compare и через `ValidatePending` перед commit. Формат не менялся, v1–v4 сохраняют прежний маршрут. Core `fbf80bef58be0f89535d5d7ac4d7686a569c6afa` с локальными V1 и P1/U3 изменениями; C Release net11.0, SDK 11.0.101, `--no-restore`, без bridge flags, 19 transitive project/assets, 895 предупреждений и 0 ошибок. Exact архив `variant.cw-ram` с BIR и pins остаётся `EvidenceUnavailable`; replay и comparison acceptance — `NotRun`. Native/Race и тесты `NotRun`.
+
+### 2026-12-22 · V3 · rank checks before incomplete evidence
+
+V3 SDK API теперь ранжирует distinct exact issued HWIR/RTL по полному candidate inventory даже при отсутствующем target observation; недостаток observation фиксируется после rank checks как incomplete evidence. Core `f7b5c5e85a73fee6a5ee745793f9b2c2bcbc790f` плюс локальные изменения; O Release `net11.0`, SDK 11.0.101, `--no-restore`, без flags, 8 project/assets, 1038 warnings, 0 errors. G5 и `CandidateOnly` без изменений; V1/V2 открыты. Native/Race и tests `NotRun`.
+
+### 2026-12-22 · V1 · проверка дочернего inventory v5
+
+Core `CSharpHlsOpenRamVariantsCommand.Validate` для variant-set/v5 сверяет case-insensitive уникальность путей дочернего inventory, отклоняет зарезервированный `studio.project.json` и сверяет точную длину файла до выделения и чтения. Проверка подключена к open, compare и `ValidatePending`; чтение v1–v4 сохраняется. Core `f7b5c5e85a73fee6a5ee745793f9b2c2bcbc790f` с локальными правками; C Release net11.0, SDK 11.0.101, `--no-restore`, 19 references/assets, 895 warnings и 0 errors (3.87 s). Exact replay ждёт `variant.cw-ram` с BIR/snapshot/runtime pins, ordered comparison и bounded prefix. V2 ждёт supplier approval, V3 — G5; `CandidateOnly` сохраняется. Native/Race и тесты `NotRun`.
+
+### 2026-12-22 · V2 · Actual8080 OpenROAD tuple
+
+Studio `7303b17881eb6da90ee337e1c50950369e63e03b` содержит отдельный proposed профиль `samples/Actual8080`. Static inventory сверяет 458 файлов и 233367374 байта, zero drift. Lock SHA-256 `fe1f321f1b93f922200968146c8725835bebceb0d1bbb7a6546e9873eb4ef78b`, profile identity `db3d3dc20fa3edd2c97a02102da6bb2ba6906f01dff658db9732f76d8739aa4`; три collateral pins совпали. Этот tuple уточняет историческое отсутствие путей в другом sample. Approval package/provenance, licenses, SBOM и native evidence ждём от supplier. V2 Blocked, V3 сохраняет `CandidateOnly` до G5. Сборки не выполнялись; Native/Race и тесты `NotRun`.

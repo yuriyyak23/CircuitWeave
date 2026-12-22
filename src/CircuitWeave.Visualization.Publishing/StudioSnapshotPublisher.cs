@@ -555,9 +555,9 @@ public sealed class StudioSnapshotPublisher(
                 verification.CancelAfter(RemainingPublicationTime(started));
                 try
                 {
-                    if (RemainingPublicationTime(started) == TimeSpan.Zero)
-                        verification.Cancel();
+                    RequirePublicationTime(started, verification.Token);
                     PublicationFileIdentity.RequireProposal(witness, current, currentManifestBytes, verification.Token);
+                    RequirePublicationTime(started, verification.Token);
                 }
                 catch (Exception error) when (error is IOException or InvalidDataException or
                     UnauthorizedAccessException or OperationCanceledException)
@@ -606,10 +606,10 @@ public sealed class StudioSnapshotPublisher(
             {
                 try
                 {
-                    if (RemainingPublicationTime(started) == TimeSpan.Zero)
-                        reconciliation.Cancel();
-                    reconciliation.Token.ThrowIfCancellationRequested();
-                    return await VerifyAttemptAsync().ConfigureAwait(false);
+                    RequirePublicationTime(started, reconciliation.Token);
+                    bool confirmed = await VerifyAttemptAsync().ConfigureAwait(false);
+                    RequirePublicationTime(started, reconciliation.Token);
+                    return confirmed;
                 }
                 catch (IOException unavailable) when (delayMs <= 450 && RetryableRead(unavailable))
                 {
@@ -673,6 +673,13 @@ public sealed class StudioSnapshotPublisher(
     {
         TimeSpan remaining = PublicationAttemptTimeout - System.Diagnostics.Stopwatch.GetElapsedTime(started);
         return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
+    }
+
+    private static void RequirePublicationTime(long started, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (RemainingPublicationTime(started) == TimeSpan.Zero)
+            throw new OperationCanceledException("Publication verification exceeded the original attempt deadline.", token);
     }
 
     private sealed class UnavailablePublicationRead(Exception moveError, IOException readError)
@@ -742,7 +749,7 @@ public sealed class StudioSnapshotPublisher(
                     }
                     if (!authorized) throw failure;
                 }
-                token.ThrowIfCancellationRequested();
+                RequirePublicationTime(pending.Started, token);
                 byte[] current = await StudioCurrentSnapshotIntegrity.ReadManifestAsync(pending.Pointer, token)
                     .ConfigureAwait(false);
                 observed = Sha(current);
@@ -753,7 +760,7 @@ public sealed class StudioSnapshotPublisher(
                 observed = Sha(final);
                 if (!final.AsSpan().SequenceEqual(pending.Bytes))
                     throw new InvalidDataException("Publication changed during the original result claim.");
-                token.ThrowIfCancellationRequested();
+                RequirePublicationTime(pending.Started, token);
                 return pending.Result;
             }
             catch (Exception error) when (!ReferenceEquals(error, failure) && error is

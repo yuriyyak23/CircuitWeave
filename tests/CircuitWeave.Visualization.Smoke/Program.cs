@@ -23,6 +23,12 @@ static async Task RefusesAsync(Func<Task> run, string message)
     throw new Exception("Expected refusal: " + message);
 }
 
+if (args is ["--channel-intent"])
+{
+    ChannelIntentCoreChecks.Run();
+    return;
+}
+
 HwDesign fixture = StudioDemoDesign.Create();
 StudioArtifactBundleExporter exporter = new StudioArtifactBundleExporter();
 StudioExportOptions options = new StudioExportOptions("synthetic-cpu", "Synthetic ADD");

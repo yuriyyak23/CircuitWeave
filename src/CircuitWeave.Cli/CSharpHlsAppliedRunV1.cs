@@ -33,35 +33,52 @@ internal static class CSharpHlsAppliedRunV1
     internal sealed class ParentInvocationLease(Guid invocation,
         Func<Proposal, CancellationToken, ClaimPins?> readAuthority) : IInvocationLease, IDisposable
     {
-        private readonly object gate = new();
+        private readonly object readGate = new();
+        private readonly object stateGate = new();
         private Proposal? proposal;
         private ClaimPins? pins;
-        private bool disposed;
+        private volatile bool disposed;
 
         public ClaimPins? ReadLivePins(Proposal publication, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
-            lock (gate)
+            if (disposed) return null;
+            while (!Monitor.TryEnter(readGate, 50))
             {
-                if (disposed || invocation == Guid.Empty || publication.Invocation != invocation ||
-                    publication.Attempt == Guid.Empty || !Hash(publication.ManifestSha256) ||
-                    proposal is not null && proposal != publication)
-                    return null;
-
-                ClaimPins? current = readAuthority(publication, token);
                 token.ThrowIfCancellationRequested();
-                if (disposed || current is null || pins is not null && pins != current)
-                    return null;
-
-                proposal = publication;
-                pins = current;
-                return current;
+                if (disposed) return null;
             }
+            try
+            {
+                token.ThrowIfCancellationRequested();
+                lock (stateGate)
+                {
+                    if (disposed || invocation == Guid.Empty || publication.Invocation != invocation ||
+                        publication.Attempt == Guid.Empty || !Hash(publication.ManifestSha256) ||
+                        proposal is not null && proposal != publication)
+                        return null;
+                }
+
+                // Revocation must not wait for the external authority read.
+                ClaimPins? current = readAuthority(publication, token);
+                lock (stateGate)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (disposed || current is null || proposal is not null && proposal != publication ||
+                        pins is not null && pins != current)
+                        return null;
+
+                    proposal = publication;
+                    pins = current;
+                    return current;
+                }
+            }
+            finally { Monitor.Exit(readGate); }
         }
 
         public void Dispose()
         {
-            lock (gate)
+            lock (stateGate)
             {
                 disposed = true;
                 proposal = null;

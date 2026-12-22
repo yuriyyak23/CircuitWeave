@@ -257,6 +257,10 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
             entry.OrderedInputPorts.Distinct(StringComparer.Ordinal).Count() != entry.OrderedInputPorts.Length)
             throw new InvalidDataException("Memory materialization checkpoint differs from the pinned source.");
         boundary = MemoryBoundaryCheckpointCodec.Decode(entry.Boundary, token);
+        if (boundInput is not null && entry.MaximumEnabledEdges is null &&
+            (boundary.ExactSymbol != request.Source.SymbolDigest ||
+             boundary.SemanticTextSha256 != request.Source.SourceDigest))
+            throw new InvalidDataException("Straight-line memory BIR differs from the admitted source and symbol pins.");
         if (boundary.MemoryOperations.Any(operation => operation.Origin is not null))
         {
             RoslynProjectCompilationNode[] owners = inputs.CompileSourceNodes(token).Where(node =>
@@ -264,7 +268,24 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
             if (owners is not [var owner])
                 throw new InvalidDataException("Memory source spans require exactly one pinned Roslyn owner.");
 
-            Dictionary<string, (string Sha256, int Length)> files = new Dictionary<string, (string Sha256, int Length)>(StringComparer.Ordinal);
+            (string Sha256, int Length) ReadPinnedSource(string path)
+            {
+                token.ThrowIfCancellationRequested();
+                Microsoft.CodeAnalysis.SyntaxTree[] trees = owner.Compilation.SyntaxTrees.Where(candidate =>
+                    candidate.FilePath.Replace('\\', '/') == path).Take(2).ToArray();
+                if (trees is not [var tree] || !owner.PinnedTrees.TryGetValue(path, out string? pin) ||
+                    RoslynHardwareSymbolFingerprint.ComputeSourceDigest(tree) != pin)
+                    throw new InvalidDataException("Memory checkpoint refers to an unpinned source file.");
+                return (pin, tree.GetText(token).Length);
+            }
+
+            var primary = ReadPinnedSource(origin.Path);
+            if (primary.Sha256 != request.Source.SourceDigest)
+                throw new InvalidDataException("Memory checkpoint primary source differs from the admitted request.");
+            Dictionary<string, (string Sha256, int Length)> files = new(StringComparer.Ordinal)
+            {
+                [origin.Path] = primary
+            };
             foreach (BehavioralMemoryOperation operation in boundary.MemoryOperations)
             {
                 token.ThrowIfCancellationRequested();
@@ -272,12 +293,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
                     throw new InvalidDataException("Memory source span inventory is incomplete.");
                 if (!files.TryGetValue(span.Path, out (string Sha256, int Length) file))
                 {
-                    Microsoft.CodeAnalysis.SyntaxTree[] trees = owner.Compilation.SyntaxTrees.Where(candidate =>
-                        candidate.FilePath.Replace('\\', '/') == span.Path).Take(2).ToArray();
-                    if (trees is not [var tree] || !owner.PinnedTrees.TryGetValue(span.Path, out string? pin) ||
-                        RoslynHardwareSymbolFingerprint.ComputeSourceDigest(tree) != pin)
-                        throw new InvalidDataException("Memory source span refers to an unpinned file.");
-                    file = (pin, tree.GetText(token).Length);
+                    file = ReadPinnedSource(span.Path);
                     files.Add(span.Path, file);
                 }
                 if (span.SourceSha256 != file.Sha256 || span.Start < 0 || span.Length <= 0 ||

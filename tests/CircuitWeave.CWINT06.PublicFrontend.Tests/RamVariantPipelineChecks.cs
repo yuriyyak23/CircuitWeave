@@ -158,6 +158,18 @@ internal static class RamVariantPipelineChecks
                 throw new Exception("Explicit variants failed to share a single checkpoint.");
             if (rows.Select(r => r.HwirSha256).Distinct().Count() < 3)
                 throw new Exception("Expected distinct dedicated, shared and split-product datapaths.");
+            RamRankingCandidate[] incompleteRankingCandidates = rows
+                .Where(row => row.Candidate is not null)
+                .Select(row => new RamRankingCandidate(row.Candidate!, null))
+                .ToArray();
+            RamTargetRanking incompleteRanking = RamTargetComparison.Rank(incompleteRankingCandidates,
+                ["latencyCycles"]);
+            if (incompleteRanking.Status != "NotRun" ||
+                incompleteRanking.Reason != "CompleteComparableTargetObservationsRequired" ||
+                !incompleteRanking.Selections.IsEmpty || !incompleteRanking.ParetoSelections.IsEmpty ||
+                !incompleteRanking.OrderedObservations.IsEmpty || incompleteRanking.Objectives is not ["latencyCycles"])
+                throw new Exception("RAM target ranking inferred an outcome without complete target observations.");
+            Console.WriteLine($"V3 exact issued implementations with no target observations preserve {incompleteRanking.Status}/{incompleteRanking.Reason} PASS");
             Console.WriteLine("RAM candidate RTL: " + string.Join(" / ", rows.Select(r => r.Selection)));
             var expected = state.ToArray();
             byte[] sums = [0, 0];
@@ -388,9 +400,100 @@ internal static class RamVariantPipelineChecks
             catch (TargetInvocationException error) when (error.InnerException is InvalidDataException refusal &&
                 refusal.Message == "Invalid recurrence dependence.") { }
         }
+        CheckMissingResourceIdentity();
+        CheckDuplicateBackingPools(enabled);
         Console.WriteLine("A2 enabled-modulo verifier limits 1024/1025 operations and 16384/16385 dependences PASS");
         Console.WriteLine("A2 malformed modulo kind/effect/value/identity refusals PASS");
+        Console.WriteLine("A2 enabled verifier missing resource identity and typed RAM pool PASS");
+        Console.WriteLine("A2 enabled scheduler/verifier reject aliased backing pools and accept distinct pools PASS");
         Console.WriteLine("A2 modulo search budget preserves SearchExhausted PASS");
+    }
+
+    private static void CheckMissingResourceIdentity()
+    {
+        var placeholder = new ResourceDescriptor("typed-placeholder", ResourceKind.FunctionalUnit,
+            ResourceTimeDomain.EnabledCycles, "test", 1);
+        foreach (string? resourceId in new string?[] { null, string.Empty })
+        {
+            ScheduleProblemInput malformed = new("clk", 0, 1,
+                [new("op", 0, null, true, null, 0)], [],
+                [new(resourceId!, 1, 1)]);
+            var certificate = new ScheduleCertificate(new string('0', 64),
+                [new ScheduleAssignment("op", 0, null, null)]);
+            ScheduleCertificateCheck check = ScheduleCertificateVerifier.VerifyEnabledModuloCycles(
+                malformed, certificate, new Dictionary<string, ResourceDescriptor> { [placeholder.ResourceId] = placeholder });
+            if (check.Feasible || check.Refusal != "Resource capacity/issue-interval model is invalid or unsupported.")
+                throw new InvalidOperationException($"Enabled verifier did not reject resource ID '{resourceId ?? "<null>"}' before digest validation.");
+        }
+
+        const string typedRamPool = "mul/32/u";
+        var descriptor = new ResourceDescriptor(typedRamPool, ResourceKind.FunctionalUnit,
+            ResourceTimeDomain.EnabledCycles, "synthetic-typed-ram-pool", 1);
+        ScheduleProblemInput valid = new("clk", 0, 1,
+            [new("op", 0, null, true, typedRamPool, 1)], [],
+            [new(typedRamPool, 1, 1)]);
+        var descriptors = new Dictionary<string, ResourceDescriptor> { [typedRamPool] = descriptor };
+        string digest = ScheduleCertificateVerifier.ComputeEnabledCyclesDigest(valid, descriptors);
+        var validCertificate = new ScheduleCertificate(digest,
+            [new ScheduleAssignment("op", 0, typedRamPool, 0)]);
+        ScheduleCertificateCheck first = ScheduleCertificateVerifier.VerifyEnabledModuloCycles(valid, validCertificate, descriptors);
+        ScheduleCertificateCheck replay = ScheduleCertificateVerifier.VerifyEnabledModuloCycles(
+            valid, validCertificate with { ProblemDigest = ScheduleCertificateVerifier.ComputeEnabledCyclesDigest(valid, descriptors) }, descriptors);
+        if (!first.Feasible || !replay.Feasible || first != replay ||
+            ScheduleCertificateVerifier.ComputeEnabledCyclesDigest(valid, descriptors) != digest ||
+            validCertificate.Assignments is not [{ OperationId: "op", StartCycle: 0, ResourceId: typedRamPool, ResourceInstance: 0 }])
+            throw new InvalidOperationException("Enabled verifier changed a valid typed RAM-pool digest, assignment, or result.");
+    }
+
+    private static void CheckDuplicateBackingPools(MethodInfo enabledScheduler)
+    {
+        const string firstId = "ram_pool_a";
+        const string secondId = "ram_pool_b";
+        ResourceDescriptor First(string backing) => new(firstId, ResourceKind.FunctionalUnit,
+            ResourceTimeDomain.EnabledCycles, backing, 1);
+        ResourceDescriptor Second(string backing) => new(secondId, ResourceKind.FunctionalUnit,
+            ResourceTimeDomain.EnabledCycles, backing, 1);
+        ScheduleProblemInput Problem() => new("clk", 0, 1,
+            [new("op", 0, null, true, firstId, 1)], [],
+            [new(firstId, 1, 1), new(secondId, 1, 1)]);
+        ImmutableArray<ScheduleAssignment> assignments = [new("op", 0, firstId, 0)];
+
+        ScheduleProblemInput duplicate = Problem();
+        Dictionary<string, ResourceDescriptor> duplicateDescriptors = new(StringComparer.Ordinal)
+        {
+            [firstId] = First("same-physical-pool"),
+            [secondId] = Second("same-physical-pool")
+        };
+        ScheduleCertificate duplicateCertificate = new(
+            ScheduleCertificateVerifier.ComputeEnabledCyclesDigest(duplicate, duplicateDescriptors), assignments);
+        ScheduleCertificateCheck duplicateCheck = ScheduleCertificateVerifier.VerifyEnabledModuloCycles(
+            duplicate, duplicateCertificate, duplicateDescriptors);
+        if (duplicateCheck.Feasible ||
+            duplicateCheck.Refusal != "Resource capacity/issue-interval model is invalid or unsupported.")
+            throw new InvalidOperationException("Enabled verifier accepted distinct IDs for one physical backing pool.");
+        try
+        {
+            enabledScheduler.Invoke(null, [duplicate, duplicateDescriptors, assignments, CancellationToken.None]);
+            throw new InvalidOperationException("Enabled scheduler accepted distinct IDs for one physical backing pool.");
+        }
+        catch (TargetInvocationException error) when (error.InnerException is InvalidDataException refusal &&
+            refusal.Message == "Enabled-cycle resource IDs must name distinct backing pools.") { }
+
+        ScheduleProblemInput distinct = Problem();
+        Dictionary<string, ResourceDescriptor> distinctDescriptors = new(StringComparer.Ordinal)
+        {
+            [firstId] = First("physical-pool-a"),
+            [secondId] = Second("physical-pool-b")
+        };
+        ScheduleCertificate distinctCertificate = new(
+            ScheduleCertificateVerifier.ComputeEnabledCyclesDigest(distinct, distinctDescriptors), assignments);
+        ScheduleCertificateCheck distinctCheck = ScheduleCertificateVerifier.VerifyEnabledModuloCycles(
+            distinct, distinctCertificate, distinctDescriptors);
+        object? scheduled = enabledScheduler.Invoke(null,
+            [distinct, distinctDescriptors, assignments, CancellationToken.None]);
+        if (!distinctCheck.Feasible || scheduled is not ModuloScheduleResult
+            { Outcome: ModuloScheduleOutcome.Scheduled, Certificate: not null })
+            throw new InvalidOperationException("Distinct physical backing pools lost valid scheduler/verifier acceptance.");
     }
 
     private static void CheckLatchWriteProjection()
@@ -637,6 +740,19 @@ internal static class RamVariantPipelineChecks
             RamEvidenceMalformedChecks.CheckManifest(compiled);
             var parent = compiler.CompileMemoryBirAsync(request, store, stopAfter: CompilerStep.Hwir).GetAwaiter().GetResult();
             string parentPin = parent.CheckpointSha256 ?? throw new InvalidOperationException("Missing writeback parent.");
+            var addParent = compiler.CompileMemoryBirAsync(request, store, stopAfter: CompilerStep.Hwir,
+                temporalUnit: "add").GetAwaiter().GetResult();
+            string addParentPin = addParent.CheckpointSha256 ?? throw new InvalidOperationException("Missing add architecture parent.");
+            var alternative = compiler.CompileRamAsync(request, true, store, addParentPin, temporalUnit: "add")
+                .GetAwaiter().GetResult().Result;
+            if (compiled.Profile.Allocation?.Opcode is not null || alternative.Profile.Allocation?.Opcode != "add" ||
+                compiled.HwirSha256 == alternative.HwirSha256 || compiled.Profile.Allocation?.BirSha256 != alternative.Profile.Allocation?.BirSha256)
+                throw new InvalidOperationException("V3 ranking fixture did not issue distinct dedicated/add implementations from one BIR.");
+            RamTargetRanking notRun = RamTargetComparison.Rank(
+                [new(compiled, null), new(alternative, null)], ["latencyCycles"]);
+            if (notRun.Status != "NotRun" || notRun.Reason != "CompleteComparableTargetObservationsRequired" ||
+                !notRun.Selections.IsEmpty || !notRun.ParetoSelections.IsEmpty || !notRun.OrderedObservations.IsEmpty)
+                throw new InvalidOperationException("V3 ranked implementations without target observations.");
             var candidate = compiler.PipelineFullBirRamWritebackAsync(request, store, parentPin, "dedicated", false).GetAwaiter().GetResult();
             if (candidate.Certificate is not { } certificate || candidate.CertificateSha256 is not { } certificatePin ||
                 candidate.Result.Candidate is not { } lowered)
@@ -646,6 +762,7 @@ internal static class RamVariantPipelineChecks
             if (replay.CertificateSha256 != certificatePin || replay.Certificate?.PlanSha256 != certificate.PlanSha256 ||
                 replay.Result.Candidate?.HwirSha256 != lowered.HwirSha256)
                 throw new InvalidOperationException("Full BIR writeback replay changed its certificate or HWIR.");
+            Console.WriteLine("V3 exact dedicated/add issued implementations with incomplete target observations preserve NotRun PASS");
             long writes = store.Metrics.LocalWrites;
             try
             {

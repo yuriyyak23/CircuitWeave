@@ -22,6 +22,7 @@ internal static class RoslynMemoryAccessAnalysisChecks
 
     public static void Run()
     {
+        CheckMemorySsaBoundariesAndCancellation();
         CheckTryInductionExtentBoundary();
         CheckInductionHelperRefusals();
         CheckBoundedHelperCalls();
@@ -99,6 +100,115 @@ internal static class RoslynMemoryAccessAnalysisChecks
 
         Console.WriteLine("DiagnosticOnly Roslyn memory access analysis PASS; orderedReadWrite=passed; " +
             "refusals=dynamicIndex/alias/conditional; bounds=refused");
+    }
+
+    private static void CheckMemorySsaBoundariesAndCancellation()
+    {
+        var region = new HwMemoryRegionV1("bytes", 4);
+        var view = new HwMemoryViewV1("bytes.whole", "bytes", 0, 4);
+        static HwMemoryAccessV1 Access(int index, HwMemoryAccessKind kind) =>
+            new("a" + index.ToString(System.Globalization.CultureInfo.InvariantCulture), "bytes.whole",
+                0, 1, index, kind);
+        static HwMemoryEffectBlockV1 Block(string id, IReadOnlyList<string> predecessors,
+            IReadOnlyList<string> successors, IReadOnlyList<HwMemoryAccessV1> accesses) =>
+            new(id, predecessors, successors, accesses);
+
+        var loopAccesses = Enumerable.Range(0, 512)
+            .Select(index => Access(index, index == 0 ? HwMemoryAccessKind.Write : HwMemoryAccessKind.Read))
+            .ToArray();
+        HwMemoryEffectBlockV1[] validBlocks =
+        [
+            Block("entry", [], ["loop"], []),
+            Block("loop", ["entry", "loop"], ["loop", "exit"], loopAccesses),
+            Block("exit", ["loop"], [], [])
+        ];
+        HwMemorySsaAnalysisV1 valid = HwMemoryRegionAnalyzerV1.AnalyzeControlFlow(
+            region, [view], validBlocks, "entry", CancellationToken.None);
+        Require(valid.Accepted && valid.Accesses.Count == 512 && valid.Phis.Any(phi => phi.BlockId == "loop") &&
+            valid.Accesses.Skip(1).All(access => access.ReachingWriteAccessIds.Contains("a0")),
+            "Exactly 512 effects with a loop-carried phi or dependency were not preserved.");
+
+        HwMemoryEffectBlockV1[] oversizedEffects =
+        [
+            Block("entry", [], ["loop"], []),
+            Block("loop", ["entry", "loop"], ["loop", "exit"], loopAccesses.Take(256).ToArray()),
+            Block("exit", ["loop"], [], Enumerable.Range(512, 257)
+                .Select(index => Access(index, HwMemoryAccessKind.Read)).ToArray())
+        ];
+        HwMemorySsaAnalysisV1 effectRefusal = HwMemoryRegionAnalyzerV1.AnalyzeControlFlow(
+            region, [view], oversizedEffects, "entry", CancellationToken.None);
+        Require(!effectRefusal.Accepted && effectRefusal.Diagnostics.Any(diagnostic => diagnostic.Code == "HWMEM0003"),
+            "513 effects spread across multiple blocks did not fail with HWMEM0003.");
+
+        using (var cancellation = new CancellationTokenSource())
+        {
+            var cancellableAccesses = new EnumeratingList<HwMemoryAccessV1>(loopAccesses, cancellation, cancelOnEnumeration: 4);
+            HwMemoryEffectBlockV1[] cancellableBlocks =
+            [
+                Block("entry", [], ["loop"], []),
+                Block("loop", ["entry", "loop"], ["loop", "exit"], cancellableAccesses),
+                Block("exit", ["loop"], [], [])
+            ];
+            try
+            {
+                HwMemoryRegionAnalyzerV1.AnalyzeControlFlow(region, [view], cancellableBlocks, "entry", cancellation.Token);
+                throw new InvalidOperationException("Memory SSA ignored cancellation at the fixed-point boundary.");
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+            Require(cancellableAccesses.EnumerationCount == 4,
+                "Cancellation was not triggered while ordered loop effects were materialized.");
+        }
+
+        using (var cancellation = new CancellationTokenSource())
+        {
+            var oversizedEdges = new EnumeratingList<string>(["entry", "loop", "exit", "unexpected"],
+                cancellation, throwOnEnumeration: true);
+            HwMemoryEffectBlockV1[] malformedEdges =
+            [
+                Block("entry", [], ["loop"], []),
+                Block("loop", ["entry", "loop"], oversizedEdges, []),
+                Block("exit", ["loop"], [], [])
+            ];
+            HwMemorySsaAnalysisV1 edgeRefusal = HwMemoryRegionAnalyzerV1.AnalyzeControlFlow(
+                region, [view], malformedEdges, "entry", CancellationToken.None);
+            Require(!edgeRefusal.Accepted && edgeRefusal.Diagnostics.Any(diagnostic => diagnostic.Code == "HWMEM0003") &&
+                oversizedEdges.EnumerationCount == 0,
+                "Oversized CFG edge collection was enumerated before HWMEM0003 refusal.");
+        }
+
+        var oversizedPredecessors = new EnumeratingList<string>(["entry", "loop", "exit", "unexpected"],
+            throwOnEnumeration: true);
+        HwMemoryEffectBlockV1[] malformedPredecessors =
+        [
+            Block("entry", [], ["loop"], []),
+            Block("loop", oversizedPredecessors, ["loop", "exit"], []),
+            Block("exit", ["loop"], [], [])
+        ];
+        HwMemorySsaAnalysisV1 predecessorRefusal = HwMemoryRegionAnalyzerV1.AnalyzeControlFlow(
+            region, [view], malformedPredecessors, "entry", CancellationToken.None);
+        Require(!predecessorRefusal.Accepted && predecessorRefusal.Diagnostics.Any(diagnostic => diagnostic.Code == "HWMEM0003") &&
+            oversizedPredecessors.EnumerationCount == 0,
+            "Oversized CFG predecessor collection was enumerated before HWMEM0003 refusal.");
+
+        Console.WriteLine("SEM1 memory SSA exact 512 effects, 513 refusal, loop phi/dependence, fixed-point cancellation, and pre-enumeration predecessor/successor refusal PASS");
+    }
+
+    private sealed class EnumeratingList<T>(IReadOnlyList<T> items, CancellationTokenSource? cancellation = null,
+        int cancelOnEnumeration = int.MaxValue, bool throwOnEnumeration = false) : IReadOnlyList<T>
+    {
+        public int EnumerationCount { get; private set; }
+        public int Count => items.Count;
+        public T this[int index] => items[index];
+
+        public IEnumerator<T> GetEnumerator()
+        {
+            EnumerationCount++;
+            if (throwOnEnumeration) throw new InvalidOperationException("Instrumented collection was enumerated.");
+            if (EnumerationCount == cancelOnEnumeration) cancellation?.Cancel();
+            return items.GetEnumerator();
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
     private static void CheckBoundedHelperCalls()
