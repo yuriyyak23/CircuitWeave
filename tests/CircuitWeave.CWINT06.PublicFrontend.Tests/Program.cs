@@ -1,5 +1,11 @@
 using CircuitWeave.CWINT06.BehavioralMultiResultPrototype;
 
+if (args is ["--sem2-historical"])
+{
+    HistoricalRamBirChecks.Run();
+    return;
+}
+
 if (args is ["--ram-evidence-malformed"])
 {
     RamEvidenceMalformedChecks.Run();

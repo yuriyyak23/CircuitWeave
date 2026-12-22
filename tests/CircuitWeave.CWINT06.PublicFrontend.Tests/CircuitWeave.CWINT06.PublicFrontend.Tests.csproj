@@ -8,6 +8,10 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
+    <Content Include="../fixtures/sem2-df4edbc/MemoryFixture.cs.txt;../fixtures/sem2-df4edbc/memory-bir.json;../fixtures/sem2-df4edbc/pins.json"
+             Link="fixtures/sem2-df4edbc/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../../src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj" />
     <ProjectReference Include="../../src/CircuitWeave.Backend.Circt/CircuitWeave.Backend.Circt.csproj" />
     <ProjectReference Include="../../src/CircuitWeave.Orchestration/CircuitWeave.Orchestration.csproj" />

@@ -1,0 +1,7 @@
+public static class MemoryFixture {
+ public static byte Step(byte[] state, byte[] data, byte count) {
+  byte result = 0;
+  for (int i = 0; i < count; i++) { int address = i & 3; result = unchecked((byte)(state[address] + data[address])); state[address] = result; }
+  return result;
+ }
+}

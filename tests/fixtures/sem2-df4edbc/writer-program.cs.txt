@@ -1,0 +1,34 @@
+using CircuitWeave.Contracts;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using CircuitWeave.Frontend;
+using CircuitWeave.Frontend.Roslyn;
+using CircuitWeave.HWIR;
+static string Hash(byte[] b) => Convert.ToHexStringLower(SHA256.HashData(b));
+const string source = """
+public static class MemoryFixture {
+ public static byte Step(byte[] state, byte[] data, byte count) {
+  byte result = 0;
+  for (int i = 0; i < count; i++) { int address = i & 3; result = unchecked((byte)(state[address] + data[address])); state[address] = result; }
+  return result;
+ }
+}
+""";
+byte[] src = Encoding.UTF8.GetBytes(source), metadata = File.ReadAllBytes(typeof(object).Assembly.Location);
+var inputs = new PinnedRoslynCandidateInputs("MemoryFixture.cs", "MemoryFixture", [("MemoryFixture.cs", src, Hash(src))], [("refs/core.dll", metadata, Hash(metadata))]);
+var binding = inputs.DescribeSource("historical-fixture", "0123456789abcdef0123456789abcdef01234567", "MemoryFixture", "Step", ["byte[]", "byte[]", "System.Byte"], "System.Byte");
+var request = new HardwareMemoryBirRequest(binding, "ram", "ram-step", "clk", "read_data", new byte[]{1,2,3,4}, new Dictionary<int,ReadOnlyMemory<byte>>{[1]=new byte[]{4,3,2,1}}, HardwareMemoryAliasing.Disjoint, new("11.0.101", "15.0", HwClockedProfiles.BoundedRam1R1W, "fixture", "1.0"));
+var result = ((IPersistentHardwareMemoryFrontend)new BoundedRoslynHardwareFrontend(inputs)).ExtractMemoryBir(request, default);
+if (!result.Validation.Accepted || result.Bir is null) throw new Exception(string.Join(" / ", result.Validation.Diagnostics.Select(d => d.Message)));
+byte[] bir = result.Bir.ToArray();
+var frontend = (IPersistentHardwareMemoryFrontend)new BoundedRoslynHardwareFrontend(inputs);
+var materialized = frontend.MaterializeMemoryBir(request, bir, default);
+if (!materialized.Accepted || materialized.Validated is null) throw new Exception("Historical materialization failed");
+string output = args[0]; Directory.CreateDirectory(output);
+File.WriteAllBytes(Path.Combine(output,"MemoryFixture.cs.txt"), src);
+File.WriteAllBytes(Path.Combine(output,"memory-bir.json"), bir);
+File.WriteAllText(Path.Combine(output,"pins.json"), JsonSerializer.Serialize(new { writerCommit="df4edbce4ede09244d9b0f2e9ae9987c50ca5587", sdk="11.0.101", sourceSha256=Hash(src), metadataSha256=Hash(metadata), birSha256=Hash(bir), boundarySha256=result.BirSha256, canonicalHwirSha256=materialized.Validated.CanonicalDigest }, new JsonSerializerOptions{WriteIndented=true}));
+Console.WriteLine($"BIR {bir.Length} {Hash(bir)} boundary {result.BirSha256}");
+
+
