@@ -627,6 +627,7 @@ internal static class RamVariantPipelineChecks
         Console.WriteLine($"A2 latch-write projection checked phase operations={checkedPhaseOperations.Length}, " +
             $"transfers={checkedPhaseTransfers.Length}; 1025-operation/16385-transfer refusals PASS");
 
+
         static (int Operations, int Transfers, bool Projected) Probe(string source, bool checkMaterializer)
         {
             static string Pin(byte[] value) => Convert.ToHexStringLower(SHA256.HashData(value));

@@ -302,6 +302,18 @@ internal static class CSharpHlsLocalRequestFactory
             host.GetProperty("processId").GetInt32() <= 0 ||
             host.GetProperty("unmatchedLoads").GetInt32() != 0)
             throw new InvalidDataException("Local execution differs from the snapshot attempt.");
+        if (host.TryGetProperty("isolation", out var isolation))
+        {
+            string intentPath = Path.Combine(Path.GetDirectoryName(prefix)!, "..", "intent.json");
+            using var intent = JsonDocument.Parse(ReadPinned(intentPath, manifest.IntentSha256, 4 * 1024 * 1024));
+            string? expectedSid = intent.RootElement.GetProperty("appContainerSid").GetString();
+            if (string.IsNullOrEmpty(expectedSid) ||
+                isolation.GetProperty("compilerAppContainerSid").GetString() != expectedSid ||
+                isolation.GetProperty("compilerTokenVerified").ValueKind != JsonValueKind.True ||
+                isolation.GetProperty("compilerJobDrained").ValueKind != JsonValueKind.True ||
+                isolation.GetProperty("msBuildJobDrained").ValueKind != JsonValueKind.True)
+                throw new InvalidDataException("Local containment observation differs from the Host intent.");
+        }
         using var projection = JsonDocument.Parse(ReadPinned(prefix + ".imports.json", manifest.ProjectionSha256, 8 * 1024 * 1024));
         var root = projection.RootElement;
         var tasks = root.GetProperty("cscInputs");
