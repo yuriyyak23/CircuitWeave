@@ -1357,3 +1357,25 @@ HardwareBridge CSharpCapture Release `dotnet build --no-restore` completed succe
 ### 2026-12-23 — latest production build confirmation
 
 HB CSharpCapture and Studio ToolProviders Release builds with `--no-restore` both completed with 0 warnings and 0 errors. No tests were run. Existing live renewal, CAS, applied-run/v2 and cancellation-recovery evidence remains unchanged.
+
+### 2026-12-23 — R2 · current producer tuple resumed live
+
+Created a fresh seed authority with the current Core image/provenance tuple, persisted its Host-owned authority key through the existing lost-ACK seed path, and resumed from that predecessor. The resumed attempt completed one CAS and Studio applied-run/v2 acceptance. This removes the prior stale producer-tuple blocker for future negative pin evidence.
+
+```json
+{"status":"CrossProjectIntegrated","invocation":"598ff7c2-1c51-4f4b-bbd8-1b5354381cb4","attempt":"93a0ff24-3a11-489d-bbf1-e7012b0fd414","claim":"65fe22dd-df3e-4a2f-8ea8-1f5d333bcac1","capabilitySha":"029f394e0348f63a40239875786faa5519cff1657bba0c3d63042782aee3612c","commitSha":"5e0050fc0ca88767ed6b2de450f92a0dde1bf544bbb1952d742f44b28f192d4b","ledgerSha":"33d20e0c8a39777897b08b430b1645aac28d8944d8de0e21fc80a1efd91af25a","generation":2,"workspaceSha":"3a62bfc8833db95b0221a6b4492c196fe6520bc008e5ee8a1b96ce0914835dca","appliedManifestSha":"658028da9f85f74e4958f76b192e5a6c881caa15cf3383d83b7874e8e33d699f","reader":"applied-run/v2 draft 1"}
+```
+
+### 2026-12-23 — R2 · live resumed output pin refusal
+
+Using the current Core/provenance tuple and the fresh seed authority, the live caller ran with the explicit fault flag `CW_LIVE_FORCE_RESULT_PIN_MISMATCH=1`. HB refused the resumed result before Local store admission and CAS with the typed refusal below. No Studio delivery or capability mutation occurred.
+
+```json
+{"schema":"circuitweave.project-reuse-refusal/v1","status":"Refused","code":"CWHLS3001","reasonCode":"Incompatible","detailCode":"ResultPinMismatch","attemptId":"36db1513-f31d-4e90-8d46-6eec2160541f","hasFreshCscEvidence":false,"compilation":"Refused","verification":"NotRun","publication":"NotRun"}
+```
+
+This closes the live negative resumed-output pin slice. The fault flag is opt-in and does not affect the ordinary resumed path.
+
+### 2026-12-23 — R2 negative-path build confirmation
+
+After the live `ResultPinMismatch` refusal, HB CSharpCapture and the Studio live caller Release builds with `--no-restore` both completed with 0 warnings and 0 errors. The opt-in `CW_LIVE_FORCE_RESULT_PIN_MISMATCH` flag is isolated to the diagnostic live fault path. Ordinary resumed compilation keeps the exact BIR/HWIR pin comparison.
