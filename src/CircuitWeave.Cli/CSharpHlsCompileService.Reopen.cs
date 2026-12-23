@@ -183,7 +183,7 @@ public sealed partial class CSharpHlsCompileService
         CoreHlsProjectPinV1 approvedRevision, CoreHlsProjectReusePinsV1 approved,
         string currentSelectionSha256, CoreHlsCaptureEngineV1.InputLease inputs,
         CoreHlsRequestInputV2 context, string workspace, IReadOnlyDictionary<string, string> options,
-        Func<CSharpHlsCompileResponse, DateTimeOffset, Action, CancellationToken, Task> consume,
+        Func<CSharpHlsCompileResponse, DateTimeOffset, Action, CancellationToken, Task<bool>> consume,
         CancellationToken token = default) =>
         ReopenCoreAsync(engine, deployment, approvedRevision, approved, currentSelectionSha256, inputs,
             context, workspace, options, null, null, token,
@@ -221,7 +221,7 @@ public sealed partial class CSharpHlsCompileService
         CoreHlsRequestInputV2 context, string workspace, IReadOnlyDictionary<string, string> options,
         CoreHlsTransitionV1? transition, string? transitionPin, CancellationToken token, ScalarResumeInputV1? resume = null,
         bool allowScalarMapping = false,
-        Func<CSharpHlsCompileResponse, DateTimeOffset, Action, CancellationToken, Task>? consume = null)
+        Func<CSharpHlsCompileResponse, DateTimeOffset, Action, CancellationToken, Task<bool>>? consume = null)
     {
         static CSharpHlsCompileResponse Refuse(string reason) => RefuseReuse(reason);
         try
@@ -382,7 +382,9 @@ public sealed partial class CSharpHlsCompileService
                     };
                     if (consume is not null)
                     {
-                        TimeSpan remaining = expires - DateTimeOffset.UtcNow;
+                        inputs.CheckLive();
+                        DateTimeOffset deliveryDeadline = inputs.DeadlineUtc < expires ? inputs.DeadlineUtc : expires;
+                        TimeSpan remaining = deliveryDeadline - DateTimeOffset.UtcNow;
                         if (remaining <= TimeSpan.Zero) return Refuse("AuthorityUnavailable");
                         using var delivery = CancellationTokenSource.CreateLinkedTokenSource(token);
                         delivery.CancelAfter(remaining);
@@ -395,9 +397,9 @@ public sealed partial class CSharpHlsCompileService
                                 if (!deliveryOpen)
                                     throw new InvalidOperationException("Reopened stage delivery has ended.");
                                 delivery.Token.ThrowIfCancellationRequested();
-                                retained.CheckInputs?.Invoke();
+                                inputs.CheckLive();
                                 engine.VerifyRetainedRunLease(issued.Run, approved.Project, delivery.Token);
-                                if (DateTimeOffset.UtcNow >= expires)
+                                if (DateTimeOffset.UtcNow >= deliveryDeadline)
                                     throw new OperationCanceledException("Reopened stage delivery expired.");
                                 delivery.Token.ThrowIfCancellationRequested();
                             }
@@ -405,11 +407,12 @@ public sealed partial class CSharpHlsCompileService
                         try
                         {
                             Revalidate();
-                            await consume(stageResponse, expires, Revalidate, delivery.Token).ConfigureAwait(false);
+                            bool accepted = await consume(stageResponse, deliveryDeadline, Revalidate, delivery.Token).ConfigureAwait(false);
                             Revalidate();
+                            if (!accepted) return Refuse("ConsumerRejected");
                         }
                         catch (OperationCanceledException) when (!token.IsCancellationRequested &&
-                            (delivery.IsCancellationRequested || DateTimeOffset.UtcNow >= expires))
+                            (delivery.IsCancellationRequested || DateTimeOffset.UtcNow >= deliveryDeadline))
                         {
                             return Refuse("AuthorityUnavailable");
                         }

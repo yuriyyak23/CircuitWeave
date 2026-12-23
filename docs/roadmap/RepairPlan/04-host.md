@@ -144,3 +144,19 @@ Release ToolProviders with `--no-restore` and SHA-256 properties for the X2 Core
 The opt-in Studio caller embeds the build-approved Core CLI SHA-256. At invocation it checks the HB SDK using the existing Studio validation and hashes the Core assembly's backing file before calling Core. It holds that file open with read sharing through callback completion. The process owner still supplies the deployment and its approved inputs. This is a backing-file check. Live X2 remains `NotRun`.
 
 Release ToolProviders with `--no-restore` and the pinned Core/HB DLLs from `CW-S2/x2-atomic-check` built to `studio-runtime-pin` with zero warnings and zero errors.
+
+### X2 · cancel while waiting for the retained-run authority lock
+
+CaptureWorkspace.Check passes the caller token to AuthorityLock acquisition. The X2 delivery deadline can now cancel the wait for a busy workspace before ledger validation begins. HB CSharpCapture Release with --no-restore completed with five warnings and zero errors. Log: CW-S2/x2-cancel-lock.log. Runtime contention and live X2 delivery remain NotRun.
+
+### X2 · bound delivery by both input and store leases
+
+The in-process reopen callback uses the earlier of the HB input challenge deadline and the renewed retained-run deadline. Core invokes InputLease.CheckLive at delivery even in the BridgeProjectPinV1 build with protected deployment disabled, and rechecks it alongside the retained-run lease before and after the callback.
+
+Release HB and Core CLI builds with --no-restore succeeded with 5 and 5949 warnings and zero errors. Core used BridgeProjectPinV1=true with the SHA-256-pinned HB DLL under CW-S2/x2-input-deadline. Live delivery remains NotRun.
+
+### X2 · propagate the workspace decision
+
+The in-process reopen callback returns the Studio workspace decision. After revalidation, Core maps a declined decision to CWHLS3001 ConsumerRejected. Invalid receipt data continues to produce Untrusted. Historical reopen entry points retain their signatures and behavior.
+
+Pinned Core and Studio ToolProviders Release builds with --no-restore passed with 5409 and zero warnings respectively and zero errors. Logs are core-decision.log and studio-decision.log under CW-S2/x2-input-deadline. Live delivery and same-outcome retry remain NotRun.

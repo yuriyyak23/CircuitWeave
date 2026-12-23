@@ -51,3 +51,7 @@ UIv2 Release x64 win-x64 with --no-restore and BridgeProjectPinMeasurementsV1=tr
 The UIv2 retention notice now accepts a confirmed machine-head sample with a null generation when its confirmed ledger digest and nullable generation match the observed project revision. This allows local ReplaceProjectPin timings to reach operation history. The delivery, correlation and revision checks still apply.
 
 The pinned UIv2 Release x64 win-x64 build with BridgeProjectPinMeasurementsV1=true and --no-restore completed with 161 warnings and zero errors. Log: CW-S2/cost-pin-machine-ui.log. The live ReplaceProjectPin cohort remains NotRun.
+
+### COST1 · deployment prerequisite for the ReplaceProjectPin cohort
+
+The built-in UIv2 and LiveLocalPublicationCaller entry points do not attach an observed HB catalog. The measured route enters through CSharpHlsBridgeWorkspace.AttachCatalog with a durable HB authority, the issued project context and a Host-supplied approved graph observation provider. CatalogSession.ObservedProjectId stays absent without that provider. A measured replacement additionally requires a reviewed predecessor pin. Until that deployment is wired, the regular Local publication CAS cohort cannot supply ReplaceProjectPin samples. The runtime cohort remains NotRun.

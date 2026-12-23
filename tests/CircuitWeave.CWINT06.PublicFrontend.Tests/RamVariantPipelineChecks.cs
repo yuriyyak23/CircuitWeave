@@ -787,6 +787,27 @@ internal static class RamVariantPipelineChecks
             if (store.Metrics.LocalWrites != writes) throw new InvalidOperationException("Refused writeback replay published a checkpoint.");
             var report = compiler.ExploreRamStructureAsync(request, store, parent.BirCheckpointSha256,
                 search: new(1, 2, 1, 2)).GetAwaiter().GetResult();
+            // Exercise the report consumer against a real producer-issued report before
+            // using it for folded replay. These mutations preserve unrelated pins so the
+            // assertions cover inventory shape/order and frontier binding directly.
+            var rankedReport = RamStructuralComparison.Rank(report, ["hwirNodes", "operations"]);
+            if (rankedReport.IsDefaultOrEmpty || !rankedReport.Any(row => row.Selection == report.Pareto.Selections[0]))
+                throw new InvalidOperationException("Producer-issued RAM report did not rank its claimed frontier.");
+            void RejectReport(RamExplorationReport changed, string reason)
+            {
+                try
+                {
+                    RamStructuralComparison.Rank(changed, ["hwirNodes", "operations"]);
+                    throw new InvalidOperationException("RAM report consumer accepted " + reason + ".");
+                }
+                catch (InvalidDataException) { }
+            }
+            RejectReport(report with { Variants = report.Variants.RemoveAt(0) }, "truncated variant metadata");
+            RejectReport(report with { StructuralRows = report.StructuralRows.RemoveAt(0) }, "truncated structural rows");
+            RejectReport(report with { Infeasible = report.Infeasible.Add(new RamInfeasibleSelection("dedicated", "synthetic-extra", null)) },
+                "extra outcome outside the requested inventory");
+            RejectReport(report with { Pareto = report.Pareto with { Selections = report.Pareto.Selections.Reverse().ToImmutableArray() } },
+                "misordered claimed frontier");
             using (var cancellation = new CancellationTokenSource())
             {
                 cancellation.Cancel();

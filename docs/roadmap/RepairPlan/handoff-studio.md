@@ -1718,3 +1718,23 @@ UIv2 Release x64 win-x64 with --no-restore and BridgeProjectPinMeasurementsV1=tr
 The UIv2 retention notice now accepts a confirmed machine-head sample with a null generation when its confirmed ledger digest and nullable generation match the observed project revision. This allows local ReplaceProjectPin timings to reach operation history. The delivery, correlation and revision checks still apply.
 
 The pinned UIv2 Release x64 win-x64 build with BridgeProjectPinMeasurementsV1=true and --no-restore completed with 161 warnings and zero errors. Log: CW-S2/cost-pin-machine-ui.log. The live ReplaceProjectPin cohort remains NotRun.
+
+### COST1 · deployment prerequisite for the ReplaceProjectPin cohort
+
+The built-in UIv2 and LiveLocalPublicationCaller entry points do not attach an observed HB catalog. The measured route enters through CSharpHlsBridgeWorkspace.AttachCatalog with a durable HB authority, the issued project context and a Host-supplied approved graph observation provider. CatalogSession.ObservedProjectId stays absent without that provider. A measured replacement additionally requires a reviewed predecessor pin. Until that deployment is wired, the regular Local publication CAS cohort cannot supply ReplaceProjectPin samples. The runtime cohort remains NotRun.
+
+### X2 · cancel while waiting for the retained-run authority lock
+
+CaptureWorkspace.Check passes the caller token to AuthorityLock acquisition. The X2 delivery deadline can now cancel the wait for a busy workspace before ledger validation begins. HB CSharpCapture Release with --no-restore completed with five warnings and zero errors. Log: CW-S2/x2-cancel-lock.log. Runtime contention and live X2 delivery remain NotRun.
+
+### X2 · bound delivery by both input and store leases
+
+The in-process reopen callback uses the earlier of the HB input challenge deadline and the renewed retained-run deadline. Core invokes InputLease.CheckLive at delivery even in the BridgeProjectPinV1 build with protected deployment disabled, and rechecks it alongside the retained-run lease before and after the callback.
+
+Release HB and Core CLI builds with --no-restore succeeded with 5 and 5949 warnings and zero errors. Core used BridgeProjectPinV1=true with the SHA-256-pinned HB DLL under CW-S2/x2-input-deadline. Live delivery remains NotRun.
+
+### X2 · propagate the workspace decision
+
+The in-process reopen callback returns the Studio workspace decision. After revalidation, Core maps a declined decision to CWHLS3001 ConsumerRejected. Invalid receipt data continues to produce Untrusted. Historical reopen entry points retain their signatures and behavior.
+
+Pinned Core and Studio ToolProviders Release builds with --no-restore passed with 5409 and zero warnings respectively and zero errors. Logs are core-decision.log and studio-decision.log under CW-S2/x2-input-deadline. Live delivery and same-outcome retry remain NotRun.
