@@ -1061,7 +1061,7 @@ HEADs 079091004f375b80b7d15a2d4b3c190b6eadd8a7 / a39fcba45e50d20d861ff0785a2cab7
 
 ### 2026-12-23 — R2 · durable checkpoint origin, Standard generation 25
 
-HB carries the authenticated predecessor receipt from the bounded preflight read into `LocalCompilationPins.ScalarCheckpointOrigin`. Store admission compares that origin with the current committed predecessor under AuthorityLock and archives it with the resumed compilation. Release HB and live caller builds used `--no-restore` and succeeded. With `CW_LOCAL_RESUME_SCALAR=1` and `CW_LIVE_COLLECT_BEFORE_ADMISSION=1`, the pinned Core producer and live caller completed Standard CAS and Studio draft 1 acceptance. After Host exit the capture content address matched its raw SHA-256, and the archived origin matched the invocation, attempt, claim, generation and workspace manifest from generation 24. The capability SHA matched the published file. A renewable store lease before compilation and selective dependent-stage rebuild remain open.
+HB carries the authenticated predecessor receipt from the bounded preflight read into `LocalCompilationPins.ScalarCheckpointOrigin`. Store admission compares that origin with the current committed predecessor under AuthorityLock and archives it with the resumed compilation. Release HB and live caller builds used `--no-restore` and succeeded. With `CW_LOCAL_RESUME_SCALAR=1` and `CW_LIVE_COLLECT_BEFORE_ADMISSION=1`, the pinned Core producer and live caller completed Standard CAS and Studio draft 1 acceptance. After Host exit the capture content address matched its raw SHA-256, and the archived origin matched the invocation, attempt, claim, generation and workspace manifest from generation 24. The capability SHA matched the published file. Selective dependent-stage rebuild remained open at the time of this historical entry. Later live evidence closes bounded store-lease renewal.
 
 HEADs 079091004f375b80b7d15a2d4b3c190b6eadd8a7 / a39fcba45e50d20d861ff0785a2cab7b81e8f02b / 20809bc076316031a2e62d33b45d60d09edd3718
 
@@ -1072,11 +1072,11 @@ HEADs 079091004f375b80b7d15a2d4b3c190b6eadd8a7 / a39fcba45e50d20d861ff0785a2cab7
 
 ### R2 · revalidate the predecessor after resumed execution
 
-After the resumed Core invocation exits, HB reads the committed predecessor again under AuthorityLock and compares its authenticated receipt and BIR pin with the values selected before launch. The read checks the live Host binding and the original revision, verifies raw capture and BIR bytes, and refuses a change before exposing the new output to store admission. Release HB build with `--no-restore` succeeded. Generation 25 remains the latest live evidence. This change has build evidence only. A renewable store lease before compilation remains open.
+After the resumed Core invocation exits, HB reads the committed predecessor again under AuthorityLock and compares its authenticated receipt and BIR pin with the values selected before launch. The read checks the live Host binding and the original revision, verifies raw capture and BIR bytes, and refuses a change before exposing the new output to store admission. Release HB build with `--no-restore` succeeded. Generation 25 remains the latest live evidence. This change has build evidence only. Bounded store-lease renewal was open at the time of this historical entry and is closed by later live evidence.
 
 ### 2026-12-23 — R2 · post-compile predecessor revalidation, Standard generation 26
 
-The Release live caller built with `--no-restore` and ran with `CW_LOCAL_RESUME_SCALAR=1`, `CW_LIVE_COLLECT_BEFORE_ADMISSION=1` and the previously pinned Core producer. HB repeated the predecessor read after the resumed compiler exited, matched the original receipt and BIR pin, and admitted the result. The successor completed CAS and Studio draft 1 acceptance. The six raw documents, outer manifest and capability matched on disk. A renewable store lease and selective dependent-stage rebuild remain open.
+The Release live caller built with `--no-restore` and ran with `CW_LOCAL_RESUME_SCALAR=1`, `CW_LIVE_COLLECT_BEFORE_ADMISSION=1` and the previously pinned Core producer. HB repeated the predecessor read after the resumed compiler exited, matched the original receipt and BIR pin, and admitted the result. The successor completed CAS and Studio draft 1 acceptance. The six raw documents, outer manifest and capability matched on disk. Selective dependent-stage rebuild remained open at the time of this historical entry. Later live evidence closes bounded store-lease renewal.
 
 HEADs 079091004f375b80b7d15a2d4b3c190b6eadd8a7 / a39fcba45e50d20d861ff0785a2cab7b81e8f02b / 20809bc076316031a2e62d33b45d60d09edd3718
 
@@ -1128,7 +1128,7 @@ HEADs 079091004f375b80b7d15a2d4b3c190b6eadd8a7 / a39fcba45e50d20d861ff0785a2cab7
 
 ### 2026-12-23 — R2 · strict ExtendedLocal resume after the explicit policy rebuild, generation 28
 
-The existing Release caller and pinned Core producer ran with `CW_LOCAL_RESUME_SCALAR=1`, `CW_LOCAL_RECOMPILE_ON_POLICY_MISMATCH=0`, the same ExtendedLocal policy as generation 27 and `CW_LIVE_COLLECT_BEFORE_ADMISSION=1`. The process exited 0 after CAS and Studio draft 1 acceptance. The receipt reported `ResumedScalarBir`. BIR and canonical HWIR both matched the fresh generation 27 output byte for byte. All six raw documents, the outer manifest and published capability matched their pins. A renewable store lease and finer stage-level reuse remain open.
+The existing Release caller and pinned Core producer ran with `CW_LOCAL_RESUME_SCALAR=1`, `CW_LOCAL_RECOMPILE_ON_POLICY_MISMATCH=0`, the same ExtendedLocal policy as generation 27 and `CW_LIVE_COLLECT_BEFORE_ADMISSION=1`. The process exited 0 after CAS and Studio draft 1 acceptance. The receipt reported `ResumedScalarBir`. BIR and canonical HWIR both matched the fresh generation 27 output byte for byte. All six raw documents, the outer manifest and published capability matched their pins. Finer stage-level reuse remained open at the time of this historical entry. Later live evidence closes bounded store-lease renewal.
 
 HEADs 079091004f375b80b7d15a2d4b3c190b6eadd8a7 / a39fcba45e50d20d861ff0785a2cab7b81e8f02b / 20809bc076316031a2e62d33b45d60d09edd3718
 
@@ -1192,7 +1192,7 @@ HB reports `LocalScalarResumeRefusedException` with `ResultPinMismatch` if the r
 
 ### 2026-12-23 — R2 · retain a verified capture handle across resumed execution
 
-HB opens and hashes a read-only handle to the exact predecessor capture while the path and authority are pinned. The Host holds it through Core execution and releases it with the other attempt inputs. Delete sharing permits GC to unlink an obsolete file, and the original revision still must verify after Core returns. Release build with `--no-restore` succeeded. ExtendedLocal resume generation 33 with `CW_LOCAL_RESUME_SCALAR=1` and `CW_LIVE_COLLECT_BEFORE_ADMISSION=1` used the pinned Core producer and completed CAS and Studio draft 1 acceptance. The capability hash matched the output. This is a file handle with Host lifetime. Independent renewable store lease and concurrent collection overlap remain open.
+HB opens and hashes a read-only handle to the exact predecessor capture while the path and authority are pinned. The Host holds it through Core execution and releases it with the other attempt inputs. Delete sharing permits GC to unlink an obsolete file, and the original revision still must verify after Core returns. Release build with `--no-restore` succeeded. ExtendedLocal resume generation 33 with `CW_LOCAL_RESUME_SCALAR=1` and `CW_LIVE_COLLECT_BEFORE_ADMISSION=1` used the pinned Core producer and completed CAS and Studio draft 1 acceptance. The capability hash matched the output. This is a file handle with Host lifetime. Concurrent collection overlap remained open at the time of this historical entry. Later live evidence closes bounded store-lease renewal.
 
 HEADs 079091004f375b80b7d15a2d4b3c190b6eadd8a7 / a39fcba45e50d20d861ff0785a2cab7b81e8f02b / 20809bc076316031a2e62d33b45d60d09edd3718
 
@@ -1202,7 +1202,7 @@ HEADs 079091004f375b80b7d15a2d4b3c190b6eadd8a7 / a39fcba45e50d20d861ff0785a2cab7
 
 ### 2026-12-23 — R2 · read back the retained predecessor handle after compilation
 
-HB now hashes the same open predecessor capture after Core exits, with the live Host cancellation token, before rechecking the authority and staged compilation. A changed held capture produces a typed ResultPinMismatch. Release caller and HB build with `--no-restore` succeeded. The pinned producer resumed ExtendedLocal at generation 34 with `CW_LOCAL_RESUME_SCALAR=1` and `CW_LIVE_COLLECT_BEFORE_ADMISSION=1`, completed CAS and Studio draft 1 acceptance, and published a matching capability file. Concurrent collection and a renewable store lease remain open.
+HB now hashes the same open predecessor capture after Core exits, with the live Host cancellation token, before rechecking the authority and staged compilation. A changed held capture produces a typed ResultPinMismatch. Release caller and HB build with `--no-restore` succeeded. The pinned producer resumed ExtendedLocal at generation 34 with `CW_LOCAL_RESUME_SCALAR=1` and `CW_LIVE_COLLECT_BEFORE_ADMISSION=1`, completed CAS and Studio draft 1 acceptance, and published a matching capability file. Concurrent collection remained open at the time of this historical entry. Later live evidence closes bounded store-lease renewal.
 
 HEADs 079091004f375b80b7d15a2d4b3c190b6eadd8a7 / a39fcba45e50d20d861ff0785a2cab7b81e8f02b / 20809bc076316031a2e62d33b45d60d09edd3718
 
@@ -1212,7 +1212,7 @@ HEADs 079091004f375b80b7d15a2d4b3c190b6eadd8a7 / a39fcba45e50d20d861ff0785a2cab7
 
 ### 2026-12-23 — R2 · separate-process GC while the Host holds the resume capture
 
-The live caller now exposes `CW_LIVE_COLLECT_ONLY=1` for an existing Local authority. Release caller build with `--no-restore` succeeded. An initial collection stabilized the store. A second collector process launched after the pinned predecessor BIR appeared in the new attempt directory and completed before Core wrote the scalar result. The ExtendedLocal attempt consumed the checkpoint and passed CAS and Studio draft 1 at generation 35. The capability hash matched the output. This verifies GC overlap during the predecessor input-handle lifetime on a stable head. A distinct renewable store lease remains open.
+The live caller now exposes `CW_LIVE_COLLECT_ONLY=1` for an existing Local authority. Release caller build with `--no-restore` succeeded. An initial collection stabilized the store. A second collector process launched after the pinned predecessor BIR appeared in the new attempt directory and completed before Core wrote the scalar result. The ExtendedLocal attempt consumed the checkpoint and passed CAS and Studio draft 1 at generation 35. The capability hash matched the output. This verifies GC overlap during the predecessor input-handle lifetime on a stable head. A distinct renewable store lease was open at the time of this historical entry. Later live evidence closes bounded store-lease renewal.
 
 ```json
 {"collectionStartedUtc":"2026-12-23T15:55:19.7528405Z","collectionCompletedUtc":"2026-12-23T18:55:20.0552254+03:00","scalarResultCreatedUtc":"2026-12-23T15:55:22.4141104Z","commit":{"status":"CrossProjectIntegrated","writerReady":true,"integrated":true,"capabilitySha":"5f7f630b13862c42bc3564e1a68d03e4eaa9c4668cdcfe197f8cc17e10e37067","invocation":"ca4b15d4-54c7-43df-be7e-033f2573d82c","attempt":"50ffe3fa-ef27-40b8-a71b-f2743d00bef3","claim":"a2b4d6e9-38d8-45f8-abc4-25afbf7d8bae","commitSha":"5504d7dcf86144652ada9de396f3d1bd26f989c220762dd4a37994ee2b73f815","ledgerSha":"a3010529653d32a589f4d216b0091a4a876b23efec0aef20510eb51b38e933ca","generation":35,"workspaceSha":"c9e11d840ebac58012d584660a46dee51e89379e3f0d2c0533fd25b4a32ad59e","appliedManifestSha":"f2e24440a9561d76ffb3cf1e9a11074effa958e0e1f5817a963be08736025312","commitDocumentSha":"5504d7dcf86144652ada9de396f3d1bd26f989c220762dd4a37994ee2b73f815","commitLength":427,"accepted":true,"authority":"Local","publication":"Committed","reader":"applied-run/v2 draft 1"}}
@@ -1302,3 +1302,58 @@ Core CLI now selects the required frontend input pin only for `--memory-bir-form
 
 Core base HEAD 079091004f375b80b7d15a2d4b3c190b6eadd8a7
 CLI DLL SHA-256 97a38d91f9803a6c1e503c396bef007c2daf51a879e933ef31d0d37bef75af8b
+
+### SEM2 — current gate audit
+
+Current source audit confirms Core CLI v2 capability, Core persistence v2 envelope/input-pin validation, and Studio ToolProviders v1/v2 envelope parsing plus v2-first negotiation. git diff --check passes for Core/HB, Studio and RepairPlan paths. No production memory BIR capture, v2 archive, replay, CAS or Studio delivery exists in the current evidence set. Status remains NotRun for that gate. No capability or Integrated claim is made for memory BIR v2.
+
+### 2026-12-23 — SEM2 · final negotiation build evidence
+
+Studio ToolProviders source warning cleanup removed the unused negotiation local. Release `dotnet build --no-restore` completed successfully with 0 warnings and 0 errors. The v2-first memory snapshot negotiation remains implemented with v1 fallback. No producer-backed memory BIR v2 archive/replay/CAS/Studio delivery was run, so that gate remains `NotRun` and does not change the existing Local applied-run/v2 `Integrated` evidence.
+
+### 2026-12-23 — R1/R2 · Host-owned Local store lease renewal
+
+Added `LocalPublicationScope.RenewStoreLease`, `CoreHlsCaptureEngineV1.RenewLocalLease` and the snapshot-store renewal path. Renewal runs under `AuthorityLock`, verifies the admitted lease ID, content-addressed capture SHA, retained Local snapshot and live Host binding, advances the durable lease deadline atomically, then rechecks cancellation. The live caller accepts `CW_LIVE_RENEW_STORE_LEASE=1` and records the renewed deadline while preserving the original lease and capture pins. HardwareBridge CSharpCapture Release build with `--no-restore` completed with 5 pre-existing CA1416 warnings and 0 errors. Caller Release build completed with 2 pre-existing CA1416 warnings and 0 errors.
+
+An earlier live renewal attempt was refused before CAS by `CoreHlsPinConflictException`. It is superseded by the later fresh-authority renewal run, which emitted `LocalStoreLeaseRenewed` and completed `CrossProjectIntegrated`.
+
+### 2026-12-23 — R1/R2 · bounded renewal correction
+
+Renewal is bounded by the original Host deadline. The durable Local lease may be refreshed under AuthorityLock only while that Host authority remains live, and it can never outlive the Host-pinned deadline. This preserves the existing `RequireLocalBindingLocked` invariant and keeps subsequent readback checks valid. HB and caller Release `--no-restore` builds still pass with 5 and 2 pre-existing CA1416 warnings respectively, with 0 errors. No new live publication is claimed after the earlier stale-head refusal.
+
+### 2026-12-23 — R1/R2 · live bounded lease renewal and Integrated publication
+
+Fixed the post-admission ledger refresh race. If the authenticated ledger SHA advances while the admitted project retention remains byte-identical, Host refreshes only the admission revision. Any retention change still raises typed `CoreHlsPinConflictException`. A fresh live Local run with `CW_LIVE_RENEW_STORE_LEASE=1` emitted `LocalStoreLeaseRenewed`, then completed Studio workspace inspection, one CAS and applied-run/v2 draft 1 acceptance.
+
+```json
+{"status":"LocalStoreLeaseRenewed","attempt":"6cbfb4b3-fc0d-4aa3-862f-734fa400011d","lease":"df08522d-a1b9-47aa-a9c7-ca164f512896","captureSha":"8ae8faccb769c36bfe3a4b500b164cda7eae779c228d68b30fd5b3bbbe0c5da9","renewedUntil":"2026-12-23T19:45:54.2475229+00:00"}
+{"status":"CrossProjectIntegrated","writerReady":true,"integrated":true,"capabilitySha":"e344776f052437d8e470d2ad4280cd381c749648a51f703d1a5f147e0cc4cc03","invocation":"cc8ece6e-64ba-4cbf-9b70-55de1aeee9b5","attempt":"6cbfb4b3-fc0d-4aa3-862f-734fa400011d","claim":"2c7ad52e-af46-471d-9e59-a09ca5d706bd","commitSha":"6b2ebd1fa454a7be3f72a23996da8411157e542a67847285a0c1e6271cdca262","ledgerSha":"c8fe7167c1c1247e7b0c5262ccc15b7dfba60e9da06b9e52c827e9ea3a075c63","generation":1,"workspaceSha":"7f9a97a4f3a6e5a0251492d47b70370754aa4bcaee8eb9e921f5ac7830fa5a60","appliedManifestSha":"64f60bcc0aa2be2f46938d7bb4ce4fc8029bcd1aaa401949a2b7dbd91b0af9d5","reader":"applied-run/v2 draft 1"}
+```
+
+The capability file SHA matched `e344776f052437d8e470d2ad4280cd381c749648a51f703d1a5f147e0cc4cc03`. This closes the bounded Host-owned lease renewal slice with one live CrossProjectIntegrated attempt.
+
+### 2026-12-23 — U3 · cancellation after CAS recovered without replay
+
+A fresh Local live caller used `CW_LIVE_CANCEL_AFTER_CAS=1`. The Host canceled after the authority CAS and before reader acknowledgement. Recovery returned the original publication with no second CAS and no capability replacement.
+
+```json
+{"status":"CancelledAfterCasRecovered","invocation":"f95a6445-ae98-4dbb-bd1d-9ee1f9ad9199","attempt":"4c70ba9d-ebc5-40d6-8068-b39524398212","claim":"a32bdf04-37f0-417c-9634-dd760ecf5f45","AppliedRunManifestSha256":"b7b919267b7620409b9084d882aba57ddddfc5108b24605c39c9761c20083236","WorkspaceManifestSha256":"62f70bc1079637a5ac71ba00c20bcae80f8ad02757b9ec169b808783d7945722","LedgerSha256":"d302231e93d08f5df0e81898b5d4b29c0e41861f0cfe7580ae04547db8340e39","publicationGeneration":1,"casRepeats":0,"readerAcceptedBeforeAckLoss":false}
+```
+
+This closes the cancellation-after-CAS recovery slice. No `Integrated` capability was emitted by the fault run, and the prior capability remained protected.
+
+### 2026-12-23 — post-fault production build verification
+
+After the live bounded renewal and cancellation-after-CAS recovery changes, Core CLI Release `dotnet build --no-restore` completed with 0 errors and 5939 existing CA1416 warnings. Studio ToolProviders Release `dotnet build --no-restore` completed with 0 warnings and 0 errors. No test project was built or run. The live cancellation recovery evidence remains `CancelledAfterCasRecovered` with `casRepeats=0`, while the bounded renewal run remains `CrossProjectIntegrated`.
+
+### 2026-12-23 — final consistency audit for current slice
+
+`git diff --check` passes across Core/HB source, RepairPlan and both handoff files. The handoffs contain the live `LocalStoreLeaseRenewed` + `CrossProjectIntegrated` record and the separate `CancelledAfterCasRecovered` record. No additional build or runtime mutation was performed in this audit.
+
+### 2026-12-23 — current HB build confirmation
+
+HardwareBridge CSharpCapture Release `dotnet build --no-restore` completed successfully with 0 warnings and 0 errors after the bounded lease renewal and admission revision refresh changes. No tests were run.
+
+### 2026-12-23 — latest production build confirmation
+
+HB CSharpCapture and Studio ToolProviders Release builds with `--no-restore` both completed with 0 warnings and 0 errors. No tests were run. Existing live renewal, CAS, applied-run/v2 and cancellation-recovery evidence remains unchanged.

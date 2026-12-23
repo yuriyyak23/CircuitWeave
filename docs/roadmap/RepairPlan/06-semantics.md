@@ -152,3 +152,7 @@ Studio base HEAD 20809bc076316031a2e62d33b45d60d09edd3718
 Studio now probes `memory-bir-snapshot-v2` first when a retained RAM snapshot is requested, validates the advertised schema, format and envelope, and selects `snapshot-bound-v2`. If the pinned Core only advertises v1, it falls back to the existing v1 contract. ToolProviders Release build with `--no-restore` succeeded with one warning and zero errors. The capability negotiation is implemented, but a producer-backed memory BIR v2 archive/replay and live Studio delivery remain NotRun.
 
 Studio base HEAD 20809bc076316031a2e62d33b45d60d09edd3718
+
+### SEM2 — current gate audit
+
+Current source audit confirms Core CLI v2 capability, Core persistence v2 envelope/input-pin validation, and Studio ToolProviders v1/v2 envelope parsing plus v2-first negotiation. git diff --check passes for Core/HB, Studio and RepairPlan paths. No production memory BIR capture, v2 archive, replay, CAS or Studio delivery exists in the current evidence set. Status remains NotRun for that gate. No capability or Integrated claim is made for memory BIR v2.

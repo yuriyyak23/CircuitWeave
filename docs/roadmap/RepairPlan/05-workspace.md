@@ -316,3 +316,17 @@ HEADs 079091004f375b80b7d15a2d4b3c190b6eadd8a7 / a39fcba45e50d20d861ff0785a2cab7
 {"status":"CrossProjectIntegrated","writerReady":true,"integrated":true,"capabilitySha":"e1d8b81731f083a12361b0dae739471cc9652ce4d8334d4e61e223bac7dbf7ea","invocation":"761abe75-af9b-4a7a-a1c6-1b9230ea9d44","attempt":"9096a4af-85c3-473a-8a03-ac023e293a96","claim":"8db0bb63-f898-4a62-aba1-295f83a3c2cb","commitSha":"866971d4955d6f93a1a8b782f091a7063abe80dd56b91e235dc97e35c2efa99d","ledgerSha":"0f8824f09fa374440b65df5ed8d629bdf19e3784fb4b9aad74da6ccb28c93ce0","generation":40,"workspaceSha":"86e8e9f1e78690fb1973c951ebe80da103b1330384110fb06ccdf08da103edd4","appliedManifestSha":"7da66d51857b008b7b8c0266d08d637dd3331a5473613aa7bff431080bdf1c9d","commitDocumentSha":"866971d4955d6f93a1a8b782f091a7063abe80dd56b91e235dc97e35c2efa99d","commitLength":427,"accepted":true,"authority":"Local","publication":"Committed","reader":"applied-run/v2 draft 1"}
 {"policy":"ff5c67848dd9174526b49b58ea089f4d13de231bd6a256079f49322a1a0b8b8b","session":"a5615b9958b192a4d6480c639d54e0f9119cb61f33ed45f7b7a08e1448571daa","execution":"10aef15358157294739790e31a446fd9ca482120a49d3adcbfb304c86bd2f4de","result":"2e92c5f8d6ae78733dfac1a880f405805b6104a7c76a4564e8a0a651a5df961c","manifest":"7da66d51857b008b7b8c0266d08d637dd3331a5473613aa7bff431080bdf1c9d","commit":"866971d4955d6f93a1a8b782f091a7063abe80dd56b91e235dc97e35c2efa99d"}
 ```
+
+### 2026-12-23 — U3 · cancellation after CAS recovered without replay
+
+A fresh Local live caller used `CW_LIVE_CANCEL_AFTER_CAS=1`. The Host canceled after the authority CAS and before reader acknowledgement. Recovery returned the original publication with no second CAS and no capability replacement.
+
+```json
+{"status":"CancelledAfterCasRecovered","invocation":"f95a6445-ae98-4dbb-bd1d-9ee1f9ad9199","attempt":"4c70ba9d-ebc5-40d6-8068-b39524398212","claim":"a32bdf04-37f0-417c-9634-dd760ecf5f45","AppliedRunManifestSha256":"b7b919267b7620409b9084d882aba57ddddfc5108b24605c39c9761c20083236","WorkspaceManifestSha256":"62f70bc1079637a5ac71ba00c20bcae80f8ad02757b9ec169b808783d7945722","LedgerSha256":"d302231e93d08f5df0e81898b5d4b29c0e41861f0cfe7580ae04547db8340e39","publicationGeneration":1,"casRepeats":0,"readerAcceptedBeforeAckLoss":false}
+```
+
+This closes the cancellation-after-CAS recovery slice. No `Integrated` capability was emitted by the fault run, and the prior capability remained protected.
+
+### 2026-12-23 — open-gate reconciliation after live evidence
+
+The historical entries that say renewable lease, UIv2 switch or cancellation-after-CAS remain open are superseded by later live records in this file and `05-workspace.md`. Current remaining gates are negative resumed-output pin evidence, remote authority, Native/Race, selective dependent-stage rebuild, retained-stage/v1 delivery and independent QualificationTrustPlan evidence.

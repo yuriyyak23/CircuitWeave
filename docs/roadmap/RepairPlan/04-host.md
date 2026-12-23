@@ -61,3 +61,34 @@ The Actual8080 attempt completed CandidateOnly compilation and Local admission. 
 {"status":"RetainedCompilationStageRead","AttemptId":"244632e2-19e2-44e4-bb6a-957a680b2644","LeaseId":"e3c399e6-2ab3-4524-9f46-3f05234b6fd6","Sha256":"f0355d6933cc28c584b7c7fb3faec257c1f6ca1835e15620ae1cbe2a78bc6e96","byteLength":2947,"isolationReceiptSha256":"8e8215aa9147270639fb655ec2e48c656cc568b7f3f8945d9e915e7cb35c690e"}
 {"invocation":"4017651c-aa38-4a58-be65-111598e42c48","attempt":"244632e2-19e2-44e4-bb6a-957a680b2644","claim":"109397d1-c188-4fb3-9e37-99f1a945f780","VerifiedAdmissionChecks":["identity","integrity","freshness"],"MissingChecks":["cfg-ssa-bir","effect-order","alias","scheduling","allocation","reuse","cancellation"],"CompilationTrace":{"DomainInvocationId":"bb3bf3c5-3bba-4bb8-bc0d-c94795a1bc70","StagesSha256":"6fb8b7a80b279934af45c08ebee824abb95b46a9f3bf83b8817409b994e69962","Stages":[{"Stage":"BindingAuthorization","Status":"NotRun"},{"Stage":"SymbolResolution","Status":"NotRun"},{"Stage":"SourceAdmission","Status":"Completed"},{"Stage":"HardwareIrValidation","Status":"Completed"},{"Stage":"RtlEmission","Status":"NotRun"},{"Stage":"IndependentVerification","Status":"NotRun"},{"Stage":"EvidencePromotion","Status":"NotRun"}]}}
 ```
+
+### 2026-12-23 — R1/R2 · Host-owned Local store lease renewal
+
+Added `LocalPublicationScope.RenewStoreLease`, `CoreHlsCaptureEngineV1.RenewLocalLease` and the snapshot-store renewal path. Renewal runs under `AuthorityLock`, verifies the admitted lease ID, content-addressed capture SHA, retained Local snapshot and live Host binding, advances the durable lease deadline atomically, then rechecks cancellation. The live caller accepts `CW_LIVE_RENEW_STORE_LEASE=1` and records the renewed deadline while preserving the original lease and capture pins. HardwareBridge CSharpCapture Release build with `--no-restore` completed with 5 pre-existing CA1416 warnings and 0 errors. Caller Release build completed with 2 pre-existing CA1416 warnings and 0 errors.
+
+An earlier live renewal attempt was refused before CAS by `CoreHlsPinConflictException`. It is superseded by the later fresh-authority renewal run, which emitted `LocalStoreLeaseRenewed` and completed `CrossProjectIntegrated`.
+
+### 2026-12-23 — R1/R2 · live bounded lease renewal and Integrated publication
+
+Fixed the post-admission ledger refresh race. If the authenticated ledger SHA advances while the admitted project retention remains byte-identical, Host refreshes only the admission revision. Any retention change still raises typed `CoreHlsPinConflictException`. A fresh live Local run with `CW_LIVE_RENEW_STORE_LEASE=1` emitted `LocalStoreLeaseRenewed`, then completed Studio workspace inspection, one CAS and applied-run/v2 draft 1 acceptance.
+
+```json
+{"status":"LocalStoreLeaseRenewed","attempt":"6cbfb4b3-fc0d-4aa3-862f-734fa400011d","lease":"df08522d-a1b9-47aa-a9c7-ca164f512896","captureSha":"8ae8faccb769c36bfe3a4b500b164cda7eae779c228d68b30fd5b3bbbe0c5da9","renewedUntil":"2026-12-23T19:45:54.2475229+00:00"}
+{"status":"CrossProjectIntegrated","writerReady":true,"integrated":true,"capabilitySha":"e344776f052437d8e470d2ad4280cd381c749648a51f703d1a5f147e0cc4cc03","invocation":"cc8ece6e-64ba-4cbf-9b70-55de1aeee9b5","attempt":"6cbfb4b3-fc0d-4aa3-862f-734fa400011d","claim":"2c7ad52e-af46-471d-9e59-a09ca5d706bd","commitSha":"6b2ebd1fa454a7be3f72a23996da8411157e542a67847285a0c1e6271cdca262","ledgerSha":"c8fe7167c1c1247e7b0c5262ccc15b7dfba60e9da06b9e52c827e9ea3a075c63","generation":1,"workspaceSha":"7f9a97a4f3a6e5a0251492d47b70370754aa4bcaee8eb9e921f5ac7830fa5a60","appliedManifestSha":"64f60bcc0aa2be2f46938d7bb4ce4fc8029bcd1aaa401949a2b7dbd91b0af9d5","reader":"applied-run/v2 draft 1"}
+```
+
+The capability file SHA matched `e344776f052437d8e470d2ad4280cd381c749648a51f703d1a5f147e0cc4cc03`. This closes the bounded Host-owned lease renewal slice with one live CrossProjectIntegrated attempt.
+
+### 2026-12-23 — U3 · cancellation after CAS recovered without replay
+
+A fresh Local live caller used `CW_LIVE_CANCEL_AFTER_CAS=1`. The Host canceled after the authority CAS and before reader acknowledgement. Recovery returned the original publication with no second CAS and no capability replacement.
+
+```json
+{"status":"CancelledAfterCasRecovered","invocation":"f95a6445-ae98-4dbb-bd1d-9ee1f9ad9199","attempt":"4c70ba9d-ebc5-40d6-8068-b39524398212","claim":"a32bdf04-37f0-417c-9634-dd760ecf5f45","AppliedRunManifestSha256":"b7b919267b7620409b9084d882aba57ddddfc5108b24605c39c9761c20083236","WorkspaceManifestSha256":"62f70bc1079637a5ac71ba00c20bcae80f8ad02757b9ec169b808783d7945722","LedgerSha256":"d302231e93d08f5df0e81898b5d4b29c0e41861f0cfe7580ae04547db8340e39","publicationGeneration":1,"casRepeats":0,"readerAcceptedBeforeAckLoss":false}
+```
+
+This closes the cancellation-after-CAS recovery slice. No `Integrated` capability was emitted by the fault run, and the prior capability remained protected.
+
+### 2026-12-23 — X/U status reconciliation
+
+The earlier retained-stage and cancellation entries are historical observations. Current evidence supersedes them for the Local applied-run path: bounded lease renewal is `CrossProjectIntegrated`, and cancellation after CAS is `CancelledAfterCasRecovered` with zero repeated CAS. Retained-stage/v1 delivery remains a separate open contract and has not been promoted to Integrated.

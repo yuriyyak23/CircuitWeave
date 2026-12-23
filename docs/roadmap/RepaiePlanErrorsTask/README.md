@@ -29,3 +29,7 @@ H1–H3 доводятся в той же попытке и с фактичес�
 
 
 
+
+### 2026-12-23 — live queue reconciliation
+
+R1/R2 now includes a production-connected bounded Local store lease renewal in the same Host session as CAS and Studio applied-run/v2 acceptance. U3 now includes live cancellation-after-CAS recovery with `casRepeats=0`. These slices are recorded in RepairPlan handoffs. Remaining open work includes negative resumed-output pin evidence, remote authority, Native/Race and independent qualification profiles.
