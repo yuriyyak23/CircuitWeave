@@ -8,6 +8,8 @@ using CircuitWeave.Contracts;
 using CircuitWeave.HWIR;
 using CircuitWeave.Orchestration;
 using CircuitWeave.ToolBridge;
+using CircuitWeave.Visualization;
+using CircuitWeave.Visualization.Publishing;
 using CircuitWeave.Backend.Circt;
 using CircuitWeave.Frontend.Roslyn;
 using Microsoft.CodeAnalysis;
@@ -108,6 +110,7 @@ internal static class CSharpHlsLocalRequestFactory
         {
             Request snapshot = Verify(manifestPath, manifestSha256, snapshotPath);
             Manifest manifest = ParseManifest(ReadPinned(manifestPath, manifestSha256, MaxManifestBytes));
+            string? verifiedPolicySha256 = null;
             if (compile)
             {
                 if (manifest.GeneratorEvidence is null)
@@ -121,6 +124,7 @@ internal static class CSharpHlsLocalRequestFactory
                         policyPin.GetProperty("sha256").GetString()!, 65_536);
                     if (!CircuitWeave.Contracts.CSharpHlsResolvedLocalPolicy.TryReadCanonical(policyBytes, out _))
                         throw new InvalidDataException("Local policy differs from the canonical resolved Host selection.");
+                    verifiedPolicySha256 = Sha(policyBytes);
                 }
                 var frozenContext = intent.RootElement.GetProperty("semanticContext");
                 if (intent.RootElement.GetProperty("id").GetGuid() != manifest.AttemptId ||
@@ -203,7 +207,7 @@ internal static class CSharpHlsLocalRequestFactory
                         new BoundedRoslynHardwareFrontend(inputs), work, new ClockedRegisterSystemVerilogEmitter().Emit);
                     var result = domain.CompileAsync(inputs.CreateRequest(toolchain, selector), binding, lifetime.Token)
                         .GetAwaiter().GetResult();
-                    var (_, hwirSha) = result.CopyRootArtifact(manifestSha256, inputsDigest);
+                    var (hwirBytes, hwirSha) = result.CopyRootArtifact(manifestSha256, inputsDigest);
                     if (result.Outcome != CompilerOutcome.CandidateOnly || hwirSha is null)
                     {
                         Console.Error.WriteLine(JsonSerializer.Serialize(new
@@ -214,12 +218,78 @@ internal static class CSharpHlsLocalRequestFactory
                         }, Json));
                         return 2;
                     }
+                    if (result.Profile.Validation is not { Accepted: true, Validated: { } validated })
+                        throw new InvalidDataException("Local candidate has no accepted HWIR validation.");
+                    string validatorDigest = validated.CanonicalDigest;
+                    string hwirArtifactSha256 = Sha(hwirBytes);
+                    // The index describes inclusion in this staged set. Workspace publication remains gated.
+                    var indexEntry = new CSharpHlsDesignIndexEntryV1(root.RootId, "CandidateHwirPublished",
+                        "CWHLS0000", "Scalar HWIR candidate validated.", binding.Source.SymbolDigest,
+                        root.SourcePath, root.SourceSha256, root.DeclarationStart, root.DeclarationLength,
+                        root.ModuleName, "csharp-hls-design-local-root", hwirArtifactSha256, hwirArtifactSha256,
+                        validatorDigest,
+                        Diagnostics: CSharpHlsCompileService.BoundDiagnostics(validated.Diagnostics, out bool truncated),
+                        DiagnosticsTruncated: truncated, SourceHwirMappings: []);
+                    byte[] designIndex = CSharpHlsDesignIndexCodecV1.Serialize(new(
+                        CSharpHlsDesignIndexCodecV1.Schema, inputsDigest, Sha(companion), root.RootId, [indexEntry]));
+                    string designIndexSha256 = Sha(designIndex);
+                    // Exercise the same manifest preparation as publication with the actual retained design.
+                    // This diagnostic proposal contains only the design artifacts of the current attempt.
+                    string? designProposalSha256 = null;
+                    string? designProposalSnapshotSha256 = null;
+                    if (verifiedPolicySha256 is not null)
+                    {
+                        var proposalRequest = new StudioCompilerPublicationRequest(
+                            "csharp-hls-local-" + Sha(Encoding.UTF8.GetBytes(context.Intent.SemanticId))[..40],
+                            "C# HLS Local scalar candidate",
+                            "csharp-hls-" + snapshot.AttemptId.ToString("N"), validated,
+                            new HwTargetDescription(context.Target.Name, context.Target.Family, context.Target.Backend),
+                            [new(CompilationStage.SymbolResolution, CompilationStageStatus.Completed, "Pinned Local symbol resolved."),
+                             new(CompilationStage.SourceAdmission, CompilationStageStatus.Completed, "Pinned Local inputs admitted."),
+                             new(CompilationStage.HardwareIrValidation, CompilationStageStatus.Completed, "Scalar HWIR validated.")],
+                            Supplements:
+                            [new("csharp-hls-design-local-root", StudioArtifactKind.HardwareIr,
+                                 "csharp-hls-design-local-root.hwir.json", hwirBytes, hwirArtifactSha256),
+                             new("csharp-hls-design-index", StudioArtifactKind.CandidateRunProvenance,
+                                 "csharp-hls-design-index.json", designIndex, designIndexSha256)],
+                            SourceDigest: inputsDigest);
+                        StudioSnapshotPublisher.PublicationProposal? proposal = null;
+                        try
+                        {
+                            var publisher = new StudioSnapshotPublisher();
+                            var prepared = publisher.PreparePublication(proposalRequest, lifetime.Token);
+                            string stagingWorkspace = Path.GetFullPath(outputPath) + ".design-workspace";
+                            Directory.CreateDirectory(stagingWorkspace);
+                            publisher.StageSnapshotAsync(prepared, stagingWorkspace, lifetime.Token).GetAwaiter().GetResult();
+                            proposal = prepared;
+                        }
+                        catch (StudioVisualizationException refusal)
+                        {
+                            string message = refusal.Message;
+                            Console.Error.WriteLine(JsonSerializer.Serialize(new
+                            {
+                                status = "LocalDesignProposalUnavailable",
+                                reason = message[..Math.Min(message.Length, 512)]
+                            }, Json));
+                        }
+                        if (proposal is not null)
+                        {
+                            WriteNew(outputPath + ".design-proposal.json", proposal.Manifest.ToArray());
+                            designProposalSha256 = proposal.ManifestSha256;
+                            designProposalSnapshotSha256 = proposal.SnapshotSha256;
+                        }
+                    }
+                    WriteNew(outputPath + ".hwir.json", hwirBytes);
+                    WriteNew(outputPath + ".design-index.json", designIndex);
+                    WriteNew(outputPath + ".companion.json", companion);
                     WriteNew(outputPath, JsonSerializer.SerializeToUtf8Bytes(new
                     {
                         schema = "circuitweave.local-scalar-stage/v2", status = "CandidateOnly",
                         snapshot.InvocationId, snapshot.AttemptId, localSnapshotSha256 = snapshot.SnapshotSha256,
-                        semanticSnapshotSha256 = inputsDigest, manifestSha256, contextSha256,
-                        companionSha256 = Sha(companion), binding.Source.SymbolDigest, hwirSha256 = hwirSha,
+                        semanticSnapshotSha256 = inputsDigest, manifestSha256, contextSha256, verifiedPolicySha256,
+                        companionSha256 = Sha(companion), binding.Source.SymbolDigest, hwirSha256 = hwirSha, hwirArtifactSha256,
+                        retainedCompanion = true, validatorDigest, designIndexSha256, designProposalSha256,
+                        designProposalSnapshotSha256, semanticProfile = context.ProfileId,
                         generatorEvidence = snapshot.GeneratorEvidence, analyzerProvenanceSha256,
                         evidence = "Incomplete", publication = "NotRun"
                     }, Json));

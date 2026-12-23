@@ -81,6 +81,14 @@ internal static class ChannelIntentCoreChecks
             "hold declaration");
         RejectIntent(intent with { Channels = [intent.Channels[0] with { ChannelNodeId = "orphan" }, intent.Channels[1]] },
             "orphan");
+        HwSequentialIntentV1 swappedNodeTuples = intent with
+        {
+            Channels = [
+                intent.Channels[0] with { ChannelNodeId = "a" },
+                intent.Channels[1] with { ChannelNodeId = "b" }
+            ]
+        };
+        RejectIntent(swappedNodeTuples, "valid-looking tuple reassigned to the other channel node");
         RejectIntent(intent with { Channels = [intent.Channels[0] with { PayloadPort = new string('я', 513) }, intent.Channels[1]] },
             "UTF-8 identifier bound");
         RejectIntent(intent with { Channels = Enumerable.Repeat(intent.Channels[0], 513).ToArray() }, "row bound");
@@ -138,6 +146,6 @@ internal static class ChannelIntentCoreChecks
             throw new Exception("A3 cancelled projection was accepted.");
         }
         catch (OperationCanceledException) when (cancelled.IsCancellationRequested) { }
-        Console.WriteLine("A3 pinned channel projection and refusal matrix PASS");
+        Console.WriteLine("A3 synthetic pinned channel projection, exact node/port tuple binding, and refusal matrix PASS");
     }
 }

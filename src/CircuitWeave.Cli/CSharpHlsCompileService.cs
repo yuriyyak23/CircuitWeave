@@ -1845,7 +1845,7 @@ public sealed partial class CSharpHlsCompileService
     private static string BoundMessage(string value) => value.Length <= CSharpHlsDesignIndexCodecV1.MaxDiagnosticMessageLength
         ? value : value[..(CSharpHlsDesignIndexCodecV1.MaxDiagnosticMessageLength - 1)] + "…";
 
-    private static CSharpHlsDesignDiagnosticV1[] BoundDiagnostics(IEnumerable<HwDiagnostic> diagnostics,
+    internal static CSharpHlsDesignDiagnosticV1[] BoundDiagnostics(IEnumerable<HwDiagnostic> diagnostics,
         out bool truncated)
     {
         truncated = false;

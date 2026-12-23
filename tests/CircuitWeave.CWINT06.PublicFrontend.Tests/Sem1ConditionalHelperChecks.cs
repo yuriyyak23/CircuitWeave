@@ -81,7 +81,9 @@ internal static class Sem1ConditionalHelperChecks
             var compiler = new HardwareCompiler(Pin(bytes), Pin(bytes), new BoundedRoslynHardwareFrontend(inputs),
                 work, new CircuitWeave.Backend.Circt.ClockedRegisterSystemVerilogEmitter().Emit);
             var compiled = compiler.CompileRamAsync(request, false, new CompilerStageStore(dir.FullName), requireFsm: true).GetAwaiter().GetResult().Result;
-            foreach (byte count in new byte[] { 0, 1, 2, 5, 10 })
+            // Exercise the full byte-sized iteration domain as well as short paths. This
+            // catches wraparound and late-iteration alias/effect ordering regressions.
+            foreach (byte count in new byte[] { 0, 1, 2, 5, 10, byte.MaxValue })
             {
                 var expected = state.ToArray();
                 byte[] sums = [0, 0];

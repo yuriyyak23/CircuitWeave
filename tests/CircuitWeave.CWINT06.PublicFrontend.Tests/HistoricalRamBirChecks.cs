@@ -46,6 +46,23 @@ internal static class HistoricalRamBirChecks
             throw new InvalidOperationException("Unbound historical checkpoint accepted as snapshot-bound.");
         }
         catch (InvalidDataException) { }
+        try
+        {
+            frontend.MaterializeMemoryBir(request with
+            {
+                Source = request.Source with { SymbolDigest = new string('0', 64) }
+            }, bir, default);
+            throw new InvalidOperationException("Historical checkpoint accepted a substituted source symbol identity.");
+        }
+        catch (InvalidDataException) { }
+        byte[] damagedBir = bir.ToArray();
+        damagedBir[damagedBir.Length / 2] ^= 1;
+        try
+        {
+            frontend.MaterializeMemoryBir(request, damagedBir, default);
+            throw new InvalidOperationException("Historical checkpoint accepted modified retained bytes.");
+        }
+        catch (InvalidDataException) { }
         RunVersion2(metadata);
         Console.WriteLine("SEM2 historical df4edbc typed v3 boundary replay PASS");
     }
@@ -85,6 +102,23 @@ internal static class HistoricalRamBirChecks
         {
             frontend.MaterializeMemoryBir(request with { SemanticSnapshotSha256 = new string('0', 64) }, bir, default);
             throw new InvalidOperationException("Unbound v2 checkpoint accepted as snapshot-bound.");
+        }
+        catch (InvalidDataException) { }
+        try
+        {
+            frontend.MaterializeMemoryBir(request with
+            {
+                Source = request.Source with { SymbolDigest = new string('0', 64) }
+            }, bir, default);
+            throw new InvalidOperationException("Historical v2 checkpoint accepted a substituted source symbol identity.");
+        }
+        catch (InvalidDataException) { }
+        byte[] damagedBir = bir.ToArray();
+        damagedBir[damagedBir.Length / 2] ^= 1;
+        try
+        {
+            frontend.MaterializeMemoryBir(request, damagedBir, default);
+            throw new InvalidOperationException("Historical v2 checkpoint accepted modified retained bytes.");
         }
         catch (InvalidDataException) { }
         using var cancelled = new CancellationTokenSource();
