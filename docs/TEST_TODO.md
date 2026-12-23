@@ -2189,3 +2189,7 @@ U3 staged admission over legacy pin NotRun — stage a Local request against a p
 
 - Studio UI-RP-21/22, NotRun. Leave Verification open, trigger a new refusal or journaled backend failure for the same workspace while an older read is pending, and change revision independently. The older page and artifact links should disappear when its scope changes and must not return from the retired read.
 U3 staged build state readback NotRun — change the build-state bytes between inventory capture and parsing, including by appending bytes. Before authorizing/committing, verify rejection if the parsed input would differ from the content-address pin.
+P2 design-index raw SHA NotRun — preserve the advertised supplement SHA and replace its bytes with a valid index. Verify refusal before parsing or preparing the workspace proposal. Repeat with an oversize index.
+
+- Studio UI-RP-19/22, NotRun. Reopen an admitted scalar workspace with an exact v3 journal row and open its RTL/HWIR evidence. Repeat with the same manifest and artifact pins but a mismatched request, snapshot, producer image or producer source in the journal. Keep the row visible as history, withhold links on each mismatch. Verify older rows without provenance use their existing manifest and artifact checks.
+P2 staged design-index ownership NotRun — modify caller-owned index bytes after their bounded copy is taken. Verify that only the verified copy is parsed and included in the immutable proposal.

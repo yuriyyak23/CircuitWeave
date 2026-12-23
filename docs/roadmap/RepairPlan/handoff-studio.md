@@ -614,3 +614,7 @@ Implemented / ProductionConnected via SettingsSetupPage.Readiness → StudioRoot
 ### Studio UI-RP-21/22 · history view ownership
 
 Implemented / ProductionConnected through VerificationWorkspacePage and its cancellable PolicyAttemptHistory.Read effect. Displayed page and incoming completion are scoped to workspace revision, current refusal attempt and backend history notification, in addition to existing filter/cursor and refresh handling. Studio ec47fdd9177055b60bc0448c9f0e5ed7320bc40a plus local edits. No schema or capability change. BuildConfirmed UIv2 Release x64 win-x64 --no-restore 160/0. Test/Native/Race NotRun. Core/HB rejects stale publication claims and legacy project pins at staged admission. Writer off pending confirmed project CAS and live Studio ExpectedContext.
+
+### Studio UI-RP-19/22 · scalar history provenance at artifact navigation
+
+Implemented / ProductionConnected through VerificationWorkspacePage.HistoryEvidence. A scalar row with provenance requires a matching admitted producer receipt root, request, snapshot, image and source pins before offering HWIR/RTL navigation, in addition to the existing manifest and artifact checks. No journal schema change. Studio 331892916ea69fa3dcf1497c840c66c03c0311ab plus local edits. BuildConfirmed UIv2 Release x64 win-x64 --no-restore 160/0. Test/Native/Race NotRun. Fresh handoff Core/HB still has writer off and no live ExpectedContext or confirmed project CAS.

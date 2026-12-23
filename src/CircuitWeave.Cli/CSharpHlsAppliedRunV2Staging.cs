@@ -149,9 +149,13 @@ internal static class CSharpHlsAppliedRunV2Staging
         StudioSupplementArtifact[] supplements = request.Supplements?.ToArray() ?? [];
         var designSet = supplements.Where(item => item.Id == "csharp-hls-design-index").Take(2).ToArray();
         if (designSet is not [{ Kind: StudioArtifactKind.CandidateRunProvenance, Unindexed: false } index] ||
+            index.Bytes.Length is < 1 or > 2 * 1024 * 1024 ||
             index.Sha256 != execution.DesignSetSha256)
             throw new InvalidDataException("Applied-run subject requires the exact indexed design set.");
-        var parsedIndex = CSharpHlsDesignIndexCodecV1.Parse(index.Bytes);
+        byte[] ownedIndex = index.Bytes.ToArray();
+        if (Convert.ToHexStringLower(SHA256.HashData(ownedIndex)) != execution.DesignSetSha256)
+            throw new InvalidDataException("Applied-run design index bytes differ from the execution pin.");
+        var parsedIndex = CSharpHlsDesignIndexCodecV1.Parse(ownedIndex);
         var selectedRoot = parsedIndex.Roots.Single(root => root.RootId == parsedIndex.DefaultRootId);
         var hardware = supplements.Where(item => item.Id == selectedRoot.DesignArtifactId).Take(2).ToArray();
         if (request.SourceDigest != frozen.Facts.SnapshotSha256 ||
@@ -173,7 +177,7 @@ internal static class CSharpHlsAppliedRunV2Staging
             document.Bytes.ToArray(), document.Sha256));
         var workspace = publisher.PreparePublication(request with
         {
-            Supplements = supplements.Concat(artifacts).ToArray()
+            Supplements = supplements.Select(item => ReferenceEquals(item, index) ? item with { Bytes = ownedIndex } : item).Concat(artifacts).ToArray()
         }, token);
         token.ThrowIfCancellationRequested();
         if (frozen.Facts.DeadlineUtc <= DateTimeOffset.UtcNow)
