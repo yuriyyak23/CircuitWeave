@@ -20,7 +20,7 @@ namespace CircuitWeave.Cli;
 /// <summary>Builds a diagnostic input snapshot from one Host attempt. This schema is never a production request.</summary>
 internal static class CSharpHlsLocalRequestFactory
 {
-    internal static int VerifyLocalHwir(string path, string artifactSha256, string canonicalSha256)
+    internal static int VerifyLocalHwir(string path, string artifactSha256, string canonicalSha256, string? mlirPath = null)
     {
         const string schema = "circuitweave.local-scalar-hwir-validation/v1";
         try
@@ -34,6 +34,22 @@ internal static class CSharpHlsLocalRequestFactory
             if (!validation.Accepted || validation.Validated is not { } validated ||
                 validated.CanonicalDigest != canonicalSha256 || !bytes.AsSpan().SequenceEqual(serializer.Serialize(validated)))
                 throw new InvalidDataException("Scalar HWIR validation or canonical digest mismatch.");
+            if (mlirPath is not null)
+            {
+                if (!Path.IsPathFullyQualified(mlirPath))
+                    throw new InvalidDataException("Expected an absolute MLIR output path.");
+                var mlir = new ScalarCirctMlirLowerer().LowerToMlir(validated,
+                    new CircuitWeave.Backend.HardwareBackendOptions("circt-cli", "", null,
+                        new Dictionary<string, string>()), CancellationToken.None);
+                byte[] mlirBytes = Encoding.UTF8.GetBytes(mlir.Text);
+                WriteNew(mlirPath, mlirBytes);
+                Console.WriteLine(JsonSerializer.Serialize(new
+                {
+                    status = "CandidateMlirCreated", artifactSha256, canonicalSha256,
+                    mlirSha256 = Sha(mlirBytes), publication = "NotRun"
+                }));
+                return 0;
+            }
             int channelCount = design.Modules.Sum(module => module.Nodes.Count(node => node is HwChannelNode));
             Console.WriteLine(JsonSerializer.Serialize(new
             {
@@ -42,6 +58,14 @@ internal static class CSharpHlsLocalRequestFactory
                 structuralValidation = "Passed", independentVerification = "NotRun", publication = "NotRun"
             }));
             return 0;
+        }
+        catch (CirctScalarCandidateException error)
+        {
+            Console.Error.WriteLine(JsonSerializer.Serialize(new
+            {
+                schema, status = "Refused", code = error.Code, publication = "NotRun"
+            }));
+            return 2;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or
             FormatException or ArgumentException or JsonException or InvalidOperationException)
@@ -94,14 +118,16 @@ internal static class CSharpHlsLocalRequestFactory
         string Member, string[] ParameterTypes, string ReturnType, string SourcePath, string SourceSha256);
     private sealed record Pins(string SnapshotSha256, string SymbolSha256, string RequestSha256);
 
-    internal static int Create(string manifestPath, string manifestSha256, string outputPath)
+    internal static int Create(string manifestPath, string manifestSha256, string outputPath,
+        string? contextPath = null, string? contextSha256 = null)
     {
         try
         {
             byte[] manifestBytes = ReadPinned(manifestPath, manifestSha256, MaxManifestBytes);
             Manifest manifest = ParseManifest(manifestBytes);
             VerifyProjection(manifestPath, manifest);
-            Request request = Build(manifest);
+            var context = contextPath is null ? null : ReadContext(contextPath, contextSha256!);
+            Request request = Build(manifest, selector: context?.Root);
             byte[] snapshotBytes = JsonSerializer.SerializeToUtf8Bytes(new
             {
                 request.ResponseSha256, request.ProjectSha256, request.SdkVersion, request.TargetFramework, request.Configuration,
@@ -119,7 +145,7 @@ internal static class CSharpHlsLocalRequestFactory
             WriteNew(path, requestBytes);
             WriteNew(path + ".pins.json", JsonSerializer.SerializeToUtf8Bytes(
                 new Pins(snapshotSha, request.SymbolSha256, requestSha), Json));
-            Verify(manifestPath, manifestSha256, path, out _, out _);
+            Verify(manifestPath, manifestSha256, path, out _, out _, context?.Root);
             if (request.GeneratorEvidence is not null)
                 WriteNew(path + ".analyzers.json", EncodeAnalyzerProvenance(request, manifest, manifestPath, manifestSha256));
             Console.WriteLine(JsonSerializer.Serialize(new { status = "DiagnosticSnapshotCreated", requestSha256 = requestSha,
@@ -140,7 +166,8 @@ internal static class CSharpHlsLocalRequestFactory
     {
         try
         {
-            Request snapshot = Verify(manifestPath, manifestSha256, snapshotPath, out var manifest, out var snapshotRequestSha256);
+            var context = ReadContext(contextPath, contextSha256);
+            Request snapshot = Verify(manifestPath, manifestSha256, snapshotPath, out var manifest, out var snapshotRequestSha256, context.Root);
             string? verifiedPolicySha256 = null;
             if (compile || prepareScalar)
             {
@@ -165,9 +192,7 @@ internal static class CSharpHlsLocalRequestFactory
                         Path.GetFullPath(contextPath)))
                     throw new InvalidDataException("Local semantic context differs from the frozen Host intent.");
             }
-            var context = JsonSerializer.Deserialize<CSharpHlsSemanticRequestContextV1>(
-                ReadPinned(contextPath, contextSha256, CSharpHlsSemanticRequestFactoryV1.MaxSemanticContextBytes), Json)
-                ?? throw new InvalidDataException("Missing pinned semantic context.");
+
             if (context.SchemaVersion != CSharpHlsSemanticRequestFactoryV1.ContextSchema ||
                 context.ProfileId != CSharpHlsRequestReaderV2.Profile ||
                 context.Configuration != snapshot.Configuration || context.Toolchain.SdkVersion != snapshot.SdkVersion ||
@@ -219,7 +244,7 @@ internal static class CSharpHlsLocalRequestFactory
                 context.SourceIdentity.Commit, inputs, toolchain);
             var binding = resolved.Bindings.SingleOrDefault(x => x.BindingId == root.RootId)
                 ?? throw new InvalidDataException("Production companion resolver refused the Local root: " + resolved.Code);
-            var actualSymbol = Build(manifest, context.SourceIdentity);
+            var actualSymbol = Build(manifest, context.SourceIdentity, context.Root);
             if (binding.Source.SourceDigest != snapshot.Symbol.SourceSha256 ||
                 binding.Source.SymbolDigest != actualSymbol.SymbolSha256)
                 throw new InvalidDataException("Production companion resolved different source bytes.");
@@ -262,8 +287,7 @@ internal static class CSharpHlsLocalRequestFactory
                     var result = domain.CompileAsync(sourceRequest, binding, lifetime.Token)
                         .GetAwaiter().GetResult();
 
-                    var (hwirBytes, hwirSha) = result.CopyRootArtifact(manifestSha256, inputsDigest);
-                    if (result.Outcome != CompilerOutcome.CandidateOnly || hwirSha is null)
+                    if (result.Outcome != CompilerOutcome.CandidateOnly)
                     {
                         Console.Error.WriteLine(JsonSerializer.Serialize(new
                         {
@@ -273,6 +297,7 @@ internal static class CSharpHlsLocalRequestFactory
                         }, Json));
                         return 2;
                     }
+                    var (hwirBytes, hwirSha) = result.CopyRootArtifact(manifestSha256, inputsDigest);
                     if (result.Profile.Validation is not { Accepted: true, Validated: { } validated })
                         throw new InvalidDataException("Local candidate has no accepted HWIR validation.");
                     string validatorDigest = validated.CanonicalDigest;
@@ -477,8 +502,13 @@ internal static class CSharpHlsLocalRequestFactory
         };
     }
 
+    private static CSharpHlsSemanticRequestContextV1 ReadContext(string path, string sha256) =>
+        JsonSerializer.Deserialize<CSharpHlsSemanticRequestContextV1>(
+            ReadPinned(path, sha256, CSharpHlsSemanticRequestFactoryV1.MaxSemanticContextBytes), Json)
+        ?? throw new InvalidDataException("Missing pinned semantic context.");
+
     private static Request Verify(string manifestPath, string manifestSha256, string outputPath,
-        out Manifest manifest, out string requestSha256)
+        out Manifest manifest, out string requestSha256, CSharpHlsRootSelectorV1? root = null)
     {
         byte[] manifestBytes = ReadPinned(manifestPath, manifestSha256, MaxManifestBytes);
         manifest = ParseManifest(manifestBytes);
@@ -490,7 +520,7 @@ internal static class CSharpHlsLocalRequestFactory
         requestSha256 = Sha(requestBytes);
         if (pins.RequestSha256 != requestSha256) throw new InvalidDataException("Request pin mismatch.");
         Request actual = JsonSerializer.Deserialize<Request>(requestBytes, Json) ?? throw new InvalidDataException("Invalid Local request.");
-        Request expected = Build(manifest);
+        Request expected = Build(manifest, selector: root);
         byte[] snapshotBytes = JsonSerializer.SerializeToUtf8Bytes(new
         {
             expected.ResponseSha256, expected.ProjectSha256, expected.SdkVersion, expected.TargetFramework, expected.Configuration,
@@ -977,7 +1007,8 @@ internal static class CSharpHlsLocalRequestFactory
         }
     }
 
-    private static Request Build(Manifest manifest, CSharpHlsSourceIdentityV1? origin = null)
+    private static Request Build(Manifest manifest, CSharpHlsSourceIdentityV1? origin = null,
+        CSharpHlsRootSelectorV1? selector = null)
     {
         string project = Path.GetFullPath(manifest.ProjectPath);
         string root = Path.GetDirectoryName(project)!;
@@ -1025,8 +1056,6 @@ internal static class CSharpHlsLocalRequestFactory
         }).ToArray();
         FileRow[] sources = Select("source").Concat(generated).ToArray();
         FileRow[] references = Select("metadataReference");
-        string source = sources.Single(row => row.Path.EndsWith("/Utils.cs", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(row.Path, "Utils.cs", StringComparison.OrdinalIgnoreCase)).Path;
         var trees = sources.Select(row => CSharpSyntaxTree.ParseText(SourceText(row), parsed.ParseOptions, row.Path)).ToArray();
         var referencesActual = parsed.MetadataReferences.Select(reference =>
         {
@@ -1038,23 +1067,28 @@ internal static class CSharpHlsLocalRequestFactory
         CSharpCompilation compilation = CSharpCompilation.Create(parsed.CompilationName, trees, referencesActual, parsed.CompilationOptions);
         if (compilation.GetDiagnostics().Any(d => d.Severity == DiagnosticSeverity.Error))
             throw new InvalidDataException("Captured Local inputs do not compile under parsed Csc options.");
-        var method = compilation.GetTypeByMetadataName("emu8080.Core.Utils")?.GetMembers("GetValue")
+        string metadataType = selector?.MetadataType ?? "emu8080.Core.Utils";
+        string member = selector?.Member ?? "GetValue";
+        string[] parameterTypes = selector?.ParameterTypes.ToArray() ?? ["System.Byte", "System.Byte"];
+        string returnType = selector?.ReturnType ?? "System.UInt16";
+        var method = compilation.GetTypeByMetadataName(metadataType)?.GetMembers(member)
             .OfType<IMethodSymbol>().Where(m => m.DeclaringSyntaxReferences.Length == 1 &&
+                m.Arity == (selector?.GenericArity ?? 0) &&
                 m.Parameters.Select(p => RoslynHardwareSymbolFingerprint.CanonicalType(p.Type))
-                    .SequenceEqual(["System.Byte", "System.Byte"], StringComparer.Ordinal) &&
-                RoslynHardwareSymbolFingerprint.CanonicalType(m.ReturnType) == "System.UInt16").Take(2).ToArray() ?? [];
-        if (method.Length != 1) throw new InvalidDataException("GetValue(byte, byte) is not a unique source symbol.");
+                    .SequenceEqual(parameterTypes, StringComparer.Ordinal) &&
+                RoslynHardwareSymbolFingerprint.CanonicalType(m.ReturnType) == returnType).Take(2).ToArray() ?? [];
+        if (method.Length != 1) throw new InvalidDataException("Local root is not a unique source symbol.");
         var symbol = method[0];
         var declaration = symbol.DeclaringSyntaxReferences.Single();
         string sourceDigest = RoslynHardwareSymbolFingerprint.ComputeSourceDigest(declaration.SyntaxTree);
         string logicalSource = sources.Single(row => string.Equals(row.Path, declaration.SyntaxTree.FilePath, StringComparison.Ordinal)).Path;
         var identity = new HardwareBindingSource { Repository = origin?.Repository ?? "local", Commit = origin?.Commit ?? manifest.ProjectSha256,
-            Path = logicalSource, Assembly = symbol.ContainingAssembly.Name, Type = "emu8080.Core.Utils", Member = "GetValue",
-            MemberKind = "method", ParameterTypes = ["System.Byte", "System.Byte"], ReturnType = "System.UInt16",
+            Path = logicalSource, Assembly = symbol.ContainingAssembly.Name, Type = metadataType, Member = member,
+            MemberKind = "method", ParameterTypes = parameterTypes, ReturnType = returnType,
             GenericArity = 0, SourceDigest = sourceDigest };
         string symbolSha = RoslynHardwareSymbolFingerprint.ComputeSymbolDigest(symbol, identity, sourceDigest);
         var symbolIdentity = new SymbolIdentity(identity.Repository, identity.Commit, symbol.ContainingAssembly.Name,
-            "emu8080.Core.Utils", "GetValue", ["System.Byte", "System.Byte"], "System.UInt16", logicalSource, sourceDigest);
+            metadataType, member, parameterTypes, returnType, logicalSource, sourceDigest);
         return new(manifest.GeneratorEvidence is null ? "circuitweave.local-snapshot-request/v1" :
             "circuitweave.local-snapshot-request/v2", manifest.InvocationId, manifest.AttemptId,
             project, manifest.ProjectSha256, manifest.SdkVersion, manifest.TargetFramework, manifest.Configuration,

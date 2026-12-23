@@ -1845,3 +1845,85 @@ Fresh attempt 99d4756d-d49e-466c-b564-bb6a1b30ef95, invocation ea96481f-a52f-4c0
 CW_SHARED_AUTHORITY_ROOT selected that authority with CW_LOCAL_RESUME_SCALAR=1. Attempt 1b2e3c26-7651-4fb8-823e-f08d35531701, invocation 3fc037c3-fae0-40d4-8a1b-03830c09489a, claim 824b4248-d9ac-4a71-8279-3d4f0a2603ee. The fresh compilation invocation 2db083e8-d4d9-4e95-af1c-7fb708ad3577 and resumed invocation 18e0764c-d9a0-4521-9829-10b7232c9521 both pinned semantic snapshot 840c1a391060e5892428bcc8a76bb55cedb206a34c5cb88bce7910abaa65a478. The stage reported ResumedScalarBir and independent raw file hashing matched both BIR dbe7ef9be7f28191107e0011bcc667636282c186f77c108e89109b6557d6bf20 and HWIR 03ac609f5ff37a750c54375ad12191c2148da64af9d57803d74bcc044f171191 across attempts.
 
 One successor CAS at generation 2, ledger eae3c1d78979f2f8dcd7b91cf422b08fb51df7f43872e11f7307217c6f5b6d0e, outer manifest 28a92bd69e27e43a24c86531db88737f57c3ca91ee7624b67d4b3aee09781354, applied manifest 9f6418a39da6dfe7ee0bf611bc7847a017f59b86b31b0e68c87906f243edec7e, commit a85fb7b43c919b1fb7e497cbca765800dd35f68cb3990b2dc01b0f15e1ab09db. Studio accepted applied-run/v2 draft 1 and the emitted capability matched raw SHA-256 01cb1116abea4e1f8631f883676fd0e41a76736d6058623b2578b2947706cfd3. X2 delivery, precompile lease renewal and genuinely altered resumed output remain NotRun.
+
+### Actual8080 · ADD dispatch
+
+Studio sample adds opcodes 83–86 in Cpu.cs and Ops.cs, completing ADD via the existing flag-setting operation. Static coverage is 202 distinct bytes with 54 documented encodings outstanding. Managed Release dotnet build on emu8080.Core.csproj with --no-restore passed with NU1510 and CS8618 and zero errors. DLL SHA-256 819a68009b0f62527b4672e3d2a3efb2b0206072103d12b4ac431dd010e1c674. Instruction runtime and whole-CPU RTL remain NotRun.
+
+### Actual8080 · ADC dispatch
+
+Studio sample adds ADC D and ADC A (8A and 8F) in Cpu.cs and Ops.cs through the common carry-aware operation. Static coverage is 204 distinct bytes with 52 documented encodings outstanding. Managed Release dotnet build on emu8080.Core.csproj with --no-restore passed with NU1510 and CS8618 and zero errors. DLL SHA-256 495e69564f937286ecfd943cae31b0d3dbee94c5cfa53cfa16ef85686f291dc5. Instruction runtime and whole-CPU RTL remain NotRun.
+
+### Actual8080 · SUB dispatch
+
+Studio sample adds opcodes 91–97 in Cpu.cs and Ops.cs through the existing SUB implementation, giving 211 distinct dispatch keys and 45 outstanding documented encodings. Managed Release --no-restore passed with NU1510 and CS8618 and zero errors. DLL SHA-256 34d7cfd5ee9b0068c4ada4ca9afffc41ccc92cfe856408806cc41c62b27cfdf1. Instruction behavior including auxiliary carry and whole-CPU RTL remain NotRun.
+
+### Actual8080 · register and memory ALU dispatch
+
+Studio sample adds 22 SBB, ANA, XRA, ORA and CMP encodings in Cpu.cs and Ops.cs. All 64 opcode bytes in 80–BF have dispatch entries. ORA now uses a shared implementation that clears CY and AC, and CMP (HL) returns 7 T-states. Static coverage is 233 distinct bytes and 23 outstanding documented encodings. Managed Release --no-restore passed with NU1510 and CS8618 and zero errors. DLL SHA-256 43105ab72fd40c3f449a06fa8e8874438a31a595e29355fb8fefcb64de02c62f. Instruction behavior and whole-CPU RTL remain NotRun.
+
+### Actual8080 · software restart vectors
+
+Studio sample completes all eight RST dispatch entries in Cpu.cs and uses one Restart implementation in Ops.cs. Software RST pushes PC+1 with 16-bit stack wrapping and branches to vector times eight. Static coverage is 239 distinct bytes and 17 outstanding documented encodings. Managed Release --no-restore passed with NU1510 and CS8618 and zero errors. DLL SHA-256 619506a69e67dda1d471c22ef4441bc36aa6b717a45673d60b17d223d37e45fc. Interrupt delivery, instruction runtime and whole-CPU RTL remain NotRun.
+
+### Actual8080 · conditional calls and returns
+
+Studio sample adds CNC, CC, RPO, CPO and RP in Cpu.cs and Ops.cs. The common conditional call path uses 17 T-states when taken and 11 otherwise, and CNZ now uses that path. Static coverage is 244 distinct bytes and 12 outstanding documented encodings. Managed Release --no-restore passed with NU1510 and CS8618 and zero errors. DLL SHA-256 5d7e88e14131602b01fbe2401cc0d14dc1721d623c15aa08cb63302cf3c9cb59. Instruction runtime and whole-CPU RTL remain NotRun.
+
+### Actual8080 · complete opcode dispatch inventory
+
+Studio sample adds INR C, MVI D, RAL, DCX D, DAA, INR L, DCR L, INX SP, INR M, DCX SP, SBI and SPHL. Static enumeration confirms exactly one dispatch entry for every byte, including the 12 reserved alias bytes. Managed Release --no-restore passed with NU1510 and CS8618 and zero errors. DLL SHA-256 804e2edd7a2f08105813ea7c48b9178202058107041c75917099db15d0d18a29. DAA behavior follows the correction rules in the Intel 8080/8085 Assembly Language Programming manual. Instruction, interrupt and cycle conformance and whole-CPU RTL remain NotRun.
+
+### Actual8080 · managed RST interrupt acceptance
+
+Cpu grounds queued interrupt bytes in the single-byte RST interface and rejects other input opcodes. INTE gates acknowledgement. EI defers enable until the following instruction completes. DI, reset and acknowledgement clear enable. Acknowledgement leaves halt and pushes current PC via Ops.RestartAt. Software RST continues to push PC+1. Managed Release --no-restore passed with NU1510 and CS8618 and zero errors. DLL SHA-256 ba291a6481939b9c7806c1ada5f59d332e40c2db462a7a11d9a021738796a6f2. Interrupt runtime, bus-cycle acknowledgement and whole-CPU RTL remain NotRun.
+
+### Actual8080 · arithmetic auxiliary carry
+
+Ops.cs unifies subtraction flags for SUB, SBB, CMP, SUI and SBI. CY tracks byte borrow and AC tracks low-nibble carry out of the complemented addition, including the incoming borrow. ANA and ANI derive AC from bit 3 of either operand. Utils.cs computes INR and DCR auxiliary carry from the original low nibble, preserving CY. Managed Release --no-restore passed with NU1510 and CS8618 and zero errors. DLL SHA-256 263ad57c305f6082983f33e6a73e38189343346b4bec19a8b28fc303e3591ee6. Instruction runtime and whole-CPU RTL remain NotRun.
+
+### Actual8080 · 16-bit memory address wrapping
+
+Ops.cs wraps CPU address arithmetic for immediate operands, stack accesses and direct word transfers. Registers.ReadImmediate wraps the operand start address and Memory.ReadAddress wraps the second byte. The public byte indexer and Load retain their bounds behavior. Managed Release --no-restore passed with NU1510 and CS8618 and zero errors. DLL SHA-256 8aa4c0e62e94fac567030d31e095beed1b12ed6059b25bc28fa7b6040936ae2e. Address-boundary runtime and whole-CPU RTL remain NotRun.
+
+### Actual8080 · managed port I/O
+
+Bus.cs exposes optional byte-wide port read and write callbacks while preserving the parameterless constructor. Ops.IN_D8 and OUT read the immediate port, transfer the accumulator through Bus, advance PC by two and return 10 T-states. With no device attached reads return FFh and writes are ignored. Managed Release --no-restore passed with NU1510 and zero errors. DLL SHA-256 31a04cc9beed9cc6a30e5d22598c3656ad2a655a471f75b2232c4dbe0696a551. Port runtime, cycle-accurate bus and whole-CPU RTL remain NotRun.
+
+### Actual8080 · PSW encoding and call-positive condition
+
+Flags.cs places auxiliary carry in bit 4 and applies the fixed and reserved PSW bit layout to stack serialization. Ops.CP calls when sign is clear. Managed Release --no-restore passed with NU1510 and zero errors. DLL SHA-256 2f7cf9d078f2af27ac169bda39bf688a8bd23cb42794d5d6b2489b79bf8b0ae0. PSW runtime, branch runtime and whole-CPU RTL remain NotRun.
+
+### Actual8080 · instruction timing and immediate OR
+
+Ops.cs corrects STAX B to 7, LDA to 13 and XCHG to 4 T-states. ORI uses the same OR and flag operation as ORA. Managed Release --no-restore passed with NU1510 and zero errors. DLL SHA-256 72f2ad7eddcbddf54181d7b6f83bb258d7c00c61a2de42a454b95083ce9840af. Instruction runtime and whole-CPU RTL remain NotRun.
+
+### Actual8080 · shared branch condition decoder
+
+All 24 conditional jumps, calls and returns in Ops.cs now read one static decoder, BranchCondition(byte opcode, byte psw). It selects the flag from opcode bits 4–5 and compares it with bit 3. The method exposes a scalar boundary suitable for a separate admission attempt before composing CPU state. Managed Release --no-restore passed with NU1510 and zero errors. DLL SHA-256 2fb4a546036782fbc1ef741b8dd79a312989bca20693bd6d9689fe93a031978e. Decoder HLS, instruction runtime and whole-CPU RTL remain NotRun.
+
+### Actual8080 · live Local capture from the active sample project
+
+The provisioned CscLaunchProbe --local-project-v1 command took the sample-owned source/emu8080.Core/emu8080.Core.csproj referenced by both active containers, SDK 11.0.101, the provisioned EvaluatedProjectGraph DLL and the existing aligned long-core CLI. It exited 0 after isolated Csc capture and snapshot request emission. The isolated Compile target reported NU1510 and zero errors. Runtime log and exact capture are under Desktop/CW-S2/ac-8ee5df4c. No semantic context was passed, so this run supplies capture evidence for the updated source, with semantic admission, BIR, RTL and publication NotRun.
+
+Raw local-attempt SHA-256 2a56aeb7adada779a06401f91906f210319505cf9c168b38d737461e3fef5766. Raw snapshot-request SHA-256 122abeffc7d787942f86a5bcc4462acfc351e0b2b843fed219d0893a73ca8328 matches the emitted pins. Snapshot 87e53a7204bf60631025dba692ab14bd870948d74d6f37a290849467065ee686. Symbol inventory 912ce083e30a7d661c55b46c885e85218105109984d38d0d79347c673f65ff04. The hard-coded GetValue Local publication deployment still references the sibling checkout and cannot be substituted for an independently pinned semantic context for the active sample.
+
+Attempt 7a5538c2-3bd6-4066-9b05-5626cf0f4f85, invocation 79dc9121-1bb0-411e-a0f7-d2945da2a321, project SHA-256 88ca3e5ac5d4b53b55305e3d1a368e32b5a0f55a0aa42be834419351470b31e6, observed execution SHA-256 ecb23ba88024df09bcd389b84a0ae54fb1bafa8ee0d80845a842ac94091ed999, SDK 11.0.101, Release net11.0.
+
+### H3 · live Host selection of BranchCondition
+
+HardwareBridge CSharpCapture LocalMsBuildCompiler.RunVerifiedAsync now forwards the existing Host context path and SHA to snapshot-local-capture before compiling. No-context invocations retain the existing command. Release HB --no-restore passed with five warnings and zero errors. HB DLL 1948f58ae0f5918702fb75110ac58c4ca83fa4ad636685e53bc8a0179a4af2f0 and Core CLI 5194d92f2de7729ca3f61fa7b77ee1b4c7c4d39b57d5c3e84e1272c61f94112a.
+
+CscLaunchProbe --local-project-v1 ran from Desktop/CW-S2/bc-a62aad21 with the active sample project, SDK 11.0.101, provisioned graph and Core images, a pre-created output root and a locally authored BranchCondition context/companion SHA-256 4557bf7f79e896c6cdf4babbe041c6baea110baa33def05c016d59ed02aeb01a. Attempt b1e93955-3110-4bd4-aa78-d057c40c2260 completed isolated Csc and emitted request SHA-256 78e62ac2d06cab70ddc8be7e142f5d3b40fbeb0287fe97538fdfae38a26d9c4c, snapshot 6ff652d94deeb3ed97dcdd58082c1394e361747188d25b9f3d69eaf68fffc3b7 and BranchCondition symbol 82cc296de6aad69aed405ebe66a81cb02a96f01f65332be52aecf58665094ca6. Core refused with exit 2 at RequireScalarRoot, reporting no complete scalar root for the admitted request and snapshot. No HWIR or RTL acceptance, CAS or Studio publication. Reuse unchanged existing matched HB/Core deployment for legacy tooling. Logs runtime-provisioned.log and capture/diagnostic-reader-error.log.
+
+### H3 · BranchCondition direct return tree reaches HWIR node bound
+
+Studio Ops.BranchCondition now uses a direct if/else return tree for the same opcode/PSW decisions. A guard-only variant ran under attempt 4922da95-5492-4537-8c30-b32909a8cd57 and refused with HWR0407. The retained direct-tree variant used fresh attempt a832a364-222d-40bf-8984-472d28e8841d and refused during materialization with HWR0610 (HWIR node budget), exit 2, publication NotRun. No scalar HWIR was emitted. Core DLL c88efbe03286e4419605ff48def702a948b6020f893bb43e2bdba1e4d8519e5f, HB DLL 1948f58ae0f5918702fb75110ac58c4ca83fa4ad636685e53bc8a0179a4af2f0.
+
+Actual8080 C# Release --no-restore passed with NU1510 and zero errors. DLL SHA-256 53712c7f8eb1e97c449af95bc321f438ba8a470896fffa86a4a47cab55e3102e. Direct-tree live context SHA-256 765e96bfce92eb1ab4c0569e698feca79c2e92a01a2759b057af54f279f62cb4, snapshot ccf2baf30e3cd5f41961a334558d69f399524314905b5570a5366045ed533c48, symbol f4bad41daf91e52f14158f029c9760e8d09c10290ecc9403a8adf6a0a091feb3 and raw request SHA-256 624f84806846a91853860df12f7034fea557472f80df32b7c233ac561a4dcb7d. Logs Desktop/CW-S2/bg-12ff8259 and bt-14da229f. RTL and Studio acceptance remain NotRun.
+
+### H3 · live Actual8080 BranchCondition candidate HWIR
+
+Studio Ops.BranchCondition replaces the return tree with fixed selection of PSW bit indices, then compares the selected flag with opcode bit 3. Actual8080 C# Release --no-restore passed with NU1510 and zero errors. DLL SHA-256 b82c1a713e02a8913799ad045f43961dc7c87d0f5ef47bb55897b09be50b8d65. CscLaunchProbe --local-project-v1 used the active sample project, SDK 11.0.101, provisioned graph, HB 1948f58ae0f5918702fb75110ac58c4ca83fa4ad636685e53bc8a0179a4af2f0, Core c88efbe03286e4419605ff48def702a948b6020f893bb43e2bdba1e4d8519e5f and locally authored context SHA-256 c3c9a0426ce54084d3ae6f09bb5bda7407ff615a127624664002734a311da1a6.
+
+Attempt a1cf3160-a429-4d6d-81cd-c0e6bcf8edd5 exited 0 with CandidateOnly and compilation invocation 358951db-6871-4cf3-a939-fb523670ade4. Snapshot 10fe9a57e8613c1a722cfde7eb2514377becb3d865b595b0ed8d607a5404ae2e, symbol 5630092c34a9e47972c5b584aef2ae663aea6152e4ad4cd343ebf65e560bf61f and raw request 180c9df170217a9774081664d352daf00bc7fa692c2ed0b3de4dd3edbf9bca75. Emitted HWIR SHA-256 090f3447b0fdc2d322b821863cc6a455e42f9551deacd8d3e689099bae4749a3 matches raw bytes. Log Desktop/CW-S2/bs-14cbdcb8/runtime.log. This is the scalar decoder only. RTL, publication and Studio acceptance remain NotRun.

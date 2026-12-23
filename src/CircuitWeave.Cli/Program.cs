@@ -565,6 +565,8 @@ public static class Program
             return CSharpHlsExactCaptureBindingV1.Run(args);
         if (args is ["csharp-hls", "verify-local-policy", var policyPath, var policyDigest])
             return CSharpHlsLocalRequestFactory.VerifyPolicy(policyPath, policyDigest);
+        if (args is ["csharp-hls", "lower-local-hwir", var localMlirInput, var localMlirInputSha, var localMlirCanonicalSha, var localMlirOutput])
+            return CSharpHlsLocalRequestFactory.VerifyLocalHwir(localMlirInput, localMlirInputSha, localMlirCanonicalSha, localMlirOutput);
         if (args is ["csharp-hls", "verify-local-hwir", var localHwir, var localHwirSha, var canonicalHwirSha])
             return CSharpHlsLocalRequestFactory.VerifyLocalHwir(localHwir, localHwirSha, canonicalHwirSha);
         if (args is ["csharp-hls", "prepare-local-scalar", var localPrepareIndex, var localPreparePin,
@@ -585,6 +587,9 @@ public static class Program
             var localSnapshot, var semanticContext, var semanticContextPin, var localBinding])
             return CSharpHlsLocalRequestFactory.Bind(localIndex, localIndexPin, localSnapshot,
                 semanticContext, semanticContextPin, localBinding);
+        if (args is ["csharp-hls", "snapshot-local-capture", var selectedManifest, var selectedDigest, var selectedOutput,
+            "--semantic-context", var selectedContext, "--semantic-context-sha256", var selectedContextPin])
+            return CSharpHlsLocalRequestFactory.Create(selectedManifest, selectedDigest, selectedOutput, selectedContext, selectedContextPin);
         if (args is ["csharp-hls", "snapshot-local-capture", var localManifest, var localDigest, var localOutput])
             return CSharpHlsLocalRequestFactory.Create(localManifest, localDigest, localOutput);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "verify-local-capture")
