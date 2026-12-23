@@ -618,3 +618,11 @@ Implemented / ProductionConnected through VerificationWorkspacePage and its canc
 ### Studio UI-RP-19/22 · scalar history provenance at artifact navigation
 
 Implemented / ProductionConnected through VerificationWorkspacePage.HistoryEvidence. A scalar row with provenance requires a matching admitted producer receipt root, request, snapshot, image and source pins before offering HWIR/RTL navigation, in addition to the existing manifest and artifact checks. No journal schema change. Studio 331892916ea69fa3dcf1497c840c66c03c0311ab plus local edits. BuildConfirmed UIv2 Release x64 win-x64 --no-restore 160/0. Test/Native/Race NotRun. Fresh handoff Core/HB still has writer off and no live ExpectedContext or confirmed project CAS.
+
+### Studio UI-RP-15/19/22 · ordinary reopen evidence links
+
+Implemented / ProductionConnected through WorkspaceLoadCoordinator plain open and VerificationWorkspacePage.HistoryEvidence. A plain open after restart has no producer receipt. History retains navigation by exact manifest, design root, implementation and artifact identity in that case. When an admitted receipt exists, its provenance is also checked. This corrects the unconditional receipt requirement of the prior checkpoint. Studio 331892916ea69fa3dcf1497c840c66c03c0311ab plus local edit. BuildConfirmed UIv2 Release x64 win-x64 --no-restore 160/0. Test/Native/Race NotRun. Latest Core/HB work validates staged build-state and design-set bytes. Writer off pending live ExpectedContext and confirmed CAS.
+
+### Studio UI-RP-19/22 · original scalar receipt bytes
+
+Implemented / ProductionConnected through Integration CSharpHlsProducerReceiptReader.Read → StudioWorkspaceSession → VerificationWorkspacePage.HistoryEvidence. The receipt reader retains the digest of the same bounded owned bytes it parsed. When an admitted receipt is present, history navigation also requires equality with the original v3 receipt digest. Plain reopen uses its existing manifest/root/artifact checks. No wire schema change or trust grant. Studio 56b5c9c07be816ac90fe53b3adb3c2b099e9764c plus local edits. BuildConfirmed UIv2 Release x64 win-x64 --no-restore 160/0. Test/Native/Race NotRun. Fresh Core/HB staging owns validated design index and HWIR bytes. Writer off pending confirmed project CAS and live ExpectedContext.

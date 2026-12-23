@@ -162,9 +162,13 @@ internal static class CSharpHlsAppliedRunV2Staging
             parsedIndex.SnapshotSha256 != frozen.Facts.SnapshotSha256 ||
             selectedRoot.ValidatorDigest != request.ValidatedDesign.CanonicalDigest ||
             hardware is not [{ Kind: StudioArtifactKind.HardwareIr, Unindexed: false } rootArtifact] ||
-            rootArtifact.Sha256 != selectedRoot.DesignArtifactSha256 ||
-            !rootArtifact.Bytes.AsSpan().SequenceEqual(new CanonicalHwirSerializer().Serialize(request.ValidatedDesign)))
+            rootArtifact.Sha256 != selectedRoot.DesignArtifactSha256)
             throw new InvalidDataException("Applied-run design index differs from the validated HWIR subject.");
+        byte[] canonicalHwir = new CanonicalHwirSerializer().Serialize(request.ValidatedDesign);
+        if (!rootArtifact.Bytes.AsSpan().SequenceEqual(canonicalHwir) ||
+            Convert.ToHexStringLower(SHA256.HashData(canonicalHwir)) != rootArtifact.Sha256)
+            throw new InvalidDataException("Staged HWIR bytes differ from the validated design or its pin.");
+
         if (supplements.Any(item => item.Id.StartsWith("csharp-hls-applied-run-", StringComparison.Ordinal)))
             throw new InvalidDataException("Applied-run supplements are owned by the staging encoder.");
         if (request.ExpectedManifestSha256 != frozen.Facts.PredecessorManifestSha256 ||
@@ -177,7 +181,14 @@ internal static class CSharpHlsAppliedRunV2Staging
             document.Bytes.ToArray(), document.Sha256));
         var workspace = publisher.PreparePublication(request with
         {
-            Supplements = supplements.Select(item => ReferenceEquals(item, index) ? item with { Bytes = ownedIndex } : item).Concat(artifacts).ToArray()
+            Supplements = supplements.Select(item =>
+            {
+                if (ReferenceEquals(item, index))
+                    return item with { Bytes = ownedIndex };
+                if (ReferenceEquals(item, rootArtifact))
+                    return item with { Bytes = canonicalHwir };
+                return item;
+            }).Concat(artifacts).ToArray()
         }, token);
         token.ThrowIfCancellationRequested();
         if (frozen.Facts.DeadlineUtc <= DateTimeOffset.UtcNow)

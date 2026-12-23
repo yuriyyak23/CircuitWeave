@@ -2193,3 +2193,9 @@ P2 design-index raw SHA NotRun — preserve the advertised supplement SHA and re
 
 - Studio UI-RP-19/22, NotRun. Reopen an admitted scalar workspace with an exact v3 journal row and open its RTL/HWIR evidence. Repeat with the same manifest and artifact pins but a mismatched request, snapshot, producer image or producer source in the journal. Keep the row visible as history, withhold links on each mismatch. Verify older rows without provenance use their existing manifest and artifact checks.
 P2 staged design-index ownership NotRun — modify caller-owned index bytes after their bounded copy is taken. Verify that only the verified copy is parsed and included in the immutable proposal.
+
+- Studio UI-RP-15/19/22, NotRun. Record a v3 scalar history entry, restart Studio, open the exact manifest through the ordinary picker with no producer receipt, and open the stored HWIR and RTL links. Alter the manifest, root or artifact pin and verify links are withheld. With an admitted receipt, repeat with mismatched receipt provenance.
+P2 staged HWIR ownership NotRun — supply a mismatched raw HWIR pin or mutate caller-owned HWIR bytes after validation. Reject a mismatched pin and include only the verified canonical serialization in the proposal.
+U3 original consumed attempt at receipt readback NotRun — a matching publication row without the original consumed attempt identity cannot confirm a receipt. Verify exact historical readback with both consumed identities after Host capability revocation and before the head advances.
+
+- Studio UI-RP-19/22, NotRun. Reopen an admitted scalar publication with its matching receipt and v3 history row. Reopen with receipt JSON differing only in whitespace while the other receipt checks still pass. The original receipt allows history evidence links, the byte-different receipt leaves the row visible with links unavailable. Plain reopen still uses manifest, design root and artifact pins.
