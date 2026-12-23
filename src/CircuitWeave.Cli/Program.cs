@@ -368,6 +368,17 @@ public static class Program
             }));
             return 0;
         }
+        if (args is ["csharp-hls", "ram-capabilities", "--result-format", "memory-bir-snapshot-v2"])
+        {
+            Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
+            {
+                schema = "circuitweave.memory-bir-snapshot-capabilities/v2",
+                option = "--memory-bir-format",
+                format = CSharpHlsProduceCommand.FrontendPinnedMemoryBirFormat,
+                envelope = "circuitweave.memory-bir-snapshot/v2"
+            }));
+            return 0;
+        }
         if (args is ["csharp-hls", "ram-capabilities", "--result-format", "memory-bir-snapshot-v1"])
         {
             Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new
@@ -560,6 +571,12 @@ public static class Program
             var localPrepareSnapshot, var localPrepareContext, var localPrepareContextPin, var localPrepareResult])
             return CSharpHlsLocalRequestFactory.Bind(localPrepareIndex, localPreparePin, localPrepareSnapshot,
                 localPrepareContext, localPrepareContextPin, localPrepareResult, prepareScalar: true);
+        if (args is ["csharp-hls", "resume-local-scalar", var resumeIndex, var resumeIndexPin,
+            var resumeSnapshot, var resumeContext, var resumeContextPin, var resumeResult,
+            var resumeBir, var resumeBirPin, var resumeInputsPin])
+            return CSharpHlsLocalRequestFactory.Bind(resumeIndex, resumeIndexPin, resumeSnapshot,
+                resumeContext, resumeContextPin, resumeResult, compile: true,
+                checkpoint: (resumeBir, resumeBirPin, resumeInputsPin));
         if (args is ["csharp-hls", "compile-local-scalar", var localCompileIndex, var localCompilePin,
             var localCompileSnapshot, var localContext, var localContextPin, var localResult])
             return CSharpHlsLocalRequestFactory.Bind(localCompileIndex, localCompilePin, localCompileSnapshot,

@@ -16,8 +16,10 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
     private const string SharedMemoryBirSchema = "circuitweave.memory-materialization-input/shared-root/v1";
     private const string GroupSchema = "circuitweave.memory-materialization-input/grouped-roots/v1";
     private const string SnapshotSchema = "circuitweave.memory-bir-snapshot/v1";
+    private const string SnapshotSchemaV2 = "circuitweave.memory-bir-snapshot/v2";
     private sealed record GroupedEnvelope(string Schema, KeyValuePair<int, int>[] Backings, MemoryBirEnvelope Input);
-    private sealed record SnapshotEnvelope(string Schema, string SemanticSnapshotSha256, JsonElement Input);
+    private sealed record SnapshotEnvelope(string Schema, string SemanticSnapshotSha256, JsonElement Input,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? FrontendInputsSha256 = null);
     private const int MemoryBirMaximumBytes = 8 * 1024 * 1024;
     private sealed record MemoryBirEnvelope(string Schema, byte[] Boundary, HwSourceOrigin Origin,
         string[] OrderedInputPorts, int? MaximumEnabledEdges, string? CanonicalHwirDigest);
@@ -34,7 +36,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
     HardwareMemoryBirResult IPersistentHardwareMemoryFrontend.ExtractMemoryBir(HardwareMemoryBirRequest request,
         CancellationToken token)
     {
-        if (!request.HasValidMemoryBackings())
+        if (!request.HasValidMemoryBackings() || request.RequireFrontendInputPin && request.SemanticSnapshotSha256 is null)
             throw new InvalidDataException("Mixed alias groups require a canonical backing and one image per group.");
         if (request.SemanticSnapshotSha256 is { } snapshot && !IsSnapshotPin(snapshot))
             throw new InvalidDataException("A bound memory BIR requires a canonical semantic snapshot digest.");
@@ -110,13 +112,15 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
             maximum, token);
     }
 
-    private static byte[] EncodeMemoryBir(MemoryBirEnvelope envelope, HardwareMemoryBirRequest request)
+    private byte[] EncodeMemoryBir(MemoryBirEnvelope envelope, HardwareMemoryBirRequest request)
     {
         object input = request.MemoryBackings is { } groups
             ? new GroupedEnvelope(GroupSchema, [.. groups], envelope) : envelope;
         byte[] bytes = request.SemanticSnapshotSha256 is { } snapshot
-            ? JsonSerializer.SerializeToUtf8Bytes(new SnapshotEnvelope(SnapshotSchema, snapshot,
-                JsonSerializer.SerializeToElement(input, MemoryBirWire)), MemoryBirWire)
+            ? JsonSerializer.SerializeToUtf8Bytes(new SnapshotEnvelope(
+                request.RequireFrontendInputPin ? SnapshotSchemaV2 : SnapshotSchema, snapshot,
+                JsonSerializer.SerializeToElement(input, MemoryBirWire),
+                request.RequireFrontendInputPin ? inputs.ComputeInputsDigest(request.Toolchain) : null), MemoryBirWire)
             : JsonSerializer.SerializeToUtf8Bytes(input, MemoryBirWire);
         if (bytes.Length > MemoryBirMaximumBytes)
             throw new InvalidDataException("Memory materialization checkpoint exceeds its byte budget.");
@@ -211,7 +215,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
         token.ThrowIfCancellationRequested();
         if (payload.Length is < 1 or > MemoryBirMaximumBytes)
             throw new InvalidDataException("Memory materialization checkpoint exceeds its byte budget.");
-        if (!request.HasValidMemoryBackings())
+        if (!request.HasValidMemoryBackings() || request.RequireFrontendInputPin && request.SemanticSnapshotSha256 is null)
             throw new InvalidDataException("Invalid memory alias contract.");
         JsonElement? boundInput = null;
         if (request.SemanticSnapshotSha256 is { } expectedSnapshot)
@@ -219,9 +223,15 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
             if (!IsSnapshotPin(expectedSnapshot))
                 throw new InvalidDataException("A bound replay requires a canonical semantic snapshot digest.");
             SnapshotEnvelope? snapshot = ReadCheckpointJson<SnapshotEnvelope>(payload, null, token);
-            if (snapshot is not { Schema: SnapshotSchema, Input.ValueKind: JsonValueKind.Object } ||
-                snapshot.SemanticSnapshotSha256 != expectedSnapshot)
+            if (snapshot is not { Schema: SnapshotSchema or SnapshotSchemaV2, Input.ValueKind: JsonValueKind.Object } ||
+                snapshot.SemanticSnapshotSha256 != expectedSnapshot ||
+                (snapshot.Schema == SnapshotSchemaV2) != request.RequireFrontendInputPin)
                 throw new InvalidDataException("Memory checkpoint belongs to a different semantic snapshot.");
+            if (snapshot.Schema == SnapshotSchemaV2
+                ? !IsSnapshotPin(snapshot.FrontendInputsSha256) ||
+                  snapshot.FrontendInputsSha256 != inputs.ComputeInputsDigest(request.Toolchain)
+                : snapshot.FrontendInputsSha256 is not null)
+                throw new InvalidDataException("Memory checkpoint belongs to different ordered frontend inputs.");
             boundInput = snapshot.Input;
         }
         MemoryBirEnvelope entry;

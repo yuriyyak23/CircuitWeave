@@ -1209,3 +1209,288 @@ The Standard capability file retained the generation 19 SHA-256 `944220dca03524f
 {"status":"LostAckPersisted","invocation":"38c2f76f-24a0-490b-8b3f-5e1bacc973f7","attempt":"550fca7c-1956-48d4-b7bc-79e65bfc0e17","claim":"d80f33dc-2e9b-4664-b82d-234192f0fde0","publicationGeneration":21,"readerAcceptedBeforeAckLoss":true}
 {"status":"RestartRecovered","InvocationId":"38c2f76f-24a0-490b-8b3f-5e1bacc973f7","AttemptId":"550fca7c-1956-48d4-b7bc-79e65bfc0e17","ClaimId":"d80f33dc-2e9b-4664-b82d-234192f0fde0","publicationGeneration":21,"PredecessorManifestSha256":"207710c8fb029edbfa69d5e7c210fdaaf6c79af8a12346e53f7d7ad5190d14fa","AppliedRunManifestSha256":"88f652546726f3ed8f59c6a600d764940066ad030f068f78b5aa8683dd659bc3","WorkspaceManifestSha256":"3b49744b7d2ba556348253eae10da690a2871e5593e6a1f23f14e625689607f8","LedgerSha256":"764cdd18d82792086a6f2b2617152c4b1b42995d682ba50d2aecaeb5777fe433","AuthorityGeneration":null,"casRepeats":0}
 ```
+
+### 2026-12-23 — R2 · live scalar input preflight, Standard generation 22
+
+HB `LocalMsBuildCompiler.RunVerifiedAsync` runs Core `prepare-local-scalar` with `CW_LOCAL_PREPARE_SCALAR=1`. The held receipt is bounded to 64 KiB, is bound to the live attempt, and is compared with the subsequent compilation outputs before store admission. The first run exceeded the allowed capture document count by adding the receipt to the bundle. The retry kept it in the attempt capture directory as diagnostic evidence and preserved the store document bound. The Release Core and caller builds used `--no-restore`. The caller selected the separate Core build with `CW_LIVE_CORE_IMAGE`, supplied its Host provenance, and ran with `CW_LIVE_COLLECT_BEFORE_ADMISSION=1`. It exited 0 after Standard CAS and Studio draft 1 acceptance. This ran fresh lowering after preflight. Predecessor execution remains open.
+
+Preflight SHA-256 2e3fbb4b9be68f2c8606888cefc6231cd7cfd3841930858a74a6c52464b6a742
+Base HEADs 079091004f375b80b7d15a2d4b3c190b6eadd8a7 / a39fcba45e50d20d861ff0785a2cab7b81e8f02b / 20809bc076316031a2e62d33b45d60d09edd3718
+
+```jsonl
+{"status":"CrossProjectIntegrated","writerReady":true,"integrated":true,"capabilitySha":"627bfd22c9e4dd7407392142c1a9ae12436e8d0562067c618d70da3f6ec41291","invocation":"15ec7eac-1b19-493d-b719-428e536fa5b2","attempt":"547582b5-040f-4a65-b141-d0e087decced","claim":"026a072e-c64f-4896-8b60-d947b8857ab3","commitSha":"6406ea49c4941efa4e96601539d44bbab601b443d91ce5881960aac878d0717c","ledgerSha":"07578da52ef3d12d5e081dcbd62cdfe60a10f9bf1775e6aff05cacd7f988e6ce","generation":22,"workspaceSha":"5e9ed3498a838c109334c0186ab5a8b357207c1921a32a3ca6dfab6c97f0c6dc","appliedManifestSha":"69e275369a92315b36a68eab0dc74170e6be1bd7b33ba5a245cb7b7611439a91","commitDocumentSha":"6406ea49c4941efa4e96601539d44bbab601b443d91ce5881960aac878d0717c","commitLength":427,"accepted":true,"authority":"Local","publication":"Committed","reader":"applied-run/v2 draft 1"}
+{"policy":"790fe82673414413de560b56eff5026a3437d366b866a930b9cdb991a17da7a4","session":"89f976b69f7fcbc2923aa575cfcf94b4a6ed9c76a4503611f43453817ec8811a","execution":"dc4a6f721a5be5f98600dba02f9cae27f5b75a72afc9ca6cdce532d19635daa6","result":"014d502e194b96443e377bbbd5a4ffff0d8b1a143205e70aa7d6307f6d786461","manifest":"69e275369a92315b36a68eab0dc74170e6be1bd7b33ba5a245cb7b7611439a91","commit":"6406ea49c4941efa4e96601539d44bbab601b443d91ce5881960aac878d0717c"}
+```
+
+### 2026-12-23 — R2 · live fresh and resumed Local Standard generations 23 and 24
+
+HB `LocalMsBuildCompiler.RunVerifiedAsync` now opts into `resume-local-scalar` with `CW_LOCAL_RESUME_SCALAR=1`. The current Host scope checks its pinned predecessor and reads that committed capture under AuthorityLock, binds the checkpoint to Core preflight, and requires the resumed result to retain the selected BIR SHA. The regular store admission and publication ticket follow compilation. The CAS checks the original predecessor again. The caller treats reuse as verified only for a verified fresh or resumed compilation. A missing or incompatible predecessor stops this explicit resume route before publication. Ordinary fresh compilation remains selectable without the resume flag.
+
+Both live runs used Release net11.0, SDK 11.0.101, the same pinned Core image and provenance, and builds with `--no-restore`. The successor used `CW_LOCAL_PREPARE_SCALAR=1`, `CW_LOCAL_RESUME_SCALAR=1` and `CW_LIVE_COLLECT_BEFORE_ADMISSION=1`. The fresh and resumed invocations differed and their canonical HWIR and BIR matched byte for byte. Generation 24 completed CAS and Studio draft 1 acceptance. Independent hashes matched all six documents, the outer manifest and the capability. This confirms live resume from the committed predecessor. A separate renewable store lease before compilation and selective dependent-stage rebuild remain open.
+
+HEADs 079091004f375b80b7d15a2d4b3c190b6eadd8a7 / a39fcba45e50d20d861ff0785a2cab7b81e8f02b / 20809bc076316031a2e62d33b45d60d09edd3718
+
+```jsonl
+{"status":"CrossProjectIntegrated","writerReady":true,"integrated":true,"capabilitySha":"1b1755f260d73cc345ac5f909542a5bd2e2cda3346c87273b987f3a940273108","invocation":"bdb5f561-1daf-4932-b474-739949b81f31","attempt":"2bb15864-4b30-4f83-ad28-60c9be62150f","claim":"6aa9bd20-7d56-4834-a765-380d33cc1cc1","commitSha":"2fc56f7b1f300bfa83d6e1471a6c05a7eae34bf50ff99ee29e91c51467e854c5","ledgerSha":"7e8c5cbf7855e94a2d86f6313df37fe9b706f2a31048eb7ef522db44bd22a6f1","generation":23,"workspaceSha":"df904fc27dc0701229ea4a318188568498f4523451529047e5aef7ca1a25460e","appliedManifestSha":"a73ae168f5712eeff065873d1bb890224242c9054bd7b63e7d0b2b049b24059e","commitDocumentSha":"2fc56f7b1f300bfa83d6e1471a6c05a7eae34bf50ff99ee29e91c51467e854c5","commitLength":427,"accepted":true,"authority":"Local","publication":"Committed","reader":"applied-run/v2 draft 1"}
+{"status":"CrossProjectIntegrated","writerReady":true,"integrated":true,"capabilitySha":"db7711c38e86587cacb691cc42eadfe8f8be69a94faa168b11a3c384077bf426","invocation":"61bf2e28-2fd4-4775-ad09-1cf347b916fb","attempt":"3be020bb-2415-4c20-b067-0389505ca62c","claim":"63c4597a-d132-4b17-8796-56e97a108489","commitSha":"7df26160cd581e3c470d3dab816c21d933c9623561a8eb828ae9662e29bbd81a","ledgerSha":"517fb79063dd06766e03eaae97eb2f8cbb95240eb1b058434c86ef944625fbb7","generation":24,"workspaceSha":"17f2fb26e131a3f6b61fcc2b632663ef4f1f0bbb08472d743be914f750a61d3e","appliedManifestSha":"4030cf0e902ac3cccfda8e390e3c41249cc48b79df86676a346bd154bffea56f","commitDocumentSha":"7df26160cd581e3c470d3dab816c21d933c9623561a8eb828ae9662e29bbd81a","commitLength":427,"accepted":true,"authority":"Local","publication":"Committed","reader":"applied-run/v2 draft 1"}
+{"checkpointUse":"ResumedScalarBir","compilationInvocationId":"32a06cf5-1510-4783-95b4-16aaf96f8e1d","hwirArtifactSha256":"03ac609f5ff37a750c54375ad12191c2148da64af9d57803d74bcc044f171191","behavioralBoundarySha256":"dbe7ef9be7f28191107e0011bcc667636282c186f77c108e89109b6557d6bf20"}
+{"policy":"790fe82673414413de560b56eff5026a3437d366b866a930b9cdb991a17da7a4","session":"cedd57be21ca6bb68fbbb6ec4eee3891769ed82551c5e969e2e612391b2912ac","execution":"a7bec3bbfe442cd191e4ec9ac4517a7dc002d5a92de34d0104120d5e14cb513a","result":"85b282f103109d0ee0c24278e3c3fbf7dec6225216a295eccd52d03152ef54d6","manifest":"4030cf0e902ac3cccfda8e390e3c41249cc48b79df86676a346bd154bffea56f","commit":"7df26160cd581e3c470d3dab816c21d933c9623561a8eb828ae9662e29bbd81a"}
+```
+
+### 2026-12-23 — R2 · durable checkpoint origin, Standard generation 25
+
+HB carries the authenticated predecessor receipt from the bounded preflight read into `LocalCompilationPins.ScalarCheckpointOrigin`. Store admission compares that origin with the current committed predecessor under AuthorityLock and archives it with the resumed compilation. Release HB and live caller builds used `--no-restore` and succeeded. With `CW_LOCAL_RESUME_SCALAR=1` and `CW_LIVE_COLLECT_BEFORE_ADMISSION=1`, the pinned Core producer and live caller completed Standard CAS and Studio draft 1 acceptance. After Host exit the capture content address matched its raw SHA-256, and the archived origin matched the invocation, attempt, claim, generation and workspace manifest from generation 24. The capability SHA matched the published file. A renewable store lease before compilation and selective dependent-stage rebuild remain open.
+
+HEADs 079091004f375b80b7d15a2d4b3c190b6eadd8a7 / a39fcba45e50d20d861ff0785a2cab7b81e8f02b / 20809bc076316031a2e62d33b45d60d09edd3718
+
+```jsonl
+{"status":"CrossProjectIntegrated","writerReady":true,"integrated":true,"capabilitySha":"490bafb5ee0ddb011976c2314a261881397a24a958a49afb269df0a69ebf7953","invocation":"ab180e8e-8917-465d-abf9-a0778eee96d9","attempt":"e7fa91dc-5f62-4c6d-a18a-eedb1d7e59ff","claim":"ee577422-7f20-49f1-b30f-3a3ad7bab39a","commitSha":"77d05e1a854b2f0ab2a1ab0e86aa0d47ffe4d97045cc632a544a229cb428dff7","ledgerSha":"4f3cb10d43e26ab354acb315fd553de79bcf69c2fa126111679303828f239b0f","generation":25,"workspaceSha":"6e9384a3d1fda6e4c7c50978ac7fa72171b8a4cdfea4dac728c19f99d906160f","appliedManifestSha":"ffaa8a628ede7de1c7b160e9bf9e8dbf48ee09a60f1178dd6a591cf15b1f6af8","commitDocumentSha":"77d05e1a854b2f0ab2a1ab0e86aa0d47ffe4d97045cc632a544a229cb428dff7","commitLength":427,"accepted":true,"authority":"Local","publication":"Committed","reader":"applied-run/v2 draft 1"}
+{"InvocationId":"61bf2e28-2fd4-4775-ad09-1cf347b916fb","AttemptId":"3be020bb-2415-4c20-b067-0389505ca62c","ClaimId":"63c4597a-d132-4b17-8796-56e97a108489","LeaseId":"80d65b76-890f-435e-bb3c-044be5289448","IntentSha256":"37148755f96ee7d969bf4c7c94cecb2ef37c0b39a2d97e75f4a63cb61fa65e96","LeaseDeadlineUtcTicks":639336370686715938,"CaptureSha256":"1e77533fe8783b92c83baa65e2b0305e5088f6eaad780c2ac9ef66c1241e5d1b","AppliedRunManifestSha256":"4030cf0e902ac3cccfda8e390e3c41249cc48b79df86676a346bd154bffea56f","WorkspaceManifestSha256":"17f2fb26e131a3f6b61fcc2b632663ef4f1f0bbb08472d743be914f750a61d3e","PredecessorManifestSha256":"df904fc27dc0701229ea4a318188568498f4523451529047e5aef7ca1a25460e","Generation":24,"SnapshotAddress":"081395002051688a9541b0695115b6a1a95666bb4b35bb0787ffb00110e548ee"}
+```
+
+### 2026-12-23 — R2 · post-compile predecessor revalidation, Standard generation 26
+
+The Release live caller built with `--no-restore` and ran with `CW_LOCAL_RESUME_SCALAR=1`, `CW_LIVE_COLLECT_BEFORE_ADMISSION=1` and the previously pinned Core producer. HB repeated the predecessor read after the resumed compiler exited, matched the original receipt and BIR pin, and admitted the result. The successor completed CAS and Studio draft 1 acceptance. The six raw documents, outer manifest and capability matched on disk. A renewable store lease and selective dependent-stage rebuild remain open.
+
+HEADs 079091004f375b80b7d15a2d4b3c190b6eadd8a7 / a39fcba45e50d20d861ff0785a2cab7b81e8f02b / 20809bc076316031a2e62d33b45d60d09edd3718
+
+```jsonl
+{"status":"CrossProjectIntegrated","writerReady":true,"integrated":true,"capabilitySha":"a3de9ba78840b7037b01e809ece74d48b1b84e67520684ec98c69f1c9900e637","invocation":"8ae2a487-ad7e-4a8b-b7d7-6d9ffd9d1fd2","attempt":"f5abc8b9-96d3-427a-a1dc-6dc661fa9f99","claim":"91eb5a38-9805-4023-8083-8a2d108293af","commitSha":"1b93bd4d473a3717531da15087af9d6ed5f0053604301b9c055b30d231f86721","ledgerSha":"921779a67f34176cf4ca9dbbdb9789ae849fc5d1ea2c78df730d944a58853925","generation":26,"workspaceSha":"f4eabd54698074b34db0429f289bb8e3f312e030eb3de497f79d1072247ce324","appliedManifestSha":"5f2ec0d9e42c959aec5556a03469b75e598d9d8f79c78d28b07950c093ad2e8a","commitDocumentSha":"1b93bd4d473a3717531da15087af9d6ed5f0053604301b9c055b30d231f86721","commitLength":427,"accepted":true,"authority":"Local","publication":"Committed","reader":"applied-run/v2 draft 1"}
+{"checkpointUse":"ResumedScalarBir","compilationInvocationId":"488396ab-6705-41d1-a166-3bcbdd4f0990","hwirArtifactSha256":"03ac609f5ff37a750c54375ad12191c2148da64af9d57803d74bcc044f171191","behavioralBoundarySha256":"dbe7ef9be7f28191107e0011bcc667636282c186f77c108e89109b6557d6bf20"}
+{"policy":"790fe82673414413de560b56eff5026a3437d366b866a930b9cdb991a17da7a4","session":"11425de970e52648760dee582996351294c9d11add7e8cff59dbe46225217c01","execution":"a21e89ffec60874f4821def8d68566581724d7d6ddd6078b9abaa0f3b9f009aa","result":"fcfd3dc51814f91426a617a83480ab90677b92ba71ee8d1a9d3ce237c94cb491","manifest":"5f2ec0d9e42c959aec5556a03469b75e598d9d8f79c78d28b07950c093ad2e8a","commit":"1b93bd4d473a3717531da15087af9d6ed5f0053604301b9c055b30d231f86721"}
+```
+
+### 2026-12-23 — R2 · live refusal on a changed resolved policy
+
+Release caller built with `--no-restore`. The pinned Core producer and live caller ran with `CW_LOCAL_RESUME_SCALAR=1` and the previously admitted ExtendedLocal policy against the committed Standard predecessor at generation 26. The preflight receipt verified a different policy SHA. HB refused checkpoint selection with InvalidDataException before scalar execution or publication. The runner exited nonzero, and no Studio delivery was recorded. The authority ledger and both capability files had identical raw hashes before and after the request. This verifies fail-closed behavior. Mapping this failure to a bounded typed caller refusal remains open.
+
+```json
+{"invocation":"04636742-e8b3-4f75-b1ba-a70826303e31","attempt":"e6aca4fb-3731-43b3-8b19-8e589807ccaa","predecessorGeneration":26,"predecessorManifestSha256":"f4eabd54698074b34db0429f289bb8e3f312e030eb3de497f79d1072247ce324","predecessorPolicy":"790fe82673414413de560b56eff5026a3437d366b866a930b9cdb991a17da7a4","requestedPolicy":"ff5c67848dd9174526b49b58ea089f4d13de231bd6a256079f49322a1a0b8b8b","ledgerSha256":"921779a67f34176cf4ca9dbbdb9789ae849fc5d1ea2c78df730d944a58853925","compilation":"NotRun","publication":"NotRun"}
+```
+
+### 2026-12-23 — R2 · typed refusal for a changed policy
+
+HB raises `LocalScalarResumePolicyMismatchException` after the other predecessor compatibility checks. The Release caller built with `--no-restore` and mapped a live ExtendedLocal resume request against Standard generation 26 to the refusal below. Both capability files still matched their recorded hashes and the latest retained capture belongs to generation 26. The authority file digest changed during the verification window, so an unchanged authority file and the child exit code are unconfirmed for this run. The prior mismatch run separately verified unchanged authority bytes.
+
+```json
+{"schema":"circuitweave.project-reuse-refusal/v1","status":"Refused","code":"CWHLS3001","reasonCode":"Incompatible","detailCode":"PolicyPinMismatch","attemptId":"6bcd4955-371f-41ba-89a4-efaf483e644d","hasFreshCscEvidence":false,"compilation":"NotRun","verification":"NotRun","publication":"NotRun"}
+```
+
+### 2026-12-23 — R2 · policy refusal exit code and authority boundary confirmed
+
+The Release caller built with `--no-restore` and ran with `CW_LOCAL_RESUME_SCALAR=1`, `CW_LIVE_OBSERVE_AUTHORITY=1` and the ExtendedLocal policy against the Standard predecessor. The child exited 2 with the structured refusal. The authority SHA matched before workspace open, after open, at refusal, and after exit. Both capability files also matched their pre-launch SHA-256. This run establishes a refusal with no ledger change. It does not identify the source of the earlier changes during workspace opening.
+
+```json
+{"exitCode":2,"beforeOpen":"8836573F0ED3360ABE2B91DBD27B910B1ED5F3867F45D332BA5D2CDB15BC95C7","refusal":{"schema":"circuitweave.project-reuse-refusal/v1","status":"Refused","code":"CWHLS3001","reasonCode":"Incompatible","detailCode":"PolicyPinMismatch","attemptId":"b8b52651-2ffc-4447-9d32-b23d3c46cad5","hasFreshCscEvidence":false,"compilation":"NotRun","verification":"NotRun","publication":"NotRun","openedAuthoritySha":"8836573f0ed3360abe2b91dbd27b910b1ed5f3867f45d332ba5d2cdb15bc95c7","refusedAuthoritySha":"8836573f0ed3360abe2b91dbd27b910b1ed5f3867f45d332ba5d2cdb15bc95c7"}}
+```
+
+### 2026-12-23 — R2 · explicit fresh compile on incompatible policy, ExtendedLocal generation 27
+
+With `CW_LOCAL_RESUME_SCALAR=1` and `CW_LOCAL_RECOMPILE_ON_POLICY_MISMATCH=1`, HB handles only a typed policy mismatch at checkpoint selection by compiling fresh against the same captured attempt and resolved inputs. Other checkpoint failures still fail closed. Release caller built with `--no-restore` and used the pinned Core producer, ExtendedLocal policy and `CW_LIVE_COLLECT_BEFORE_ADMISSION=1`. The process exited 0 after CAS and Studio draft 1 acceptance. The scalar receipt reported `FreshWithoutCheckpoint` and no predecessor BIR file was staged. The ExtendedLocal capability digest matched the output and the Standard capability was unchanged. This covers the explicit full scalar rebuild after preflight. Finer stage-level reuse and a renewable store lease remain open.
+
+HEADs 079091004f375b80b7d15a2d4b3c190b6eadd8a7 / a39fcba45e50d20d861ff0785a2cab7b81e8f02b / 20809bc076316031a2e62d33b45d60d09edd3718
+
+```jsonl
+{"status":"CrossProjectIntegrated","writerReady":true,"integrated":true,"capabilitySha":"5960e8634323d459d60e79fb1a9f1b5978f79e5f916b7e997a33e76e71f3a5ea","invocation":"19e4d7e2-41c0-4866-96d7-5214d3f3c40d","attempt":"f193d5c1-4c10-4306-847c-b763e0710698","claim":"c50aa4e1-c17e-4fea-a49f-329ef5b1d0b6","commitSha":"936f0a558b8638df7eba50a190463b46342765685cbd7c3df8d79fbc9343076f","ledgerSha":"76f4472039d87a575b7d8e6d1ec39dc749f4d7bed1b1bd09b7188d4d8f390c21","generation":27,"workspaceSha":"3ae7aa4e2e44b956255950c7cbd86c7da1523d31384541cd35579da39c1936d4","appliedManifestSha":"69476553d7825c0ddb9f42118399d3ea0302b62ce25bc939e55d3313def17560","commitDocumentSha":"936f0a558b8638df7eba50a190463b46342765685cbd7c3df8d79fbc9343076f","commitLength":427,"accepted":true,"authority":"Local","publication":"Committed","reader":"applied-run/v2 draft 1"}
+{"checkpointUse":"FreshWithoutCheckpoint","compilationInvocationId":"acfb3675-872e-458d-9876-22e20e288182","verifiedPolicySha256":"ff5c67848dd9174526b49b58ea089f4d13de231bd6a256079f49322a1a0b8b8b","hwirArtifactSha256":"03ac609f5ff37a750c54375ad12191c2148da64af9d57803d74bcc044f171191"}
+{"policy":"ff5c67848dd9174526b49b58ea089f4d13de231bd6a256079f49322a1a0b8b8b","session":"a88ffd1cb19237f7be1ea6c92e16fcb9a59408e165208515818d48b0b45c7686","execution":"21155c5a289978f1e8d898f2a6782bc4948aa2674c054578a3d6f1ff44ee8bfa","result":"b55f8de9c7f4f5b0ebcc3782451802c17f3f4aa6ea83685f1e8b623a114803e8","manifest":"69476553d7825c0ddb9f42118399d3ea0302b62ce25bc939e55d3313def17560","commit":"936f0a558b8638df7eba50a190463b46342765685cbd7c3df8d79fbc9343076f"}
+```
+
+### 2026-12-23 — R2 · strict ExtendedLocal resume after the explicit policy rebuild, generation 28
+
+The existing Release caller and pinned Core producer ran with `CW_LOCAL_RESUME_SCALAR=1`, `CW_LOCAL_RECOMPILE_ON_POLICY_MISMATCH=0`, the same ExtendedLocal policy as generation 27 and `CW_LIVE_COLLECT_BEFORE_ADMISSION=1`. The process exited 0 after CAS and Studio draft 1 acceptance. The receipt reported `ResumedScalarBir`. BIR and canonical HWIR both matched the fresh generation 27 output byte for byte. All six raw documents, the outer manifest and published capability matched their pins. A renewable store lease and finer stage-level reuse remain open.
+
+HEADs 079091004f375b80b7d15a2d4b3c190b6eadd8a7 / a39fcba45e50d20d861ff0785a2cab7b81e8f02b / 20809bc076316031a2e62d33b45d60d09edd3718
+
+```jsonl
+{"status":"CrossProjectIntegrated","writerReady":true,"integrated":true,"capabilitySha":"1dfe9b10cc67bf00feeca61c3fa9675cff3ffbbc2371ed6e39eca2d60083bdfb","invocation":"62537867-7c5c-4039-909b-f4da6565552d","attempt":"74ebd36d-6ed3-4a00-9326-42c8e134ee32","claim":"3dbd94fd-79ed-4768-9992-aa10d9f5c0ae","commitSha":"b872d11fca0285d55a272d554a8636bc50ed69afcc54d722db92c79e60f67138","ledgerSha":"1a62e66b0f0d63a415d22a269b4c2d74d7b6ab93f848d602b436565b77314704","generation":28,"workspaceSha":"1cabce6950f5055e9c54ab651655c29db5a58a3c02b6f8598be643a6c2293ac0","appliedManifestSha":"0a2c437f3d0a1b684d455eb7fad11e165ddb861144e94ad90e3a5bfa5d936b8e","commitDocumentSha":"b872d11fca0285d55a272d554a8636bc50ed69afcc54d722db92c79e60f67138","commitLength":427,"accepted":true,"authority":"Local","publication":"Committed","reader":"applied-run/v2 draft 1"}
+{"checkpointUse":"ResumedScalarBir","compilationInvocationId":"012c7a4e-1e81-4b7c-98bc-7ec9c927bc8f","verifiedPolicySha256":"ff5c67848dd9174526b49b58ea089f4d13de231bd6a256079f49322a1a0b8b8b","hwirArtifactSha256":"03ac609f5ff37a750c54375ad12191c2148da64af9d57803d74bcc044f171191","behavioralBoundarySha256":"dbe7ef9be7f28191107e0011bcc667636282c186f77c108e89109b6557d6bf20"}
+{"policy":"ff5c67848dd9174526b49b58ea089f4d13de231bd6a256079f49322a1a0b8b8b","session":"8a58464583249464fc9d2aa0b28955c4d59b3e3e8a05c073a83430f0129e2b51","execution":"ddd469684e7bc6ab8377b84227b3a3b9d10b08cc9ee56e39d7676df141389545","result":"06fd1caec610096f37dd1ae807388974a21202981a4cdade0839082b580d7168","manifest":"0a2c437f3d0a1b684d455eb7fad11e165ddb861144e94ad90e3a5bfa5d936b8e","commit":"b872d11fca0285d55a272d554a8636bc50ed69afcc54d722db92c79e60f67138"}
+```
+
+### 2026-12-23 — R2 · retain the immediate checkpoint capture through collection
+
+HB sets the optional `CoreHlsLocalPublishedProject.ScalarCheckpointCaptureSha256` when committing a resumed scalar publication and treats it as an additional collection root. Ledger loading checks that the capture exists in the index, differs from the publication capture and has a predecessor manifest. Null fields are omitted for older receipts and fresh commits. Retention covers the immediate origin only, so successive resumes do not pin the full history. Release HB and live caller builds used `--no-restore`. ExtendedLocal resume from generation 28 committed generation 29 and Studio accepted draft 1 using the existing Core producer with `CW_LOCAL_RESUME_SCALAR=1` and `CW_LIVE_COLLECT_BEFORE_ADMISSION=1`. The output capability hash matched. This confirms CAS and reader interoperability for the new ledger field. Collection after the new commit and precompile renewable leases remain unverified.
+
+HEADs 079091004f375b80b7d15a2d4b3c190b6eadd8a7 / a39fcba45e50d20d861ff0785a2cab7b81e8f02b / 20809bc076316031a2e62d33b45d60d09edd3718
+
+```json
+{"status":"CrossProjectIntegrated","writerReady":true,"integrated":true,"capabilitySha":"4c25ccb3aad1f26b3802bd7b54f6b44f25218ecb93c9044b8a0ed6b931a598e8","invocation":"444eef95-3932-44ce-afad-a75776f1bae4","attempt":"f85d5f0d-c4b2-40b7-a5a3-c168088bdd87","claim":"d4622c8f-18ca-4d1c-bb6c-1b27820708ae","commitSha":"bafcb28dd10c89ba889fe1d6b2a0434edb5e18544f5a5bfb24608df8859e4ce6","ledgerSha":"00730f03a79ebab386fcdb29a932b52c9113685aa90f6516f61ad4c4b5b2a4bd","generation":29,"workspaceSha":"09e172959df8c4d4788d398e266dc1dd21ebcd0f456b04c4a546670bb14de73c","appliedManifestSha":"7a4a5a7f5b806775ea3a919a392dbf79c061aa9cf2309d47a01eb601d9a306c6","commitDocumentSha":"bafcb28dd10c89ba889fe1d6b2a0434edb5e18544f5a5bfb24608df8859e4ce6","commitLength":427,"accepted":true,"authority":"Local","publication":"Committed","reader":"applied-run/v2 draft 1"}
+```
+
+### 2026-12-23 — R2 · post-commit collection observation, generation 30
+
+A live ExtendedLocal resume committed generation 30 and Studio accepted draft 1. The next caller ran `CollectUnleasedCaptures` before an explicit Standard resume, which returned PolicyPinMismatch. The generation 30 capture and its generation 29 origin remained present, and their file hashes matched the content addresses. Generation 28 also remained present after the sweep, so immediate reclamation of the older origin remains unverified. The ExtendedLocal capability matched the generation 30 receipt after the refusal.
+
+```json
+{"commit":{"status":"CrossProjectIntegrated","writerReady":true,"integrated":true,"capabilitySha":"8dc771eea0f157a81c4f03d6face7788aea6649105ae620685db702db5016f92","invocation":"6be42206-9160-4759-a014-95bebbae5eb8","attempt":"f1fde894-c56b-4d56-9008-732e80bf625e","claim":"dbce2f13-0040-4c0d-9ede-98218a7435a5","commitSha":"c289b60c5c5922378aa32023791f1b564ee16b3023d9eccfc59eb8265dc808d8","ledgerSha":"2f9f792852fd4a7ac6898fe1d1e7a0e2497e2ae796d4d11adbb72c12c3be36c0","generation":30,"workspaceSha":"651a0d460fa3d6a260533dbaeb5aecca255f617e41a3ee1a7b9aba8ba1fd555f","appliedManifestSha":"b37b0062aa579456bb00df4ed7d9c188bd73ce284844ceee23e6905ec40ea7fd","commitDocumentSha":"c289b60c5c5922378aa32023791f1b564ee16b3023d9eccfc59eb8265dc808d8","commitLength":427,"accepted":true,"authority":"Local","publication":"Committed","reader":"applied-run/v2 draft 1"},"refusal":{"schema":"circuitweave.project-reuse-refusal/v1","status":"Refused","code":"CWHLS3001","reasonCode":"Incompatible","detailCode":"PolicyPinMismatch","attemptId":"46d22c8f-dc33-4906-b5ee-7a3fc34e9e16","hasFreshCscEvidence":false,"compilation":"NotRun","verification":"NotRun","publication":"NotRun","openedAuthoritySha":null,"refusedAuthoritySha":null},"retainedCaptures":[{"attempt":"f1fde894-c56b-4d56-9008-732e80bf625e","hash":"22c4feb40136ad3ff08cd801e4c1cc68c540638234b18dbe41c8c301751a8811","origin":"f85d5f0d-c4b2-40b7-a5a3-c168088bdd87"},{"attempt":"f85d5f0d-c4b2-40b7-a5a3-c168088bdd87","hash":"6d1956d096611a0c623fc8d553c91bc2c6d97b6c039d8308548c2a30d93e6198","origin":"74ebd36d-6ed3-4a00-9326-42c8e134ee32"},{"attempt":"74ebd36d-6ed3-4a00-9326-42c8e134ee32","hash":"cc070d3a8c1911242021e05fbbedd7f706ab85aa369e90000a3c507c1123bbfc","origin":"f193d5c1-4c10-4306-847c-b763e0710698"}]}
+```
+
+### 2026-12-23 — R2 · reclaim the previous checkpoint source after its lease expires
+
+A confirmed Host commit intentionally preserves its active lease row through the original deadline so exact receipt recovery can read the original ledger head. The follow-up live caller ran `CollectUnleasedCaptures` after the generation 28 deadline. The generation 28 capture disappeared, while the generation 30 capture and its direct generation 29 origin remained and matched their content addresses. The subsequent Standard resume returned `PolicyPinMismatch` with exit code 2 before publication. The generation 30 capability SHA was unchanged. This establishes that retaining the immediate checkpoint origin does not retain the entire chain once its other leases expire. A renewable lease before compilation remains open.
+
+```json
+{"collectionStartedUtc":"2026-12-23T15:48:29.4609721Z","oldLeaseDeadlineUtc":"2026-12-23T15:47:17.8628264Z","removedAttempt":"74ebd36d-6ed3-4a00-9326-42c8e134ee32","removedSha":"cc070d3a8c1911242021e05fbbedd7f706ab85aa369e90000a3c507c1123bbfc","retained":["6d1956d096611a0c623fc8d553c91bc2c6d97b6c039d8308548c2a30d93e6198","22c4feb40136ad3ff08cd801e4c1cc68c540638234b18dbe41c8c301751a8811"],"capabilitySha":"8DC771EEA0F157A81C4F03D6FACE7788AEA6649105AE620685DB702DB5016F92","refusal":{"schema":"circuitweave.project-reuse-refusal/v1","status":"Refused","code":"CWHLS3001","reasonCode":"Incompatible","detailCode":"PolicyPinMismatch","attemptId":"b741ac89-a933-43a6-9435-7c5416034dda","hasFreshCscEvidence":false,"compilation":"NotRun","verification":"NotRun","publication":"NotRun","openedAuthoritySha":null,"refusedAuthoritySha":null}}
+```
+
+### 2026-12-23 — R2 · pin resumed HWIR to the committed predecessor, generation 31
+
+HB reads the canonical HWIR SHA from the authenticated predecessor compilation, rechecks it after Core exits, and compares it with the independently pinned output artifact before admitting the result as verified resume. Release caller build with `--no-restore` succeeded. ExtendedLocal with `CW_LOCAL_RESUME_SCALAR=1` and `CW_LIVE_COLLECT_BEFORE_ADMISSION=1` used the existing pinned Core producer and committed generation 31, with Studio draft 1 acceptance and a matching capability file. A negative HWIR mismatch run and a renewable precompile lease remain open.
+
+HEADs 079091004f375b80b7d15a2d4b3c190b6eadd8a7 / a39fcba45e50d20d861ff0785a2cab7b81e8f02b / 20809bc076316031a2e62d33b45d60d09edd3718
+
+```jsonl
+{"status":"CrossProjectIntegrated","writerReady":true,"integrated":true,"capabilitySha":"03587eb1fc6b4f4c2fdf30d06777fc44b7f50cb4e138af72e490d80402980166","invocation":"f6a52149-62fa-4d28-bd9c-ce43aad8d5a7","attempt":"a5513172-7a89-4d03-896b-0e6ac1517605","claim":"67ea90d0-4512-4429-a1ab-3bd4e7c23e3e","commitSha":"b16004fbc0d9168f17535cfa7cccfd2ea2d979736e573a65c93af489e7f450ea","ledgerSha":"7eb63fb2f2f1f1b3938fde988a99259e494946944b10d54a2f837189435ef12b","generation":31,"workspaceSha":"9ea76a960c12b74e51c0c08a039cd537e40bc9a2fce06a27be55a0eb609f6808","appliedManifestSha":"22891b3265f99ae15066d52deb219bf5e0b8826b896eaf29eaa71ed6fd5ee192","commitDocumentSha":"b16004fbc0d9168f17535cfa7cccfd2ea2d979736e573a65c93af489e7f450ea","commitLength":427,"accepted":true,"authority":"Local","publication":"Committed","reader":"applied-run/v2 draft 1"}
+{"checkpointUse":"ResumedScalarBir","hwirArtifactSha256":"03ac609f5ff37a750c54375ad12191c2148da64af9d57803d74bcc044f171191","behavioralBoundarySha256":"dbe7ef9be7f28191107e0011bcc667636282c186f77c108e89109b6557d6bf20"}
+```
+
+### 2026-12-23 — R2 · companion pin compatibility, ExtendedLocal generation 32
+
+HB now verifies the exact companion SHA-256 from the authenticated predecessor against the fresh Core preflight at checkpoint selection and rechecks it after Core returns. The already-admitted reader uses the retained companion artifact pin for the same check. Release caller build with `--no-restore` succeeded. ExtendedLocal resume generation 32 exited 0 with Studio draft 1 acceptance. The preflight, retained result and raw companion agreed, and the published capability matched. Renewable lease before compilation remains open.
+
+HEADs 079091004f375b80b7d15a2d4b3c190b6eadd8a7 / a39fcba45e50d20d861ff0785a2cab7b81e8f02b / 20809bc076316031a2e62d33b45d60d09edd3718
+Companion SHA-256 54b4d6bb79145b7aa92107e4c37f8235f978c16236df384b61223a5d88f66c75
+
+```json
+{"status":"CrossProjectIntegrated","writerReady":true,"integrated":true,"capabilitySha":"e0c07e2397a6dc1b0128188a6077e72958634fa3154f65f261d2f89a9b0d9263","invocation":"a844e3e1-8af4-4e9f-ab90-342529caaf47","attempt":"bf60605d-c930-4f5c-a7c0-bf4c65d5a750","claim":"d600f820-f81e-43b4-b9a2-b9ad315c68fa","commitSha":"5b691b3f9c7ebbffa5a4a476b4b118a4f7a526b73ca5afceca1b75a9e62d35ca","ledgerSha":"515d75c2ff4d9899301b409a90c8e726f6af8495f34865ed0f9e39091d3da3ca","generation":32,"workspaceSha":"5b7a52dfacbef46b1f09cdd20709644cf955b359befa3ba9c4cfcf4cd44ec006","appliedManifestSha":"bc849689e0d0315488892c0e7a6e039a796a263a4683d9575daeec02175b7fe9","commitDocumentSha":"5b691b3f9c7ebbffa5a4a476b4b118a4f7a526b73ca5afceca1b75a9e62d35ca","commitLength":427,"accepted":true,"authority":"Local","publication":"Committed","reader":"applied-run/v2 draft 1"}
+```
+
+### R2 · typed refusal when a resumed output fails its pins
+
+HB reports `LocalScalarResumeRefusedException` with `ResultPinMismatch` if the returned stage does not prove the selected predecessor BIR and HWIR. The live caller emits `CWHLS3001` with compilation Refused and publication NotRun. The existing policy-specific exception retains its type and remains the only condition eligible for the explicit policy-recompile option. Release caller and HB build with `--no-restore` succeeded. The negative output mismatch case has build evidence only. The latest accepted live run remains generation 32.
+
+### 2026-12-23 — R2 · retain a verified capture handle across resumed execution
+
+HB opens and hashes a read-only handle to the exact predecessor capture while the path and authority are pinned. The Host holds it through Core execution and releases it with the other attempt inputs. Delete sharing permits GC to unlink an obsolete file, and the original revision still must verify after Core returns. Release build with `--no-restore` succeeded. ExtendedLocal resume generation 33 with `CW_LOCAL_RESUME_SCALAR=1` and `CW_LIVE_COLLECT_BEFORE_ADMISSION=1` used the pinned Core producer and completed CAS and Studio draft 1 acceptance. The capability hash matched the output. This is a file handle with Host lifetime. Independent renewable store lease and concurrent collection overlap remain open.
+
+HEADs 079091004f375b80b7d15a2d4b3c190b6eadd8a7 / a39fcba45e50d20d861ff0785a2cab7b81e8f02b / 20809bc076316031a2e62d33b45d60d09edd3718
+
+```json
+{"status":"CrossProjectIntegrated","writerReady":true,"integrated":true,"capabilitySha":"73d25eed87c1d52fc676eb320b1f4f3936881b97a191b2dff8168e290f497a1c","invocation":"520a2d04-b084-4c6c-8785-29438f276b70","attempt":"5704ffe7-3461-4258-ba82-2fc60a44905c","claim":"a683854c-8589-43f7-8423-574ab7cd696e","commitSha":"f181fe3c3aadf07f825aa893a14ee7e508cd1de008dd0eec71dee6fb55361fcb","ledgerSha":"5317681623cce69abf0a167c9321e6497cd84a600113e8fa81da85798741e0e5","generation":33,"workspaceSha":"c39080f805d6c0eb0fcadbda8d6338ee9d601b5fdf67bdc11603d38a4d91e615","appliedManifestSha":"6d9e0221522e4207866a36b43033e286aedab78d74f2fef06b823ca1d9a0b02c","commitDocumentSha":"f181fe3c3aadf07f825aa893a14ee7e508cd1de008dd0eec71dee6fb55361fcb","commitLength":427,"accepted":true,"authority":"Local","publication":"Committed","reader":"applied-run/v2 draft 1"}
+```
+
+### 2026-12-23 — R2 · read back the retained predecessor handle after compilation
+
+HB now hashes the same open predecessor capture after Core exits, with the live Host cancellation token, before rechecking the authority and staged compilation. A changed held capture produces a typed ResultPinMismatch. Release caller and HB build with `--no-restore` succeeded. The pinned producer resumed ExtendedLocal at generation 34 with `CW_LOCAL_RESUME_SCALAR=1` and `CW_LIVE_COLLECT_BEFORE_ADMISSION=1`, completed CAS and Studio draft 1 acceptance, and published a matching capability file. Concurrent collection and a renewable store lease remain open.
+
+HEADs 079091004f375b80b7d15a2d4b3c190b6eadd8a7 / a39fcba45e50d20d861ff0785a2cab7b81e8f02b / 20809bc076316031a2e62d33b45d60d09edd3718
+
+```json
+{"status":"CrossProjectIntegrated","writerReady":true,"integrated":true,"capabilitySha":"ab5d7cd1e7bbfaad2211a210a5df213764c424d226b015dc4290532490721eec","invocation":"21120e85-d539-4323-a5d6-b46f7e727721","attempt":"cb3b1c53-03f0-4b26-b80c-e1019ab62d77","claim":"1ddc23cd-751a-4586-8d3b-d11b43e923c0","commitSha":"b563077010d33658c7a3a6f56b69f1e6544b694635f8bca58c09ff3b5c7a7298","ledgerSha":"feda8914f115102f3ff4713f3e5fe334a996e795a9d6da3cbe38816b65e06534","generation":34,"workspaceSha":"f9fc31a7f7b7126c791f2395374e0ae7f6e50fd08cb1ae2d6341950055273893","appliedManifestSha":"7a8f814863448dd31eeb3862169764e4d9a05aca1461c35679acb68f6b1cdbcb","commitDocumentSha":"b563077010d33658c7a3a6f56b69f1e6544b694635f8bca58c09ff3b5c7a7298","commitLength":427,"accepted":true,"authority":"Local","publication":"Committed","reader":"applied-run/v2 draft 1"}
+```
+
+### 2026-12-23 — R2 · separate-process GC while the Host holds the resume capture
+
+The live caller now exposes `CW_LIVE_COLLECT_ONLY=1` for an existing Local authority. Release caller build with `--no-restore` succeeded. An initial collection stabilized the store. A second collector process launched after the pinned predecessor BIR appeared in the new attempt directory and completed before Core wrote the scalar result. The ExtendedLocal attempt consumed the checkpoint and passed CAS and Studio draft 1 at generation 35. The capability hash matched the output. This verifies GC overlap during the predecessor input-handle lifetime on a stable head. A distinct renewable store lease remains open.
+
+```json
+{"collectionStartedUtc":"2026-12-23T15:55:19.7528405Z","collectionCompletedUtc":"2026-12-23T18:55:20.0552254+03:00","scalarResultCreatedUtc":"2026-12-23T15:55:22.4141104Z","commit":{"status":"CrossProjectIntegrated","writerReady":true,"integrated":true,"capabilitySha":"5f7f630b13862c42bc3564e1a68d03e4eaa9c4668cdcfe197f8cc17e10e37067","invocation":"ca4b15d4-54c7-43df-be7e-033f2573d82c","attempt":"50ffe3fa-ef27-40b8-a71b-f2743d00bef3","claim":"a2b4d6e9-38d8-45f8-abc4-25afbf7d8bae","commitSha":"5504d7dcf86144652ada9de396f3d1bd26f989c220762dd4a37994ee2b73f815","ledgerSha":"a3010529653d32a589f4d216b0091a4a876b23efec0aef20510eb51b38e933ca","generation":35,"workspaceSha":"c9e11d840ebac58012d584660a46dee51e89379e3f0d2c0533fd25b4a32ad59e","appliedManifestSha":"f2e24440a9561d76ffb3cf1e9a11074effa958e0e1f5817a963be08736025312","commitDocumentSha":"5504d7dcf86144652ada9de396f3d1bd26f989c220762dd4a37994ee2b73f815","commitLength":427,"accepted":true,"authority":"Local","publication":"Committed","reader":"applied-run/v2 draft 1"}}
+```
+
+### 2026-12-23 — U2 · typed consumer call at the workspace owner commit boundary
+
+The Studio adapter owns the call to `IAcceptedPublicationConsumer.Accept` after the workspace owner invokes the supplied commit action. That action revalidates the original Host lease and deadline and consumes the claim once. This replaces the old workspace callback behavior where the owner had to call the consumer itself. Release caller build with `--no-restore` succeeded. ExtendedLocal resume generation 36 completed CAS and draft 1 acceptance and published the recorded capability. This exercises the live caller as workspace owner. The Hardware Import UIv2 state transition remains open.
+
+HEADs 079091004f375b80b7d15a2d4b3c190b6eadd8a7 / a39fcba45e50d20d861ff0785a2cab7b81e8f02b / 20809bc076316031a2e62d33b45d60d09edd3718
+
+```json
+{"status":"CrossProjectIntegrated","writerReady":true,"integrated":true,"capabilitySha":"eedc5b3ec4d59f719554847dae365ed5f290e770563a57dcacad518e6400ef98","invocation":"3dca399c-b39f-4a6f-82df-4b4fba944e89","attempt":"a9743769-72e2-44b1-a356-340846410385","claim":"472757c9-4c88-435e-95b7-f689db5ae2a8","commitSha":"55ca9b56b677dccd51b0817dbe25f64f32c6d5ae2c99d816fb40c6b4686c9f1c","ledgerSha":"36e62a47eefaad5ad699d1d76d61a6dca70848dbdaeddba79dcda7aa2ec4a318","generation":36,"workspaceSha":"a84ae1044af90b9fd44b15bc5e4fd38eafa74a0e7c8d40a7fd65876907e47fdd","appliedManifestSha":"a7f16921f28922e989e61f07ddc497c4c99f85057483fea6554e912f52125966","commitDocumentSha":"55ca9b56b677dccd51b0817dbe25f64f32c6d5ae2c99d816fb40c6b4686c9f1c","commitLength":427,"accepted":true,"authority":"Local","publication":"Committed","reader":"applied-run/v2 draft 1"}
+```
+
+### 2026-12-23 — U2 · bind the workspace commit action to callback lifetime
+
+Studio closes the commit action under a gate when the workspace callback ends, including failure or cancellation. A deferred action after the callback returns is refused as DeliveryUnavailable. An in-progress synchronous acceptance completes before the adapter drops the held workspace. Release build with `--no-restore` succeeded. ExtendedLocal live caller generation 37 completed CAS and draft 1 acceptance and published the matching capability. A direct late-action refusal and the UIv2 Hardware Import state switch remain unverified.
+
+HEADs 079091004f375b80b7d15a2d4b3c190b6eadd8a7 / a39fcba45e50d20d861ff0785a2cab7b81e8f02b / 20809bc076316031a2e62d33b45d60d09edd3718
+
+```json
+{"status":"CrossProjectIntegrated","writerReady":true,"integrated":true,"capabilitySha":"e3c32cba36d1c92436e95e9011f2fe3f44d3501d705669cae5bb232011249a47","invocation":"c33eb6f4-830c-4f8e-aeb6-db40da3e25df","attempt":"21c3dc58-86f3-47c4-95e8-26fd21c39e0a","claim":"ab0c12ff-2aab-430e-938d-ef1dc0d1dbf3","commitSha":"e4fb00e29241cf13918501e0199cd3dd8f15184da3368f7bc4a61c217a6ed654","ledgerSha":"e1d9c055748244cf211a36b35b9b08917ab9be428155f20d91438645894de5b5","generation":37,"workspaceSha":"961f53df648eb782a20269a893309c192685c7403c630f75947fcb83a0e2541b","appliedManifestSha":"689c044b43a7bdca7601da4eedf0b300423e9e04a3b8ff6a18c84049294341a5","commitDocumentSha":"e4fb00e29241cf13918501e0199cd3dd8f15184da3368f7bc4a61c217a6ed654","commitLength":427,"accepted":true,"authority":"Local","publication":"Committed","reader":"applied-run/v2 draft 1"}
+```
+
+### 2026-12-23 — U2/U3 · deferred workspace action refused after delivery closure
+
+Release caller built with `--no-restore` and ran ExtendedLocal resume with `CW_LIVE_DEFER_WORKSPACE_COMMIT=1`. The workspace callback returned without consuming its claim. The adapter refused that result as ConsumerRejected. When the live caller invoked the saved action after the adapter returned, it received DeliveryUnavailable and the typed consumer was never invoked. The Host reconciled the original durable generation 38 from its recovery pin with zero additional CAS operations. The ExtendedLocal capability retained generation 37 SHA-256 `e3c32cba36d1c92436e95e9011f2fe3f44d3501d705669cae5bb232011249a47`. Hardware Import UIv2 state switching remains open.
+
+```json
+{"status":"DeferredCommitRefusedAndRecovered","invocation":"a52abfc8-9c86-46e8-9179-3d33266d4e74","attempt":"d118e496-f47d-43ac-86aa-41edc02e3c5b","claim":"389a3323-2746-4a45-a911-1012f0f0ff67","AppliedRunManifestSha256":"29e3e685c7a378f3beaf8136dddfc1a4b53400b9a53eef86e3e9761a510c2bc4","WorkspaceManifestSha256":"f87662f56855ce4642f4129db09353784cb85c256fafc14bc7a0208f3f239288","LedgerSha256":"0a5723b02ba51fe1142957da15afd4739b80379803136716bb9bfe64655f2cbf","AuthorityGeneration":null,"publicationGeneration":38,"casRepeats":0,"readerAcceptedBeforeAckLoss":false}
+```
+
+### 2026-12-23 — U2 · bind provisioned Local Host delivery to the Hardware Import ticket
+
+UIv2 `Program.RunWithLocalHost` accepts a trusted deployment callback. Hardware Import can request the supplied route for an explicitly approved Engineering Standard or ExtendedLocal .csproj. The root dispatches the held workspace and accepted reader model onto the UI owner, checks requested mode and profile and uses the original producer ticket and accepted revision in `DeliverAsync`. The workspace commit guard invokes the adapter action before publishing the replacement. The ordinary startup still uses the typed unavailable route when no deployment supplies a Host.
+
+`dotnet build src/CircuitWeave.Studio.UIv2/CircuitWeave.Studio.UIv2.csproj -c Release --no-restore -p:Platform=x64` completed with 161 warnings and zero errors. Studio local changes are in Program, StudioRoot and HardwareSourceExportDialog. Provisioning a concrete Host callback at deployment startup and observing a live UI state switch remain open. The generation 38 deferred delivery recovery is separate and emitted no new capability.
+
+Studio base HEAD 20809bc076316031a2e62d33b45d60d09edd3718
+
+### 2026-12-23 — U2 · commit typed Local policy with the UIv2 workspace
+
+`AcceptedWorkspaceState.TryAccept` binds the immutable `StudioAppliedRunV2` result to the loader-admitted outer manifest and commits it with the workspace, bindings and document revision. Root selection and ordinary document or binding updates preserve the value for the same accepted publication. The status bar uses the typed Local mode, profile and authority while that admission is current. The UIv2 Release x64 build with `--no-restore` succeeded with 161 warnings and zero errors. Local changes are in AcceptedWorkspaceState and StudioRoot. Deployment provisioning and a live Hardware Import state switch remain unverified.
+
+Studio base HEAD 20809bc076316031a2e62d33b45d60d09edd3718
+
+### 2026-12-23 — U2 · provision the actual Local Host caller in the UIv2 build
+
+The live caller now exposes an awaitable Local operation with the owning workspace callback and cancellation token. It checks the selected project, Engineering mode and provisioned policy, and runs its existing HB publication route. UIv2 startup binds that route when built with `LocalImportHostAssembly` and `LocalImportHostAssemblySha256`. The specific provisioned project is still the existing emu8080.Core capture. Release net11.0 caller and Release x64 UIv2 builds used `--no-restore` and succeeded. UIv2 output matched the caller assembly, HB SDK and the four CscLaunchProbe distribution files by raw SHA-256. The ordinary startup without the build pin retains its previous route. The provisioned executable is built. A live Hardware Import state switch remains unverified.
+
+Studio base HEAD 20809bc076316031a2e62d33b45d60d09edd3718
+Caller SHA-256 719195ea75a1eafdb128999433267dd524762fc548c02a426fa1d511013254a8
+
+### 2026-12-23 — U2 · live Hardware Import reached the Local Host
+
+The provisioned UIv2 Release x64 executable opened the checked emu8080.Core project through Hardware Import. Engineering and ExtendedLocal were selected and the Local run explicitly approved. HB launched attempt `34c7454e-4197-4770-ab96-13717847ac0f`. The UI displayed “Local diagnostic reader refused the capture or left descendants running.” No scalar result, CAS receipt or UI workspace was produced, and the published ExtendedLocal capability still matched generation 37. The exact diagnostic reader also needs identification from the next run. HB now gives diagnostic readers explicit output pipes and reports the assembly name and exit code. The Release caller/HB build with `--no-restore` succeeded. The rebuilt HB must be provisioned into UIv2 for a new live attempt.
+
+### 2026-12-23 — U2 · UIv2 diagnostic process exits successfully before its job reports empty
+
+The provisioned UIv2 Release x64 build with `--no-restore` succeeded and its HB/caller digests and probe files matched the source deployment. A fresh Hardware Import of emu8080.Core with Engineering ExtendedLocal entered live Host attempt `0e8401e7-89c9-4568-9fa8-2bf9f6de5763`. The UI reported that CircuitWeave.Cli.dll exited 0 but the diagnostic job was still nonempty. No publication or UI admission occurred and the ExtendedLocal capability stayed at generation 37. HB now distinguishes nonzero reader exit from a nonempty job and allows up to 500 ms for job accounting to settle with the live cancellation token. Acceptance still requires an empty job and a live scope. The HB/caller Release build with `--no-restore` succeeded. The new drain behavior needs another provisioned UIv2 attempt.
+
+### 2026-12-23 — U2 · package the trace reader dependency closure for UIv2
+
+The live Engineering ExtendedLocal import `e606cbcd-ae66-4e7a-a254-9677d6364fab` passed the earlier diagnostic job boundary and completed MSBuild with zero errors. UIv2 then reported `CscLaunchProbe.dll` exit -532462766. Replaying the same trace projection with the packaged assembly identified FileNotFoundException for Microsoft.Diagnostics.Tracing.TraceEvent 3.0.2. The provisioned UIv2 project now copies TraceEvent, FastSerialization and Dia2Lib from the caller release directory. HB also launches diagnostic readers with CreateNoWindow and retains up to 8192 stderr bytes in the attempt-private capture on reader failure after job drain. Release caller and provisioned UIv2 x64 builds with `--no-restore` succeeded. The three copied binary hashes matched the caller directory. Trace projection from the rebuilt UIv2 output succeeded on the original failed attempt trace, producing SHA-256 `4cc6d4ec8edeec93de77b44360dcd0e8021b79b2ca4d0ab0dbf0e4ebd15295e8`. The failed live attempt produced no CAS or Workspace switch and kept ExtendedLocal capability generation 37. The rebuilt deployment is in CW-S2/uiv2-reader-closure and still needs a full live import.
+
+### 2026-12-23 — U2 · align UI manifest comparison with loader digest format
+
+The provisioned UIv2 Hardware Import for Engineering ExtendedLocal reached the Studio workspace-owner callback for attempt `01b4016b-87c3-48d2-aaeb-aa5c0430cd8d`. The held workspace was loaded and the adapter reported ConsumerRejected while the UI still showed No publication. No successor capability was emitted. Source inspection established that StudioWorkspaceLoader computes uppercase SHA-256 text while the Host draft supplies lowercase. The trusted workspace guard, accepted state binding and same-project predecessor guard now compare manifest SHA text with OrdinalIgnoreCase, matching Integration admission. Release x64 with the pinned caller build arguments and `--no-restore` succeeded in CW-S2/uiv2-manifest-case. The full UI switch with the corrected build is unverified.
+
+```json
+{"status":"StudioWorkspaceInspected","attempt":"01b4016b-87c3-48d2-aaeb-aa5c0430cd8d","workspaceSha":"470f482b51d72e4d3812c8ef122e4c371575fa457590770a5d8befdadd979dfd"}
+```
+
+### 2026-12-23 — U2 · Hardware Import switched the active UIv2 workspace on Local generation 40
+
+The provisioned UIv2 Release x64 build in CW-S2/uiv2-manifest-case was built with `dotnet build -c Release --no-restore -p:Platform=x64` and the caller path and SHA via `LocalImportHostAssembly` and `LocalImportHostAssemblySha256`. The app ran with the existing Local authority and pinned Core producer, `CW_LOCAL_RESUME_SCALAR=1`, the pinned ExtendedLocal policy and `CW_LIVE_COLLECT_BEFORE_ADMISSION=1`. Hardware Import selected emu8080.Core, Engineering, Extended Local and explicitly invoked Run. The original Host attempt used ResumedScalarBir and committed generation 40. Studio accepted the six draft 1 documents through the UI workspace callback under the original import ticket. The actual UI changed from No publication to the scalar candidate HWIR view and showed Engineering · ExtendedLocal · Local. The capability was published after acknowledgement with WriterReady and Integrated. All six raw document hashes, outer manifest and capability matched on disk. This confirms the live UIv2 switch for this provisioned deployment and profile. R2 renewable store lease and other remaining RepairPlan work are separate.
+
+HEADs 079091004f375b80b7d15a2d4b3c190b6eadd8a7 / a39fcba45e50d20d861ff0785a2cab7b81e8f02b / 20809bc076316031a2e62d33b45d60d09edd3718
+
+```jsonl
+{"status":"CrossProjectIntegrated","writerReady":true,"integrated":true,"capabilitySha":"e1d8b81731f083a12361b0dae739471cc9652ce4d8334d4e61e223bac7dbf7ea","invocation":"761abe75-af9b-4a7a-a1c6-1b9230ea9d44","attempt":"9096a4af-85c3-473a-8a03-ac023e293a96","claim":"8db0bb63-f898-4a62-aba1-295f83a3c2cb","commitSha":"866971d4955d6f93a1a8b782f091a7063abe80dd56b91e235dc97e35c2efa99d","ledgerSha":"0f8824f09fa374440b65df5ed8d629bdf19e3784fb4b9aad74da6ccb28c93ce0","generation":40,"workspaceSha":"86e8e9f1e78690fb1973c951ebe80da103b1330384110fb06ccdf08da103edd4","appliedManifestSha":"7da66d51857b008b7b8c0266d08d637dd3331a5473613aa7bff431080bdf1c9d","commitDocumentSha":"866971d4955d6f93a1a8b782f091a7063abe80dd56b91e235dc97e35c2efa99d","commitLength":427,"accepted":true,"authority":"Local","publication":"Committed","reader":"applied-run/v2 draft 1"}
+{"policy":"ff5c67848dd9174526b49b58ea089f4d13de231bd6a256079f49322a1a0b8b8b","session":"a5615b9958b192a4d6480c639d54e0f9119cb61f33ed45f7b7a08e1448571daa","execution":"10aef15358157294739790e31a446fd9ca482120a49d3adcbfb304c86bd2f4de","result":"2e92c5f8d6ae78733dfac1a880f405805b6104a7c76a4564e8a0a651a5df961c","manifest":"7da66d51857b008b7b8c0266d08d637dd3331a5473613aa7bff431080bdf1c9d","commit":"866971d4955d6f93a1a8b782f091a7063abe80dd56b91e235dc97e35c2efa99d"}
+```
+
+### 2026-12-23 — SEM1 · compare fresh Standard and ExtendedLocal against the accepted UIv2 resume
+
+A read-only audit compared generation 23 fresh Standard, generation 27 fresh ExtendedLocal after a policy mismatch, and generation 40 ExtendedLocal BIR resume accepted by Hardware Import. PowerShell decoded the snapshot rows and verified raw byte lengths and SHA-256 values before comparing ordered input vectors. The generated MSBuild editorconfig raw hash differed across attempts. Replacing only the exact attempt directory made its text identical. All other ordered input hashes matched. Semantic snapshot, symbol, profile, companion and validator pins matched. Canonical scalar BIR, HWIR, companion and design-index files matched byte for byte while the Standard and ExtendedLocal policy hashes differed. This evidence covers scalar lowering for the existing emu8080.Core cohort. Production memory/alias/CFG coverage remains open.
+
+```json
+{"attempts":["2bb15864-4b30-4f83-ad28-60c9be62150f","f193d5c1-4c10-4306-847c-b763e0710698","9096a4af-85c3-473a-8a03-ac023e293a96"],"policyPins":["790fe82673414413de560b56eff5026a3437d366b866a930b9cdb991a17da7a4","ff5c67848dd9174526b49b58ea089f4d13de231bd6a256079f49322a1a0b8b8b","ff5c67848dd9174526b49b58ea089f4d13de231bd6a256079f49322a1a0b8b8b"],"orderedInputs":{"sources":9,"metadataReferences":176,"analyzers":10,"additionalFiles":0,"analyzerConfigs":2,"embeddedFiles":0,"generatedFiles":0},"semanticSnapshot":"840c1a391060e5892428bcc8a76bb55cedb206a34c5cb88bce7910abaa65a478","artifacts":{".scalar-bir.json":"dbe7ef9be7f28191107e0011bcc667636282c186f77c108e89109b6557d6bf20",".hwir.json":"03ac609f5ff37a750c54375ad12191c2148da64af9d57803d74bcc044f171191",".companion.json":"54b4d6bb79145b7aa92107e4c37f8235f978c16236df384b61223a5d88f66c75",".design-index.json":"c90dda2756a2ccc2d4fe96d73c3581365000f9ac9be4a8eaefa1263a9606bac5"}}
+```
+
+### 2026-12-23 — SEM2 · negotiate memory BIR snapshot v2 explicitly
+
+Core CLI now selects the required frontend input pin only for `--memory-bir-format snapshot-bound-v2`. That selection binds a new semantic stage key and rejects reuse of a prepared v1 checkpoint. Existing Studio probes and snapshot-bound-v1 clients continue to get the original v1 envelope and key. The v2 capability probe reports the new format and envelope independently. Release Core CLI `dotnet build --no-restore` succeeded in a separate output directory. Both capability queries exited 0 and returned their matching schemas. Studio ToolProviders now probes v2 first and falls back to v1 when the pinned Core lacks v2. A v2 production archive/replay still requires live evidence.
+
+Core base HEAD 079091004f375b80b7d15a2d4b3c190b6eadd8a7
+CLI DLL SHA-256 97a38d91f9803a6c1e503c396bef007c2daf51a879e933ef31d0d37bef75af8b
+
+### 2026-12-23 — SEM2 · Studio reads bounded memory snapshot v2 envelopes
+
+ToolProviders now uses one envelope reader for retained RAM checkpoints, writeback mapping and port provenance. It checks the v2 frontend input SHA-256 field and exact envelope shape before unwrapping. The retained stage reader still compares the semantic snapshot with the independent expected pin. Core owns the semantic comparison against the live frontend inputs during replay. Studio Release ToolProviders build with `--no-restore` succeeded with zero warnings and errors. The Studio producer still negotiates v1, and live v2 delivery and replay remain open.
+
+Studio base HEAD 20809bc076316031a2e62d33b45d60d09edd3718
+
+### 2026-12-23 — SEM2 · ToolProviders negotiates memory BIR v2 with v1 fallback
+
+Studio now probes `memory-bir-snapshot-v2` first when a retained RAM snapshot is requested, validates the advertised schema, format and envelope, and selects `snapshot-bound-v2`. If the pinned Core only advertises v1, it falls back to the existing v1 contract. ToolProviders Release build with `--no-restore` succeeded with one warning and zero errors. The capability negotiation is implemented, but a producer-backed memory BIR v2 archive/replay and live Studio delivery remain NotRun.
+
+Studio base HEAD 20809bc076316031a2e62d33b45d60d09edd3718

@@ -721,11 +721,13 @@ public sealed partial class CSharpHlsCompileService
             string? stagePath = optional.GetValueOrDefault("--stage-store");
             string? stageResume = optional.GetValueOrDefault("--resume-stage");
             string? memoryBirFormat = optional.GetValueOrDefault("--memory-bir-format");
-            if (includePortLineage && (memoryBirFormat != CSharpHlsProduceCommand.SnapshotBoundMemoryBirFormat ||
+            bool boundMemoryBir = memoryBirFormat is CSharpHlsProduceCommand.SnapshotBoundMemoryBirFormat or
+                CSharpHlsProduceCommand.FrontendPinnedMemoryBirFormat;
+            if (includePortLineage && (!boundMemoryBir ||
                 !Digest(stageResume)))
                 return new(CompilerOutcome.Refused, "RAM port lineage requires a pinned, snapshot-bound BIR checkpoint.", true);
             if (memoryBirFormat is not null &&
-                (memoryBirFormat != CSharpHlsProduceCommand.SnapshotBoundMemoryBirFormat || !pinnedRam || stagePath is null))
+                (!boundMemoryBir || !pinnedRam || stagePath is null))
                 throw new InvalidDataException("Snapshot-bound memory BIR requires an admitted RAM input and a private stage store.");
             if (stagePath is not null && schedule is null && parsed.RamTransition is null ||
                 stageResume is not null && (stagePath is null || compare || resume is not null ||
@@ -771,6 +773,7 @@ public sealed partial class CSharpHlsCompileService
                         ? HardwareMemoryAliasing.Disjoint : HardwareMemoryAliasing.Unspecified, toolchain)
                 {
                     SemanticSnapshotSha256 = memoryBirFormat is null ? null : parsed.SnapshotDigest!,
+                    RequireFrontendInputPin = memoryBirFormat == CSharpHlsProduceCommand.FrontendPinnedMemoryBirFormat,
                     Receivers = ram.Receivers is null ? default : [.. ram.Receivers]
                 };
                 if (ram.Receivers is not null && checkpointStore is null)

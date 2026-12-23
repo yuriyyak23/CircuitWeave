@@ -121,3 +121,34 @@ A read-only audit of the generation 11 ExtendedLocal authority located the captu
 ```json
 {"attemptId":"2751833f-d0ee-4425-b31d-1e3b13337d8d","captureSha256":"62f350515d5c0b2d7a3307974a1d33e46b86472e2d289b7dbbfeaebb1a0063f7","captureBytes":44966968,"checkpointSha256":"dbe7ef9be7f28191107e0011bcc667636282c186f77c108e89109b6557d6bf20","checkpointBytes":3173,"semanticSnapshotSha256":"840c1a391060e5892428bcc8a76bb55cedb206a34c5cb88bce7910abaa65a478","symbolDigest":"a11bb1e74d167797b293019d95713c14e11f0b98397926f11881defe6cc59fab","expectedHwirSha256":"03ac609f5ff37a750c54375ad12191c2148da64af9d57803d74bcc044f171191","publicationGeneration":11}
 ```
+
+### 2026-12-23 — SEM1 · compare fresh Standard and ExtendedLocal against the accepted UIv2 resume
+
+A read-only audit compared generation 23 fresh Standard, generation 27 fresh ExtendedLocal after a policy mismatch, and generation 40 ExtendedLocal BIR resume accepted by Hardware Import. PowerShell decoded the snapshot rows and verified raw byte lengths and SHA-256 values before comparing ordered input vectors. The generated MSBuild editorconfig raw hash differed across attempts. Replacing only the exact attempt directory made its text identical. All other ordered input hashes matched. Semantic snapshot, symbol, profile, companion and validator pins matched. Canonical scalar BIR, HWIR, companion and design-index files matched byte for byte while the Standard and ExtendedLocal policy hashes differed. This evidence covers scalar lowering for the existing emu8080.Core cohort. Production memory/alias/CFG coverage remains open.
+
+```json
+{"attempts":["2bb15864-4b30-4f83-ad28-60c9be62150f","f193d5c1-4c10-4306-847c-b763e0710698","9096a4af-85c3-473a-8a03-ac023e293a96"],"policyPins":["790fe82673414413de560b56eff5026a3437d366b866a930b9cdb991a17da7a4","ff5c67848dd9174526b49b58ea089f4d13de231bd6a256079f49322a1a0b8b8b","ff5c67848dd9174526b49b58ea089f4d13de231bd6a256079f49322a1a0b8b8b"],"orderedInputs":{"sources":9,"metadataReferences":176,"analyzers":10,"additionalFiles":0,"analyzerConfigs":2,"embeddedFiles":0,"generatedFiles":0},"semanticSnapshot":"840c1a391060e5892428bcc8a76bb55cedb206a34c5cb88bce7910abaa65a478","artifacts":{".scalar-bir.json":"dbe7ef9be7f28191107e0011bcc667636282c186f77c108e89109b6557d6bf20",".hwir.json":"03ac609f5ff37a750c54375ad12191c2148da64af9d57803d74bcc044f171191",".companion.json":"54b4d6bb79145b7aa92107e4c37f8235f978c16236df384b61223a5d88f66c75",".design-index.json":"c90dda2756a2ccc2d4fe96d73c3581365000f9ac9be4a8eaefa1263a9606bac5"}}
+```
+
+### 2026-12-23 — SEM2 · bind new memory BIR envelopes to ordered frontend inputs
+
+New snapshot-bound memory BIR envelopes use `circuitweave.memory-bir-snapshot/v2`. Before boundary decoding the reader compares the admitted semantic snapshot and the required frontend input digest against the current pinned Roslyn inputs and toolchain. The frontend digest uses the established ordered source/metadata and project configuration identity. V1 and unbound checkpoints keep their existing read rules. This change covers the frontend persistence contract, with Release build `--no-restore` succeeded. Production memory archive/replay with the new envelope remains NotRun.
+
+### 2026-12-23 — SEM2 · negotiate memory BIR snapshot v2 explicitly
+
+Core CLI now selects the required frontend input pin only for `--memory-bir-format snapshot-bound-v2`. That selection binds a new semantic stage key and rejects reuse of a prepared v1 checkpoint. Existing Studio probes and snapshot-bound-v1 clients continue to get the original v1 envelope and key. The v2 capability probe reports the new format and envelope independently. Release Core CLI `dotnet build --no-restore` succeeded in a separate output directory. Both capability queries exited 0 and returned their matching schemas. Studio ToolProviders now probes v2 first and falls back to v1 when the pinned Core lacks v2. A v2 production archive/replay still requires live evidence.
+
+Core base HEAD 079091004f375b80b7d15a2d4b3c190b6eadd8a7
+CLI DLL SHA-256 97a38d91f9803a6c1e503c396bef007c2daf51a879e933ef31d0d37bef75af8b
+
+### 2026-12-23 — SEM2 · Studio reads bounded memory snapshot v2 envelopes
+
+ToolProviders now uses one envelope reader for retained RAM checkpoints, writeback mapping and port provenance. It checks the v2 frontend input SHA-256 field and exact envelope shape before unwrapping. The retained stage reader still compares the semantic snapshot with the independent expected pin. Core owns the semantic comparison against the live frontend inputs during replay. Studio Release ToolProviders build with `--no-restore` succeeded with zero warnings and errors. The Studio producer still negotiates v1, and live v2 delivery and replay remain open.
+
+Studio base HEAD 20809bc076316031a2e62d33b45d60d09edd3718
+
+### 2026-12-23 — SEM2 · ToolProviders negotiates memory BIR v2 with v1 fallback
+
+Studio now probes `memory-bir-snapshot-v2` first when a retained RAM snapshot is requested, validates the advertised schema, format and envelope, and selects `snapshot-bound-v2`. If the pinned Core only advertises v1, it falls back to the existing v1 contract. ToolProviders Release build with `--no-restore` succeeded with one warning and zero errors. The capability negotiation is implemented, but a producer-backed memory BIR v2 archive/replay and live Studio delivery remain NotRun.
+
+Studio base HEAD 20809bc076316031a2e62d33b45d60d09edd3718

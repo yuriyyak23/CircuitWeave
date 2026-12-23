@@ -135,7 +135,8 @@ internal static class CSharpHlsLocalRequestFactory
     }
 
     internal static int Bind(string manifestPath, string manifestSha256, string snapshotPath,
-        string contextPath, string contextSha256, string outputPath, bool compile = false, bool prepareScalar = false)
+        string contextPath, string contextSha256, string outputPath, bool compile = false, bool prepareScalar = false,
+        (string Path, string Sha256, string SemanticInputsSha256)? checkpoint = null)
     {
         try
         {
@@ -245,8 +246,15 @@ internal static class CSharpHlsLocalRequestFactory
                 try
                 {
                     using var work = new BoundedManagedWorkScheduler(1);
+                    if (checkpoint is { } selected && (verifiedPolicySha256 is null ||
+                        selected.SemanticInputsSha256 != inputsDigest))
+                        throw new InvalidDataException("Scalar checkpoint is incompatible with the resolved Local inputs.");
+                    var frontend = checkpoint is { } retained
+                        ? new BoundedRoslynHardwareFrontend(inputs, ReadPinned(retained.Path, retained.Sha256, 16 * 1024 * 1024),
+                            retained.Sha256, retained.SemanticInputsSha256)
+                        : new BoundedRoslynHardwareFrontend(inputs);
                     var domain = new HardwareCompiler(manifestSha256, inputsDigest,
-                        new BoundedRoslynHardwareFrontend(inputs), work, new ClockedRegisterSystemVerilogEmitter().Emit);
+                        frontend, work, new ClockedRegisterSystemVerilogEmitter().Emit);
                     var sourceRequest = inputs.CreateRequest(toolchain, selector) with
                     {
                         RetainBehavioralBoundary = verifiedPolicySha256 is not null
@@ -345,11 +353,13 @@ internal static class CSharpHlsLocalRequestFactory
                         behavioralBoundarySha256 = Sha(boundaryBytes);
                         WriteNew(outputPath + ".scalar-bir.json", boundaryBytes);
                     }
+                    if (checkpoint is { } resumed && behavioralBoundarySha256 != resumed.Sha256)
+                        throw new InvalidDataException("Scalar compilation did not retain the selected checkpoint.");
                     WriteNew(outputPath, JsonSerializer.SerializeToUtf8Bytes(new
                     {
                         schema = "circuitweave.local-scalar-stage/v2", status = "CandidateOnly",
                         compilationInvocationId = result.Invocation,
-                        checkpointUse = "FreshWithoutCheckpoint",
+                        checkpointUse = checkpoint is null ? "FreshWithoutCheckpoint" : "ResumedScalarBir",
                         compilationStages = result.Stages.Select(stage => new
                         {
                             stage = stage.Stage.ToString(),

@@ -236,3 +236,83 @@ The Standard capability file retained the generation 19 SHA-256 `944220dca03524f
 {"status":"LostAckPersisted","invocation":"38c2f76f-24a0-490b-8b3f-5e1bacc973f7","attempt":"550fca7c-1956-48d4-b7bc-79e65bfc0e17","claim":"d80f33dc-2e9b-4664-b82d-234192f0fde0","publicationGeneration":21,"readerAcceptedBeforeAckLoss":true}
 {"status":"RestartRecovered","InvocationId":"38c2f76f-24a0-490b-8b3f-5e1bacc973f7","AttemptId":"550fca7c-1956-48d4-b7bc-79e65bfc0e17","ClaimId":"d80f33dc-2e9b-4664-b82d-234192f0fde0","publicationGeneration":21,"PredecessorManifestSha256":"207710c8fb029edbfa69d5e7c210fdaaf6c79af8a12346e53f7d7ad5190d14fa","AppliedRunManifestSha256":"88f652546726f3ed8f59c6a600d764940066ad030f068f78b5aa8683dd659bc3","WorkspaceManifestSha256":"3b49744b7d2ba556348253eae10da690a2871e5593e6a1f23f14e625689607f8","LedgerSha256":"764cdd18d82792086a6f2b2617152c4b1b42995d682ba50d2aecaeb5777fe433","AuthorityGeneration":null,"casRepeats":0}
 ```
+
+### 2026-12-23 — U2 · typed consumer call at the workspace owner commit boundary
+
+The Studio adapter owns the call to `IAcceptedPublicationConsumer.Accept` after the workspace owner invokes the supplied commit action. That action revalidates the original Host lease and deadline and consumes the claim once. This replaces the old workspace callback behavior where the owner had to call the consumer itself. Release caller build with `--no-restore` succeeded. ExtendedLocal resume generation 36 completed CAS and draft 1 acceptance and published the recorded capability. This exercises the live caller as workspace owner. The Hardware Import UIv2 state transition remains open.
+
+HEADs 079091004f375b80b7d15a2d4b3c190b6eadd8a7 / a39fcba45e50d20d861ff0785a2cab7b81e8f02b / 20809bc076316031a2e62d33b45d60d09edd3718
+
+```json
+{"status":"CrossProjectIntegrated","writerReady":true,"integrated":true,"capabilitySha":"eedc5b3ec4d59f719554847dae365ed5f290e770563a57dcacad518e6400ef98","invocation":"3dca399c-b39f-4a6f-82df-4b4fba944e89","attempt":"a9743769-72e2-44b1-a356-340846410385","claim":"472757c9-4c88-435e-95b7-f689db5ae2a8","commitSha":"55ca9b56b677dccd51b0817dbe25f64f32c6d5ae2c99d816fb40c6b4686c9f1c","ledgerSha":"36e62a47eefaad5ad699d1d76d61a6dca70848dbdaeddba79dcda7aa2ec4a318","generation":36,"workspaceSha":"a84ae1044af90b9fd44b15bc5e4fd38eafa74a0e7c8d40a7fd65876907e47fdd","appliedManifestSha":"a7f16921f28922e989e61f07ddc497c4c99f85057483fea6554e912f52125966","commitDocumentSha":"55ca9b56b677dccd51b0817dbe25f64f32c6d5ae2c99d816fb40c6b4686c9f1c","commitLength":427,"accepted":true,"authority":"Local","publication":"Committed","reader":"applied-run/v2 draft 1"}
+```
+
+### 2026-12-23 — U2 · bind the workspace commit action to callback lifetime
+
+Studio closes the commit action under a gate when the workspace callback ends, including failure or cancellation. A deferred action after the callback returns is refused as DeliveryUnavailable. An in-progress synchronous acceptance completes before the adapter drops the held workspace. Release build with `--no-restore` succeeded. ExtendedLocal live caller generation 37 completed CAS and draft 1 acceptance and published the matching capability. A direct late-action refusal and the UIv2 Hardware Import state switch remain unverified.
+
+HEADs 079091004f375b80b7d15a2d4b3c190b6eadd8a7 / a39fcba45e50d20d861ff0785a2cab7b81e8f02b / 20809bc076316031a2e62d33b45d60d09edd3718
+
+```json
+{"status":"CrossProjectIntegrated","writerReady":true,"integrated":true,"capabilitySha":"e3c32cba36d1c92436e95e9011f2fe3f44d3501d705669cae5bb232011249a47","invocation":"c33eb6f4-830c-4f8e-aeb6-db40da3e25df","attempt":"21c3dc58-86f3-47c4-95e8-26fd21c39e0a","claim":"ab0c12ff-2aab-430e-938d-ef1dc0d1dbf3","commitSha":"e4fb00e29241cf13918501e0199cd3dd8f15184da3368f7bc4a61c217a6ed654","ledgerSha":"e1d9c055748244cf211a36b35b9b08917ab9be428155f20d91438645894de5b5","generation":37,"workspaceSha":"961f53df648eb782a20269a893309c192685c7403c630f75947fcb83a0e2541b","appliedManifestSha":"689c044b43a7bdca7601da4eedf0b300423e9e04a3b8ff6a18c84049294341a5","commitDocumentSha":"e4fb00e29241cf13918501e0199cd3dd8f15184da3368f7bc4a61c217a6ed654","commitLength":427,"accepted":true,"authority":"Local","publication":"Committed","reader":"applied-run/v2 draft 1"}
+```
+
+### 2026-12-23 — U2/U3 · deferred workspace action refused after delivery closure
+
+Release caller built with `--no-restore` and ran ExtendedLocal resume with `CW_LIVE_DEFER_WORKSPACE_COMMIT=1`. The workspace callback returned without consuming its claim. The adapter refused that result as ConsumerRejected. When the live caller invoked the saved action after the adapter returned, it received DeliveryUnavailable and the typed consumer was never invoked. The Host reconciled the original durable generation 38 from its recovery pin with zero additional CAS operations. The ExtendedLocal capability retained generation 37 SHA-256 `e3c32cba36d1c92436e95e9011f2fe3f44d3501d705669cae5bb232011249a47`. Hardware Import UIv2 state switching remains open.
+
+```json
+{"status":"DeferredCommitRefusedAndRecovered","invocation":"a52abfc8-9c86-46e8-9179-3d33266d4e74","attempt":"d118e496-f47d-43ac-86aa-41edc02e3c5b","claim":"389a3323-2746-4a45-a911-1012f0f0ff67","AppliedRunManifestSha256":"29e3e685c7a378f3beaf8136dddfc1a4b53400b9a53eef86e3e9761a510c2bc4","WorkspaceManifestSha256":"f87662f56855ce4642f4129db09353784cb85c256fafc14bc7a0208f3f239288","LedgerSha256":"0a5723b02ba51fe1142957da15afd4739b80379803136716bb9bfe64655f2cbf","AuthorityGeneration":null,"publicationGeneration":38,"casRepeats":0,"readerAcceptedBeforeAckLoss":false}
+```
+
+### 2026-12-23 — U2 · bind provisioned Local Host delivery to the Hardware Import ticket
+
+UIv2 `Program.RunWithLocalHost` accepts a trusted deployment callback. Hardware Import can request the supplied route for an explicitly approved Engineering Standard or ExtendedLocal .csproj. The root dispatches the held workspace and accepted reader model onto the UI owner, checks requested mode and profile and uses the original producer ticket and accepted revision in `DeliverAsync`. The workspace commit guard invokes the adapter action before publishing the replacement. The ordinary startup still uses the typed unavailable route when no deployment supplies a Host.
+
+`dotnet build src/CircuitWeave.Studio.UIv2/CircuitWeave.Studio.UIv2.csproj -c Release --no-restore -p:Platform=x64` completed with 161 warnings and zero errors. Studio local changes are in Program, StudioRoot and HardwareSourceExportDialog. Provisioning a concrete Host callback at deployment startup and observing a live UI state switch remain open. The generation 38 deferred delivery recovery is separate and emitted no new capability.
+
+Studio base HEAD 20809bc076316031a2e62d33b45d60d09edd3718
+
+### 2026-12-23 — U2 · commit typed Local policy with the UIv2 workspace
+
+`AcceptedWorkspaceState.TryAccept` binds the immutable `StudioAppliedRunV2` result to the loader-admitted outer manifest and commits it with the workspace, bindings and document revision. Root selection and ordinary document or binding updates preserve the value for the same accepted publication. The status bar uses the typed Local mode, profile and authority while that admission is current. The UIv2 Release x64 build with `--no-restore` succeeded with 161 warnings and zero errors. Local changes are in AcceptedWorkspaceState and StudioRoot. Deployment provisioning and a live Hardware Import state switch remain unverified.
+
+Studio base HEAD 20809bc076316031a2e62d33b45d60d09edd3718
+
+### 2026-12-23 — U2 · provision the actual Local Host caller in the UIv2 build
+
+The live caller now exposes an awaitable Local operation with the owning workspace callback and cancellation token. It checks the selected project, Engineering mode and provisioned policy, and runs its existing HB publication route. UIv2 startup binds that route when built with `LocalImportHostAssembly` and `LocalImportHostAssemblySha256`. The specific provisioned project is still the existing emu8080.Core capture. Release net11.0 caller and Release x64 UIv2 builds used `--no-restore` and succeeded. UIv2 output matched the caller assembly, HB SDK and the four CscLaunchProbe distribution files by raw SHA-256. The ordinary startup without the build pin retains its previous route. The provisioned executable is built. A live Hardware Import state switch remains unverified.
+
+Studio base HEAD 20809bc076316031a2e62d33b45d60d09edd3718
+Caller SHA-256 719195ea75a1eafdb128999433267dd524762fc548c02a426fa1d511013254a8
+
+### 2026-12-23 — U2 · live Hardware Import reached the Local Host
+
+The provisioned UIv2 Release x64 executable opened the checked emu8080.Core project through Hardware Import. Engineering and ExtendedLocal were selected and the Local run explicitly approved. HB launched attempt `34c7454e-4197-4770-ab96-13717847ac0f`. The UI displayed “Local diagnostic reader refused the capture or left descendants running.” No scalar result, CAS receipt or UI workspace was produced, and the published ExtendedLocal capability still matched generation 37. The exact diagnostic reader also needs identification from the next run. HB now gives diagnostic readers explicit output pipes and reports the assembly name and exit code. The Release caller/HB build with `--no-restore` succeeded. The rebuilt HB must be provisioned into UIv2 for a new live attempt.
+
+### 2026-12-23 — U2 · UIv2 diagnostic process exits successfully before its job reports empty
+
+The provisioned UIv2 Release x64 build with `--no-restore` succeeded and its HB/caller digests and probe files matched the source deployment. A fresh Hardware Import of emu8080.Core with Engineering ExtendedLocal entered live Host attempt `0e8401e7-89c9-4568-9fa8-2bf9f6de5763`. The UI reported that CircuitWeave.Cli.dll exited 0 but the diagnostic job was still nonempty. No publication or UI admission occurred and the ExtendedLocal capability stayed at generation 37. HB now distinguishes nonzero reader exit from a nonempty job and allows up to 500 ms for job accounting to settle with the live cancellation token. Acceptance still requires an empty job and a live scope. The HB/caller Release build with `--no-restore` succeeded. The new drain behavior needs another provisioned UIv2 attempt.
+
+### 2026-12-23 — U2 · package the trace reader dependency closure for UIv2
+
+The live Engineering ExtendedLocal import `e606cbcd-ae66-4e7a-a254-9677d6364fab` passed the earlier diagnostic job boundary and completed MSBuild with zero errors. UIv2 then reported `CscLaunchProbe.dll` exit -532462766. Replaying the same trace projection with the packaged assembly identified FileNotFoundException for Microsoft.Diagnostics.Tracing.TraceEvent 3.0.2. The provisioned UIv2 project now copies TraceEvent, FastSerialization and Dia2Lib from the caller release directory. HB also launches diagnostic readers with CreateNoWindow and retains up to 8192 stderr bytes in the attempt-private capture on reader failure after job drain. Release caller and provisioned UIv2 x64 builds with `--no-restore` succeeded. The three copied binary hashes matched the caller directory. Trace projection from the rebuilt UIv2 output succeeded on the original failed attempt trace, producing SHA-256 `4cc6d4ec8edeec93de77b44360dcd0e8021b79b2ca4d0ab0dbf0e4ebd15295e8`. The failed live attempt produced no CAS or Workspace switch and kept ExtendedLocal capability generation 37. The rebuilt deployment is in CW-S2/uiv2-reader-closure and still needs a full live import.
+
+### 2026-12-23 — U2 · align UI manifest comparison with loader digest format
+
+The provisioned UIv2 Hardware Import for Engineering ExtendedLocal reached the Studio workspace-owner callback for attempt `01b4016b-87c3-48d2-aaeb-aa5c0430cd8d`. The held workspace was loaded and the adapter reported ConsumerRejected while the UI still showed No publication. No successor capability was emitted. Source inspection established that StudioWorkspaceLoader computes uppercase SHA-256 text while the Host draft supplies lowercase. The trusted workspace guard, accepted state binding and same-project predecessor guard now compare manifest SHA text with OrdinalIgnoreCase, matching Integration admission. Release x64 with the pinned caller build arguments and `--no-restore` succeeded in CW-S2/uiv2-manifest-case. The full UI switch with the corrected build is unverified.
+
+```json
+{"status":"StudioWorkspaceInspected","attempt":"01b4016b-87c3-48d2-aaeb-aa5c0430cd8d","workspaceSha":"470f482b51d72e4d3812c8ef122e4c371575fa457590770a5d8befdadd979dfd"}
+```
+
+### 2026-12-23 — U2 · Hardware Import switched the active UIv2 workspace on Local generation 40
+
+The provisioned UIv2 Release x64 build in CW-S2/uiv2-manifest-case was built with `dotnet build -c Release --no-restore -p:Platform=x64` and the caller path and SHA via `LocalImportHostAssembly` and `LocalImportHostAssemblySha256`. The app ran with the existing Local authority and pinned Core producer, `CW_LOCAL_RESUME_SCALAR=1`, the pinned ExtendedLocal policy and `CW_LIVE_COLLECT_BEFORE_ADMISSION=1`. Hardware Import selected emu8080.Core, Engineering, Extended Local and explicitly invoked Run. The original Host attempt used ResumedScalarBir and committed generation 40. Studio accepted the six draft 1 documents through the UI workspace callback under the original import ticket. The actual UI changed from No publication to the scalar candidate HWIR view and showed Engineering · ExtendedLocal · Local. The capability was published after acknowledgement with WriterReady and Integrated. All six raw document hashes, outer manifest and capability matched on disk. This confirms the live UIv2 switch for this provisioned deployment and profile. R2 renewable store lease and other remaining RepairPlan work are separate.
+
+HEADs 079091004f375b80b7d15a2d4b3c190b6eadd8a7 / a39fcba45e50d20d861ff0785a2cab7b81e8f02b / 20809bc076316031a2e62d33b45d60d09edd3718
+
+```jsonl
+{"status":"CrossProjectIntegrated","writerReady":true,"integrated":true,"capabilitySha":"e1d8b81731f083a12361b0dae739471cc9652ce4d8334d4e61e223bac7dbf7ea","invocation":"761abe75-af9b-4a7a-a1c6-1b9230ea9d44","attempt":"9096a4af-85c3-473a-8a03-ac023e293a96","claim":"8db0bb63-f898-4a62-aba1-295f83a3c2cb","commitSha":"866971d4955d6f93a1a8b782f091a7063abe80dd56b91e235dc97e35c2efa99d","ledgerSha":"0f8824f09fa374440b65df5ed8d629bdf19e3784fb4b9aad74da6ccb28c93ce0","generation":40,"workspaceSha":"86e8e9f1e78690fb1973c951ebe80da103b1330384110fb06ccdf08da103edd4","appliedManifestSha":"7da66d51857b008b7b8c0266d08d637dd3331a5473613aa7bff431080bdf1c9d","commitDocumentSha":"866971d4955d6f93a1a8b782f091a7063abe80dd56b91e235dc97e35c2efa99d","commitLength":427,"accepted":true,"authority":"Local","publication":"Committed","reader":"applied-run/v2 draft 1"}
+{"policy":"ff5c67848dd9174526b49b58ea089f4d13de231bd6a256079f49322a1a0b8b8b","session":"a5615b9958b192a4d6480c639d54e0f9119cb61f33ed45f7b7a08e1448571daa","execution":"10aef15358157294739790e31a446fd9ca482120a49d3adcbfb304c86bd2f4de","result":"2e92c5f8d6ae78733dfac1a880f405805b6104a7c76a4564e8a0a651a5df961c","manifest":"7da66d51857b008b7b8c0266d08d637dd3331a5473613aa7bff431080bdf1c9d","commit":"866971d4955d6f93a1a8b782f091a7063abe80dd56b91e235dc97e35c2efa99d"}
+```

@@ -60,7 +60,7 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
     internal HardwareAdmissionReport AnalyzeOwnedBody(IMethodSymbol method, IOperation body,
         ControlFlowGraph? cfg, HardwareBindingEntry binding,
         IReadOnlyList<RoslynProjectCompilationNode>? projectGraph,
-        CancellationToken cancellationToken, out BehavioralFunctionBoundary? function)
+        CancellationToken cancellationToken, out BehavioralFunctionBoundary? function, BehavioralFunctionBoundary? checkpoint = null)
     {
         function = null;
         ArgumentNullException.ThrowIfNull(method);
@@ -321,16 +321,23 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
                 Error(RoslynCfgDiagnosticCodes.UnreachableCode, "The scalar CFG contains unreachable operations.");
             else
             {
-                BehavioralFunctionBoundaryBuildResult built = new RoslynBehavioralScalarControlFlowBuilder()
-                    .BuildPureAssignmentCfgCore(model.Compilation, method, false, cancellationToken, graph,
-                        ownedExpressions);
-                if (built.Boundary is null)
-                    Error(RoslynCfgDiagnosticCodes.UnprovenControlFlow,
-                        $"{built.RefusalCode}: {built.RefusalReason}");
+                if (checkpoint is not null)
+                    function = checkpoint;
                 else
-                    function = built.Boundary;
+                {
+                    BehavioralFunctionBoundaryBuildResult built = new RoslynBehavioralScalarControlFlowBuilder()
+                        .BuildPureAssignmentCfgCore(model.Compilation, method, false, cancellationToken, graph,
+                            ownedExpressions);
+                    if (built.Boundary is null)
+                        Error(RoslynCfgDiagnosticCodes.UnprovenControlFlow,
+                            $"{built.RefusalCode}: {built.RefusalReason}");
+                    else
+                        function = built.Boundary;
+                }
             }
         }
+        else if (checkpoint is not null && !useBehavioral)
+            Error(RoslynCfgDiagnosticCodes.InvalidRequest, "Retained scalar BIR is incompatible with direct lowering.");
         else if (graph is not null && !useBehavioral)
         {
             if (graph.Blocks.Length > 128)

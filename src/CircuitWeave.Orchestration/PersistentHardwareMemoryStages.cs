@@ -225,7 +225,8 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
             throw Incompatible("Bound memory BIR snapshot differs from the orchestration snapshot pin.");
         if (batch?.Index?.Frozen is { } cachedRequest &&
             (batch.Index.Semantic is not { } batchSemantic || batchSemantic.Snapshot != snapshotSha256 ||
-             batchSemantic.Request != requestSha256 || cachedRequest.SemanticSnapshotSha256 != request.SemanticSnapshotSha256))
+             batchSemantic.Request != requestSha256 || cachedRequest.SemanticSnapshotSha256 != request.SemanticSnapshotSha256 ||
+             cachedRequest.RequireFrontendInputPin != request.RequireFrontendInputPin))
             throw Incompatible("Prepared memory BIR belongs to another request or snapshot contract.");
         if (!request.Receivers.IsDefault && (request.Receivers.Length is < 1 or > 16 ||
             request.Receivers.Any(r => r is null || r.Fields is not { Count: > 0 and <= 16 } ||
@@ -260,7 +261,7 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
                 Contract = "circuitweave.memory-bir-checkpoint/v1",
                 // Slice is normalized to the same validated offset and length as a range.
                 // No change to existing v5 guarded loads or the persisted instruction set.
-                SemanticRevision = frozen.SemanticSnapshotSha256 is null ? 5 : 6,
+                SemanticRevision = frozen.RequireFrontendInputPin ? 7 : frozen.SemanticSnapshotSha256 is null ? 5 : 6,
                 snapshotSha256, requestSha256, frozen
             });
             if (index is not null) index.Semantic = (snapshotSha256, requestSha256, semantic);

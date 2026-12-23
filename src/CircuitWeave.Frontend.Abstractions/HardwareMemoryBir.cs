@@ -14,6 +14,10 @@ public sealed record HardwareMemoryBirRequest(HardwareBindingSource Source, stri
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? SemanticSnapshotSha256 { get; init; }
 
+    /// <summary>Require the snapshot v2 checkpoint with an exact frontend input digest.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool RequireFrontendInputPin { get; init; }
+
     /// <summary>Exact storage contract for mixed alias groups. Keys are all byte[] formal
     /// ordinals. Values name the first formal of each disjoint backing. The first
     /// backing owns InitialBytes, the other representatives own AdditionalImages.</summary>

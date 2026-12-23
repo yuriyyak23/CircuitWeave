@@ -956,6 +956,21 @@ public sealed class BoundedRoslynCandidateException(string code, string message,
 public sealed partial class BoundedRoslynHardwareFrontend(PinnedRoslynCandidateInputs inputs) :
     IHardwareFrontend, IHardwareMemoryFrontend, IHardwareSchedulingFrontend
 {
+    private readonly byte[]? retainedScalarBir;
+    private readonly string? retainedScalarInputsSha256;
+
+    /// <summary>Use a scalar BIR checkpoint selected by the owning Host for these exact inputs.</summary>
+    public BoundedRoslynHardwareFrontend(PinnedRoslynCandidateInputs inputs, ReadOnlySpan<byte> checkpoint,
+        string checkpointSha256, string semanticInputsSha256) : this(inputs)
+    {
+        if (checkpoint.Length is < 2 or > 16 * 1024 * 1024)
+            throw new InvalidDataException("Scalar BIR checkpoint exceeds bounds.");
+        retainedScalarInputsSha256 = semanticInputsSha256;
+        retainedScalarBir = checkpoint.ToArray();
+        if (Convert.ToHexStringLower(SHA256.HashData(retainedScalarBir)) != checkpointSha256)
+            throw new InvalidDataException("Scalar BIR checkpoint differs from its pin.");
+    }
+
     public HardwareFrontendResult Extract(HardwareSourceRequest request,
         HardwareBindingEntry binding, CancellationToken cancellationToken = default) =>
         ExtractCore(request, binding, allowPrototypeProvenanceGap: false, cancellationToken, out _);
@@ -1064,9 +1079,25 @@ public sealed partial class BoundedRoslynHardwareFrontend(PinnedRoslynCandidateI
                 : (model.GetOperation(declaration, cancellationToken) as IMethodBodyOperation)?.ExpressionBody;
             if (body is null)
                 throw new BoundedRoslynCandidateException("HWR0604", "No owned IOperation method body.");
+            BehavioralFunctionBoundary? checkpoint = null;
+            if (retainedScalarBir is not null)
+            {
+                if (allowPrototypeProvenanceGap || projectGraph is not null || !request.RetainBehavioralBoundary ||
+                    request.SourceInputsDigest != retainedScalarInputsSha256 ||
+                    request.SourceInputsDigest != inputs.ComputeInputsDigest(request.Toolchain))
+                    return Refuse("HWR0606", "Scalar checkpoint requires exact Local scalar inputs.");
+                string exactSymbol = method.GetDocumentationCommentId() ??
+                    method.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
+                string sourceSha = Convert.ToHexStringLower(SHA256.HashData(
+                    Encoding.UTF8.GetBytes(tree.GetText(cancellationToken).ToString())));
+                checkpoint = MemoryBoundaryCheckpointCodec.Decode(retainedScalarBir, cancellationToken, exactSymbol, sourceSha);
+                if (checkpoint is not { Body.EffectStatus: BehavioralFunctionEffectStatus.ProvenPure,
+                    StateCommits.Count: 0, StateTargets.Count: 0, MemoryTargets.Count: 0, MemoryOperations.Count: 0 })
+                    return Refuse("HWR0606", "Retained scalar BIR must be pure.");
+            }
             HardwareAdmissionReport report = new RoslynHardwareBodyInspector()
                 .AnalyzeOwnedBody(method, body, null, binding, projectGraph?.Nodes, cancellationToken,
-                    out BehavioralFunctionBoundary? function);
+                    out BehavioralFunctionBoundary? function, checkpoint);
             if (report.Verdict != HwAdmissionVerdict.Admitted)
                 return new(report, null, [], closureSourcePaths);
 
@@ -1145,7 +1176,7 @@ public sealed partial class BoundedRoslynHardwareFrontend(PinnedRoslynCandidateI
                 design = materialized.Design;
                 if (request.RetainBehavioralBoundary && !allowPrototypeProvenanceGap)
                 {
-                    boundaryBytes = MemoryBoundaryCheckpointCodec.Encode(function, cancellationToken);
+                    boundaryBytes = retainedScalarBir ?? MemoryBoundaryCheckpointCodec.Encode(function, cancellationToken);
                     var restored = MemoryBoundaryCheckpointCodec.Decode(boundaryBytes, cancellationToken,
                         function.ExactSymbol, function.SemanticTextSha256);
                     var replay = MaterializeScalar(restored);
