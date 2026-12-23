@@ -1092,18 +1092,6 @@ public sealed partial class BoundedRoslynHardwareFrontend(PinnedRoslynCandidateI
                 cancellationToken.ThrowIfCancellationRequested();
                 function = function with { ExactSymbol = method.GetDocumentationCommentId() ??
                     method.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat) };
-                Dictionary<string, BehavioralHwirOperationMeaning> meanings = new Dictionary<string, BehavioralHwirOperationMeaning>(StringComparer.Ordinal);
-                foreach (BehavioralInstruction? instruction in function.Body.Blocks.SelectMany(block => block.Instructions))
-                {
-                    if (!BehavioralScalarOperationRules.TryGetProperties(instruction.Opcode, out BehavioralScalarOperationProperties? properties) ||
-                        properties is not { Effects: BehavioralScalarEffectKind.None,
-                            Faults: BehavioralScalarFaultSemantics.None, HasImplementedHwirMaterialization: true } ||
-                        properties.OperandCount != instruction.Operands.Count)
-                        return Refuse("HWR0606", $"Unsupported combinational operation {instruction.Opcode}.");
-                    if (instruction.Opcode is not (BehavioralOpcode.Argument or BehavioralOpcode.Constant or
-                        BehavioralOpcode.Copy or BehavioralOpcode.UnaryPlus))
-                        meanings.Add(instruction.Result, new(HwOverflowMode.Wrap, HwFaultSemantics.None));
-                }
                 string driver = "out_driver";
                 while (ports.Any(p => p.Name == driver)) driver += "_";
                 Dictionary<IMethodSymbol, HwSourceOrigin> origins = new Dictionary<IMethodSymbol, HwSourceOrigin>(SymbolEqualityComparer.Default)
@@ -1128,13 +1116,30 @@ public sealed partial class BoundedRoslynHardwareFrontend(PinnedRoslynCandidateI
                     return ownerOrigin with { Line = position.Line + 1, Column = position.Character + 1,
                         SpanStart = span.Start, SpanLength = span.Length };
                 }
-                var options = new BehavioralFunctionHwirMaterializationOptions(
+                (HwDesign? Design, string? Refusal) MaterializeScalar(BehavioralFunctionBoundary boundary)
+                {
+                    var meanings = new Dictionary<string, BehavioralHwirOperationMeaning>(StringComparer.Ordinal);
+                    foreach (var instruction in boundary.Body.Blocks.SelectMany(block => block.Instructions))
+                    {
+                        if (!BehavioralScalarOperationRules.TryGetProperties(instruction.Opcode, out var properties) ||
+                            properties is not { Effects: BehavioralScalarEffectKind.None,
+                                Faults: BehavioralScalarFaultSemantics.None, HasImplementedHwirMaterialization: true } ||
+                            properties.OperandCount != instruction.Operands.Count)
+                            return (null, $"Unsupported combinational operation {instruction.Opcode}.");
+                        if (instruction.Opcode is not (BehavioralOpcode.Argument or BehavioralOpcode.Constant or
+                            BehavioralOpcode.Copy or BehavioralOpcode.UnaryPlus))
+                            meanings.Add(instruction.Result, new(HwOverflowMode.Wrap, HwFaultSemantics.None));
+                    }
+                    var options = new BehavioralFunctionHwirMaterializationOptions(
                         binding.Hardware.ModuleName, binding.Hardware.ModuleName, binding.Hardware.SemanticId,
                         method.Parameters.Select(p => p.Name).ToArray(),
                         [new(0, "return", "result", driver, resultType, false)], new(0, 1),
                         HwOverflowMode.Wrap, HwFaultSemantics.None, meanings, origin, toolchain, [],
                         ResolveOrigin: ResolveOrigin);
-                var materialized = BehavioralFunctionHwirMaterializer.Materialize(function, options);
+                    var materialized = BehavioralFunctionHwirMaterializer.Materialize(boundary, options);
+                    return (materialized.Design, materialized.Refusal);
+                }
+                var materialized = MaterializeScalar(function);
                 if (materialized.Design is null)
                     return Refuse("HWR0606", "BIR materialization refused: " + materialized.Refusal);
                 design = materialized.Design;
@@ -1143,7 +1148,7 @@ public sealed partial class BoundedRoslynHardwareFrontend(PinnedRoslynCandidateI
                     boundaryBytes = MemoryBoundaryCheckpointCodec.Encode(function, cancellationToken);
                     var restored = MemoryBoundaryCheckpointCodec.Decode(boundaryBytes, cancellationToken,
                         function.ExactSymbol, function.SemanticTextSha256);
-                    var replay = BehavioralFunctionHwirMaterializer.Materialize(restored, options);
+                    var replay = MaterializeScalar(restored);
                     if (replay.Design is null || new FailClosedHardwareIrValidator().Validate(replay.Design, cancellationToken)
                         is not { Accepted: true, Validated: { } replayValidated })
                         return Refuse("HWR0606", "Retained scalar BIR replay failed HWIR validation.");

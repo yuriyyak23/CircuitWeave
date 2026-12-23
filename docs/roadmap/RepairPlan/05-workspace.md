@@ -156,3 +156,58 @@ The ExtendedLocal attempt used `AcceptWorkspaceAsync` and the manifest-admitted 
 
 {"status":"CrossProjectIntegrated","writerReady":true,"integrated":true,"capabilitySha":"8ec6c9506c926e3d3e75652d0e2777ab07264b5968e2fbe893e5c5c07f7f4f6d","invocation":"9b2d54ec-f8a4-4cd4-8318-f0b7ebd0fb98","attempt":"2751833f-d0ee-4425-b31d-1e3b13337d8d","claim":"f51724c7-0bd1-43e3-942f-0fb13f4563dc","commitSha":"a921a613f706c288b432042db6b85cf6c91506282567f418c0aa157d883e4752","ledgerSha":"45dfc574e3f497dfa9710eadab9351aa14cc78ce4b698ed1ac331a87537ca696","generation":11,"workspaceSha":"7f6e4dc179e890bb94e3422d50486b4e6e415722f59908ddd691df274df66a5b","appliedManifestSha":"435dc08548e678d18a3801df6fca37f7a5dd4eef3226cf4bc21da869471153e4","commitDocumentSha":"a921a613f706c288b432042db6b85cf6c91506282567f418c0aa157d883e4752","commitLength":427,"accepted":true,"authority":"Local","publication":"Committed","reader":"applied-run/v2 draft 1"}
 ```
+
+### 2026-12-23 — U2 · delivery of the held workspace, Standard generation 15
+
+Studio Integration `StudioTrustedPublicationAdapter.AcceptWorkspaceAsync` now supports delivery of the held session and typed reader result together. The consumer revalidates the original Host lease and deadline immediately before acceptance. The production live caller checks identity against its inspected session, invokes the revalidation and calls `IAcceptedPublicationConsumer.Accept`. Existing typed delivery remains available through the prior overload. Failure leaves capability replacement gated on successful Host return.
+
+Release net11.0 `dotnet build -c Release --no-restore` succeeded for Studio Integration and the live caller. The caller used the same pinned revision inputs and producer as generation 14, with local Studio adapter and caller edits. `dotnet LiveLocalPublicationCaller.dll` exited 0 with the shared Host authority. The published capability file matches the recorded SHA-256. This run exercised the live caller’s consumer. The UIv2 state switch still requires wiring and verification.
+
+```jsonl
+{"status":"StudioWorkspaceInspected","attempt":"3ffd65f9-daeb-41f2-9ee3-4f212c600319","workspaceSha":"dd973ea6e2a5f4ea3d8b02061391111a686db69135106c7bc96f3bb861fb8e80"}
+{"status":"CrossProjectIntegrated","writerReady":true,"integrated":true,"capabilitySha":"75215e6299205a9a2444928fe25362a7cf383d1d89b55fb176a582b1f1e12e4a","invocation":"e77d3c46-fc1c-4f8c-87b3-d022faa4a6a9","attempt":"3ffd65f9-daeb-41f2-9ee3-4f212c600319","claim":"ac6b0fc0-12a8-46a7-a5e1-444e6c41c1ae","commitSha":"e617f6000b686f79cd1b11a255f959229e9a7c483c2eba713b0eeb7ce8ca2561","ledgerSha":"e92dd9b5c49aa2cbb3b31d682452901400e72d018d66353f0166a6738c644430","generation":15,"workspaceSha":"dd973ea6e2a5f4ea3d8b02061391111a686db69135106c7bc96f3bb861fb8e80","appliedManifestSha":"c1edcb207e002d568a9390f2d4d332924f6e16af93d1404a525698932bf37b01","commitDocumentSha":"e617f6000b686f79cd1b11a255f959229e9a7c483c2eba713b0eeb7ce8ca2561","commitLength":427,"accepted":true,"authority":"Local","publication":"Committed","reader":"applied-run/v2 draft 1"}
+```
+
+### 2026-12-23 — U2 · UIv2 workspace commit guard for trusted Local delivery
+
+Studio UIv2 adds `WorkspaceLoadRequest.TrustedLocal` and `TrustedLocalWorkspaceDelivery` in `Services/WorkspaceLoadCoordinator.cs`. Preparation uses the exact held Studio session and rejects mixed admission contexts. `Application/StudioRoot.cs` uses the ordinary load ticket and admission lease, validates the Host delivery immediately before `PublishAccepted`, then repeats the UI ownership and cancellation check. An invalid or expired delivery leaves the current workspace in place. The trusted route requires the exact admitted session, a confirmed Local commit, positive generation and the original outer manifest SHA.
+
+`dotnet build src/CircuitWeave.Studio.UIv2/CircuitWeave.Studio.UIv2.csproj -c Release --no-restore -p:Platform=x64` succeeded with 160 warnings and zero errors. The hardware import producer still needs to supply the trusted request under its original ticket. No live UIv2 state switch was observed. Generation 15 remains the latest live Studio Integration acceptance evidence.
+
+### 2026-12-23 — U2 · same-project predecessor guard and final Host lease refusal
+
+`StudioRoot.OpenAsync` now requires the trusted Local predecessor manifest to match the currently accepted manifest when replacing the same project. A mismatched predecessor leaves the previous workspace active. The downstream Studio adapter now classifies Host lease failures consistently at both admission and consumer commit revalidation as `LeaseRevoked`. UIv2 Release x64 and the live caller Release net11.0 built with `--no-restore` and zero errors. The caller ran with the existing pinned Core producer and shared Host authority, exited 0 and produced the matching capability SHA below. The run exercises the Studio adapter recheck. The import dialog still needs a Host-backed caller for its original ticket, and a live UI state switch remains unverified.
+
+```jsonl
+{"status":"CrossProjectIntegrated","writerReady":true,"integrated":true,"capabilitySha":"e6c88c998753be80f63bf0422bd01a0b1249c43554f2f280c4f2ce9a66ec9abd","invocation":"25fc7f6d-b4c4-4322-8957-f405844b47d3","attempt":"9af34708-d25e-4fb2-bf22-edb48d515220","claim":"90f69c6e-2fee-4097-83be-3c2ed660b0b4","commitSha":"7c540cb3da14fd546ea0d21bf6df39e3d16c44f9881de8f131764b3c7fe2a65d","ledgerSha":"7322d27a35df355bbdd63956dd02f91b6e0c261e00164cbdd8ef6796d8c99231","generation":16,"workspaceSha":"4963347f44e0a06a8e07a7f36d328dfc488a5f07fa706289a6758a929fb1f407","appliedManifestSha":"caf4ec3830f8b74cf278b5ab9eb1693b46aa2e19fb79aade9b941b80d2b98271","commitDocumentSha":"7c540cb3da14fd546ea0d21bf6df39e3d16c44f9881de8f131764b3c7fe2a65d","commitLength":427,"accepted":true,"authority":"Local","publication":"Committed","reader":"applied-run/v2 draft 1"}
+```
+
+### 2026-12-23 — U2 · ToolProviders binding for a provisioned Local Host
+
+`CSharpHlsProducerHost.BindLocalPublicationConsumer` translates the HB confirmed context into the Studio draft 1 expected context and supplies six owned raw documents to the trusted workspace adapter. It accepts a workspace loader and an owning consumer callback. Explicit `BridgeLocalPublicationV2=true` requires the existing pinned SDK build checks. The ordinary SDK-free build keeps its typed refusal. Release `dotnet build --no-restore` succeeded for both the ordinary ToolProviders build and the build with `BridgeLocalPublicationV2=true`, `BridgeCaptureAssembly` and `BridgeCaptureAssemblySha256`. Pinned SDK SHA-256 follows.
+
+The provisioned callback is ready for an HB Host caller. This build did not invoke it from Hardware Import and did not update live capability evidence. Generation 16 remains the latest accepted live run.
+
+SDK SHA-256: a2f8de80716fad893647699a69e0af8884413f271409de6fc7d1d1d42833a6b8
+
+### 2026-12-23 — U2 · pinned Studio ToolProviders live acceptance, generation 17
+
+The live Local Standard caller was built with `PinnedStudioLocalProvider` set to the Release ToolProviders DLL compiled with `BridgeLocalPublicationV2=true` and the matching pinned HardwareBridge capture SDK. Both builds used `--no-restore`. The caller ran with the existing Host authority and pinned Core producer, invoked `CSharpHlsProducerHost.BindLocalPublicationConsumer` after the original CAS and exited 0 after Studio accepted the held workspace. The six exact document hashes, outer manifest and published capability were recomputed from disk and matched the receipt and capability. The original source revisions are in the capability. Hardware Import UIv2 state switching still requires independent live evidence.
+
+ToolProviders DLL SHA-256: 6e7f7d8887e4aacdd1f56812ade64ff43e102f9bfd99cb42b871c0315c582d10
+
+```jsonl
+{"status":"PinnedStudioLocalProviderAccepted","AttemptId":"fbf4ca82-d3ce-4df5-9be4-9bb337456c81"}
+{"status":"CrossProjectIntegrated","writerReady":true,"integrated":true,"capabilitySha":"440d1b4ff89768cc6cf14e415108a680cabb62695f5ee7347cd08bc05fe9f5d8","invocation":"f6f5d9a6-6ace-43f9-9a4f-5e301bfd1d99","attempt":"fbf4ca82-d3ce-4df5-9be4-9bb337456c81","claim":"111ed238-2135-4df5-a39b-91acc7da7ec1","commitSha":"04d254479f39ac55a691329ea06aa553d917331d4a20efe44f61562ec5ed5b6f","ledgerSha":"c837e586c72c0ba77449440893c765012e0fdcc9850950bbfb09dc2c303f03c5","generation":17,"workspaceSha":"3a59652ff996a2e98d7f00164eef7c93c0571974bdc907339f31a1ffc5dca3a5","appliedManifestSha":"246cc3c4d1392d59371d63b68f21377959a6f198f6a53d34eb01b25fdcedac2b","commitDocumentSha":"04d254479f39ac55a691329ea06aa553d917331d4a20efe44f61562ec5ed5b6f","commitLength":427,"accepted":true,"authority":"Local","publication":"Committed","reader":"applied-run/v2 draft 1"}
+{"policy":"790fe82673414413de560b56eff5026a3437d366b866a930b9cdb991a17da7a4","session":"739fabc8fb949479704364ec55bd20836e543d6bc5369f5b338a85d747264c21","execution":"820fe6873c6119b9d3994a498a7a7182119b609162ebf2605e78ae1bfb21e820","result":"ef427891b0f94ad4262c7142ef4c16ec6a9861dfc2c8d2a444c110dfdc2d23ec","manifest":"246cc3c4d1392d59371d63b68f21377959a6f198f6a53d34eb01b25fdcedac2b","commit":"04d254479f39ac55a691329ea06aa553d917331d4a20efe44f61562ec5ed5b6f"}
+```
+
+### 2026-12-23 — U2 · pinned Studio ToolProviders ExtendedLocal generation 18
+
+The live caller pins the ToolProviders DLL by SHA-256 both before reference resolution and after copying it to the output directory. Release net11.0 `dotnet build --no-restore` with `PinnedStudioLocalProvider` and `PinnedStudioLocalProviderSha256` succeeded with two CA1416 warnings and zero errors. `dotnet LiveLocalPublicationCaller.dll` used the existing Host authority, the pinned Core producer and `CW_LIVE_EXTENDED_POLICY` set to the previously admitted ExtendedLocal policy. The original Local CAS delivered draft 1 through the pinned provider. The caller exited 0 and published the ExtendedLocal capability. Independent hashing matched each raw document, the outer manifest and the capability. Standard generation 17 still has its original capability SHA. This run covers the provider route for ExtendedLocal. Hardware Import UIv2 state switching remains unverified.
+
+```jsonl
+{"status":"PinnedStudioLocalProviderAccepted","AttemptId":"bd695b7f-a941-44f3-9833-9ef7b1123bd8"}
+{"status":"CrossProjectIntegrated","writerReady":true,"integrated":true,"capabilitySha":"497de73d43a80217817e1f5d03e107a1c3ed6b57b8db84de2ce0fd2928e8743d","invocation":"9d7c9843-607f-4d3b-98c5-fb6b84a07805","attempt":"bd695b7f-a941-44f3-9833-9ef7b1123bd8","claim":"60dbda28-ecf1-4805-9ea7-817138603adb","commitSha":"9361cbf1d3ac98d8098d769d88189f5c4e856702ffa378451bba374ec735b9c2","ledgerSha":"b912254b208130c2a1dddf52129c0d84a988dcb416ed638959a8a82ec6493c9d","generation":18,"workspaceSha":"3c9b3b0bcec211a3e1db91135af5bd89268b46d23001984bfcd3c78b6b8e5eb3","appliedManifestSha":"d75f22287e10da58897d12054330ea3ac72453497c6ddbadcb083b0b07b81a23","commitDocumentSha":"9361cbf1d3ac98d8098d769d88189f5c4e856702ffa378451bba374ec735b9c2","commitLength":427,"accepted":true,"authority":"Local","publication":"Committed","reader":"applied-run/v2 draft 1"}
+{"policy":"ff5c67848dd9174526b49b58ea089f4d13de231bd6a256079f49322a1a0b8b8b","session":"a267e6ebf487dc530521aae8e231016afa8e23d29a6fdb9493b9a791b0a5a040","execution":"54333abf03713b27ab3d02155d57a37d6e98040a1aba158b19a50c6e3daa8ffd","result":"67143d522896fbd1e0f255d5c5f6ab766bfdebfa7566d61881da99f1a6e03151","manifest":"d75f22287e10da58897d12054330ea3ac72453497c6ddbadcb083b0b07b81a23","commit":"9361cbf1d3ac98d8098d769d88189f5c4e856702ffa378451bba374ec735b9c2"}
+```
