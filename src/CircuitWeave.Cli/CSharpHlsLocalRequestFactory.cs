@@ -38,7 +38,18 @@ internal static class CSharpHlsLocalRequestFactory
             {
                 if (!Path.IsPathFullyQualified(mlirPath))
                     throw new InvalidDataException("Expected an absolute MLIR output path.");
-                var mlir = new ScalarCirctMlirLowerer().LowerToMlir(validated,
+                var scalarValidation = new ScalarCombinationalHardwareIrValidator().Validate(design);
+                if (!scalarValidation.Accepted || scalarValidation.Validated is not { } scalar)
+                {
+                    Console.Error.WriteLine(JsonSerializer.Serialize(new
+                    {
+                        schema, status = "Refused", code = "HWC0701",
+                        diagnostics = scalarValidation.Diagnostics.Take(8).Select(d => d.Code),
+                        publication = "NotRun"
+                    }));
+                    return 2;
+                }
+                var mlir = new ScalarCirctMlirLowerer().LowerToMlir(scalar,
                     new CircuitWeave.Backend.HardwareBackendOptions("circt-cli", "", null,
                         new Dictionary<string, string>()), CancellationToken.None);
                 byte[] mlirBytes = Encoding.UTF8.GetBytes(mlir.Text);
@@ -46,7 +57,7 @@ internal static class CSharpHlsLocalRequestFactory
                 Console.WriteLine(JsonSerializer.Serialize(new
                 {
                     status = "CandidateMlirCreated", artifactSha256, canonicalSha256,
-                    mlirSha256 = Sha(mlirBytes), publication = "NotRun"
+                    scalarAdmissionSha256 = scalar.CanonicalDigest, mlirSha256 = Sha(mlirBytes), publication = "NotRun"
                 }));
                 return 0;
             }
