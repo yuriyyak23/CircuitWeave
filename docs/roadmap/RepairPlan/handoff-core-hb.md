@@ -1379,3 +1379,152 @@ This closes the live negative resumed-output pin slice. The fault flag is opt-in
 ### 2026-12-23 — R2 negative-path build confirmation
 
 After the live `ResultPinMismatch` refusal, HB CSharpCapture and the Studio live caller Release builds with `--no-restore` both completed with 0 warnings and 0 errors. The opt-in `CW_LIVE_FORCE_RESULT_PIN_MISMATCH` flag is isolated to the diagnostic live fault path. Ordinary resumed compilation keeps the exact BIR/HWIR pin comparison.
+
+### R2 · scope of the injected refusal record
+
+Attempt `36db1513-f31d-4e90-8d46-6eec2160541f` forced the refusal branch with a temporary environment flag. It confirms the caller's typed CWHLS3001 output. A run with genuinely mismatched resumed output remains `NotRun`. The flag has been removed from `LocalMsBuildCompiler.RunVerifiedAsync`. The HB CSharpCapture Release build with `--no-restore` succeeded with five CA1416 warnings and zero errors.
+
+### X2 · preserve the bounded Core receipt bytes
+
+`ReopenCoreAsync` now returns the exact immutable `ReopenedStageBytes` it encoded and bounded at 1 MiB while holding the retained run. The existing `ReopenedStage` JSON contract is preserved. These bytes are available to in-process callers. The current return path still releases the run before the external caller receives the response, so live delivery through U2 remains `NotRun`.
+
+Core HEAD 7688d0f618aa355721c2efd1705d530e60f3763f with local changes in `CSharpHlsCompileService.cs` and `CSharpHlsCompileService.Reopen.cs`. CLI Release build used `--no-restore -p:BridgeProjectPinV1=true` with the live caller HB DLL and its raw SHA-256 supplied as `BridgeCaptureAssembly` and `BridgeCaptureAssemblySha256`. The separate output build completed with 5949 warnings and zero errors. Build log: `CW-S2/x2-reopen-build.log`.
+
+### X2 · Core delivery callback inside the retained run lifetime
+
+`CompileReopenedAndDeliverAsync` awaits an in-process recipient after the existing input and retention checks and lease renewal. The immutable receipt bytes are available on the response passed to the callback. Its cancellation token is linked to the caller and bounded by the renewed run deadline. Core rechecks input and project retention after the callback, then releases the temporary run through the existing finally path. The historical reopen entry points retain their signatures. The callback does not confer workspace publication authority.
+
+Core CLI Release `--no-restore` with `BridgeProjectPinV1=true` and the SHA-256-pinned live caller HB DLL built in a separate output directory with 5409 warnings and zero errors. Log: `CW-S2/x2-delivery-build.log`. Studio caller wiring, the independently pinned Local envelope, the U2 decision and same-outcome retry remain open. Live X2 status is `NotRun`.
+
+### X2 · scoped Core revalidation at the delivery boundary
+
+`CompileReopenedAndDeliverAsync` now passes the renewed deadline and a scoped revalidation action to the consumer. Core checks retained inputs, project retention, cancellation and deadline before and after the callback. A consumer can invoke the same check before its decision. Core closes the action before releasing the temporary run. The action verifies the existing scope and grants no publication authority. Studio/U2 wiring and live delivery remain `NotRun`.
+
+Core CLI Release `--no-restore` with `BridgeProjectPinV1=true` and the SHA-256-pinned live caller HB DLL passed with 5409 warnings and zero errors. Log: `CW-S2/x2-revalidation.log`.
+
+### X2 · Studio decision boundary for in-process receipt delivery
+
+`CSharpHlsReopenedStage.DeliverForHost` in ToolProviders checks cancellation and the UTC deadline, validates owned receipt bytes against the independent Host context, runs Core's scoped revalidation, and checks the deadline again immediately before invoking the synchronous workspace decision callback. It returns the callback's decision. Historical inspection still uses its existing API.
+
+Studio ToolProviders Release `dotnet build --no-restore` succeeded with zero warnings and zero errors. The Core-to-Studio production caller, Local envelope policy/lease binding, and same-outcome retry remain open. Live X2 status is `NotRun`.
+
+### X2 · authoritative retained-run lease check
+
+Core's scoped revalidation now calls HB `VerifyRetainedRunLease` before exposing a reopened-stage decision. HB resolves the original run and verifies its lease ID, capture, snapshot, expiry and project retention together under the workspace authority lock. This check neither renews nor releases the run and skips lease maintenance. It rejects unresolved prepared advances.
+
+HB CSharpCapture and Core CLI Release builds with `--no-restore` succeeded with 5 and 5409 warnings respectively and zero errors. Core used `BridgeProjectPinV1=true` and the SHA-256-pinned HB DLL from the same build. Logs: `CW-S2/x2-store-check-hb.log` and `CW-S2/x2-store-check-core.log`. Studio caller and live X2 remain open.
+
+### X2 · one authority-lock check at the recipient decision
+
+Core no longer reads the project pin separately inside the callback revalidation action. HB verifies the retained-run lease and project retention together and reports a typed conflict carrying the observed pin when retention changed. Core maps that conflict to the existing CWHLS3001 Stale response. Historical reopen behavior is preserved. HB and pinned Core CLI Release builds with `--no-restore` succeeded with 5 and 5409 warnings respectively and zero errors. Logs: `CW-S2/x2-atomic-check-hb.log` and `CW-S2/x2-atomic-check-core.log`. Studio caller and live X2 remain open.
+
+### X2 · Studio caller connected to Core reopen delivery
+
+Opt-in Studio ToolProviders `CSharpHlsReopenedStageHost.DeliverAsync` now calls Core `CompileReopenedAndDeliverAsync` and forwards its immutable receipt bytes, deadline and scoped revalidation into `DeliverForHost`. It obtains expected pins from the independent Host callback and maps a declined workspace decision to the existing Core refusal path. The default Studio build has no Core CLI reference. The opt-in build verifies the Core CLI and HB DLL SHA-256 build pins. The process owner supplies the runtime deployment and the original approved input lease.
+
+Release ToolProviders with `--no-restore` and SHA-256 properties for the X2 Core CLI and HB DLLs under `CW-S2/x2-atomic-check` succeeded with zero warnings and zero errors. The caller is compiled against both sides. A provisioned live Host supplying independent X2 context, the Local policy/lease envelope and same-outcome retry remain open. No X2 capability is published.
+
+### X2 · check the provisioned Core image before invoking reopen
+
+The opt-in Studio caller embeds the build-approved Core CLI SHA-256. At invocation it checks the HB SDK using the existing Studio validation and hashes the Core assembly's backing file before calling Core. It holds that file open with read sharing through callback completion. The process owner still supplies the deployment and its approved inputs. This is a backing-file check. Live X2 remains `NotRun`.
+
+Release ToolProviders with `--no-restore` and the pinned Core/HB DLLs from `CW-S2/x2-atomic-check` built to `studio-runtime-pin` with zero warnings and zero errors.
+
+### R2 · exact admission revision across lease refresh
+
+HB updates the admission revision only from the confirmed lease-refresh write performed under the original AuthorityLock. Ordinary reads compare the exact stored revision. Refresh preserves the Host deadline and is guarded before authorization.
+
+Release LiveLocalPublicationCaller and dependencies built with --no-restore with 7 warnings and zero errors. Fresh Local Standard ran with CW_LIVE_RENEW_STORE_LEASE=1, exited 0 after one publication CAS and Studio draft 1 acceptance, and the capability file matched its emitted SHA. Logs: CW-S2/renew-exact-build.log and CW-S2/renew-exact-live.log. This evidence covers post-admission refresh. The precompile predecessor lease, X2 delivery and unrelated-head refusal runtime gates remain open.
+
+```jsonl
+{"status":"LocalStoreLeaseRenewed","AttemptId":"e15923cb-5b63-48d6-8166-29c79a909efb","LeaseId":"15f43694-6d3c-42e6-887c-e3b3160dce6d","captureSha256":"e0191797d7c2bb68a0806854089b230389d1b2ab4ffe7309738aaf48b138f853","renewedUntilUtc":"2026-12-23T20:19:19.3264672+00:00"}
+{"status":"StudioWorkspaceInspected","attempt":"e15923cb-5b63-48d6-8166-29c79a909efb","workspaceSha":"2b86e37b215928a9498067716199099de14197b3c5aebe738b6032b9b4372f9e"}
+{"status":"CrossProjectIntegrated","writerReady":true,"integrated":true,"capabilitySha":"f4e7c2a51939874557828bbc595408f7f60e7afd549969ab2c8feb8d76b70aa5","invocation":"487e32ad-b20c-4300-9802-d827fedec3b6","attempt":"e15923cb-5b63-48d6-8166-29c79a909efb","claim":"79d8f249-c4b0-4054-ad64-2e0b9a6499e2","commitSha":"81deb8bad16047b359ad2f93376e7c5ba1a41aa1e72b8b54d09a05934e1193a8","ledgerSha":"93f32d585d408abb4c273e4aa1f4ca863524dd413392038fccd4587eee321e7a","generation":1,"workspaceSha":"2b86e37b215928a9498067716199099de14197b3c5aebe738b6032b9b4372f9e","appliedManifestSha":"7e99ca85da447150d93248583f19de8254312ed41d2962f724eda32ef2392089","commitDocumentSha":"81deb8bad16047b359ad2f93376e7c5ba1a41aa1e72b8b54d09a05934e1193a8","commitLength":364,"accepted":true,"authority":"Local","publication":"Committed","reader":"applied-run/v2 draft 1"}
+```
+
+### R2/U3 · serialize authorization against lease refresh
+
+HB now reserves single-use authorization under the same scope gate used by lease refresh, and rejects an admission revision that changed while authorization evidence was staged. Readback refuses if the admission was refreshed during verification. The scope gate is released before store validation and the Host callback.
+
+The Release caller and HB build with --no-restore completed with five warnings and zero errors. Local Standard with CW_LIVE_RENEW_STORE_LEASE=1 exited 0 after one CAS and Studio draft 1 acceptance. The capability SHA matched the file. This pass exercises refresh followed by authorization. Concurrent scheduling and live X2 delivery remain NotRun. Logs: CW-S2/renew-gate-build.log and CW-S2/renew-gate-live.log.
+```jsonl
+{"status":"LocalStoreLeaseRenewed","AttemptId":"e2ebe008-0a8b-4f7f-9aa6-d63724d8f38e","LeaseId":"f7807dc1-8373-40f7-9e95-1c6b19d79fc9","captureSha256":"0e76110e48c163c0c65821ba798611a74c0a2bd03ee058fb2e6fa5d1ab7dc21a","renewedUntilUtc":"2026-12-23T20:20:41.7917011+00:00"}
+{"status":"StudioWorkspaceInspected","attempt":"e2ebe008-0a8b-4f7f-9aa6-d63724d8f38e","workspaceSha":"883e4d9b35ae9fcbbff20051984e58226da7b1a0a5c811f508905aad4a9d4fb5"}
+{"status":"CrossProjectIntegrated","writerReady":true,"integrated":true,"capabilitySha":"851e16a4176d787ae1a8c9d6ec2b2eab5e4bde8e44f74d9c44b8a522f65f3a01","invocation":"4f306b7e-8234-49ec-b6d6-3c6fbec43e40","attempt":"e2ebe008-0a8b-4f7f-9aa6-d63724d8f38e","claim":"c37bf41e-7d33-49c6-900a-84af0386e045","commitSha":"91c0084f423c86f5622c1e4c2eddc182ac14c62d89aa716f4e7940c1d2262388","ledgerSha":"1b398187cb7b8df3516665c249b5460c9bf733506208f0032485f5ce01d235c2","generation":1,"workspaceSha":"883e4d9b35ae9fcbbff20051984e58226da7b1a0a5c811f508905aad4a9d4fb5","appliedManifestSha":"564e02e840b7c06109f2edec8215de611eb589c18c9f11dbb75d9bdd6247cdda","commitDocumentSha":"91c0084f423c86f5622c1e4c2eddc182ac14c62d89aa716f4e7940c1d2262388","commitLength":364,"accepted":true,"authority":"Local","publication":"Committed","reader":"applied-run/v2 draft 1"}
+```
+
+### SEM2 · negotiate replay by retained memory BIR envelope version
+
+ToolProviders now uses the verified memory snapshot envelope version to select its Core capability query and replay format. A v1 checkpoint retains its original preview identity and requests v1 even when Core also supports v2. A v2 checkpoint pins v2 in the preview and requires the v2 capability. Studio rejects a returned retained checkpoint whose version differs from the selected version. This supersedes the earlier v2-first negotiation notes for replay.
+
+ToolProviders Release built with --no-restore with zero warnings and zero errors. Memory BIR v2 production archive, replay and Studio delivery remain NotRun.
+
+### SEM2 · explicit fresh v2 checkpoint capture in Studio
+
+Studio ToolProviders accepts CaptureFrontendPinnedCheckpoint on a fresh BIR-only RAM request. Preview identity binds the explicit v2 selection. Studio requires the matching Core capability and checks the retained envelope version and snapshot against the stage receipt before exposing checkpoint bytes. Replay accepts a matching independently kept SavedRamOrigin for snapshot approval and still requires the checkpoint's own format. Default requests retain their existing format.
+
+ToolProviders Release built with --no-restore with zero warnings and zero errors. The option is available through the ToolProviders request API. Live RAM capture and replay remain NotRun.
+
+### SEM2 · UIv2 entry point for fresh RAM BIR snapshot v2
+
+The existing RAM architecture dialog exposes the frontend input pin option when the target is BIR checkpoint and resume is off. This passes CaptureFrontendPinnedCheckpoint to the ordinary ToolProviders request and shows the chosen snapshot version in the run approval. The checkbox defaults to off. Existing capture and replay selections keep their defaults.
+
+UIv2 Release build with --no-restore -p:Platform=x64 -r win-x64 completed with 163 warnings and zero errors. Log: CW-S2/sem2-ui-build.log. No live RAM capture or replay was run.
+
+### SEM2 · replay the last admitted BIR checkpoint from UIv2
+
+The RAM BIR checkpoint dialog can replay its last admitted BIR-only result. ToolProviders carries the request and semantic snapshot pins from the original stage observation into the next preview alongside the checkpoint digest. The existing approval rechecks the request and runtime tuple. Core still validates the v2 frontend input pin during replay.
+
+UIv2 Release x64 win-x64 with --no-restore completed with 161 warnings and zero errors. Log: CW-S2/sem2-ui-replay-build.log. The checked HybridCPU producer profile points to a missing runtime directory and missing runtime lock. No live v2 capture or replay is claimed.
+
+### SEM2 · archived RAM BIR checkpoint replay input
+
+UIv2 now accepts the independently retained semantic snapshot SHA-256 when the user opens a RAM checkpoint file. ToolProviders checks the pin against the archive envelope and any approved plan or saved origin. An explicit snapshot pin requires a bound envelope. Core is still responsible for checking the v2 frontend input pin against the current request inputs. Existing unbound checkpoint replay works with the field empty.
+
+UIv2 Release x64 win-x64 with --no-restore completed with 161 warnings and zero errors. Log: CW-S2/sem2-archive-replay-build.log. Live archive replay remains NotRun.
+
+### SEM2 · producer deployment evidence for the live RAM route
+
+The actual Ubuntu-24.04 runtime under /var/tmp/cw-g3-7b6afcd/core-production-format/runtime was queried through its existing SDK using csharp-hls ram-capabilities --result-format memory-bir-snapshot-v2. It exited 1 with CWINT0201 / MissingBridge and did not advertise v2. The Windows Release Core CLI at src/CircuitWeave.Cli/bin/Release/net11.0 returned circuitweave.memory-bir-snapshot-capabilities/v2 with exit 0. Its local project.assets.json lists net11.0 only and does not provide the linux-x64 target required by the existing no-restore Linux publisher. The HybridCPU Studio profile paths still point at an absent runtime and lock. No profile pins were substituted. Production RAM capture and replay remain NotRun.
+
+### COST1 · pilot instrumentation for the Local caller
+
+CW_LIVE_MEASURE_COST=1 on the standalone caller emits the wall Stopwatch interval and the HB process ledger counters before and after the invocation. The pilot used Local Standard and a new authority on the existing Windows machine. Release caller --no-restore build had 2 warnings and 0 errors. Runtime exited 0 with Studio acceptance. Raw logs: CW-S2/cost1-build.log and CW-S2/cost1-pilot.log.
+
+Wall 21.054 s, lock acquisition 16.97 ms, lock held 1.862 s, ledger reads 20 / 19697 bytes / 46.38 ms, ledger commits 3 / 2696 prepared bytes / 93.71 ms. These are nested process counters. The three ledger commits include store lifecycle operations and do not count as three publication CAS operations. This is a single pilot, without distribution claims or per-ReplaceProjectPin correlation.
+```jsonl
+{"status":"CrossProjectIntegrated","writerReady":true,"integrated":true,"capabilitySha":"77222d201793756ee94471519a1d9ea323a52139cd4aa4827f86ed691a02d2e5","invocation":"29534186-19a0-4907-82d8-c872061c9692","attempt":"93d33310-9686-4387-93f2-913c42bf7125","claim":"c4075e0c-c142-45da-82a0-d4528353380b","commitSha":"9aa456b57dd4757a5745e5b4135b5bd51181ae3a660627280886fed682d940ec","ledgerSha":"85289e792cb03a804df2fb47cd159960b6cbb71feaab3930f319588c4de597f5","generation":1,"workspaceSha":"f9f6f31bf4e65e6ab4fd4c44be46098ced7ee0627123463999521583987a6257","appliedManifestSha":"1f654c99b9ac663246fb50ca8208c16fb907cd6634260b6a1c828e0a48e3d02a","commitDocumentSha":"9aa456b57dd4757a5745e5b4135b5bd51181ae3a660627280886fed682d940ec","commitLength":364,"accepted":true,"authority":"Local","publication":"Committed","reader":"applied-run/v2 draft 1"}
+{"status":"LocalCallerCostSample","stopwatchFrequency":10000000,"wallTicks":210537435,"processId":34232,"returned":true,"exitCode":0,"ledgerBefore":{"ReadCalls":0,"ReadBytes":0,"ReadElapsedTicks":0,"ReadFailures":0,"ReadCanceled":0,"CommitCalls":0,"PreparedBytes":0,"CommitElapsedTicks":0,"Committed":0,"CommitUnknown":0,"CommitFailures":0,"CommitCanceled":0,"LockAttempts":0,"LockFailures":0,"LockAcquisitionTicks":0,"LockHeldTicks":0},"ledgerAfter":{"ReadCalls":20,"ReadBytes":19697,"ReadElapsedTicks":463755,"ReadFailures":0,"ReadCanceled":0,"CommitCalls":3,"PreparedBytes":2696,"CommitElapsedTicks":937070,"Committed":3,"CommitUnknown":0,"CommitFailures":0,"CommitCanceled":0,"LockAttempts":20,"LockFailures":0,"LockAcquisitionTicks":169700,"LockHeldTicks":18620068}}
+```
+
+### COST1 · six-run ordinary Local Standard cohort
+
+One warm-up and five measured runs used one Windows machine, the same Release net11.0 Core/HB/Studio caller binaries and policy, a new process and machine authority per run, and the OS cache left in its normal state. All six attempts exited 0 with one publication CAS and Studio draft 1 acceptance. The audit matched semantic snapshot, semantic symbol, policy, context, companion, MSBuild, Csc and .NET process-image pins across runs. Raw BIR and HWIR were identical, and each outer workspace manifest and capability matched its attempt receipt. Per-attempt request identities remain distinct.
+
+Measured wall time was 19.506–20.177 s, median 19.618 s. Median lock wait was 15.414 ms, lock held 1778.101 ms, ledger read 49.834 ms, and ledger commit 93.515 ms. Intervals are nested. The upper endpoint is the observed maximum of five, with no tail percentile inferred. Raw records, the cohort pins and the checked summary are in CW-S2/cost1-series-232708. This resolves the ordinary Local series slice. The ReplaceProjectPin correlation cohort, resumed/Strict cost, and a controlled COST2 comparison remain open.
+
+### COST2 · one fewer ledger read in Local Standard
+
+ReadVerifiedCompilerIsolationAsync reads the bounded Host-pinned isolation receipt and verifies the exact admitted capture and revision before returning it. It no longer reads and hashes the entire capture before opening the receipt when the isolation pins are present.
+
+The follow-up series completed one warm-up and five measured runs. All six reached Studio draft 1 acceptance and matched their capability and outer manifest digests. Across both series the audited semantic snapshot, symbol, policy, context, companion, MSBuild, Csc and process image pins matched. BIR and HWIR were byte-identical. Each measured run went from 20 to 19 ledger reads and lock acquisitions. Ledger commits stayed at 3. Median wall time moved from 19.618 s to 17.204 s, and median ledger read time from 49.834 ms to 41.828 ms. These sequential cohorts used different caller binary digests, so the wall-time difference cannot be attributed exclusively to the removed read.
+
+Raw records and summaries are in CW-S2/cost1-series-232708 and CW-S2/cost2-isolation. The Release caller build with --no-restore completed with seven warnings and zero errors. The ReplaceProjectPin and Strict cohorts remain open.
+
+### COST1 · verify the clock frequency for project replacement samples
+
+HB now records StopwatchFrequency in the measured ReplaceProjectPin result. Studio accepts the sample only when both the original correlation UUID and the HB frequency match. The existing measurement constructor is preserved. Missing or incompatible samples remain absent.
+
+Release HB and ToolProviders builds with --no-restore passed with 5 and 0 warnings respectively and zero errors. Studio used BridgeProjectPinMeasurementsV1=true and the SHA-256-pinned HB DLL under CW-S2/cost-pin-frequency. The production ReplaceProjectPin runtime cohort remains NotRun.
+
+### COST1 · display correlated HB replacement timings in UIv2
+
+The existing retained project notice and operation history now show the accepted HB sample frequency, lock wait and hold, ledger read and commit calls, bytes and timings. These timings are nested and are displayed individually. The existing correlation and confirmed revision checks still gate display. Missing samples leave only the outer commit measurement.
+
+UIv2 Release x64 win-x64 with --no-restore and BridgeProjectPinMeasurementsV1=true built against the SHA-256-pinned HB DLL in CW-S2/cost-pin-frequency. The build finished with 161 warnings and zero errors. Log: CW-S2/cost-pin-ui.log. The live ReplaceProjectPin cohort remains NotRun.
+
+### COST1 · display measurements for machine authority
+
+The UIv2 retention notice now accepts a confirmed machine-head sample with a null generation when its confirmed ledger digest and nullable generation match the observed project revision. This allows local ReplaceProjectPin timings to reach operation history. The delivery, correlation and revision checks still apply.
+
+The pinned UIv2 Release x64 win-x64 build with BridgeProjectPinMeasurementsV1=true and --no-restore completed with 161 warnings and zero errors. Log: CW-S2/cost-pin-machine-ui.log. The live ReplaceProjectPin cohort remains NotRun.

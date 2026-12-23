@@ -156,3 +156,37 @@ Studio base HEAD 20809bc076316031a2e62d33b45d60d09edd3718
 ### SEM2 — current gate audit
 
 Current source audit confirms Core CLI v2 capability, Core persistence v2 envelope/input-pin validation, and Studio ToolProviders v1/v2 envelope parsing plus v2-first negotiation. git diff --check passes for Core/HB, Studio and RepairPlan paths. No production memory BIR capture, v2 archive, replay, CAS or Studio delivery exists in the current evidence set. Status remains NotRun for that gate. No capability or Integrated claim is made for memory BIR v2.
+
+### SEM2 · negotiate replay by retained memory BIR envelope version
+
+ToolProviders now uses the verified memory snapshot envelope version to select its Core capability query and replay format. A v1 checkpoint retains its original preview identity and requests v1 even when Core also supports v2. A v2 checkpoint pins v2 in the preview and requires the v2 capability. Studio rejects a returned retained checkpoint whose version differs from the selected version. This supersedes the earlier v2-first negotiation notes for replay.
+
+ToolProviders Release built with --no-restore with zero warnings and zero errors. Memory BIR v2 production archive, replay and Studio delivery remain NotRun.
+
+### SEM2 · explicit fresh v2 checkpoint capture in Studio
+
+Studio ToolProviders accepts CaptureFrontendPinnedCheckpoint on a fresh BIR-only RAM request. Preview identity binds the explicit v2 selection. Studio requires the matching Core capability and checks the retained envelope version and snapshot against the stage receipt before exposing checkpoint bytes. Replay accepts a matching independently kept SavedRamOrigin for snapshot approval and still requires the checkpoint's own format. Default requests retain their existing format.
+
+ToolProviders Release built with --no-restore with zero warnings and zero errors. The option is available through the ToolProviders request API. Live RAM capture and replay remain NotRun.
+
+### SEM2 · UIv2 entry point for fresh RAM BIR snapshot v2
+
+The existing RAM architecture dialog exposes the frontend input pin option when the target is BIR checkpoint and resume is off. This passes CaptureFrontendPinnedCheckpoint to the ordinary ToolProviders request and shows the chosen snapshot version in the run approval. The checkbox defaults to off. Existing capture and replay selections keep their defaults.
+
+UIv2 Release build with --no-restore -p:Platform=x64 -r win-x64 completed with 163 warnings and zero errors. Log: CW-S2/sem2-ui-build.log. No live RAM capture or replay was run.
+
+### SEM2 · replay the last admitted BIR checkpoint from UIv2
+
+The RAM BIR checkpoint dialog can replay its last admitted BIR-only result. ToolProviders carries the request and semantic snapshot pins from the original stage observation into the next preview alongside the checkpoint digest. The existing approval rechecks the request and runtime tuple. Core still validates the v2 frontend input pin during replay.
+
+UIv2 Release x64 win-x64 with --no-restore completed with 161 warnings and zero errors. Log: CW-S2/sem2-ui-replay-build.log. The checked HybridCPU producer profile points to a missing runtime directory and missing runtime lock. No live v2 capture or replay is claimed.
+
+### SEM2 · archived RAM BIR checkpoint replay input
+
+UIv2 now accepts the independently retained semantic snapshot SHA-256 when the user opens a RAM checkpoint file. ToolProviders checks the pin against the archive envelope and any approved plan or saved origin. An explicit snapshot pin requires a bound envelope. Core is still responsible for checking the v2 frontend input pin against the current request inputs. Existing unbound checkpoint replay works with the field empty.
+
+UIv2 Release x64 win-x64 with --no-restore completed with 161 warnings and zero errors. Log: CW-S2/sem2-archive-replay-build.log. Live archive replay remains NotRun.
+
+### SEM2 · producer deployment evidence for the live RAM route
+
+The actual Ubuntu-24.04 runtime under /var/tmp/cw-g3-7b6afcd/core-production-format/runtime was queried through its existing SDK using csharp-hls ram-capabilities --result-format memory-bir-snapshot-v2. It exited 1 with CWINT0201 / MissingBridge and did not advertise v2. The Windows Release Core CLI at src/CircuitWeave.Cli/bin/Release/net11.0 returned circuitweave.memory-bir-snapshot-capabilities/v2 with exit 0. Its local project.assets.json lists net11.0 only and does not provide the linux-x64 target required by the existing no-restore Linux publisher. The HybridCPU Studio profile paths still point at an absent runtime and lock. No profile pins were substituted. Production RAM capture and replay remain NotRun.

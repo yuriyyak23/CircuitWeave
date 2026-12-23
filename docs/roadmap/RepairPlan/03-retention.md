@@ -402,3 +402,30 @@ Using the current Core/provenance tuple and the fresh seed authority, the live c
 ```
 
 This closes the live negative resumed-output pin slice. The fault flag is opt-in and does not affect the ordinary resumed path.
+
+### R2 · scope of the injected refusal record
+
+Attempt `36db1513-f31d-4e90-8d46-6eec2160541f` forced the refusal branch with a temporary environment flag. It confirms the caller's typed CWHLS3001 output. A run with genuinely mismatched resumed output remains `NotRun`. The flag has been removed from `LocalMsBuildCompiler.RunVerifiedAsync`. The HB CSharpCapture Release build with `--no-restore` succeeded with five CA1416 warnings and zero errors.
+
+### R2 · exact admission revision across lease refresh
+
+HB updates the admission revision only from the confirmed lease-refresh write performed under the original AuthorityLock. Ordinary reads compare the exact stored revision. Refresh preserves the Host deadline and is guarded before authorization.
+
+Release LiveLocalPublicationCaller and dependencies built with --no-restore with 7 warnings and zero errors. Fresh Local Standard ran with CW_LIVE_RENEW_STORE_LEASE=1, exited 0 after one publication CAS and Studio draft 1 acceptance, and the capability file matched its emitted SHA. Logs: CW-S2/renew-exact-build.log and CW-S2/renew-exact-live.log. This evidence covers post-admission refresh. The precompile predecessor lease, X2 delivery and unrelated-head refusal runtime gates remain open.
+
+```jsonl
+{"status":"LocalStoreLeaseRenewed","AttemptId":"e15923cb-5b63-48d6-8166-29c79a909efb","LeaseId":"15f43694-6d3c-42e6-887c-e3b3160dce6d","captureSha256":"e0191797d7c2bb68a0806854089b230389d1b2ab4ffe7309738aaf48b138f853","renewedUntilUtc":"2026-12-23T20:19:19.3264672+00:00"}
+{"status":"StudioWorkspaceInspected","attempt":"e15923cb-5b63-48d6-8166-29c79a909efb","workspaceSha":"2b86e37b215928a9498067716199099de14197b3c5aebe738b6032b9b4372f9e"}
+{"status":"CrossProjectIntegrated","writerReady":true,"integrated":true,"capabilitySha":"f4e7c2a51939874557828bbc595408f7f60e7afd549969ab2c8feb8d76b70aa5","invocation":"487e32ad-b20c-4300-9802-d827fedec3b6","attempt":"e15923cb-5b63-48d6-8166-29c79a909efb","claim":"79d8f249-c4b0-4054-ad64-2e0b9a6499e2","commitSha":"81deb8bad16047b359ad2f93376e7c5ba1a41aa1e72b8b54d09a05934e1193a8","ledgerSha":"93f32d585d408abb4c273e4aa1f4ca863524dd413392038fccd4587eee321e7a","generation":1,"workspaceSha":"2b86e37b215928a9498067716199099de14197b3c5aebe738b6032b9b4372f9e","appliedManifestSha":"7e99ca85da447150d93248583f19de8254312ed41d2962f724eda32ef2392089","commitDocumentSha":"81deb8bad16047b359ad2f93376e7c5ba1a41aa1e72b8b54d09a05934e1193a8","commitLength":364,"accepted":true,"authority":"Local","publication":"Committed","reader":"applied-run/v2 draft 1"}
+```
+
+### R2/U3 · serialize authorization against lease refresh
+
+HB now reserves single-use authorization under the same scope gate used by lease refresh, and rejects an admission revision that changed while authorization evidence was staged. Readback refuses if the admission was refreshed during verification. The scope gate is released before store validation and the Host callback.
+
+The Release caller and HB build with --no-restore completed with five warnings and zero errors. Local Standard with CW_LIVE_RENEW_STORE_LEASE=1 exited 0 after one CAS and Studio draft 1 acceptance. The capability SHA matched the file. This pass exercises refresh followed by authorization. Concurrent scheduling and live X2 delivery remain NotRun. Logs: CW-S2/renew-gate-build.log and CW-S2/renew-gate-live.log.
+```jsonl
+{"status":"LocalStoreLeaseRenewed","AttemptId":"e2ebe008-0a8b-4f7f-9aa6-d63724d8f38e","LeaseId":"f7807dc1-8373-40f7-9e95-1c6b19d79fc9","captureSha256":"0e76110e48c163c0c65821ba798611a74c0a2bd03ee058fb2e6fa5d1ab7dc21a","renewedUntilUtc":"2026-12-23T20:20:41.7917011+00:00"}
+{"status":"StudioWorkspaceInspected","attempt":"e2ebe008-0a8b-4f7f-9aa6-d63724d8f38e","workspaceSha":"883e4d9b35ae9fcbbff20051984e58226da7b1a0a5c811f508905aad4a9d4fb5"}
+{"status":"CrossProjectIntegrated","writerReady":true,"integrated":true,"capabilitySha":"851e16a4176d787ae1a8c9d6ec2b2eab5e4bde8e44f74d9c44b8a522f65f3a01","invocation":"4f306b7e-8234-49ec-b6d6-3c6fbec43e40","attempt":"e2ebe008-0a8b-4f7f-9aa6-d63724d8f38e","claim":"c37bf41e-7d33-49c6-900a-84af0386e045","commitSha":"91c0084f423c86f5622c1e4c2eddc182ac14c62d89aa716f4e7940c1d2262388","ledgerSha":"1b398187cb7b8df3516665c249b5460c9bf733506208f0032485f5ce01d235c2","generation":1,"workspaceSha":"883e4d9b35ae9fcbbff20051984e58226da7b1a0a5c811f508905aad4a9d4fb5","appliedManifestSha":"564e02e840b7c06109f2edec8215de611eb589c18c9f11dbb75d9bdd6247cdda","commitDocumentSha":"91c0084f423c86f5622c1e4c2eddc182ac14c62d89aa716f4e7940c1d2262388","commitLength":364,"accepted":true,"authority":"Local","publication":"Committed","reader":"applied-run/v2 draft 1"}
+```

@@ -177,6 +177,18 @@ public sealed partial class CSharpHlsCompileService
         ReopenCoreAsync(engine, deployment, approvedRevision, approved, currentSelectionSha256, inputs,
             context, workspace, options, null, null, token);
 
+    /// <summary>Delivers the exact reopened receipt to an in-process consumer before releasing the temporary run.</summary>
+    public static Task<CSharpHlsCompileResponse> CompileReopenedAndDeliverAsync(
+        CoreHlsCaptureEngineV1 engine, CoreHlsDeploymentPinsV1 deployment,
+        CoreHlsProjectPinV1 approvedRevision, CoreHlsProjectReusePinsV1 approved,
+        string currentSelectionSha256, CoreHlsCaptureEngineV1.InputLease inputs,
+        CoreHlsRequestInputV2 context, string workspace, IReadOnlyDictionary<string, string> options,
+        Func<CSharpHlsCompileResponse, DateTimeOffset, Action, CancellationToken, Task> consume,
+        CancellationToken token = default) =>
+        ReopenCoreAsync(engine, deployment, approvedRevision, approved, currentSelectionSha256, inputs,
+            context, workspace, options, null, null, token,
+            consume: consume ?? throw new ArgumentNullException(nameof(consume)));
+
 #if BRIDGE_TRANSITION_REUSE_V1
     /// <summary>Reopen an independently approved state transition. Only unpublished HWIR or RTL is returned.</summary>
     public static Task<CSharpHlsCompileResponse> CompileReopenedTransitionAsync(
@@ -208,7 +220,8 @@ public sealed partial class CSharpHlsCompileService
         string currentSelectionSha256, CoreHlsCaptureEngineV1.InputLease inputs,
         CoreHlsRequestInputV2 context, string workspace, IReadOnlyDictionary<string, string> options,
         CoreHlsTransitionV1? transition, string? transitionPin, CancellationToken token, ScalarResumeInputV1? resume = null,
-        bool allowScalarMapping = false)
+        bool allowScalarMapping = false,
+        Func<CSharpHlsCompileResponse, DateTimeOffset, Action, CancellationToken, Task>? consume = null)
     {
         static CSharpHlsCompileResponse Refuse(string reason) => RefuseReuse(reason);
         try
@@ -351,7 +364,7 @@ public sealed partial class CSharpHlsCompileService
                         frozen["--result-format"], frozen["--stop-after"]);
                     // The host limit includes base64 and the complete approved identity.
                     // Reject oversized receipts while the retained run still owns cleanup.
-                    _ = receipt.Encode();
+                    var receiptBytes = System.Runtime.InteropServices.ImmutableCollectionsMarshal.AsImmutableArray(receipt.Encode());
                     retained.CheckInputs?.Invoke();
                     DateTimeOffset expires = engine.RenewLease(issued.Run, token);
                     retained.CheckInputs?.Invoke();
@@ -364,8 +377,47 @@ public sealed partial class CSharpHlsCompileService
                     {
                         ReopenedProject = identity,
                         ReopenedStage = receipt,
+                        ReopenedStageBytes = receiptBytes,
                         ReopenedStageDeadline = expires
                     };
+                    if (consume is not null)
+                    {
+                        TimeSpan remaining = expires - DateTimeOffset.UtcNow;
+                        if (remaining <= TimeSpan.Zero) return Refuse("AuthorityUnavailable");
+                        using var delivery = CancellationTokenSource.CreateLinkedTokenSource(token);
+                        delivery.CancelAfter(remaining);
+                        var deliveryGate = new object();
+                        bool deliveryOpen = true;
+                        void Revalidate()
+                        {
+                            lock (deliveryGate)
+                            {
+                                if (!deliveryOpen)
+                                    throw new InvalidOperationException("Reopened stage delivery has ended.");
+                                delivery.Token.ThrowIfCancellationRequested();
+                                retained.CheckInputs?.Invoke();
+                                engine.VerifyRetainedRunLease(issued.Run, approved.Project, delivery.Token);
+                                if (DateTimeOffset.UtcNow >= expires)
+                                    throw new OperationCanceledException("Reopened stage delivery expired.");
+                                delivery.Token.ThrowIfCancellationRequested();
+                            }
+                        }
+                        try
+                        {
+                            Revalidate();
+                            await consume(stageResponse, expires, Revalidate, delivery.Token).ConfigureAwait(false);
+                            Revalidate();
+                        }
+                        catch (OperationCanceledException) when (!token.IsCancellationRequested &&
+                            (delivery.IsCancellationRequested || DateTimeOffset.UtcNow >= expires))
+                        {
+                            return Refuse("AuthorityUnavailable");
+                        }
+                        finally
+                        {
+                            lock (deliveryGate) deliveryOpen = false;
+                        }
+                    }
                 }
                 else stageResponse = result;
             }

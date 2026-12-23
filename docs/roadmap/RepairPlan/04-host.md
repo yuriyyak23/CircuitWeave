@@ -92,3 +92,55 @@ This closes the cancellation-after-CAS recovery slice. No `Integrated` capabilit
 ### 2026-12-23 — X/U status reconciliation
 
 The earlier retained-stage and cancellation entries are historical observations. Current evidence supersedes them for the Local applied-run path: bounded lease renewal is `CrossProjectIntegrated`, and cancellation after CAS is `CancelledAfterCasRecovered` with zero repeated CAS. Retained-stage/v1 delivery remains a separate open contract and has not been promoted to Integrated.
+
+### X2 · Studio Host-context validation for reopened stage receipts
+
+ToolProviders adds `CSharpHlsReopenedStage.InspectForHost` in `External/CSharpHlsReopenedStage.cs`. It reuses the bounded 1 MiB reader and compares the parsed run, invocation, project, ledger revision, generation, request, snapshot, format and stop against the caller's independent context. The caller supplies the SHA-256 of the original receipt bytes. Historical `Inspect` retains its existing signature. The reader grants no lease or execution authority.
+
+`dotnet build src/CircuitWeave.Studio.ToolProviders/CircuitWeave.Studio.ToolProviders.csproj -c Release --no-restore -v q` passed with zero warnings and zero errors. Studio HEAD: a3c7d939e2f4cac523051fef1eaebd25f6d9f686. Live X2 delivery remains `NotRun`; the Host lease and outer envelope binding, policy pin, U2 callback and delivery replay still need to be connected. The Local applied-run/v2 contract carries no X2 capability.
+
+### X2 · preserve the bounded Core receipt bytes
+
+`ReopenCoreAsync` now returns the exact immutable `ReopenedStageBytes` it encoded and bounded at 1 MiB while holding the retained run. The existing `ReopenedStage` JSON contract is preserved. These bytes are available to in-process callers. The current return path still releases the run before the external caller receives the response, so live delivery through U2 remains `NotRun`.
+
+Core HEAD 7688d0f618aa355721c2efd1705d530e60f3763f with local changes in `CSharpHlsCompileService.cs` and `CSharpHlsCompileService.Reopen.cs`. CLI Release build used `--no-restore -p:BridgeProjectPinV1=true` with the live caller HB DLL and its raw SHA-256 supplied as `BridgeCaptureAssembly` and `BridgeCaptureAssemblySha256`. The separate output build completed with 5949 warnings and zero errors. Build log: `CW-S2/x2-reopen-build.log`.
+
+### X2 · Core delivery callback inside the retained run lifetime
+
+`CompileReopenedAndDeliverAsync` awaits an in-process recipient after the existing input and retention checks and lease renewal. The immutable receipt bytes are available on the response passed to the callback. Its cancellation token is linked to the caller and bounded by the renewed run deadline. Core rechecks input and project retention after the callback, then releases the temporary run through the existing finally path. The historical reopen entry points retain their signatures. The callback does not confer workspace publication authority.
+
+Core CLI Release `--no-restore` with `BridgeProjectPinV1=true` and the SHA-256-pinned live caller HB DLL built in a separate output directory with 5409 warnings and zero errors. Log: `CW-S2/x2-delivery-build.log`. Studio caller wiring, the independently pinned Local envelope, the U2 decision and same-outcome retry remain open. Live X2 status is `NotRun`.
+
+### X2 · scoped Core revalidation at the delivery boundary
+
+`CompileReopenedAndDeliverAsync` now passes the renewed deadline and a scoped revalidation action to the consumer. Core checks retained inputs, project retention, cancellation and deadline before and after the callback. A consumer can invoke the same check before its decision. Core closes the action before releasing the temporary run. The action verifies the existing scope and grants no publication authority. Studio/U2 wiring and live delivery remain `NotRun`.
+
+Core CLI Release `--no-restore` with `BridgeProjectPinV1=true` and the SHA-256-pinned live caller HB DLL passed with 5409 warnings and zero errors. Log: `CW-S2/x2-revalidation.log`.
+
+### X2 · Studio decision boundary for in-process receipt delivery
+
+`CSharpHlsReopenedStage.DeliverForHost` in ToolProviders checks cancellation and the UTC deadline, validates owned receipt bytes against the independent Host context, runs Core's scoped revalidation, and checks the deadline again immediately before invoking the synchronous workspace decision callback. It returns the callback's decision. Historical inspection still uses its existing API.
+
+Studio ToolProviders Release `dotnet build --no-restore` succeeded with zero warnings and zero errors. The Core-to-Studio production caller, Local envelope policy/lease binding, and same-outcome retry remain open. Live X2 status is `NotRun`.
+
+### X2 · authoritative retained-run lease check
+
+Core's scoped revalidation now calls HB `VerifyRetainedRunLease` before exposing a reopened-stage decision. HB resolves the original run and verifies its lease ID, capture, snapshot, expiry and project retention together under the workspace authority lock. This check neither renews nor releases the run and skips lease maintenance. It rejects unresolved prepared advances.
+
+HB CSharpCapture and Core CLI Release builds with `--no-restore` succeeded with 5 and 5409 warnings respectively and zero errors. Core used `BridgeProjectPinV1=true` and the SHA-256-pinned HB DLL from the same build. Logs: `CW-S2/x2-store-check-hb.log` and `CW-S2/x2-store-check-core.log`. Studio caller and live X2 remain open.
+
+### X2 · one authority-lock check at the recipient decision
+
+Core no longer reads the project pin separately inside the callback revalidation action. HB verifies the retained-run lease and project retention together and reports a typed conflict carrying the observed pin when retention changed. Core maps that conflict to the existing CWHLS3001 Stale response. Historical reopen behavior is preserved. HB and pinned Core CLI Release builds with `--no-restore` succeeded with 5 and 5409 warnings respectively and zero errors. Logs: `CW-S2/x2-atomic-check-hb.log` and `CW-S2/x2-atomic-check-core.log`. Studio caller and live X2 remain open.
+
+### X2 · Studio caller connected to Core reopen delivery
+
+Opt-in Studio ToolProviders `CSharpHlsReopenedStageHost.DeliverAsync` now calls Core `CompileReopenedAndDeliverAsync` and forwards its immutable receipt bytes, deadline and scoped revalidation into `DeliverForHost`. It obtains expected pins from the independent Host callback and maps a declined workspace decision to the existing Core refusal path. The default Studio build has no Core CLI reference. The opt-in build verifies the Core CLI and HB DLL SHA-256 build pins. The process owner supplies the runtime deployment and the original approved input lease.
+
+Release ToolProviders with `--no-restore` and SHA-256 properties for the X2 Core CLI and HB DLLs under `CW-S2/x2-atomic-check` succeeded with zero warnings and zero errors. The caller is compiled against both sides. A provisioned live Host supplying independent X2 context, the Local policy/lease envelope and same-outcome retry remain open. No X2 capability is published.
+
+### X2 · check the provisioned Core image before invoking reopen
+
+The opt-in Studio caller embeds the build-approved Core CLI SHA-256. At invocation it checks the HB SDK using the existing Studio validation and hashes the Core assembly's backing file before calling Core. It holds that file open with read sharing through callback completion. The process owner still supplies the deployment and its approved inputs. This is a backing-file check. Live X2 remains `NotRun`.
+
+Release ToolProviders with `--no-restore` and the pinned Core/HB DLLs from `CW-S2/x2-atomic-check` built to `studio-runtime-pin` with zero warnings and zero errors.
