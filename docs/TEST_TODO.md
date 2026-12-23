@@ -2214,3 +2214,5 @@ P2 isolation receipt deadline NotRun. Use a digest-consistent isolation receipt 
 P2 runtime inventory identity NotRun. Supply an otherwise digest-consistent inventory for a different invocation, attempt or intent, or with an unsupported closure. Expect refusal before the authorization callback.
 P2 producer provenance at authorization NotRun. Supply a pinned provenance document with a different image or source snapshot from the admitted Host execution. Verify refusal before the authorization callback.
 H3/R1 Core attempt identity NotRun. Replace the invocation or attempt in an otherwise valid snapshot request or scalar result. Verify refusal before Local retention, admission and callback.
+
+- Studio P2/U3, NotRun. When a trusted Host caller is available, consume ExpectedPublicationContext under the original ticket, verify all six documents and CAS generation, then release the lease only after UI admission. Exercise lost ACK, expiry, stale predecessor, duplicate claim and recovery.
