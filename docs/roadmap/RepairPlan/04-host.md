@@ -204,3 +204,43 @@ X2 runtime remains Blocked / NotRun pending a provisioned Host invocation supply
 Core HEAD 4647d6e23356cacf36982f7ad0c2630b610a45b5 and HB HEAD 002ea040b4c275ab502674c3d256bbe2425fd16d. Core CLI dotnet build -c Release --no-restore -p:BridgeProjectPinV1=true with BridgeCaptureAssembly and BridgeCaptureAssemblySha256 succeeded with 5409 warnings and zero errors. HB DLL F2B7F160BBDB085E3FA52A40C1183C72F5CFFF1A8E216537C939A79C4930A38C. Core DLL 9B1D3AF369404EB8510B45E9DC74CCC5DF551E257838822DF862B9014EBB209E. Output core-stage-input-check and log core-stage-input-check.log under Desktop/CW-S2/x2-input-deadline.
 
 X2 runtime remains NotRun. ReconcileLocalPublication reads ordinary CAS receipts. The X2 workspace decision has no corresponding retry receipt in that store. The existing Studio pinned build references the prior Core artifact. Keep X2 opt-in disabled until the Host envelope and live delivery with retry are verified.
+
+### X2 · retain one scalar delivery outcome per in-process Host handle
+
+2026-12-23. Studio owner. Local ToolProviders change in External/CSharpHlsReopenedStageHost.cs. PrepareScalarDelivery freezes options and returns one Host-owned ScalarDelivery. Concurrent and repeated ReadOutcomeAsync calls on that handle share the same execution and decision task. An observer can cancel its own wait while the Host operation remains governed by the original host token and input lease. The caller must retain the handle and keep its inputs alive. This handle is process-scoped and supplies no durable outcome after a restart. Existing receipt schema and 1 MiB bound are unchanged.
+
+Studio HEAD e9235bdc719a326ed678c88172691c3947f661fe, Core HEAD 4647d6e23356cacf36982f7ad0c2630b610a45b5 and HB HEAD 002ea040b4c275ab502674c3d256bbe2425fd16d. Studio ToolProviders dotnet build -c Release --no-restore with CoreReopenAssembly and BridgeCaptureAssembly and their Sha256 pins completed with zero warnings and zero errors. Core DLL 9B1D3AF369404EB8510B45E9DC74CCC5DF551E257838822DF862B9014EBB209E. HB DLL F2B7F160BBDB085E3FA52A40C1183C72F5CFFF1A8E216537C939A79C4930A38C. Studio DLL E2019B5F4D25809766D29AB96D6D4A7B64DFE91ECAE663C5E0EA0F1209BE4BF3. Output studio-scalar-outcome and log studio-scalar-outcome.log under Desktop/CW-S2/x2-input-deadline.
+
+Live X2 and retry remain NotRun. A production workspace owner still needs to retain the original handle and supply the approved scalar selection, independent context and live lease. Restart recovery needs an outcome committed by the workspace owner. No X2 capability is published.
+
+### X2 · pin the scalar selection before preparing the Host delivery
+
+2026-12-23. Studio owner. Local ToolProviders change in External/CSharpHlsReopenedStageHost.cs. PrepareScalarDelivery now accepts raw circuitweave.scalar-resume-input/v1 bytes and an independent approval SHA-256. Core ReadPinned copies and validates the bounded 2 MiB selection and its at-most-1 MiB schedule before creating the reusable handle. A selection with a mismatched pin cannot start execution through that handle. The retained-stage callback schema and bounds are unchanged.
+
+Studio HEAD e9235bdc719a326ed678c88172691c3947f661fe, Core HEAD 4647d6e23356cacf36982f7ad0c2630b610a45b5 and HB HEAD 002ea040b4c275ab502674c3d256bbe2425fd16d. Studio ToolProviders dotnet build -c Release --no-restore with CoreReopenAssembly and BridgeCaptureAssembly and their Sha256 pins completed with zero warnings and zero errors. Core DLL 9B1D3AF369404EB8510B45E9DC74CCC5DF551E257838822DF862B9014EBB209E. HB DLL F2B7F160BBDB085E3FA52A40C1183C72F5CFFF1A8E216537C939A79C4930A38C. Studio DLL 1D0F8A835E7C02B92A19C37BDDC9A6FAC5029CB5CA6848C9503A78C3B823DA16. Log studio-scalar-selection.log under Desktop/CW-S2/x2-input-deadline.
+
+Inspected Desktop/CW-S2 artifacts: offline-scalar-resume-547582b5040f4a65b141d0e087decced.json is local-scalar-stage/v2 (CandidateOnly, SHA-256 8FC4CAAB734D064DA993B193AEB8F45B2E4F5BE1887DC93EA3C7BD355C4E8AF0). scalar-input-preflight-35ec294d870448b983c7cd7c594d3391.json is local-scalar-input-pins/v1 (InputsResolved, SHA-256 3810331CE4EFA42A9CF1FBD779D6B63AF6679A64E509FCEFE6FC075A10678E8A). Neither supplies an approved X2 selection and live lease. Live X2 and retry remain NotRun. Keep X2 opt-in disabled until the original Host inputs and decision are verified.
+
+### X2 · encode the scalar selection for independent Host approval
+
+2026-12-23. Core/HB owner. Local Core change in CSharpHlsCompileService.Reopen.cs, ScalarResumeInputV1.Encode. The Host can now obtain candidate approval bytes using the same circuitweave.scalar-resume-input/v1 wire shape as ReadPinned. Encode checks the request and stage pins, stop, copied schedule SHA-256, 1 MiB schedule bound and 2 MiB document bound. The approval digest and live execution lease remain inputs from the Host.
+
+Core HEAD 4647d6e23356cacf36982f7ad0c2630b610a45b5 and HB HEAD 002ea040b4c275ab502674c3d256bbe2425fd16d. Core CLI dotnet build -c Release --no-restore -p:BridgeProjectPinV1=true with BridgeCaptureAssembly and BridgeCaptureAssemblySha256 succeeded with 907 warnings and zero errors. HB DLL F2B7F160BBDB085E3FA52A40C1183C72F5CFFF1A8E216537C939A79C4930A38C. Core DLL 9EDE0333EB7F7D3BA2BE92AE23E8062B6ADBA61944267B77B1586557C9BA2A42. Output core-scalar-selection-writer and log core-scalar-selection-writer.log under Desktop/CW-S2/x2-input-deadline.
+
+Live selection approval, original Host lease, X2 delivery and recovery remain NotRun. Existing opt-in caller remains gated until runtime evidence is available.
+
+### X2 · validate the scalar schedule before reopening the retained run
+
+2026-12-23. Core/HB owner. Local Core change in CSharpHlsCompileService.Reopen.cs, ReopenCoreAsync. For scalar callback delivery the existing ReadSchedule validator checks the owned schedule bytes, hash, schema, bounds and approved request before HB issues the retained-run lease. Invalid schedule data follows the existing CWHLS3001 Untrusted path without issuing the run. The compile pipeline still validates the schedule on use and historical scalar resume keeps its preexisting checks.
+
+Core HEAD 4647d6e23356cacf36982f7ad0c2630b610a45b5 and HB HEAD 002ea040b4c275ab502674c3d256bbe2425fd16d. Core CLI dotnet build -c Release --no-restore -p:BridgeProjectPinV1=true with BridgeCaptureAssembly and BridgeCaptureAssemblySha256 succeeded with 5409 warnings and zero errors. HB DLL F2B7F160BBDB085E3FA52A40C1183C72F5CFFF1A8E216537C939A79C4930A38C. Core DLL 56CDC4FFE3997A261E13D92CD0008301607F28A389A212F0F639CD973DDCA0DF. Log core-scalar-schedule-admission.log under Desktop/CW-S2/x2-input-deadline. Existing Studio build pins an earlier Core image.
+
+The ordinary Actual8080 static-schedule evidence describes a combinational order. Scalar X2 uses pinned retained-schedule/v1 or the compatible schedule-constraints/v1 route through ReadSchedule. No live X2 invocation or retry was observed. Keep the existing opt-in gated.
+
+### X2 · aligned Core and Studio build and BIR route prerequisites
+
+2026-12-23. Studio verification. Core HEAD 4647d6e23356cacf36982f7ad0c2630b610a45b5, HB HEAD 002ea040b4c275ab502674c3d256bbe2425fd16d and Studio HEAD e9235bdc719a326ed678c88172691c3947f661fe. ToolProviders Release dotnet build --no-restore with CoreReopenAssembly and BridgeCaptureAssembly and their Sha256 pins succeeded with zero warnings and zero errors. Core DLL 56CDC4FFE3997A261E13D92CD0008301607F28A389A212F0F639CD973DDCA0DF. HB DLL F2B7F160BBDB085E3FA52A40C1183C72F5CFFF1A8E216537C939A79C4930A38C. Studio DLL 4D3C96160847B99B2955ACBB7B963CFF1FE1233D01D6256B97C5CFEB21C24440. Log studio-scalar-schedule-admission.log under Desktop/CW-S2/x2-input-deadline.
+
+The pinned Core CLI command csharp-hls architecture-capabilities --result-format reopened-stage-v1 exited 0 and confirmed projectSdk=true, transitionSdk=false, requiresCurrentInputLease=true and automaticRetry=false. Output reopened-stage-cli-capabilities.json in the same directory. The ordinary scalar-stage-v2 BIR stop can approach X2 without a frozen scalar resume schedule. HB ReopenApprovedProject still requires live InputLease, a persistent authority and matching project, manifest, selection, environment and SDK membership. Studio still requires the independent receipt context. These prerequisites apply to BIR as well as late-stage delivery.
+
+Only build and CLI negotiation were observed. BIR delivery and same-outcome retry remain NotRun. Keep X2 opt-in gated.

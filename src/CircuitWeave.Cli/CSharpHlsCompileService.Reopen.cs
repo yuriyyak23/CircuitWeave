@@ -53,6 +53,24 @@ public sealed record ScalarResumeInputV1(string RequestSha256, string SemanticSt
         SemanticStageSha256 != BirStageSha256 && Pin(ScheduleSha256) && Schedule.Length is >= 1 and <= 1024 * 1024 &&
         Stop is CompilerStep.Schedule or CompilerStep.Hwir or CompilerStep.Rtl;
 
+    /// <summary>Encodes a selection for Host approval without granting execution authority.</summary>
+    public byte[] Encode()
+    {
+        if (!Compatible)
+            throw new InvalidDataException("Invalid scalar stage prefix or schedule size.");
+
+        byte[] schedule = Schedule.ToArray();
+        if (Convert.ToHexStringLower(SHA256.HashData(schedule)) != ScheduleSha256)
+            throw new InvalidDataException("Invalid scalar schedule pin.");
+
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(
+            new Wire("circuitweave.scalar-resume-input/v1", RequestSha256, SemanticStageSha256,
+                BirStageSha256, Stop.ToString().ToLowerInvariant(), schedule, ScheduleSha256), Strict);
+        if (bytes.Length > 2 * 1024 * 1024)
+            throw new InvalidDataException("Scalar resume selection exceeds the Host input limit.");
+        return bytes;
+    }
+
     /// <summary>Decode only an independently pinned selection. Credentials, store paths and
     /// execution authority remain separate Host inputs. Resume rechecks the schedule after copying it.</summary>
     public static ScalarResumeInputV1 ReadPinned(ReadOnlySpan<byte> payload, string approvedSha256)
@@ -257,13 +275,15 @@ public sealed partial class CSharpHlsCompileService
                         "--root-sandbox-request" or "--root-sandbox-request-sha256" or "--result-format")))
                     return Refuse("Incompatible");
                 schedule = resume.Schedule.ToArray();
-                if (Convert.ToHexStringLower(SHA256.HashData(schedule)) != resume.ScheduleSha256)
+                if (consume is null && Convert.ToHexStringLower(SHA256.HashData(schedule)) != resume.ScheduleSha256)
                     return Refuse("Untrusted");
                 frozen.Add("--schedule-sha256", resume.ScheduleSha256);
                 frozen.Add("--resume-compatible", resume.SemanticStageSha256 + "," + resume.BirStageSha256);
                 frozen.TryAdd("--result-format", "scalar-stage-v2");
                 frozen.Add("--stop-after", resume.Stop.ToString().ToLowerInvariant());
                 if (resume.Stop == CompilerStep.Rtl) frozen.Add("--clocked-rtl", "CandidateOnly");
+                if (consume is not null)
+                    _ = ReadSchedule(frozen, approved.RequestSha256, out _, ownedSchedule: schedule);
             }
             if (approved.Project is null || approvedRevision.Retention != approved.Project ||
                 approvedRevision.ProjectId != approved.Project.ProjectId ||
