@@ -207,6 +207,7 @@ internal static class CSharpHlsLocalRequestFactory
                         new BoundedRoslynHardwareFrontend(inputs), work, new ClockedRegisterSystemVerilogEmitter().Emit);
                     var result = domain.CompileAsync(inputs.CreateRequest(toolchain, selector), binding, lifetime.Token)
                         .GetAwaiter().GetResult();
+
                     var (hwirBytes, hwirSha) = result.CopyRootArtifact(manifestSha256, inputsDigest);
                     if (result.Outcome != CompilerOutcome.CandidateOnly || hwirSha is null)
                     {
@@ -285,6 +286,12 @@ internal static class CSharpHlsLocalRequestFactory
                     WriteNew(outputPath, JsonSerializer.SerializeToUtf8Bytes(new
                     {
                         schema = "circuitweave.local-scalar-stage/v2", status = "CandidateOnly",
+                        compilationInvocationId = result.Invocation,
+                        compilationStages = result.Stages.Select(stage => new
+                        {
+                            stage = stage.Stage.ToString(),
+                            status = stage.Status.ToString()
+                        }).ToArray(),
                         snapshot.InvocationId, snapshot.AttemptId, localSnapshotSha256 = snapshot.SnapshotSha256,
                         semanticSnapshotSha256 = inputsDigest, manifestSha256, contextSha256, verifiedPolicySha256,
                         companionSha256 = Sha(companion), binding.Source.SymbolDigest, hwirSha256 = hwirSha, hwirArtifactSha256,
@@ -374,6 +381,8 @@ internal static class CSharpHlsLocalRequestFactory
             throw new InvalidDataException("Local execution differs from the snapshot attempt.");
         string intentPath = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(prefix)!, "..", "intent.json"));
         using var intent = JsonDocument.Parse(ReadPinned(intentPath, manifest.IntentSha256, 4 * 1024 * 1024));
+        if (host.TryGetProperty("runtimeInventorySha256", out var runtimeInventorySha))
+            VerifyRuntimeInventory(prefix, manifest, host, intent.RootElement, runtimeInventorySha.GetString());
         if (host.TryGetProperty("msBuildHostImage", out var msBuildHostImage))
         {
             if (!intent.RootElement.TryGetProperty("selection", out var selection) ||
@@ -409,6 +418,34 @@ internal static class CSharpHlsLocalRequestFactory
                 isolation.GetProperty("compilerJobDrained").ValueKind != JsonValueKind.True ||
                 isolation.GetProperty("msBuildJobDrained").ValueKind != JsonValueKind.True)
                 throw new InvalidDataException("Local containment observation differs from the Host intent.");
+        }
+        if (host.TryGetProperty("isolationReceiptSha256", out var isolationReceiptSha))
+        {
+            string receiptPath = prefix + ".isolation.json";
+            byte[] receiptBytes = ReadPinned(receiptPath, isolationReceiptSha.GetString() ?? "", 8192);
+            using var receiptDocument = JsonDocument.Parse(receiptBytes, new JsonDocumentOptions { MaxDepth = 8 });
+            var receipt = receiptDocument.RootElement;
+            if (receipt.ValueKind != JsonValueKind.Object ||
+                receipt.GetProperty("schema").GetString() != "hardwarebridge/local-isolation-observation/v1" ||
+                receipt.GetProperty("invocationId").GetGuid() != manifest.InvocationId ||
+                receipt.GetProperty("attemptId").GetGuid() != manifest.AttemptId ||
+                receipt.GetProperty("intentSha256").GetString() != manifest.IntentSha256 ||
+                receipt.GetProperty("hostProcessId").GetInt32() != host.GetProperty("hostProcessId").GetInt32() ||
+                receipt.GetProperty("compilerProcessId").GetInt32() != host.GetProperty("processId").GetInt32() ||
+                receipt.GetProperty("compilerCreatedUtc").GetInt64() != host.GetProperty("creationFileTimeUtc").GetInt64() ||
+                receipt.GetProperty("msBuildProcessId").GetInt32() != host.GetProperty("msBuildProcessId").GetInt32() ||
+                receipt.GetProperty("msBuildCreatedUtc").GetInt64() != host.GetProperty("msBuildCreatedUtc").GetInt64() ||
+                receipt.GetProperty("probeProcessId").GetInt32() != host.GetProperty("probeProcessId").GetInt32() ||
+                receipt.GetProperty("probeCreatedUtc").GetInt64() != host.GetProperty("probeCreatedUtc").GetInt64() ||
+                receipt.GetProperty("msBuildHostImageSha256").GetString() != host.GetProperty("msBuildHostImage").GetProperty("sha256").GetString() ||
+                !DateTimeOffset.TryParse(receipt.GetProperty("deadlineUtc").GetString(),
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.RoundtripKind, out _))
+                throw new InvalidDataException("Local isolation receipt differs from the execution record.");
+            var receiptIsolation = receipt.GetProperty("isolation");
+            if (isolation.ValueKind != JsonValueKind.Object || receiptIsolation.ValueKind != JsonValueKind.Object ||
+                isolation.GetRawText() != receiptIsolation.GetRawText())
+                throw new InvalidDataException("Local isolation receipt contradicts the execution observation.");
         }
         using var projection = JsonDocument.Parse(ReadPinned(prefix + ".imports.json", manifest.ProjectionSha256, 8 * 1024 * 1024));
         var root = projection.RootElement;
@@ -449,15 +486,45 @@ internal static class CSharpHlsLocalRequestFactory
         if (matched == 0) throw new InvalidDataException("No resolved imports.");
     }
 
+    private static void VerifyRuntimeInventory(string prefix, Manifest manifest, JsonElement host,
+        JsonElement intent, string? digest)
+    {
+        using var inventory = JsonDocument.Parse(ReadPinned(prefix + ".runtime-inventory.json", digest ?? "", 4 * 1024 * 1024),
+            new JsonDocumentOptions { MaxDepth = 16 });
+        var root = inventory.RootElement;
+        string[] fields = ["schema", "invocationId", "attemptId", "intentSha256", "msBuildHostImage",
+            "msBuild", "compiler", "images", "resolverRuntimeLoads", "closure"];
+        if (root.ValueKind != JsonValueKind.Object || root.EnumerateObject().Count() != fields.Length ||
+            fields.Any(field => !root.TryGetProperty(field, out _)) ||
+            root.GetProperty("schema").GetString() != "hardwarebridge/local-runtime-inventory/v1" ||
+            root.GetProperty("invocationId").GetGuid() != manifest.InvocationId ||
+            root.GetProperty("attemptId").GetGuid() != manifest.AttemptId ||
+            root.GetProperty("intentSha256").GetString() != manifest.IntentSha256 ||
+            root.GetProperty("closure").GetString() != "Incomplete" || host.GetProperty("closure").GetString() != "Incomplete")
+            throw new InvalidDataException("Local runtime inventory origin or schema differs.");
+        var build = intent.GetProperty("build");
+        var selection = intent.GetProperty("selection");
+        if (root.GetProperty("msBuild").GetRawText() != build.GetProperty("msBuild").GetRawText() ||
+            root.GetProperty("compiler").GetRawText() != selection.GetProperty("compiler").GetRawText() ||
+            root.GetProperty("msBuildHostImage").GetRawText() != host.GetProperty("msBuildHostImage").GetRawText() ||
+            root.GetProperty("images").GetRawText() != host.GetProperty("images").GetRawText() ||
+            root.GetProperty("resolverRuntimeLoads").GetRawText() != host.GetProperty("resolverRuntimeLoads").GetRawText())
+            throw new InvalidDataException("Local runtime inventory differs from Host pins.");
+    }
+
     private static void VerifyResolverRuntimeLoads(JsonElement host, JsonElement projection, JsonElement rows)
     {
         if (rows.ValueKind != JsonValueKind.Array || rows.GetArrayLength() > 4096)
             throw new InvalidDataException("Invalid resolver runtime load inventory.");
         var imports = projection.GetProperty("loadedAssemblies");
         var images = host.GetProperty("images");
+        if (images.ValueKind != JsonValueKind.Array || images.GetArrayLength() > 8192)
+            throw new InvalidDataException("Invalid pinned runtime image inventory.");
         var imageByPath = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
         foreach (var image in images.EnumerateArray())
         {
+            if (image.ValueKind != JsonValueKind.Object || !image.TryGetProperty("mvid", out var mvid) ||
+                mvid.ValueKind != JsonValueKind.String) continue;
             string path = image.GetProperty("path").GetString() ?? "";
             if (!Path.IsPathFullyQualified(path) || !imageByPath.TryAdd(Path.GetFullPath(path), image))
                 throw new InvalidDataException("Invalid pinned runtime image inventory.");
@@ -472,9 +539,10 @@ internal static class CSharpHlsLocalRequestFactory
                 !row.TryGetProperty("context", out var contextValue) || !row.TryGetProperty("sha256", out var shaValue) ||
                 !row.TryGetProperty("bytes", out var bytesValue) || !row.TryGetProperty("assemblyVersion", out var versionValue) ||
                 pathValue.ValueKind != JsonValueKind.String || mvidValue.ValueKind != JsonValueKind.String ||
-                contextValue.ValueKind != JsonValueKind.String || shaValue.ValueKind != JsonValueKind.String ||
-                bytesValue.ValueKind != JsonValueKind.Number || !bytesValue.TryGetInt64(out long length) || length < 1 ||
-                versionValue.ValueKind != JsonValueKind.String)
+                contextValue.ValueKind != JsonValueKind.String ||
+                shaValue.ValueKind is not (JsonValueKind.String or JsonValueKind.Null) ||
+                bytesValue.ValueKind is not (JsonValueKind.Number or JsonValueKind.Null) ||
+                versionValue.ValueKind is not (JsonValueKind.String or JsonValueKind.Null))
                 throw new InvalidDataException("Malformed resolver runtime load row.");
             string path = pathValue.GetString()!;
             if (!Path.IsPathFullyQualified(path) || !StringComparer.OrdinalIgnoreCase.Equals(Path.GetFullPath(path), path))
@@ -488,11 +556,23 @@ internal static class CSharpHlsLocalRequestFactory
                 !StringComparer.OrdinalIgnoreCase.Equals(importMvid, mvidValue.GetString()) ||
                 !StringComparer.Ordinal.Equals(importContext, contextValue.GetString()))
                 throw new InvalidDataException("Resolver runtime load order differs from pinned imports.");
-            if (!imageByPath.TryGetValue(path, out var image)) { unmatched++; continue; }
+            if (!imageByPath.TryGetValue(path, out var image))
+            {
+                if (shaValue.ValueKind != JsonValueKind.Null || bytesValue.ValueKind != JsonValueKind.Null ||
+                    versionValue.ValueKind != JsonValueKind.Null)
+                    throw new InvalidDataException("Unmatched resolver load unexpectedly has managed image pins.");
+                unmatched++;
+                continue;
+            }
+            if (shaValue.ValueKind != JsonValueKind.String || bytesValue.ValueKind != JsonValueKind.Number ||
+                !bytesValue.TryGetInt64(out long length) || length is < 1 or > 536_870_912 ||
+                versionValue.ValueKind is not (JsonValueKind.String or JsonValueKind.Null) ||
+                !ShaValid(shaValue.GetString()))
+                throw new InvalidDataException("Matched resolver load has invalid image pins.");
             if (image.GetProperty("sha256").GetString() != shaValue.GetString() ||
                 image.GetProperty("bytes").GetInt64() != length ||
                 image.GetProperty("mvid").GetString() != mvidValue.GetString() ||
-                image.GetProperty("assemblyVersion").GetString() != versionValue.GetString())
+                !NullableStringEquals(image.GetProperty("assemblyVersion"), versionValue))
                 throw new InvalidDataException("Resolver runtime load differs from the pinned image.");
             uniquePinnedPaths.Add(path);
         }
@@ -500,6 +580,11 @@ internal static class CSharpHlsLocalRequestFactory
             host.GetProperty("pinnedLoads").GetInt32() != uniquePinnedPaths.Count ||
             host.GetProperty("unmatchedLoads").GetInt32() != unmatched)
             throw new InvalidDataException("Resolver runtime load totals differ from the Host summary.");
+
+        static bool NullableStringEquals(JsonElement left, JsonElement right) =>
+            left.ValueKind == JsonValueKind.Null ? right.ValueKind == JsonValueKind.Null :
+            left.ValueKind == JsonValueKind.String && right.ValueKind == JsonValueKind.String &&
+            StringComparer.Ordinal.Equals(left.GetString(), right.GetString());
     }
 
     private static string AdmitGeneratedSources(Request snapshot, Manifest manifest, byte[] provenance)
