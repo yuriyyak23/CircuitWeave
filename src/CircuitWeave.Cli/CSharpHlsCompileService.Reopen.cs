@@ -311,6 +311,7 @@ public sealed partial class CSharpHlsCompileService
                         {
                             retained.CheckInputs?.Invoke();
                             engine.RenewLease(issued.Run, lifetime.Token);
+                            retained.CheckInputs?.Invoke();
                         }
                     }
                     catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
@@ -353,6 +354,7 @@ public sealed partial class CSharpHlsCompileService
                     _ = receipt.Encode();
                     retained.CheckInputs?.Invoke();
                     DateTimeOffset expires = engine.RenewLease(issued.Run, token);
+                    retained.CheckInputs?.Invoke();
                     if (engine.ReadProjectPin(approved.Project.ProjectId, token).Retention != approved.Project)
                         return Refuse("Stale");
                     token.ThrowIfCancellationRequested();
@@ -393,6 +395,9 @@ public sealed partial class CSharpHlsCompileService
             if (stageResponse.ReopenedStageDeadline is { } deadline)
             {
                 token.ThrowIfCancellationRequested();
+#if BRIDGE_PROTECTED_DEPLOYMENT_V1
+                inputs.CheckLive();
+#endif
                 if (DateTimeOffset.UtcNow >= deadline) return Refuse("AuthorityUnavailable");
             }
             return stageResponse;
