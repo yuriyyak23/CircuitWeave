@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Collections.Immutable;
 using CircuitWeave.Contracts;
 using CircuitWeave.Frontend;
@@ -63,8 +64,43 @@ internal static class HistoricalRamBirChecks
             throw new InvalidOperationException("Historical checkpoint accepted modified retained bytes.");
         }
         catch (InvalidDataException) { }
+        CheckSpanRefusals(frontend, request, bir);
         RunVersion2(metadata);
         Console.WriteLine("SEM2 historical df4edbc typed v3 boundary replay PASS");
+    }
+
+    private static void CheckSpanRefusals(IPersistentHardwareMemoryFrontend frontend,
+        HardwareMemoryBirRequest request, byte[] pinnedFixture)
+    {
+        static byte[] Mutate(byte[] source, Action<JsonObject> mutate)
+        {
+            JsonObject envelope = JsonNode.Parse(source)!.AsObject();
+            byte[] boundaryBytes = Convert.FromBase64String(envelope["Boundary"]!.GetValue<string>());
+            JsonObject boundary = JsonNode.Parse(boundaryBytes)!.AsObject();
+            JsonArray operations = boundary["memoryOperations"]!.AsArray();
+            JsonObject origin = operations[0]!["origin"]!.AsObject();
+            mutate(origin);
+            envelope["Boundary"] = Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(boundary));
+            return JsonSerializer.SerializeToUtf8Bytes(envelope);
+        }
+
+        static void Refuses(IPersistentHardwareMemoryFrontend frontend, HardwareMemoryBirRequest request,
+            byte[] payload, string detail)
+        {
+            try
+            {
+                frontend.MaterializeMemoryBir(request, payload, default);
+                throw new InvalidOperationException("SEM2 synthetic source span: accepted " + detail + ".");
+            }
+            catch (InvalidDataException) { }
+        }
+
+        Refuses(frontend, request, Mutate(pinnedFixture,
+            origin => origin["sourceSha256"] = new string('0', 64)), "a mismatched source tree SHA");
+        Refuses(frontend, request, Mutate(pinnedFixture,
+            origin => origin["path"] = "MissingTree.cs"), "an origin in a missing pinned tree");
+        Refuses(frontend, request, Mutate(pinnedFixture,
+            origin => origin["start"] = int.MaxValue), "an out-of-range source span");
     }
 
     private static void RunVersion2(byte[] metadata)

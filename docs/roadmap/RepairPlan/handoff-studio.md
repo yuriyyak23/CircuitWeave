@@ -1738,3 +1738,23 @@ Release HB and Core CLI builds with --no-restore succeeded with 5 and 5949 warni
 The in-process reopen callback returns the Studio workspace decision. After revalidation, Core maps a declined decision to CWHLS3001 ConsumerRejected. Invalid receipt data continues to produce Untrusted. Historical reopen entry points retain their signatures and behavior.
 
 Pinned Core and Studio ToolProviders Release builds with --no-restore passed with 5409 and zero warnings respectively and zero errors. Logs are core-decision.log and studio-decision.log under CW-S2/x2-input-deadline. Live delivery and same-outcome retry remain NotRun.
+
+### X2 · normalize malformed receipt errors before the workspace decision
+
+Studio InspectForHost translates malformed JSON, missing fields, wrong JSON types and invalid values to InvalidDataException. Core maps it to CWHLS3001 Untrusted and releases the retained run. The workspace decision callback remains outside the parser error handler. Historical Inspect is unchanged. ToolProviders Release --no-restore completed with zero warnings and zero errors. Live delivery remains NotRun.
+
+### X2 · bind Studio delivery to the approved reopen inputs
+
+2026-12-23. Studio ToolProviders local change in External/CSharpHlsReopenedStageHost.cs, symbol DeliverAsync. Before the workspace decision, compare ExpectedContext project, ledger and generation with the approved revision and compare the request SHA-256 with the approved scalar request. A missing or mismatched context follows the existing InvalidDataException to CWHLS3001 Untrusted path. The delivery retains its existing schema and lease bounds.
+
+HEAD Core 4647d6e23356cacf36982f7ad0c2630b610a45b5, HB 002ea040b4c275ab502674c3d256bbe2425fd16d, Studio e9235bdc719a326ed678c88172691c3947f661fe. Pinned local Release inputs from Desktop/CW-S2/x2-input-deadline were Core 18EA05CACE9440E67A368626F009D1B56E2E3128E9DB89B601E55521288CD4CC and HB F2B7F160BBDB085E3FA52A40C1183C72F5CFFF1A8E216537C939A79C4930A38C. The command was dotnet build on CircuitWeave.Studio.ToolProviders.csproj with -c Release --no-restore, CoreReopenAssembly and BridgeCaptureAssembly and their respective Sha256 properties, and -o Desktop/CW-S2/x2-input-deadline/studio-context-binding. Zero warnings and errors. ToolProviders DLL SHA-256 28DA70F68A31DF25EA74C6D1B4B0C5EF6E3E7D44280B9E48A2678EFAA59DA39C. Log studio-context-binding.log.
+
+X2 runtime remains Blocked / NotRun pending a provisioned reopen caller with the independent receipt pins and live approved input lease. There is no X2 attempt ID or receipt SHA for this change. Keep the X2 opt-in disabled until live acceptance and same-outcome retry are evidenced.
+
+### X2 · Studio caller for pinned scalar resume
+
+2026-12-23. Studio owner. Local ToolProviders change in External/CSharpHlsReopenedStageHost.cs. The opt-in ResumeScalarAndDeliverAsync calls the matching Core entry point with the originating Host's ScalarResumeInputV1. The scalar and ordinary reopen routes share the assembly pin checks, independently supplied ExpectedContext, exact circuitweave.reopened-stage/v1 bytes (maximum 1 MiB), live deadline and workspace decision. Existing DeliverAsync retains its signature.
+
+Studio HEAD e9235bdc719a326ed678c88172691c3947f661fe, Core HEAD 4647d6e23356cacf36982f7ad0c2630b610a45b5 and HB HEAD 002ea040b4c275ab502674c3d256bbe2425fd16d. Studio ToolProviders dotnet build -c Release --no-restore with CoreReopenAssembly and BridgeCaptureAssembly and their Sha256 pins completed with zero warnings and zero errors. Core DLL C42672EBE68EAC951984A18FF6DD5E4E4A4BB800318F4C3D4E48DDC71CF525CD. HB DLL F2B7F160BBDB085E3FA52A40C1183C72F5CFFF1A8E216537C939A79C4930A38C. Studio DLL AC0278D980CF0A7D8A2178891F34B4E59DBEBE61906A4BB8BFE7ED62EE77BE09. Output studio-scalar-delivery and log studio-scalar-delivery.log under Desktop/CW-S2/x2-input-deadline.
+
+X2 runtime remains Blocked / NotRun pending a provisioned Host invocation supplying approved scalar selection, independent receipt context and live input lease. No attempt ID, stage SHA or replay outcome from this build. Keep the opt-in disabled until live delivery and same-outcome retry are evidenced.

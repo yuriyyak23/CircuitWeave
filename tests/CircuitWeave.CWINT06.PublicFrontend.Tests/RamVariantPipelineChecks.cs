@@ -806,7 +806,7 @@ internal static class RamVariantPipelineChecks
             RejectReport(report with { StructuralRows = report.StructuralRows.RemoveAt(0) }, "truncated structural rows");
             RejectReport(report with { Infeasible = report.Infeasible.Add(new RamInfeasibleSelection("dedicated", "synthetic-extra", null)) },
                 "extra outcome outside the requested inventory");
-            RejectReport(report with { Pareto = report.Pareto with { Selections = report.Pareto.Selections.Reverse().ToImmutableArray() } },
+            RejectReport(report with { Pareto = report.Pareto with { Objectives = report.Pareto.Objectives.Reverse().ToImmutableArray() } },
                 "misordered claimed frontier");
             using (var cancellation = new CancellationTokenSource())
             {

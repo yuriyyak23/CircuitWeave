@@ -96,9 +96,13 @@ internal static class PackedHelperAliasChecks
             throw new InvalidOperationException("Argument read must precede the helper: " + withArgument.Refusal);
         var conditional = Project("Conditional");
         if (conditional.StateSsa is not { } joined ||
-            joined.Effects.Count(e => e.Kind == PackedStateAccessKindV1.Read && e.Before == 0) != 2 ||
-            joined.Effects.Count(e => e.Kind == PackedStateAccessKindV1.Write) != 2)
-            throw new InvalidOperationException("Branch hold lost an incoming dependency: " + conditional.Refusal);
+            !joined.Effects.Select(e => (e.Location, e.Kind)).SequenceEqual([
+                (x, PackedStateAccessKindV1.Read), (y, PackedStateAccessKindV1.Read),
+                (x, PackedStateAccessKindV1.Write), (y, PackedStateAccessKindV1.Write)]) ||
+            joined.Effects.Select(e => e.Sequence).Distinct().Count() != 4 ||
+            joined.Effects.Where(e => e.Kind == PackedStateAccessKindV1.Write)
+                .Any(e => e.Before != 0 || e.WriteValue?.Version != e.After))
+            throw new InvalidOperationException("Branch helper effects lost source order or incoming state dependencies: " + conditional.Refusal);
         var definitions = ssa.ExecutableInstructions.ToDictionary(i => i.Result);
         string Resolve(string value)
         {

@@ -1548,3 +1548,55 @@ Release HB and Core CLI builds with --no-restore succeeded with 5 and 5949 warni
 The in-process reopen callback returns the Studio workspace decision. After revalidation, Core maps a declined decision to CWHLS3001 ConsumerRejected. Invalid receipt data continues to produce Untrusted. Historical reopen entry points retain their signatures and behavior.
 
 Pinned Core and Studio ToolProviders Release builds with --no-restore passed with 5409 and zero warnings respectively and zero errors. Logs are core-decision.log and studio-decision.log under CW-S2/x2-input-deadline. Live delivery and same-outcome retry remain NotRun.
+
+### X2 · normalize malformed receipt errors before the workspace decision
+
+Studio InspectForHost translates malformed JSON, missing fields, wrong JSON types and invalid values to InvalidDataException. Core maps it to CWHLS3001 Untrusted and releases the retained run. The workspace decision callback remains outside the parser error handler. Historical Inspect is unchanged. ToolProviders Release --no-restore completed with zero warnings and zero errors. Live delivery remains NotRun.
+
+### QA · A2/V1 producer-issued RAM report consumer bounds · Core `4647d6e23356cacf36982f7ad0c2630b610a45b5`
+
+`RamVariantPipelineChecks.CheckPublicWriteback` now exercises an actual synthetic `ExploreRamStructureAsync` report through `RamStructuralComparison.Rank`: positive rank plus refusal for truncated variant metadata, truncated structural rows, extra infeasible outcome and substituted objective order. `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:UseSharedCompilation=false -p:EnableSourceLink=false -p:NoWarn=1591 -- --ram-straight-projection` — PASS, exit 0; existing transitive nullable/analyzer/XML warnings. This checks consumer handling of producer-issued report arrays, not production archive admission or positive folded mapping. Those remain NotRun and require Core Architecture QA/Retention inputs. No production or Program.cs edits in this QA step.
+
+### X2 · bind Studio delivery to the approved reopen inputs
+
+2026-12-23. Studio ToolProviders local change in External/CSharpHlsReopenedStageHost.cs, symbol DeliverAsync. Before the workspace decision, compare ExpectedContext project, ledger and generation with the approved revision and compare the request SHA-256 with the approved scalar request. A missing or mismatched context follows the existing InvalidDataException to CWHLS3001 Untrusted path. The delivery retains its existing schema and lease bounds.
+
+HEAD Core 4647d6e23356cacf36982f7ad0c2630b610a45b5, HB 002ea040b4c275ab502674c3d256bbe2425fd16d, Studio e9235bdc719a326ed678c88172691c3947f661fe. Pinned local Release inputs from Desktop/CW-S2/x2-input-deadline were Core 18EA05CACE9440E67A368626F009D1B56E2E3128E9DB89B601E55521288CD4CC and HB F2B7F160BBDB085E3FA52A40C1183C72F5CFFF1A8E216537C939A79C4930A38C. The command was dotnet build on CircuitWeave.Studio.ToolProviders.csproj with -c Release --no-restore, CoreReopenAssembly and BridgeCaptureAssembly and their respective Sha256 properties, and -o Desktop/CW-S2/x2-input-deadline/studio-context-binding. Zero warnings and errors. ToolProviders DLL SHA-256 28DA70F68A31DF25EA74C6D1B4B0C5EF6E3E7D44280B9E48A2678EFAA59DA39C. Log studio-context-binding.log.
+
+X2 runtime remains Blocked / NotRun pending a provisioned reopen caller with the independent receipt pins and live approved input lease. There is no X2 attempt ID or receipt SHA for this change. Keep the X2 opt-in disabled until live acceptance and same-outcome retry are evidenced.
+
+### X2 · keep the effective deadline through delivery cleanup
+
+2026-12-23. Core/HB owner. Local Core change in CSharpHlsCompileService.Reopen.cs, ReopenCoreAsync. The delivery response now carries the same deadline as the callback, bounded by the earlier of the input lease and retained-run renewal. After retained-run cleanup the delivery path checks the input lease in the standard BridgeProjectPinV1 build as well. A response that has passed its effective deadline returns CWHLS3001 AuthorityUnavailable. Receipt schema and historical reopen deadline are unchanged.
+
+Core HEAD 4647d6e23356cacf36982f7ad0c2630b610a45b5. HB HEAD 002ea040b4c275ab502674c3d256bbe2425fd16d. Studio HEAD e9235bdc719a326ed678c88172691c3947f661fe. Pinned HB DLL F2B7F160BBDB085E3FA52A40C1183C72F5CFFF1A8E216537C939A79C4930A38C. Core CLI dotnet build -c Release --no-restore -p:BridgeProjectPinV1=true with BridgeCaptureAssembly and BridgeCaptureAssemblySha256 succeeded with 5949 warnings and zero errors. Core DLL DA7E6CEF9F511545C918E71411646F43A375ADCC1E4FEABB999D9A2A9200A450. Studio ToolProviders dotnet build -c Release --no-restore against those DLLs with CoreReopenAssembly, BridgeCaptureAssembly and their Sha256 pins succeeded with zero warnings and errors. ToolProviders DLL BA2A0C1103683E034267C21E2E066CD836600CD808DBAE6B120390679D399C64. Logs core-return-deadline.log and studio-return-deadline.log under Desktop/CW-S2/x2-input-deadline.
+
+Live X2 and cleanup expiry are NotRun. No attempt ID or receipt SHA is available. The earlier workspace-delivery and live-resume-origin logs identify applied-run/v2 publication outcomes and contain no X2 receipt delivery. Keep X2 opt-in disabled until the Host envelope and live delivery with retry are verified.
+
+### QA · SEM1/SEM2/A2 · Core `4647d6e23356cacf36982f7ad0c2630b610a45b5`
+
+Test-only changes on the shared Core checkout:
+
+- `tests/CircuitWeave.CWINT06.PublicFrontend.Tests/PackedHelperAliasChecks.cs`: add exact conditional-helper effect order (X Read, Y Read, X Write, Y Write), unique sequence IDs and write incoming/produced versions. `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:UseSharedCompilation=false -p:EnableSourceLink=false -p:NoWarn=1591 -- --packed-helper-alias` — PASS, exit 0. Synthetic Roslyn fixture; SSA/HWIR boundary only, not the full G5 matrix or interpreter consumer.
+- `tests/CircuitWeave.CWINT06.PublicFrontend.Tests/HistoricalRamBirChecks.cs`: on pinned synthetic v3 historical input, public replay refuses wrong source SHA, missing pinned tree and out-of-range span. Exact pinned v2/v3 positive replay remains PASS. `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:UseSharedCompilation=false -p:EnableSourceLink=false -p:NoWarn=1591 -- --sem2-historical` — PASS, exit 0. This does not establish a production snapshot archive or cyclic foreign-source binding.
+- Earlier A2/V1 producer-issued report consumer test in `RamVariantPipelineChecks.cs`: `--ram-straight-projection` PASS, exit 0. It covers consumer array/frontier bounds and refusal, not production admission or the positive folded route.
+
+All three Core tests use `CircuitWeave.CWINT06.PublicFrontend.Tests`; direct/transitive project references were checked and do not include WinUI. The existing Studio consumer smoke also ran successfully: from `C:\Users\Yuriy\Desktop\CircuitWeave-Studio-main`, `dotnet run --project tests/CircuitWeave.Studio.ChannelIntent.Smoke/CircuitWeave.Studio.ChannelIntent.Smoke.csproj --no-restore` — PASS, exit 0. Its references are Studio Integration → Contracts/Model/Traces, with no WinUI reference; it remains synthetic channel-intent consumer evidence. `git diff --check` passes with only configured line-ending normalization warnings. No production source or shared `Program.cs` was changed in this QA step.
+
+Open inputs: A2 exact 16,384-row transfer requires Core Architecture QA to supply a real folded loop fixture with BIR/CFG/SSA/allocation pins, block arguments and incoming mappings, or producer-side evidence for the 16,385 refusal. U3 remains Blocked pending a provisioned non-WinUI Host caller, approved SDK/HB pins, authority configuration and staging fixture (Core/HB QA + Host integration). A3 production retained replay remains EvidenceUnavailable pending the original archive and certificate/HWIR/mapping pins (Core QA Retention). SEM1 full interpreter/HWIR matrix remains NotRun; this pass proves only the available synthetic SSA/HWIR projection seam.
+
+### X2 · deliver a pinned scalar resume while its retained lease is live
+
+2026-12-23. Core/HB owner. Local Core change in CSharpHlsCompileService.Reopen.cs. ResumeScalarAndDeliverAsync passes the independently pinned ScalarResumeInputV1 and the recipient callback to the same ReopenCoreAsync execution. The scalar selection and frozen schedule checks run before delivery. The callback receives the exact circuitweave.reopened-stage/v1 bytes (maximum 1 MiB) and runs before retained-run release using the existing deadline and refusal handling. Existing scalar and reopen entry points retain their signatures.
+
+Core HEAD 4647d6e23356cacf36982f7ad0c2630b610a45b5 and HB HEAD 002ea040b4c275ab502674c3d256bbe2425fd16d. Studio comparison HEAD e9235bdc719a326ed678c88172691c3947f661fe. Core CLI dotnet build -c Release --no-restore -p:BridgeProjectPinV1=true with BridgeCaptureAssembly and BridgeCaptureAssemblySha256 succeeded with 907 warnings and zero errors. HB DLL F2B7F160BBDB085E3FA52A40C1183C72F5CFFF1A8E216537C939A79C4930A38C. Core DLL C42672EBE68EAC951984A18FF6DD5E4E4A4BB800318F4C3D4E48DDC71CF525CD. Output core-scalar-delivery and log core-scalar-delivery.log under Desktop/CW-S2/x2-input-deadline.
+
+Studio still needs to call this entry point with the originating Host's approved selection and independently pinned context. Live X2 Blocked / NotRun. No attempt ID, stage SHA or replay outcome. Continue using the existing reopen entry points pending live evidence.
+
+### X2 · check the Local input lease during reopened execution
+
+2026-12-23. Core/HB owner. Local Core change in CSharpHlsCompileService.Reopen.cs, ReopenCoreAsync. The callback-enabled BridgeProjectPinV1 route now uses the existing HardwareBridgeStageRetention.CheckInputs hook during retained execution and on both sides of timed renewal. Protected and historical entry points retain their configuration. The circuitweave.reopened-stage/v1 schema and 1 MiB bound are unchanged. Invalid input lease follows the existing bounded reuse refusal.
+
+Core HEAD 4647d6e23356cacf36982f7ad0c2630b610a45b5 and HB HEAD 002ea040b4c275ab502674c3d256bbe2425fd16d. Core CLI dotnet build -c Release --no-restore -p:BridgeProjectPinV1=true with BridgeCaptureAssembly and BridgeCaptureAssemblySha256 succeeded with 5409 warnings and zero errors. HB DLL F2B7F160BBDB085E3FA52A40C1183C72F5CFFF1A8E216537C939A79C4930A38C. Core DLL 9B1D3AF369404EB8510B45E9DC74CCC5DF551E257838822DF862B9014EBB209E. Output core-stage-input-check and log core-stage-input-check.log under Desktop/CW-S2/x2-input-deadline.
+
+X2 runtime remains NotRun. ReconcileLocalPublication reads ordinary CAS receipts. The X2 workspace decision has no corresponding retry receipt in that store. The existing Studio pinned build references the prior Core artifact. Keep X2 opt-in disabled until the Host envelope and live delivery with retry are verified.
