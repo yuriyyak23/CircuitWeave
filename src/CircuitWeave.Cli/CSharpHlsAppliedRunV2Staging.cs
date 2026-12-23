@@ -146,7 +146,11 @@ internal static class CSharpHlsAppliedRunV2Staging
         CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        StudioSupplementArtifact[] supplements = request.Supplements?.ToArray() ?? [];
+        // StudioSnapshotPublisher allows 128 supplements, including these five documents.
+        const int maximumInputSupplements = 123;
+        StudioSupplementArtifact[] supplements = request.Supplements?.Take(maximumInputSupplements + 1).ToArray() ?? [];
+        if (supplements.Length > maximumInputSupplements)
+            throw new InvalidDataException("Applied-run proposal exceeds the supplement limit.");
         var designSet = supplements.Where(item => item.Id == "csharp-hls-design-index").Take(2).ToArray();
         if (designSet is not [{ Kind: StudioArtifactKind.CandidateRunProvenance, Unindexed: false } index] ||
             index.Bytes.Length is < 1 or > 2 * 1024 * 1024 ||

@@ -31,3 +31,7 @@ Local MSBuild IPC v1 требует закреплённый пустой genera
 <a id="h2"></a>
 <a id="h3"></a>
 Текущая граница H3 по handoff — fresh Local scalar admission непустого GeneratedRegex output прошёл Host → HG → Core с CandidateOnly и Incomplete. Независимые start/stop EvidenceUnavailable. Это не admission в постоянный workspace и не P2 publication. Следующая интеграция использует ту же Host попытку и передаёт capture/input pins в store-owned lease. Reuse не разрешается по неполному ключу инвалидации.
+
+## Срез 2026-12-23 · H1–H3 · fresh-only boundary
+
+Текущий production путь `LocalMsBuildCompiler.RunVerifiedAsync → VerifyTaskInputs → CoreHlsLocalRequestFactory.VerifyProjection` закрепляет SDK/runtime, assets и invocation/attempt pins. В сохранённых Actual8080 traces остаются 81 unpathed import events без pinned negative search result. `sdkImportClosure` поэтому имеет статус `Incomplete`, а reuse по этому ключу запрещён. Новая production capture/replay попытка под текущими HEAD не подтверждена. H1–H3 для этого среза имеют `EvidenceUnavailable`/`NotRun`, fresh-only сохраняется.

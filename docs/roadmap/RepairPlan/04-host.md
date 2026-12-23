@@ -13,3 +13,8 @@ Studio ToolProviders сохраняет WslCgroupProcessRunner, bubblewrap, ми
 <a id="x1"></a>
 <a id="x2"></a>
 Для Local host scope удерживать request/attempt/root, разрешения, generation и deadline. In-process использует непрозрачный handle, child — приватный IPC, привязанный к наблюдаемому процессу. Отмена/expiry/disconnect закрывают право commit. Проверить остановку дерева и cleanup. Подтверждение Windows посредника не подтверждает конечный Linux guest. Protected GuestPeerLease и независимые pins относятся к PQ-07/08/12.
+System.Management.Automation.Internal.Host.InternalHost
+
+## Срез 2026-12-23 · X1/X2 · Host lifecycle
+
+Typed Host handles и cancellation/lifetime проверки присутствуют в Core/HB. Наблюдаемый production lifecycle, удерживающий одну Host lease от capture через retained-stage до Studio admission, не подключён. Отмена, expiry и disconnect закрывают право commit. До появления trusted caller с live `ExpectedContext` и подтверждённым CAS publication capability остаётся gated.
