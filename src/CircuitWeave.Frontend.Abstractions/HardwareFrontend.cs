@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using CircuitWeave.Bindings;
 using CircuitWeave.Contracts;
 using CircuitWeave.HWIR;
@@ -10,7 +11,10 @@ public sealed record HardwareSourceRequest(
     IReadOnlyList<string> MetadataOnlyReferences,
     IReadOnlyList<string> RootSelectors,
     HwToolchainIdentity Toolchain,
-    string? SourceInputsDigest = null);
+    string? SourceInputsDigest = null)
+{
+    public bool RetainBehavioralBoundary { get; init; }
+}
 
 public sealed record HardwareAdmissionReport(
     HwAdmissionVerdict Verdict, IReadOnlyList<HwDiagnostic> Diagnostics,
@@ -21,7 +25,12 @@ public sealed record HardwareFrontendResult(
     HardwareAdmissionReport Admission,
     HwDesign? CandidateDesign,
     IReadOnlyList<HwSourceOrigin> SourceMaps,
-    IReadOnlyList<string>? OwnedBodySourcePaths = null);
+    IReadOnlyList<string>? OwnedBodySourcePaths = null)
+{
+    /// <summary>The emitted candidate came from a checked pure BIR with no state or memory accesses.</summary>
+    public bool MaterializedPureScalarBir { get; init; }
+    public ImmutableArray<byte> BehavioralBoundaryBytes { get; init; } = [];
+}
 
 public interface IHardwareFrontend
 {

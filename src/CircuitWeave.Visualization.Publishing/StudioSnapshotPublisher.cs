@@ -777,6 +777,20 @@ public sealed class StudioSnapshotPublisher(
         error is not (StudioVisualizationException or FileNotFoundException or DirectoryNotFoundException or
             EndOfStreamException or PathTooLongException);
 
+    /// <summary>Revalidates the content-addressed snapshot described by already pinned pointer bytes.</summary>
+    public static Task VerifySnapshotIntegrityAsync(string workspace, ReadOnlyMemory<byte> pointer,
+        CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        if (pointer.Length is < 1 or > StudioCurrentSnapshotIntegrity.MaxManifestBytes)
+            throw Refuse("CWSP1309: Invalid Studio manifest length.");
+        byte[] owned = pointer.ToArray();
+        var options = new JsonSerializerOptions(StudioVisualizationJson.Options) { AllowDuplicateProperties = false };
+        var manifest = JsonSerializer.Deserialize<StudioProjectManifest>(owned, options)
+            ?? throw Refuse("CWSP1309: Invalid Studio manifest.");
+        return StudioCurrentSnapshotIntegrity.VerifyAsync(workspace, manifest, owned, token);
+    }
+
     private static async Task<byte[]> VerifyInstalledAsync(string workspace, string pointer,
         StudioProjectManifest proposed, byte[] proposedBytes, FileStream? witness, CancellationToken token)
     {

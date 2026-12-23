@@ -267,7 +267,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
                 throw new InvalidDataException("Memory checkpoint source requires exactly one pinned Roslyn owner.");
             return owner;
         }
-        RoslynProjectCompilationNode? sourceOwner = boundCyclic ? ResolveOwner() : null;
+        RoslynProjectCompilationNode? sourceOwner = boundInput is not null ? ResolveOwner() : null;
         if (boundCyclic)
         {
             ExactRoslynMethodResolution resolved;
@@ -281,30 +281,35 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
             }
             expectedSymbol = resolved.Method.ToDisplayString(Microsoft.CodeAnalysis.SymbolDisplayFormat.FullyQualifiedFormat);
         }
-        Dictionary<string, (string Sha256, int Length)>? files = null;
-        void VerifySourceSpan(BehavioralMemoryOrigin span)
+        (string Sha256, int Length) ReadPinnedSource(string path)
         {
             RoslynProjectCompilationNode owner = sourceOwner ??= ResolveOwner();
+            token.ThrowIfCancellationRequested();
+            Microsoft.CodeAnalysis.SyntaxTree[] trees = owner.Compilation.SyntaxTrees.Where(candidate =>
+                candidate.FilePath.Replace('\\', '/') == path).Take(2).ToArray();
+            if (trees is not [var tree] || !owner.PinnedTrees.TryGetValue(path, out string? pin) ||
+                RoslynHardwareSymbolFingerprint.ComputeSourceDigest(tree) != pin)
+                throw new InvalidDataException("Memory checkpoint refers to an unpinned source file.");
+            return (pin, tree.GetText(token).Length);
+        }
 
-            (string Sha256, int Length) ReadPinnedSource(string path)
-            {
-                token.ThrowIfCancellationRequested();
-                Microsoft.CodeAnalysis.SyntaxTree[] trees = owner.Compilation.SyntaxTrees.Where(candidate =>
-                    candidate.FilePath.Replace('\\', '/') == path).Take(2).ToArray();
-                if (trees is not [var tree] || !owner.PinnedTrees.TryGetValue(path, out string? pin) ||
-                    RoslynHardwareSymbolFingerprint.ComputeSourceDigest(tree) != pin)
-                    throw new InvalidDataException("Memory checkpoint refers to an unpinned source file.");
-                return (pin, tree.GetText(token).Length);
-            }
+        Dictionary<string, (string Sha256, int Length)>? files = null;
+        void VerifyPrimarySource()
+        {
+            var primary = ReadPinnedSource(origin.Path);
+            if (primary.Sha256 != request.Source.SourceDigest)
+                throw new InvalidDataException("Memory checkpoint primary source differs from the admitted request.");
+            files = new(StringComparer.Ordinal) { [origin.Path] = primary };
+        }
 
+        if (boundInput is not null)
+            VerifyPrimarySource();
+
+        void VerifySourceSpan(BehavioralMemoryOrigin span)
+        {
             if (files is null)
-            {
-                var primary = ReadPinnedSource(origin.Path);
-                if (primary.Sha256 != request.Source.SourceDigest)
-                    throw new InvalidDataException("Memory checkpoint primary source differs from the admitted request.");
-                files = new(StringComparer.Ordinal) { [origin.Path] = primary };
-            }
-            if (!files.TryGetValue(span.Path, out var file))
+                VerifyPrimarySource();
+            if (!files!.TryGetValue(span.Path, out var file))
             {
                 file = ReadPinnedSource(span.Path);
                 files.Add(span.Path, file);

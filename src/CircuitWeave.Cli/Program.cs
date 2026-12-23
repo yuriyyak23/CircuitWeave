@@ -554,6 +554,8 @@ public static class Program
             return CSharpHlsExactCaptureBindingV1.Run(args);
         if (args is ["csharp-hls", "verify-local-policy", var policyPath, var policyDigest])
             return CSharpHlsLocalRequestFactory.VerifyPolicy(policyPath, policyDigest);
+        if (args is ["csharp-hls", "verify-local-hwir", var localHwir, var localHwirSha, var canonicalHwirSha])
+            return CSharpHlsLocalRequestFactory.VerifyLocalHwir(localHwir, localHwirSha, canonicalHwirSha);
         if (args is ["csharp-hls", "compile-local-scalar", var localCompileIndex, var localCompilePin,
             var localCompileSnapshot, var localContext, var localContextPin, var localResult])
             return CSharpHlsLocalRequestFactory.Bind(localCompileIndex, localCompilePin, localCompileSnapshot,
@@ -705,6 +707,8 @@ public static class Program
                       Emits immutable candidate-<sha256>.json and report-<sha256>.json; JSON stdout.
                   hwir inspect <absolute-candidate-json>    Inspect and revalidate bounded scalar candidate JSON.
                   hwir validate <absolute-candidate-json>   Recheck typed scalar semantics and canonical digest.
+                  csharp-hls verify-local-hwir <absolute-hwir-json> <artifact-sha256> <canonical-sha256>
+                      Revalidate a pinned canonical Local scalar candidate.
                   studio publish-addword --golden-source <absolute-file> --manifest <absolute-file> --output <existing-absolute-workspace> [--source-inventory <file> --inventory-report <file> --source-capture <file> --project-graph <file>]
                       Publish the pinned source-derived HWIR candidate; RTL and proof not run.
                   studio publish-subword --golden-source <absolute-file> --manifest <absolute-file> --output <existing-absolute-workspace> [--source-inventory <file> --inventory-report <file> --source-capture <file> --project-graph <file>]

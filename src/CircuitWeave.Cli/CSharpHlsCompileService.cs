@@ -1869,7 +1869,7 @@ public sealed partial class CSharpHlsCompileService
 
     internal static bool Digest(string? value) => value is { Length: 64 } && value.All(Uri.IsHexDigit);
 
-    private static CSharpHlsRtlLocationMapV1 BuildRtlLocationMap(string snapshotSha256,
+    internal static CSharpHlsRtlLocationMapV1 BuildRtlLocationMap(string snapshotSha256,
         string companionSha256, IReadOnlyList<CSharpHlsDesignIndexEntryV1> roots)
     {
         List<CSharpHlsRtlLocationRowV1> rows = [];

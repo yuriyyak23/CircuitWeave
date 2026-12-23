@@ -20,6 +20,37 @@ namespace CircuitWeave.Cli;
 /// <summary>Builds a diagnostic input snapshot from one Host attempt. This schema is never a production request.</summary>
 internal static class CSharpHlsLocalRequestFactory
 {
+    internal static int VerifyLocalHwir(string path, string artifactSha256, string canonicalSha256)
+    {
+        const string schema = "circuitweave.local-scalar-hwir-validation/v1";
+        try
+        {
+            if (!Path.IsPathFullyQualified(path) || !ShaValid(canonicalSha256))
+                throw new InvalidDataException("Expected an absolute HWIR path and canonical digest.");
+            byte[] bytes = ReadPinned(path, artifactSha256, 8 * 1024 * 1024);
+            var serializer = new CanonicalHwirSerializer();
+            var design = serializer.Deserialize(bytes);
+            var validation = new FailClosedHardwareIrValidator().Validate(design);
+            if (!validation.Accepted || validation.Validated is not { } validated ||
+                validated.CanonicalDigest != canonicalSha256 || !bytes.AsSpan().SequenceEqual(serializer.Serialize(validated)))
+                throw new InvalidDataException("Scalar HWIR validation or canonical digest mismatch.");
+            int channelCount = design.Modules.Sum(module => module.Nodes.Count(node => node is HwChannelNode));
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                schema, status = "CandidateOnly", artifactSha256, canonicalSha256,
+                channelCount, channelProtocol = channelCount == 0 ? "NotApplicable" : "Unavailable",
+                structuralValidation = "Passed", independentVerification = "NotRun", publication = "NotRun"
+            }));
+            return 0;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or
+            FormatException or ArgumentException or JsonException or InvalidOperationException)
+        {
+            Console.Error.WriteLine(JsonSerializer.Serialize(new { schema, status = "Refused", code = "LocalHwirValidationUnavailable" }));
+            return 2;
+        }
+    }
+
     internal static int VerifyPolicy(string path, string digest)
     {
         byte[] raw = ReadPinned(path, digest, 65_536);
@@ -204,7 +235,11 @@ internal static class CSharpHlsLocalRequestFactory
                     using var work = new BoundedManagedWorkScheduler(1);
                     var domain = new HardwareCompiler(manifestSha256, inputsDigest,
                         new BoundedRoslynHardwareFrontend(inputs), work, new ClockedRegisterSystemVerilogEmitter().Emit);
-                    var result = domain.CompileAsync(inputs.CreateRequest(toolchain, selector), binding, lifetime.Token)
+                    var sourceRequest = inputs.CreateRequest(toolchain, selector) with
+                    {
+                        RetainBehavioralBoundary = verifiedPolicySha256 is not null
+                    };
+                    var result = domain.CompileAsync(sourceRequest, binding, lifetime.Token)
                         .GetAwaiter().GetResult();
 
                     var (hwirBytes, hwirSha) = result.CopyRootArtifact(manifestSha256, inputsDigest);
@@ -222,6 +257,11 @@ internal static class CSharpHlsLocalRequestFactory
                         throw new InvalidDataException("Local candidate has no accepted HWIR validation.");
                     string validatorDigest = validated.CanonicalDigest;
                     string hwirArtifactSha256 = Sha(hwirBytes);
+                    var admission = result.Profile.Frontend.Admission;
+                    if (admission.Verdict != HwAdmissionVerdict.Admitted || admission.Symbol is not { } admittedSymbol ||
+                        admittedSymbol.SourceDigest != binding.Source.SourceDigest || admittedSymbol.SymbolDigest != binding.Source.SymbolDigest ||
+                        admission.LanguageProfile != context.ProfileId)
+                        throw new InvalidDataException("Local semantic admission differs from the resolved source binding.");
                     // The index describes inclusion in this staged set. Workspace publication remains gated.
                     var indexEntry = new CSharpHlsDesignIndexEntryV1(root.RootId, "CandidateHwirPublished",
                         "CWHLS0000", "Scalar HWIR candidate validated.", binding.Source.SymbolDigest,
@@ -239,6 +279,8 @@ internal static class CSharpHlsLocalRequestFactory
                     string? designProposalSnapshotSha256 = null;
                     if (verifiedPolicySha256 is not null)
                     {
+                        byte[] locationMap = CSharpHlsRtlLocationMapCodecV1.Serialize(
+                            CSharpHlsCompileService.BuildRtlLocationMap(inputsDigest, Sha(companion), [indexEntry]));
                         var proposalRequest = new StudioCompilerPublicationRequest(
                             "csharp-hls-local-" + Sha(Encoding.UTF8.GetBytes(context.Intent.SemanticId))[..40],
                             "C# HLS Local scalar candidate",
@@ -251,7 +293,9 @@ internal static class CSharpHlsLocalRequestFactory
                             [new("csharp-hls-design-local-root", StudioArtifactKind.HardwareIr,
                                  "csharp-hls-design-local-root.hwir.json", hwirBytes, hwirArtifactSha256),
                              new("csharp-hls-design-index", StudioArtifactKind.CandidateRunProvenance,
-                                 "csharp-hls-design-index.json", designIndex, designIndexSha256)],
+                                 "csharp-hls-design-index.json", designIndex, designIndexSha256),
+                             new(CSharpHlsRtlLocationMapCodecV1.ArtifactId, StudioArtifactKind.CandidateRunProvenance,
+                                 CSharpHlsRtlLocationMapCodecV1.FileName, locationMap, Sha(locationMap))],
                             SourceDigest: inputsDigest);
                         StudioSnapshotPublisher.PublicationProposal? proposal = null;
                         try
@@ -282,10 +326,18 @@ internal static class CSharpHlsLocalRequestFactory
                     WriteNew(outputPath + ".hwir.json", hwirBytes);
                     WriteNew(outputPath + ".design-index.json", designIndex);
                     WriteNew(outputPath + ".companion.json", companion);
+                    string? behavioralBoundarySha256 = null;
+                    if (!result.Profile.Frontend.BehavioralBoundaryBytes.IsDefaultOrEmpty)
+                    {
+                        byte[] boundaryBytes = result.Profile.Frontend.BehavioralBoundaryBytes.ToArray();
+                        behavioralBoundarySha256 = Sha(boundaryBytes);
+                        WriteNew(outputPath + ".scalar-bir.json", boundaryBytes);
+                    }
                     WriteNew(outputPath, JsonSerializer.SerializeToUtf8Bytes(new
                     {
                         schema = "circuitweave.local-scalar-stage/v2", status = "CandidateOnly",
                         compilationInvocationId = result.Invocation,
+                        checkpointUse = "FreshWithoutCheckpoint",
                         compilationStages = result.Stages.Select(stage => new
                         {
                             stage = stage.Stage.ToString(),
@@ -296,6 +348,17 @@ internal static class CSharpHlsLocalRequestFactory
                         companionSha256 = Sha(companion), binding.Source.SymbolDigest, hwirSha256 = hwirSha, hwirArtifactSha256,
                         retainedCompanion = true, validatorDigest, designIndexSha256, designProposalSha256,
                         designProposalSnapshotSha256, semanticProfile = context.ProfileId,
+                        hwirAssessment = new { schema = "circuitweave.local-hwir-assessment/v1",
+                            hwirArtifactSha256, validatorDigest, typesAndWidths = "Passed",
+                            interfaces = MatchesScalarInterface(validated.Design, root) ? "Passed" : "NotRun" },
+                        staticSchedule = result.Profile.Frontend.MaterializedPureScalarBir
+                            ? DescribeStaticSchedule(validated.Design, hwirArtifactSha256, validatorDigest, lifetime.Token) : null,
+                        semanticAdmission = new { schema = "circuitweave.local-semantic-admission/v1",
+                            verdict = admission.Verdict.ToString(), sourceSha256 = admittedSymbol.SourceDigest,
+                            symbolDigest = admittedSymbol.SymbolDigest, semanticProfile = admission.LanguageProfile,
+                            effectOrder = result.Profile.Frontend.MaterializedPureScalarBir ? "ProvenPure" : "NotRun" },
+                        behavioralBoundarySha256,
+                        behavioralReplayHwirSha256 = behavioralBoundarySha256 is null ? null : hwirArtifactSha256,
                         generatorEvidence = snapshot.GeneratorEvidence, analyzerProvenanceSha256,
                         evidence = "Incomplete", publication = "NotRun"
                     }, Json));
@@ -320,6 +383,76 @@ internal static class CSharpHlsLocalRequestFactory
             Console.Error.WriteLine($"REFUSED: Local companion {ex.GetType().Name} {(ex is InvalidDataException ? ex.Message : "unavailable")}");
             return 2;
         }
+    }
+
+    private static object? DescribeStaticSchedule(HwDesign design, string artifactSha256,
+        string validatorDigest, CancellationToken token)
+    {
+        if (design.Modules is not [var module] || module.Id != design.TopModule || module.Instances.Count != 0 ||
+            module.Contract is not { Kind: HwModuleKind.Combinational, Timing: { LatencyCycles: 0, InitiationInterval: 1 } } ||
+            module.Nodes.Count is < 1 or > 128 || module.Nodes.Any(node => node.Id.Length is < 1 or > 120 ||
+                node is not (HwConstantNode or HwOperationNode or HwMuxNode or HwOutputDriveNode)))
+            return null;
+
+        var available = module.Ports.Where(port => port.Direction == HwPortDirection.Input)
+            .Select(port => port.Name).ToHashSet(StringComparer.Ordinal);
+        var remaining = module.Nodes.OrderBy(node => node.Id, StringComparer.Ordinal).ToList();
+        var dependencyOrder = new List<string>(remaining.Count);
+        var dedicatedOperators = new List<string>();
+        while (remaining.Count != 0)
+        {
+            token.ThrowIfCancellationRequested();
+            int index = remaining.FindIndex(node => node switch
+            {
+                HwConstantNode => true,
+                HwOperationNode op => op.Operands.All(available.Contains),
+                HwMuxNode mux => available.Contains(mux.Condition) && available.Contains(mux.WhenTrue) && available.Contains(mux.WhenFalse),
+                HwOutputDriveNode drive => available.Contains(drive.Value),
+                _ => false
+            });
+            if (index < 0)
+                return null;
+            HwNode node = remaining[index];
+            remaining.RemoveAt(index);
+            dependencyOrder.Add(node.Id);
+            if (node is not HwOutputDriveNode)
+                available.Add(node.Id);
+            if (node is HwOperationNode or HwMuxNode)
+                dedicatedOperators.Add(node.Id);
+        }
+
+        return new { schema = "circuitweave.local-static-schedule/v1", model = "SingleCombinationalStep",
+            hwirArtifactSha256 = artifactSha256, validatorDigest, dependencyOrder, dedicatedOperators };
+    }
+
+    private static bool MatchesScalarInterface(HwDesign design, CSharpHlsCompanionRootV1 root)
+    {
+        var top = design.Modules.Single(module => module.Id == design.TopModule);
+        var contract = top.Contract;
+        if (top.Name != root.ModuleName || contract is null || contract.SemanticId != root.SemanticId ||
+            contract.Kind != HwModuleKind.Combinational || contract.Timing.LatencyCycles != root.LatencyCycles ||
+            contract.Timing.InitiationInterval != root.InitiationInterval || contract.Timing.ClockDomain is not null ||
+            contract.Reset is not null || contract.Memory is not null ||
+            !top.Ports.SequenceEqual(contract.Ports) || top.Ports.Any(port =>
+                port.Kind != HwSignalKind.Data || port.ClockDomain is not null || port.Direction == HwPortDirection.InOut))
+            return false;
+
+        var inputs = top.Ports.Where(port => port.Direction == HwPortDirection.Input).ToArray();
+        var outputs = top.Ports.Where(port => port.Direction == HwPortDirection.Output).ToArray();
+        return inputs.Select(port => port.Type).SequenceEqual(root.ParameterTypes.Select(ScalarType)) &&
+            outputs is [var output] && output.Type == ScalarType(root.ReturnType) &&
+            output.Type.Width == root.ResultWidth &&
+            string.Equals(output.Type.Signedness.ToString(), root.Signedness, StringComparison.OrdinalIgnoreCase);
+
+        static HwBitVectorType? ScalarType(string type) => type switch
+        {
+            "System.Boolean" => new(1),
+            "System.Byte" => new(8), "System.SByte" => new(8, HwSignedness.Signed),
+            "System.Char" or "System.UInt16" => new(16), "System.Int16" => new(16, HwSignedness.Signed),
+            "System.UInt32" => new(32), "System.Int32" => new(32, HwSignedness.Signed),
+            "System.UInt64" => new(64), "System.Int64" => new(64, HwSignedness.Signed),
+            _ => null
+        };
     }
 
     private static Request Verify(string manifestPath, string manifestSha256, string outputPath,

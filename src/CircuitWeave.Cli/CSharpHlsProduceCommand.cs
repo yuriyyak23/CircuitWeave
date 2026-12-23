@@ -214,7 +214,7 @@ internal static class CSharpHlsProduceCommand
             args[2] != "--request" || args[4] != "--request-sha256" || args[6] != "--workspace")
         {
             Console.Error.WriteLine(Usage);
-            Console.Error.WriteLine("Proposed v2 policy preflight: --run-policy-format applied-run/v2 --validation-mode Prototype|Engineering|Qualification [--evidence-profile Standard|ExtendedLocal|StrictIndependent]. Default: Standard. Execution authority is unavailable.");
+            Console.Error.WriteLine("Standalone v2 policy preflight: --run-policy-format applied-run/v2 --validation-mode Prototype|Engineering|Qualification [--evidence-profile Standard|ExtendedLocal|StrictIndependent]. Default: Standard. Local publication requires a trusted Host invocation.");
             return 2;
         }
         bool v2Preflight = false;

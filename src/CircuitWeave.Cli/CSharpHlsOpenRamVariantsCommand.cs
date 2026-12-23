@@ -2,6 +2,7 @@ using CircuitWeave.Frontend;
 using CircuitWeave.HWIR;
 using CircuitWeave.Orchestration;
 using CircuitWeave.Visualization;
+using CircuitWeave.Visualization.Publishing;
 using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -152,7 +153,10 @@ internal static class CSharpHlsOpenRamVariantsCommand
             Bind(publication, request, snapshot, hwir, rtl, checkRtl: false);
             foreach (string key in new[] { "companionSha256", "producerImageSha256", "producerSourceSnapshotSha256" })
                 Require(Pin(publication, key) == Pin(set, key));
-            using JsonDocument child = Parse(ReadPinned(childPath, Pin(publication, "manifestSha256"), 8 * 1024 * 1024, token));
+            byte[] childBytes = ReadPinned(childPath, Pin(publication, "manifestSha256"), 8 * 1024 * 1024, token);
+            if (current)
+                StudioSnapshotPublisher.VerifySnapshotIntegrityAsync(folder, childBytes, token).GetAwaiter().GetResult();
+            using JsonDocument child = Parse(childBytes);
             Dictionary<string, JsonElement> inventory = Inventory(child.RootElement);
             Dictionary<string, JsonElement> reported = Inventory(publication);
             Require(inventory.Count == reported.Count);

@@ -1085,6 +1085,8 @@ public sealed partial class BoundedRoslynHardwareFrontend(PinnedRoslynCandidateI
             HwSourceOrigin origin = SourceOrigin(source, method, exact.SymbolDigest,
                 declaration.GetLocation().GetLineSpan().StartLinePosition);
             HwDesign design;
+            byte[]? boundaryBytes = null;
+            byte[]? replayHwirBytes = null;
             if (function is not null)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -1126,15 +1128,27 @@ public sealed partial class BoundedRoslynHardwareFrontend(PinnedRoslynCandidateI
                     return ownerOrigin with { Line = position.Line + 1, Column = position.Character + 1,
                         SpanStart = span.Start, SpanLength = span.Length };
                 }
-                BehavioralFunctionHwirMaterializationResult materialized = BehavioralFunctionHwirMaterializer.Materialize(function,
-                    new(binding.Hardware.ModuleName, binding.Hardware.ModuleName, binding.Hardware.SemanticId,
+                var options = new BehavioralFunctionHwirMaterializationOptions(
+                        binding.Hardware.ModuleName, binding.Hardware.ModuleName, binding.Hardware.SemanticId,
                         method.Parameters.Select(p => p.Name).ToArray(),
                         [new(0, "return", "result", driver, resultType, false)], new(0, 1),
                         HwOverflowMode.Wrap, HwFaultSemantics.None, meanings, origin, toolchain, [],
-                        ResolveOrigin: ResolveOrigin));
+                        ResolveOrigin: ResolveOrigin);
+                var materialized = BehavioralFunctionHwirMaterializer.Materialize(function, options);
                 if (materialized.Design is null)
                     return Refuse("HWR0606", "BIR materialization refused: " + materialized.Refusal);
                 design = materialized.Design;
+                if (request.RetainBehavioralBoundary && !allowPrototypeProvenanceGap)
+                {
+                    boundaryBytes = MemoryBoundaryCheckpointCodec.Encode(function, cancellationToken);
+                    var restored = MemoryBoundaryCheckpointCodec.Decode(boundaryBytes, cancellationToken,
+                        function.ExactSymbol, function.SemanticTextSha256);
+                    var replay = BehavioralFunctionHwirMaterializer.Materialize(restored, options);
+                    if (replay.Design is null || new FailClosedHardwareIrValidator().Validate(replay.Design, cancellationToken)
+                        is not { Accepted: true, Validated: { } replayValidated })
+                        return Refuse("HWR0606", "Retained scalar BIR replay failed HWIR validation.");
+                    replayHwirBytes = new CanonicalHwirSerializer().Serialize(replayValidated);
+                }
             }
             else
             {
@@ -1162,6 +1176,9 @@ public sealed partial class BoundedRoslynHardwareFrontend(PinnedRoslynCandidateI
             else
             {
                 HwValidationResult validation = validator.Validate(design, cancellationToken);
+                if (replayHwirBytes is not null && (validation.Validated is not { } original ||
+                    !replayHwirBytes.AsSpan().SequenceEqual(new CanonicalHwirSerializer().Serialize(original))))
+                    return Refuse("HWR0606", "Retained scalar BIR replay produced different canonical HWIR bytes.");
                 accepted = validation.Accepted;
                 validatedDigest = validation.Validated?.CanonicalDigest;
                 validationDiagnostics = validation.Diagnostics;
@@ -1180,7 +1197,18 @@ public sealed partial class BoundedRoslynHardwareFrontend(PinnedRoslynCandidateI
                 .Select(n => n.Origin!).Prepend(origin).Distinct().ToArray();
             _ = projectClosure?.CanonicalDigest ?? closure!.CanonicalDigest; // Necessary closure preflight, not independent evidence.
             admittedFunction = function;
-            return new(admitted, design, maps, closureSourcePaths);
+            bool pureScalarBir = function is
+            {
+                Body.EffectStatus: BehavioralFunctionEffectStatus.ProvenPure,
+                StateCommits.Count: 0, StateTargets.Count: 0,
+                MemoryTargets.Count: 0, MemoryOperations.Count: 0
+            };
+            return new(admitted, design, maps, closureSourcePaths)
+            {
+                MaterializedPureScalarBir = pureScalarBir,
+                BehavioralBoundaryBytes = pureScalarBir && boundaryBytes is not null
+                    ? System.Runtime.InteropServices.ImmutableCollectionsMarshal.AsImmutableArray(boundaryBytes) : []
+            };
         }
         catch (BoundedRoslynCandidateException ex) { return Refuse(ex.Code, ex.Message, ex.SourcePath, ex.Start, ex.Length); }
         catch (RoslynHardwareResolutionException ex) { return Refuse(ex.Code, ex.Message); }

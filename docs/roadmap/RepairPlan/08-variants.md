@@ -18,3 +18,17 @@ V3 различает structural, estimated, provider-reported и measured. Ср
 - **V3 — NotRun.** Сопоставимая серия с общими target, units и constraints для нескольких вариантов не подтверждена. Рейтинг и выводы по отсутствующим samples запрещены. Structural, estimated, provider-reported и measured должны оставаться раздельными до независимого G5.
 
 Прямой production caller для V2 и его UI-связь принадлежат Studio. Core/HB не меняет этот контракт и не активирует capability. Следующий разрешённый вход для интеграции — production channel-bearing HWIR и закреплённый project intent для A3, после чего pins и команда должны быть переданы в Core/HB handoff. Тесты, native/race проверки и новый OpenROAD запуск в этом проходе `NotRun`.
+
+### 2026-12-23 — V3 · missing physical samples remain visible
+
+`PhysicalObservationProjection.CompareMetrics` now enumerates the union of metric IDs in two admitted reports. For a metric present in one report only it produces a blocked row naming the missing side, with null sample values and no delta. `PhysicalWorkspacePage` renders mixed available/blocked rows and preserves distinct per-metric reasons when no delta is available. The comparison still requires the existing matching accepted revision, target, tool, corner, mode, time-unit configuration, SDC, libraries, snapshot and netlist. No normalization, ranking or measured classification was introduced. A comparable multi-variant live series remains NotRun.
+
+Production command `dotnet build src/CircuitWeave.Studio.UIv2/CircuitWeave.Studio.UIv2.csproj -c Release -p:Platform=x64 -r win-x64 --no-restore` passed with 160 warnings, 0 errors. The pre-build project-reference check visited 14 production projects.
+Studio base HEAD: d7dc3529106bd18870d7aa6f7f84d2f8cb7658cc. Local changes: Physical/PhysicalObservationProjection.cs and Views/PhysicalWorkspacePage.cs plus the previously recorded Integration and live caller changes.
+
+### 2026-12-23 — V1 · verify complete variant snapshot content addresses
+
+Current `circuitweave.ram-variant-set/v5` now uses `StudioSnapshotPublisher.VerifySnapshotIntegrityAsync` on each child pointer whose bytes have already matched the set's manifest SHA. This reuses the publisher's integrity verifier for the detached manifest, complete bounded file inventory, and `CircuitWeave/StudioSnapshot/v2` content address before existing ordered lineage and structural comparison. It runs both for `open-ram-variants`/`compare-ram-variants` and pending v5 publication validation. Legacy v1–v4 retain the original checked path. The current reader makes an additional bounded pass over each snapshot's files before the lineage pass.
+
+Core CLI Release net11.0 / SDK 11.0.101 `dotnet build --no-restore` passed with 1011 warnings and 0 errors. No production RAM variant manifest/checkpoint was found in the inspected Core, Studio and Local8080 artifact roots. Positive v5 serialization and replay, and altered ordering or inputs on a production archive, remain NotRun.
+Core base HEAD: 1fa3e56020e19b7c8d2b9aea68a075b9a1f3f4eb. Changed CSharpHlsOpenRamVariantsCommand.cs and StudioSnapshotPublisher.cs in the existing working tree.
