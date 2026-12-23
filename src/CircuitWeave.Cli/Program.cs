@@ -556,6 +556,10 @@ public static class Program
             return CSharpHlsLocalRequestFactory.VerifyPolicy(policyPath, policyDigest);
         if (args is ["csharp-hls", "verify-local-hwir", var localHwir, var localHwirSha, var canonicalHwirSha])
             return CSharpHlsLocalRequestFactory.VerifyLocalHwir(localHwir, localHwirSha, canonicalHwirSha);
+        if (args is ["csharp-hls", "prepare-local-scalar", var localPrepareIndex, var localPreparePin,
+            var localPrepareSnapshot, var localPrepareContext, var localPrepareContextPin, var localPrepareResult])
+            return CSharpHlsLocalRequestFactory.Bind(localPrepareIndex, localPreparePin, localPrepareSnapshot,
+                localPrepareContext, localPrepareContextPin, localPrepareResult, prepareScalar: true);
         if (args is ["csharp-hls", "compile-local-scalar", var localCompileIndex, var localCompilePin,
             var localCompileSnapshot, var localContext, var localContextPin, var localResult])
             return CSharpHlsLocalRequestFactory.Bind(localCompileIndex, localCompilePin, localCompileSnapshot,

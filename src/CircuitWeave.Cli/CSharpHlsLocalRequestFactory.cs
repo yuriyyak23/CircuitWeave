@@ -135,13 +135,13 @@ internal static class CSharpHlsLocalRequestFactory
     }
 
     internal static int Bind(string manifestPath, string manifestSha256, string snapshotPath,
-        string contextPath, string contextSha256, string outputPath, bool compile = false)
+        string contextPath, string contextSha256, string outputPath, bool compile = false, bool prepareScalar = false)
     {
         try
         {
             Request snapshot = Verify(manifestPath, manifestSha256, snapshotPath, out var manifest, out var snapshotRequestSha256);
             string? verifiedPolicySha256 = null;
-            if (compile)
+            if (compile || prepareScalar)
             {
                 if (manifest.GeneratorEvidence is null)
                     throw new InvalidDataException("Local scalar execution requires same-attempt generator evidence.");
@@ -176,7 +176,7 @@ internal static class CSharpHlsLocalRequestFactory
                 context.Root.ReturnType != snapshot.Symbol.ReturnType || context.Root.GenericArity != 0 ||
                 context.SourceIdentity.Commit.Length != 40 || context.SourceIdentity.Commit.Any(c => !Uri.IsHexDigit(c)) ||
                 string.IsNullOrWhiteSpace(context.SourceIdentity.Repository) ||
-                Sha(context.CompanionBytes) != context.CompanionSha256 || !compile && snapshot.GeneratedFiles.Length != 0)
+                Sha(context.CompanionBytes) != context.CompanionSha256 || !compile && !prepareScalar && snapshot.GeneratedFiles.Length != 0)
                 throw new InvalidDataException("Semantic context differs from the verified Local snapshot.");
 
             var definition = CSharpHlsCompanionSchemas.Parse(context.CompanionBytes);
@@ -196,7 +196,7 @@ internal static class CSharpHlsLocalRequestFactory
                 files.Select(f => (f.Path, Convert.FromBase64String(f.Base64), f.Sha256)).ToArray();
             string? analyzerProvenanceSha256 = null;
             string? generatorInputsDigest = null;
-            if (compile)
+            if (compile || prepareScalar)
             {
                 byte[] provenance = EncodeAnalyzerProvenance(snapshot, manifest, manifestPath, manifestSha256);
                 analyzerProvenanceSha256 = Sha(provenance);
@@ -222,9 +222,21 @@ internal static class CSharpHlsLocalRequestFactory
             if (binding.Source.SourceDigest != snapshot.Symbol.SourceSha256 ||
                 binding.Source.SymbolDigest != actualSymbol.SymbolSha256)
                 throw new InvalidDataException("Production companion resolved different source bytes.");
+            if (prepareScalar)
+            {
+                WriteNew(outputPath, JsonSerializer.SerializeToUtf8Bytes(new
+                {
+                    schema = "circuitweave.local-scalar-input-pins/v1", status = "InputsResolved",
+                    snapshot.InvocationId, snapshot.AttemptId, localSnapshotSha256 = snapshot.SnapshotSha256,
+                    semanticSnapshotSha256 = inputsDigest, binding.Source.SymbolDigest, semanticProfile = context.ProfileId,
+                    snapshotRequestSha256, manifestSha256, contextSha256, verifiedPolicySha256,
+                    companionSha256 = Sha(companion), compilation = "NotRun", publication = "NotRun"
+                }, Json));
+                return 0;
+            }
+
             if (compile)
             {
-
                 string selector = root.MetadataType + "." + root.Member + "(" +
                     string.Join(",", root.ParameterTypes) + "):" + root.ReturnType;
                 using var lifetime = new CancellationTokenSource();

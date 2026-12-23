@@ -140,3 +140,16 @@ Core HEAD `1fa3e56020e19b7c8d2b9aea68a075b9a1f3f4eb`, HB HEAD `ab909db7690627359
 ### 2026-12-23 — R2 · derive scalar HWIR operation meanings from the checkpoint
 
 Core `BoundedRoslynHardwareFrontend.ExtractCore` now materializes both fresh and decoded scalar BIR through the same bounded operation checks. Replay derives operation meanings from decoded BIR, while port and source-origin binding still comes from the resolved method. The canonical HWIR byte comparison remains in place. `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore` succeeded with zero errors. This change has no new live publication evidence. The latest accepted capability still corresponds to generation 14. Feeding predecessor bytes into Core before fresh BIR projection and comparing independent resumed and fresh attempts remain open.
+
+### 2026-12-23 — R2 · resolve scalar compatibility before lowering
+
+Core `CSharpHlsLocalRequestFactory.Bind` now supports `csharp-hls prepare-local-scalar`. This path verifies the frozen Host intent, policy, capture and semantic context through the same input binding as `compile-local-scalar`. It emits `circuitweave.local-scalar-input-pins/v1` before the HardwareCompiler runs. The receipt is input compatibility evidence with compilation and publication both NotRun.
+
+Release `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Release --no-restore` succeeded in a separate output directory. Running the new command over the captured generation 19 attempt exited 0. The eleven input and identity fields matched the original scalar stage, including the semantic snapshot and exact symbol. This was an offline check of captured bytes and created no new lease, CAS or Studio delivery. HB must still use the early receipt to validate and retain the predecessor for resumed execution under a new Host lease.
+
+CLI DLL SHA-256 541888d9ed9d7d5faac0e97b3e4f50e1a6bf08c6f6567fe2655c0f293bd4092d
+Receipt raw SHA-256 3810331ce4efa42a9cf1fbd779d6b63af6679a64e509fcefe6fc075a10678e8a
+
+```json
+{"schema":"circuitweave.local-scalar-input-pins/v1","status":"InputsResolved","invocationId":"434ac0e0-c9b3-4761-bbdf-e164a026ea91","attemptId":"35ec294d-8704-48b9-83c7-cd7c594d3391","localSnapshotSha256":"e0b556c2925c1cfbb3a618a90a258c1b05b52e1a1e54038e98361a6a014d37a9","semanticSnapshotSha256":"840c1a391060e5892428bcc8a76bb55cedb206a34c5cb88bce7910abaa65a478","symbolDigest":"a11bb1e74d167797b293019d95713c14e11f0b98397926f11881defe6cc59fab","semanticProfile":"hwp-scalar-v1","snapshotRequestSha256":"d9d9328d890f4e67367cf52816dc609b5b8298b62f9d89e19be3f59cef10942e","manifestSha256":"a7d03ce422b51fce306aa1835a01b9711ed778fc5519597dbf065ef04defa861","contextSha256":"8d5f83cd773564c64239cf0f9213142bfaabf1ce4bebabf39c8b0c7c7b2fbc65","verifiedPolicySha256":"790fe82673414413de560b56eff5026a3437d366b866a930b9cdb991a17da7a4","companionSha256":"54b4d6bb79145b7aa92107e4c37f8235f978c16236df384b61223a5d88f66c75","compilation":"NotRun","publication":"NotRun"}
+```
