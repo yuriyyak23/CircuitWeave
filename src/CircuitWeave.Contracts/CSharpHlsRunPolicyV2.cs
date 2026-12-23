@@ -58,7 +58,9 @@ public sealed class CSharpHlsResolvedLocalPolicy
     }
 
     public CSharpHlsRunPolicyRequest Requested { get; }
-    public ImmutableArray<string> RequiredChecks { get; } =
+    public ImmutableArray<string> RequiredChecks => LocalRequiredChecks;
+
+    private static readonly ImmutableArray<string> LocalRequiredChecks =
         ["csharp-semantics", "cfg-ssa-bir", "types-widths", "effect-order", "alias",
          "scheduling", "allocation", "interfaces", "identity", "integrity", "reuse",
          "cancellation", "isolation", "freshness"];
@@ -129,8 +131,13 @@ public sealed class CSharpHlsResolvedLocalPolicy
             refusal = CSharpHlsPolicyRefusal.PolicyProviderUnavailable;
             return false;
         }
-        var frozen = requested with { ProviderIds = requested.ProviderIds.IsDefault ? [] : requested.ProviderIds };
-        policy = new(frozen, declaredObservations.IsDefault ? [] : declaredObservations);
+        var observations = declaredObservations.IsDefault ? [] : declaredObservations;
+        if ((requested.Profile == CSharpHlsEvidenceProfile.Standard && !observations.IsEmpty) ||
+            LocalRequiredChecks.Union(observations, StringComparer.Ordinal).Count() > 128)
+            return false;
+
+        var frozen = requested with { ProviderIds = [] };
+        policy = new(frozen, observations);
         refusal = null;
         return true;
     }

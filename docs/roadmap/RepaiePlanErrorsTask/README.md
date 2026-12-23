@@ -17,9 +17,11 @@
 
 ## Очередь следующей разработки
 
-Приоритет Core/HB — R1 Local store admission → U3 mutation-bound CAS → P2 live ExpectedContext и Studio admission. Владелец Core/HB реализует регистрацию реального capture в Blobs/Active с store-owned lease, затем проверку исходного scope/claim/predecessor/ledger непосредственно перед Commit под AuthorityLock. Studio владеет trusted consumer и admission ticket. ReaderReady applied-run/v2 draft 1 уже согласован, writer off до подтверждения всех условий.
+1. **R1 Local store admission.** Implemented и ProductionConnected для ordinary fresh scalar: Actual8080 с GeneratedRegex проходит Host → HG → Core → Local store. Ledger атомарно удерживает capture и lease исходной попытки. Readback проверяет bytes и актуальный head, Host освобождает lease при выходе. Подтверждён и повторный запуск после простоя workspace более часа. Local resume и приёмка гонок остаются открытыми.
+2. **U3 mutation-bound CAS.** В HB реализован внутренний commit под общей AuthorityLock с проверкой исходного claim, active lease, predecessor, ledger и staged snapshot. Запись закрепляет адрес snapshot и использованный claim в одном advance. Реальный вызов публикации, подтверждение CAS и recovery при потере ACK остаются NotRun.
+3. **P2 live ExpectedContext и Studio admission.** ReaderReady для applied-run/v2 draft 1 согласован. Для сквозного прогона Core/HB нужны фактические результаты обязательных проверок этой попытки, trusted producer image/source pins и production Host caller. Studio владеет адаптером trusted context и исходным admission ticket. До подтверждения живого контекста и CAS сохранять AppliedRunAuthorityUnavailable и выключенный writer.
 
-PersistRetained сохраняет evidence request/result. LocalRetainedRun пока не является lease snapshot store. ValidateLocalPublicationScope проверяет predecessor под общей блокировкой отдельным чтением и не даёт разрешения для последующей записи. Не закрывать пункты 4–7 по наличию этих API.
+Точные попытки, версии, конфигурации и границы подтверждений ведутся в [handoff Core/HB](../RepairPlan/handoff-core-hb.md). [Handoff Studio](../RepairPlan/handoff-studio.md) фиксирует состояние consumer. Наличие внутренних API не закрывает пункты 4–7.
 
 H1–H3 доводятся в той же попытке и с фактическими входами. SEM/A/V могут продвигаться независимо. COST начинается после приёмки retention/resume. Строгая независимая квалификация выполняется отдельно в PQ и не блокирует обычный Local из-за отсутствия CA или HC.
 

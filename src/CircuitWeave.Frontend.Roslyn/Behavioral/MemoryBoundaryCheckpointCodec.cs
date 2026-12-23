@@ -26,7 +26,8 @@ internal static class MemoryBoundaryCheckpointCodec
         return bytes;
     }
 
-    internal static BehavioralFunctionBoundary Decode(byte[] bytes, CancellationToken token = default)
+    internal static BehavioralFunctionBoundary Decode(byte[] bytes, CancellationToken token = default,
+        string? expectedSymbol = null, string? expectedSource = null, Action<BehavioralMemoryOrigin>? verifyMemoryOrigin = null)
     {
         ArgumentNullException.ThrowIfNull(bytes);
         token.ThrowIfCancellationRequested();
@@ -43,6 +44,9 @@ internal static class MemoryBoundaryCheckpointCodec
         {
             throw new InvalidDataException("Behavioral checkpoint has an invalid or unsupported schema.", exception);
         }
+        if ((expectedSymbol is not null && dto.ExactSymbol != expectedSymbol) ||
+            (expectedSource is not null && dto.SemanticTextSha256 != expectedSource))
+            throw new InvalidDataException("Memory checkpoint differs from the admitted source or symbol.");
         if (dto.SchemaVersion is not (SchemaVersion or 2 or 3))
             throw new InvalidDataException($"Unsupported behavioral checkpoint schema version {dto.SchemaVersion}.");
         try
@@ -52,6 +56,13 @@ internal static class MemoryBoundaryCheckpointCodec
             token.ThrowIfCancellationRequested();
             if (!bytes.AsSpan().SequenceEqual(canonical))
                 throw new InvalidDataException("Behavioral checkpoint is not in canonical form.");
+            if (verifyMemoryOrigin is not null)
+                foreach (var operation in dto.MemoryOperations)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (operation.Origin is { } origin)
+                        verifyMemoryOrigin(origin.ToModel());
+                }
             BehavioralFunctionBoundary restored = FromDto(dto, token);
             token.ThrowIfCancellationRequested();
             if (!bytes.AsSpan().SequenceEqual(Encode(restored, token)))

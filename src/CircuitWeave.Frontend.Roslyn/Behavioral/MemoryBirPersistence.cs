@@ -256,22 +256,18 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
             entry.OrderedInputPorts is not { Length: <= 128 } ||
             entry.OrderedInputPorts.Distinct(StringComparer.Ordinal).Count() != entry.OrderedInputPorts.Length)
             throw new InvalidDataException("Memory materialization checkpoint differs from the pinned source.");
-        boundary = MemoryBoundaryCheckpointCodec.Decode(entry.Boundary, token);
-        if (boundInput is not null && entry.MaximumEnabledEdges is null &&
-            (boundary.ExactSymbol != request.Source.SymbolDigest ||
-             boundary.SemanticTextSha256 != request.Source.SourceDigest))
-            throw new InvalidDataException("Straight-line memory BIR differs from the admitted source and symbol pins.");
         bool boundCyclic = boundInput is not null && entry.MaximumEnabledEdges is not null;
-        bool hasSourceSpans = boundary.MemoryOperations.Any(operation => operation.Origin is not null);
-        RoslynProjectCompilationNode? sourceOwner = null;
-        if (boundCyclic || hasSourceSpans)
+        bool boundStraightLine = boundInput is not null && !boundCyclic;
+        string? expectedSymbol = boundStraightLine ? request.Source.SymbolDigest : null;
+        RoslynProjectCompilationNode ResolveOwner()
         {
             RoslynProjectCompilationNode[] owners = inputs.CompileSourceNodes(token).Where(node =>
                 node.Compilation.AssemblyName == origin.Assembly && node.PinnedTrees.ContainsKey(origin.Path)).Take(2).ToArray();
             if (owners is not [var owner])
                 throw new InvalidDataException("Memory checkpoint source requires exactly one pinned Roslyn owner.");
-            sourceOwner = owner;
+            return owner;
         }
+        RoslynProjectCompilationNode? sourceOwner = boundCyclic ? ResolveOwner() : null;
         if (boundCyclic)
         {
             ExactRoslynMethodResolution resolved;
@@ -283,12 +279,12 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
             {
                 throw new InvalidDataException("Snapshot-bound cyclic BIR source or symbol pins do not resolve.", exception);
             }
-            if (boundary.ExactSymbol != resolved.Method.ToDisplayString(Microsoft.CodeAnalysis.SymbolDisplayFormat.FullyQualifiedFormat))
-                throw new InvalidDataException("Snapshot-bound cyclic BIR selected symbol differs from the admitted Roslyn symbol.");
+            expectedSymbol = resolved.Method.ToDisplayString(Microsoft.CodeAnalysis.SymbolDisplayFormat.FullyQualifiedFormat);
         }
-        if (hasSourceSpans)
+        Dictionary<string, (string Sha256, int Length)>? files = null;
+        void VerifySourceSpan(BehavioralMemoryOrigin span)
         {
-            RoslynProjectCompilationNode owner = sourceOwner!;
+            RoslynProjectCompilationNode owner = sourceOwner ??= ResolveOwner();
 
             (string Sha256, int Length) ReadPinnedSource(string path)
             {
@@ -301,28 +297,24 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
                 return (pin, tree.GetText(token).Length);
             }
 
-            var primary = ReadPinnedSource(origin.Path);
-            if (primary.Sha256 != request.Source.SourceDigest)
-                throw new InvalidDataException("Memory checkpoint primary source differs from the admitted request.");
-            Dictionary<string, (string Sha256, int Length)> files = new(StringComparer.Ordinal)
+            if (files is null)
             {
-                [origin.Path] = primary
-            };
-            foreach (BehavioralMemoryOperation operation in boundary.MemoryOperations)
-            {
-                token.ThrowIfCancellationRequested();
-                if (operation.Origin is not { } span)
-                    throw new InvalidDataException("Memory source span inventory is incomplete.");
-                if (!files.TryGetValue(span.Path, out (string Sha256, int Length) file))
-                {
-                    file = ReadPinnedSource(span.Path);
-                    files.Add(span.Path, file);
-                }
-                if (span.SourceSha256 != file.Sha256 || span.Start < 0 || span.Length <= 0 ||
-                    (long)span.Start + span.Length > file.Length)
-                    throw new InvalidDataException("Memory source span differs from the pinned file.");
+                var primary = ReadPinnedSource(origin.Path);
+                if (primary.Sha256 != request.Source.SourceDigest)
+                    throw new InvalidDataException("Memory checkpoint primary source differs from the admitted request.");
+                files = new(StringComparer.Ordinal) { [origin.Path] = primary };
             }
+            if (!files.TryGetValue(span.Path, out var file))
+            {
+                file = ReadPinnedSource(span.Path);
+                files.Add(span.Path, file);
+            }
+            if (span.SourceSha256 != file.Sha256 || span.Start < 0 || span.Length <= 0 ||
+                (long)span.Start + span.Length > file.Length)
+                throw new InvalidDataException("Memory source span differs from the pinned file.");
         }
+        boundary = MemoryBoundaryCheckpointCodec.Decode(entry.Boundary, token, expectedSymbol,
+            boundStraightLine ? request.Source.SourceDigest : null, VerifySourceSpan);
         int holdOrdinal = entry.MaximumEnabledEdges is null ? HoldOrdinal(boundary) : -1;
         if (boundary.Parameters.Count != entry.OrderedInputPorts.Length ||
             entry.OrderedInputPorts.Where((port, index) => index == holdOrdinal ? port != "" :

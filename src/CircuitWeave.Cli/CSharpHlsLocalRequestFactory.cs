@@ -88,7 +88,7 @@ internal static class CSharpHlsLocalRequestFactory
             WriteNew(path, requestBytes);
             WriteNew(path + ".pins.json", JsonSerializer.SerializeToUtf8Bytes(
                 new Pins(snapshotSha, request.SymbolSha256, requestSha), Json));
-            Verify(manifestPath, manifestSha256, path);
+            Verify(manifestPath, manifestSha256, path, out _, out _);
             if (request.GeneratorEvidence is not null)
                 WriteNew(path + ".analyzers.json", EncodeAnalyzerProvenance(request, manifest, manifestPath, manifestSha256));
             Console.WriteLine(JsonSerializer.Serialize(new { status = "DiagnosticSnapshotCreated", requestSha256 = requestSha,
@@ -108,8 +108,7 @@ internal static class CSharpHlsLocalRequestFactory
     {
         try
         {
-            Request snapshot = Verify(manifestPath, manifestSha256, snapshotPath);
-            Manifest manifest = ParseManifest(ReadPinned(manifestPath, manifestSha256, MaxManifestBytes));
+            Request snapshot = Verify(manifestPath, manifestSha256, snapshotPath, out var manifest, out var snapshotRequestSha256);
             string? verifiedPolicySha256 = null;
             if (compile)
             {
@@ -293,7 +292,7 @@ internal static class CSharpHlsLocalRequestFactory
                             status = stage.Status.ToString()
                         }).ToArray(),
                         snapshot.InvocationId, snapshot.AttemptId, localSnapshotSha256 = snapshot.SnapshotSha256,
-                        semanticSnapshotSha256 = inputsDigest, manifestSha256, contextSha256, verifiedPolicySha256,
+                        semanticSnapshotSha256 = inputsDigest, snapshotRequestSha256, manifestSha256, contextSha256, verifiedPolicySha256,
                         companionSha256 = Sha(companion), binding.Source.SymbolDigest, hwirSha256 = hwirSha, hwirArtifactSha256,
                         retainedCompanion = true, validatorDigest, designIndexSha256, designProposalSha256,
                         designProposalSnapshotSha256, semanticProfile = context.ProfileId,
@@ -323,16 +322,18 @@ internal static class CSharpHlsLocalRequestFactory
         }
     }
 
-    private static Request Verify(string manifestPath, string manifestSha256, string outputPath)
+    private static Request Verify(string manifestPath, string manifestSha256, string outputPath,
+        out Manifest manifest, out string requestSha256)
     {
         byte[] manifestBytes = ReadPinned(manifestPath, manifestSha256, MaxManifestBytes);
-        Manifest manifest = ParseManifest(manifestBytes);
+        manifest = ParseManifest(manifestBytes);
         VerifyProjection(manifestPath, manifest);
         string path = Path.GetFullPath(outputPath);
         byte[] requestBytes = ReadBounded(path, MaxRequestBytes);
         byte[] pinBytes = ReadBounded(path + ".pins.json", 4096);
         Pins pins = JsonSerializer.Deserialize<Pins>(pinBytes, Json) ?? throw new InvalidDataException("Missing Local request pins.");
-        if (pins.RequestSha256 != Sha(requestBytes)) throw new InvalidDataException("Request pin mismatch.");
+        requestSha256 = Sha(requestBytes);
+        if (pins.RequestSha256 != requestSha256) throw new InvalidDataException("Request pin mismatch.");
         Request actual = JsonSerializer.Deserialize<Request>(requestBytes, Json) ?? throw new InvalidDataException("Invalid Local request.");
         Request expected = Build(manifest);
         byte[] snapshotBytes = JsonSerializer.SerializeToUtf8Bytes(new
@@ -423,7 +424,8 @@ internal static class CSharpHlsLocalRequestFactory
         {
             string receiptPath = prefix + ".isolation.json";
             byte[] receiptBytes = ReadPinned(receiptPath, isolationReceiptSha.GetString() ?? "", 8192);
-            using var receiptDocument = JsonDocument.Parse(receiptBytes, new JsonDocumentOptions { MaxDepth = 8 });
+            using var receiptDocument = JsonDocument.Parse(receiptBytes,
+                new JsonDocumentOptions { MaxDepth = 8, AllowDuplicateProperties = false });
             var receipt = receiptDocument.RootElement;
             if (receipt.ValueKind != JsonValueKind.Object ||
                 receipt.GetProperty("schema").GetString() != "hardwarebridge/local-isolation-observation/v1" ||
@@ -438,9 +440,10 @@ internal static class CSharpHlsLocalRequestFactory
                 receipt.GetProperty("probeProcessId").GetInt32() != host.GetProperty("probeProcessId").GetInt32() ||
                 receipt.GetProperty("probeCreatedUtc").GetInt64() != host.GetProperty("probeCreatedUtc").GetInt64() ||
                 receipt.GetProperty("msBuildHostImageSha256").GetString() != host.GetProperty("msBuildHostImage").GetProperty("sha256").GetString() ||
-                !DateTimeOffset.TryParse(receipt.GetProperty("deadlineUtc").GetString(),
-                    System.Globalization.CultureInfo.InvariantCulture,
-                    System.Globalization.DateTimeStyles.RoundtripKind, out _))
+                !receipt.GetProperty("deadlineUtc").TryGetDateTimeOffset(out var deadline) || deadline.Offset != TimeSpan.Zero ||
+                (host.TryGetProperty("deadlineUtc", out var hostDeadline) &&
+                    (!hostDeadline.TryGetDateTimeOffset(out var executionDeadline) ||
+                        executionDeadline.Offset != TimeSpan.Zero || executionDeadline != deadline)))
                 throw new InvalidDataException("Local isolation receipt differs from the execution record.");
             var receiptIsolation = receipt.GetProperty("isolation");
             if (isolation.ValueKind != JsonValueKind.Object || receiptIsolation.ValueKind != JsonValueKind.Object ||

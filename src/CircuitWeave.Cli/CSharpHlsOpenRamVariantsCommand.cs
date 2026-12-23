@@ -91,11 +91,15 @@ internal static class CSharpHlsOpenRamVariantsCommand
         Require((current || explicitList || singleCapacity || fixedCapacity || Text(set, "schema") == "circuitweave.ram-variant-set/v1") &&
             Text(set, "publication") == "Committed" && Text(set, "status") == "CandidateOnly");
         string request = Pin(set, "requestSha256"), snapshot = Pin(set, "snapshotSha256");
-        string generation = Path.Combine(workspace, $"ram-set-{set.GetProperty("invocation").GetGuid():N}");
-        JsonElement[] variants = set.GetProperty("variants").EnumerateArray().ToArray();
-        JsonElement[] publications = set.GetProperty("publications").EnumerateArray().ToArray();
+        Guid invocation = set.GetProperty("invocation").GetGuid();
+        if (current) Require(invocation != Guid.Empty);
+        string generation = Path.Combine(workspace, $"ram-set-{invocation:N}");
+        JsonElement variants = set.GetProperty("variants");
+        JsonElement publications = set.GetProperty("publications");
         RamCapacitySearch? search = current && set.GetProperty("capacitySearch") is { ValueKind: not JsonValueKind.Null } range
             ? Read<RamCapacitySearch>(range) : null;
+        if (current || explicitList)
+            Require(set.GetProperty("capacities").GetArrayLength() <= RamCapacitySearch.MaximumPairs);
         string[] capacities = current || explicitList
             ? set.GetProperty("capacities").EnumerateArray().Select(item => item.GetString()
                 ?? throw new InvalidDataException("Missing RAM variant capacity.")).ToArray()
@@ -110,6 +114,7 @@ internal static class CSharpHlsOpenRamVariantsCommand
         if (current) Require(Text(set, "verification") == "NotRun");
         if (current && set.TryGetProperty("infeasible", out JsonElement refusals))
         {
+            Require(refusals.GetArrayLength() <= RamCapacitySearch.MaximumPairs);
             RamInfeasibleSelection[] rejected = Read<RamInfeasibleSelection[]>(refusals);
             Require(rejected.All(r => r is { Required: null, Available: null, IsLowerBound: false } && !string.IsNullOrWhiteSpace(r.Reason)) &&
                 rejected.Select(r => r.Selection).SequenceEqual(
@@ -119,7 +124,8 @@ internal static class CSharpHlsOpenRamVariantsCommand
             ? HardwareCompiler.RamVariantSelections(capacities, allowEmpty: search is not null).ToArray()
             : ["dedicated", "add,mul", "mul3"];
         HashSet<string> stagePins = new HashSet<string>(StringComparer.Ordinal);
-        Require(variants.Length == selections.Length && publications.Length == selections.Length);
+        Require(selections.Length > 0 && variants.GetArrayLength() == selections.Length &&
+            publications.GetArrayLength() == selections.Length);
         string bir = Pin(variants[0], "birSha256"), checkpoint = Pin(variants[0], "birCheckpointSha256");
         JsonElement? commonLoop = null;
         List<ComparisonRow> comparisons = new List<ComparisonRow>(selections.Length);
@@ -154,10 +160,14 @@ internal static class CSharpHlsOpenRamVariantsCommand
             if (current)
             {
                 HashSet<string> paths = new(StringComparer.OrdinalIgnoreCase) { prefix + "studio.project.json" };
+                long totalBytes = 0;
                 foreach (JsonElement row in inventory.Values)
                 {
                     token.ThrowIfCancellationRequested();
-                    Require(paths.Add(Text(row, "relativePath")));
+                    long length = Length(row);
+                    // Current sets use StudioSnapshotPublisher's artifact and payload limits.
+                    Require(length is > 0 and <= 32L * 1024 * 1024 &&
+                        (totalBytes += length) <= 128L * 1024 * 1024 && paths.Add(Text(row, "relativePath")));
                 }
             }
             Dictionary<string, byte[]> evidence = new Dictionary<string, byte[]>(StringComparer.Ordinal);
