@@ -69,3 +69,7 @@ Engineering или Qualification с StrictIndependent получают `PolicyPr
 <a id='p1'></a>
 <a id='p2'></a>
 Текущая зависимость — Local store admission и mutation-bound CAS из фаз 03/05. До live ExpectedContext из того же Host scope и подтверждённого commit сохранять AppliedRunAuthorityUnavailable; capability не объявлять. ReaderReady draft 1 не является WriterReady.
+
+## Current status · 2026-12-23 · P2 ordinary Local closed
+
+The ordinary Local Standard path is `Integrated` for one live attempt. Core CompilePipeline, Local store admission, one AuthorityLock CAS, commit document delivery and Studio `TryReadAppliedRunV2` all passed with the same invocation, attempt, claim, ledger and manifest pins. The published capability is `circuitweave.csharp-hls-applied-run-capability/v1` with `WriterReady=true` and `Integrated=true`. LegacyStrict and typed refusal remain unchanged. ExtendedLocal, resumed/recovery, lost ACK, concurrent writers and protected PQ acceptance remain separate.

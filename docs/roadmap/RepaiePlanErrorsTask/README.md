@@ -18,11 +18,13 @@
 ## Очередь следующей разработки
 
 1. **R1 Local store admission.** Implemented и ProductionConnected для ordinary fresh scalar: Actual8080 с GeneratedRegex проходит Host → HG → Core → Local store. Ledger атомарно удерживает capture и lease исходной попытки. Readback проверяет bytes и актуальный head, Host освобождает lease при выходе. Подтверждён и повторный запуск после простоя workspace более часа. Local resume и приёмка гонок остаются открытыми.
-2. **U3 mutation-bound CAS.** В HB реализован внутренний commit под общей AuthorityLock с проверкой исходного claim, active lease, predecessor, ledger и staged snapshot. Запись закрепляет адрес snapshot и использованный claim в одном advance. Реальный вызов публикации, подтверждение CAS и recovery при потере ACK остаются NotRun.
-3. **P2 live ExpectedContext и Studio admission.** ReaderReady для applied-run/v2 draft 1 согласован. Для сквозного прогона Core/HB нужны фактические результаты обязательных проверок этой попытки, trusted producer image/source pins и production Host caller. Studio владеет адаптером trusted context и исходным admission ticket. До подтверждения живого контекста и CAS сохранять AppliedRunAuthorityUnavailable и выключенный writer.
+2. **U3 mutation-bound CAS.** Ordinary Local CAS теперь подтверждён live-проходом Core/HB → Studio. `LocalPublicationScope` проверил исходный claim, active lease, predecessor, ledger, staged workspace и commit под AuthorityLock, после чего Studio принял тот же six-document bundle. Recovery после lost ACK теперь подтверждена live через `ReconcileLocalPublication` без повторного CAS. CommitUnknown после неопределённого Advance, restart, GC и concurrent writers остаются открытыми.
+3. **P2 live ExpectedContext и Studio admission.** Закрыт для ordinary Local Standard. Live caller провёл Core CompilePipeline, Local store admission, один CAS, commit delivery и `StudioTrustedPublicationAdapter` reader admission. Capability `circuitweave.csharp-hls-applied-run-capability/v1` опубликована с `WriterReady=true` и `Integrated=true`. ExtendedLocal, CommitUnknown/resumed, concurrent writers, Native/Race и строгие PQ-профили остаются отдельными открытыми задачами. Lost-ACK recovery закрыта для обычного Local receipt.
 
 Точные попытки, версии, конфигурации и границы подтверждений ведутся в [handoff Core/HB](../RepairPlan/handoff-core-hb.md). [Handoff Studio](../RepairPlan/handoff-studio.md) фиксирует состояние consumer. Наличие внутренних API не закрывает пункты 4–7.
 
 H1–H3 доводятся в той же попытке и с фактическими входами. SEM/A/V могут продвигаться независимо. COST начинается после приёмки retention/resume. Строгая независимая квалификация выполняется отдельно в PQ и не блокирует обычный Local из-за отсутствия CA или HC.
 
 Закрытие каждой группы требует прямого production caller, версии/pins, реального прохождения её контракта и раздельных статусов Implemented, ProductionConnected, CrossProjectIntegrated, BuildConfirmed. Сценарии, Native/Race и тесты остаются NotRun до отдельного выполнения. История вынесена в [архив](../archive/RepairPlan-20261223/RepaiePlanErrorsTask/README.md).
+
+

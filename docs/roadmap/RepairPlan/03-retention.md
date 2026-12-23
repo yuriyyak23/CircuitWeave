@@ -17,3 +17,15 @@
 ## Срез 2026-12-23 · R1/R2 · production caller и граница admission
 
 `CSharpHlsCompileService.CompileCoreAsync` использует `HardwareBridgeStageRetention` для `CommitRetained`, `OpenRetained`, `FindCheckpoints` и `RenewRunLease`. `ReopenCoreAsync` возвращается в тот же pipeline через `AcquireApprovedInputLease`. `LocalPublicationScope.PersistRetained` сохраняет bounded immutable evidence под lock, но не продвигает ledger и не выдаёт commit receipt. Production caller, связывающий Local retention, `CompilerStageStore.CommitRetained` и Studio `applied-run/v2` под одним исходным ticket, в текущем Core/HB scope не найден. Поэтому resumed, recovery, restart, GC, lost ACK и concurrent-writer сценарии остаются `NotRun`.
+
+## Current status · 2026-12-23 · ordinary admission boundary
+
+Ordinary Local admission is exercised by the live P2 caller and is bound to the same CAS attempt as Studio acceptance. R1/R2 is not fully closed because restart, resumed execution, recovery after CommitUnknown, GC during readers and concurrent writer rejection have not been run. Those scenarios remain `NotRun` and are the next retention work.
+
+## Current status · 2026-12-23 · lost-ACK recovery evidence
+
+A live fault run accepted the same Studio reader bytes, intentionally lost the consumer ACK after acceptance, and called `CoreHlsCaptureEngineV1.ReconcileLocalPublication` with the original recovery pin and outer workspace manifest. It returned the original applied manifest and ledger tuple with `casRepeats=0`. This closes the ordinary lost-ACK recovery slice. CommitUnknown after an uncertain Authority advance, restart, GC during readers and concurrent writers remain `NotRun`.
+
+## Current status · 2026-12-23 · restart recovery evidence
+
+A separate process recovered a persisted lost-ACK recovery pin and authority key after the publishing process exited. `CoreHlsCaptureEngineV1.ReconcileLocalPublication` returned the original applied manifest and workspace manifest with `casRepeats=0`. This closes the ordinary restart recovery slice. CommitUnknown after an uncertain Advance, GC during readers and concurrent writers remain `NotRun`.
