@@ -372,10 +372,36 @@ internal static class CSharpHlsLocalRequestFactory
             host.GetProperty("processId").GetInt32() <= 0 ||
             host.GetProperty("unmatchedLoads").GetInt32() != 0)
             throw new InvalidDataException("Local execution differs from the snapshot attempt.");
+        string intentPath = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(prefix)!, "..", "intent.json"));
+        using var intent = JsonDocument.Parse(ReadPinned(intentPath, manifest.IntentSha256, 4 * 1024 * 1024));
+        if (host.TryGetProperty("msBuildHostImage", out var msBuildHostImage))
+        {
+            if (!intent.RootElement.TryGetProperty("selection", out var selection) ||
+                selection.ValueKind != JsonValueKind.Object || !selection.TryGetProperty("dotnet", out var dotnet) ||
+                dotnet.ValueKind != JsonValueKind.Object)
+                throw new InvalidDataException("Local intent has no pinned MSBuild host image.");
+            if (msBuildHostImage.ValueKind != JsonValueKind.Object ||
+                msBuildHostImage.EnumerateObject().Count() != 3 ||
+                !msBuildHostImage.TryGetProperty("path", out var observedPath) ||
+                !msBuildHostImage.TryGetProperty("sha256", out var observedSha) ||
+                !msBuildHostImage.TryGetProperty("bytes", out var observedBytes) ||
+                observedPath.ValueKind != JsonValueKind.String || observedSha.ValueKind != JsonValueKind.String ||
+                observedBytes.ValueKind != JsonValueKind.Number || !observedBytes.TryGetInt64(out long imageBytes) ||
+                imageBytes is < 1 or > 134_217_728)
+                throw new InvalidDataException("Local MSBuild host image observation is malformed.");
+            string expectedPath = dotnet.GetProperty("path").GetString() ?? "";
+            string expectedSha = dotnet.GetProperty("sha256").GetString() ?? "";
+            string actualPath = observedPath.GetString() ?? "";
+            string actualSha = observedSha.GetString() ?? "";
+            if (!Path.IsPathFullyQualified(expectedPath) || !Path.IsPathFullyQualified(actualPath) ||
+                !StringComparer.OrdinalIgnoreCase.Equals(Path.GetFullPath(expectedPath), expectedPath) ||
+                !StringComparer.OrdinalIgnoreCase.Equals(Path.GetFullPath(actualPath), actualPath) ||
+                !StringComparer.OrdinalIgnoreCase.Equals(expectedPath, actualPath) ||
+                !ShaValid(expectedSha) || actualSha != expectedSha)
+                throw new InvalidDataException("Local MSBuild host image differs from the pinned Host selection.");
+        }
         if (host.TryGetProperty("isolation", out var isolation))
         {
-            string intentPath = Path.Combine(Path.GetDirectoryName(prefix)!, "..", "intent.json");
-            using var intent = JsonDocument.Parse(ReadPinned(intentPath, manifest.IntentSha256, 4 * 1024 * 1024));
             string? expectedSid = intent.RootElement.GetProperty("appContainerSid").GetString();
             if (string.IsNullOrEmpty(expectedSid) ||
                 isolation.GetProperty("compilerAppContainerSid").GetString() != expectedSid ||
@@ -387,6 +413,8 @@ internal static class CSharpHlsLocalRequestFactory
         using var projection = JsonDocument.Parse(ReadPinned(prefix + ".imports.json", manifest.ProjectionSha256, 8 * 1024 * 1024));
         var root = projection.RootElement;
         var tasks = root.GetProperty("cscInputs");
+        if (host.TryGetProperty("resolverRuntimeLoads", out var resolverRuntimeLoads))
+            VerifyResolverRuntimeLoads(host, root, resolverRuntimeLoads);
         if (root.GetProperty("schema").GetString() != "hardwarebridge/local-import-observation/v1" ||
             root.GetProperty("rawBinlogSha256").GetString() != manifest.BinlogSha256 ||
             tasks.GetArrayLength() != 1 || !StringComparer.OrdinalIgnoreCase.Equals(
@@ -419,6 +447,59 @@ internal static class CSharpHlsLocalRequestFactory
             matched++;
         }
         if (matched == 0) throw new InvalidDataException("No resolved imports.");
+    }
+
+    private static void VerifyResolverRuntimeLoads(JsonElement host, JsonElement projection, JsonElement rows)
+    {
+        if (rows.ValueKind != JsonValueKind.Array || rows.GetArrayLength() > 4096)
+            throw new InvalidDataException("Invalid resolver runtime load inventory.");
+        var imports = projection.GetProperty("loadedAssemblies");
+        var images = host.GetProperty("images");
+        var imageByPath = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+        foreach (var image in images.EnumerateArray())
+        {
+            string path = image.GetProperty("path").GetString() ?? "";
+            if (!Path.IsPathFullyQualified(path) || !imageByPath.TryAdd(Path.GetFullPath(path), image))
+                throw new InvalidDataException("Invalid pinned runtime image inventory.");
+        }
+        var uniquePinnedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        int unmatched = 0;
+        int index = 0;
+        foreach (var row in rows.EnumerateArray())
+        {
+            if (row.ValueKind != JsonValueKind.Object || row.EnumerateObject().Count() != 6 ||
+                !row.TryGetProperty("path", out var pathValue) || !row.TryGetProperty("mvid", out var mvidValue) ||
+                !row.TryGetProperty("context", out var contextValue) || !row.TryGetProperty("sha256", out var shaValue) ||
+                !row.TryGetProperty("bytes", out var bytesValue) || !row.TryGetProperty("assemblyVersion", out var versionValue) ||
+                pathValue.ValueKind != JsonValueKind.String || mvidValue.ValueKind != JsonValueKind.String ||
+                contextValue.ValueKind != JsonValueKind.String || shaValue.ValueKind != JsonValueKind.String ||
+                bytesValue.ValueKind != JsonValueKind.Number || !bytesValue.TryGetInt64(out long length) || length < 1 ||
+                versionValue.ValueKind != JsonValueKind.String)
+                throw new InvalidDataException("Malformed resolver runtime load row.");
+            string path = pathValue.GetString()!;
+            if (!Path.IsPathFullyQualified(path) || !StringComparer.OrdinalIgnoreCase.Equals(Path.GetFullPath(path), path))
+                throw new InvalidDataException("Resolver runtime load path is not canonical.");
+            if (index >= imports.GetArrayLength()) throw new InvalidDataException("Resolver load order exceeds pinned imports.");
+            var imported = imports[index++];
+            string importPath = imported.GetProperty("path").GetString() ?? "";
+            string importMvid = imported.GetProperty("mvid").GetString() ?? "";
+            string importContext = imported.GetProperty("context").GetString() ?? "";
+            if (!StringComparer.OrdinalIgnoreCase.Equals(Path.GetFullPath(importPath), path) ||
+                !StringComparer.OrdinalIgnoreCase.Equals(importMvid, mvidValue.GetString()) ||
+                !StringComparer.Ordinal.Equals(importContext, contextValue.GetString()))
+                throw new InvalidDataException("Resolver runtime load order differs from pinned imports.");
+            if (!imageByPath.TryGetValue(path, out var image)) { unmatched++; continue; }
+            if (image.GetProperty("sha256").GetString() != shaValue.GetString() ||
+                image.GetProperty("bytes").GetInt64() != length ||
+                image.GetProperty("mvid").GetString() != mvidValue.GetString() ||
+                image.GetProperty("assemblyVersion").GetString() != versionValue.GetString())
+                throw new InvalidDataException("Resolver runtime load differs from the pinned image.");
+            uniquePinnedPaths.Add(path);
+        }
+        if (index != imports.GetArrayLength() || host.GetProperty("reportedLoads").GetInt32() != rows.GetArrayLength() ||
+            host.GetProperty("pinnedLoads").GetInt32() != uniquePinnedPaths.Count ||
+            host.GetProperty("unmatchedLoads").GetInt32() != unmatched)
+            throw new InvalidDataException("Resolver runtime load totals differ from the Host summary.");
     }
 
     private static string AdmitGeneratedSources(Request snapshot, Manifest manifest, byte[] provenance)
