@@ -135,12 +135,15 @@ public sealed partial class CSharpHlsCompileService
                     token.ThrowIfCancellationRequested();
                     if (imports.Imports[i] is not { ImportingProject.Length: > 0 and <= 4096,
                             ImportedProject.Length: <= 4096 } row || row.Order != i ||
-                        row.ImportingProject.Any(char.IsControl) || row.ImportedProject.Any(char.IsControl) ||
-                        !row.Ignored && row.ImportedProject.Length == 0)
+                        row.ImportingProject.Any(char.IsControl) || row.ImportedProject.Any(char.IsControl))
                         throw new InvalidDataException("Malformed ordered import events.");
-                    observedRoot |= !row.Ignored && StringComparer.OrdinalIgnoreCase.Equals(
+                    // MSBuild can report a skipped import with no target and
+                    // ImportIgnored=false. It supplies no resolved file pin.
+                    if (row.Ignored || row.ImportedProject.Length == 0)
+                        continue;
+                    observedRoot |= StringComparer.OrdinalIgnoreCase.Equals(
                         row.ImportingProject.Replace('\\', '/'), attempt.ProjectPath.Replace('\\', '/'));
-                    if (!row.Ignored && archived is not null)
+                    if (archived is not null)
                     {
                         string name = row.ImportedProject.Replace(":", "", StringComparison.Ordinal)
                             .Replace("\\\\", "\\", StringComparison.Ordinal).Replace('\\', '/');

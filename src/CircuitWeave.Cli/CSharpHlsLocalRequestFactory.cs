@@ -456,6 +456,7 @@ internal static class CSharpHlsLocalRequestFactory
         if (host.TryGetProperty("resolverRuntimeLoads", out var resolverRuntimeLoads))
             VerifyResolverRuntimeLoads(host, root, resolverRuntimeLoads);
         if (root.GetProperty("schema").GetString() != "hardwarebridge/local-import-observation/v1" ||
+            root.GetProperty("closure").GetString() != "Incomplete" ||
             root.GetProperty("rawBinlogSha256").GetString() != manifest.BinlogSha256 ||
             tasks.GetArrayLength() != 1 || !StringComparer.OrdinalIgnoreCase.Equals(
                 tasks[0].GetProperty("project").GetString(), manifest.ProjectPath) ||
@@ -476,6 +477,20 @@ internal static class CSharpHlsLocalRequestFactory
         static string Key(string path) => path.Replace(":", "").Replace('\\', '/');
         if (!archive.TryGetValue(Key(manifest.ProjectPath), out var projectSha) || projectSha != manifest.ProjectSha256)
             throw new InvalidDataException("Archived project differs from the Host project.");
+        if (intent.RootElement.TryGetProperty("assetsPin", out var assetsPin))
+        {
+            string? path = assetsPin.GetProperty("path").GetString();
+            string? digest = assetsPin.GetProperty("sha256").GetString();
+            string[] evaluatedAssets = root.GetProperty("evaluationProperties").EnumerateArray()
+                .Where(row => row.GetProperty("name").GetString() == "ProjectAssetsFile" &&
+                    StringComparer.OrdinalIgnoreCase.Equals(row.GetProperty("project").GetString(), manifest.ProjectPath))
+                .Select(row => Full(Path.GetDirectoryName(manifest.ProjectPath)!, row.GetProperty("value").GetString()!))
+                .Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToArray();
+            if (path is null || !Path.IsPathFullyQualified(path) || !ShaValid(digest) ||
+                evaluatedAssets is not [var evaluated] || !StringComparer.OrdinalIgnoreCase.Equals(path, evaluated) ||
+                !archive.TryGetValue(Key(path), out var archivedAssets) || archivedAssets != digest)
+                throw new InvalidDataException("Archived restore assets differ from the Host-pinned evaluation.");
+        }
         int index = 0, matched = 0;
         foreach (var row in root.GetProperty("imports").EnumerateArray())
         {

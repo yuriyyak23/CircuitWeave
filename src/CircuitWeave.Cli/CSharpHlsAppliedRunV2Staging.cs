@@ -154,7 +154,8 @@ internal static class CSharpHlsAppliedRunV2Staging
         var parsedIndex = CSharpHlsDesignIndexCodecV1.Parse(index.Bytes);
         var selectedRoot = parsedIndex.Roots.Single(root => root.RootId == parsedIndex.DefaultRootId);
         var hardware = supplements.Where(item => item.Id == selectedRoot.DesignArtifactId).Take(2).ToArray();
-        if (parsedIndex.SnapshotSha256 != frozen.Facts.SnapshotSha256 ||
+        if (request.SourceDigest != frozen.Facts.SnapshotSha256 ||
+            parsedIndex.SnapshotSha256 != frozen.Facts.SnapshotSha256 ||
             selectedRoot.ValidatorDigest != request.ValidatedDesign.CanonicalDigest ||
             hardware is not [{ Kind: StudioArtifactKind.HardwareIr, Unindexed: false } rootArtifact] ||
             rootArtifact.Sha256 != selectedRoot.DesignArtifactSha256 ||
