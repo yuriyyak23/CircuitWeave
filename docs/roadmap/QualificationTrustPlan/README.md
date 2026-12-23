@@ -28,3 +28,7 @@
 UI-RP-01…24 в фазе 01 описывают потребление политик и настроек Studio. Минимальный Local reader, честные статусы и workspace admission относятся к RepairPlan P2/U1–U3. Trust resolver, credentials, независимые pins и квалификационный verdict относятся к PQ. Наличие Settings, reader или локальной истории не подтверждает доступность provider.
 
 Архивы датированных UI-изменений и прежних срезов находятся [вне рабочего плана](../archive/RepairPlan-20261223/QualificationTrustPlan/README.md). Сохраняются PQ-01…20 и требования фаз 02–06. Их перенос не считается исполнением. Нет новых заявлений о deployment, runtime или квалификационной приёмке.
+
+## Current handoff status · 2026-12-23
+
+The functional RepairPlan ordinary Local Standard slice has reached `WriterReady` and `Integrated`, including one live applied-run/v2 reader acceptance, capability publication, lost-ACK recovery and restart recovery. This does not satisfy PQ-01…20. Protected deployment, independent pins, CA/mTLS, G1/G2/G3 observers, supplier evidence and independent verdict remain `Blocked` or `NotRun` under their named owners. No qualification status is inferred from the ordinary Local capability.

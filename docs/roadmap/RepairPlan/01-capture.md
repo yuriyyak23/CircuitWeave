@@ -35,3 +35,7 @@ Local MSBuild IPC v1 требует закреплённый пустой genera
 ## Срез 2026-12-23 · H1–H3 · fresh-only boundary
 
 Текущий production путь `LocalMsBuildCompiler.RunVerifiedAsync → VerifyTaskInputs → CoreHlsLocalRequestFactory.VerifyProjection` закрепляет SDK/runtime, assets и invocation/attempt pins. В сохранённых Actual8080 traces остаются 81 unpathed import events без pinned negative search result. `sdkImportClosure` поэтому имеет статус `Incomplete`, а reuse по этому ключу запрещён. Новая production capture/replay попытка под текущими HEAD не подтверждена. H1–H3 для этого среза имеют `EvidenceUnavailable`/`NotRun`, fresh-only сохраняется.
+
+## Current status · 2026-12-23 · live caller boundary
+
+The new live caller exercised H1/H2/H3 inputs through the same attempt used by P2. Core/HB captured the exact SDK/runtime inventory, MSBuild response, generated output, semantic snapshot, design index and HWIR, then admitted the result and published it through CAS to Studio. Fresh production builds for C/H/HG/HP passed with the current SDK. H1/H2/H3 are not fully closed because the import closure remains `Incomplete`, independent callback evidence is unavailable, and a production replay with a complete invalidation key has not been run. Reuse remains fresh-only.
