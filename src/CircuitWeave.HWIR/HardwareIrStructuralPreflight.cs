@@ -66,7 +66,7 @@ public sealed class HardwareIrStructuralPreflight
                 (declaredPorts.Count > 1024 || declaredPorts.Any(port =>
                     port is null || string.IsNullOrWhiteSpace(port.Name) || port.Type is null)))
                 Error("HWI0102", $"Module '{m.Id}' contains an invalid declared contract port.");
-            if (m.Nodes.Count > 2048 || m.Nodes.Any(node =>
+            if (m.Nodes.Count > FailClosedHardwareIrValidator.MaximumModuleNodesAndInstances || m.Nodes.Any(node =>
                 node is null || string.IsNullOrWhiteSpace(node.Id) ||
                 node is HwConstantNode { Type: null } ||
                 node is HwOperationNode { ResultType: null } ||
@@ -76,7 +76,7 @@ public sealed class HardwareIrStructuralPreflight
                 node is HwRegisterNode { Type: null } ||
                 node is HwRam1R1WNode { Contract: null } ||
                 node is HwChannelNode { PayloadType: null }))
-                Error("HWI0103", $"Module '{m.Id}' contains a null/invalid node or exceeds 2048 nodes.");
+                Error("HWI0103", $"Module '{m.Id}' contains a null/invalid node or exceeds {FailClosedHardwareIrValidator.MaximumModuleNodesAndInstances} nodes.");
             if (m.Nodes.OfType<HwRomReadNode>().Sum(rom => (long)(rom.Words.IsDefault ? 0 : rom.Words.Length)) > 4096)
                 Error("HWI0103", $"Module '{m.Id}' exceeds the aggregate 4096-word ROM budget.");
             foreach (HwNode node in m.Nodes)

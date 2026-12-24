@@ -19,7 +19,7 @@ public sealed class HierarchicalCirctMlirLowerer : IHardwareMlirLowerer
             throw new CirctScalarCandidateException("HWC0711", "Hierarchy failed validation or canonical identity changed.");
         Dictionary<string, HwModule> modules = candidate.Design.Modules
             .Select(RomHwirExpansion.Expand).ToDictionary(m => m.Id, StringComparer.Ordinal);
-        if (modules.Count > 81 || modules.Values.Any(m => m.Ports.Count > 1024 || m.Nodes.Count > 2048 || m.Instances.Count > 80 ||
+        if (modules.Count > 81 || modules.Values.Any(m => m.Ports.Count > 1024 || m.Nodes.Count > FailClosedHardwareIrValidator.MaximumModuleNodesAndInstances || m.Instances.Count > 80 ||
             m.Ports.Any(p => p.Type.Width > 64 || !ScalarCirctMlirLowerer.SafeName(p.Name)) ||
             m.Nodes.Any(n => !ScalarCirctMlirLowerer.SafeName(n.Id)) || !ScalarCirctMlirLowerer.SafeName(m.Name) ||
             m.Nodes.OfType<HwOperationNode>().Any(o => o.ResultType.Width > 64 || o.Opcode is not ("add" or "sub" or "mul" or "and" or "or" or "xor" or "shl32_mask5" or "lshr32_mask5" or "ashr32_mask5" or "shl64_mask6" or "lshr64_mask6" or "ashr64_mask6" or "slt64" or "ult64" or "lt_unsigned" or "clz64" or "ctz64" or "popcount64" or "revbytes64" or "brev8_64" or "eq" or "mux" or "trunc" or "bitcast" or "zext" or "sext")) ||

@@ -75,7 +75,7 @@ public static class Ext15CandidatePublicationPreflight
             design.Evidence is null || design.Evidence.Count > 128 ||
             design.Modules is null || design.Modules.Count is < 1 or > 81 ||
             design.Modules.Any(m => m is null ||
-                m.Nodes is null || m.Nodes.Count > 2048 ||
+                m.Nodes is null || m.Nodes.Count > FailClosedHardwareIrValidator.MaximumModuleNodesAndInstances ||
                 m.Ports is null || m.Ports.Count > 128 ||
                 m.Instances is null || m.Instances.Count > 128) ||
             candidate.ValidatedDesign.Diagnostics is null ||
