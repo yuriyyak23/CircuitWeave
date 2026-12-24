@@ -561,6 +561,10 @@ public static class Program
             return CSharpHlsRetainedHandoffValidatorV1.Run(args);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "request-from-capture")
             return CSharpHlsSemanticRequestCommand.Run(args);
+        if (args is ["csharp-hls", "prepare-local-packed-transition-v1", var packedManifest, var packedManifestSha,
+            var packedSnapshot, var packedContext, var packedContextSha, var packedCompanion, var packedCompanionSha, var packedResult])
+            return CSharpHlsLocalRequestFactory.Bind(packedManifest, packedManifestSha, packedSnapshot,
+                packedContext, packedContextSha, packedResult, packedCompanion: (packedCompanion, packedCompanionSha));
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "exact-capture-bind")
             return CSharpHlsExactCaptureBindingV1.Run(args);
         if (args is ["csharp-hls", "verify-local-policy", var policyPath, var policyDigest])

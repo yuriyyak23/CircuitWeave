@@ -137,7 +137,7 @@ internal static class CSharpHlsLocalRequestFactory
             byte[] manifestBytes = ReadPinned(manifestPath, manifestSha256, MaxManifestBytes);
             Manifest manifest = ParseManifest(manifestBytes);
             VerifyProjection(manifestPath, manifest);
-            var context = contextPath is null ? null : ReadContext(contextPath, contextSha256!);
+            var context = contextPath is null ? null : ReadContext(contextPath, contextSha256!, allowPacked: true);
             Request request = Build(manifest, selector: context?.Root);
             byte[] snapshotBytes = JsonSerializer.SerializeToUtf8Bytes(new
             {
@@ -173,14 +173,17 @@ internal static class CSharpHlsLocalRequestFactory
 
     internal static int Bind(string manifestPath, string manifestSha256, string snapshotPath,
         string contextPath, string contextSha256, string outputPath, bool compile = false, bool prepareScalar = false,
-        (string Path, string Sha256, string SemanticInputsSha256)? checkpoint = null)
+        (string Path, string Sha256, string SemanticInputsSha256)? checkpoint = null,
+        (string Path, string Sha256)? packedCompanion = null)
     {
+        bool preparePacked = packedCompanion is not null;
+        bool packedReceiptCommitted = false;
         try
         {
-            var context = ReadContext(contextPath, contextSha256);
+            var context = ReadContext(contextPath, contextSha256, allowPacked: preparePacked);
             Request snapshot = Verify(manifestPath, manifestSha256, snapshotPath, out var manifest, out var snapshotRequestSha256, context.Root);
             string? verifiedPolicySha256 = null;
-            if (compile || prepareScalar)
+            if (compile || prepareScalar || preparePacked)
             {
                 if (manifest.GeneratorEvidence is null)
                     throw new InvalidDataException("Local scalar execution requires same-attempt generator evidence.");
@@ -205,7 +208,7 @@ internal static class CSharpHlsLocalRequestFactory
             }
 
             if (context.SchemaVersion != CSharpHlsSemanticRequestFactoryV1.ContextSchema ||
-                context.ProfileId != CSharpHlsRequestReaderV2.Profile ||
+                context.ProfileId != (preparePacked ? CSharpHlsPackedTransitionV1.Profile : CSharpHlsRequestReaderV2.Profile) ||
                 context.Configuration != snapshot.Configuration || context.Toolchain.SdkVersion != snapshot.SdkVersion ||
                 context.Toolchain.RoslynVersion != typeof(CSharpCompilation).Assembly.GetName().Version?.ToString() ||
                 context.Root.MetadataType != snapshot.Symbol.Type || context.Root.Member != snapshot.Symbol.Member ||
@@ -213,16 +216,27 @@ internal static class CSharpHlsLocalRequestFactory
                 context.Root.ReturnType != snapshot.Symbol.ReturnType || context.Root.GenericArity != 0 ||
                 context.SourceIdentity.Commit.Length != 40 || context.SourceIdentity.Commit.Any(c => !Uri.IsHexDigit(c)) ||
                 string.IsNullOrWhiteSpace(context.SourceIdentity.Repository) ||
-                Sha(context.CompanionBytes) != context.CompanionSha256 || !compile && !prepareScalar && snapshot.GeneratedFiles.Length != 0)
+                !StringComparer.OrdinalIgnoreCase.Equals(Sha(context.CompanionBytes), context.CompanionSha256) ||
+                !compile && !prepareScalar && !preparePacked && snapshot.GeneratedFiles.Length != 0)
                 throw new InvalidDataException("Semantic context differs from the verified Local snapshot.");
 
-            var definition = CSharpHlsCompanionSchemas.Parse(context.CompanionBytes);
-            var root = definition.Roots.Single();
-            if (root.SourcePath != snapshot.Symbol.SourcePath || root.ModuleName != context.Intent.ModuleName ||
-                root.SemanticId != context.Intent.SemanticId || root.ResultWidth != context.Intent.ResultWidth ||
-                root.Signedness != context.Intent.Signedness || root.Overflow != context.Intent.Overflow ||
-                root.LatencyCycles != context.Intent.LatencyCycles || root.InitiationInterval != context.Intent.InitiationInterval)
-                throw new InvalidDataException("Companion differs from the pinned root or intent.");
+            CSharpHlsCompanionRootV1? root = null;
+            CSharpHlsCompanionSetV1? definition = null;
+            if (!preparePacked)
+            {
+                definition = CSharpHlsCompanionSchemas.Parse(context.CompanionBytes);
+                root = definition.Roots.Single();
+                if (root.SourcePath != snapshot.Symbol.SourcePath || root.ModuleName != context.Intent.ModuleName ||
+                    root.SemanticId != context.Intent.SemanticId || root.ResultWidth != context.Intent.ResultWidth ||
+                    root.Signedness != context.Intent.Signedness || root.Overflow != context.Intent.Overflow ||
+                    root.LatencyCycles != context.Intent.LatencyCycles || root.InitiationInterval != context.Intent.InitiationInterval)
+                    throw new InvalidDataException("Companion differs from the pinned root or intent.");
+            }
+            else if (packedCompanion is null || context.CompanionBytes is null ||
+                !StringComparer.OrdinalIgnoreCase.Equals(context.CompanionSha256, packedCompanion.Value.Sha256) ||
+                !context.CompanionBytes.AsSpan().SequenceEqual(ReadPinned(packedCompanion.Value.Path,
+                    packedCompanion.Value.Sha256, 65_536)))
+                throw new InvalidDataException("Pinned packed companion differs from the Host semantic context.");
 
             CSharpCommandLineArguments parsed = ParseResponse(manifest);
             if (parsed.ParseOptions.LanguageVersion.ToDisplayString() != context.Toolchain.LanguageVersion ||
@@ -233,7 +247,7 @@ internal static class CSharpHlsLocalRequestFactory
                 files.Select(f => (f.Path, Convert.FromBase64String(f.Base64), f.Sha256)).ToArray();
             string? analyzerProvenanceSha256 = null;
             string? generatorInputsDigest = null;
-            if (compile || prepareScalar)
+            if (compile || prepareScalar || preparePacked)
             {
                 byte[] provenance = EncodeAnalyzerProvenance(snapshot, manifest, manifestPath, manifestSha256);
                 analyzerProvenanceSha256 = Sha(provenance);
@@ -264,10 +278,54 @@ internal static class CSharpHlsLocalRequestFactory
             var toolchain = new HwToolchainIdentity(snapshot.SdkVersion, context.Toolchain.LanguageVersion,
                 context.ProfileId, context.Toolchain.BackendId, context.Toolchain.RoslynVersion);
             string inputsDigest = inputs.ComputeInputsDigest(toolchain);
-            byte[] companion = CSharpHlsCompanionSchemas.SerializeCanonical(definition with { SnapshotSha256 = inputsDigest });
+            if (preparePacked)
+            {
+                byte[] packedBytes = ReadPinned(packedCompanion!.Value.Path, packedCompanion.Value.Sha256, 65_536);
+                var packedRequest = new CSharpHlsRequestV2(CSharpHlsRequestReaderV2.Schema,
+                    CSharpHlsPackedTransitionV1.Profile, context.Configuration, null!, context.Root,
+                    context.Intent, context.Target, context.Toolchain, context.SourceIdentity,
+                    new(context.CompanionSha256, Convert.ToBase64String(packedBytes)), manifestSha256);
+                CSharpHlsPackedTransitionV1 transition = CSharpHlsPackedTransitionV1.Decode(packedBytes, packedRequest, inputs);
+                byte[] boundBytes = JsonSerializer.SerializeToUtf8Bytes(new
+                {
+                    schema = "circuitweave.local-packed-transition-binding/v1", status = "Bound",
+                    invocationId = snapshot.InvocationId, attemptId = snapshot.AttemptId,
+                    manifestSha256, snapshotRequestSha256, localSnapshotSha256 = snapshot.SnapshotSha256,
+                    contextSha256, companionSha256 = Sha(packedBytes), semanticSnapshotSha256 = inputsDigest,
+                    profileId = context.ProfileId, selectedMethodDocumentationId = transition.Selection.MethodDocumentationId,
+                    transition
+                }, Json);
+                if (boundBytes.Length > 256 * 1024)
+                    throw new InvalidDataException("Packed local binding bundle exceeds its byte bound.");
+                string bindingPath = Path.GetFullPath(outputPath) + ".request.json";
+                PublishNoOverwrite(bindingPath, boundBytes);
+                byte[] receiptBytes = JsonSerializer.SerializeToUtf8Bytes(new
+                {
+                    schema = "circuitweave.local-packed-transition-prepared/v1", status = "Prepared",
+                    invocationId = snapshot.InvocationId, attemptId = snapshot.AttemptId,
+                    captureSha256 = manifestSha256, contextSha256, companionSha256 = Sha(packedBytes),
+                    requestSha256 = Sha(boundBytes), semanticSnapshotSha256 = inputsDigest,
+                    profileId = context.ProfileId, selectedMethodDocumentationId = transition.Selection.MethodDocumentationId,
+                    requestFile = Path.GetFileName(bindingPath), requestBytes = boundBytes.LongLength,
+                    compilation = "NotRun", publication = "NotRun"
+                }, Json);
+                if (receiptBytes.Length > 65_536) throw new InvalidDataException("Packed preparation receipt exceeds its bound.");
+                PublishNoOverwrite(Path.GetFullPath(outputPath), receiptBytes);
+                packedReceiptCommitted = true;
+                try
+                {
+                    Console.WriteLine(JsonSerializer.Serialize(new { schema = "circuitweave.local-packed-transition-prepared/v1",
+                        status = "Prepared", requestSha256 = Sha(boundBytes), compilation = "NotRun", publication = "NotRun" }, Json));
+                }
+                catch (IOException) { /* Final receipt is the durable result. */ }
+                catch (ObjectDisposedException) { /* Final receipt is the durable result. */ }
+                return 0;
+            }
+
+            byte[] companion = CSharpHlsCompanionSchemas.SerializeCanonical(definition! with { SnapshotSha256 = inputsDigest });
             var resolved = CSharpHlsCompanionResolverV1.Resolve(companion, inputsDigest, context.SourceIdentity.Repository,
                 context.SourceIdentity.Commit, inputs, toolchain);
-            var binding = resolved.Bindings.SingleOrDefault(x => x.BindingId == root.RootId)
+            var binding = resolved.Bindings.SingleOrDefault(x => x.BindingId == root!.RootId)
                 ?? throw new InvalidDataException("Production companion resolver refused the Local root: " + resolved.Code);
             var actualSymbol = Build(manifest, context.SourceIdentity, context.Root);
             if (binding.Source.SourceDigest != snapshot.Symbol.SourceSha256 ||
@@ -452,6 +510,7 @@ internal static class CSharpHlsLocalRequestFactory
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or
             ArgumentException or FormatException or JsonException or InvalidOperationException or KeyNotFoundException)
         {
+            if (packedReceiptCommitted) return 0;
             Console.Error.WriteLine($"REFUSED: Local companion {ex.GetType().Name} {(ex is InvalidDataException ? ex.Message : "unavailable")}");
             return 2;
         }
@@ -527,18 +586,19 @@ internal static class CSharpHlsLocalRequestFactory
         };
     }
 
-    private static CSharpHlsSemanticRequestContextV1 ReadContext(string path, string sha256)
+    private static CSharpHlsSemanticRequestContextV1 ReadContext(string path, string sha256, bool allowPacked = false)
     {
         var context = JsonSerializer.Deserialize<CSharpHlsSemanticRequestContextV1>(
             ReadPinned(path, sha256, CSharpHlsSemanticRequestFactoryV1.MaxSemanticContextBytes), Json);
         if (context is null ||
             context.SchemaVersion != CSharpHlsSemanticRequestFactoryV1.ContextSchema ||
-            context.ProfileId != CSharpHlsRequestReaderV2.Profile ||
+            context.ProfileId != CSharpHlsRequestReaderV2.Profile &&
+                !(allowPacked && context.ProfileId == CSharpHlsPackedTransitionV1.Profile) ||
             context.Root is not { GenericArity: 0 } root ||
             string.IsNullOrWhiteSpace(root.MetadataType) || string.IsNullOrWhiteSpace(root.Member) ||
             string.IsNullOrWhiteSpace(root.ReturnType) || root.ParameterTypes is null ||
             root.ParameterTypes.Any(string.IsNullOrWhiteSpace))
-            throw new InvalidDataException("Invalid pinned Local scalar root selector.");
+            throw new InvalidDataException(allowPacked ? "Invalid pinned Local packed root selector." : "Invalid pinned Local scalar root selector.");
         return context;
     }
 
@@ -1179,6 +1239,12 @@ internal static class CSharpHlsLocalRequestFactory
     {
         using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, FileOptions.WriteThrough);
         stream.Write(bytes); stream.Flush(flushToDisk: true);
+    }
+    private static void PublishNoOverwrite(string finalPath, byte[] bytes)
+    {
+        string temporaryPath = finalPath + ".tmp-" + Guid.NewGuid().ToString("N");
+        WriteNew(temporaryPath, bytes);
+        File.Move(temporaryPath, finalPath, overwrite: false);
     }
     private static string Sha(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
     private static bool ShaValid(string? value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigitLower);
