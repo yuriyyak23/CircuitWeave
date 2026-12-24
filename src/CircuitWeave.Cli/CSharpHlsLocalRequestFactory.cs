@@ -292,7 +292,7 @@ internal static class CSharpHlsLocalRequestFactory
                     CSharpHlsPackedTransitionV1.Profile, context.Configuration, null!, context.Root,
                     context.Intent, context.Target, context.Toolchain, context.SourceIdentity,
                     new(context.CompanionSha256, Convert.ToBase64String(packedBytes)), manifestSha256);
-                CSharpHlsPackedTransitionV1 transition = CSharpHlsPackedTransitionV1.Decode(packedBytes, packedRequest, inputs);
+                CSharpHlsPackedTransitionV1 transition = CSharpHlsPackedTransitionV1.DecodeLocal(packedBytes, packedRequest, inputs, Json);
                 byte[] boundBytes = JsonSerializer.SerializeToUtf8Bytes(new
                 {
                     schema = "circuitweave.local-packed-transition-binding/v1", status = "Bound",

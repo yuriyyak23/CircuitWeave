@@ -36,6 +36,40 @@ public sealed record CSharpHlsPackedTransitionV1(string Schema, string ModuleNam
         if (payload.Length is < 1 or > 65536) throw new InvalidDataException("Invalid packed transition size.");
         CSharpHlsPackedTransitionV1 contract = JsonSerializer.Deserialize<CSharpHlsPackedTransitionV1>(payload, Wire)
             ?? throw new InvalidDataException("Empty packed transition.");
+        return Validate(contract, request, inputs);
+    }
+
+    // Only the Local v2 binding represents Ref as a JSON number. Keep the
+    // general request wire format strict and retain the original bytes for SHA.
+    internal static CSharpHlsPackedTransitionV1 DecodeLocal(byte[] payload, CSharpHlsRequestV2 request,
+        PinnedRoslynCandidateInputs inputs, JsonSerializerOptions bindingOptions)
+    {
+        if (payload.Length is < 1 or > 65536) throw new InvalidDataException("Invalid packed transition size.");
+        using var document = JsonDocument.Parse(payload, new JsonDocumentOptions
+        {
+            MaxDepth = 12, AllowDuplicateProperties = false
+        });
+        JsonElement root = document.RootElement;
+        if (root.ValueKind != JsonValueKind.Object ||
+            !root.TryGetProperty("selection", out var selected) || selected.ValueKind != JsonValueKind.Object ||
+            !selected.TryGetProperty("stateRefKind", out var kind) || kind.ValueKind != JsonValueKind.Number)
+            return Decode(payload, request, inputs);
+
+        if (!kind.TryGetInt32(out int value) || value != (int)RefKind.Ref ||
+            !root.TryGetProperty("schema", out var schema) || schema.ValueKind != JsonValueKind.String ||
+            schema.GetString() != "circuitweave.packed-transition/v2")
+            throw new InvalidDataException("Invalid Local packed reference kind or schema.");
+
+        var contract = root.Deserialize<CSharpHlsPackedTransitionV1>(bindingOptions)
+            ?? throw new InvalidDataException("Empty Local packed transition.");
+        if (!JsonElement.DeepEquals(root, JsonSerializer.SerializeToElement(contract, bindingOptions)))
+            throw new InvalidDataException("Local packed companion differs from its binding shape.");
+        return Validate(contract, request, inputs);
+    }
+
+    private static CSharpHlsPackedTransitionV1 Validate(CSharpHlsPackedTransitionV1 contract,
+        CSharpHlsRequestV2 request, PinnedRoslynCandidateInputs inputs)
+    {
         PackedStateSelectionV1 selection = contract.Selection;
         CSharpHlsRootSelectorV1 root = request.Root;
         CSharpHlsIntentV1 intent = request.Intent;
