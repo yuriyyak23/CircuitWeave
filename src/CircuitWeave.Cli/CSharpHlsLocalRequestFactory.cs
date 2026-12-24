@@ -138,7 +138,7 @@ internal static class CSharpHlsLocalRequestFactory
             Manifest manifest = ParseManifest(manifestBytes);
             VerifyProjection(manifestPath, manifest);
             var context = contextPath is null ? null : ReadContext(contextPath, contextSha256!, allowPacked: true);
-            Request request = Build(manifest, selector: context?.Root);
+            Request request = BuildSnapshot(manifest, context);
             byte[] snapshotBytes = JsonSerializer.SerializeToUtf8Bytes(new
             {
                 request.ResponseSha256, request.ProjectSha256, request.SdkVersion, request.TargetFramework, request.Configuration,
@@ -156,7 +156,7 @@ internal static class CSharpHlsLocalRequestFactory
             WriteNew(path, requestBytes);
             WriteNew(path + ".pins.json", JsonSerializer.SerializeToUtf8Bytes(
                 new Pins(snapshotSha, request.SymbolSha256, requestSha), Json));
-            Verify(manifestPath, manifestSha256, path, out _, out _, context?.Root);
+            Verify(manifestPath, manifestSha256, path, out _, out _, context);
             if (request.GeneratorEvidence is not null)
                 WriteNew(path + ".analyzers.json", EncodeAnalyzerProvenance(request, manifest, manifestPath, manifestSha256));
             Console.WriteLine(JsonSerializer.Serialize(new { status = "DiagnosticSnapshotCreated", requestSha256 = requestSha,
@@ -182,7 +182,7 @@ internal static class CSharpHlsLocalRequestFactory
         try
         {
             var context = ReadContext(contextPath, contextSha256, allowPacked: preparePacked);
-            Request snapshot = Verify(manifestPath, manifestSha256, snapshotPath, out var manifest, out var snapshotRequestSha256, context.Root);
+            Request snapshot = Verify(manifestPath, manifestSha256, snapshotPath, out var manifest, out var snapshotRequestSha256, context);
             string? verifiedPolicySha256 = null;
             if (compile || prepareScalar || preparePacked)
             {
@@ -742,8 +742,19 @@ internal static class CSharpHlsLocalRequestFactory
         return context;
     }
 
+    private static Request BuildSnapshot(Manifest manifest, CSharpHlsSemanticRequestContextV1? context)
+    {
+        Request request = Build(manifest, selector: context?.Root);
+        // The packed v2 consumer pins the exact nested JSON token. Keep the
+        // Roslyn fingerprint for scalar binding and legacy observations.
+        if (context?.ProfileId != CSharpHlsPackedTransitionV1.Profile ||
+            request.Schema != "circuitweave.local-snapshot-request/v2")
+            return request;
+        return request with { SymbolSha256 = Sha(JsonSerializer.SerializeToUtf8Bytes(request.Symbol, Json)) };
+    }
+
     private static Request Verify(string manifestPath, string manifestSha256, string outputPath,
-        out Manifest manifest, out string requestSha256, CSharpHlsRootSelectorV1? root = null)
+        out Manifest manifest, out string requestSha256, CSharpHlsSemanticRequestContextV1? context)
     {
         byte[] manifestBytes = ReadPinned(manifestPath, manifestSha256, MaxManifestBytes);
         manifest = ParseManifest(manifestBytes);
@@ -755,7 +766,7 @@ internal static class CSharpHlsLocalRequestFactory
         requestSha256 = Sha(requestBytes);
         if (pins.RequestSha256 != requestSha256) throw new InvalidDataException("Request pin mismatch.");
         Request actual = JsonSerializer.Deserialize<Request>(requestBytes, Json) ?? throw new InvalidDataException("Invalid Local request.");
-        Request expected = Build(manifest, selector: root);
+        Request expected = BuildSnapshot(manifest, context);
         byte[] snapshotBytes = JsonSerializer.SerializeToUtf8Bytes(new
         {
             expected.ResponseSha256, expected.ProjectSha256, expected.SdkVersion, expected.TargetFramework, expected.Configuration,

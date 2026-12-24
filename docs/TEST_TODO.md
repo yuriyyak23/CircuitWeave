@@ -2244,3 +2244,18 @@ H3/R1 Core attempt identity NotRun. Replace the invocation or attempt in an othe
 - Test project direct/transitive references are Frontend.Roslyn, Backend.Circt, Orchestration and Verification; no WinUI reference. `git diff --check` — PASS (Git reports configured LF→CRLF normalization warnings only).
 
 Core HEAD `4647d6e23356cacf36982f7ad0c2630b610a45b5`; Studio HEAD `e9235bdc719a326ed678c88172691c3947f661fe`. Existing `04-host.md`, Studio handoff, and `src/CircuitWeave.Cli/CSharpHlsCompileService.Reopen.cs` edits were preserved. No production code, shared `Program.cs`, or WinUI files were changed.
+
+### Studio whole-CPU reader and pinned UI follow-up · whole-cpu-studio-20261224-2317
+
+Status: NotRun. Requested verification only; this workstream did not create, change or execute tests/smoke.
+
+- Studio Integration owner: exact numeric packed-v2 companion and binding acceptance; historical string Ref refusal code `packed_binding_state_ref_kind`; missing nullable enablePort refusal; retain snapshot row/capture joins, nullable policy/provenance checks, per-file snapshot 384 MiB vs RTL 16 MiB and old refusal inventory.
+- ToolProviders/HB owner: cancellation/deadline and Host revalidation on both sides of callback, exceptions and Host failure after candidate callback cannot emit success; original source/assets graph with SourceLink compiler input; preserve old failed attempt identities.
+- UIv2 owner: startup --project-sha256 on direct publication and resolved .cwsolution, malformed/missing/conflicting pin refusal, changed manifest refusal, stale operation cancellation and selected snapshot transitions; ordinary unpinned picker and trusted Local/scheduled/RAM reload compatibility.
+- Core/HB + Studio owner: strict applied-run/v2 six-document and LegacyStrict/exact refusal-v1/v3 compatibility retained; proposed v3 is unimplemented and cannot authorize publication. Fresh packed publication requires real trusted inventory, original Host ticket/claim/lease, one CAS and same-attempt accepted consumer.
+
+### ST08 current operational caller · st08-host05-06-comparison-20261224-01
+NotRun verification request, no tests created/changed/run by this pass. Owner Studio caller QA: absence vs present-empty nullable ReadOnlyMemory documents for policy/provenance; exact original Host pins and one final success only after whole awaited Host operation. Owner HB QA: compare staged project import/source-control closure inside repository vs external CW-S2, preserve unsupported /sourcelink bounded refusal until reviewed file-bearing option contract exists. Host05/06 and fresh CandidateOnly run do not cover SourceLink-containing inputs. Cancellation/expiry/revalidation callbacks remain source-reviewed here; mutation scenarios NotRun.
+
+### Studio HWIR state projection · studio-hwir-state-20261225-01
+NotRun requested verification only; do not create/change/run tests during this workstream. Studio Integration owner: canonical register projection width/state, required clock/nextValue refs, nullable enable/reset, omitted enablePolicy, optional initialValue, self-next hold edge, exact typed clock/reset/enable/data connections; numeric and string signedness/default type fields per existing contract; malformed field/ref/type refusal. Compare actual wholeCPU sixteen state nodes/175 total bits; keep Source→RTL Unmapped and trust StructuralOnly. Legacy graphs without explicit register kind unchanged. UI callback cancellation/state selection remains separate from graph parsing.
