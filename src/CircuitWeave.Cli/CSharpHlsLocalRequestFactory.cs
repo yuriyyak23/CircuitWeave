@@ -240,6 +240,20 @@ internal static class CSharpHlsLocalRequestFactory
                 _ = ReadPinned(snapshotPath + ".analyzers.json", analyzerProvenanceSha256, 8 * 1024 * 1024);
                 if (snapshot.GeneratedFiles.Length > 0)
                     generatorInputsDigest = AdmitGeneratedSources(snapshot, manifest, provenance);
+                else
+                {
+                    // An empty output does not make analyzer inputs interchangeable.
+                    static object Pins(FileRow[] files) =>
+                        files.Select(file => new { file.Path, file.Bytes, file.Sha256 }).ToArray();
+                    generatorInputsDigest = Sha(JsonSerializer.SerializeToUtf8Bytes(new
+                    {
+                        schema = "circuitweave.local-empty-generator-inputs/v1",
+                        analyzers = Pins(snapshot.Analyzers),
+                        additionalFiles = Pins(snapshot.AdditionalFiles),
+                        analyzerConfigs = Pins(snapshot.AnalyzerConfigs),
+                        embeddedFiles = Pins(snapshot.EmbeddedFiles)
+                    }, Json));
+                }
             }
             var inputs = new PinnedRoslynCandidateInputs(snapshot.Symbol.SourcePath, snapshot.Symbol.Assembly,
                 Rows(snapshot.Sources), Rows(snapshot.MetadataReferences), parsed.ParseOptions.PreprocessorSymbolNames.Order(StringComparer.Ordinal),
@@ -513,10 +527,20 @@ internal static class CSharpHlsLocalRequestFactory
         };
     }
 
-    private static CSharpHlsSemanticRequestContextV1 ReadContext(string path, string sha256) =>
-        JsonSerializer.Deserialize<CSharpHlsSemanticRequestContextV1>(
-            ReadPinned(path, sha256, CSharpHlsSemanticRequestFactoryV1.MaxSemanticContextBytes), Json)
-        ?? throw new InvalidDataException("Missing pinned semantic context.");
+    private static CSharpHlsSemanticRequestContextV1 ReadContext(string path, string sha256)
+    {
+        var context = JsonSerializer.Deserialize<CSharpHlsSemanticRequestContextV1>(
+            ReadPinned(path, sha256, CSharpHlsSemanticRequestFactoryV1.MaxSemanticContextBytes), Json);
+        if (context is null ||
+            context.SchemaVersion != CSharpHlsSemanticRequestFactoryV1.ContextSchema ||
+            context.ProfileId != CSharpHlsRequestReaderV2.Profile ||
+            context.Root is not { GenericArity: 0 } root ||
+            string.IsNullOrWhiteSpace(root.MetadataType) || string.IsNullOrWhiteSpace(root.Member) ||
+            string.IsNullOrWhiteSpace(root.ReturnType) || root.ParameterTypes is null ||
+            root.ParameterTypes.Any(string.IsNullOrWhiteSpace))
+            throw new InvalidDataException("Invalid pinned Local scalar root selector.");
+        return context;
+    }
 
     private static Request Verify(string manifestPath, string manifestSha256, string outputPath,
         out Manifest manifest, out string requestSha256, CSharpHlsRootSelectorV1? root = null)

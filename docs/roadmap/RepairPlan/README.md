@@ -8,7 +8,7 @@
 2. [R1/R2](03-retention.md) регистрируют Local capture в постоянном store с активной lease исходной попытки. Архив evidence не заменяет store admission.
 3. [X1/X2](04-host.md) удерживают scope, containment и deadline через capture, compilation и retained stage.
 4. [U3](05-workspace.md) проверяет исходный claim, predecessor, ledger и scope непосредственно перед commit под общей CAS lock. Отдельная read-only проверка не авторизует более позднюю запись.
-5. [P1/P2](02-policy.md#applied-run-v2-draft-1) передают live ExpectedContext и подтверждённый commit Studio. ReaderReady draft 1 относится к reader; writer остаётся выключенным до полного совместимого комплекта.
+5. [P1/P2](02-policy.md#applied-run-v2-draft-1) передают live ExpectedContext и подтверждённый commit Studio. Для обычных Local Standard и ExtendedLocal подтверждены WriterReady и Integrated по отдельным live-попыткам draft 1. Capability относится к подтверждённому маршруту и его pins. Protected, reopened X2 и другие маршруты оцениваются по собственному runtime evidence.
 6. [SEM1/SEM2](06-semantics.md), [A1–A3](07-architecture.md) и [V1–V3](08-variants.md) продвигаются независимо в своих границах. [COST1/COST2](09-cost.md) требуют работающего R1/R2.
 
 <a id="gates"></a>

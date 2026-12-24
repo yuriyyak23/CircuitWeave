@@ -145,12 +145,12 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
             // Operand SSA names are resolved in TransactionFsmMaterializer before folding.
             if (unit.Uses.Any(use => string.IsNullOrWhiteSpace(use.Left) || string.IsNullOrWhiteSpace(use.Right) ||
                 use.Consumers.IsDefault || use.Consumers.Any(string.IsNullOrWhiteSpace))) return false;
-            // Combinational steering is emitted in Uses order, with the last
-            // selector at the FU input and the first use as the implicit fallback.
+            // Combinational steering gives the first explicit selector priority, with the first
+            // use as the implicit fallback.
             // Operand values can be aliases of other shared outputs, so validate
             // the selector topology without assuming dedicated SSA wire names.
             if (unit.Timing is null && (op.Operands is not [var leftInput, var rightInput] ||
-                leftInput != unit.Uses[^1].LeftMux || rightInput != unit.Uses[^1].RightMux ||
+                leftInput != unit.Uses[1].LeftMux || rightInput != unit.Uses[1].RightMux ||
                 op.Overflow != HwOverflowMode.Wrap || op.Faults != HwFaultSemantics.None)) return false;
             if (unit.Timing?.ResultLatency == 2)
             {
@@ -179,7 +179,7 @@ public sealed record RamArchitectureMetrics(string BirSha256, string HwirSha256,
                     nodes.GetValueOrDefault(use.RightMux) is not HwMuxNode right ||
                     left.Condition != $"cw_pc_{(unit.Timing is null ? use.Phase : plan.IssuePhase(use))}" || right.Condition != left.Condition) return false;
                 if (unit.Timing is null && (left.ResultType != op.ResultType || right.ResultType != op.ResultType ||
-                    i > 1 && (left.WhenFalse != unit.Uses[i - 1].LeftMux || right.WhenFalse != unit.Uses[i - 1].RightMux)))
+                    i + 1 < unit.Uses.Length && (left.WhenFalse != unit.Uses[i + 1].LeftMux || right.WhenFalse != unit.Uses[i + 1].RightMux)))
                     return false;
                 muxes -= 2;
             }
