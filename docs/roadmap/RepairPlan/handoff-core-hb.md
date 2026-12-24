@@ -1933,3 +1933,171 @@ Studio/Core evidence. CpuFetchTick.Tick uses pure bitwise boolean expressions, e
 ### Actual8080 · architectural fetch structural synthesis
 
 The exact actual8080_cpu_fetch RTL SHA b243871fced4c95d6ccb30321a8af34f96de8acdd2fdfe0e07c6983635e426d8 passed Yosys hierarchy -check, synth and check -assert, exit 0. The output has 121 cells, including all 43 state bits. Exact script, structural JSON and log under Desktop/CW-S2/v1-ram-candidate/cpu-fetch-tick. Log SHA 0f9722161923a1ff76b00ad2bd0a086ccba0fa07d35991ce21f6af967b6f93dd, JSON SHA b99fadbeeddeef1dacd5d80ce4585971a4f5abea1e39865128ed945258e50e1a. This confirms structural synthesis for the PC and opcode fetch. Instruction execution and full CPU RTL remain open.
+
+### Actual8080 · one clocked RTL module for fetch, PC and first execute slice
+
+Studio sample ClockedCpuExecute.Tick now owns the flat 14-field state and combines fetch, PC and NOP/HLT/MOV including memory handshakes. Architectural redirect clears a latched old opcode, and outstanding fetch data is discarded. Managed Release --no-restore and pinned Core packed CandidateOnly emission both exited 0. Request 085ba61102bd860e1502c16de661710c86c6f725d8b02f3ca597b452cdc4acfc, manifest 46b4545996fdbae063100e769c7239e9814f437bac0e57fd65704bb581b51ead, raw RTL ececb7804fa9a12d1d8029cb495da1e604b72aec205836de996749f4d0463841, canonical HWIR df153054eb29c7bcd99db02b0e3beefeb1225d30519a9147c43830fe71cb02b6. Commands and outputs in Desktop/CW-S2/v1-ram-candidate/cpu-execute/redirect-fixed*. Unhandled opcodes hold. Full CPU RTL, independent semantic verification and Studio activation remain NotRun.
+
+### Actual8080 · combined fetch and MOV structural synthesis
+
+The exact actual8080_clocked_execute RTL SHA ececb7804fa9a12d1d8029cb495da1e604b72aec205836de996749f4d0463841 passed Yosys hierarchy -check, synth and check -assert, exit 0. Output has 693 cells, including 129 retained state bits after optimization. The commands, log and output are in Desktop/CW-S2/v1-ram-candidate/cpu-execute under execute-synth*. Log SHA 68a727f3f77656371df6fcc2bdb65892d93529c07e6ee37c808f66ed7d5bc557, JSON SHA e09d79cac2369b7ca0f37d2f81719d782ce76b9c101b8112879eaae83088c4b0. Structural CandidateOnly evidence for fetch, PC, NOP/HLT and MOV. Independent behavior validation and whole-CPU RTL remain NotRun.
+
+### Actual8080 · exact execute publication replay
+
+The pinned Core CLI reran the original NOP/HLT/MOV packed request in a separate workspace. Exit 0 and byte-identical manifest 46b4545996fdbae063100e769c7239e9814f437bac0e57fd65704bb581b51ead and SystemVerilog ececb7804fa9a12d1d8029cb495da1e604b72aec205836de996749f4d0463841. All 11 original manifest artifacts matched their raw SHA and lengths. Desktop/CW-S2/v1-ram-candidate/cpu-execute/redirect-replay-argv.json, redirect-replay.log and redirect-fixed-artifact-pins.json. Inventory SHA 880b9a4c93ae9269aa0484e8e129bb3e502e621188bc60b6aea9d218a6fa8f0a. This evidence is scoped to the pinned pre-ALU CandidateOnly request.
+
+### Actual8080 · one clocked RTL module with MOV and ALU 80–BF
+
+Studio sample ClockedCpuExecute.Tick includes register and memory-operand ALU, PSW and the existing fetch/PC/MOV flow. The initial candidate was refused by the bounded CFG check. Replaced the parity loop and conditional flow captures with straight-line XOR folding and explicit scalar updates. Carry for CMP, ANA auxiliary carry and subtract auxiliary carry follow the sample Ops semantics. Release C# build with --no-restore and pinned packed Core emission exited 0. Request 354e221901934df51a5f7b8160830bc5be3607501688a3020def8c6f99e6b3e1, manifest b88948212e2fb3f19991902e18d2dd30e2e31f85778e342bb5ebded9c3fa2e4d, RTL 65313a67377282469b6d8060a175a65ed532bb5357d0a8a41d59c1c21f6ea6a8. Commands and results under Desktop/CW-S2/v1-ram-candidate/cpu-execute/alu-acyclic*. CandidateOnly. Functional equivalence, other instruction families and whole-CPU RTL remain NotRun.
+
+### Actual8080 · combined ALU structural synthesis
+
+The ALU 80–BF image of actual8080_clocked_execute, RTL SHA 65313a67377282469b6d8060a175a65ed532bb5357d0a8a41d59c1c21f6ea6a8, passed Yosys hierarchy -check, synth and check -assert, exit 0. Output has 1032 cells and 136 retained state bits. Exact command and outputs under Desktop/CW-S2/v1-ram-candidate/cpu-execute/alu-synth*. Log SHA 2208d6c06a104a6df96c42466e364bb90b71bdca621dc1731b081b9accafd0e6 and JSON SHA d4d6687fc22b463ca61167f36d792e0d5ad9aefed583d3582a239396b711bd65. This is structural CandidateOnly evidence for fetch, PC, NOP/HLT, MOV and ALU. Other instruction families, independent semantic verification and whole CPU RTL remain open.
+
+### Actual8080 · immediate ALU and register MVI RTL
+
+Studio/Core evidence. The immediate operand is read at PC+1 and PC advances by two on completion. The eight immediate ALU opcodes share the register ALU and PSW logic. Register MVI shares one register write path with MOV, reducing duplicated CFG branches after the first attempts refused with HWI0304. Core packed emission and managed Release --no-restore build exited 0. Request 38969c7e66926e4fd4b7fea0db940c27f1b05f0821f7f288a4a2d6d1584f5b23, manifest b5434d7d3ab3f1fcb7093be033462e743472881cfb7fdd28e01ed6a588be233c, raw RTL 3ce48a5266c85c3a0d3f41812f6db646a9c79f13790439606cdea43d34a5c612. Commands and results under Desktop/CW-S2/v1-ram-candidate/cpu-execute/immediate-shared*. CandidateOnly. MVI M requires the second bus transaction and remains unsupported. Whole CPU RTL and independent behavior verification remain NotRun.
+
+### Actual8080 · immediate instruction structural synthesis
+
+The immediate ALU and register MVI revision of actual8080_clocked_execute, RTL SHA 3ce48a5266c85c3a0d3f41812f6db646a9c79f13790439606cdea43d34a5c612, passed Yosys hierarchy -check, synth and check -assert, exit 0. Output has 876 cells and 136 retained state bits. Exact command and outputs under Desktop/CW-S2/v1-ram-candidate/cpu-execute/immediate-synth*. Log SHA abb238f639d26f84c071227f944737787cadcc5dc7c5e0359f28aae4496142a9 and JSON SHA cb0ff0d18fbf78e88e01529da11f19375e56d6b6577e1e9563606a54bb1cdf21. Structural CandidateOnly. This revision excludes MVI (HL). Whole-CPU RTL and independent behavioral verification remain open.
+
+### Actual8080 · MVI (HL) two-transaction RTL
+
+ClockedCpuExecute.Tick reads the immediate at PC+1, latches it as the write payload and changes the pending transaction to write at HL. PC stays fixed on read acknowledgment and advances by two on write acknowledgment. The final change explicitly excludes the first acknowledgment from the PC advance condition. Managed Release --no-restore and pinned Core packed emission exited 0. Request f835537791354051689e1633dfe40e14dafac4ef90694801062237e2caf0ab1b, manifest a9fe418fd1f865a322d3682f1a3accb8571da0af74b100410d159e7b13e5e3de, raw RTL c9c8e7a40c7149bc70e0c05472769095c6d29c860227c619205ce8f84af9d92a. Commands and results under Desktop/CW-S2/v1-ram-candidate/cpu-execute/mvi-memory*. CandidateOnly. Independent behavior verification, remaining instruction families and whole-CPU RTL remain NotRun.
+
+### Actual8080 · MVI (HL) structural synthesis
+
+The exact MVI (HL) revision of actual8080_clocked_execute, RTL SHA c9c8e7a40c7149bc70e0c05472769095c6d29c860227c619205ce8f84af9d92a, passed Yosys hierarchy -check, synth and check -assert, exit 0. Output has 917 cells and 136 retained state bits. Exact command and outputs under Desktop/CW-S2/v1-ram-candidate/cpu-execute/mvi-memory-synth*. Log SHA 278455d7ca5b5637963ba0066650b1bea306f705736a1efed12e18024c921ef1 and JSON SHA 20c32f43d48227af31d4543429da9a2a19761c186cc6227ec1a2c1443fb89c9d. Structural CandidateOnly. Whole-CPU RTL and independent behavioral verification remain open.
+
+### Actual8080 · INR and DCR in the combined clocked RTL
+
+ClockedCpuExecute.Tick implements register and (HL) forms including preserved CY and sample AC semantics. The memory forms capture the updated byte on the read response, hold it through the write transaction, and commit flags and PC on write acknowledgment. The first packed attempt refused at the CFG bound. Consolidating fetch and bus handshake booleans brought the same C# behavior through admission. Managed Release --no-restore and pinned Core packed emission exited 0. Request f1e1d2f92205d02bfaccb558545ce94b95871b5375e2ff884101c8119a396790, manifest a37689ef5b93e5b038e4f6e6a2418c56ae95172f9912963fc71054054feb3b28, raw RTL b8b5115b9f83e439f6a5c088545e493dc3aad5997fa59b7ff65ab0dcb2bb96f9. Commands and results under Desktop/CW-S2/v1-ram-candidate/cpu-execute/inc-dec-flat*. The preceding MVI (HL) artifact was also replayed with identical manifest and RTL digests. CandidateOnly. Independent execution validation and whole CPU RTL remain open.
+
+### Actual8080 · JMP/Jcc in the combined clocked RTL
+
+ClockedCpuExecute.Tick handles C3 JMP and the eight conditional jumps. The target is read little-endian at PC+1 and PC+2. PC remains fixed until high-byte acknowledgment, then loads the target when the selected PSW flag satisfies the condition or advances by three otherwise. Managed Release --no-restore and pinned Core packed emission exited 0. Request 7e75eae920c0776adba767a21d83ad4e1b7b03cc0d2eac5a45b1da3b5c1e5018, manifest 00be7a9baa56f12bba419c477a614a0828d289312ee418b5f09c451e6fcb1f25, raw RTL 989a92ab34fd9b161e09e4be7bdd75f8a3f17aee2dbd1e49044002d112c1525e. Commands and outputs under Desktop/CW-S2/v1-ram-candidate/cpu-execute/jump*. The preceding INR/DCR RTL passed Yosys check -assert, with 1055 cells and 137 retained state bits. CandidateOnly. Independent behavior validation and whole CPU RTL remain open.
+
+### Actual8080 · JMP/Jcc structural synthesis
+
+The exact JMP/Jcc revision of actual8080_clocked_execute, RTL SHA 989a92ab34fd9b161e09e4be7bdd75f8a3f17aee2dbd1e49044002d112c1525e, passed Yosys hierarchy -check, synth and check -assert, exit 0. Output has 1215 cells and 137 retained state bits. Exact command and outputs under Desktop/CW-S2/v1-ram-candidate/cpu-execute/jump-synth*. Log SHA 908f55777cd4b80693ffdcadc3be9cec31203e34f602fa10b3aa001581b45292 and JSON SHA c910b3bf5f879033f249f7f304e0c0f3dc05555c95d32cf8d116b1e02780c4b9. Structural CandidateOnly. Whole-CPU RTL and independent behavioral verification remain open.
+
+### Actual8080 · SP and register-pair instructions in combined RTL
+
+ClockedCpuExecute.Tick now owns SP and handles LXI, INX, DCX and DAD for BC, DE, HL and SP. LXI shares the existing little-endian operand reads. DAD updates HL and CY. Initial packed attempts exceeded the CFG bound. A packed byte selector and masked register write removed the repeated byte-register branches. Managed Release --no-restore and pinned Core packed emission exited 0. Request 010248e08569b4aafa842e210c94b2e303efcf38a1ea371d6b242fe44330bf9d, manifest db5d713d091254336952b1515a4f711e7c6bdf89dda80632dbd75e546bef69df, raw RTL 62b042c91702b346e07c553ce315cb7adc73298ae1631e4f61edde21ec392397. Commands and outputs under Desktop/CW-S2/v1-ram-candidate/cpu-execute/pairs-packed*. CandidateOnly. Stack transactions and other remaining instruction families, independent validation and whole CPU RTL remain open.
+
+### Actual8080 · PUSH/POP in combined RTL
+
+ClockedCpuExecute.Tick handles PUSH and POP for BC, DE, HL and PSW. PUSH writes high then low at SP-1 and SP-2. POP reads low then high at SP and SP+1. SP and PC commit after the second acknowledgment; PSW reserved bits are normalized. The original Core refused the exact request at the 128-block CFG bound. PackedStateSsaBuilder now caps reachable acyclic CFGs at 256 blocks and retains the 1024 access and lowering limits. Core Release --no-restore built with 5939 warnings and zero errors; sample managed build passed. Pinned Core image 728ff4389df85d7c3a57850ec8436cfc4b9f6e4f359300314272499c5f3a6921 emitted CandidateOnly. Request ed366fcb9bb4cb7273894f0cfcb9bdd76e3ec47776ffe07f64aac182eb2d2b3a, manifest 6bf36253f3bb1084fe0388e8cf97b8760d66f1c3a96c60b018c5f8f6fc1d1f0b, raw RTL 96fe9fca95e9e8a64c9276f0318f0a7de532691f5f213be4064dd013a9ff1c36. Commands and outputs under Desktop/CW-S2/v1-ram-candidate/cpu-execute/stack-grown*. The preceding SP and register-pair RTL passed Yosys check -assert, with 1989 cells and 155 state bits. CALL/RET, remaining instructions and independent behavior verification remain open.
+
+### 2026-12-24 · Core/HB production build refresh
+
+Core/HB owner. This entry records a production build-only refresh against the current worktree. Core HEAD is `3ff20519e7036806b1fbbfc78c3faadb27859bb2`, with pre-existing local changes in `docs/roadmap/RepairPlan/07-architecture.md`, `docs/roadmap/RepairPlan/handoff-core-hb.md`, `src/CircuitWeave.Frontend.Roslyn/Behavioral/PackedStateSsaBuilder.cs` and prompt files. The Core Release CLI command `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Release --no-restore -p:TargetFramework=net11.0` completed with 0 errors and 5,399 warnings. The resulting `CircuitWeave.Cli.dll` SHA-256 is `728ff4389df85d7c3a57850ec8436cfc4b9f6e4f359300314272499c5f3a6921`.
+
+HardwareBridge `CSharpCapture` command `dotnet build Compilers/HybridCPU_Compiler/HardwareBridge/CSharpCapture/HardwareBridge.CSharpCapture.csproj -c Release --no-restore -p:TargetFramework=net11.0` completed with 0 errors and 5 platform warnings. No tests were created, changed or run. No runtime publication, CAS, Studio reader delivery or new live attempt was performed in this refresh, so status remains `AppliedRunAuthorityUnavailable` for any unpinned route. Existing Standard/ExtendedLocal Integrated evidence remains scoped to its recorded invocation, attempt, claim, ticket, policy and pins. X2, fresh refusal matrix, independent semantic checks and whole-CPU RTL remain open.
+
+### 2026-12-24 · live Local Standard CrossProjectIntegrated
+
+- Route: Host `LiveLocalPublicationCaller` → `CSharpHlsProducerHost.RunLocalPublicationAsync` → HB/Core `LocalProjectHost.RunForPublicationAsync` → Local admission → one atomic CAS → Studio `StudioTrustedPublicationAdapter` / `applied-run/v2` draft 1.
+- Invocation: `ca1b30c5-3751-4c78-b945-3e3be62955f1`; attempt: `31a69a32-167f-478d-8b97-ce36dfdcd6fe`; claim: `0456ef37-2573-4bd6-b148-3824317d74d6`; authority `Local`; generation `1`.
+- Revisions: Core `3ff20519e7036806b1fbbfc78c3faadb27859bb2`, HB `6cd174d007fb93543ecf713f5f1c8ab3d99fc430`, Studio `f5020e930d874162e438ca421ce15ed768fd198a`.
+- Configuration: Standard, Engineering, SDK `11.0.101`, `net11.0 Release`, Core CLI SHA `728ff4389df85d7c3a57850ec8436cfc4b9f6e4f359300314272499c5f3a6921`, producer provenance SHA `45b56382a50a843a68896ea11c5ae16fc8bc7dc02cc7f00c480e7c05954eb142`, ToolProviders SHA `946a866bc4c6ef5e00131e78ad819853f1f54c9849f85b4ab3c6317653e59f29`.
+- Raw applied-run documents and SHA-256: policy `790fe82673414413de560b56eff5026a3437d366b866a930b9cdb991a17da7a4`, session `e7de757646053a0d99f0042388ca90e48fdbfb1d9d56b5ecef1fa290f99098cd`, execution `0ae9497892a5acafadb8792831d58bed5636d0c5ebbf93a95907c45d2fa697b8`, result `5f4694ceb3ea4c9c8ca26a6de94a78982770d9c847b99b8d58ba0565d54633ea`, manifest `9637fd4f75c6645dc453b4c43ec60074ae72dc07fc98f5941630e68a0d2524bb`, commit `362d7dbceec3be9c681cd8d76769c5c2c0e4005a536a8dbce4b2f52ff07ba117`, outer workspace `cbf2f2788dae4fee66c7def7792f2202580d2d8f64cfce3948584e61342c3116`.
+- Runtime: compiler project compiled successfully with one existing NU1510 warning. Studio workspace inspection succeeded. Result was `CrossProjectIntegrated`, `writerReady=true`, `integrated=true`, `publication=Committed`, `reader=applied-run/v2 draft 1`, capability SHA `3c37a6753aa31512bec4b961c3a965d6110d223d121c5bfd4d2526b16a240d99`.
+- Commands: `dotnet build src/CircuitWeave.Studio.ToolProviders/CircuitWeave.Studio.ToolProviders.csproj -c Release --no-restore -p:BridgeLocalPublicationV2=true ...`; `dotnet build tools/LiveLocalPublicationCaller/LiveLocalPublicationCaller.csproj -c Release --no-restore -p:DefineConstants=STUDIO_BRIDGE_LOCAL_PUBLICATION_V2 ...`; `dotnet run --project tools/LiveLocalPublicationCaller/LiveLocalPublicationCaller.csproj -c Release --no-build` with pinned revisions, Core image and Host-owned provenance.
+- Refusal and rollback boundary: two earlier attempts refused before admission because producer provenance did not match the selected Core image. No CAS or Studio commit was recorded for those attempts. The successful attempt has one commit and retains the prior reader on any later bounded refusal.
+
+### 2026-12-24 · next queued task assessment
+
+LegacyStrict typed refusal evidence is already recorded in `02-policy.md` and remains preserved. X2 was assessed next. It is blocked until a Host-owned approved scalar selection, independent SHA, original input lease, retained-stage callback, one-outcome handle, CAS receipt and restart recovery input are provisioned. No X2 claim or capability promotion was made without those live inputs.
+
+### 2026-12-24 · QualificationTrustPlan PQ-11 assessment
+
+- Owner: Core/HB. Scope: independent expected pins, deployment lease retention through verification, recovery and issuance.
+- Evidence reviewed: `QualificationTrustPlan/03-deployment-capture.md`, Core execution and kernel trace sources, and the live Standard Local handoff above.
+- Outcome: `Blocked` for PQ-11. The ordinary Local attempt proves its own Host-owned pins and CAS receipt, but no independently issued expected-pin bundle or protected deployment lease was provisioned. No PQ authority claim is inferred from the live Local result.
+- Refusal boundary: any SDK, Core/HB binary, policy, snapshot, request or staged-byte change requires a new approved bundle. Historical locks remain immutable. PQ-11 stays `NotRun` until an external issuer supplies the independent expected pins and lease.
+
+### 2026-12-24 · RAM V1/V3 follow-up assessment
+
+V1 archive and replay are already closed for the pinned specimen, with positive open/compare and changed-order/input refusal evidence. V3 physical cohort has CandidateOnly placement, global-route estimates and detailed route DRC zero. The next gate is independent DRC, extracted timing, Studio observation admission and G5. No new production code change was justified in this pass because those independent inputs are not provisioned.
+
+### 2026-12-24 · LegacyStrict compatibility assessment
+
+LegacyStrict remains preserved through the existing refusal-v1/v3 readers and producer refusal path. Studio `CSharpHlsRunPolicyCompatibility` maps omitted valid v1 mode to `LegacyStrict`, while malformed v1 and unknown values refuse as typed invalid policy. Core keeps refusal-v3 readable without adding fields and reports compilation, verification and publication as `NotRun` on refusal. Existing evidence covers exact refusal bytes, request/session/result pins and last-good retention. No production gap was found in the current revision, so no wire change was made.
+
+### 2026-12-24 · live pre-CAS cancellation refusal
+
+- Route: production `LiveLocalPublicationCaller` through Host/HB/Core Local admission, with `CW_LIVE_CANCEL_BEFORE_CAS=1`.
+- Invocation `571df14a-db06-4455-afb4-bd17c905b706`, attempt `0974c46b-00fe-43f6-b73e-67a4b544d89a`, claim `db91968b-91fd-4614-9299-2dd54d05b708`, admitted capture SHA `047941f4e70721e12a09e1468db62a7ac0da04118900d0529d2bc213a5890d05`, inspected workspace SHA `45af383d8a5e598a4c08285f0d562109aa814978f49b0426d98d6cca23e533ae`.
+- Runtime outcome: compiler stage completed with 0 errors and existing NU1510 warning. Studio workspace inspection succeeded. Cancellation occurred before CAS and produced `CancelledBeforeCas`. No `applied-run-v2` commit, no `authority.prepared`, no Studio acceptance and no capability publication were left in the output.
+- This confirms bounded refusal and no side-effect commit for pre-CAS cancellation under the pinned Core/HB/Studio revisions recorded in the preceding live entry.
+
+### 2026-12-24 · live lost-ACK and restart recovery
+
+- Production caller ran with `CW_LIVE_LOST_ACK=1` and `CW_LIVE_LOST_ACK_EXIT=1`. Invocation `c7363ba4-933f-4f02-b69b-0b71cd6760b8`, attempt `3a7a1135-dd4d-4763-99a9-9c3fa245c69d`, claim `fdcdf709-a3db-4eac-8e6c-31a1e23ac36a`, generation `1`.
+- Studio accepted the reader delivery before the simulated ACK loss. Caller persisted recovery metadata and returned `LostAckPersisted` without publishing a duplicate capability.
+- Restart recovery used the persisted authority key, recovery metadata and workspace manifest. It returned `RestartRecovered`, `casRepeats=0`, applied-run manifest SHA `95cd910ed4724561bfa7fc8877e110e9386e5ccde52ce74ce3783c3862ffd21d`, workspace SHA `97ac404bb08334ff04b8ea0a996cf9cd12960efa9fad9242bb1cb35bfd7ceb7a`, ledger SHA `1fa060cb056f4a6a56850af70c4110473d9287036df3818e9cadae159cb87f46`.
+- This confirms one outcome per attempt and restart reconciliation without a second CAS. The reader and prior accepted state remain preserved under the bounded lost-ACK recovery path.
+
+### 2026-12-24 · live post-CAS cancellation recovery
+
+- Production caller ran with `CW_LIVE_CANCEL_AFTER_CAS=1`. Invocation `36eb05e4-791a-4962-8a4b-b0c48568af05`, attempt `6c0b456b-fc18-4e3d-b751-3cc2fb701077`, claim `aec45215-d445-492d-9e99-08f3a3c89a64`, publication generation `1`.
+- The attempt returned `CancelledAfterCasRecovered`. Recovery preserved the original CAS receipt and reported `casRepeats=0`, with applied-run manifest SHA `f65de82168f7b228966872ca9cf2de7976699b9c7bae34c8249f8282918e59fa`, workspace SHA `3132c88c80d744d1479c810e1e96d3666496cfd911c98e589a5adf3ab9c859a6`, ledger SHA `5e7f491f5481794163a5b9a134384c09c30bcaf22440d5204eb6b9c4362b57cf`.
+- Studio workspace inspection had succeeded before cancellation. No duplicate CAS or capability promotion occurred. Rollback retained the previous reader state.
+
+### 2026-12-24 · live uncertain ledger advance recovery
+
+- Production caller ran with `CW_LIVE_INTERRUPT_LEDGER_INSTALL=1`. Invocation `594b819b-8c1f-49cf-9ee4-67366bf8fd4c`, attempt `42fe8e1c-4487-41b5-b721-c393c0d2c6de`, claim `add3eb14-d664-4d87-a583-911a8fdbda96`.
+- The interrupted ledger install was reconciled as `UncertainAdvanceRecovered` with generation `1` and `casRepeats=0`. Ledger SHA `03db1368ff8b492a9e6859719d2214f3b50c4973764a2025bca8ae4172c9fce6`, workspace SHA `7b3f0df04738c88ef40c01d6949e50531e81b4427e94ed168ba3ea0c72557ff8`, applied-run manifest SHA `616cfd6bced8e8e8863d4ace4eaa37a1e38717c05959ae141bea0c2291507602`.
+- Recovery reused the original attempt and claim and produced no duplicate CAS. Studio workspace inspection had succeeded before the interruption, while publication remained bounded by the recovered receipt.
+
+### 2026-12-24 · live ExtendedLocal CrossProjectIntegrated
+
+- Route: production Host → HB/Core CompilePipeline → Local admission → one CAS → Studio applied-run/v2 draft 1 with `ExtendedLocal` policy.
+- Invocation `33dcce84-5956-4dac-aa96-2fa9687f024e`, attempt `f012508c-7b58-4604-81d4-da724547421d`, claim `c8ec1223-0c2d-4909-828d-f87757487630`, authority `Local`, generation `1`.
+- Result: `CrossProjectIntegrated`, `writerReady=true`, `integrated=true`, `publication=Committed`, capability SHA `4463358883ba3b63ced4570f6adff8e72388d8dfd5a6cef4425f79acda6f5ae3`.
+- Receipt pins: commit `834d08fb026e0247c3039b7804506f6ac78a8d911dac96a395d9862962469db8`, ledger `9a604d24b04f7f069d94a44fccade142f7b349b7e328dbf26fdb3070bbd90cc8`, workspace `744041cac34564fa048c63594106d0e52f87a3df124519c38165c3afb098c9b2`, applied manifest `b4e57da5e2630d9dfc9849c27961477efd404f074492b17ebd0e675f0e162753`.
+- Studio workspace inspection and consumer acceptance succeeded. This evidence is scoped to the pinned ExtendedLocal policy, attempt, claim, ticket and binaries.
+
+### 2026-12-24 · live Local store lease renewal
+
+- Production caller ran with `CW_LIVE_RENEW_STORE_LEASE=1`. Invocation `039e0112-c249-4b36-9bd0-66db11e03ae6`, attempt `aab42ac5-e8be-4a84-8d35-806f7566ece6`, claim `19c17c78-8904-4419-a563-5635e9820966`, lease `5ebbcbd3-a1a3-4afd-843b-56adf67761f0`.
+- Lease renewal preserved capture SHA `fda887449295e612258fcc52d76a33db78221ae1dd2ecc665a532f1081e63165` and completed before the pinned deadline. The same attempt then completed `CrossProjectIntegrated` with generation `1` and capability SHA `43536018015205acae39a2889b04055b15bee4045db3031d7a96c44602123ff5`.
+- Receipt pins: commit `467204aaecc41d87f795b7be7c7ae03ba02b8f1a56ac5de09a05cc9193493ac8`, ledger `aff06cdab314a983aeba4d2f529f2994db1f30aa610914edd1a6d87b2da31eaf`, workspace `665d948f115d52ab0136060a2b19f3c8a7e561f29435dc034e2b20fd24843ee6`, applied manifest `df0a0816bb081d9a6843c7c64aca1bbacc4c855e22ed78dc5e19d627855c86be`.
+- Studio workspace inspection and reader acceptance succeeded after renewal. Capture, lease, request and snapshot pins remained bound to the same attempt.
+
+### 2026-12-24 · live GC active-reader preservation
+
+- Production caller ran with `CW_LIVE_GC_ACTIVE_READER=1`. Attempt `05b08ca4-7684-45b7-93f4-f1798d8f6100`, invocation `62223528-eda8-4ded-890f-165f4728d32e`, claim `71c69f92-9bb1-43c2-aaec-f82ff9f043f2`.
+- While the capture was leased and read, Local GC ran. The capture SHA `e351515bec5c32e5ab7015f494a6f93564fb3330aa3014883a7bd2c365a047e1` matched the post-GC readback. The same attempt then completed `CrossProjectIntegrated`.
+- Receipt pins: capability `71a5840a51163eaa0e8474a93215b46c44b7d373a56e986c28082d1ebc27c4d1`, commit `229d435e31054673dc261406d337672ecf196c0191e04683ae94860e50f91077`, ledger `d07a5bacf9c044e04ec53a5f442541ae0aefe0e35e31cf940c28ab0ec2f998fb`, workspace `88920cc1fb710b9febc44159a0cbc3a3eb93d97a239de966761921e26fb8ab34`, applied manifest `4f155e89b2f520c2af2d4bede1d05b1521f362b7f69bf4f40ba722e415e47585`.
+
+### 2026-12-24 · live released-capture reclamation
+
+- Production caller ran with `CW_LIVE_GC_RELEASED_CAPTURE=1`. Invocation `ffea0bb3-3ca1-4841-a3c9-0d6fb60dc93d`, attempt `58563039-ccc9-42ab-921b-e688e434c2bf`, claim `600664e5-661c-4319-9878-dce873c4cb71`.
+- After Host scope release, the retained stage became unreadable with `ObjectDisposedException`, the unleased capture was collected, and the caller returned `GcReleasedCaptureReclaimed`. Capture SHA `70b737a0540c2c56841217a3fe43f38b5c93df73ae5da1a4dcbf700673e1002a`, retained-stage SHA `82a4d10c1c2f701a97d13fc9812fdc248a1b6e51a1cfeec0ed8481e3b904be05`.
+- No publication, CAS commit or capability was created after lease release. This confirms reclaimability and bounded post-scope refusal.
+
+### 2026-12-24 · live authority revision observation
+
+- Standard production pass used `CW_LIVE_OBSERVE_AUTHORITY=1`. Invocation `69091c07-b35e-489c-9b02-14c25f19f861`, attempt `614d8e73-9684-4a7a-9a66-551c54325a93`, claim `c1314515-32ac-4b12-aed1-10c345dd39f5`, generation `1`.
+- The fresh authority root was created for this attempt and the final `authority.v1` SHA was `027f4ca68d791a732903f4f17b099d5d38ce1679c15a7960ba35181f4c3cdb12`, matching the ledger SHA. The resulting publication was `CrossProjectIntegrated` with capability `f09509f22f678a31a6644159feee5d5646562a1d9233c78af69a07ce244cb035`.
+- Receipt pins: commit `66104e0b48163e5af68c496941c48a98d36ad1ec95f3ce2cec5253477998223f`, workspace `1a010ef6c2ad487d6b224318f45f8276d9ab3e492f1fb1faa2ebc0ff707e2765`, applied manifest `1db81a35e86704f9b55a960dca1733d687f170fefff5a5cb594ddb36d645016f`.
+
+### 2026-12-24 · authority revision output fix and verified live tuple
+
+- Production caller `tools/LiveLocalPublicationCaller/Program.cs` now emits `openedAuthoritySha` and `finalAuthoritySha` in successful `CrossProjectIntegrated` results when authority observation is enabled.
+- Release caller build succeeded with 0 errors and two existing CA1416 warnings. A fresh Standard pass verified the new output: invocation `7921ede6-bf9c-4e87-83b7-6a10a4fe4d8e`, attempt `483257d6-f296-4fbc-a012-6d73a899d60e`, claim `192614bf-0d02-4a46-9e09-fefc2a0a5d73`, opened authority SHA `fa5ce8e3680aa3a84674614536b86daa2f99ea24a971d6cbdda84bc03c3eab10`, final authority SHA `8e39eb7fd2d8c64e844b2e3bb9f713195d6a9a91f95b778e819c45c4628e172f`.
+- Result was `CrossProjectIntegrated`, generation `1`, capability SHA `0b0763275fb6e349cf31b8755cc549de87cbe5aaf9bcdf223c5383e18fd0e816`, commit `23781359f31adde45f818b4704cb20055c73184986c7ed02e1978d55023f60d7`, ledger `8e39eb7fd2d8c64e844b2e3bb9f713195d6a9a91f95b778e819c45c4628e172f`, workspace `536fb7e3391dc8a9ba8473f0172c18255a9862d265a8f7e591ceedd4578e92b1`, applied manifest `61dd25811b54840b3d435a9f52c7d54eb8a839309fd0cc8f20d11d1c35fa0541`.
+
+### 2026-12-24 · caller source inventory
+
+- Updated caller source `tools/LiveLocalPublicationCaller/Program.cs` SHA `2077ef0900cf8378afa843529d71889191157d18b0f1591a27eaf1d3cf429ab9`.
+- Release caller DLL SHA `772189ef8575f81fc0afe7536a52e3d5d69ba681618abe3759ef60564f69de4d`.
+- Build command used `dotnet build tools/LiveLocalPublicationCaller/LiveLocalPublicationCaller.csproj -c Release --no-restore -p:DefineConstants=STUDIO_BRIDGE_LOCAL_PUBLICATION_V2` with the pinned ToolProviders reference. The build had 0 errors and two existing CA1416 warnings.
+
+### 2026-12-24 · post-pin Standard smoke
+
+- After rebuilding ToolProviders with the current bridge pin, the production caller completed a fresh Standard live pass. Invocation `453e86b6-eb1d-4ae8-823d-21febefd1803`, attempt `225ae6fe-bfd5-4815-8497-fd637eeccead`, claim `6f126e91-2da9-4c35-a350-15cca9d99f72`.
+- Result was `CrossProjectIntegrated`, writerReady/integrated true, publication committed. Capability `80667b0fff2c75ee3ec832280b5a878cda1cecaab12dac9a4a72695ae24233f6`, commit `64ce1af97be6ce53efa255a0bdabd894ea232a2683ff95ddab54673248326909`, ledger `ca16b6d1b72869d6bb584d532a92600143937597f7873eb0e7a6f705058dae89`, workspace `9c6ba74be88cf11c7eb0a580f4976485fad45da1e52575ffb7815e6b6ab75ae4`, applied manifest `4c1611dca7e6fe3380bc31e5c4f1c3da46c93738951ac8c84e8457aeaa86abe3`.

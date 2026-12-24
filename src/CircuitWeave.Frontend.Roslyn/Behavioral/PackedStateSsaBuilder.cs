@@ -58,7 +58,8 @@ internal static class PackedStateSsaBuilder
         CancellationToken token, PackedReceiverAliases aliases, IParameterSymbol stateRoot, bool instanceRoot)
     {
         ControlFlowGraph cfg = ControlFlowGraph.Create(body, token);
-        if (cfg.Blocks.Length > 128 || accesses.Length > 1024 ||
+        const int maximumBlocks = 256;
+        if (cfg.Blocks.Length > maximumBlocks || accesses.Length > 1024 ||
             cfg.Blocks.Any(b => !b.IsReachable || b.EnclosingRegion.Kind is not
                 (ControlFlowRegionKind.Root or ControlFlowRegionKind.LocalLifetime)))
             throw new InvalidOperationException("Packed state requires a bounded reachable CFG without handlers.");
