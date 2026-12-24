@@ -565,6 +565,13 @@ public static class Program
             var packedSnapshot, var packedContext, var packedContextSha, var packedCompanion, var packedCompanionSha, var packedResult])
             return CSharpHlsLocalRequestFactory.Bind(packedManifest, packedManifestSha, packedSnapshot,
                 packedContext, packedContextSha, packedResult, packedCompanion: (packedCompanion, packedCompanionSha));
+        if (args is ["csharp-hls", "compile-local-packed-transition-v1", var compilePackedManifest, var compilePackedManifestSha,
+            var compilePackedSnapshot, var compilePackedContext, var compilePackedContextSha, var compilePackedCompanion,
+            var compilePackedCompanionSha, var compilePackedReceipt, var compilePackedReceiptSha, var compilePackedResult])
+            return CSharpHlsLocalRequestFactory.Bind(compilePackedManifest, compilePackedManifestSha, compilePackedSnapshot,
+                compilePackedContext, compilePackedContextSha, compilePackedResult,
+                packedCompanion: (compilePackedCompanion, compilePackedCompanionSha),
+                preparedBinding: (compilePackedReceipt, compilePackedReceiptSha));
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "exact-capture-bind")
             return CSharpHlsExactCaptureBindingV1.Run(args);
         if (args is ["csharp-hls", "verify-local-policy", var policyPath, var policyDigest])

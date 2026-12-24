@@ -174,7 +174,8 @@ internal static class CSharpHlsLocalRequestFactory
     internal static int Bind(string manifestPath, string manifestSha256, string snapshotPath,
         string contextPath, string contextSha256, string outputPath, bool compile = false, bool prepareScalar = false,
         (string Path, string Sha256, string SemanticInputsSha256)? checkpoint = null,
-        (string Path, string Sha256)? packedCompanion = null)
+        (string Path, string Sha256)? packedCompanion = null,
+        (string Path, string Sha256)? preparedBinding = null)
     {
         bool preparePacked = packedCompanion is not null;
         bool packedReceiptCommitted = false;
@@ -219,6 +220,12 @@ internal static class CSharpHlsLocalRequestFactory
                 !StringComparer.OrdinalIgnoreCase.Equals(Sha(context.CompanionBytes), context.CompanionSha256) ||
                 !compile && !prepareScalar && !preparePacked && snapshot.GeneratedFiles.Length != 0)
                 throw new InvalidDataException("Semantic context differs from the verified Local snapshot.");
+            if (preparePacked && (context.Intent is null || context.Target is null || context.Toolchain is null ||
+                context.Intent.ResultWidth is < 1 or > 4096 || context.Intent.Signedness is not ("signed" or "unsigned") ||
+                context.Intent.Overflow != "wrap" || context.Intent.LatencyCycles != 1 || context.Intent.InitiationInterval != 1 ||
+                context.Intent.SemanticId is not { Length: > 0 and <= 256 } || context.Target.Backend != "circt" ||
+                context.Toolchain.LanguageVersion != "15.0"))
+                throw new InvalidDataException("Packed semantic intent or target is outside the production transition bounds.");
 
             CSharpHlsCompanionRootV1? root = null;
             CSharpHlsCompanionSetV1? definition = null;
@@ -291,19 +298,26 @@ internal static class CSharpHlsLocalRequestFactory
                     schema = "circuitweave.local-packed-transition-binding/v1", status = "Bound",
                     invocationId = snapshot.InvocationId, attemptId = snapshot.AttemptId,
                     manifestSha256, snapshotRequestSha256, localSnapshotSha256 = snapshot.SnapshotSha256,
-                    contextSha256, companionSha256 = Sha(packedBytes), semanticSnapshotSha256 = inputsDigest,
+                    contextSha256, companionSha256 = Sha(packedBytes), verifiedPolicySha256,
+                    semanticSnapshotSha256 = inputsDigest,
                     profileId = context.ProfileId, selectedMethodDocumentationId = transition.Selection.MethodDocumentationId,
                     transition
                 }, Json);
                 if (boundBytes.Length > 256 * 1024)
                     throw new InvalidDataException("Packed local binding bundle exceeds its byte bound.");
                 string bindingPath = Path.GetFullPath(outputPath) + ".request.json";
+                if (preparedBinding is not null)
+                    return CompilePreparedPackedTransition(preparedBinding.Value.Path, preparedBinding.Value.Sha256,
+                        snapshot, manifestSha256, snapshotRequestSha256, contextSha256, Sha(packedBytes),
+                        verifiedPolicySha256, inputsDigest, transition.Selection.MethodDocumentationId,
+                        boundBytes, inputs, context, transition, outputPath);
                 PublishNoOverwrite(bindingPath, boundBytes);
                 byte[] receiptBytes = JsonSerializer.SerializeToUtf8Bytes(new
                 {
                     schema = "circuitweave.local-packed-transition-prepared/v1", status = "Prepared",
                     invocationId = snapshot.InvocationId, attemptId = snapshot.AttemptId,
                     captureSha256 = manifestSha256, contextSha256, companionSha256 = Sha(packedBytes),
+                    verifiedPolicySha256,
                     requestSha256 = Sha(boundBytes), semanticSnapshotSha256 = inputsDigest,
                     profileId = context.ProfileId, selectedMethodDocumentationId = transition.Selection.MethodDocumentationId,
                     requestFile = Path.GetFileName(bindingPath), requestBytes = boundBytes.LongLength,
@@ -508,12 +522,138 @@ internal static class CSharpHlsLocalRequestFactory
             return 0;
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or
-            ArgumentException or FormatException or JsonException or InvalidOperationException or KeyNotFoundException)
+            ArgumentException or FormatException or JsonException or InvalidOperationException or KeyNotFoundException or
+            OperationCanceledException)
         {
             if (packedReceiptCommitted) return 0;
             Console.Error.WriteLine($"REFUSED: Local companion {ex.GetType().Name} {(ex is InvalidDataException ? ex.Message : "unavailable")}");
             return 2;
         }
+    }
+
+    private static int CompilePreparedPackedTransition(string preparedReceiptPath, string preparedReceiptSha256,
+        Request snapshot, string manifestSha256, string snapshotRequestSha256, string contextSha256,
+        string companionSha256, string? verifiedPolicySha256, string semanticSnapshotSha256,
+        string selectedMethodDocumentationId, byte[] currentBindingBytes,
+        PinnedRoslynCandidateInputs inputs, CSharpHlsSemanticRequestContextV1 context,
+        CSharpHlsPackedTransitionV1 transition, string outputPath)
+    {
+        const string stageSchema = "circuitweave.local-packed-transition-stage/v1";
+        string preparedReceiptFull = Path.GetFullPath(preparedReceiptPath);
+        if (!Path.IsPathFullyQualified(preparedReceiptPath))
+            throw new InvalidDataException("Prepared receipt path must be absolute.");
+        byte[] receiptBytes = ReadPinned(preparedReceiptFull, preparedReceiptSha256, 65_536);
+        using JsonDocument receiptDocument = JsonDocument.Parse(receiptBytes, new JsonDocumentOptions
+        { MaxDepth = 16, AllowDuplicateProperties = false });
+        JsonElement receipt = receiptDocument.RootElement;
+        string expectedBindingSha256 = Sha(currentBindingBytes);
+        string bindingPath = preparedReceiptFull + ".request.json";
+        byte[] bindingBytes = ReadPinned(bindingPath, expectedBindingSha256, 256 * 1024);
+        bool matches = receipt.ValueKind == JsonValueKind.Object &&
+            receipt.GetProperty("schema").GetString() == "circuitweave.local-packed-transition-prepared/v1" &&
+            receipt.GetProperty("status").GetString() == "Prepared" &&
+            receipt.GetProperty("invocationId").GetGuid() == snapshot.InvocationId &&
+            receipt.GetProperty("attemptId").GetGuid() == snapshot.AttemptId &&
+            receipt.GetProperty("captureSha256").GetString() == manifestSha256 &&
+            receipt.GetProperty("contextSha256").GetString() == contextSha256 &&
+            receipt.GetProperty("companionSha256").GetString() == companionSha256 &&
+            receipt.GetProperty("requestSha256").GetString() == expectedBindingSha256 &&
+            receipt.GetProperty("semanticSnapshotSha256").GetString() == semanticSnapshotSha256 &&
+            receipt.GetProperty("verifiedPolicySha256").GetString() == verifiedPolicySha256 &&
+            receipt.GetProperty("profileId").GetString() == CSharpHlsPackedTransitionV1.Profile &&
+            receipt.GetProperty("selectedMethodDocumentationId").GetString() == selectedMethodDocumentationId &&
+            receipt.GetProperty("requestFile").GetString() == Path.GetFileName(bindingPath) &&
+            receipt.GetProperty("requestBytes").GetInt64() == bindingBytes.LongLength &&
+            receipt.GetProperty("compilation").GetString() == "NotRun" &&
+            receipt.GetProperty("publication").GetString() == "NotRun" &&
+            bindingBytes.AsSpan().SequenceEqual(currentBindingBytes);
+        if (!matches)
+            throw new InvalidDataException("Prepared packed receipt or binding sidecar differs from revalidated Host pins.");
+
+        HwToolchainIdentity toolchain = new(context.Toolchain.SdkVersion, context.Toolchain.LanguageVersion,
+            context.ProfileId, context.Toolchain.BackendId, context.Toolchain.RoslynVersion);
+        BoundedRoslynHardwareFrontend frontend = new BoundedRoslynHardwareFrontend(inputs);
+        HwSequentialClockIntent clock = new HwSequentialClockIntent(transition.ModuleName, transition.ClockPort,
+            HwClockEdge.Rising,
+            new(transition.ResetPort, HwResetKind.Synchronous, HwResetPolarity.ActiveHigh, transition.ResetBits ?? string.Empty),
+            transition.EnablePort, null);
+        using CancellationTokenSource lifetime = new CancellationTokenSource();
+        ConsoleCancelEventHandler cancel = (_, e) => { e.Cancel = true; lifetime.Cancel(); };
+        Console.CancelKeyPress += cancel;
+        CompilationResult<ClockedCompilationOutcome> compiled;
+        try
+        {
+            HwValidationResult validation = frontend.ExtractPackedClockedTransition(transition.Selection,
+                transition.OutputPorts, transition.SemanticId, clock, toolchain,
+                context.SourceIdentity.Repository, context.SourceIdentity.Commit, out _, lifetime.Token,
+                registerControls: transition.RegisterControls, returnPort: transition.ReturnPort,
+                expectedReturnType: context.Root.ReturnType);
+            using BoundedManagedWorkScheduler work = new BoundedManagedWorkScheduler(1);
+            HardwareCompiler compiler = new HardwareCompiler(manifestSha256, semanticSnapshotSha256, frontend, work,
+                new ClockedRegisterSystemVerilogEmitter().Emit);
+            compiled = compiler.CompileAsync(new ClockedCompilationRequest(validation, EmitCandidateRtl: true), lifetime.Token)
+                .GetAwaiter().GetResult();
+        }
+        finally { Console.CancelKeyPress -= cancel; }
+        if (compiled.Outcome != CompilerOutcome.CandidateOnly || compiled.Profile.Candidate is not { } candidate)
+        {
+            byte[] refused = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                schema = stageSchema, status = "Refused", invocationId = snapshot.InvocationId,
+                attemptId = snapshot.AttemptId, manifestSha256, snapshotRequestSha256,
+                localSnapshotSha256 = snapshot.SnapshotSha256, contextSha256, companionSha256,
+                preparedReceiptSha256, preparedBindingSha256 = expectedBindingSha256,
+                verifiedPolicySha256, semanticSnapshotSha256, profileId = context.ProfileId,
+                selectedMethodDocumentationId, compilerInvocationId = compiled.Invocation,
+                outcome = compiled.Outcome.ToString(), diagnosticCodes = compiled.Diagnostics.Select(item => item.Code).Distinct().Take(8).ToArray(),
+                compilation = "Refused", admission = "NotRun", publication = "NotRun"
+            }, Json);
+            if (refused.Length > 65_536) throw new InvalidDataException("Packed stage refusal exceeds its bound.");
+            PublishNoOverwrite(Path.GetFullPath(outputPath), refused);
+            Console.WriteLine(JsonSerializer.Serialize(new { schema = stageSchema, status = "Refused",
+                compilation = "Refused", admission = "NotRun", publication = "NotRun" }, Json));
+            return 2;
+        }
+
+        byte[] hwir = candidate.CopyHwir();
+        byte[] rtl = candidate.CopyRtl() ?? throw new InvalidDataException("CandidateOnly packed compile produced no RTL bytes.");
+        string hwirSha256 = Sha(hwir);
+        string rtlSha256 = Sha(rtl);
+        if (hwir.Length is < 1 or > 8 * 1024 * 1024 || rtl.Length is < 1 or > 16 * 1024 * 1024 ||
+            hwirSha256 != candidate.HwirSha256 || rtlSha256 != candidate.RtlSha256 ||
+            compiled.HwirSha256 != hwirSha256 || compiled.ManifestSha256 is not null)
+            throw new InvalidDataException("Packed candidate bytes or CompilePipeline pins differ.");
+        string fullResult = Path.GetFullPath(outputPath);
+        string hwirPath = fullResult + ".hwir.json";
+        string rtlPath = fullResult + ".sv";
+        PublishNoOverwrite(hwirPath, hwir);
+        PublishNoOverwrite(rtlPath, rtl);
+        byte[] stage = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            schema = stageSchema, status = "CandidateOnly", invocationId = snapshot.InvocationId,
+            attemptId = snapshot.AttemptId, manifestSha256, snapshotRequestSha256,
+            localSnapshotSha256 = snapshot.SnapshotSha256, contextSha256, companionSha256,
+            preparedReceiptSha256, preparedBindingSha256 = expectedBindingSha256,
+            verifiedPolicySha256, semanticSnapshotSha256, profileId = context.ProfileId,
+            selectedMethodDocumentationId, compilerInvocationId = compiled.Invocation,
+            outcome = compiled.Outcome.ToString(), hwirSha256, rtlSha256,
+            artifacts = new
+            {
+                hwir = new { path = Path.GetFileName(hwirPath), bytes = hwir.LongLength, sha256 = hwirSha256 },
+                rtl = new { path = Path.GetFileName(rtlPath), bytes = rtl.LongLength, sha256 = rtlSha256 }
+            },
+            compilation = "CandidateOnly", admission = "NotRun", publication = "NotRun"
+        }, Json);
+        if (stage.Length > 65_536) throw new InvalidDataException("Packed stage receipt exceeds its bound.");
+        PublishNoOverwrite(fullResult, stage);
+        try
+        {
+            Console.WriteLine(JsonSerializer.Serialize(new { schema = stageSchema, status = "CandidateOnly",
+                compilation = "CandidateOnly", admission = "NotRun", publication = "NotRun" }, Json));
+        }
+        catch (IOException) { /* Final stage receipt is the durable result. */ }
+        catch (ObjectDisposedException) { /* Final stage receipt is the durable result. */ }
+        return 0;
     }
 
     private static object? DescribeStaticSchedule(HwDesign design, string artifactSha256,
