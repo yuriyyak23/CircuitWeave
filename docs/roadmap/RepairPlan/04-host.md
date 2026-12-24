@@ -244,3 +244,48 @@ The ordinary Actual8080 static-schedule evidence describes a combinational order
 The pinned Core CLI command csharp-hls architecture-capabilities --result-format reopened-stage-v1 exited 0 and confirmed projectSdk=true, transitionSdk=false, requiresCurrentInputLease=true and automaticRetry=false. Output reopened-stage-cli-capabilities.json in the same directory. The ordinary scalar-stage-v2 BIR stop can approach X2 without a frozen scalar resume schedule. HB ReopenApprovedProject still requires live InputLease, a persistent authority and matching project, manifest, selection, environment and SDK membership. Studio still requires the independent receipt context. These prerequisites apply to BIR as well as late-stage delivery.
 
 Only build and CLI negotiation were observed. BIR delivery and same-outcome retry remain NotRun. Keep X2 opt-in gated.
+
+### X1 · Local Host deadline refusal
+
+The live Standard attempt `local-host-expiry-20261224-03` reached the original Host deadline while retaining the admitted scalar stage. The same scope refused the stage read after expiry. Lease cleanup changed the ledger from `74d320b1c4ef7eeb6e3c95528def8338c5009e48d2566bdfbd9a126d2fb39f10` to `4356f93ed7c52ba980ed127f81930820ff4a1c1e55a2fcf883bf5f96f6be6f9a`. The project publication retention and generation remained absent. No prepared publication or CAS occurred. The caller returned `HostDeadlineRefusedBeforeCas` with exit 0. The Core/HB handoff records the original invocation, claim, lease, pins and commands.
+
+External disconnect and Local `retained-stage/v1` delivery through the resumed CompilePipeline remain `NotRun`. X2 still requires the approved selection and live input lease. The deadline attempt did not publish a capability.
+
+
+### X1 · Local staged result mutation refusal
+
+The live Standard attempt local-staged-mutation-20261224-01 changed an owned staged result byte after authorization. The Host refused it with Workspace capture digest mismatch before CAS. The lease was released during cleanup, changing the ledger from 032ed94e13b197ba443b5d549a7eb3108296d358e28dcdc9c5ead03053f6061c to e08e7f1516c7834887b80567b41957373f83ddcc58196108f9c25de7377e9082. Project retention and generation remained absent. No commit proposal, reader delivery or publication occurred. The Core/HB handoff records the original and changed SHA, identity, pins and commands.
+
+External disconnect and retained-stage/v1 resumed delivery remain NotRun. X2 requires the approved selection and live input lease.
+
+### X1 · Owner lifetime cancellation
+
+The live Standard attempt `local-owner-disconnect-20261224-01` cancelled the caller's original owner token after authorization. The linked Host scope refused before CAS with `OwnerDisconnectRefusedBeforeCas`. Cleanup released the lease and changed the ledger from `db19c3df674a08f7dc122e1d6170d239c09628da9c8d8c110622ed472d79ee8d` to `955663a29ee84dd24c7e3d095147aea890cc4d8dedf4be3c50b81252256a918a`. Publication retention and generation remained absent. No prepared proposal, CAS, reader delivery or publication occurred. The Core/HB handoff records the original pins and runtime log. This covers in-process owner cancellation. Process and guest disconnect and `retained-stage/v1` resumption remain `NotRun`.
+
+### X1 · Duplicate Host authorization
+
+The live Standard attempt `local-duplicate-authorization-20261224-01` repeated authorization with the same scope and documents. The Host refused the second call as single-use before CAS. The ledger changed from `5f3ad7037776c6a5089c9f4f4f9f0e5f576cbacd0668af3825ea80cdca183443` to `3fe509ddd9c7a2342858ebcee92d5b918ba88edd4293fe3e9f40dca1ffe61b06` during lease cleanup. Publication generation and retention remained absent. No proposal, CAS or Studio delivery occurred. The Core/HB handoff contains the original pins and logs. Studio duplicate delivery and retained-stage/v1 remain separate.
+
+### X1 · Two-scope stale-ledger CAS race
+
+On a newly initialized Host-owned Local authority, two real, separately pinned scopes shared the empty publication predecessor manifest but had different full ledger revisions. B completed one production Standard Local commit and Studio `applied-run/v2` acceptance (`generation=1`, `integrated=true`). A then received `CoreHlsPinConflictException` before CAS because its admitted ledger R1 no longer matched B's resulting R3; A had no commit proposal and CAS/publication/reader delivery were `NotRun`. The Core/HB handoff records both scopes' invocation/attempt/claim/lease and request/snapshot/policy/producer pins, initial/admitted/final authority revisions, raw SHA inventory, commands and runtime evidence. Evidence is specific to these scopes; the producer source inventory/envelope are locally supplied without independent attestation. Duplicate claim, input/stage mutation, expiry and lease revocation remain distinct refusal cases.
+
+### X1 · Host process termination after authorization
+
+The correctly armed isolated Host child PID `13436` reached an authorized Local attempt, then that caller PID was terminated after writing the ready marker. The recorded action was PowerShell `Process.Kill($true)` against PID 13436; no independent process-tree inventory was saved, so no broader process-tree claim is made. Invocation `4de81ff6-48ea-4d98-be0b-464be42f28de`, attempt `363ed3db-cd24-4d1c-b274-ee4e473ff6cd`, claim `1111366b-0745-464a-87aa-3244f616ff04`, lease `897f07ed-88db-4bcd-ab86-b9702b399051`, deadline `2026-12-24T07:43:45.2257124Z`. On reopening the same authority after deadline, the lease expired/reaped, publication state was unchanged, and no prepared publication or capability existed; CAS and reader delivery were NotRun. Full raw pins and recovery revisions are under `local-host-process-termination-20261224-01` in the Core/HB and Studio handoffs. This is Host process death only; guest disconnect remains NotRun.
+
+An earlier incorrectly configured supervisor ran an ordinary Standard Local success (`e03caa6b-ad10-4614-8cfc-502226a2f5db` / `a3d45732-9b14-4672-b7ae-77bc856deb18`, claim `81fd0a2e-eba6-42c3-91c8-a76293132a10`, commit `5d11378689ed520260003fd36ecf3b3130a2a4bb0d2e3b15f494968f44aa4808`). It is ordinary CrossProjectIntegrated evidence, not process termination evidence.
+
+### Local explicit post-authorization lease revocation · Proposed
+
+A separate Host-owned revoke operation is proposed for the original admitted Local scope after its one-shot authorization and before CAS. It must run under the same `AuthorityLock` as CAS, validate the original scope/attempt/claim/lease and admitted revision, and refuse if the attempt has already committed or has uncertain CAS outcome. Revocation-first removes only the exact active lease and forces the original CAS path to fail before proposal; CAS-first makes revoke refuse without touching the publication. Existing `LocalPublicationScope.Dispose` cleanup is not qualifying evidence for this distinct operation. No API or runtime result is claimed until the scoped operation and live no-side-effect refusal are independently reviewed.
+
+### Local explicit post-authorization lease revocation · live result
+
+ID `local-host-lease-revocation-20261224-01`. The production Host now has `LocalPublicationScope.RevokeAuthorizedLocalLease(originalAuthorization)`, backed by exact admission/claim/lease/request/capture/deadline validation under the same `AuthorityLock` as CAS. Revocation and CAS serialize; no caller writes authority bytes directly. Scope disposal, expiry and cancellation were not used as substitutes.
+
+One Host Local attempt reached workspace inspection and authorization, explicitly revoked its own lease, then received `LocalPublicationLeaseRevokedException` when entering the original CAS path. Invocation `a641d808-f784-4e22-bc74-f46d25df5c3d`; attempt `eb0d20a9-5873-48f0-aa0c-99353761f3a3`; claim `bd072aa9-b4c9-4e90-9bf9-83e66dc02417`; lease `649853b5-71bc-48df-84ab-31a450b71351`. Admitted authority revision `a9ce7219f08cb93d9dbbc516d14d550e93b78530ba6ac6c345ffbd5920d37827`; final revision `e2c6d7a5e5dbbe88dd1f98254224e9999d51f671e393aee60ceaaae0fafca256`. CAS, commit proposal, publication and reader delivery were NotRun; no prepared proposal existed. Full input/document pins, commands, build results and refusal SHA are in handoff-core-hb.md and handoff-studio.md. Rollback preserves the previous reader/refusal and leaves capability unpublished.
+
+### Standard Local route compatibility · separate live attempt
+
+After adding the opt-in revoke path, the caller ran with the revoke flag unset and independently completed Standard Local `CrossProjectIntegrated`, `WriterReady=true`, `Integrated=true` at generation 1 through Studio `applied-run/v2` draft 1. Invocation `0dbb06da-41e0-41a5-8108-b7505bbf38a9`, attempt `ac3dc2c6-ba5b-4b6a-84b3-31ae608c01fe`, claim `eb8bbddb-77a5-46c8-b389-473251076086`; ledger `8e88f45e7fb94123759ca0d55ac7c649f26aa4a1318d0bfd5245c179f0544a3b`. Capability SHA `36012c17468634ce85bf1901f197209450afbc16d848055801e4b97cd67e1650`, commit SHA `34bc89a349c9a123bae66a6d4a2ab5348166746003a092fd3354d03ed35ae0d4`, applied manifest SHA `6d0b8aa965837014e1402ac6cb4e74e432d6286712bb6977fbe13f4604637e42`. This is a separate authority and attempt; it demonstrates the default route remains live and is not evidence for the revoke refusal.

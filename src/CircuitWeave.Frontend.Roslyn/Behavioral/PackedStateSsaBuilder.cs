@@ -58,7 +58,10 @@ internal static class PackedStateSsaBuilder
         CancellationToken token, PackedReceiverAliases aliases, IParameterSymbol stateRoot, bool instanceRoot)
     {
         ControlFlowGraph cfg = ControlFlowGraph.Create(body, token);
-        const int maximumBlocks = 256;
+        // CALL/RET control flow currently needs 296 reachable blocks. Keep a
+        // bounded margin for that production path while retaining the other
+        // CFG safety checks below.
+        const int maximumBlocks = 512;
         if (cfg.Blocks.Length > maximumBlocks || accesses.Length > 1024 ||
             cfg.Blocks.Any(b => !b.IsReachable || b.EnclosingRegion.Kind is not
                 (ControlFlowRegionKind.Root or ControlFlowRegionKind.LocalLifetime)))
