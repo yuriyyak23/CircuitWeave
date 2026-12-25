@@ -356,7 +356,7 @@ public sealed class CompilerStageStore
                     try
                     {
                         queried++;
-                        withRetained(digest, retained =>
+                        bool owned = withRetained(digest, retained =>
                         {
                             if (Environment.CurrentManagedThreadId != ownerThread || !active || invoked)
                                 throw new InvalidOperationException("Retained callback must run once synchronously.");
@@ -388,6 +388,8 @@ public sealed class CompilerStageStore
                             removed++;
                             removedBytes += local.LongLength;
                         }, token);
+                        if (owned != invoked)
+                            throw new InvalidDataException("Retained ownership result disagrees with the synchronous callback.");
                         token.ThrowIfCancellationRequested();
                     }
                     finally { active = false; }

@@ -1217,7 +1217,7 @@ public sealed partial class CSharpHlsCompileService
                     schedule = schedule with { Certificate = null };
                 }
                 else graph = compatibleBir is not null
-                    ? (domain.FindScalarBir([.. sources], checkpointStore!, compatibleBir, _token)
+                    ? ((await domain.FindScalarBirAsync([.. sources], checkpointStore!, compatibleBir, _token).ConfigureAwait(false))
                         ?? throw new InvalidDataException("No retained scalar BIR matches the supplied stage keys. Fresh admission required.")).Graph
                     : checkpointAddress is null
                     ? await domain.AnalyzeAsync([.. sources], _token).ConfigureAwait(false)

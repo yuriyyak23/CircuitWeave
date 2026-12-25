@@ -96,3 +96,5 @@ HB удерживает predecessor lease до проверки scalar-stage rec
 2026-12-25 · X2 deployment approval exchange is Proposed only; pinned actor, approved selection/deployment files and exact deployed HB DLL are absent. No actor/runtime result is claimed.
 2026-12-25 · X2 atomic predecessor lease swap and SEM retained scalar BIR re-projection reached BuildConfirmed on SDK 11.0.101; Core 0 errors/5943 warnings, HB 0 errors/5 warnings. Runtime NotRun. See repair-x2-atomic-lease inventory and TEST_TODO.
 2026-12-25 · HB renews the exact predecessor lease before the X2 live approver callback. BuildConfirmed, runtime NotRun.
+
+2026-12-25 · H2 external EditorConfig materialization · BuildConfirmed. Studio creates a protected fresh stage, preserves ordered source/config path tuples and verifies raw bytes while retaining handles. Runtime and compiler integration remain NotRun. The Host caller and logical-path contract remain open; see [capture](01-capture.md) and [Studio handoff](handoff-studio.md).

@@ -21,3 +21,11 @@
 Действующая очередь и межпроектные зависимости: [CURRENT.md](CURRENT.md). Верхние разделы этого документа сохраняют acceptance contract; формулировки исходного предложения не означают, что перечисленная реализация всё ещё отсутствует. Статус устанавливается по CURRENT и свежим handoff.
 
 Полная прежняя хронология, исходные ID/заголовки, точные pins и runtime evidence сохранены в [архиве](../archive/RepairPlan-refresh-20261224/RepairPlan/05-workspace.md) и [индексе](../archive/RepairPlan-refresh-20261224/RepairPlan/INDEX.md). Исторические результаты действуют только для своих входов; не переносятся на новый runtime.
+
+### 2026-12-25 · studio-local-claim-composition-20261225-01 v1 · pre-change
+
+Owner Studio ToolProviders, editor review. Studio HEAD 1b1b075efc9cd47fdb8cc1d21a917f5fea08dd52, Core f6135c1948c24f0b5303e5c3e34f0b6ec7a976ed, HB 37dea556c717784a505d071c0334b58d8eb9e88d. Target External/CSharpHlsProducerHost.LocalPublication.cs clean at registration. Concurrent Studio Integration editorconfig reader/materializer and sample documentation changes retained.
+
+Add a claim-bound composition entry point using the existing RunLocalPublicationAsync and BindLocalPublicationConsumer(claimId, ...) with deployment-supplied retain, authorize, workspace loader, consumer and UI commit callbacks. Preserve original claim, typed refusals, existing X2 selection approval and retention callbacks. No wire, bounds, authority or publication pipeline changes. Deployment-owned policy/provenance pins, claim, approval and staged workspace remain required. Production runtime and CAS remain NotRun until a trusted deployment supplies them.
+
+Source ready. RunClaimBoundLocalPublicationAsync binds the original claim once and forwards all callbacks to the existing Local route. Source SHA-256 B894086CD38B0025D6968869857CE38BCFD5C25A860E5BA0E2D955770786874D. git diff --check passed. ToolProviders graph has eight production projects with local assets. Build and runtime remain pending.

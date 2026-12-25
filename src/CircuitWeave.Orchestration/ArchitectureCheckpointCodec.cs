@@ -73,18 +73,19 @@ internal static class ArchitectureCheckpointCodec
     }
 
     internal static PreparedHardwareSchedule Reopen(byte[] bytes, PreparedHardwareSchedule admitted,
-        CancellationToken token, BatchEncoding? batch = null)
+        CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(bytes);
         token.ThrowIfCancellationRequested();
         if (bytes.Length is < 1 or > MaximumBytes) throw new InvalidDataException("Invalid checkpoint size.");
-        // Equality to the canonical encoding of the independently composed
-        // problem checks both lineage and encoding.
-        if (!bytes.AsSpan().SequenceEqual(batch?.EncodeArchitecture(admitted, token) ?? Encode(admitted)))
-            throw new InvalidDataException("Architecture checkpoint differs from the admitted BIR composition.");
+        // A reference-keyed batch entry can predate mutations of nested plan
+        // collections. Re-encode the current composition for every reopen.
+        byte[] current = Encode(admitted);
         token.ThrowIfCancellationRequested();
-        // The exact canonical bytes were produced from this independently admitted
-        // composition. Reuse its immutable projections without rebuilding the design.
+        if (!bytes.AsSpan().SequenceEqual(current))
+            throw new InvalidDataException("Architecture checkpoint differs from the admitted BIR composition.");
+        // Return the original admitted plan without rebuilding it. This comparison
+        // does not protect against mutations made after the check.
         return admitted;
     }
 }

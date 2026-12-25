@@ -57,12 +57,18 @@ internal static class SemanticCheckpointCodec
     }
 
     internal static HardwareSemanticGraph Decode(byte[] bytes,
-        ImmutableArray<ScheduleRootSource> bindings, CancellationToken token)
+        ImmutableArray<ScheduleRootSource> bindings, HardwareSemanticGraph reprojected, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(bytes);
         token.ThrowIfCancellationRequested();
         if (bytes.Length is < 1 or > MaximumBytes || bindings.IsDefaultOrEmpty || bindings.Length > 16)
             throw new InvalidDataException("Invalid semantic checkpoint size or bindings.");
+        // A self-consistent checkpoint is insufficient. Compare against a fresh
+        // projection from the current pinned source before opening stored HWIR.
+        byte[] expected = Encode(reprojected);
+        token.ThrowIfCancellationRequested();
+        if (!bytes.AsSpan().SequenceEqual(expected))
+            throw new InvalidDataException("Semantic checkpoint differs from the current source projection.");
         Payload payload = JsonSerializer.Deserialize<Payload>(bytes, Options)
             ?? throw new InvalidDataException("Missing semantic checkpoint payload.");
         if (payload.Schema != Schema || payload.Sources is null || payload.Sources.Length != bindings.Length ||

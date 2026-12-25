@@ -753,7 +753,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             {
                 // A canonical, internally consistent schedule problem can still belong
                 // to another root set. Recompose from the admitted projections once.
-                prepared = ArchitectureCheckpointCodec.Reopen(retainedArchitecture, prepared, token, batchSemantic?.Encoding);
+                prepared = ArchitectureCheckpointCodec.Reopen(retainedArchitecture, prepared, token);
             }
             byte[]? architecture = checkpoint?.Architecture;
             if (stageStore is not null)

@@ -600,7 +600,7 @@ public sealed partial class HardwareCompiler
         return scheduling.AnalyzeAsync(roots, token);
     }
 
-    public Task<HardwareSemanticGraph> AnalyzeAsync(ImmutableArray<ScheduleRootSource> roots,
+    public async Task<HardwareSemanticGraph> AnalyzeAsync(ImmutableArray<ScheduleRootSource> roots,
         CompilerStageStore store, string resumeSha256, CancellationToken token = default)
     {
         RequireRoots(roots);
@@ -608,17 +608,18 @@ public sealed partial class HardwareCompiler
         HardwareVariantCompiler.Checkpoint payload = HardwareVariantCompiler.ReadCheckpoint(entry.Graph, entry.Payload);
         if (payload.Semantic is not { Length: > 0 } retained)
             throw new InvalidDataException("Exact resume requires a retained semantic payload. Request fresh analysis explicitly.");
-        HardwareSemanticGraph graph = SemanticCheckpointCodec.Decode(retained, roots, token);
+        HardwareSemanticGraph reprojected = await scheduling.AnalyzeAsync(roots, token).ConfigureAwait(false);
+        HardwareSemanticGraph graph = SemanticCheckpointCodec.Decode(retained, roots, reprojected, token);
         HardwareVariantCompiler.RequirePrefix(HardwareVariantCompiler.SemanticStages(graph), entry.Graph);
         graph.Resume = (store.InstanceIdentity, resumeSha256, entry.Graph, payload);
         token.ThrowIfCancellationRequested();
-        return Task.FromResult(graph);
+        return graph;
     }
 
     /// <summary>Resolve an independently retained BIR key from a previous stage graph.
-    /// No source projection or implicit rebuild on a miss. An invalid or ambiguous
-    /// response is an error. Reuse the returned address as the variant resume pin.</summary>
-    public (HardwareSemanticGraph Graph, string CheckpointSha256)? FindScalarBir(
+    /// A miss does not rebuild. A match is checked against a fresh source projection.
+    /// Reuse the returned address as the variant resume pin.</summary>
+    public async Task<(HardwareSemanticGraph Graph, string CheckpointSha256)?> FindScalarBirAsync(
         ImmutableArray<ScheduleRootSource> roots, CompilerStageStore store, CompilerStageKey bir,
         CancellationToken token = default)
     {
@@ -641,7 +642,8 @@ public sealed partial class HardwareCompiler
         HardwareVariantCompiler.RequirePrefix(semantic, match.Graph);
         if (checkpoint.Semantic is not { Length: > 0 } retained)
             throw new InvalidDataException("Discovered scalar BIR has no semantic checkpoint.");
-        HardwareSemanticGraph recovered = SemanticCheckpointCodec.Decode(retained, roots, token);
+        HardwareSemanticGraph reprojected = await scheduling.AnalyzeAsync(roots, token).ConfigureAwait(false);
+        HardwareSemanticGraph recovered = SemanticCheckpointCodec.Decode(retained, roots, reprojected, token);
         HardwareVariantCompiler.RequirePrefix(HardwareVariantCompiler.SemanticStages(recovered), match.Graph);
         recovered.Resume = (store.InstanceIdentity, match.Address, match.Graph, checkpoint);
         token.ThrowIfCancellationRequested();

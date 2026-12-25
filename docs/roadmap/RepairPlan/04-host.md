@@ -28,3 +28,30 @@ HB retains the delivery task only after `ReadConfirmedCommit` succeeds. Each cal
 ## X2 approved callback completion · BuildConfirmed · 2026-12-25
 
 The approved X2 retained callback now requires confirmed commit and then awaits the existing cached single consumer-delivery outcome before returning. Prior observation routes and wire/bounds remain unchanged. HB Release build on SDK 11.0.101 (`dotnet build CSharpCapture/HardwareBridge.CSharpCapture.csproj -c Release --no-restore -o C:/Users/Yuriy/Desktop/CW-S2/repair-x2-caller-outcome/hb`) exited 0 with 0 errors and 5 warnings. Source and DLL pins plus inventory are in [evidence](</C:/Users/Yuriy/Desktop/CW-S2/repair-x2-caller-outcome/inventory.json>). Studio adapter source still awaits compilation against approved pins and a real caller invocation. Runtime NotRun; this build does not prove consumer acceptance or publication. H2 external `.editorconfig` staging remains pending separately.
+# X2 cleanup outcome preservation — 2026-12-25
+
+HB `37dea556c717784a505d071c0334b58d8eb9e88d` plus local changes: `LocalPublicationScope.Dispose` attempts both predecessor and admission lease cleanup and preserves the first failure if both fail, attaching the second to exception data. This is diagnostic preservation, not proof of durable cleanup. The implementation was recorded after the code change; no wire contract was changed. The retained callback is also bounded by its live token, although cancellation does not stop callback code itself.
+
+Production build: SDK 11.0.101, `dotnet build CSharpCapture/HardwareBridge.CSharpCapture.csproj -c Release --no-restore -o C:\Users\Yuriy\Desktop\CW-S2\repair-x2-retain-lifetime\hb`, exit 0, five platform warnings. Source, project, assets and DLL lengths/SHA are in `C:\Users\Yuriy\Desktop\CW-S2\repair-x2-retain-lifetime\inventory-final.json`. Runtime failure cases, fresh/resume comparison, CAS receipt and recovery remain NotRun. X2 is not Integrated; approved producer/actor, independent selection approval and live predecessor remain required.
+
+# X2 Host-generated staging entry — 2026-12-25
+
+Editor HB. ID `x2-host-generated-staging-entry-20261225-01` v1. HB HEAD `37dea556c717784a505d071c0334b58d8eb9e88d`, Core HEAD `f6135c1948c24f0b5303e5c3e34f0b6ec7a976ed`, Studio HEAD `1b1b075efc9cd47fdb8cc1d21a917f5fea08dd52`. HB LocalMsBuildCompiler and LocalPublicationScope have concurrent local changes. This editor owns LocalProjectHost.cs and this section of 04-host.md.
+
+Contract scope recorded after the small source edit. Approved scalar entry previously rejected the existing HostGeneratedStagedWorkspace sentinel while ordinary publication accepted it. Accept only the same sentinel or an absolute path, preserving claim checks and the independently supplied approval delegate. RunCoreAsync maps the sentinel to the current attempt's capture/scalar-stage.json.design-workspace before forwarding the resolved path and approval callback to PrepareScalarResumeApproval. No schema, bounds, flags, authority or reader changes. Missing independent approval, original claim, policy and producer pins remain refused. Runtime NotRun.
+## X2 Host-generated staging entry · BuildConfirmed · 2026-12-25
+
+`x2-host-generated-staging-entry-20261225-01` v1. SDK 11.0.101, net11.0, RID unset, `EnableBridgeHwirLegacyFixtures=false`. From HardwareBridge: `dotnet build CSharpCapture/HardwareBridge.CSharpCapture.csproj -c Release --no-restore -o C:\Users\Yuriy\Desktop\CW-S2\repair-x2-host-stage-20261225\hb` exited 0, 0 errors, 5 CA1416 warnings. Runtime, tests and restore NotRun. Build confirms compilation only. Approval issuance, resume, CAS and consumer acceptance remain unobserved for this binary.
+
+Post-build inventory (length bytes, SHA-256). Source paths relative to HardwareBridge/CSharpCapture.
+
+| File | Bytes | SHA-256 |
+|---|---:|---|
+| LocalProjectHost.cs | 24734 | 71F2B985DB17889CE23240CF1A082784FF592A02396731711CD1FA1287D01747 |
+| LocalMsBuildCompiler.cs | 152768 | AB1D651E6E0588AF77AD461BF057A9185EE205116ABAF5B452C1E140DEF09DF5 |
+| LocalPublicationScope.cs | 78981 | 9C1D3A3B6A7CDCA35F331384D3917D653AECB3C56BF3E29A029030C570D4D6A3 |
+| HardwareBridge.CSharpCapture.csproj | 1982 | FE2A956D62E9BC58B1C538E73BD296EB5B8A805F476DA57E6E8096A99D0815AF |
+| project.assets.json | 24318 | 79F5AB9215EA3B28987FE97F4221177FA316F0A5E92538BD0365B0770F511BA4 |
+| HardwareBridge.CSharpCapture.dll | 1543680 | 363B3B29414E4B77CA7D252830AAA40BD4B5C533AB20124E80CC0480DF27CE07 |
+
+Assets: `C:\Users\Yuriy\Desktop\HybridCPU Compilers\artifacts\HardwareBridge\BuildCache\obj\HardwareBridge.CSharpCapture\project.assets.json`. DLL: `C:\Users\Yuriy\Desktop\CW-S2\repair-x2-host-stage-20261225\hb\HardwareBridge.CSharpCapture.dll`. Assets location and flags observed via MSBuild property evaluation. Rollback: retain the ordinary route and absolute staging path support, disable approved invocation on missing independent inputs.

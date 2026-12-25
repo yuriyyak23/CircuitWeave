@@ -49,3 +49,11 @@ Raw outcomes and commands are in [the evidence directory](</C:/Users/Yuriy/Deskt
 ## SourceLink v3 followup · BuildConfirmed · 2026-12-25
 
 Core now validates role order, canonical source paths and cross-role collisions before reading content. One response split serves explicit file roles and Roslyn parsing. Declared aggregate size is preflighted and each file read is bounded by its pinned length. V1/v2 reject parsed SourceLink or unmatched embedded inputs. Existing schema, bytes and limits remain. Core Release build succeeded with 898 warnings and 0 errors. Runtime NotRun for this followup. See [build inventory](</C:/Users/Yuriy/Desktop/CW-S2/repair-delivery-20261225/inventory.json>).
+
+### 2026-12-25 · H2 external EditorConfig materializer · BuildConfirmed
+
+Studio `ExternalEditorConfigScopeMaterializerV1.Stage` materializes the independently pinned source/config bytes under a fresh private Windows stage root, preserving drive-relative ancestry and ordered path tuples. Directory handles reject reparse points, files are created exclusively and read back with length/SHA-256 checks, and the stage lease retains the handles. The projected working directory is returned to the Host. Existing bounds and the v1 sidecar are unchanged.
+
+Studio HEAD 1b1b075efc9cd47fdb8cc1d21a917f5fea08dd52; source 9164 bytes SHA-256 98B669BF00844B5C7FBEB93554002B345731875D0B1CCC480523B9BDA2FE9B36. Integration Release `--no-restore` on SDK 11.0.101 portable passed with zero warnings/errors. [Inventory](</C:/Users/Yuriy/Desktop/CW-S2/repair-editorconfig-materialize-20261225-01/inventory.json>) and [Studio handoff](handoff-studio.md) contain the scoped result.
+
+A production Host caller still must provide independent pins and bytes, retain the stage lease and rewrite the ordered compiler arguments with an accepted logical-path contract. Runtime, compiler consumption and path-sensitive equivalence remain NotRun. H2/H3 as a whole remain open.

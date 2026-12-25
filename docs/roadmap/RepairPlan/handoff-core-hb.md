@@ -440,3 +440,24 @@ HB HEAD 46a88e5a2b5f0b790f4d7b0168e5cd3c8015598e with atomic lease handoff delta
 
 2026-12-25 · X2 live approver lease budget · BuildConfirmed
 HB renews the exact predecessor lease before invoking the deployment approver, so the callback can use the bounded remaining Host lifetime beyond the provisional read window. Approval bytes still bind the original predecessor. Release no-restore completed with 0 errors and 5 warnings. Runtime NotRun. Evidence C:/Users/Yuriy/Desktop/CW-S2/repair-x2-approver-lease/inventory.json.
+
+2026-12-25 · X2 retained callback lifetime · HB pre-change
+HB HEAD 37dea556c717784a505d071c0334b58d8eb9e88d. Owner Core/HB LocalMsBuildCompiler.cs. Bound the retained callback wait by the original Host lifetime. After expiry the existing scope is disposed and its capabilities become unavailable. Preserve existing callback API, evidence and U3 authority checks.
+2026-12-25 · X2 retained callback lifetime BuildConfirmed. Host waits for retain only during original lifetime; Release no-restore exit 0, five warnings. Runtime NotRun. Evidence C:/Users/Yuriy/Desktop/CW-S2/repair-x2-retain-lifetime/inventory.json.
+
+2026-12-25 · SEM1/SEM2 semantic-checkpoint/v1 · Core change record
+Core HEAD f6135c1948c24f0b5303e5c3e34f0b6ec7a976ed. Owner sem_current changed Orchestration SemanticCheckpointCodec.cs, HardwareCompiler.cs and HardwareSchedulingStages.cs before this record. AnalyzeAsync(store,resume) and FindScalarBir reproject pinned source and compare canonical checkpoints. Existing snapshot/root/request/toolchain and 64 MiB bounds apply. Same frontend projection is not independent equivalence. Runtime NotRun.
+2026-12-25 · SEM semantic-checkpoint reprojection BuildConfirmed. Core CLI Release no-restore completed with 0 errors, 5943 warnings. Runtime and independent equivalence NotRun. Evidence C:/Users/Yuriy/Desktop/CW-S2/repair-sem-checkpoint-projection/inventory.json.
+
+2026-12-25 · SEM1/SEM2 asynchronous retained projection · BuildConfirmed
+Supersedes the synchronous FindScalarBir portion of the preceding SEM record. Core HEAD f6135c1948c24f0b5303e5c3e34f0b6ec7a976ed with local changes. FindScalarBirAsync now awaits the managed scheduling admission after a retained match; CLI awaits the result. The duplicate direct frontend path was removed. Both resume paths compare the complete canonical checkpoint with a fresh projection before opening stored HWIR. This repeats the same frontend and does not establish independent equivalence.
+Core CLI Release --no-restore SDK 11.0.101, exit 0, 2053 warnings, 0 errors. Exact command, source and binary lengths and hashes, and build log are recorded in [inventory](</C:/Users/Yuriy/Desktop/CW-S2/repair-sem-checkpoint-projection/inventory-async.json>). Runtime and independent equivalence remain NotRun. No tests or restore were run.
+
+2026-12-25 · A1 / architecture-checkpoint/v1 fresh replay encoding · Core pre-change
+Owner sem_current, src/CircuitWeave.Orchestration/ArchitectureCheckpointCodec.cs. Core HEAD f6135c1948c24f0b5303e5c3e34f0b6ec7a976ed with local SEM replay/CLI and other owners’ documentation changes. HardwareVariantCompiler calls Reopen with an optional batch encoding cache keyed by plan reference. Reopen must compare retained bytes against a fresh encoding of the current admitted plan because nested plan collections are mutable. Keep the existing v1 schema, 48 MiB limit, cancellation and batch encoding for normal production writes. No new inputs, flags, wire fields or Studio changes. This checks exact composition identity and provides no independent equivalence evidence.
+
+2026-12-25 · A1 architecture-checkpoint/v1 · Implemented, build pending
+Reopen now re-encodes the current admitted plan before byte comparison. The reference-keyed batch cache remains available for regular writes and is no longer an argument to Reopen. HardwareVariantCompiler has the only production caller and now uses the reduced signature. The 48 MiB limit and cancellation checks remain. No independent equivalence or runtime result is claimed. Shared CLI Release build and final inventory pending.
+
+2026-12-25 · A1 architecture-checkpoint/v1 · BuildConfirmed
+Supersedes the build-pending state above. Core HEAD f6135c1948c24f0b5303e5c3e34f0b6ec7a976ed with local changes. Shared Core CLI Release --no-restore build on SDK 11.0.101 exited 0 with 0 errors and 5403 warnings. Command: dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Release --no-restore -o C:/Users/Yuriy/Desktop/CW-S2/repair-r1-a1-20261225/core. No explicit RID, default EnableBridgeHwirCompat=false. Source, assets, DLL and log lengths and SHA-256 are in [inventory](</C:/Users/Yuriy/Desktop/CW-S2/repair-r1-a1-20261225/inventory.json>). Runtime and independent equivalence remain NotRun. Reopen returns the original admitted plan, so mutation after the check remains outside this verification.
