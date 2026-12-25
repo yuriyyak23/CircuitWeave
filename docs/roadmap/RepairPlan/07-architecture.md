@@ -22,3 +22,9 @@ CW-RP-14. На production channel-bearing HWIR получить исходный
 ## A1–A3 · interim pass journal producer binding · 2026-12-25
 
 The Core change retains an in-process immutable normalized original canonical design snapshot before pass callbacks. The snapshot property is `JsonIgnore` and internal-init only. The existing `cw-int/pass-journal/v1` codec now has `RequireOriginal`, which canonical-roundtrips and checks the retained original digest, plus the existing candidate check and a stable completed-stage message. The currently available supplement remains v1. This is identity binding and candidate validation, not equivalence. Bounds remain the existing codec limits. Runtime execution of this journal publication path is NotRun, as are Studio reader acceptance and publication. See the same-session Core build and inventory in [build-inventory.json](</C:/Users/Yuriy/Desktop/CW-S2/repair-capture-20261225/build-inventory.json>) and the contract diff. Rollback is to leave the existing supplement inactive.
+
+## A1 · architecture-checkpoint/v1 · BuildConfirmed · 2026-12-25
+
+Reopen заново кодирует текущий admitted plan перед сравнением с retained bytes. Batch cache продолжает обслуживать обычную запись и исключён из проверки replay. Возвращается исходный plan, поэтому последующая мутация остаётся вне защиты этой проверки. Схема v1, лимит 48 MiB и cancellation сохранены.
+
+Core CLI Release `--no-restore`, SDK 11.0.101, без RID, `EnableBridgeHwirCompat=false`: exit 0, 0 ошибок, 5403 предупреждения. Build-time HEAD `f6135c1948c24f0b5303e5c3e34f0b6ec7a976ed` с локальными изменениями, HEAD при записи `6313e59d8be88631ef40a9c2087cefa4f1a8423d`. [Inventory](</C:/Users/Yuriy/Desktop/CW-S2/repair-r1-a1-20261225/inventory.json>) содержит source, assets, DLL и log pins. Runtime и независимая equivalence остаются NotRun. Pass-journal publication, Studio acceptance и точная Source→RTL lineage требуют отдельных согласованных inputs и evidence.

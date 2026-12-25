@@ -55,3 +55,22 @@ Post-build inventory (length bytes, SHA-256). Source paths relative to HardwareB
 | HardwareBridge.CSharpCapture.dll | 1543680 | 363B3B29414E4B77CA7D252830AAA40BD4B5C533AB20124E80CC0480DF27CE07 |
 
 Assets: `C:\Users\Yuriy\Desktop\HybridCPU Compilers\artifacts\HardwareBridge\BuildCache\obj\HardwareBridge.CSharpCapture\project.assets.json`. DLL: `C:\Users\Yuriy\Desktop\CW-S2\repair-x2-host-stage-20261225\hb\HardwareBridge.CSharpCapture.dll`. Assets location and flags observed via MSBuild property evaluation. Rollback: retain the ordinary route and absolute staging path support, disable approved invocation on missing independent inputs.
+## Local admitted lease renewal no-op · proposed · 2026-12-25
+
+Editor HB. ID `local-admitted-lease-noop-20261225-01` v1. HB HEAD `cac5c4c68cf426b48ae632655fd2913c24eb97f3`, Core `6313e59d8be88631ef40a9c2087cefa4f1a8423d`, Studio `1698e92b8ce92a1183b4e3cf277bc8620a0dfe41`. HB source `SourceSnapshot/CoreHlsSdkProjectCaptureAdapterV1.cs` clean, SHA E712B89A4283A96C9A9E95702E235971F52CB7BB2CF0D7C464741F67A50550C9. Earlier X2 changes committed at this HEAD. Other workers own their respective changes.
+
+`LocalPublicationScope.RenewStoreLease` calls `RenewLocalLease`; admission already pins `Lease.Until` to the immutable Host deadline. The current call advances the ledger even though it cannot extend that deadline, invalidating other live revisions. Under AuthorityLock, retain exact admission, capture, lease, deadline, head and live scope validation, including the prohibition on renewal after authorization starts. Return the existing deadline without a ledger advance. No wire, bounds, flags or writer changes. The direct caller remains RenewStoreLease. Missing or expired authority remains refused. Runtime NotRun.
+## Local admitted lease renewal no-op · BuildConfirmed · 2026-12-25
+
+`local-admitted-lease-noop-20261225-01` v1. `RenewLocalLease` now validates the exact existing live admission, capture, head and authorization state under AuthorityLock and the scope gate. It returns the existing Host deadline without an authority advance. The lease already equals that deadline. Expired, revoked, stale and post-authorization requests remain refused. No schema or flag change.
+
+From HardwareBridge, SDK 11.0.101, net11.0, RID unset, `EnableBridgeHwirLegacyFixtures=false`: `dotnet build CSharpCapture/HardwareBridge.CSharpCapture.csproj -c Release --no-restore -o C:\Users\Yuriy\Desktop\CircuitWeave-Studio-main\TempEnv\RepairPlan\local-admitted-lease-noop-20261225\hb --nologo` exited 0, 0 errors, 5 CA1416 warnings. No runtime, tests or restore. Live ledger unchanged and refusal behavior remain unobserved.
+
+| File | Bytes | SHA-256 |
+|---|---:|---|
+| SourceSnapshot/CoreHlsSdkProjectCaptureAdapterV1.cs | 418629 | 1C29747E0F5D2FBD23D4D65BB93D831319281FE3E344D7E8AA3831F051150345 |
+| CSharpCapture/HardwareBridge.CSharpCapture.csproj | 1982 | FE2A956D62E9BC58B1C538E73BD296EB5B8A805F476DA57E6E8096A99D0815AF |
+| project.assets.json | 24318 | 79F5AB9215EA3B28987FE97F4221177FA316F0A5E92538BD0365B0770F511BA4 |
+| HardwareBridge.CSharpCapture.dll | 1543168 | 139C50042F37F8062DEDF60ABFE09DF7851046E04B1F065C653719DBC67BD3BF |
+
+Assets: `C:\Users\Yuriy\Desktop\HybridCPU Compilers\artifacts\HardwareBridge\BuildCache\obj\HardwareBridge.CSharpCapture\project.assets.json`. DLL: `C:\Users\Yuriy\Desktop\CircuitWeave-Studio-main\TempEnv\RepairPlan\local-admitted-lease-noop-20261225\hb\HardwareBridge.CSharpCapture.dll`. Rollback: revert this scoped source change if a future contract introduces independently extendible admission deadlines.

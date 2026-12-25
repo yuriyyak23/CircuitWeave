@@ -1,5 +1,7 @@
 # RepairPlan · текущая очередь и координация
 
+Перенос локальных артефактов с Desktop: [таблица новых путей](artifact-relocation-20261225.md). Исторические пути в командах сохраняют исходную конфигурацию запуска и требуют замены префикса для доступа к перемещённым файлам.
+
 Срез чтения: 2026-12-25 04:00–04:05 +03:00. Это наблюдение текущих файлов и доступных сообщений; работа соседних чатов продолжается. Перед исполнением перепроверить HEAD, local changes и последние handoff.
 
 ## Что уже подтверждено и не должно возвращаться в очередь как отсутствующая реализация
@@ -16,11 +18,11 @@
 |---|---|---|
 | H1–H3 | SourceLink/embedded closure для явного одиночного локального SourceLink и ordered embedded files предлагается только в packed Host preparation/compile. `StudioPackedTransitionCandidateV1Reader` в Studio принимает только v2 envelope/request (строки 380 и 496), поэтому callback на v3 остаётся на штатном отказе до согласования и подключения reader. Studio shape: input rows с role `sourceLink/<filename>` и `embeddedFile/<filename>`, embedded является source subset, роли различны, совпадающий путь обязан иметь те же bytes. | HB/Core, request studio-sourcelink-capture-20261224-01 v1; Studio reader owner нужен для v3 shape |
 | P1/P2 | Совместимость Standard/ExtendedLocal/LegacyStrict; exact refusal-v1/v3; packed publication contract и реальное принятие через applied-run/v2 | Core/HB + Studio; независимые Host pins |
-| R1/R2 | Сохранение lease, retained-stage identity, checkpoint lineage, GC/restart/reconciliation; новый packed store admission | Host/Core; не путать архив с admission |
-| X1/X2 | Отдельный Host-owned live X2 handle: approved scalar selection, original input lease, callback lifetime, one outcome, CAS receipt/restart | Host/Core + Studio; build/CLI negotiation недостаточны |
-| U1–U3 | Новая packed публикация, bound bindings/mapping и атомарная смена workspace; сохранить scalar CAS/refusals | Studio + Host; отсутствуют trusted producer inventory и agreed admission material |
+| R1/R2 | R1 проверяет соответствие callback и его результата при сборке локальных копий. Runtime отказа, reader/GC race, restart и packed admission остаются NotRun | Host/Core; не путать архив с admission |
+| X1/X2 | Host реализует проверку approved selection, live lease и deadline, staged workspace sentinel и завершение callback после commit/delivery. Независимое одобрение и live resume/CAS/restart остаются NotRun | Host/Core + Studio; нужен утверждённый SDK и deployment inputs |
+| U1–U3 | U3 связывает recovery с исходной authority и живым lease под AuthorityLock. Claim-bound Studio wrapper существует, текущий caller его не использует. Packed publication и CAS остаются NotRun | Studio + Host; требуются trusted producer inventory, original claim, approved SDK и staged workspace |
 | SEM1/SEM2 | Независимая семантика, snapshot-bound-v2 replay и изменённые semantic pins; runtime UI replay отдельно | Core + Studio; CPU semantics ведёт соседний чат |
-| A1–A3 | Настоящие scheduling/allocation/interfaces для заявленного scope; immutable pass-journal publication и точная Source→RTL lineage | Core producer + Studio; studio-pass-journal-publication-20261225-01 v1 |
+| A1–A3 | A1 Reopen сверяет свежую кодировку admitted plan, обходя batch cache. Pass journal identity binding реализован, публикация и Source→RTL lineage остаются открыты | Core producer + Studio; studio-pass-journal-publication-20261225-01 v1 |
 | V1–V3 | RAM transition v1/v2, common BIR, variants archive и pinned replay; structural/physical candidate отдельно от independent verification | Core + Studio + physical owner |
 | COST1/COST2 | Коррелированные production cohort metrics, p50/p95/CPU/memory/I/O и проверка оптимизаций без ослабления guard | Core/HB; deployment-specific inputs |
 | ST03/05/06/07 | Реальные immutable optimization/simulation/verification/physical receipts с same-attempt pins | Внешний producer и Studio consumer; вкладка не является результатом |
@@ -98,3 +100,13 @@ HB удерживает predecessor lease до проверки scalar-stage rec
 2026-12-25 · HB renews the exact predecessor lease before the X2 live approver callback. BuildConfirmed, runtime NotRun.
 
 2026-12-25 · H2 external EditorConfig materialization · BuildConfirmed. Studio creates a protected fresh stage, preserves ordered source/config path tuples and verifies raw bytes while retaining handles. Runtime and compiler integration remain NotRun. The Host caller and logical-path contract remain open; see [capture](01-capture.md) and [Studio handoff](handoff-studio.md).
+
+## R1/A1/X2/U3 · итог итерации 2026-12-25
+
+Core CLI Release `--no-restore` SDK 11.0.101, без RID, `EnableBridgeHwirCompat=false`, exit 0, 0 ошибок, 5403 предупреждения. Build-time Core HEAD `f6135c1948c24f0b5303e5c3e34f0b6ec7a976ed` с локальными изменениями, HEAD при обновлении очереди `6313e59d8be88631ef40a9c2087cefa4f1a8423d`. [Inventory](</C:/Users/Yuriy/Desktop/CW-S2/repair-r1-a1-20261225/inventory.json>) фиксирует комплект сборки. R1 проверяет callback result; A1 выполняет свежую кодировку при replay. Изменение локальной копии и мутация plan после проверки остаются вне гарантии.
+
+X2 Host-generated staging entry имеет отдельный [HB build](</C:/Users/Yuriy/Desktop/CW-S2/repair-x2-host-stage-20261225>), см. [04](04-host.md). U3 recovery rechecks original authority and live lease, см. [05](05-workspace.md). Новый RunClaimBoundLocalPublicationAsync пока не вызывается текущим Studio caller. Одобренный SDK/SHA, actor, исходный claim, policy/provenance pins и live staged workspace необходимы для исполнения. Runtime, CAS/reconciliation, Studio acceptance и независимая equivalence остаются NotRun для этого комплекта. [Core/HB handoff](handoff-core-hb.md) и [Studio handoff](handoff-studio.md) содержат отдельные границы.
+
+## H2 · External EditorConfig preflight · 2026-12-25
+
+Studio StageAndPlan выполняет preflight до staging, повторно сверяет план после него и не выдаёт compiler authority. Win32 path guards и удержание directory handles реализованы. Host отвечает за cleanup/quarantine. Integration Release `--no-restore` SDK 11.0.101, exit 0, 0 предупреждений/ошибок, [inventory](</C:/Users/Yuriy/Desktop/CW-S2/repair-editorconfig-preflight-20261225-01/inventory.json>). Host integration, runtime и race resistance NotRun. Остались independently pinned complete raw closure, Roslyn response grammar и logical-path contract. См. [capture](01-capture.md) и [Studio handoff](handoff-studio.md).

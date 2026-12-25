@@ -57,3 +57,21 @@ Studio `ExternalEditorConfigScopeMaterializerV1.Stage` materializes the independ
 Studio HEAD 1b1b075efc9cd47fdb8cc1d21a917f5fea08dd52; source 9164 bytes SHA-256 98B669BF00844B5C7FBEB93554002B345731875D0B1CCC480523B9BDA2FE9B36. Integration Release `--no-restore` on SDK 11.0.101 portable passed with zero warnings/errors. [Inventory](</C:/Users/Yuriy/Desktop/CW-S2/repair-editorconfig-materialize-20261225-01/inventory.json>) and [Studio handoff](handoff-studio.md) contain the scoped result.
 
 A production Host caller still must provide independent pins and bytes, retain the stage lease and rewrite the ordered compiler arguments with an accepted logical-path contract. Runtime, compiler consumption and path-sensitive equivalence remain NotRun. H2/H3 as a whole remain open.
+
+## H2 · External EditorConfig preflight · BuildConfirmed · 2026-12-25
+
+Studio StageAndPlan замораживает inventories и проверяет scope material, joins и argv budget до создания stage, затем повторяет проекцию и сверяет материализованный план. API возвращает PlannedArguments и UnverifiedInputs, CanAuthorizeCompilerExecution=false. Win32 validator отклоняет device components и недопустимые символы, directory handles открыты без FILE_SHARE_DELETE. Host отвечает за cleanup/quarantine после успеха и частичного отказа, удерживая lease во время использования. Disposal освобождает handles.
+
+Studio Integration Release `--no-restore` `-p:RuntimeIdentifier=`, SDK 11.0.101 portable, exit 0, 0 предупреждений и ошибок. [Inventory](</C:/Users/Yuriy/Desktop/CW-S2/repair-editorconfig-preflight-20261225-01/inventory.json>) фиксирует source и DLL pins. Runtime, Host integration и rename/race resistance остаются NotRun. Для исполнения нужны полный independently pinned raw closure, проверка незастейдженных inputs, согласованная Roslyn response grammar и logical-path contract. Планирование принимает лишь unquoted whitespace-separated tokens и отказывает при quotes, comments, nested response и ambiguous whitespace. См. [Studio handoff](handoff-studio.md).
+
+### 2026-12-25 · studio-external-editorconfig-raw-closure-20261225-01 v1 · contract registration
+
+Owner h2_current, Studio Integration new ExternalEditorConfigRawClosureV1.cs. Studio HEAD at start 1698e92b8ce92a1183b4e3cf277bc8620a0dfe41; reader, materializer and projection had local changes from the preceding scope. Contract proposed to the parent before source editing. Input is the independent ordered full Csc inventory with ordinal, kind, absolute path, raw length/SHA-256 and immutable bytes, joined to source/config scope pins and embedded-source bytes. Bounds are 512 inputs, 64 MiB per file, 256 MiB aggregate, with existing stricter config/response bounds retained. StageAndPlan verifies the closure before invoking the existing projection and stage. The Host must supply independent pins and bytes; nonstaged paths are not held, and execution authority and Roslyn/path equivalence remain unavailable. Planning only.
+
+### 2026-12-25 · studio-external-editorconfig-raw-closure-20261225-01 v1 · BuildConfirmed
+
+ExternalEditorConfigRawClosureV1.StageAndPlan validates every independently supplied ordered raw input against its length and SHA-256 before invoking the existing projection and materializer. Source/config scope pins join by ordinal, kind, path, length and digest. Embedded inputs must match the captured source bytes. The returned planning lease retains immutable in-memory inputs; nonstaged compiler paths remain unheld. CanAuthorizeCompilerExecution is false. The Host owns stage cleanup or quarantine after success and partial failure.
+
+Studio HEAD 1698e92b8ce92a1183b4e3cf277bc8620a0dfe41. Integration Release --no-restore on SDK 11.0.101 portable passed with zero warnings/errors. Output and inventory are in [Studio TempEnv](</C:/Users/Yuriy/Desktop/CircuitWeave-Studio-main/TempEnv/RepairPlan/editorconfig-raw-closure-20261225-01/inventory.json>). Exact command and source/DLL pins are recorded there.
+
+Runtime, actual compiler consumption, Roslyn grammar and logical-path equivalence remain NotRun. The Host must supply trusted independent raw inputs and separately establish execution authority and file closure at use time. No tests, restore, CPU or WinUI.
