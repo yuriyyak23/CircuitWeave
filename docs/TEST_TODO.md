@@ -2336,3 +2336,12 @@ H2/H3: CaptureAssetGrowthChecks checks exact, excess and truncated reads through
 Capture and scalar subagents extended tests. The main agent added the BIR mutation assertion and connected the capture selector. R1/R2 and live X2/U3 still require the original approved Host scope and retained capture. Core/HB integration owns these inputs. WinUI excluded.
 
 2026-12-25 · Source and RAM replay · NotRun. Compare UTF-8 BOM and parsed checksum with the real compiler, verify non-UTF8 refusal, replay same pinned snapshot-v2 straight-line and cyclic boundaries, and check altered closure and interface refusals.
+2026-12-25 · X2 lease deadline · NotRun. Observe expiry during resumed Core execution and confirm job drain and absence of admission or CAS.
+2026-12-25 · X2 predecessor lease capped at Host deadline · NotRun. Confirm equal expiry preserves authority revision and resumed execution remains bounded by that expiry.
+2026-12-25 · X2 approval deadline · NotRun. Observe callback cancellation and no resume, admission or CAS when the predecessor lease expires before the Host deadline.
+2026-12-25 · X2 retained receipt extent · NotRun. Observe cancellation during receipt read and refuse a length change before decode or store admission.
+2026-12-25 · H2 generator input budget · NotRun. Capture inputs at the aggregate bound and refuse the next oversized input before allocating its payload.
+2026-12-25 · U3 original scope binding · NotRun. Confirm refusal before promotion when the pending receipt does not match the live admission or authorization.
+2026-12-25 · U3 scope change during recovery · NotRun. Verify that scope expiry, cancellation or a changed admission during staged-byte verification prevents live recovery promotion and delivery.
+2026-12-25 · U3 recovered lease row · NotRun. Observe live recovery refusal with absent, different or expired proposed lease, then verify historical restart receipt handling.
+2026-12-25 · X2 paired admitted evidence · NotRun. Verify wrong independent pin, lease expiry and revision changes during paired read.

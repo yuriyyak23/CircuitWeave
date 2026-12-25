@@ -71,3 +71,11 @@ HB удерживает predecessor lease до проверки scalar-stage rec
 2026-12-25 · Approved X2 selection is now readable under live admitted scope and verified before authorization. HB BuildConfirmed. External caller integration and runtime remain NotRun.
 
 2026-12-25 · H2 exact source byte checksums and SEM snapshot-v2 source reprojection reached BuildConfirmed. Runtime NotRun.
+2026-12-25 · X2 reuses an exact live predecessor lease already ending at the Host deadline. HB BuildConfirmed. Runtime NotRun.
+2026-12-25 · X2 approval callback and pin read are bounded by the active predecessor lease. BuildConfirmed, runtime NotRun.
+2026-12-25 · X2 checks exact retained receipt extent and Host lifetime before decode. HB BuildConfirmed. Runtime NotRun.
+2026-12-25 · H2 enforces generator-input aggregate cap before reading each file. Core BuildConfirmed, runtime NotRun. External analyzerconfig remains pending the agreed path and scope contract in handoff.
+2026-12-25 · U3 compares recovery pins with original live admission before prepared-ledger promotion. BuildConfirmed, runtime NotRun.
+2026-12-25 · U3 rechecks the live scope and original authorization under AuthorityLock before recovery promotion. BuildConfirmed, runtime NotRun.
+2026-12-25 · U3 validates the recovered ledger active lease before live promotion. BuildConfirmed, runtime NotRun.
+2026-12-25 · X2 paired stage and approved selection read is available under one live revision. HB BuildConfirmed, runtime NotRun.

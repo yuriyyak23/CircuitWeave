@@ -2642,12 +2642,15 @@ public static class CSharpHlsProjectCaptureV1
             if (!SafeRelative(relative) || !relativePaths.Add(relative))
                 throw new InvalidDataException("Captured " + sandboxCategory + " input path is unsafe or duplicated: " + relative);
             FileInfo info = new(fullPath);
-            if (!info.Exists || info.Length > maxFileBytes)
-                throw new InvalidDataException("Captured " + sandboxCategory + " input is missing or oversized: " + relative);
-            byte[] bytes = ReadCaptureFile(fullPath, info.Length, allowEmpty: true);
-            totalBytes += bytes.Length;
-            if (bytes.Length != info.Length || totalBytes > maxTotalBytes)
-                throw new InvalidDataException("Captured " + sandboxCategory + " input changed or exceeds its aggregate byte limit: " + relative);
+            if (!info.Exists)
+                throw new InvalidDataException("Captured " + sandboxCategory + " input is missing: " + relative);
+            long length = info.Length;
+            if (length > maxFileBytes || length > maxTotalBytes - totalBytes)
+                throw new InvalidDataException("Captured " + sandboxCategory + " input exceeds its byte limit: " + relative);
+            byte[] bytes = ReadCaptureFile(fullPath, length, allowEmpty: true);
+            if (bytes.LongLength != length)
+                throw new InvalidDataException("Captured " + sandboxCategory + " input changed length: " + relative);
+            totalBytes += length;
             string snapshotPath = sandboxCategory + "/" + relative;
             captured.Add(new(snapshotPath, Sha(bytes), Convert.ToBase64String(bytes)));
         }

@@ -311,3 +311,62 @@ Local request replay gives Roslyn validated original UTF-8 bytes and the parsed 
 
 2026-12-25 · local-approved-scalar-resume-20261225-01 v1 · HB execution guard
 HB HEAD 69fa167794a1324bab2e787b661225bb342d6ca9 with prior LocalPublicationScope delta. Core HEAD d5ae26fd7595c2e5393587200f7b719e07524da0. Root owns LocalMsBuildCompiler.cs. Reject missing prepared input or unavailable approved predecessor before going into the fresh scalar branch. Existing approved path requires an exact selection and a live predecessor lease. Legacy explicit policy fallback remains intact.
+
+2026-12-25 · local-approved-scalar-resume-20261225-01 v1 · HB execution guard BuildConfirmed
+Approved resume refuses absent prepared input or unavailable approved predecessor before reaching fresh scalar compilation. HB HEAD 1e5c2cbda542630d793d9c1603907933333d1e40 built Release without restore using SDK 11.0.101. Exit 0, five warnings. Runtime NotRun. Studio ToolProviders has no call to the opt-in HB entry. Evidence C:/Users/Yuriy/Desktop/CW-S2/repair-resume-fail-closed/inventory.json.
+
+2026-12-25 · X2 predecessor lease execution deadline · HB pre-change
+HB HEAD 1e5c2cbda542630d793d9c1603907933333d1e40, Core HEAD 5b6a8efc5f2b789a1d7f4c14f6f1ec52f3cff0df. Owner Core/HB. LocalMsBuildCompiler.cs bounds resume-local-scalar process execution and drains the job on expiry of the already renewed predecessor lease. Existing staged receipt, selection and wire bounds remain. Studio ToolProviders owner can connect CSharpHlsProducerHost.LocalPublication.cs to LocalProjectHost.RunApprovedScalarResumeForPublicationAsync using a deployment-owned ScalarResumeSelectionApprover. Existing authorization and BindLocalPublicationConsumer remain the consumer contract. Deployment pins and independent approval required.
+
+2026-12-25 · X2 predecessor lease execution deadline · BuildConfirmed
+The resumed Core process and output drain observe the renewed predecessor read lease deadline in addition to the Host lifetime. Existing Job cleanup handles cancellation. HB Release no-restore succeeded with 0 errors and 5 warnings. Runtime NotRun. Evidence C:/Users/Yuriy/Desktop/CW-S2/repair-x2-lease-deadline/inventory.json.
+
+2026-12-25 · X2 predecessor lease at Host deadline · HB pre-change
+HB HEAD 1e5c2cbda542630d793d9c1603907933333d1e40 with prior LocalMsBuildCompiler deadline delta. Core HEAD 5b6a8efc5f2b789a1d7f4c14f6f1ec52f3cff0df. Owner Core/HB. Direct caller LocalPublicationScope.RenewPredecessorReadLease. A current predecessor lease already ending at the Host deadline needs readback validation only. Keep the existing identity, capture, lease deadline and current authority checks. Existing schema, bounds and flags apply. Approved deployment and runtime caller remain pending.
+
+2026-12-25 · X2 predecessor lease at Host deadline · BuildConfirmed
+RenewPredecessorReadLease returns the existing expiry when the exact still-live lease already reaches the Host deadline. It rechecks authority and scope before returning and leaves the ledger revision intact. Shorter proposed deadlines still refuse. HB Release no-restore succeeded with 0 errors and 5 warnings. Runtime NotRun. Evidence C:/Users/Yuriy/Desktop/CW-S2/repair-x2-deadline-reuse/inventory.json.
+
+2026-12-25 · X2 approval deadline · HB pre-change
+HB HEAD 1e5c2cbda542630d793d9c1603907933333d1e40 with existing reader deadline and renewal deltas. Root owns LocalMsBuildCompiler.cs. Bound the approval callback and returned file read by the current predecessor read lease, which expires no later than the Host. Same selection wire, byte bound and authority. Studio caller still needs owner integration.
+
+2026-12-25 · X2 approval deadline · BuildConfirmed
+ScalarResumeSelectionApprover receives the active predecessor lease expiry instead of the later Host deadline. Waiting and reading the approved pin use a linked token limited by that lease. HB refuses approval when the lease expires during the callback or read. Studio HEAD 359a0c1eb1d8d11ff2c4c1b493a64cf0e60682f7 ToolProviders has no call to the opt-in HB entry. Release no-restore passed with 0 errors and 5 warnings. Runtime NotRun. Evidence C:/Users/Yuriy/Desktop/CW-S2/repair-x2-approval-deadline/inventory.json.
+
+2026-12-25 · X2 retained receipt extent · HB pre-change
+HB HEAD 1e5c2cbda542630d793d9c1603907933333d1e40 with working delivery deadline and predecessor renewal changes. LocalMsBuildCompiler.cs is owned by Core/HB. Before interpreting the prepared scalar input, snapshot request or scalar result, pin one file length and verify exact EOF after a Host-cancellable read. Existing schema, sizes and invocation/attempt checks apply.
+
+2026-12-25 · X2 retained receipt extent · BuildConfirmed
+Prepared scalar inputs, snapshot request and retained scalar receipt now have a fixed length checked before allocation and EOF/length checked before JSON decoding. Host cancellation and deadline are checked between read blocks. Release no-restore succeeded with 0 errors and 5 warnings. Runtime NotRun. Evidence C:/Users/Yuriy/Desktop/CW-S2/repair-x2-retained-receipt/inventory.json.
+
+2026-12-25 · H2 generator input budget · Core pre-change
+Core HEAD 5b6a8efc5f2b789a1d7f4c14f6f1ec52f3cff0df, HB HEAD 415859b6f994a0d8a1a18cb00d2a04c69d8008fd. Core owns CSharpHlsProjectCaptureV1.cs. CaptureGeneratorFiles applies the existing aggregate cap before reading each file and compares with one measured length. Wire and limits stay the same.
+
+2026-12-25 · H2 generator input budget · BuildConfirmed
+Additional, embedded and analyzer-config capture checks the remaining aggregate byte budget before each read, and verifies the single measured file length. Core Release no-restore completed with 0 errors and 5943 warnings on SDK 11.0.101. Runtime NotRun. Evidence C:/Users/Yuriy/Desktop/CW-S2/repair-h2-generator-budget/inventory.json.
+
+External analyzer config followup for studio-sourcelink-capture-20261224-01 v1. CaptureGeneratorFiles currently refuses evaluated paths outside projectRoot. Preserve that refusal pending Studio reader agreement. The proposed next contract must pin ordered MSBuild EditorConfigFiles, physical discovery ancestry including absent files, raw bytes and digests before and after staging, collision-free logical paths, and no reparse traversal. Mapping must preserve editorconfig directory scope and globalconfig behavior. Existing Core limits are 256 configs and 4 MiB per file and in aggregate. The exact external graph and agreed path mapping are pending from HB/Core and Studio owners.
+
+2026-12-25 · U3 original scope recovery binding · HB pre-change
+HB HEAD 415859b6f994a0d8a1a18cb00d2a04c69d8008fd, Core HEAD 5b6a8efc5f2b789a1d7f4c14f6f1ec52f3cff0df. Owner Core/HB. LocalPublicationScope.ReconcileAndDeliverAuthorizedPublicationAsync validates the proposed receipt against original Host authorization and admission before invoking recovery. Existing wire, limits and flags apply. Runtime approved caller remains pending.
+
+2026-12-25 · U3 original scope recovery binding · BuildConfirmed
+Live recovery compares project, invocation, attempt, claim, intent, lease, deadline, capture, predecessor and both manifests with original admission/authorization before store readback or promotion. HB Release no-restore completed with 0 errors and 5 warnings. Runtime NotRun. Evidence C:/Users/Yuriy/Desktop/CW-S2/repair-u3-original-binding/inventory.json.
+
+2026-12-25 · U3 live scope validation under authority lock · HB pre-change
+HB HEAD 415859b6f994a0d8a1a18cb00d2a04c69d8008fd with prior LocalPublicationScope delta. Root owns LocalPublicationScope, CoreHlsCaptureEngineV1 and CoreHlsSdkProjectCaptureAdapterV1. Recheck original live scope after opening and verifying pinned inputs and before ledger promotion. Restart reader retains receipt-only behavior. No schema, limits or flags change.
+
+2026-12-25 · U3 live scope validation under authority lock · BuildConfirmed
+The store rechecks the live Host binding, original admission and authorization after blob and staged inventory verification under AuthorityLock, before prepared-ledger promotion and again during receipt verification. HB Release no-restore completed with 0 errors and 5 warnings. Runtime NotRun. Evidence C:/Users/Yuriy/Desktop/CW-S2/repair-u3-live-promotion/inventory.json.
+
+2026-12-25 · U3 recovered lease row · HB pre-change
+HB HEAD 415859b6f994a0d8a1a18cb00d2a04c69d8008fd with live scope validation deltas. Root owns SourceSnapshot/CoreHlsSdkProjectCaptureAdapterV1.cs. Before live promotion verify the exact active attempt lease in the recovered ledger itself. Restart receipt-only preserves historical recovery. No wire or bound changes.
+
+2026-12-25 · U3 recovered lease row · BuildConfirmed
+Live recovery requires the exact still-active lease row from the recovered proposal under AuthorityLock, before prepared-ledger promotion. The historical restart receipt path does not require resurrecting a lease. HB Release no-restore completed with 0 errors and 5 warnings. Runtime NotRun. Evidence C:/Users/Yuriy/Desktop/CW-S2/repair-u3-recovered-lease/inventory.json.
+
+2026-12-25 · X2 paired admitted evidence · HB pre-change
+HB HEAD 415859b6f994a0d8a1a18cb00d2a04c69d8008fd with U3 recovery deltas. Root owns LocalPublicationScope.cs. Retained callback can read stage and independently pinned approval under one lease and revision. Existing 65536 and 4096 byte limits and wire schemas apply. Studio owner may consume this API at the existing retained callback.
+
+2026-12-25 · X2 paired admitted evidence · BuildConfirmed
+ReadAdmittedScalarResumeAsync takes the independent approval SHA and returns the admission, scalar stage and approved selection from one live lease and revision. It refuses approval pin mismatch and verifies authority after reading both documents. HB Release no-restore completed with 0 errors and 5 warnings. Studio caller and runtime NotRun. Evidence C:/Users/Yuriy/Desktop/CW-S2/repair-x2-paired-admission/inventory.json.
