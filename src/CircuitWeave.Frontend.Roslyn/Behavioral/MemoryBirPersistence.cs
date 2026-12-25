@@ -20,6 +20,8 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
     private sealed record GroupedEnvelope(string Schema, KeyValuePair<int, int>[] Backings, MemoryBirEnvelope Input);
     private sealed record SnapshotEnvelope(string Schema, string SemanticSnapshotSha256, JsonElement Input,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? FrontendInputsSha256 = null);
+    private sealed record SnapshotWriteEnvelope(string Schema, string SemanticSnapshotSha256, object Input,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? FrontendInputsSha256);
     private const int MemoryBirMaximumBytes = 8 * 1024 * 1024;
     private sealed record MemoryBirEnvelope(string Schema, byte[] Boundary, HwSourceOrigin Origin,
         string[] OrderedInputPorts, int? MaximumEnabledEdges, string? CanonicalHwirDigest);
@@ -55,7 +57,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
         byte[] bytes = EncodeMemoryBir(new MemoryBirEnvelope(
             request.MemoryAliasing == HardwareMemoryAliasing.AllSameStorage ? SharedMemoryBirSchema : MemoryBirSchemaV2,
             encodedBoundary, captured.Origin,
-            captured.OrderedInputPorts, captured.MaximumEnabledEdges, null), request);
+            captured.OrderedInputPorts, captured.MaximumEnabledEdges, null), request, token);
         return new(new(true, null, validation.Diagnostics), bytes)
             { BirSha256 = HashBoundary(encodedBoundary, token) };
     }
@@ -113,19 +115,62 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
             maximum, token);
     }
 
-    private byte[] EncodeMemoryBir(MemoryBirEnvelope envelope, HardwareMemoryBirRequest request)
+    private byte[] EncodeMemoryBir(MemoryBirEnvelope envelope, HardwareMemoryBirRequest request, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         object input = request.MemoryBackings is { } groups
             ? new GroupedEnvelope(GroupSchema, [.. groups], envelope) : envelope;
-        byte[] bytes = request.SemanticSnapshotSha256 is { } snapshot
-            ? JsonSerializer.SerializeToUtf8Bytes(new SnapshotEnvelope(
-                request.RequireFrontendInputPin ? SnapshotSchemaV2 : SnapshotSchema, snapshot,
-                JsonSerializer.SerializeToElement(input, MemoryBirWire),
-                request.RequireFrontendInputPin ? inputs.ComputeInputsDigest(request.Toolchain) : null), MemoryBirWire)
-            : JsonSerializer.SerializeToUtf8Bytes(input, MemoryBirWire);
-        if (bytes.Length > MemoryBirMaximumBytes)
-            throw new InvalidDataException("Memory materialization checkpoint exceeds its byte budget.");
-        return bytes;
+        object payload = request.SemanticSnapshotSha256 is { } snapshot
+            ? new SnapshotWriteEnvelope(request.RequireFrontendInputPin ? SnapshotSchemaV2 : SnapshotSchema,
+                snapshot, input, request.RequireFrontendInputPin ? inputs.ComputeInputsDigest(request.Toolchain) : null)
+            : input;
+        token.ThrowIfCancellationRequested();
+        using MemoryBirOutput output = new(token);
+        JsonSerializer.Serialize(output, payload, MemoryBirWire);
+        token.ThrowIfCancellationRequested();
+        return output.ToArray();
+    }
+
+    // Bound the encoded envelope before growing its output buffer. Serializer
+    // working memory and the existing typed boundary are outside this bound.
+    private sealed class MemoryBirOutput(CancellationToken token) : Stream
+    {
+        private readonly MemoryStream buffer = new();
+
+        internal byte[] ToArray() => buffer.ToArray();
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush() => token.ThrowIfCancellationRequested();
+        public override int Read(byte[] data, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] data, int offset, int count) => Write(data.AsSpan(offset, count));
+
+        public override void Write(ReadOnlySpan<byte> data)
+        {
+            token.ThrowIfCancellationRequested();
+            long required = buffer.Length + data.Length;
+            if (required > MemoryBirMaximumBytes)
+                throw new InvalidDataException("Memory materialization checkpoint exceeds its byte budget.");
+            if (required > buffer.Capacity)
+                buffer.Capacity = (int)Math.Min(MemoryBirMaximumBytes,
+                    Math.Max(required, Math.Max(256L, 2L * buffer.Capacity)));
+            buffer.Write(data);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) buffer.Dispose();
+            base.Dispose(disposing);
+        }
     }
 
     private static bool IsSnapshotPin(string? digest) =>

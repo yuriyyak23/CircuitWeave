@@ -46,3 +46,15 @@ Editor sem_current. Core HEAD 49486cb19de3f6bef5b3d384505da91d0b384ddf. Target s
 MemoryBoundaryCheckpointCodec bounds output writes at the existing 16 MiB limit and checks cancellation during writes. Encode and Decode canonical reserialization share the bounded path. JSON options, schema versions, collection bounds and source checks remain unchanged. The limit covers output buffering only; the typed DTO and serializer working memory remain outside it.
 
 Frontend.Roslyn Release --no-restore, SDK 11.0.101, net11.0, RID unset, exit 0, 0 errors, 3006 warnings. The nine-project production reference graph was evaluated with existing assets; no excluded projects. [Inventory](</C:/Users/Yuriy/Desktop/CircuitWeave-Studio-main/TempEnv/RepairPlan/repair-typed-bir-bounded-output/inventory.json>) records source, project/assets, DLL and log hashes. Runtime, byte-for-byte compatibility and cancellation behavior remain NotRun. Direct callers include MemoryBirPersistence, RoslynBoundedRamMaterializer, BoundedRoslynHardwareFrontend and RoslynAdmission.
+
+## SEM1/SEM2 · bounded memory envelope output · pre-change · 2026-12-25
+
+Editor sem_current. Core HEAD 250a293dc7be20419360eb50af10869794cab434. Target src/CircuitWeave.Frontend.Roslyn/Behavioral/MemoryBirPersistence.cs is clean; concurrent docs are owned separately. ExtractMemoryBir calls EncodeMemoryBir, which constructs an intermediate JsonElement and serializes the whole envelope before checking the existing 8 MiB limit. A typed BIR can itself be up to 16 MiB.
+
+Write the existing ordered JSON envelope directly to a bounded output stream, checking cancellation during writes. Preserve the snapshot and grouped schema names, property order, null handling, JSON options and all reader checks. No new limit or wire field. Serializer working buffers and the original typed BIR remain outside the output bound. Byte compatibility, cancellation and runtime remain NotRun.
+
+## SEM1/SEM2 · bounded memory envelope output · BuildConfirmed · 2026-12-25
+
+ExtractMemoryBir now writes the snapshot/group envelope directly to a bounded 8 MiB output stream, with cancellation checks on writes. It avoids the intermediate JsonElement. The write-only snapshot record retains the existing property order, null handling, schema names and JSON options. Readers and existing pins remain unchanged. Exact byte compatibility has not been executed. Serializer working buffers and the original typed BIR remain outside the output bound.
+
+Frontend.Roslyn Release --no-restore, SDK 11.0.101, net11.0, RID unset, exit 0, 0 errors and 3006 warnings. The nine-project production graph and its existing assets were evaluated. [Inventory](</C:/Users/Yuriy/Desktop/CircuitWeave-Studio-main/TempEnv/RepairPlan/repair-memory-envelope-bounded-output/inventory.json>) records graph, source, DLL and log hashes. Runtime, byte-for-byte compatibility and cancellation remain NotRun.

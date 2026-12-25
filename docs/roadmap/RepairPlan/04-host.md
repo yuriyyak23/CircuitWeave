@@ -112,3 +112,23 @@ From HardwareBridge, SDK 11.0.101, net11.0, RID unset, `EnableBridgeHwirLegacyFi
 | HardwareBridge.CSharpCapture.dll | 1543680 | 8344CDAC0A90B1255A37C36307427C1FB1BDA7966C36F514D48FED74B63402F2 |
 
 Assets: `C:\Users\Yuriy\Desktop\HybridCPU Compilers\artifacts\HardwareBridge\BuildCache\obj\HardwareBridge.CSharpCapture\project.assets.json`. DLL: `C:\Users\Yuriy\Desktop\CircuitWeave-Studio-main\TempEnv\RepairPlan\local-admission-orphan-sweep-20261225\hb\HardwareBridge.CSharpCapture.dll`.
+## Local readback length confirmation · proposed · 2026-12-25
+
+Editor HB. ID `local-readback-length-confirmation-20261225-01` v1. HB HEAD `c91aed8d2610457c394840b5e2dea79e6973829a`, Core `250a293dc7be20419360eb50af10869794cab434`, Studio `36bd3b9e54bd5a98952a2ed5aa2ca1ad3244fabe`. Owned `SourceSnapshot/CoreHlsSdkProjectCaptureAdapterV1.cs` SHA E4706ECA078EB22F5BEA3F781CAB6BC1500C95521851209E4BBA10F9292BAA9D. Previous lifecycle changes are in HEAD.
+
+The Local capture and predecessor BIR readbacks check file length before reading and hash the expected prefix, but lack the final length/EOF check already used by admission. Recheck both immediately after the bounded read, before accepting SHA. Preserve existing lease/head validation, bounds and typed refusals. No wire or authority change. Runtime NotRun.
+## Local readback length confirmation · BuildConfirmed · 2026-12-25
+
+`local-readback-length-confirmation-20261225-01` v1. Both Local capture copy and predecessor BIR extraction now confirm the file length and EOF after bounded reading, before accepting the SHA. These checks complement the existing pinned handles and live authority checks. They do not prove an immutable filesystem against subsequent changes.
+
+From HardwareBridge, SDK 11.0.101, net11.0, RID unset, `EnableBridgeHwirLegacyFixtures=false`: `dotnet build CSharpCapture/HardwareBridge.CSharpCapture.csproj -c Release --no-restore -o C:\Users\Yuriy\Desktop\CircuitWeave-Studio-main\TempEnv\RepairPlan\local-readback-length-confirmation-20261225\hb --nologo` exited 0, 0 errors, 5 CA1416 warnings. Runtime, tests and restore NotRun.
+
+| File | Bytes | SHA-256 |
+|---|---:|---|
+| SourceSnapshot/CoreHlsSdkProjectCaptureAdapterV1.cs | 419205 | EE50145FDC833D184F0ACA1119B09F44B6CB203962DD28E432EC7169AB768954 |
+| CSharpCapture/HardwareBridge.CSharpCapture.csproj | 1982 | FE2A956D62E9BC58B1C538E73BD296EB5B8A805F476DA57E6E8096A99D0815AF |
+| project.assets.json | 24318 | 79F5AB9215EA3B28987FE97F4221177FA316F0A5E92538BD0365B0770F511BA4 |
+| HardwareBridge.CSharpCapture.dll | 1543680 | 91FC9E8C9CAC2174C31406CDD2D87DF8D56F35EF749012C6D6430D6D547883E8 |
+
+Assets: `C:\Users\Yuriy\Desktop\HybridCPU Compilers\artifacts\HardwareBridge\BuildCache\obj\HardwareBridge.CSharpCapture\project.assets.json`. DLL: `C:\Users\Yuriy\Desktop\CircuitWeave-Studio-main\TempEnv\RepairPlan\local-readback-length-confirmation-20261225\hb\HardwareBridge.CSharpCapture.dll`.
+X2 retained callback has the same quiescence requirement: `LocalMsBuildCompiler` awaits the original retained task to completion after signaling the live token rather than detaching it via `WaitAsync`. The callback can delay termination if it ignores cancellation. Direct caller RunForPublicationAsync; no wire change. This supersedes the earlier bounded-wait-only statement.

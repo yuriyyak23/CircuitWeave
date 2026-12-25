@@ -15,6 +15,12 @@ CW-RP-14. На production channel-bearing HWIR получить исходный
 
 ## Актуальность и оставшаяся работа
 
+### A1 · отмена проверки расписания · до изменения
+
+Core HEAD `250a293dc7be20419360eb50af10869794cab434`. Владелец Core/HB. Файлы `FixedPipelinePlan.cs` и `HardwareVariantCompiler.cs` без локальных изменений. Проверка `ValidateSchedule` вызывает verifier без токена, хотя оба прямых вызывающих располагают токеном. Нужно передать его в существующий overload `ScheduleCertificateVerifier.Verify` при построении и предварительной проверке batch. Проверки расписания, схема и pins сохраняются. Runtime отмены остаётся `NotRun`.
+
+Оба вызывающих передают токен в `ValidateSchedule`, далее в verifier. Отмена продолжает распространяться как `OperationCanceledException`, существующая обработка ошибок расписания не менялась. Runtime отмены остаётся `NotRun`. Сборка ожидает общей проверки.
+
 ### A1 · architecture-checkpoint/v1 · проверка записи в batch · до изменения
 
 Core HEAD `c32cf27e0be5df39c731176526775daa924044d2`. Владелец Core/HB. Файлы `ArchitectureCheckpointCodec.cs` и точечный вызов в `HardwareVariantCompiler.cs`. Прямой вызов `BatchEncoding.EncodeArchitecture` возвращает байты по ссылочной идентичности плана. Вложенные `IReadOnlyList` и `IReadOnlyDictionary` не гарантируют неизменность исходных коллекций. Требуется кодировать текущий admitted plan перед записью checkpoint, сохранив схему v1, лимит 48 MiB, pins и отмену. Повторное кодирование увеличит стоимость batch; измерения отсутствуют.

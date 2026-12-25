@@ -556,7 +556,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             if (request.StopAfter == CompilerStep.Bir) continue;
             PreparedHardwareSchedule prepared = await graph.PrepareAsync(scheduling, request.Constraints, bir, token, semantic.Prepared).ConfigureAwait(false);
             if (request.Certificate is { } supplied)
-                FixedPipelinePlan.ValidateSchedule(prepared.Problem, supplied);
+                FixedPipelinePlan.ValidateSchedule(prepared.Problem, supplied, token);
         }
         // One batch owns the immutable semantic payload. Each variant still admits
         // its own constraints, verifies certificates and retains its own stage pins.

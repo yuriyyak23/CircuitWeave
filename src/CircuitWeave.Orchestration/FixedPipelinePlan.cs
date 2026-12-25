@@ -185,9 +185,9 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
             [.. Outputs.Select(o => o.Value)]) { Certificate = certificate };
     }
 
-    internal static void ValidateSchedule(ScheduleProblemInput problem, ScheduleCertificate certificate)
+    internal static void ValidateSchedule(ScheduleProblemInput problem, ScheduleCertificate certificate, CancellationToken token)
     {
-        ScheduleCertificateCheck check = ScheduleCertificateVerifier.Verify(problem, certificate);
+        ScheduleCertificateCheck check = ScheduleCertificateVerifier.Verify(problem, certificate, token);
         if (!check.Feasible) throw new InvalidDataException(check.Refusal);
         if (problem.InitiationInterval is not (null or 1) || problem.Dependences.Any(edge => edge.IterationDistance != 0))
             throw new InvalidDataException("Fixed lowering cannot implement periodic feedback or a non-unit II.");
@@ -203,7 +203,7 @@ public sealed record FixedPipelinePlan(string ProblemDigest, int LatencyCycles,
         ScheduleProblemInput problem, ScheduleCertificate certificate, HwSequentialClockIntent clock,
         HashSet<string> names, CancellationToken token, IReadOnlyDictionary<string,string>? outputResets = null, bool dedicatedForwarding = false)
     {
-        ValidateSchedule(problem, certificate);
+        ValidateSchedule(problem, certificate, token);
         Dictionary<string, int> starts = certificate.Assignments.ToDictionary(a => a.OperationId, a => a.StartCycle, StringComparer.Ordinal);
         // Model registered result latency by explicit forwarding after a single-cycle
         // combinational implementation. This never relaxes the clock period check.
