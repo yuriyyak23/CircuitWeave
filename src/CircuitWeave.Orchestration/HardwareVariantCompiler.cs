@@ -776,7 +776,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             if (request.StopAfter == CompilerStep.Architecture)
                 return Partial(roots: prepared.Roots, units: prepared.ConditionalUnits);
             CompilerStageKey bir = stages.Keys.Single(k => k.Step == CompilerStep.Bir);
-            string problemDigest = prepared.Problem.ComputeDigest();
+            string problemDigest = prepared.Problem.ComputeDigest(token);
             ScheduleCertificate? certificate = checkpoint?.Certificate ?? request.Certificate;
             if (certificate is null && resumeScheduleSha256 is not null)
                 certificate = store!.Open(resumeScheduleSha256, bir.Digest, problemDigest, token);

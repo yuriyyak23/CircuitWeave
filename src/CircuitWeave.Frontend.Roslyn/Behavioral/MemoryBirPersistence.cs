@@ -38,6 +38,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
     HardwareMemoryBirResult IPersistentHardwareMemoryFrontend.ExtractMemoryBir(HardwareMemoryBirRequest request,
         CancellationToken token)
     {
+        request = SnapshotMemoryRequest(request, token);
         if (!request.HasValidMemoryBackings() || request.RequireFrontendInputPin && request.SemanticSnapshotSha256 is null)
             throw new InvalidDataException("Mixed alias groups require a canonical backing and one image per group.");
         if (request.SemanticSnapshotSha256 is { } snapshot && !IsSnapshotPin(snapshot))
@@ -60,6 +61,56 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
             captured.OrderedInputPorts, captured.MaximumEnabledEdges, null), request, token);
         return new(new(true, null, validation.Diagnostics), bytes)
             { BirSha256 = HashBoundary(encodedBoundary, token) };
+    }
+
+    private static HardwareMemoryBirRequest SnapshotMemoryRequest(HardwareMemoryBirRequest request, CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        token.ThrowIfCancellationRequested();
+        if (request.Source?.ParameterTypes is null || request.AdditionalImages is null ||
+            request.InitialBytes.Length > 4096 ||
+            request.AdditionalImages.Count > 3)
+            throw new InvalidDataException("RAM input images exceed their existing bounds.");
+
+        byte[] initial = request.InitialBytes.ToArray();
+        token.ThrowIfCancellationRequested();
+
+        Dictionary<int, ReadOnlyMemory<byte>> additional = new(3);
+        try
+        {
+            foreach (KeyValuePair<int, ReadOnlyMemory<byte>> entry in request.AdditionalImages)
+            {
+                token.ThrowIfCancellationRequested();
+                if (additional.Count >= 3 || entry.Value.Length > RamAllocationPlan.MaximumBankElements ||
+                    !additional.TryAdd(entry.Key, entry.Value.ToArray()))
+                    throw new InvalidDataException("RAM input images exceed their existing bounds.");
+            }
+        }
+        catch (InvalidOperationException exception)
+        {
+            throw new InvalidDataException("RAM input image dictionary changed during snapshot.", exception);
+        }
+
+        string[] parameterTypes;
+        try
+        {
+            parameterTypes = request.Source.ParameterTypes.ToArray();
+        }
+        catch (InvalidOperationException exception)
+        {
+            throw new InvalidDataException("RAM source parameter list changed during snapshot.", exception);
+        }
+        token.ThrowIfCancellationRequested();
+        var source = request.Source with
+        {
+            ParameterTypes = Array.AsReadOnly(parameterTypes)
+        };
+        return request with
+        {
+            Source = source,
+            InitialBytes = initial,
+            AdditionalImages = additional
+        };
     }
 
     string IPersistentHardwareMemoryFrontend.SelectMemoryArchitecture(HardwareMemoryBirRequest request,
@@ -275,22 +326,10 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
         // The caller can supply memory backed by a writable array. Snapshot it
         // once before reading the outer lineage and nested typed BIR so both
         // validations and materialization operate on the same bytes.
-        payload = payload.ToArray();
-        token.ThrowIfCancellationRequested();
-        // Replay validation must use one image set even when the caller supplied
-        // mutable memory or a mutable dictionary. The decoded boundary and
-        // frontend-input digest are checked against this same owned request.
-        if (request.InitialBytes.Length > 4096 || request.AdditionalImages is null ||
-            request.AdditionalImages.Count > 3)
-            throw new InvalidDataException("Memory replay exceeds the admitted bank bounds.");
-        var ownedImages = new Dictionary<int, ReadOnlyMemory<byte>>();
-        foreach (var image in request.AdditionalImages)
-        {
-            token.ThrowIfCancellationRequested();
-            if (ownedImages.Count >= 3 || image.Value.Length > RamAllocationPlan.MaximumBankElements || !ownedImages.TryAdd(image.Key, image.Value.ToArray()))
-                throw new InvalidDataException("Memory replay has invalid additional banks.");
-        }
-        request = request with { InitialBytes = request.InitialBytes.ToArray(), AdditionalImages = ownedImages };
+        payload = CopyPayload(payload, token);
+        // Replay uses the same owned RAM and source identity inputs as fresh extraction.
+        // This is a bounded copy, not an atomic snapshot against concurrent writers.
+        request = SnapshotMemoryRequest(request, token);
         if (!request.HasValidMemoryBackings() || request.RequireFrontendInputPin && request.SemanticSnapshotSha256 is null)
             throw new InvalidDataException("Invalid memory alias contract.");
         JsonElement? boundInput = null;
@@ -489,6 +528,22 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
         }
         token.ThrowIfCancellationRequested();
         return entry;
+    }
+
+    private static byte[] CopyPayload(ReadOnlyMemory<byte> payload, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        byte[] copy = GC.AllocateUninitializedArray<byte>(payload.Length);
+        const int ChunkBytes = 64 * 1024;
+        for (int offset = 0; offset < copy.Length;)
+        {
+            token.ThrowIfCancellationRequested();
+            int count = Math.Min(ChunkBytes, copy.Length - offset);
+            payload.Span.Slice(offset, count).CopyTo(copy.AsSpan(offset, count));
+            offset += count;
+        }
+        token.ThrowIfCancellationRequested();
+        return copy;
     }
 
     private static string HashBoundary(ReadOnlySpan<byte> bytes, CancellationToken token)

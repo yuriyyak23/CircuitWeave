@@ -66,7 +66,7 @@ internal static class SemanticCheckpointCodec
             throw new InvalidDataException("Invalid semantic checkpoint size or bindings.");
         // A self-consistent checkpoint is insufficient. Compare against a fresh
         // projection from the current pinned source before opening stored HWIR.
-        byte[] expected = Encode(reprojected);
+        byte[] expected = Encode(reprojected, token);
         token.ThrowIfCancellationRequested();
         if (!bytes.AsSpan().SequenceEqual(expected))
             throw new InvalidDataException("Semantic checkpoint differs from the current source projection.");

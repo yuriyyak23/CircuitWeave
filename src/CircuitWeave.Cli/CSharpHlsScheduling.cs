@@ -32,7 +32,7 @@ public static partial class CSharpHlsScheduling
     internal static async Task<CSharpHlsScheduleV1> ScheduleProblemAsync(ScheduleProblemInput problem,
         string toolDirectory, string workspace, bool dedicatedPipeline, CancellationToken cancellationToken = default)
     {
-        string digest = problem.ComputeDigest();
+        string digest = problem.ComputeDigest(cancellationToken);
         ImmutableArray<ScheduleOperationProfile> operations = problem.Operations;
         if (operations.Any(op => op.RequiredResourceId is null || op.ResourceOccupancyCycles != 1 ||
             op.ResultLatencyCycles is not (>= 0 and <= 1_000_000)) ||
@@ -123,7 +123,7 @@ public static partial class CSharpHlsScheduling
         ScheduleCertificate certificate, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        ScheduleCertificateCheck check = ScheduleCertificateVerifier.Verify(problem, certificate);
+        ScheduleCertificateCheck check = ScheduleCertificateVerifier.Verify(problem, certificate, cancellationToken);
         if (!check.Feasible) throw new InvalidDataException(check.Refusal);
         return ProjectVerifiedSchedule(problem, certificate);
     }

@@ -93,3 +93,70 @@ Studio UIv2 owner: Application/StudioRoot.cs, HEAD 36bd3b9e54bd5a98952a2ed5aa2ca
 ### u3-ui-commit-observation-20261225-01 v1 · ordinary build
 
 The UI reports `committed` only when its current accepted workspace is the intended state, including if ancillary presentation throws after assignment. This does not independently prove durable Host publication or resolve lost ACK. Studio UIv2 Release SDK 11.0.101, `dotnet build src/CircuitWeave.Studio.UIv2/CircuitWeave.Studio.UIv2.csproj -c Release --no-restore -p:Platform=x64 -r win-x64 --nologo`, exit 0, 0 errors, 169 warnings; LocalImportHostAssembly unset. StudioRoot.cs length 269412 SHA-256 9E1EB24FB74D24C48623EF8558346B3F1543F2CD7C5975BDB084DCFC26B7A587; UIv2 DLL length 3354624 SHA-256 0CF9614C1D4896DE448249543E8E62F7D4EE5D0CEB90B8696B94BB8D48130B19; build log `C:\Users\Yuriy\Desktop\CircuitWeave-Studio-main\TempEnv\RepairPlan\u3-ui-commit-observation-build.log` length 187259 SHA-256 4A07731D926D1A09455387E292C3B2D7FDEF816A90285A4BDDC218E017706803. Provisioned Host build, runtime, CAS, delivery and reconciliation NotRun.
+
+### 2026-12-25 · studio-lost-ack-callback-outcome-20261225-01 v1 · pre-change
+
+Owner Studio tools/LiveLocalPublicationCaller/Program.cs. Studio HEAD d39f0c647271cbb77cefeef142a0584d2fc30251, Core 364aeae34c6ac2ba55509861e739def6c33d70fa, HB 1086a7eeec2be5c9edad1f8be0ebbe54bb76236e. Caller clean at registration. Existing UI commit observation remains in StudioRoot and uncommitted state is preserved.
+
+Record a bounded completed-UI-callback outcome in the caller's lost-ACK reconciliation evidence only after the existing delivery callback returns successfully and its immutable StudioAppliedRunV2 binding matches the original Host invocation, attempt, claim, document manifest and workspace manifest. The reader consumer callback alone is insufficient because it executes before UI publication. Recovery must continue reconciling the original CAS receipt once and must never redeliver the UI callback. Persist the callback outcome with the original recovery pin so restart can report only the previously observed completion. Roll back the evidence fields if matching or completion checks are not reproducible.
+
+Source ready. The caller emits separate CAS-confirmed and reader acceptance diagnostic fields. In-process callback completion is recorded only after the dispatcher callback returns successfully and invocation, attempt, claim, manifest and workspace manifest equal the original Host expected context. On restart, the local recovery sidecar is mutable and unauthenticated. Its recorded UI callback value is labeled UntrustedLocalRecoverySidecar and remains diagnostic only. Matching the recovery proposal checks consistency but does not authenticate the recorded UI outcome or establish Studio acceptance after restart. Recovery reconciles the original CAS once and does not invoke the consumer again. A present readerAcceptanceObservedDiagnostic must be a JSON boolean or recovery refuses it. Caller Program.cs SHA-256 E70EF84AF67360EE18CDA80D2233C164578895F25FF5C7297EAC29050D9700DF. git diff --check passed. Build and runtime remain NotRun.
+
+### studio-host-durable-ui-ack-20261225-01 v1 · Proposed
+
+Status Proposed. This contract does not activate a reader or writer and does not change applied-run/v2. The proposed immutable receipt identifier is cwstudio.local-ui-commit-ack/v1, subject to sequential Core/HB and Studio Integration review.
+
+Review pins are Core HEAD 364aeae34c6ac2ba55509861e739def6c33d70fa, Studio HEAD d39f0c647271cbb77cefeef142a0584d2fc30251, and HB HEAD 1086a7eeec2be5c9edad1f8be0ebbe54bb76236e. The Studio caller has a local implementation delta for untrusted lost-ACK diagnostics. This Proposed record does not own or replace that caller change.
+
+The owners and direct path are:
+
+- HB CSharpCapture/LocalPublicationScope.cs owns the Host lifecycle and durable outcome path through CommitAndDeliverAuthorizedPublicationAsync, DeliverConfirmedCommitAsync, and ReconcileAndDeliverAuthorizedPublicationAsync.
+- src/CircuitWeave.Studio.Integration/StudioTrustedPublicationAdapter.cs owns admitted reader delivery.
+- src/CircuitWeave.Studio.UIv2/Application/StudioRoot.cs owns the UI commit transition that assigns the intended AcceptedWorkspaceState.
+- tools/LiveLocalPublicationCaller/Program.cs owns deployment caller and recovery orchestration through the existing Local publication route and ConfirmedLocalPublication recovery.
+
+The existing Host consumer is PublicationConsumer, returning only Task. StudioAppliedRunV2 is a reader projection; the claim-bound adapter's accepted-claim state is in-process. The current Host caches a single in-process delivery task. The caller's persisted lost-ACK sidecar is mutable and unauthenticated. It remains diagnostic and cannot establish a trusted post-restart UI outcome.
+
+The proposed receipt is Host-owned and created only after the UI commit owner confirms that the intended accepted state became current. Reader acceptance, callback return, UI commit observation, and Local CAS confirmation remain distinct outcomes. The receipt grants no compile, verification, publication, policy, or CAS authority.
+
+The minimum origin and pin set includes:
+
+- InvocationId, AttemptId, ClaimId, LeaseId, original DeadlineUtc, request SHA-256, capture SHA-256, and semantic snapshot SHA-256.
+- Policy SHA-256, producer image and source snapshot SHA-256, runtime inventory SHA-256, compilation SHA-256, isolation receipt SHA-256, and design set SHA-256.
+- Exact expected document SHA-256 pins for policy, session, execution, result, applied-run manifest, and commit, plus the outer workspace manifest SHA-256.
+- Predecessor manifest SHA-256, admitted authority revision and ledger SHA-256, committed generation, authority scope, and the original CAS receipt identity.
+- The applied selection and all request pins already carried by the original StudioAppliedRunV2ExpectedContext.
+
+The Host must construct expected values from its original in-process admission and confirmed receipt. It must compare the returned outcome byte-for-byte or by the contract's exact typed fields before persistence. A value asserted only by Studio or loaded from the recovery sidecar is not an independent Host observation.
+
+The proposed lifecycle has six steps:
+
+1. Complete exactly one existing Local CAS. Retain the original receipt, lease, claim, manifest and authority revision.
+2. Deliver the existing six documents with independent ExpectedContext. Studio validates their pins and checks the live Host lease immediately before UI commit.
+3. At the UI state assignment boundary, Studio reports a typed UiCommitObserved result for that exact loaded workspace and publication. A reader callback before this boundary does not count.
+4. The Host compares the typed result against the original context and receipt, then writes one immutable, authenticated Host-owned acknowledgment under claim serialization. Receipt persistence must be atomic for that receipt and fsynced before the Host reports durable delivery. It must not advance generation or create another CAS.
+5. Cache that receipt as the claim's one delivery outcome. A repeat with identical origin pins reads the same outcome. A changed pin or different outcome is refused.
+6. After restart, recovery validates the receipt authentication and all original pins before reporting UiCommitObserved. It reconciles only the original CAS receipt and never replays the UI callback. If no valid durable receipt exists, report UICommitOutcomeUnknown while preserving the original CAS result.
+
+Failure handling covers the following cases:
+
+- Expiry, lease revocation, altered stage, or pin mismatch before UI assignment produces no UI-commit acknowledgment. Preserve the typed refusal and original CAS state.
+- Reader acceptance without the UI assignment produces ReaderAccepted at most. It cannot be upgraded to UiCommitObserved.
+- A crash or I/O failure after UI assignment but before durable acknowledgment leaves the UI outcome unknown after restart. Do not retry the callback or CAS automatically.
+- A lost transport acknowledgment after durable receipt persistence is reconciled by reading the same receipt under the original claim. CAS repeats remain zero.
+- A malformed, unauthenticated, expired-for-delivery, mismatched, or duplicate conflicting acknowledgment is refused with bounded diagnostics and no side-effect commit.
+
+Compatibility and rollback follow these conditions:
+
+- Ordinary Local, ExtendedLocal, LegacyStrict, existing refusal codes, and the current applied-run/v2 six-document reader remain unchanged until the v1 receipt contract is reviewed and a Studio reader is connected.
+- Existing clients that return only Task continue to provide callback-completion behavior. They do not gain durable UI-outcome claims.
+- Roll back the opt-in acknowledgment writer by disabling it and returning the existing typed delivery result. Never fall back to trusting caller output files.
+
+Implementation requires these missing inputs:
+
+- Agreed v1 typed DTO, bounds, canonical encoding, authentication key ownership and key rotation/revocation rules.
+- Exact UI commit event/API and proof that its result is emitted only after the accepted state assignment.
+- Host-owned durable receipt location, retention/GC rules, atomic write and recovery locking behavior, plus confirmation that it does not mutate the CAS ledger or generation.
+- Direct caller and deployment inventory for all consumers, approved paired Host/Studio binaries, SDK/assets, and a production same-attempt runtime with expiry, duplicate, lost-ACK and restart-recovery observations.
+
+Until these inputs are agreed, this remains Proposed. Current restart-sidecar fields stay untrusted diagnostics. No ReaderReady, WriterReady, or Integrated status is implied.

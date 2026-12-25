@@ -609,7 +609,7 @@ public sealed partial class HardwareCompiler
         if (payload.Semantic is not { Length: > 0 } retained)
             throw new InvalidDataException("Exact resume requires a retained semantic payload. Request fresh analysis explicitly.");
         HardwareSemanticGraph reprojected = await scheduling.AnalyzeAsync(roots, token).ConfigureAwait(false);
-        HardwareSemanticGraph graph = SemanticCheckpointCodec.Decode(retained, roots, reprojected, token);
+        HardwareSemanticGraph graph = SemanticCheckpointCodec.Decode(retained, reprojected.RootBindings, reprojected, token);
         HardwareVariantCompiler.RequirePrefix(HardwareVariantCompiler.SemanticStages(graph), entry.Graph);
         graph.Resume = (store.InstanceIdentity, resumeSha256, entry.Graph, payload);
         token.ThrowIfCancellationRequested();
@@ -643,7 +643,7 @@ public sealed partial class HardwareCompiler
         if (checkpoint.Semantic is not { Length: > 0 } retained)
             throw new InvalidDataException("Discovered scalar BIR has no semantic checkpoint.");
         HardwareSemanticGraph reprojected = await scheduling.AnalyzeAsync(roots, token).ConfigureAwait(false);
-        HardwareSemanticGraph recovered = SemanticCheckpointCodec.Decode(retained, roots, reprojected, token);
+        HardwareSemanticGraph recovered = SemanticCheckpointCodec.Decode(retained, reprojected.RootBindings, reprojected, token);
         HardwareVariantCompiler.RequirePrefix(HardwareVariantCompiler.SemanticStages(recovered), match.Graph);
         recovered.Resume = (store.InstanceIdentity, match.Address, match.Graph, checkpoint);
         token.ThrowIfCancellationRequested();

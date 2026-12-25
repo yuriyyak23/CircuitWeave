@@ -117,9 +117,12 @@ public sealed partial class HardwareSchedulingStages
         CancellationToken token = default)
     {
         if (roots.IsDefaultOrEmpty || roots.Length > 16 ||
-            roots.Any(r => string.IsNullOrWhiteSpace(r.Binding.BindingId)) ||
+            roots.Any(r => r is null || r.Request is null || r.Binding is null || string.IsNullOrWhiteSpace(r.Binding.BindingId)) ||
             roots.Select(r => r.Binding.BindingId).Distinct(StringComparer.Ordinal).Count() != roots.Length)
             throw new InvalidDataException("Expected distinct bound sources.");
+        // Freeze mutable request/binding lists before the first frontend projection. The same owned
+        // roots are retained on HardwareSemanticGraph for checkpoint digests and replay.
+        roots = roots.Select(root => SnapshotRoot(root, token)).ToImmutableArray();
         string? inputs = roots[0].Request.SourceInputsDigest;
         if (string.IsNullOrWhiteSpace(inputs) ||
             roots.Any(r => r.Request.SourceInputsDigest != inputs || r.Request.Toolchain != roots[0].Request.Toolchain))
@@ -136,6 +139,64 @@ public sealed partial class HardwareSchedulingStages
         }
         return new(inputs, roots[0].Request.Toolchain, roots,
             sources.MoveToImmutable());
+    }
+
+    private static ScheduleRootSource SnapshotRoot(ScheduleRootSource root, CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(root);
+        ArgumentNullException.ThrowIfNull(root.Request);
+        ArgumentNullException.ThrowIfNull(root.Binding);
+        HardwareSourceRequest request = SnapshotRequest(root.Request, token);
+        HardwareBindingEntry binding = SnapshotBinding(root.Binding, token);
+        return root with { Request = request, Binding = binding };
+    }
+
+    private static HardwareSourceRequest SnapshotRequest(HardwareSourceRequest request, CancellationToken token)
+    {
+        HardwareSourceRequest snapshot = request;
+        if (request.SourcePaths is { } sourcePaths)
+            snapshot = snapshot with { SourcePaths = SnapshotList(sourcePaths, token) };
+        if (request.OwnedBodyReferences is { } ownedReferences)
+            snapshot = snapshot with { OwnedBodyReferences = SnapshotList(ownedReferences, token) };
+        if (request.MetadataOnlyReferences is { } metadataReferences)
+            snapshot = snapshot with { MetadataOnlyReferences = SnapshotList(metadataReferences, token) };
+        if (request.RootSelectors is { } selectors)
+            snapshot = snapshot with { RootSelectors = SnapshotList(selectors, token) };
+        return snapshot;
+    }
+
+    private static ImmutableArray<T> SnapshotList<T>(IReadOnlyList<T> values, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        int count = values.Count;
+        if (count < 0) throw new InvalidDataException("Invalid semantic request collection count.");
+        ImmutableArray<T>.Builder snapshot = ImmutableArray.CreateBuilder<T>(count);
+        try
+        {
+            for (int i = 0; i < count; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                snapshot.Add(values[i]);
+            }
+            if (values.Count != count)
+                throw new InvalidDataException("Semantic request collection changed during snapshot.");
+        }
+        catch (ArgumentOutOfRangeException exception)
+        {
+            throw new InvalidDataException("Semantic request collection changed during snapshot.", exception);
+        }
+        return snapshot.MoveToImmutable();
+    }
+    private static HardwareBindingEntry SnapshotBinding(HardwareBindingEntry binding, CancellationToken token)
+    {
+        HardwareBindingEntry snapshot = binding;
+        if (binding.Source is { ParameterTypes: { } parameters } source)
+            snapshot = snapshot with { Source = source with { ParameterTypes = SnapshotList(parameters, token) } };
+        if (binding.Policy is { RequiredLadder: { } ladder } policy)
+            snapshot = snapshot with { Policy = policy with { RequiredLadder = SnapshotList(ladder, token) } };
+        if (binding.Evidence is { } evidence)
+            snapshot = snapshot with { Evidence = SnapshotList(evidence, token) };
+        return snapshot;
     }
 
     // Validate original SSA names before joint composition replaces operation ids.

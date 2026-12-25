@@ -223,26 +223,26 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
         if (request.SemanticSnapshotSha256 is { } semanticSnapshot &&
             (!Digest(semanticSnapshot) || !string.Equals(semanticSnapshot, snapshotSha256, StringComparison.Ordinal)))
             throw Incompatible("Bound memory BIR snapshot differs from the orchestration snapshot pin.");
-        if (batch?.Index?.Frozen is { } cachedRequest &&
-            (batch.Index.Semantic is not { } batchSemantic || batchSemantic.Snapshot != snapshotSha256 ||
-             batchSemantic.Request != requestSha256 || cachedRequest.SemanticSnapshotSha256 != request.SemanticSnapshotSha256 ||
-             cachedRequest.RequireFrontendInputPin != request.RequireFrontendInputPin))
-            throw Incompatible("Prepared memory BIR belongs to another request or snapshot contract.");
+        HardwareMemoryBirRequest? batchFrozen = batch?.Index?.Frozen;
+        if (batchFrozen is not null)
+        {
+            if (batch?.Index?.Semantic is not { } batchSemantic || batchSemantic.Snapshot != snapshotSha256 ||
+                batchSemantic.Request != requestSha256 || batchFrozen.SemanticSnapshotSha256 != request.SemanticSnapshotSha256 ||
+                batchFrozen.RequireFrontendInputPin != request.RequireFrontendInputPin)
+                throw Incompatible("Prepared memory BIR belongs to another request or snapshot contract.");
+            HardwareMemoryBirRequest normalized = FreezeRequest(request);
+            if (CompilerStageGraph.Hash("memory-batch-request/v1", normalized) !=
+                CompilerStageGraph.Hash("memory-batch-request/v1", batchFrozen))
+                throw Incompatible("Prepared memory BIR request content changed after batch admission.");
+            request = batchFrozen;
+        }
         if (!request.Receivers.IsDefault && (request.Receivers.Length is < 1 or > 16 ||
             request.Receivers.Any(r => r is null || r.Fields is not { Count: > 0 and <= 16 } ||
                 r.StorageId is not { Length: > 0 and <= 64 } || r.StorageId.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '_') ||
                 (uint)r.ParameterOrdinal >= request.Source.ParameterTypes.Count) ||
             request.Receivers.Select(r => r.ParameterOrdinal).Distinct().Count() != request.Receivers.Length))
             throw new InvalidDataException("Invalid receiver image binding.");
-        request = batch?.Index?.Frozen ?? request with
-        {
-            Receivers = request.Receivers.IsDefault ? default : [.. request.Receivers.OrderBy(r => r.ParameterOrdinal)
-                .Select(r => r with { Fields = r.Fields.WithComparers(StringComparer.Ordinal) })],
-            Source = request.Source with { ParameterTypes = [.. request.Source.ParameterTypes] },
-            InitialBytes = request.InitialBytes.ToArray(),
-            AdditionalImages = request.AdditionalImages.OrderBy(row => row.Key)
-                .ToImmutableSortedDictionary(row => row.Key, row => (ReadOnlyMemory<byte>)row.Value.ToArray())
-        };
+        request = batchFrozen ?? FreezeRequest(request);
         HardwareMemoryBirRequest frozen = request;
         if (index is not null) index.Frozen = frozen;
         if (temporalUnit is not null && !RamAllocationPlan.SupportsTemporalUnit(temporalUnit))
@@ -563,6 +563,16 @@ public sealed class PersistentHardwareMemoryStages(IPersistentHardwareMemoryFron
             };
         }, token);
     }
+
+    private static HardwareMemoryBirRequest FreezeRequest(HardwareMemoryBirRequest request) => request with
+    {
+        Receivers = request.Receivers.IsDefault ? default : [.. request.Receivers.OrderBy(r => r.ParameterOrdinal)
+            .Select(r => r with { Fields = r.Fields.WithComparers(StringComparer.Ordinal) })],
+        Source = request.Source with { ParameterTypes = [.. request.Source.ParameterTypes] },
+        InitialBytes = request.InitialBytes.ToArray(),
+        AdditionalImages = request.AdditionalImages.OrderBy(row => row.Key)
+            .ToImmutableSortedDictionary(row => row.Key, row => (ReadOnlyMemory<byte>)row.Value.ToArray())
+    };
 
     // Earlier FSM entries described intent only. Their common semantic BIR remains reusable.
     private const string CyclicArchitectureSchema = "circuitweave.memory-architecture-checkpoint/v3";

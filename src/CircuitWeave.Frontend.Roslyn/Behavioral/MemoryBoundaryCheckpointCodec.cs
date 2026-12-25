@@ -255,42 +255,96 @@ internal static class MemoryBoundaryCheckpointCodec
         }
     }
 
-    private static BoundaryDto ToDto(BehavioralFunctionBoundary b, CancellationToken token) => new()
+    private static BoundaryDto ToDto(BehavioralFunctionBoundary b, CancellationToken token)
     {
-        SchemaVersion = b.MemoryOperations.Any(op => op.Origin is not null) ? 3 :
-            b.StateTargets.Any(t => t.InitialBits is not null) ? 2 : SchemaVersion,
-        ExactSymbol = Required(b.ExactSymbol), SemanticTextSha256 = Required(b.SemanticTextSha256),
-        Parameters = b.Parameters.Select(p => new ParameterDto(p.Ordinal, TypeDto.From(p.Type))).ToArray(),
-        Results = b.Results.Select(r => new ResultDto(r.Ordinal, Required(r.Name), TypeDto.From(r.Type))).ToArray(),
-        Selectors = b.Selectors.Select(SelectorDto.From).ToArray(),
-        Body = new BodyDto(Required(b.Body.EntryBlock), b.Body.EffectStatus,
-            b.Body.Blocks.Select(block => new BodyBlockDto(Required(block.Id), block.TerminatorKind,
-                block.Condition, block.TrueTarget, block.FalseTarget, block.ReturnValues.Select(Required).ToArray(),
-                block.Instructions.Select(InstructionDto.From).ToArray())).ToArray(),
-            b.Body.BlockArguments.Select(a => new BlockArgumentDto(Required(a.Id), Required(a.BlockId),
-                TypeDto.From(a.Type), a.IncomingByPredecessor.OrderBy(p => p.Key, StringComparer.Ordinal)
-                    .Select(p => new MapEntryDto(Required(p.Key), Required(p.Value))).ToArray())).ToArray()),
-        StateCommits = b.StateCommits.Select(s => new StateEffectsDto(
-            s.Reads.Select(r => new ReadStateDto(Required(r.State), r.Version, Required(r.Value),
-                TypeDto.From(r.Type), OriginDto.From(r.Origin), r.EffectOrder)).ToArray(),
-            new WriteStateDto(Required(s.Write.State), s.Write.Version, TypeDto.From(s.Write.Type),
-                s.Write.Incoming.Select(SelectorDto.From).ToArray()), s.Target is null ? null : StateTargetDto.From(s.Target))).ToArray(),
-        StateTargets = b.StateTargets.Select(StateTargetDto.From).ToArray(),
-        MemoryTargets = b.MemoryTargets.Select(t => new MemoryTargetDto(Required(t.Id), Required(t.BackingRegionId),
-            TypeDto.From(t.ElementType), t.ElementCount, t.ElementOffset, t.CurrentVersion,
-            FormatInitialElements(t.InitialElements, token),
-            t.ReadDuringWrite)).ToArray(),
-        MemoryAliasProofs = b.MemoryAliasProofs.Select(p => new AliasProofDto(Required(p.LeftTargetId),
-            Required(p.RightTargetId), p.Disposition)).ToArray(),
-        MemoryPhis = b.MemoryPhis.Select(p => new MemoryPhiDto(Required(p.BlockId), Required(p.TargetId),
-            p.OutputVersion, p.IncomingByPredecessor.OrderBy(x => x.Key, StringComparer.Ordinal)
-                .Select(x => new IntMapEntryDto(Required(x.Key), x.Value)).ToArray())).ToArray(),
-        MemoryOperations = b.MemoryOperations.Select(OperationDto.From).ToArray(),
-        MemoryBlockVersions = b.MemoryBlockVersions.Select(v => new BlockVersionDto(Required(v.BlockId),
-            Required(v.TargetId), v.EntryVersion, v.ExitVersion)).ToArray(),
-        MemoryVersionIdentities = b.MemoryVersionIdentities.Select(v => new VersionIdentityDto(
-            Required(v.TargetId), v.Version, Required(v.SourceVersionId))).ToArray()
-    };
+        ParameterDto[] parameters = MapBounded(b.Parameters, () => b.Parameters.Count,
+            p => new ParameterDto(p.Ordinal, TypeDto.From(p.Type)), token);
+        ResultDto[] results = MapBounded(b.Results, () => b.Results.Count,
+            r => new ResultDto(r.Ordinal, Required(r.Name), TypeDto.From(r.Type)), token);
+        SelectorDto[] selectors = MapBounded(b.Selectors, () => b.Selectors.Count, SelectorDto.From, token);
+        BodyBlockDto[] blocks = MapBounded(b.Body.Blocks, () => b.Body.Blocks.Count, block => new BodyBlockDto(
+            Required(block.Id), block.TerminatorKind, block.Condition, block.TrueTarget, block.FalseTarget,
+            MapBounded(block.ReturnValues, () => block.ReturnValues.Count, Required, token),
+            MapBounded(block.Instructions, () => block.Instructions.Count, instruction => InstructionDto.From(instruction, token), token)), token);
+        BlockArgumentDto[] blockArguments = MapBounded(b.Body.BlockArguments, () => b.Body.BlockArguments.Count,
+            argument => new BlockArgumentDto(Required(argument.Id), Required(argument.BlockId), TypeDto.From(argument.Type),
+                MapBounded(argument.IncomingByPredecessor, () => argument.IncomingByPredecessor.Count,
+                    pair => new MapEntryDto(Required(pair.Key), Required(pair.Value)), token)
+                    .OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray()), token);
+        StateEffectsDto[] stateCommits = MapBounded(b.StateCommits, () => b.StateCommits.Count, state => new StateEffectsDto(
+            MapBounded(state.Reads, () => state.Reads.Count, read => new ReadStateDto(Required(read.State), read.Version,
+                Required(read.Value), TypeDto.From(read.Type), OriginDto.From(read.Origin), read.EffectOrder), token),
+            new WriteStateDto(Required(state.Write.State), state.Write.Version, TypeDto.From(state.Write.Type),
+                MapBounded(state.Write.Incoming, () => state.Write.Incoming.Count, SelectorDto.From, token)),
+            state.Target is null ? null : StateTargetDto.From(state.Target)), token);
+        StateTargetDto[] stateTargets = MapBounded(b.StateTargets, () => b.StateTargets.Count, StateTargetDto.From, token);
+        MemoryTargetDto[] memoryTargets = MapBounded(b.MemoryTargets, () => b.MemoryTargets.Count,
+            target => new MemoryTargetDto(Required(target.Id), Required(target.BackingRegionId),
+                TypeDto.From(target.ElementType), target.ElementCount, target.ElementOffset, target.CurrentVersion,
+                FormatInitialElements(target.InitialElements, token), target.ReadDuringWrite), token);
+        AliasProofDto[] memoryAliasProofs = MapBounded(b.MemoryAliasProofs, () => b.MemoryAliasProofs.Count,
+            proof => new AliasProofDto(Required(proof.LeftTargetId), Required(proof.RightTargetId), proof.Disposition), token);
+        MemoryPhiDto[] memoryPhis = MapBounded(b.MemoryPhis, () => b.MemoryPhis.Count, phi => new MemoryPhiDto(
+            Required(phi.BlockId), Required(phi.TargetId), phi.OutputVersion,
+            MapBounded(phi.IncomingByPredecessor, () => phi.IncomingByPredecessor.Count,
+                pair => new IntMapEntryDto(Required(pair.Key), pair.Value), token)
+                .OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray()), token);
+        OperationDto[] memoryOperations = MapBounded(b.MemoryOperations, () => b.MemoryOperations.Count,
+            OperationDto.From, token);
+        BlockVersionDto[] memoryBlockVersions = MapBounded(b.MemoryBlockVersions, () => b.MemoryBlockVersions.Count,
+            version => new BlockVersionDto(Required(version.BlockId), Required(version.TargetId), version.EntryVersion,
+                version.ExitVersion), token);
+        VersionIdentityDto[] memoryVersionIdentities = MapBounded(b.MemoryVersionIdentities,
+            () => b.MemoryVersionIdentities.Count,
+            version => new VersionIdentityDto(Required(version.TargetId), version.Version, Required(version.SourceVersionId)), token);
+        return new BoundaryDto
+        {
+            SchemaVersion = memoryOperations.Any(operation => operation.Origin is not null) ? 3 :
+                stateTargets.Any(target => target.InitialBits is not null) ? 2 : SchemaVersion,
+            ExactSymbol = Required(b.ExactSymbol), SemanticTextSha256 = Required(b.SemanticTextSha256),
+            Parameters = parameters,
+            Results = results,
+            Selectors = selectors,
+            Body = new BodyDto(Required(b.Body.EntryBlock), b.Body.EffectStatus, blocks, blockArguments),
+            StateCommits = stateCommits,
+            StateTargets = stateTargets,
+            MemoryTargets = memoryTargets,
+            MemoryAliasProofs = memoryAliasProofs,
+            MemoryPhis = memoryPhis,
+            MemoryOperations = memoryOperations,
+            MemoryBlockVersions = memoryBlockVersions,
+            MemoryVersionIdentities = memoryVersionIdentities
+        };
+    }
+
+    private static TOutput[] MapBounded<TInput, TOutput>(IEnumerable<TInput> source, Func<int> readCount,
+        Func<TInput, TOutput> map, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        int count = readCount();
+        if (count < 0 || count > MaximumCollectionItems)
+            throw new InvalidDataException("Behavioral checkpoint collection exceeds its bound.");
+        TOutput[] output = new TOutput[count];
+        try
+        {
+            using IEnumerator<TInput> items = source.GetEnumerator();
+            for (int i = 0; i < count; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!items.MoveNext())
+                    throw new InvalidDataException("Behavioral checkpoint collection changed during bounded copy.");
+                output[i] = map(items.Current);
+            }
+            if (items.MoveNext() || readCount() != count)
+                throw new InvalidDataException("Behavioral checkpoint collection changed during bounded copy.");
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or ArgumentOutOfRangeException)
+        {
+            throw new InvalidDataException("Behavioral checkpoint collection changed during bounded copy.", exception);
+        }
+        token.ThrowIfCancellationRequested();
+        return output;
+    }
 
     private static BehavioralFunctionBoundary FromDto(BoundaryDto d, CancellationToken token)
     {
@@ -422,11 +476,16 @@ internal static class MemoryBoundaryCheckpointCodec
         string? ConstantBits, OriginDto Origin, int? ArgumentOrdinal, BehavioralConversionKind? ConversionKind,
         string[] RomWords, int? EffectOrder)
     {
-        public static InstructionDto From(BehavioralInstruction x) => new(Required(x.Result), x.Opcode,
-            x.Operands.Select(Required).ToArray(), TypeDto.From(x.Type), x.ConstantBits?.ToString(System.Globalization.CultureInfo.InvariantCulture),
-            OriginDto.From(x.Origin), x.ArgumentOrdinal, x.ConversionKind,
-            (x.RomWords.IsDefault ? ImmutableArray<BigInteger>.Empty : x.RomWords)
-                .Select(v => v.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToArray(), x.EffectOrder);
+        public static InstructionDto From(BehavioralInstruction x, CancellationToken token)
+        {
+            ImmutableArray<BigInteger> words = x.RomWords.IsDefault ? ImmutableArray<BigInteger>.Empty : x.RomWords;
+            return new InstructionDto(Required(x.Result), x.Opcode,
+                MapBounded(x.Operands, () => x.Operands.Count, Required, token), TypeDto.From(x.Type),
+                x.ConstantBits?.ToString(System.Globalization.CultureInfo.InvariantCulture), OriginDto.From(x.Origin),
+                x.ArgumentOrdinal, x.ConversionKind,
+                MapBounded(words, () => words.Length,
+                    value => value.ToString(System.Globalization.CultureInfo.InvariantCulture), token), x.EffectOrder);
+        }
         public static BehavioralInstruction ToModel(InstructionDto x) => new(x.Result, x.Opcode, Array.AsReadOnly(x.Operands),
             x.Type.ToModel(), x.ConstantBits is null ? null : ParseBigInteger(x.ConstantBits), x.Origin.ToModel(),
             x.ArgumentOrdinal, x.ConversionKind)
