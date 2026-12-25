@@ -411,3 +411,11 @@ HB owner CscCaptureHost.cs, direct Local MSBuild Csc caller. Core HEAD e515a845d
 
 2026-12-25 · studio-external-editorconfig-capture-20261225-01 v1 · HB producer BuildConfirmed, Studio agreement pending
 HB retains a capture-only sidecar before starting Csc. The exact ordered root fields are schema, workingDirectory, responseSha256, configs. Each row has inputOrdinal, path, scopeDirectory, workingDirectoryRelativeToScope, bytes, sha256, base64. inputOrdinal indexes ordered file-bearing operands in the original pinned response. ScopeDirectory is the original config directory. The private Host capture path and immutable raw bytes must be kept separate from relocated paths. Host rereads original pinned input handles after Csc. Build exit 0 with 5 warnings. Runtime and scoped staging NotRun. Studio owner review requested through this handoff. A consumer must independently join attempt/response/source paths and validate equivalent scope before admitting replacement operands. Evidence C:/Users/Yuriy/Desktop/CW-S2/repair-external-editorconfig/inventory.json.
+
+### QA · local source and scalar approval document · Core 7bdbf240c299b289d65e56a1bea474c86e15a2de
+
+- `--local-source-text` — PASS. Tests UTF-8 BOM/no-BOM source and SHA-1/SHA-256 checksum behavior through the actual SourceText helper. Full parse-response refusal for non-UTF-8 manifest encoding remains NotRun.
+- Pinned `--scalar-approval-document` — PASS using the approved HB DLL SHA-256 F2B7F160BBDB085E3FA52A40C1183C72F5CFFF1A8E216537C939A79C4930A38C. Checks missing and duplicate properties, altered bytes, empty/oversized input and invalid schedule digest. This is the Core selection document codec. HB governance approval, live policy/deadline admission and CAS remain NotRun.
+- `--sem2-historical` was rerun and passed after adding canonical source projection and interface mismatch refusals. Positive source-bound replay passed.
+
+The full capture race between stat and open has no synchronization seam. Live R1/R2 and X2/U3 still require the original approved Host scope and retained capture. No WinUI access.
