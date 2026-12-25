@@ -264,3 +264,6 @@ SEM: HistoricalRamBirChecks checks the public cyclic transaction with a mismatch
 - dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:UseSharedCompilation=false -p:EnableSourceLink=false -p:NoWarn=1591 -- --sem2-historical — PASS exit 0.
 
 R1/R2 and X2/U3 lost ACK with one CAS and one terminal consumer outcome remain Blocked pending approved Host authority, original ticket and controlled ACK loss. Owner Core/HB integration. Subagents added capture and BIR tests. The main agent wired selectors and corrected ACL cleanup. WinUI excluded.
+
+2026-12-25 · local-approved-scalar-resume-20261225-01 v1 · HB caller followup Proposed
+HB HEAD ed4041b9848fb57db36caa2583add9d604b0ff71 and prior LocalMsBuildCompiler delta. Core HEAD 73c185e20274f672971f7d4e8cb3b0c806ac705e. Root owns LocalProjectHost.cs and LocalMsBuildCompiler.cs. Approval callback receives immutable candidate bytes and original deadline and returns independently pinned exact v1 bytes. Existing 4096-byte bound, lease and publication path apply.
