@@ -1073,6 +1073,10 @@ public static class CSharpHlsProjectCaptureV1
             nuGetPackageRootForReferenceQuery: netStandardNuGetPackageRoot,
             projectExtensionsPathForEvaluation: graphProjectExtensionsPath,
             incomingGlobalProperties: incomingGlobalProperties);
+        // Retain ancestor membership, including absent editorconfig files,
+        // across the subsequent evaluation and final capture.
+        var editorConfigProbes = CaptureEditorConfigProbes(projectRoot, initialEvaluation.CompileFiles);
+        VerifyEditorConfigProbes(editorConfigProbes);
         VerifyProjectPin();
         VerifyBuildImportPins(capturedBuildImports);
         if (initialEvaluation.CompileFiles.Count is < 1 or > MaxFiles)
@@ -1252,6 +1256,7 @@ public static class CSharpHlsProjectCaptureV1
             nuGetPackageRootForReferenceQuery: netStandardNuGetPackageRoot,
             projectExtensionsPathForEvaluation: graphProjectExtensionsPath,
             incomingGlobalProperties: incomingGlobalProperties);
+        VerifyEditorConfigProbes(editorConfigProbes);
         VerifyProjectPin();
         VerifyBuildImportPins(capturedBuildImports);
         foreach ((string path, string sha256) in capturedFilePins)
@@ -1393,6 +1398,7 @@ public static class CSharpHlsProjectCaptureV1
                 .OrderBy(row => row.ProjectSha256, StringComparer.Ordinal)
                 .ThenBy(row => row.Path, StringComparer.Ordinal).ToArray()
             : null;
+        VerifyEditorConfigProbes(editorConfigProbes);
         VerifyProjectPin();
         VerifyBuildImportPins(capturedBuildImports);
         VerifyCompileGlobMembership();
@@ -1851,6 +1857,46 @@ public static class CSharpHlsProjectCaptureV1
                 targets[0].Attribute("Condition")?.Value != "'$(UseSdkRoslynForCompanion)' == 'true'")
                 throw new InvalidDataException("Pinned SdkRoslynHost.targets has an unsupported or active target shape.");
         }
+    }
+
+    private static Dictionary<string, string?> CaptureEditorConfigProbes(
+        string projectRoot, IReadOnlyList<string> sources)
+    {
+        var probes = new Dictionary<string, string?>(PathComparer);
+        foreach (string source in sources.Prepend(Path.Combine(projectRoot, "project.cs")))
+        {
+            for (DirectoryInfo? directory = new(Path.GetDirectoryName(Path.GetFullPath(source))!);
+                 directory is not null; directory = directory.Parent)
+            {
+                string path = Path.Combine(directory.FullName, ".editorconfig");
+                if (probes.ContainsKey(path)) continue;
+                if (probes.Count >= 8192)
+                    throw new InvalidDataException("EditorConfig ancestry exceeds the capture bound.");
+                probes.Add(path, EditorConfigProbeHash(path));
+            }
+        }
+        return probes;
+    }
+
+    private static string? EditorConfigProbeHash(string path)
+    {
+        try
+        {
+            if ((File.GetAttributes(path) & FileAttributes.Directory) != 0)
+                throw new InvalidDataException("EditorConfig probe resolved to a directory: " + path);
+        }
+        catch (FileNotFoundException) { return null; }
+        catch (DirectoryNotFoundException) { return null; }
+        EnsureNoReparse(path);
+        byte[] bytes = ReadCaptureFile(path, 4 * 1024 * 1024, allowEmpty: true);
+        return Sha(bytes);
+    }
+
+    private static void VerifyEditorConfigProbes(Dictionary<string, string?> probes)
+    {
+        foreach ((string path, string? expected) in probes)
+            if (EditorConfigProbeHash(path) != expected)
+                throw new InvalidDataException("EditorConfig ancestry changed during capture: " + path);
     }
 
     private static void VerifyBuildImportPins(IEnumerable<CapturedBuildImportInputV1> imports)

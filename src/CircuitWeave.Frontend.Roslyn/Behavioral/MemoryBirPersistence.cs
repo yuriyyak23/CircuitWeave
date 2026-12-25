@@ -103,7 +103,8 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
     IRamTransactionState? IPersistentHardwareMemoryFrontend.OpenTransaction(HardwareMemoryBirRequest request,
         ReadOnlyMemory<byte> payload, string expectedBirSha256, CancellationToken token)
     {
-        MemoryBirEnvelope entry = ReadMemoryBirEnvelope(request, payload, token, out BehavioralFunctionBoundary? boundary);
+        if (!IsSnapshotPin(expectedBirSha256)) throw new InvalidDataException("A canonical BIR pin is required.");
+        MemoryBirEnvelope entry = ReadMemoryBirEnvelope(request, payload, token, out BehavioralFunctionBoundary? boundary, expectedBirSha256);
         if (entry.Schema is not (MemoryBirSchemaV2 or SharedMemoryBirSchema) || entry.MaximumEnabledEdges is not int maximum) return null;
         string pin = HashBoundary(entry.Boundary, token);
         if (maximum < 2 || pin != expectedBirSha256)
@@ -210,11 +211,16 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
     }
 
     private MemoryBirEnvelope ReadMemoryBirEnvelope(HardwareMemoryBirRequest request,
-        ReadOnlyMemory<byte> payload, CancellationToken token, out BehavioralFunctionBoundary boundary)
+        ReadOnlyMemory<byte> payload, CancellationToken token, out BehavioralFunctionBoundary boundary, string? expectedBirSha256 = null)
     {
         token.ThrowIfCancellationRequested();
         if (payload.Length is < 1 or > MemoryBirMaximumBytes)
             throw new InvalidDataException("Memory materialization checkpoint exceeds its byte budget.");
+        // The caller can supply memory backed by a writable array. Snapshot it
+        // once before reading the outer lineage and nested typed BIR so both
+        // validations and materialization operate on the same bytes.
+        payload = payload.ToArray();
+        token.ThrowIfCancellationRequested();
         if (!request.HasValidMemoryBackings() || request.RequireFrontendInputPin && request.SemanticSnapshotSha256 is null)
             throw new InvalidDataException("Invalid memory alias contract.");
         JsonElement? boundInput = null;
@@ -266,6 +272,9 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
             entry.OrderedInputPorts is not { Length: <= 128 } ||
             entry.OrderedInputPorts.Distinct(StringComparer.Ordinal).Count() != entry.OrderedInputPorts.Length)
             throw new InvalidDataException("Memory materialization checkpoint differs from the pinned source.");
+        if (expectedBirSha256 is not null &&
+            (!IsSnapshotPin(expectedBirSha256) || HashBoundary(entry.Boundary, token) != expectedBirSha256))
+            throw new InvalidDataException("Reference execution requires the pinned cyclic semantic BIR.");
         bool boundCyclic = boundInput is not null && entry.MaximumEnabledEdges is not null;
         bool boundStraightLine = boundInput is not null && !boundCyclic;
         string? expectedSymbol = boundStraightLine ? request.Source.SymbolDigest : null;

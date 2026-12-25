@@ -13,10 +13,14 @@ Studio ToolProviders сохраняет WslCgroupProcessRunner, bubblewrap, ми
 <a id="x1"></a>
 <a id="x2"></a>
 Для Local host scope удерживать request/attempt/root, разрешения, generation и deadline. In-process использует непрозрачный handle, child — приватный IPC, привязанный к наблюдаемому процессу. Отмена/expiry/disconnect закрывают право commit. Проверить остановку дерева и cleanup. Подтверждение Windows посредника не подтверждает конечный Linux guest. Protected GuestPeerLease и независимые pins относятся к PQ-07/08/12.
-System.Management.Automation.Internal.Host.InternalHost
+
 
 ## Актуальность и оставшаяся работа
 
 Действующая очередь и межпроектные зависимости: [CURRENT.md](CURRENT.md). Верхние разделы этого документа сохраняют acceptance contract; формулировки исходного предложения не означают, что перечисленная реализация всё ещё отсутствует. Статус устанавливается по CURRENT и свежим handoff.
 
 Полная прежняя хронология, исходные ID/заголовки, точные pins и runtime evidence сохранены в [архиве](../archive/RepairPlan-refresh-20261224/RepairPlan/04-host.md) и [индексе](../archive/RepairPlan-refresh-20261224/RepairPlan/INDEX.md). Исторические результаты действуют только для своих входов; не переносятся на новый runtime.
+
+## Confirmed delivery · BuildConfirmed · 2026-12-25
+
+HB retains the delivery task only after `ReadConfirmedCommit` succeeds. Each call rechecks live authority and receipt. Sequential calls observe the same terminal result, including failure, and concurrent calls remain refused. The existing applied-run/v2 contract remains. HB Release build succeeded with 5 warnings and 0 errors. Runtime NotRun for this change. See [build inventory](</C:/Users/Yuriy/Desktop/CW-S2/repair-delivery-20261225/inventory.json>).

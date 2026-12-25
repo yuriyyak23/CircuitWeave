@@ -2266,3 +2266,11 @@ NotRun requested verification only; no tests created/changed/run. UIv2 owner: du
 ### RepairPlan H1–H3 and A1–A3 · 2026-12-25
 
 No tests were created, changed or run. Production runtime evidence is in `C:\Users\Yuriy\Desktop\CW-S2\repair-capture-20261225`. Follow-up verification debt: prove v3 refusal for absent/multiple SourceLink, changed response bytes, path escape/reparse, duplicate role paths, source/embedded mismatch, and 15-versus-14 embedded closure; exercise the Studio v3 reader/callback once its agreed contract is implemented; independently establish analyzer/generator callback coverage; exercise retained original journal digest mismatch and candidate mismatch through the actual publication consumer. Current v3 HB compile is CandidateOnly, and journal publication runtime is NotRun.
+
+### RepairPlan SourceLink and confirmed delivery followup · 2026-12-25
+
+NotRun verification debt for current binaries. Check v1/v2 rejection of unbound SourceLink and unmatched embedded rows, v3 role collisions and oversized pinned inputs before allocation. Check sequential success and fault replay, concurrent refusal, and revoked authority before cached delivery. BuildConfirmed only. No tests created, changed or run.
+
+2026-12-25 · RepairPlan R1/R2 X2 U3 H2/H3 SEM · NotRun. Нужны live resume с lease expiry между выходом Core и проверкой receipt, recovery с manifest без root, изменение ancestor .editorconfig между evaluation и финальной проверкой, сверка вложенного BIR на неизменяемом снимке входа.
+
+2026-12-25 · RepairPlan live reconciliation and capture/replay followup · NotRun. Cover original scope lost ACK readback with one commit and one consumer outcome, expired and changed scope refusal, ancestor .editorconfig access denial, and expected BIR digest mismatch before materialization.

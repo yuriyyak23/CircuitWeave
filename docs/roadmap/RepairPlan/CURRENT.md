@@ -47,3 +47,13 @@
 ## Дополнительный reader outcome · 2026-12-25
 
 Новый Core Release CLI открыл исходный и replay V1 RAM manifest через `open-ram-variants` (оба `Opened`, exit 0). На staged HWIR он выполнил `verify-local-hwir` (exit 0, `structuralValidation=Passed`, `independentVerification=NotRun`, publication `NotRun`). Raw commands/log pins находятся в [readers.json и evidence](</C:/Users/Yuriy/Desktop/CW-S2/repair-capture-20261225>). Это не меняет CandidateOnly границу и не подтверждает семантическую эквивалентность или Studio publication.
+
+## Production build outcome · 2026-12-25
+
+`BuildConfirmed` applies to the current SourceLink role validation and confirmed delivery changes only. Core and HB Release builds passed with SDK 11.0.101 and `--no-restore`, 0 errors and 898/5 warnings respectively. Runtime for these changes is NotRun. Earlier candidate runs retain their original scope. See [inventory and command logs](</C:/Users/Yuriy/Desktop/CW-S2/repair-delivery-20261225>).
+
+## R1/R2, X2, U3, H2/H3 и SEM · 2026-12-25
+
+HB удерживает predecessor lease до проверки scalar-stage receipt и освобождает её перед admission новой попытки. Recovery отклоняет raw workspace manifest, переданный без workspace root. Core фиксирует наличие и SHA ancestor .editorconfig до завершения capture. SEM проверяет lineage и читает вложенный BIR из одного снимка входных байтов. Release no-restore прошёл на SDK 11.0.101. Runtime новых изменений NotRun. См. C:/Users/Yuriy/Desktop/CW-S2/repair-resume-20261225/inventory.json.
+
+2026-12-25 · HB live reconciliation, ancestor .editorconfig and SEM early BIR digest checks reached BuildConfirmed. Caller integration and runtime remain NotRun. See the latest Core/HB handoff.

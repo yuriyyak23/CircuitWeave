@@ -13,6 +13,13 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Reflection;
 
+if (args is ["--editorconfig-probes"])
+{
+    EditorConfigProbeChecks.Run();
+    Console.WriteLine("EditorConfig ancestry probe checks PASS");
+    return;
+}
+
 if (args is ["--generator-inventory-checks"])
 {
     GeneratorInventoryChecks.Run();

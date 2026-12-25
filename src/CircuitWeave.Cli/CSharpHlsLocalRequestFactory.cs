@@ -1265,7 +1265,7 @@ internal static class CSharpHlsLocalRequestFactory
         string root = Path.GetDirectoryName(project)!;
         if (!Path.IsPathFullyQualified(manifest.ProjectPath) || !File.Exists(project) ||
             HashFile(project) != manifest.ProjectSha256) throw new InvalidDataException("Project bytes differ from the Host pin.");
-        CSharpCommandLineArguments parsed = ParseResponse(manifest);
+        CSharpCommandLineArguments parsed = ParseResponse(manifest, out var argv);
 
         var rows = new List<(Input Pin, byte[] Bytes)>();
         long total = 0;
@@ -1276,6 +1276,8 @@ internal static class CSharpHlsLocalRequestFactory
                 pin.Path is not { Length: > 0 and <= 4096 } || pin.Path.Any(char.IsControl) ||
                 pin.PhysicalPath is not { Length: > 0 and <= 4096 } || !Path.IsPathFullyQualified(pin.PhysicalPath) ||
                 pin.Bytes is < 0 or > 64 * 1024 * 1024 || !ShaValid(pin.Sha256)) throw new InvalidDataException("Invalid Local input row.");
+            if ((total += pin.Bytes) > 256L * 1024 * 1024)
+                throw new InvalidDataException("Declared Local compiler inputs exceed the total byte bound.");
             if (v3 && pin.Kind is ("source" or "sourceLink" or "embeddedFile"))
             {
                 string physical = Path.GetFullPath(pin.PhysicalPath);
@@ -1286,40 +1288,35 @@ internal static class CSharpHlsLocalRequestFactory
                     throw new InvalidDataException("Local snapshot v3 input path is not the canonical role and file name.");
                 RequireContainedRegularFile(root, physical);
             }
-            byte[] content = ReadBounded(pin.PhysicalPath, 64 * 1024 * 1024);
-            if (content.LongLength != pin.Bytes || Sha(content) != pin.Sha256 || (total += content.LongLength) > 256L * 1024 * 1024)
-                throw new InvalidDataException("Local input bytes differ from Host pins.");
-            rows.Add((pin, content));
         }
         if (v3)
         {
             foreach (string role in new[] { "source", "sourceLink", "embeddedFile" })
             {
-                var roleRows = rows.Where(row => row.Pin.Kind == role).ToArray();
-                if (roleRows.Select(row => Path.GetFullPath(row.Pin.PhysicalPath)).Distinct(StringComparer.OrdinalIgnoreCase).Count() != roleRows.Length ||
-                    roleRows.Select(row => row.Pin.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != roleRows.Length)
+                var roleRows = manifest.Inputs.Where(row => row.Kind == role).ToArray();
+                if (roleRows.Select(row => Path.GetFullPath(row.PhysicalPath)).Distinct(StringComparer.OrdinalIgnoreCase).Count() != roleRows.Length ||
+                    roleRows.Select(row => row.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != roleRows.Length)
                     throw new InvalidDataException("Duplicate local snapshot input in role " + role + ".");
             }
             string[] sourceLinkPaths = Ordered("sourceLink");
-            if (sourceLinkPaths.Length != 1 || rows.Any(row => row.Pin.Kind != "sourceLink" &&
-                    StringComparer.OrdinalIgnoreCase.Equals(Path.GetFullPath(row.Pin.PhysicalPath), sourceLinkPaths[0])))
+            if (sourceLinkPaths.Length != 1 || manifest.Inputs.Any(row => row.Kind != "sourceLink" &&
+                    StringComparer.OrdinalIgnoreCase.Equals(Path.GetFullPath(row.PhysicalPath), sourceLinkPaths[0])))
                 throw new InvalidDataException("SourceLink must be one explicit file without a role alias.");
         }
         string[] Ordered(string kind) =>
-            rows.Where(r => r.Pin.Kind == kind).Select(r => Path.GetFullPath(r.Pin.PhysicalPath)).ToArray();
+            manifest.Inputs.Where(r => r.Kind == kind).Select(r => Path.GetFullPath(r.PhysicalPath)).ToArray();
         Match("source", parsed.SourceFiles.Select(f => Full(root, f.Path)));
         Match("metadataReference", parsed.MetadataReferences.Select(r => Full(root, r.Reference)));
         Match("analyzer", parsed.AnalyzerReferences.Select(r => Full(root, r.FilePath)));
         Match("additionalFile", parsed.AdditionalFiles.Select(f => Full(root, f.Path)));
         Match("analyzerConfig", parsed.AnalyzerConfigPaths.Select(p => Full(root, p)));
-        if (!v3 && parsed.EmbeddedFiles.Length != 0)
-            throw new InvalidDataException("Embedded resources are outside the Local semantic binding scope.");
+        if (!v3 && (parsed.SourceLink is not null || parsed.EmbeddedFiles.Length != 0 ||
+            manifest.Inputs.Any(pin => pin.Kind == "embeddedFile")))
+            throw new InvalidDataException("SourceLink and embedded inputs require a packed v3 capture.");
 
-        FileRow? sourceLink = null;
-        FileRow[] embeddedRows = Select("embeddedFile");
         if (v3)
         {
-            string[] switches = ExplicitCompilerFileSwitches(manifest);
+            string[] switches = ExplicitCompilerFileSwitches(argv);
             string[] explicitSourceLinks = switches.Where(row => row.StartsWith("sourceLink:", StringComparison.Ordinal))
                 .Select(row => row["sourceLink:".Length..]).ToArray();
             string[] explicitEmbedded = switches.Where(row => row.StartsWith("embeddedFile:", StringComparison.Ordinal))
@@ -1333,9 +1330,6 @@ internal static class CSharpHlsLocalRequestFactory
             if (!StringComparer.OrdinalIgnoreCase.Equals(sourceLinkPath, Full(root, explicitSourceLinks[0])) ||
                 !StringComparer.OrdinalIgnoreCase.Equals(sourceLinkPath, Ordered("sourceLink").Single()))
                 throw new InvalidDataException("Explicit, Roslyn parsed, and Host pinned SourceLink paths differ.");
-            var sourceLinkInput = rows.Single(row => row.Pin.Kind == "sourceLink");
-            sourceLink = ToRoleRow("sourceLink", sourceLinkInput);
-
             string[] parsedEmbedded = parsed.EmbeddedFiles.Select(file => Full(root, file.Path)).ToArray();
             string[] declaredEmbedded = Ordered("embeddedFile");
             string[] explicitEmbeddedPaths = explicitEmbedded.Select(path => Full(root, path)).ToArray();
@@ -1343,18 +1337,29 @@ internal static class CSharpHlsLocalRequestFactory
                 !declaredEmbedded.SequenceEqual(parsedEmbedded, StringComparer.OrdinalIgnoreCase) ||
                 parsedEmbedded.Distinct(StringComparer.OrdinalIgnoreCase).Count() != parsedEmbedded.Length)
                 throw new InvalidDataException("Explicit, Roslyn parsed, and Host pinned embedded-file order differs.");
-            var sourcesByPath = rows.Where(row => row.Pin.Kind == "source")
-                .ToDictionary(row => Path.GetFullPath(row.Pin.PhysicalPath), StringComparer.OrdinalIgnoreCase);
-            foreach (var embedded in rows.Where(row => row.Pin.Kind == "embeddedFile"))
-            {
-                string path = Path.GetFullPath(embedded.Pin.PhysicalPath);
-                if (!sourcesByPath.TryGetValue(path, out var source) || source.Pin.Bytes != embedded.Pin.Bytes ||
-                    source.Pin.Sha256 != embedded.Pin.Sha256 || !source.Bytes.AsSpan().SequenceEqual(embedded.Bytes))
-                    throw new InvalidDataException("Embedded file must be an identically pinned subset of source inputs.");
-            }
-            embeddedRows = rows.Where(row => row.Pin.Kind == "embeddedFile")
-                .Select(row => ToRoleRow("embeddedFile", row)).ToArray();
+            var sourcesByPath = manifest.Inputs.Where(pin => pin.Kind == "source")
+                .ToDictionary(pin => pin.PhysicalPath, StringComparer.OrdinalIgnoreCase);
+            foreach (var embedded in manifest.Inputs.Where(pin => pin.Kind == "embeddedFile"))
+                if (!sourcesByPath.TryGetValue(embedded.PhysicalPath, out var source) ||
+                    source.Bytes != embedded.Bytes || source.Sha256 != embedded.Sha256)
+                    throw new InvalidDataException("Embedded inputs must be identically pinned source files.");
+            foreach (var pin in manifest.Inputs)
+                if (pin.Kind is not ("source" or "embeddedFile") &&
+                    sourcesByPath.ContainsKey(Path.GetFullPath(pin.PhysicalPath)))
+                    throw new InvalidDataException("Only explicit embedded inputs may share a source path.");
         }
+
+        // Match every operand before opening files. Read each role independently
+        // against its length and SHA, even for an embedded copy of a source.
+        foreach (var pin in manifest.Inputs)
+        {
+            byte[] content = ReadBounded(pin.PhysicalPath, checked((int)pin.Bytes));
+            if (content.LongLength != pin.Bytes || Sha(content) != pin.Sha256)
+                throw new InvalidDataException("Local input bytes differ from Host pins.");
+            rows.Add((pin, content));
+        }
+        FileRow? sourceLink = v3 ? Select("sourceLink").Single() : null;
+        FileRow[] embeddedRows = Select("embeddedFile");
 
         FileRow[] Select(string kind) => rows.Where(r => r.Pin.Kind == kind)
             .Select(r => new FileRow(r.Pin.Path.Replace('\\', '/'), r.Bytes.LongLength, r.Pin.Sha256,
@@ -1366,7 +1371,7 @@ internal static class CSharpHlsLocalRequestFactory
                 output.Bytes is < 0 or > 16 * 1024 * 1024 || !ShaValid(output.Sha256))
                 throw new InvalidDataException("Invalid generated output row.");
             if ((total += output.Bytes) > 256L * 1024 * 1024) throw new InvalidDataException("Generated output exceeds total bound.");
-            byte[] content = ReadBounded(output.PhysicalPath, 16 * 1024 * 1024);
+            byte[] content = ReadBounded(output.PhysicalPath, checked((int)output.Bytes));
             if (content.LongLength != output.Bytes || Sha(content) != output.Sha256)
                 throw new InvalidDataException("Generated output differs from Host pins.");
             return new FileRow("generated/" + output.Path.Replace('\\', '/'), content.LongLength, output.Sha256, Convert.ToBase64String(content));
@@ -1413,17 +1418,6 @@ internal static class CSharpHlsLocalRequestFactory
             Select("additionalFile"), Select("analyzerConfig"), embeddedRows, generated, manifest.GeneratorEvidence);
         return request with { SourceLink = sourceLink };
 
-        FileRow ToRoleRow(string role, (Input Pin, byte[] Bytes) row)
-        {
-            string name = Path.GetFileName(row.Pin.Path);
-            if (string.IsNullOrWhiteSpace(name) || name is "." or ".." || name.IndexOfAny(['/', '\\', ':', '*', '?', '"', '\0']) >= 0)
-                throw new InvalidDataException("Invalid local " + role + " file name.");
-            if (rows.Count(candidate => candidate.Pin.Kind == role &&
-                    StringComparer.OrdinalIgnoreCase.Equals(Path.GetFileName(candidate.Pin.Path), name)) != 1)
-                throw new InvalidDataException("Duplicate local " + role + " output file name.");
-            return new FileRow(role + "/" + name, row.Bytes.LongLength, row.Pin.Sha256, Convert.ToBase64String(row.Bytes));
-        }
-
         void Match(string kind, IEnumerable<string> expected)
         {
             string[] declared = Ordered(kind);
@@ -1433,7 +1427,10 @@ internal static class CSharpHlsLocalRequestFactory
         }
     }
 
-    private static CSharpCommandLineArguments ParseResponse(Manifest manifest)
+    private static CSharpCommandLineArguments ParseResponse(Manifest manifest) =>
+        ParseResponse(manifest, out _);
+
+    private static CSharpCommandLineArguments ParseResponse(Manifest manifest, out string[] argv)
     {
         string root = Path.GetDirectoryName(manifest.ProjectPath)!;
         byte[] response = Convert.FromBase64String(manifest.ResponseBase64);
@@ -1441,7 +1438,7 @@ internal static class CSharpHlsLocalRequestFactory
             throw new InvalidDataException("Response bytes differ from the Host pin.");
         string text = new UTF8Encoding(false, true).GetString(response);
         if (text.StartsWith('\ufeff')) text = text[1..];
-        string[] argv = CommandLineParser.SplitCommandLineIntoArguments(text, removeHashComments: true).ToArray();
+        argv = CommandLineParser.SplitCommandLineIntoArguments(text, removeHashComments: true).ToArray();
         if (argv.Length is < 1 or > 8192 || argv.Any(a => a.Length is 0 or > 32768 || a[0] == '@'))
             throw new InvalidDataException("Nested or excessive response arguments are unsupported.");
         CSharpCommandLineArguments parsed = CSharpCommandLineParser.Default.Parse(argv, root, null, null);
@@ -1452,12 +1449,8 @@ internal static class CSharpHlsLocalRequestFactory
         return parsed;
     }
 
-    private static string[] ExplicitCompilerFileSwitches(Manifest manifest)
+    private static string[] ExplicitCompilerFileSwitches(string[] argv)
     {
-        byte[] response = Convert.FromBase64String(manifest.ResponseBase64);
-        string text = new UTF8Encoding(false, true).GetString(response);
-        if (text.StartsWith('\ufeff')) text = text[1..];
-        string[] argv = CommandLineParser.SplitCommandLineIntoArguments(text, removeHashComments: true).ToArray();
         List<string> result = [];
         foreach (string argument in argv)
         {
@@ -1516,8 +1509,13 @@ internal static class CSharpHlsLocalRequestFactory
     private static byte[] ReadBounded(string path, int max)
     {
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        if (stream.Length is < 0 || stream.Length > max) throw new InvalidDataException("Input exceeds byte bound.");
-        byte[] bytes = new byte[(int)stream.Length]; stream.ReadExactly(bytes); if (stream.ReadByte() != -1) throw new IOException("Input changed while reading."); return bytes;
+        long length = stream.Length;
+        if (length < 0 || length > max) throw new InvalidDataException("Input exceeds byte bound.");
+        byte[] bytes = new byte[(int)length];
+        stream.ReadExactly(bytes);
+        if (stream.ReadByte() != -1 || stream.Length != length)
+            throw new IOException("Input changed while reading.");
+        return bytes;
     }
     private static string HashFile(string path) => Sha(ReadBounded(path, 2 * 1024 * 1024));
     private static void WriteNew(string path, byte[] bytes)

@@ -65,8 +65,37 @@ internal static class HistoricalRamBirChecks
         }
         catch (InvalidDataException) { }
         CheckSpanRefusals(frontend, request, bir);
+        CheckBoundSnapshot(frontend, request);
         RunVersion2(metadata);
         Console.WriteLine("SEM2 historical df4edbc typed v3 boundary replay PASS");
+    }
+
+    private static void CheckBoundSnapshot(IPersistentHardwareMemoryFrontend frontend, HardwareMemoryBirRequest request)
+    {
+        // Synthetic source fixture, issued through the actual frontend.
+        var bound = request with { SemanticSnapshotSha256 = new string('a', 64), RequireFrontendInputPin = true };
+        var extracted = frontend.ExtractMemoryBir(bound, default);
+        byte[] bytes = extracted.Bir ?? throw new InvalidOperationException("Bound synthetic BIR extraction failed.");
+        var result = frontend.MaterializeMemoryBir(bound, bytes, default);
+        if (!result.Accepted) throw new InvalidOperationException("Bound synthetic replay failed.");
+
+        static void Refuses(IPersistentHardwareMemoryFrontend frontend, HardwareMemoryBirRequest request, byte[] payload)
+        {
+            try { frontend.MaterializeMemoryBir(request, payload, default); }
+            catch (InvalidDataException) { return; }
+            throw new InvalidOperationException("Bound synthetic replay accepted substituted inputs.");
+        }
+        Refuses(frontend, bound with { SemanticSnapshotSha256 = new string('b', 64) }, bytes);
+        Refuses(frontend, bound with { RequireFrontendInputPin = false }, bytes);
+        var envelope = JsonNode.Parse(bytes)!.AsObject();
+        envelope["FrontendInputsSha256"] = new string('0', 64);
+        Refuses(frontend, bound, JsonSerializer.SerializeToUtf8Bytes(envelope));
+        envelope = JsonNode.Parse(bytes)!.AsObject();
+        var input = envelope["Input"]!.AsObject();
+        var boundary = JsonNode.Parse(Convert.FromBase64String(input["Boundary"]!.GetValue<string>()))!.AsObject();
+        boundary["exactSymbol"] = "foreign-symbol";
+        input["Boundary"] = Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(boundary));
+        Refuses(frontend, bound, JsonSerializer.SerializeToUtf8Bytes(envelope));
     }
 
     private static void CheckSpanRefusals(IPersistentHardwareMemoryFrontend frontend,
