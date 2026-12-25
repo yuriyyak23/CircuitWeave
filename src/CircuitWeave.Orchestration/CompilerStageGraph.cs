@@ -238,6 +238,49 @@ public sealed record CompilerStageGraph(ImmutableArray<CompilerStageKey> Keys)
         Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
             new { Contract = "cw/compiler-stage/v1", Domain = domain, Value = value })));
 
+    internal static string Hash(string domain, object value, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        using HashingOutput output = new(token);
+        JsonSerializer.Serialize(output, new { Contract = "cw/compiler-stage/v1", Domain = domain, Value = value });
+        token.ThrowIfCancellationRequested();
+        return Convert.ToHexStringLower(output.GetHash());
+    }
+
+    private sealed class HashingOutput(CancellationToken token) : Stream
+    {
+        private readonly IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+
+        internal byte[] GetHash() => hash.GetHashAndReset();
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush() => token.ThrowIfCancellationRequested();
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            token.ThrowIfCancellationRequested();
+            hash.AppendData(buffer);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) hash.Dispose();
+            base.Dispose(disposing);
+        }
+    }
+
     internal CompilerStageGraph Add(CompilerStep step, object inputs, params CompilerStep[] parents)
     {
         if (Keys.Any(key => key.Step == step)) throw new InvalidDataException("Duplicate compiler stage.");

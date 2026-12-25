@@ -2451,3 +2451,26 @@ The HB first slice returns the unchanged external EditorConfig v1 sidecar bytes/
 ### SEM · retained RAM payload cancellable copy · NotRun
 
 For `ReadMemoryBirEnvelope` direct consumers (`SelectMemoryArchitecture`, `GetMemoryBirSha256`, `OpenTransactionPlan`, `OpenTransaction`, replay/materialization), observe cancellation before allocation and during each 64 KiB copy chunk at the existing 8 MiB payload limit. Confirm cancellation occurs before outer/nested parsing or materialization and that completion preserves exact payload bytes and schema pins. Concurrent mutation of caller-owned memory during the copy is not atomic; do not treat the copy as an independent semantic snapshot. Runtime cancellation, byte compatibility and semantic equivalence remain NotRun.
+
+### SEM · typed BIR ingress-copy cancellation · NotRun
+
+For `MemoryBoundaryCheckpointCodec.Decode` callers (retained scalar replay and RAM paths), observe cancellation before allocation and during each 64 KiB copy chunk under the existing 16 MiB input bound. Confirm the scanner/parser/validation operate only on the owned copy, and compare exact schema v1/v2/v3 bytes and refusal behavior. The input copy is not atomic against concurrent mutation. Runtime cancellation, byte compatibility and independent semantic equivalence remain NotRun; no tests were run.
+
+### 2026-12-25 · SEM typed BIR / HB original deadline / H2 independent context · NotRun
+
+- SEM ingress · Exercise cancellation before allocation and mid-copy for `MemoryBoundaryCheckpointCodec.Decode` across its retained scalar and RAM callers, preserving 16 MiB bound and exact schema v1/v2/v3 bytes. Copy is non-atomic against concurrent mutation; runtime cancellation and byte compatibility remain NotRun.
+- HB original deadline · Observe one fixed UTC deadline and original monotonic start across setup, source capture, admission, resume, approval and delivery. Check expiry at setup/resume and verify cancellation/refusal without publication. UTC can differ slightly at the boundary, but only monotonic elapsed time/cancellation bounds Host lifetime. First CS0136 build was corrected by renaming the local; retry passed 0 errors/5 CA1416. Runtime remains NotRun.
+- H2 reader · Supply a concrete production caller, callback/request envelope, independent ExpectedContext and approved raw/tool/runtime pins before calling the Studio reader ReaderReady. Then observe mismatch refusal before staging, raw closure and staged readback, runtime launch lifetime and cleanup. Current BuildConfirmed reader has no authority or production caller; integration/runtime are NotRun.
+
+### SEM · cancellation-aware projection freeze · NotRun
+
+For `SemanticCheckpointCodec.Encode` and `Decode`, observe cancellation during every projection-list and operand copy and while sorting/serializing ordinals. Confirm exact checkpoint byte compatibility and refusals for short/extra enumeration or changed reported counts. No new caps were added; intermediate arrays still scale with existing projection collection counts, and same-count concurrent mutation remains non-atomic. Runtime cancellation, mutation outcomes and independent equivalence remain NotRun. Final Orchestration build passed after an initial CS1503 and an intermediate superseded retry; all logs are in the final inventory.
+
+### 2026-12-25 · final SEM freeze review and H2 direct context blocker · NotRun
+
+- SEM projection freeze · First build failed CS1503 on `IReadOnlyDictionary` vs `ImmutableDictionary`; intermediate retry compiled but was superseded after review found cancellation from the `Array.Sort` comparer could be wrapped. Final token-polling merge-sort implementation built Release with 0 errors/2650 warnings. Exercise cancellation through list/operand copies and ordering, changed-count refusal, and exact checkpoint bytes. No new caps; arrays scale with existing collection lengths and same-count concurrent mutation remains non-atomic. Runtime and independent equivalence remain NotRun. Exact inventory has all failed/superseded/final logs.
+- H2 independent ExpectedContext · Reader remains BuildConfirmed, not ReaderReady: no production caller/source, callback/request envelope or approved same-attempt raw/tool/runtime pins exist. Provide these first; then observe context mismatch before staging, raw closure/readback pins, launch lifetime and cleanup. No authority or runtime result exists.
+
+### SEM · cancellable streaming request/binding digests · NotRun
+
+For `SemanticCheckpointCodec` request and binding digest callers, compare the token-aware streaming SHA against the existing byte-array hash over representative complete wrapper values and exact property/domain ordering; exercise cancellation during emitted chunks. No new cap was added; source values and serializer working buffers remain outside a bound. Runtime byte identity, cancellation behavior and independent equivalence remain NotRun.

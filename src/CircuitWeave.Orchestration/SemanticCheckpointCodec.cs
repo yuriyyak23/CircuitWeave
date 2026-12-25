@@ -43,14 +43,12 @@ internal static class SemanticCheckpointCodec
             token.ThrowIfCancellationRequested();
             BehavioralScheduleProjectionV1 projection = source.Projection ?? throw new InvalidDataException("Missing admitted BIR projection.");
             HwDesign candidate = source.Candidate ?? throw new InvalidDataException("Missing admitted semantic candidate.");
+            BehavioralScheduleProjectionV1 frozen = Freeze(projection, token);
+            frozen = frozen with { InputArgumentOrdinals = OrderProjectionOrdinals(frozen.InputArgumentOrdinals, token) };
             return new Source(graph.RootBindings[index].Binding.BindingId,
-                BindingDigest(graph.RootBindings[index]), RequestDigest(graph.RootBindings[index].Request),
-                projection.SymbolDigest, projection.TypedBodyDigest, projection.BehavioralDigest,
-                Freeze(projection) with
-                {
-                    InputArgumentOrdinals = projection.InputArgumentOrdinals.OrderBy(pair => pair.Key, StringComparer.Ordinal)
-                        .ToDictionary(StringComparer.Ordinal)
-                }, CheckpointDesign.Capture(candidate));
+                BindingDigest(graph.RootBindings[index], token), RequestDigest(graph.RootBindings[index].Request, token),
+                frozen.SymbolDigest, frozen.TypedBodyDigest, frozen.BehavioralDigest,
+                frozen, CheckpointDesign.Capture(candidate));
         }).ToArray();
         token.ThrowIfCancellationRequested();
         return SerializeBounded(new Payload(Schema, graph.InputsId,
@@ -89,7 +87,7 @@ internal static class SemanticCheckpointCodec
             Source? stored = payload.Sources[i];
             ScheduleRootSource binding = bindings[i];
             if (stored is null || stored.RootId != binding.Binding.BindingId ||
-                stored.BindingSha256 != BindingDigest(binding) || stored.RequestSha256 != RequestDigest(binding.Request) ||
+                stored.BindingSha256 != BindingDigest(binding, token) || stored.RequestSha256 != RequestDigest(binding.Request, token) ||
                 stored.Projection is null || stored.Candidate is null ||
                 stored.SymbolDigest != stored.Projection.SymbolDigest ||
                 stored.TypedBodyDigest != stored.Projection.TypedBodyDigest ||
@@ -102,7 +100,7 @@ internal static class SemanticCheckpointCodec
                 !stored.Candidate.Bytes.AsSpan().SequenceEqual(new CanonicalHwirSerializer().Serialize(validation.Validated)))
                 throw new InvalidDataException("Semantic checkpoint candidate failed current HWIR admission.");
             HardwareSchedulingStages.ValidateRoot(stored.Projection, candidate, token);
-            BehavioralScheduleProjectionV1 projection = Freeze(stored.Projection);
+            BehavioralScheduleProjectionV1 projection = Freeze(stored.Projection, token);
             results.Add(new BehavioralScheduleProjectionResult(projection, null) { Candidate = candidate });
         }
 
@@ -163,29 +161,168 @@ internal static class SemanticCheckpointCodec
         }
     }
 
-    private static BehavioralScheduleProjectionV1 Freeze(BehavioralScheduleProjectionV1 projection) =>
-        projection with
+    private static BehavioralScheduleProjectionV1 Freeze(BehavioralScheduleProjectionV1 projection,
+        CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(projection);
+        BehavioralScheduleOperationV1[] operations = SnapshotProjectionList(projection.Operations, token);
+        for (int i = 0; i < operations.Length; i++)
         {
-            InputValueIds = Array.AsReadOnly(projection.InputValueIds.ToArray()),
-            Operations = Array.AsReadOnly(projection.Operations.Select(operation => operation with
+            token.ThrowIfCancellationRequested();
+            BehavioralScheduleOperationV1 operation = operations[i]
+                ?? throw new InvalidDataException("Semantic projection contains a null operation.");
+            operations[i] = operation with
             {
-                OperandValueIds = Array.AsReadOnly(operation.OperandValueIds.ToArray())
-            }).ToArray()),
-            ReturnValueIds = Array.AsReadOnly(projection.ReturnValueIds.ToArray()),
-            InputArgumentOrdinals = projection.InputArgumentOrdinals.ToImmutableDictionary(StringComparer.Ordinal)
+                OperandValueIds = Array.AsReadOnly(SnapshotProjectionList(operation.OperandValueIds, token))
+            };
+        }
+        return projection with
+        {
+            InputValueIds = Array.AsReadOnly(SnapshotProjectionList(projection.InputValueIds, token)),
+            Operations = Array.AsReadOnly(operations),
+            ReturnValueIds = Array.AsReadOnly(SnapshotProjectionList(projection.ReturnValueIds, token)),
+            InputArgumentOrdinals = SnapshotProjectionDictionary(projection.InputArgumentOrdinals, token)
         };
+    }
 
-    private static string BindingDigest(ScheduleRootSource source) => CompilerStageGraph.Hash("semantic-binding/v1", new
+    private static T[] SnapshotProjectionList<T>(IReadOnlyList<T>? values, CancellationToken token)
+    {
+        if (values is null) throw new InvalidDataException("Semantic projection collection is missing.");
+        token.ThrowIfCancellationRequested();
+        int count = values.Count;
+        if (count < 0) throw new InvalidDataException("Semantic projection collection has an invalid count.");
+        T[] snapshot = new T[count];
+        try
+        {
+            using IEnumerator<T> enumerator = values.GetEnumerator();
+            for (int i = 0; i < count; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!enumerator.MoveNext())
+                    throw new InvalidDataException("Semantic projection collection changed during snapshot.");
+                snapshot[i] = enumerator.Current;
+            }
+            if (enumerator.MoveNext())
+                throw new InvalidDataException("Semantic projection collection changed during snapshot.");
+        }
+        catch (Exception exception) when (exception is ArgumentOutOfRangeException or InvalidOperationException)
+        {
+            throw new InvalidDataException("Semantic projection collection changed during snapshot.", exception);
+        }
+        if (values.Count != count)
+            throw new InvalidDataException("Semantic projection collection changed during snapshot.");
+        return snapshot;
+    }
+
+    private static ImmutableDictionary<string, int> SnapshotProjectionDictionary(
+        IReadOnlyDictionary<string, int>? values, CancellationToken token)
+    {
+        if (values is null) throw new InvalidDataException("Semantic projection ordinals are missing.");
+        token.ThrowIfCancellationRequested();
+        int count = values.Count;
+        if (count < 0) throw new InvalidDataException("Semantic projection ordinal count is invalid.");
+        ImmutableDictionary<string, int>.Builder snapshot = ImmutableDictionary.CreateBuilder<string, int>(StringComparer.Ordinal);
+        try
+        {
+            foreach (KeyValuePair<string, int> pair in values)
+            {
+                token.ThrowIfCancellationRequested();
+                if (snapshot.Count >= count || pair.Key is null || snapshot.ContainsKey(pair.Key))
+                    throw new InvalidDataException("Semantic projection ordinals changed during snapshot.");
+                snapshot.Add(pair.Key, pair.Value);
+            }
+        }
+        catch (InvalidOperationException exception)
+        {
+            throw new InvalidDataException("Semantic projection ordinals changed during snapshot.", exception);
+        }
+        if (snapshot.Count != count || values.Count != count)
+            throw new InvalidDataException("Semantic projection ordinals changed during snapshot.");
+        return snapshot.ToImmutable();
+    }
+
+    private static Dictionary<string, int> OrderProjectionOrdinals(
+        IReadOnlyDictionary<string, int> values, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        KeyValuePair<string, int>[] ordered = new KeyValuePair<string, int>[values.Count];
+        int index = 0;
+        foreach (KeyValuePair<string, int> pair in values)
+        {
+            token.ThrowIfCancellationRequested();
+            if (index >= ordered.Length)
+                throw new InvalidDataException("Semantic projection ordinal count changed during ordering.");
+            ordered[index++] = pair;
+        }
+        if (index != ordered.Length)
+            throw new InvalidDataException("Semantic projection ordinal count changed during ordering.");
+
+        ordered = SortProjectionOrdinals(ordered, token);
+        Dictionary<string, int> result = new(ordered.Length, StringComparer.Ordinal);
+        foreach (KeyValuePair<string, int> pair in ordered)
+        {
+            token.ThrowIfCancellationRequested();
+            result.Add(pair.Key, pair.Value);
+        }
+        token.ThrowIfCancellationRequested();
+        return result;
+    }
+
+    private static KeyValuePair<string, int>[] SortProjectionOrdinals(
+        KeyValuePair<string, int>[] values, CancellationToken token)
+    {
+        KeyValuePair<string, int>[] source = values;
+        KeyValuePair<string, int>[] target = new KeyValuePair<string, int>[values.Length];
+        for (long runLength = 1; runLength < values.Length; runLength *= 2)
+        {
+            token.ThrowIfCancellationRequested();
+            long runWidth = runLength * 2;
+            for (long start = 0; start < values.Length; start += runWidth)
+            {
+                token.ThrowIfCancellationRequested();
+                int left = (int)start;
+                int middle = (int)Math.Min(start + runLength, values.Length);
+                int end = (int)Math.Min(start + runWidth, values.Length);
+                int first = left;
+                int second = middle;
+                int destination = left;
+                while (first < middle && second < end)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (StringComparer.Ordinal.Compare(source[first].Key, source[second].Key) <= 0)
+                        target[destination++] = source[first++];
+                    else
+                        target[destination++] = source[second++];
+                }
+                while (first < middle)
+                {
+                    token.ThrowIfCancellationRequested();
+                    target[destination++] = source[first++];
+                }
+                while (second < end)
+                {
+                    token.ThrowIfCancellationRequested();
+                    target[destination++] = source[second++];
+                }
+            }
+            (source, target) = (target, source);
+        }
+        token.ThrowIfCancellationRequested();
+        return source;
+    }
+
+    private static string BindingDigest(ScheduleRootSource source, CancellationToken token) =>
+        CompilerStageGraph.Hash("semantic-binding/v1", new
     {
         source.Binding.BindingId, source.Binding.Hardware, source.Binding.Source, source.Binding.Implementation,
         source.Binding.Policy, source.Binding.Status, source.Binding.Evidence, source.Binding.Revision, source.Binding.BlockReason
-    });
+    }, token);
 
-    private static string RequestDigest(CircuitWeave.Frontend.HardwareSourceRequest request) =>
+    private static string RequestDigest(CircuitWeave.Frontend.HardwareSourceRequest request, CancellationToken token) =>
         CompilerStageGraph.Hash("semantic-request/v2", new
         {
             request.SourceInputsDigest, request.Toolchain,
             request.SourcePaths, request.OwnedBodyReferences, request.MetadataOnlyReferences,
             request.RootSelectors, request.RetainBehavioralBoundary
-        });
+        }, token);
 }

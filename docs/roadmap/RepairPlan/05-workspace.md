@@ -160,3 +160,11 @@ Implementation requires these missing inputs:
 - Direct caller and deployment inventory for all consumers, approved paired Host/Studio binaries, SDK/assets, and a production same-attempt runtime with expiry, duplicate, lost-ACK and restart-recovery observations.
 
 Until these inputs are agreed, this remains Proposed. Current restart-sidecar fields stay untrusted diagnostics. No ReaderReady, WriterReady, or Integrated status is implied.
+
+## U3 Local caller authority-key custody · Blocked · 2026-12-25
+
+Factual blocker, no code change. Core HEAD `ff281a6dc17aeb2b49638304d69e68047b483a4e`; HB HEAD `f5d4d5f43f554265799f630459f4d05fba6cecbd`; Studio HEAD `f37b1665b859deb7edbec32eed5af09eb3c07aba`. Direct caller is `CircuitWeave-Studio-main/tools/LiveLocalPublicationCaller/Program.cs`, 123757 bytes, SHA-256 `E70EF84AF67360EE18CDA80D2233C164578895F25FF5C7297EAC29050D9700DF`.
+
+The caller generates a 32-byte Local authority key in its fresh-authority paths and writes raw bytes to output-parent files named `lost-ack-authority.key` and, for the process-termination probe, `process-crash-authority.key` (source lines 75–91, 444–458, 1390–1395). Restart reconciliation reads the lost-ACK key from that output-parent path (lines 405–408). No key bytes are recorded here. This caller sidecar proves only that the caller can reopen its own Local authority; it is not an independently provisioned deployment key source or authenticated UI ACK authority.
+
+Missing input/owner: a Host-owned secure authority-key reference/provider and its custody/rotation/recovery contract. Until supplied, do not treat caller-persisted key bytes or mutable recovery sidecar as trusted durable UI outcome. Keep original CAS reconciliation bound to the existing Local authority and report post-restart UI outcome as unknown/diagnostic. Runtime and key-custody qualification are NotRun. No production source, schema, status, tests, restore or WinUI changed by this blocker record.

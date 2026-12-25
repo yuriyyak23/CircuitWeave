@@ -31,8 +31,7 @@ internal static class MemoryBoundaryCheckpointCodec
         if (bytes.Length == 0 || bytes.Length > MaximumBytes)
             throw new InvalidDataException("Behavioral checkpoint has an invalid encoded size.");
         // The caller may retain a writable array. Parse and compare one owned image.
-        bytes = bytes.ToArray();
-        token.ThrowIfCancellationRequested();
+        bytes = CopyBytes(bytes, token);
         BoundaryDto dto;
         try
         {
@@ -101,6 +100,22 @@ internal static class MemoryBoundaryCheckpointCodec
         JsonSerializer.Serialize(output, dto, JsonOptions);
         token.ThrowIfCancellationRequested();
         return output.ToArray();
+    }
+
+    private static byte[] CopyBytes(ReadOnlySpan<byte> source, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        byte[] copy = GC.AllocateUninitializedArray<byte>(source.Length);
+        const int ChunkBytes = 64 * 1024;
+        for (int offset = 0; offset < copy.Length;)
+        {
+            token.ThrowIfCancellationRequested();
+            int count = Math.Min(ChunkBytes, copy.Length - offset);
+            source.Slice(offset, count).CopyTo(copy.AsSpan(offset, count));
+            offset += count;
+        }
+        token.ThrowIfCancellationRequested();
+        return copy;
     }
 
     // The limit covers encoded output buffering, not serializer working memory
