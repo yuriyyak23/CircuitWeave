@@ -2305,3 +2305,18 @@ SEM: HistoricalRamBirChecks checks the public cyclic transaction with a mismatch
 - dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:UseSharedCompilation=false -p:EnableSourceLink=false -p:NoWarn=1591 -- --sem2-historical — PASS exit 0.
 
 R1/R2 and X2/U3 lost ACK with one CAS and one terminal consumer outcome remain Blocked pending approved Host authority, original ticket and controlled ACK loss. Owner Core/HB integration. Subagents added capture and BIR tests. The main agent wired selectors and corrected ACL cleanup. WinUI excluded.
+
+2026-12-25 · X2 live selection approval · NotRun. Exercise accepted, refused, altered and deadline-expired selections via LocalProjectHost, then observe one resumed outcome and corresponding U3 receipt and restart reconciliation. Cover analyzerconfig growth between stat and open.
+
+### QA · RAM lineage and scalar selection · Core bb94d7106c79f2ba4848c0f39f4dba16d0d4b259
+
+SEM: RamImageLineageChecks verifies replay after the source bank is modified following its copy, and refusal of changed images, invalid alias values and incompatible backing. Synthetic producer-issued BIR; live Host concurrency remains NotRun.
+
+X2: ScalarResumeSelectionChecks verifies pinned codec roundtrip and refusal of wrong approval hash, duplicate stage pins, unsupported stop, wrong schedule digest and changed wire. The schedule bytes are synthetic and provide codec evidence only. Live approved selection, deadline, repeated handle and CAS remain NotRun.
+
+- dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:UseSharedCompilation=false -p:EnableSourceLink=false -p:NoWarn=1591 -- --sem2-historical — PASS exit 0.
+- dotnet run --project tests/CircuitWeave.CWINT05.Cli/CircuitWeave.CWINT05.Cli.csproj --no-restore -p:UseSharedCompilation=false -p:EnableSourceLink=false -p:NoWarn=1591 -p:BridgeProjectPinV1=true -p:BridgeCaptureAssembly=C:\Users\Yuriy\Desktop\CW-S2\x2-input-deadline\hb\HardwareBridge.CSharpCapture.dll -p:BridgeCaptureAssemblySha256=F2B7F160BBDB085E3FA52A40C1183C72F5CFFF1A8E216537C939A79C4930A38C -- --scalar-resume-selection — PASS exit 0.
+
+RAM and scalar subagents added tests. The main agent wired the scalar selector. R1/R2 predecessor capture at admission/CAS/recovery remains Blocked pending original Host scope, approved checkpoint inputs and authority. Owner Core/HB integration. WinUI excluded.
+
+2026-12-25 · RepairPlan approved selection admission · NotRun. Cover missing, duplicate, altered and oversized approval documents, exact capture pin through CAS and restart, changing SDK-generated file length, and invalid checkpoint scalar type shapes.

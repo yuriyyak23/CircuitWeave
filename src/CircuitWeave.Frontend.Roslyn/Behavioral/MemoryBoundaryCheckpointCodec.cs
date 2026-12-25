@@ -33,6 +33,9 @@ internal static class MemoryBoundaryCheckpointCodec
         token.ThrowIfCancellationRequested();
         if (bytes.Length == 0 || bytes.Length > MaximumBytes)
             throw new InvalidDataException("Behavioral checkpoint has an invalid encoded size.");
+        // The caller may retain a writable array. Parse and compare one owned image.
+        bytes = bytes.ToArray();
+        token.ThrowIfCancellationRequested();
         BoundaryDto dto;
         try
         {
@@ -337,7 +340,13 @@ internal static class MemoryBoundaryCheckpointCodec
     private sealed record TypeDto(string ClrType, int Width, bool IsSigned, bool IsBoolean)
     {
         public static TypeDto From(BehavioralScalarType x) => new(Required(x.ClrType), x.Width, x.IsSigned, x.IsBoolean);
-        public BehavioralScalarType ToModel() => new(ClrType, Width, IsSigned, IsBoolean);
+        public BehavioralScalarType ToModel()
+        {
+            BehavioralScalarType type = new(ClrType, Width, IsSigned, IsBoolean);
+            if (!BehavioralScalarTypeRules.IsCanonical(type))
+                throw new InvalidDataException("Behavioral checkpoint contains an invalid scalar type shape.");
+            return type;
+        }
     }
     private sealed record OriginDto(string Path, int Start, int Length)
     {

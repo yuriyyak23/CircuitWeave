@@ -13,6 +13,20 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Reflection;
 
+if (args is ["--capture-asset-growth"])
+{
+    CaptureAssetGrowthChecks.Run();
+    Console.WriteLine("Capture asset growth checks PASS");
+    return;
+}
+
+if (args is ["--scalar-resume-selection"])
+{
+    ScalarResumeSelectionChecks.Run();
+    Console.WriteLine("Scalar resume selection checks PASS");
+    return;
+}
+
 if (args is ["--capture-asset-length"])
 {
     CaptureAssetLengthChecks.Run();

@@ -19,6 +19,14 @@ internal static class RamImageLineageChecks
         if (!mutating.Mutated || !replay.Accepted || replay.Validated?.CanonicalDigest != baseline.Validated?.CanonicalDigest)
             throw new InvalidOperationException("Replay did not retain the copied RAM image.");
 
+        byte[] mutableBir = bir.ToArray();
+        var mutatePayload = new MutatingBank([4, 3, 2, 1], () => Array.Fill(mutableBir, (byte)0xFF));
+        var snapshotReplay = frontend.MaterializeMemoryBir(bound with { AdditionalImages = mutatePayload }, mutableBir, default);
+        if (!mutatePayload.Mutated || !snapshotReplay.Accepted ||
+            snapshotReplay.Validated?.CanonicalDigest != baseline.Validated?.CanonicalDigest ||
+            mutableBir.Any(value => value != 0xFF))
+            throw new InvalidOperationException("Replay did not retain the copied BIR payload.");
+
         static void Refuses(IPersistentHardwareMemoryFrontend frontend, HardwareMemoryBirRequest request, byte[] bir)
         {
             try { frontend.MaterializeMemoryBir(request, bir, default); }
@@ -33,7 +41,7 @@ internal static class RamImageLineageChecks
         Refuses(frontend, bound with { AdditionalImages = new Dictionary<int, ReadOnlyMemory<byte>> { [1] = new byte[3] } }, bir);
     }
 
-    private sealed class MutatingBank(byte[] bytes) : IReadOnlyDictionary<int, ReadOnlyMemory<byte>>
+    private sealed class MutatingBank(byte[] bytes, Action? afterCopy = null) : IReadOnlyDictionary<int, ReadOnlyMemory<byte>>
     {
         public bool Mutated { get; private set; }
         public int Count => 1;
@@ -50,6 +58,7 @@ internal static class RamImageLineageChecks
         {
             yield return new(1, bytes);
             bytes[0] = 99;
+            afterCopy?.Invoke();
             Mutated = true;
         }
         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();

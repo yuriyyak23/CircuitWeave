@@ -63,3 +63,7 @@ HB удерживает predecessor lease до проверки scalar-stage rec
 2026-12-25 · Checkpoint capture retention under authority, initial editorconfig probes and immutable RAM input lineage reached BuildConfirmed. Runtime NotRun. See the latest Core/HB handoff.
 
 2026-12-25 · Approved scalar resume handle, early evaluated analyzerconfig capture and early SEM alias/backing validation reached BuildConfirmed. Caller integration and runtime remain NotRun. See Core/HB handoff.
+
+2026-12-25 · LocalProjectHost approved scalar resume entry and analyzerconfig allocation bound reached BuildConfirmed. External selection approval runtime remains NotRun. Cyclic SEM replay requires an ordered pinned source closure to recompute its source digest.
+
+2026-12-25 · Approved scalar selection is now bound to the resumed result at store admission. Generated reads and SEM checkpoint typed decoding reached BuildConfirmed. Runtime NotRun. See Core/HB handoff.

@@ -388,7 +388,18 @@ internal static class CSharpHlsMsBuildEvaluatorV1
                 FileInfo info = new(generatedPath);
                 if (!info.Exists || info.Length is < 1 or > 2 * 1024 * 1024)
                     throw new InvalidDataException("Pinned SDK generated Compile source is missing, empty or oversized: " + relative);
-                byte[] generated = File.ReadAllBytes(generatedPath);
+                // Bound the actual read as well as the preliminary file metadata.
+                // ReadAllBytes can allocate for a file that grew after the stat.
+                using FileStream generatedStream = new(generatedPath, FileMode.Open, FileAccess.Read,
+                    FileShare.Read, 65536, FileOptions.SequentialScan);
+                long generatedLength = generatedStream.Length;
+                if (generatedLength != info.Length || generatedLength is < 1 or > 2 * 1024 * 1024 ||
+                    generatedBytes + generatedLength > 16 * 1024 * 1024)
+                    throw new InvalidDataException("Pinned SDK generated source changed or exceeded its byte limit: " + relative);
+                byte[] generated = new byte[(int)generatedLength];
+                generatedStream.ReadExactly(generated);
+                if (generatedStream.ReadByte() != -1 || generatedStream.Length != generatedLength)
+                    throw new InvalidDataException("Pinned SDK generated source changed during capture: " + relative);
                 generatedBytes += generated.Length;
                 if (generated.Length != info.Length || generatedBytes > 16 * 1024 * 1024)
                     throw new InvalidDataException("Pinned SDK generated sources changed or exceeded their aggregate byte limit.");

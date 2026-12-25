@@ -267,3 +267,23 @@ R1/R2 and X2/U3 lost ACK with one CAS and one terminal consumer outcome remain B
 
 2026-12-25 · local-approved-scalar-resume-20261225-01 v1 · HB caller followup Proposed
 HB HEAD ed4041b9848fb57db36caa2583add9d604b0ff71 and prior LocalMsBuildCompiler delta. Core HEAD 73c185e20274f672971f7d4e8cb3b0c806ac705e. Root owns LocalProjectHost.cs and LocalMsBuildCompiler.cs. Approval callback receives immutable candidate bytes and original deadline and returns independently pinned exact v1 bytes. Existing 4096-byte bound, lease and publication path apply.
+
+2026-12-25 · local-approved-scalar-resume-20261225-01 v1 · Host caller BuildConfirmed
+LocalProjectHost.RunApprovedScalarResumeForPublicationAsync connects the existing publication callbacks to the one-outcome handle. ScalarResumeSelectionApprover sees immutable exact v1 bytes and the original deadline. HB waits with Host cancellation, reads the independently pinned file, compares exact content and SHA, and resumes only under the predecessor lease. Core capture limits analyzerconfig allocation to the measured length. SEM review found cyclic replay needs an ordered pinned source closure for source digest recomputation. No SEM contract change in this slice. Core and HB Release no-restore succeeded with 0 errors on SDK 11.0.101. External caller integration and runtime remain NotRun. Evidence C:/Users/Yuriy/Desktop/CW-S2/repair-resume-approval-host-20261225/inventory.json.
+
+2026-12-25 · local-approved-scalar-resume-20261225-01 v1 · HB admission followup
+HB HEAD b4a310c0b8c7b6b9274839de74ecf3a9cf9efa21 and Core HEAD bb94d7106c79f2ba4848c0f39f4dba16d0d4b259. Root owns LocalMsBuildCompiler, LocalPublicationScope and CoreHlsSdkProjectCaptureAdapterV1. Associate the exact approval document with VerifiedResumedCompile at admission. Use existing store envelope and document count bound with a per-document 4096-byte cap. Approval bytes are part of the authenticated capture digest used by CAS and recovery. No Studio wire changes. External approver runtime remains pending.
+
+### QA · RAM lineage and scalar selection · Core bb94d7106c79f2ba4848c0f39f4dba16d0d4b259
+
+SEM: RamImageLineageChecks verifies replay after the source bank is modified following its copy, and refusal of changed images, invalid alias values and incompatible backing. Synthetic producer-issued BIR; live Host concurrency remains NotRun.
+
+X2: ScalarResumeSelectionChecks verifies pinned codec roundtrip and refusal of wrong approval hash, duplicate stage pins, unsupported stop, wrong schedule digest and changed wire. The schedule bytes are synthetic and provide codec evidence only. Live approved selection, deadline, repeated handle and CAS remain NotRun.
+
+- dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:UseSharedCompilation=false -p:EnableSourceLink=false -p:NoWarn=1591 -- --sem2-historical — PASS exit 0.
+- dotnet run --project tests/CircuitWeave.CWINT05.Cli/CircuitWeave.CWINT05.Cli.csproj --no-restore -p:UseSharedCompilation=false -p:EnableSourceLink=false -p:NoWarn=1591 -p:BridgeProjectPinV1=true -p:BridgeCaptureAssembly=C:\Users\Yuriy\Desktop\CW-S2\x2-input-deadline\hb\HardwareBridge.CSharpCapture.dll -p:BridgeCaptureAssemblySha256=F2B7F160BBDB085E3FA52A40C1183C72F5CFFF1A8E216537C939A79C4930A38C -- --scalar-resume-selection — PASS exit 0.
+
+RAM and scalar subagents added tests. The main agent wired the scalar selector. R1/R2 predecessor capture at admission/CAS/recovery remains Blocked pending original Host scope, approved checkpoint inputs and authority. Owner Core/HB integration. WinUI excluded.
+
+2026-12-25 · local-approved-scalar-resume-20261225-01 v1 · HB admission BuildConfirmed
+AdmitLocal requires exactly one approved selection document matching the resumed result pin. The document is bounded at 4096 bytes within existing bundle limits. The admitted capture digest binds the bytes through publication and recovery. Each admitted document is sized once and length and EOF checked after reading. H2 bounds generated source allocation before reading. SEM owns bytes before decoding and validates canonical scalar type shape. Core and HB Release no-restore on SDK 11.0.101 passed with 0 errors. Runtime NotRun. Evidence C:/Users/Yuriy/Desktop/CW-S2/repair-resume-admission-20261225/inventory.json.

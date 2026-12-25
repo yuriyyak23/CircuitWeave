@@ -23,6 +23,7 @@ internal static class ScalarResumeSelectionChecks
             try { action(); }
             catch (TargetInvocationException e) when (e.InnerException is InvalidDataException) { return; }
             catch (InvalidDataException) { return; }
+            catch (System.Text.Json.JsonException) { return; }
             throw new InvalidOperationException("Scalar resume selection accepted invalid inputs.");
         }
         string request = new('1', 64), semantic = new('2', 64), bir = new('3', 64);
@@ -37,6 +38,18 @@ internal static class ScalarResumeSelectionChecks
         var wire = JsonNode.Parse(bytes)!.AsObject();
         wire["stop"] = "bir";
         byte[] changed = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(wire);
+        Refuses(() => read(changed, Hash(changed)));
+        // A caller cannot add policy or deadline authority to the selection wire.
+        foreach (var field in new[] { "policy", "deadline" })
+        {
+            wire = JsonNode.Parse(bytes)!.AsObject();
+            wire[field] = "unapproved";
+            changed = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(wire);
+            Refuses(() => read(changed, Hash(changed)));
+        }
+        wire = JsonNode.Parse(bytes)!.AsObject();
+        wire["scheduleSha256"] = new string('0', 64);
+        changed = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(wire);
         Refuses(() => read(changed, Hash(changed)));
     }
 
