@@ -6,6 +6,7 @@ using CircuitWeave.HWIR;
 using CircuitWeave.Orchestration.PassExecution;
 using CircuitWeave.Orchestration.PassExecution.External;
 using CircuitWeave.Verification;
+using System.Text.Json.Serialization;
 
 namespace CircuitWeave.Orchestration;
 
@@ -96,7 +97,24 @@ public sealed record HardwareCandidateResearchResult(
     HwValidatedDesign? ValidatedDesign)
 {
     public HardwarePassExecutionJournal? PassJournal { get; init; }
+    [JsonIgnore]
+    public HardwarePassJournalInputSnapshot? PassJournalInputSnapshot { get; internal init; }
     public IReadOnlyList<ExternalOptimizationCandidate>? ExternalCandidates { get; init; }
+}
+
+/// <summary>Immutable in-process canonical input bytes captured before P09 callbacks.</summary>
+public sealed class HardwarePassJournalInputSnapshot
+{
+    private readonly byte[] _canonicalBytes;
+
+    internal HardwarePassJournalInputSnapshot(ReadOnlySpan<byte> canonicalBytes)
+    {
+        if (canonicalBytes.IsEmpty)
+            throw new ArgumentException("Canonical input bytes are required.", nameof(canonicalBytes));
+        _canonicalBytes = canonicalBytes.ToArray();
+    }
+
+    public byte[] CopyCanonicalBytes() => (byte[])_canonicalBytes.Clone();
 }
 
 public static class OrchestrationDiagnosticCodes

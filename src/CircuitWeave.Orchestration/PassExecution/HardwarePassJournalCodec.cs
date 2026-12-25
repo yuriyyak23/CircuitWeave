@@ -24,6 +24,14 @@ public static class HardwarePassJournalCodec
         MaxDepth = 32
     };
 
+    public static string CompletedStageMessage(HardwarePassExecutionJournal journal)
+    {
+        ArgumentNullException.ThrowIfNull(journal);
+        Serialize(journal);
+        return "Revalidated CW-INT-07 candidate pass journal " + journal.Sha256 +
+            "; deterministic identity is not equivalence.";
+    }
+
     /// <summary>Seal ordered records using exactly the original CW-INT-07 v1 bytes.</summary>
     public static HardwarePassExecutionJournal Seal(
         string originalDesignDigest, string postDesignDigest,
@@ -113,6 +121,34 @@ public static class HardwarePassJournalCodec
         }
         if (actual != journal.PostDesignCanonicalDigest)
             throw Refuse("Journal post-digest does not match the candidate HWIR bytes.");
+    }
+
+    /// <summary>
+    /// Bind the journal's original identity to the exact canonical input bytes
+    /// retained before pass execution. This is an identity check only.
+    /// </summary>
+    public static void RequireOriginal(HardwarePassExecutionJournal journal,
+        ReadOnlySpan<byte> originalCanonicalBytes)
+    {
+        ArgumentNullException.ThrowIfNull(journal);
+        Serialize(journal);
+        if (originalCanonicalBytes.IsEmpty || originalCanonicalBytes.Length > 8 * 1024 * 1024)
+            throw Refuse("Original canonical HWIR bytes are empty or exceed the codec bound.");
+        try
+        {
+            CanonicalHwirSerializer codec = new CanonicalHwirSerializer();
+            HwDesign original = codec.Deserialize(originalCanonicalBytes);
+            string actual = codec.ComputeSha256(original);
+            byte[] roundTrip = codec.Serialize(new HwValidatedDesign(original, actual, []));
+            if (!originalCanonicalBytes.SequenceEqual(roundTrip) ||
+                actual != journal.OriginalDesignCanonicalDigest)
+                throw Refuse("Journal original digest does not match the retained canonical input bytes.");
+        }
+        catch (HardwarePassExecutionException) { throw; }
+        catch (HwCanonicalException)
+        {
+            throw Refuse("Retained original HWIR bytes are not canonical.");
+        }
     }
 
     private static byte[] BodyBytes(HardwarePassExecutionJournal journal)

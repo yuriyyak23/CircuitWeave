@@ -58,14 +58,16 @@ public sealed class HardwareCompilationCoordinator(
             state.Diagnostics.Add(new HwDiagnostic(OrchestrationDiagnosticCodes.UnqualifiedCandidate,
                 HwDiagnosticSeverity.Warning,
                 "Candidate-only research: no binding authorization, independent proof or RTL promotion."));
-        return new HardwareCandidateResearchResult(
+        HardwareCandidateResearchResult result = new HardwareCandidateResearchResult(
             candidate ? HardwareCandidateStatus.Candidate : HardwareCandidateStatus.Refused,
             state.Stages.ToArray(), state.Diagnostics.ToArray(),
             candidate ? state.Rtl : null, candidate ? state.Design : null)
         {
             PassJournal = candidate ? state.PassJournal : null,
+            PassJournalInputSnapshot = candidate ? state.PassJournalInputSnapshot : null,
             ExternalCandidates = candidate ? state.ExternalCandidates : null
         };
+        return result;
     }
 
     private async Task<State> ExecuteAsync(HardwareCompilationRequest request,
@@ -243,6 +245,13 @@ public sealed class HardwareCompilationCoordinator(
                 HwDesign detached = canonicalizer.Deserialize(canonicalizer.Serialize(ir.Validated))
                     with { Evidence = [] };
                 string normalizedInputDigest = canonicalizer.ComputeSha256(detached);
+                byte[] normalizedInputBytes = canonicalizer.Serialize(ir.Validated with
+                {
+                    Design = detached,
+                    CanonicalDigest = normalizedInputDigest
+                });
+                HardwarePassJournalInputSnapshot inputSnapshot =
+                    new HardwarePassJournalInputSnapshot(normalizedInputBytes);
                 HardwarePassRunOptions runOptions = optimization.RunOptions with
                 {
                     CaptureCanonicalJournal = true,
@@ -276,6 +285,7 @@ public sealed class HardwareCompilationCoordinator(
                         "Post-pass HWIR failed independent semantic revalidation and canonical hashing.");
                 cancellationToken.ThrowIfCancellationRequested();
                 s.PassJournal = run.Journal;
+                s.PassJournalInputSnapshot = inputSnapshot;
                 emissionDesign = post.Validated;
                 s.Design = emissionDesign;
 
@@ -305,8 +315,7 @@ public sealed class HardwareCompilationCoordinator(
                     s.ExternalCandidates = observed.Candidates.ToArray();
                 }
                 s.Complete(current,
-                    "Revalidated CW-INT-07 candidate pass journal " + run.Journal.Sha256 +
-                    "; deterministic identity is not equivalence.");
+                    HardwarePassJournalCodec.CompletedStageMessage(run.Journal));
             }
 
             current = CompilationStage.RtlEmission;
@@ -652,6 +661,7 @@ public sealed class HardwareCompilationCoordinator(
         public VerificationLadderResult? Verification { get; set; }
         public HwValidatedDesign? Design { get; set; }
         public HardwarePassExecutionJournal? PassJournal { get; set; }
+        public HardwarePassJournalInputSnapshot? PassJournalInputSnapshot { get; set; }
         public IReadOnlyList<ExternalOptimizationCandidate>? ExternalCandidates { get; set; }
         public bool Promoted { get; set; }
         public bool HasError => Diagnostics.Any(d => d.Severity == HwDiagnosticSeverity.Error);

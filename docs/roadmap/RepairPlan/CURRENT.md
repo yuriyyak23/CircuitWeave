@@ -1,0 +1,49 @@
+# RepairPlan · текущая очередь и координация
+
+Срез чтения: 2026-12-25 04:00–04:05 +03:00. Это наблюдение текущих файлов и доступных сообщений; работа соседних чатов продолжается. Перед исполнением перепроверить HEAD, local changes и последние handoff.
+
+## Что уже подтверждено и не должно возвращаться в очередь как отсутствующая реализация
+
+- Ordinary Local Standard/ExtendedLocal имеют исторические Integrated проходы с точными pins. Это не авторизация новой попытки, X2 или packed CPU publication.
+- Whole CPU packed Host05–Host08 и SDK routes получили CandidateOnlyVerified/Accepted; исходный df6814 reader refusal является историческим contract mismatch, не текущим общим запретом reader. Отдельно V1 текущий production `open-ram-variants` reader принял исходный и replay manifest (оба Opened, exit 0) на pinned CLI; raw outputs и manifest pins проверены в [runtime evidence](</C:/Users/Yuriy/Desktop/CW-S2/v1-current-reader-20261225>). Это подтверждает только V1 open/replay, без semantic verification или publication.
+- Studio normal opener передаёт независимый canonical root; Sources/HWIR/RTL доступны, 16 registers и точные control/next refs наблюдались в UI. Partial source map существует, но canonical Source→RTL всё ещё Unmapped; hardwareBindings в manifest отсутствуют.
+- Core HardwarePassJournalCodec cw-int/pass-journal/v1 реализован. Не хватает согласованного immutable producer/publication binding, а не самого codec.
+- CPU-поток уже имеет независимые наблюдения MAME/managed/clocked/RTL для 49/256 opcode bytes и 2592 retirement observations на момент чтения. Полной эквивалентности нет. Проверки IRQ продолжаются.
+
+## Открытые направления
+
+| Группа | Оставшаяся работа / граница | Владелец и зависимость |
+|---|---|---|
+| H1–H3 | SourceLink/embedded closure для явного одиночного локального SourceLink и ordered embedded files предлагается только в packed Host preparation/compile. `StudioPackedTransitionCandidateV1Reader` в Studio принимает только v2 envelope/request (строки 380 и 496), поэтому callback на v3 остаётся на штатном отказе до согласования и подключения reader. Studio shape: input rows с role `sourceLink/<filename>` и `embeddedFile/<filename>`, embedded является source subset, роли различны, совпадающий путь обязан иметь те же bytes. | HB/Core, request studio-sourcelink-capture-20261224-01 v1; Studio reader owner нужен для v3 shape |
+| P1/P2 | Совместимость Standard/ExtendedLocal/LegacyStrict; exact refusal-v1/v3; packed publication contract и реальное принятие через applied-run/v2 | Core/HB + Studio; независимые Host pins |
+| R1/R2 | Сохранение lease, retained-stage identity, checkpoint lineage, GC/restart/reconciliation; новый packed store admission | Host/Core; не путать архив с admission |
+| X1/X2 | Отдельный Host-owned live X2 handle: approved scalar selection, original input lease, callback lifetime, one outcome, CAS receipt/restart | Host/Core + Studio; build/CLI negotiation недостаточны |
+| U1–U3 | Новая packed публикация, bound bindings/mapping и атомарная смена workspace; сохранить scalar CAS/refusals | Studio + Host; отсутствуют trusted producer inventory и agreed admission material |
+| SEM1/SEM2 | Независимая семантика, snapshot-bound-v2 replay и изменённые semantic pins; runtime UI replay отдельно | Core + Studio; CPU semantics ведёт соседний чат |
+| A1–A3 | Настоящие scheduling/allocation/interfaces для заявленного scope; immutable pass-journal publication и точная Source→RTL lineage | Core producer + Studio; studio-pass-journal-publication-20261225-01 v1 |
+| V1–V3 | RAM transition v1/v2, common BIR, variants archive и pinned replay; structural/physical candidate отдельно от independent verification | Core + Studio + physical owner |
+| COST1/COST2 | Коррелированные production cohort metrics, p50/p95/CPU/memory/I/O и проверка оптимизаций без ослабления guard | Core/HB; deployment-specific inputs |
+| ST03/05/06/07 | Реальные immutable optimization/simulation/verification/physical receipts с same-attempt pins | Внешний producer и Studio consumer; вкладка не является результатом |
+| ST09/10 | Host-owned packed admission, trusted producer pair, claim/ticket/lease/predecessor, один CAS, six raw docs + outer manifest + ExpectedContext | Host/Core/Studio; CandidateOnly callback не даёт authority |
+
+Подробные критерии и действующие ID сохраняются в [01–09 и README](README.md), оба handoff имеют отдельные записи и архивы. Не считать эту таблицу заменой исходных acceptance requirements.
+
+## Параллельные чаты и владение
+
+Прочитан live Codex thread 01a2a988-6109-7300-bfe7-4d0f40073111, «Роль и результат Ты ведущий инженер по переносу Intel 80…». На момент чтения turn inProgress: исследование IRQ, предложенного во время CALL stack write. Предыдущий завершённый turn подтвердил ACK hold при enable=0. Последующий backlog уже содержит IRQ/CALL наблюдение; результаты обновляются. Не дублировать CPU-01–05, managed/clocked source, ROM replay и sample CPU entry changes без согласования владельца. Отдельный Studio thread 01a2a9b1-8207-75b1-9c70-d2876e13a8a4 ведёт Integration/ToolProviders/UIv2; перед правками проверять его текущую область. Чаты не прерывались, сообщений в них не отправлялось.
+
+Источник runtime деталей: [Core/HB handoff](handoff-core-hb.md), [Studio handoff](handoff-studio.md), [CPU backlog](/C:/Users/Yuriy/Desktop/CircuitWeave-Studio-main/samples/Actual8080/whole-cpu-studio-backlog.md). Свежие CPU traces не являются автоматически accepted Studio Simulation/Verification receipt.
+
+## Общие правила
+
+Тесты не создавать/менять/запускать; restore не выполнять без нового явного разрешения на конкретный scope. Ограниченное разрешение restore из другого чата не является общим разрешением. WinUI не читать/собирать/запускать. Архив восстанавливать только в локальный разрешённый runtime path по AGENTS.md. Не фабриковать provenance, authority, mappings или verdicts. CandidateOnly, runtime reader acceptance, semantic verification, publication и PQ qualification вести раздельно.
+
+## 2026-12-25 · interim production outcomes
+
+- H1–H3: HB/Core Release builds succeeded with SDK 11.0.101 and no restore. Studio-root prepare attempt failed before Csc on external `.editorconfig` access denied, exit 2, with no ACL changes. HB-root v3 prepare succeeded and v3 candidate compile succeeded. Both carry one SourceLink row and 14 embedded rows. CandidateOnly is the highest compile outcome. Studio v2 callback refuses the v3 envelope/request, and its contract presently expects 15 embedded rows. SourceLink-free v2 compile control is CandidateOnly only. Independent callback evidence for analyzers/generators remains incomplete; `ObservedEmpty` does not close it. See [capture evidence](</C:/Users/Yuriy/Desktop/CW-S2/repair-capture-20261225>) and [build inventory](</C:/Users/Yuriy/Desktop/CW-S2/repair-capture-20261225/build-inventory.json>).
+- A1–A3: Core retains immutable normalized original canonical HWIR bytes before callbacks, checks canonical roundtrip/original digest and candidate via the existing v1 journal codec, and emits the existing stage message. Journal publication runtime and Studio acceptance remain NotRun.
+- Still blocked outside this scope: X2 Host-owned live handle and recovery, packed store admission and one-CAS authority, accepted applied-run/v2 Studio delivery, independent semantic equivalence, trusted producer pairing for authority, and physical/PQ evidence. CandidateOnly and local preparation do not discharge those handoffs.
+
+## Дополнительный reader outcome · 2026-12-25
+
+Новый Core Release CLI открыл исходный и replay V1 RAM manifest через `open-ram-variants` (оба `Opened`, exit 0). На staged HWIR он выполнил `verify-local-hwir` (exit 0, `structuralValidation=Passed`, `independentVerification=NotRun`, publication `NotRun`). Raw commands/log pins находятся в [readers.json и evidence](</C:/Users/Yuriy/Desktop/CW-S2/repair-capture-20261225>). Это не меняет CandidateOnly границу и не подтверждает семантическую эквивалентность или Studio publication.

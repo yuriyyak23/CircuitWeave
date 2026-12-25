@@ -2262,3 +2262,7 @@ NotRun requested verification only; do not create/change/run tests during this w
 
 ### Studio explicit pinned startup root · studio-startup-root-20261225-01 v1
 NotRun requested verification only; no tests created/changed/run. UIv2 owner: duplicate/missing/malformed --csharp-root-id, root without independent manifest pin, root on Reload/Local/scheduled/RAM conflicting context, absent/ambiguous indexed root and changed raw pins; cancellation/stale callback during canonical selection must retain last-good workspace. Ordinary unpinned picker remains unselected, explicit startup root must use existing secure selector and never imply authority or Source→RTL mapping.
+
+### RepairPlan H1–H3 and A1–A3 · 2026-12-25
+
+No tests were created, changed or run. Production runtime evidence is in `C:\Users\Yuriy\Desktop\CW-S2\repair-capture-20261225`. Follow-up verification debt: prove v3 refusal for absent/multiple SourceLink, changed response bytes, path escape/reparse, duplicate role paths, source/embedded mismatch, and 15-versus-14 embedded closure; exercise the Studio v3 reader/callback once its agreed contract is implemented; independently establish analyzer/generator callback coverage; exercise retained original journal digest mismatch and candidate mismatch through the actual publication consumer. Current v3 HB compile is CandidateOnly, and journal publication runtime is NotRun.

@@ -1,5 +1,7 @@
 # CircuitWeave 4.0 · функциональный RepairPlan
 
+Начинай с [CURRENT.md](CURRENT.md): актуальная очередь, устранённые legacy-блокеры и владение параллельных чатов. Готовое задание: [WORK_PROMPT.md](WORK_PROMPT.md). Хронология 01–09 вынесена в [проверенный архив](../archive/RepairPlan-refresh-20261224/RepairPlan/INDEX.md). Handoff сохраняются append-only из-за продолжающихся записей соседних чатов; старые утверждения в них читаются с учётом superseding evidence и CURRENT.
+
 [ADR-0031](../../adr/ADR-0031-optional-qualification.md) определяет инженерный маршрут Standard/ExtendedLocal, стандартный Roslyn и внутреннюю Local authority. Основная разработка сосредоточена здесь. [QualificationTrustPlan](../QualificationTrustPlan/README.md) ведёт отдельное направление строгой независимой квалификации.
 
 ## Приоритет и порядок

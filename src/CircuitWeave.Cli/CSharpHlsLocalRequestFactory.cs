@@ -124,7 +124,16 @@ internal static class CSharpHlsLocalRequestFactory
         FileRow[] AdditionalFiles, FileRow[] AnalyzerConfigs, FileRow[] EmbeddedFiles,
         FileRow[] GeneratedFiles,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        GeneratorEvidence? GeneratorEvidence = null);
+        GeneratorEvidence? GeneratorEvidence = null)
+    {
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public FileRow? SourceLink { get; init; }
+    }
+    private sealed record SnapshotContent(string ResponseSha256, string ProjectSha256, string SdkVersion,
+        string TargetFramework, string Configuration, FileRow[] Sources, FileRow[] MetadataReferences,
+        FileRow[] Analyzers, FileRow[] AdditionalFiles, FileRow[] AnalyzerConfigs, FileRow[] EmbeddedFiles,
+        FileRow[] GeneratedFiles,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] FileRow? SourceLink = null);
     private sealed record SymbolIdentity(string Repository, string Commit, string Assembly, string Type,
         string Member, string[] ParameterTypes, string ReturnType, string SourcePath, string SourceSha256);
     private sealed record Pins(string SnapshotSha256, string SymbolSha256, string RequestSha256);
@@ -139,12 +148,7 @@ internal static class CSharpHlsLocalRequestFactory
             VerifyProjection(manifestPath, manifest);
             var context = contextPath is null ? null : ReadContext(contextPath, contextSha256!, allowPacked: true);
             Request request = BuildSnapshot(manifest, context);
-            byte[] snapshotBytes = JsonSerializer.SerializeToUtf8Bytes(new
-            {
-                request.ResponseSha256, request.ProjectSha256, request.SdkVersion, request.TargetFramework, request.Configuration,
-                request.Sources, request.MetadataReferences, request.Analyzers, request.AdditionalFiles,
-                request.AnalyzerConfigs, request.EmbeddedFiles, request.GeneratedFiles
-            }, Json);
+            byte[] snapshotBytes = JsonSerializer.SerializeToUtf8Bytes(SnapshotProjection(request), Json);
             string snapshotSha = Sha(snapshotBytes);
             request = request with { SnapshotSha256 = snapshotSha };
             byte[] requestBytes = JsonSerializer.SerializeToUtf8Bytes(request, Json);
@@ -744,11 +748,14 @@ internal static class CSharpHlsLocalRequestFactory
 
     private static Request BuildSnapshot(Manifest manifest, CSharpHlsSemanticRequestContextV1? context)
     {
-        Request request = Build(manifest, selector: context?.Root);
+        bool packed = context?.ProfileId == CSharpHlsPackedTransitionV1.Profile;
+        if (manifest.Schema == "hardwarebridge/local-snapshot-input/v3" && !packed)
+            throw new InvalidDataException("Local snapshot input v3 is restricted to packed preparation.");
+        Request request = Build(manifest, selector: context?.Root, allowSourceLink: packed);
         // The packed v2 consumer pins the exact nested JSON token. Keep the
         // Roslyn fingerprint for scalar binding and legacy observations.
         if (context?.ProfileId != CSharpHlsPackedTransitionV1.Profile ||
-            request.Schema != "circuitweave.local-snapshot-request/v2")
+            request.Schema is not ("circuitweave.local-snapshot-request/v2" or "circuitweave.local-snapshot-request/v3"))
             return request;
         return request with { SymbolSha256 = Sha(JsonSerializer.SerializeToUtf8Bytes(request.Symbol, Json)) };
     }
@@ -767,12 +774,7 @@ internal static class CSharpHlsLocalRequestFactory
         if (pins.RequestSha256 != requestSha256) throw new InvalidDataException("Request pin mismatch.");
         Request actual = JsonSerializer.Deserialize<Request>(requestBytes, Json) ?? throw new InvalidDataException("Invalid Local request.");
         Request expected = BuildSnapshot(manifest, context);
-        byte[] snapshotBytes = JsonSerializer.SerializeToUtf8Bytes(new
-        {
-            expected.ResponseSha256, expected.ProjectSha256, expected.SdkVersion, expected.TargetFramework, expected.Configuration,
-            expected.Sources, expected.MetadataReferences, expected.Analyzers, expected.AdditionalFiles,
-            expected.AnalyzerConfigs, expected.EmbeddedFiles, expected.GeneratedFiles
-        }, Json);
+        byte[] snapshotBytes = JsonSerializer.SerializeToUtf8Bytes(SnapshotProjection(expected), Json);
         string snapshotSha = Sha(snapshotBytes);
         expected = expected with { SnapshotSha256 = snapshotSha };
         byte[] expectedBytes = JsonSerializer.SerializeToUtf8Bytes(expected, Json);
@@ -785,8 +787,8 @@ internal static class CSharpHlsLocalRequestFactory
     private static Manifest ParseManifest(byte[] bytes)
     {
         Manifest value = JsonSerializer.Deserialize<Manifest>(bytes, Json) ?? throw new InvalidDataException("Empty Local manifest.");
-        if (value.Schema is not ("hardwarebridge/local-snapshot-input/v1" or "hardwarebridge/local-snapshot-input/v2") ||
-            (value.Schema.EndsWith("/v2", StringComparison.Ordinal) != (value.GeneratorEvidence is not null)) || !ShaValid(value.ProjectionSha256) ||
+        if (value.Schema is not ("hardwarebridge/local-snapshot-input/v1" or "hardwarebridge/local-snapshot-input/v2" or "hardwarebridge/local-snapshot-input/v3") ||
+            (value.Schema.EndsWith("/v1", StringComparison.Ordinal) == (value.GeneratorEvidence is not null)) || !ShaValid(value.ProjectionSha256) ||
             !ShaValid(value.BinlogSha256) || !ShaValid(value.IntentSha256) || value.InvocationId == Guid.Empty ||
             value.AttemptId == Guid.Empty || !ShaValid(value.ProjectSha256) || !ShaValid(value.ResponseSha256) ||
             value.TargetFramework is not ("net10.0" or "net11.0") || value.Configuration is not ("Debug" or "Release") ||
@@ -1254,8 +1256,11 @@ internal static class CSharpHlsLocalRequestFactory
     }
 
     private static Request Build(Manifest manifest, CSharpHlsSourceIdentityV1? origin = null,
-        CSharpHlsRootSelectorV1? selector = null)
+        CSharpHlsRootSelectorV1? selector = null, bool allowSourceLink = false)
     {
+        bool v3 = manifest.Schema == "hardwarebridge/local-snapshot-input/v3";
+        if (v3 && !allowSourceLink)
+            throw new InvalidDataException("Local snapshot input v3 is restricted to packed preparation.");
         string project = Path.GetFullPath(manifest.ProjectPath);
         string root = Path.GetDirectoryName(project)!;
         if (!Path.IsPathFullyQualified(manifest.ProjectPath) || !File.Exists(project) ||
@@ -1266,14 +1271,39 @@ internal static class CSharpHlsLocalRequestFactory
         long total = 0;
         foreach (Input pin in manifest.Inputs)
         {
-            if (pin is null || pin.Kind is not ("source" or "metadataReference" or "analyzer" or "additionalFile" or "analyzerConfig" or "embeddedFile") ||
+            if (pin is null || pin.Kind is not ("source" or "metadataReference" or "analyzer" or "additionalFile" or "analyzerConfig" or "embeddedFile" or "sourceLink") ||
+                pin.Kind == "sourceLink" && !v3 ||
                 pin.Path is not { Length: > 0 and <= 4096 } || pin.Path.Any(char.IsControl) ||
                 pin.PhysicalPath is not { Length: > 0 and <= 4096 } || !Path.IsPathFullyQualified(pin.PhysicalPath) ||
                 pin.Bytes is < 0 or > 64 * 1024 * 1024 || !ShaValid(pin.Sha256)) throw new InvalidDataException("Invalid Local input row.");
+            if (v3 && pin.Kind is ("source" or "sourceLink" or "embeddedFile"))
+            {
+                string physical = Path.GetFullPath(pin.PhysicalPath);
+                if (!StringComparer.OrdinalIgnoreCase.Equals(physical, pin.PhysicalPath) ||
+                    !StringComparer.Ordinal.Equals(pin.Path, pin.Kind == "source"
+                        ? Path.GetRelativePath(root, physical).Replace('\\', '/')
+                        : pin.Kind + "/" + Path.GetFileName(physical)))
+                    throw new InvalidDataException("Local snapshot v3 input path is not the canonical role and file name.");
+                RequireContainedRegularFile(root, physical);
+            }
             byte[] content = ReadBounded(pin.PhysicalPath, 64 * 1024 * 1024);
             if (content.LongLength != pin.Bytes || Sha(content) != pin.Sha256 || (total += content.LongLength) > 256L * 1024 * 1024)
                 throw new InvalidDataException("Local input bytes differ from Host pins.");
             rows.Add((pin, content));
+        }
+        if (v3)
+        {
+            foreach (string role in new[] { "source", "sourceLink", "embeddedFile" })
+            {
+                var roleRows = rows.Where(row => row.Pin.Kind == role).ToArray();
+                if (roleRows.Select(row => Path.GetFullPath(row.Pin.PhysicalPath)).Distinct(StringComparer.OrdinalIgnoreCase).Count() != roleRows.Length ||
+                    roleRows.Select(row => row.Pin.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() != roleRows.Length)
+                    throw new InvalidDataException("Duplicate local snapshot input in role " + role + ".");
+            }
+            string[] sourceLinkPaths = Ordered("sourceLink");
+            if (sourceLinkPaths.Length != 1 || rows.Any(row => row.Pin.Kind != "sourceLink" &&
+                    StringComparer.OrdinalIgnoreCase.Equals(Path.GetFullPath(row.Pin.PhysicalPath), sourceLinkPaths[0])))
+                throw new InvalidDataException("SourceLink must be one explicit file without a role alias.");
         }
         string[] Ordered(string kind) =>
             rows.Where(r => r.Pin.Kind == kind).Select(r => Path.GetFullPath(r.Pin.PhysicalPath)).ToArray();
@@ -1282,8 +1312,49 @@ internal static class CSharpHlsLocalRequestFactory
         Match("analyzer", parsed.AnalyzerReferences.Select(r => Full(root, r.FilePath)));
         Match("additionalFile", parsed.AdditionalFiles.Select(f => Full(root, f.Path)));
         Match("analyzerConfig", parsed.AnalyzerConfigPaths.Select(p => Full(root, p)));
-        if (parsed.EmbeddedFiles.Length != 0)
+        if (!v3 && parsed.EmbeddedFiles.Length != 0)
             throw new InvalidDataException("Embedded resources are outside the Local semantic binding scope.");
+
+        FileRow? sourceLink = null;
+        FileRow[] embeddedRows = Select("embeddedFile");
+        if (v3)
+        {
+            string[] switches = ExplicitCompilerFileSwitches(manifest);
+            string[] explicitSourceLinks = switches.Where(row => row.StartsWith("sourceLink:", StringComparison.Ordinal))
+                .Select(row => row["sourceLink:".Length..]).ToArray();
+            string[] explicitEmbedded = switches.Where(row => row.StartsWith("embeddedFile:", StringComparison.Ordinal))
+                .Select(row => row["embeddedFile:".Length..]).ToArray();
+            if (explicitSourceLinks.Length != 1)
+                throw new InvalidDataException("Local snapshot v3 requires exactly one explicit SourceLink switch.");
+            string? roslynSourceLink = parsed.SourceLink;
+            if (string.IsNullOrWhiteSpace(roslynSourceLink))
+                throw new InvalidDataException("Roslyn did not parse the explicit SourceLink path.");
+            string sourceLinkPath = Full(root, roslynSourceLink);
+            if (!StringComparer.OrdinalIgnoreCase.Equals(sourceLinkPath, Full(root, explicitSourceLinks[0])) ||
+                !StringComparer.OrdinalIgnoreCase.Equals(sourceLinkPath, Ordered("sourceLink").Single()))
+                throw new InvalidDataException("Explicit, Roslyn parsed, and Host pinned SourceLink paths differ.");
+            var sourceLinkInput = rows.Single(row => row.Pin.Kind == "sourceLink");
+            sourceLink = ToRoleRow("sourceLink", sourceLinkInput);
+
+            string[] parsedEmbedded = parsed.EmbeddedFiles.Select(file => Full(root, file.Path)).ToArray();
+            string[] declaredEmbedded = Ordered("embeddedFile");
+            string[] explicitEmbeddedPaths = explicitEmbedded.Select(path => Full(root, path)).ToArray();
+            if (!parsedEmbedded.SequenceEqual(explicitEmbeddedPaths, StringComparer.OrdinalIgnoreCase) ||
+                !declaredEmbedded.SequenceEqual(parsedEmbedded, StringComparer.OrdinalIgnoreCase) ||
+                parsedEmbedded.Distinct(StringComparer.OrdinalIgnoreCase).Count() != parsedEmbedded.Length)
+                throw new InvalidDataException("Explicit, Roslyn parsed, and Host pinned embedded-file order differs.");
+            var sourcesByPath = rows.Where(row => row.Pin.Kind == "source")
+                .ToDictionary(row => Path.GetFullPath(row.Pin.PhysicalPath), StringComparer.OrdinalIgnoreCase);
+            foreach (var embedded in rows.Where(row => row.Pin.Kind == "embeddedFile"))
+            {
+                string path = Path.GetFullPath(embedded.Pin.PhysicalPath);
+                if (!sourcesByPath.TryGetValue(path, out var source) || source.Pin.Bytes != embedded.Pin.Bytes ||
+                    source.Pin.Sha256 != embedded.Pin.Sha256 || !source.Bytes.AsSpan().SequenceEqual(embedded.Bytes))
+                    throw new InvalidDataException("Embedded file must be an identically pinned subset of source inputs.");
+            }
+            embeddedRows = rows.Where(row => row.Pin.Kind == "embeddedFile")
+                .Select(row => ToRoleRow("embeddedFile", row)).ToArray();
+        }
 
         FileRow[] Select(string kind) => rows.Where(r => r.Pin.Kind == kind)
             .Select(r => new FileRow(r.Pin.Path.Replace('\\', '/'), r.Bytes.LongLength, r.Pin.Sha256,
@@ -1335,11 +1406,23 @@ internal static class CSharpHlsLocalRequestFactory
         string symbolSha = RoslynHardwareSymbolFingerprint.ComputeSymbolDigest(symbol, identity, sourceDigest);
         var symbolIdentity = new SymbolIdentity(identity.Repository, identity.Commit, symbol.ContainingAssembly.Name,
             metadataType, member, parameterTypes, returnType, logicalSource, sourceDigest);
-        return new(manifest.GeneratorEvidence is null ? "circuitweave.local-snapshot-request/v1" :
+        Request request = new(v3 ? "circuitweave.local-snapshot-request/v3" : manifest.GeneratorEvidence is null ? "circuitweave.local-snapshot-request/v1" :
             "circuitweave.local-snapshot-request/v2", manifest.InvocationId, manifest.AttemptId,
             project, manifest.ProjectSha256, manifest.SdkVersion, manifest.TargetFramework, manifest.Configuration,
             manifest.ResponseSha256, manifest.IntentSha256, manifest.ProjectionSha256, manifest.BinlogSha256, manifest.ExecutionSha256, "", symbolSha, symbolIdentity, sources, references, Select("analyzer"),
-            Select("additionalFile"), Select("analyzerConfig"), Select("embeddedFile"), generated, manifest.GeneratorEvidence);
+            Select("additionalFile"), Select("analyzerConfig"), embeddedRows, generated, manifest.GeneratorEvidence);
+        return request with { SourceLink = sourceLink };
+
+        FileRow ToRoleRow(string role, (Input Pin, byte[] Bytes) row)
+        {
+            string name = Path.GetFileName(row.Pin.Path);
+            if (string.IsNullOrWhiteSpace(name) || name is "." or ".." || name.IndexOfAny(['/', '\\', ':', '*', '?', '"', '\0']) >= 0)
+                throw new InvalidDataException("Invalid local " + role + " file name.");
+            if (rows.Count(candidate => candidate.Pin.Kind == role &&
+                    StringComparer.OrdinalIgnoreCase.Equals(Path.GetFileName(candidate.Pin.Path), name)) != 1)
+                throw new InvalidDataException("Duplicate local " + role + " output file name.");
+            return new FileRow(role + "/" + name, row.Bytes.LongLength, row.Pin.Sha256, Convert.ToBase64String(row.Bytes));
+        }
 
         void Match(string kind, IEnumerable<string> expected)
         {
@@ -1368,6 +1451,57 @@ internal static class CSharpHlsLocalRequestFactory
 
         return parsed;
     }
+
+    private static string[] ExplicitCompilerFileSwitches(Manifest manifest)
+    {
+        byte[] response = Convert.FromBase64String(manifest.ResponseBase64);
+        string text = new UTF8Encoding(false, true).GetString(response);
+        if (text.StartsWith('\ufeff')) text = text[1..];
+        string[] argv = CommandLineParser.SplitCommandLineIntoArguments(text, removeHashComments: true).ToArray();
+        List<string> result = [];
+        foreach (string argument in argv)
+        {
+            string value = argument;
+            if (value.Length == 0 || value[0] is not ('/' or '-')) continue;
+            int colon = value.IndexOf(':');
+            string name = value[1..(colon < 0 ? value.Length : colon)];
+            if (!name.Equals("sourcelink", StringComparison.OrdinalIgnoreCase) &&
+                !name.Equals("embed", StringComparison.OrdinalIgnoreCase)) continue;
+            if (colon < 0) throw new InvalidDataException("Implicit SourceLink or embedded-file switch is unsupported.");
+            string path = value[(colon + 1)..];
+            bool quoted = path.Length >= 2 && path[0] == '"' && path[^1] == '"';
+            if (quoted) path = path[1..^1];
+            if (string.IsNullOrWhiteSpace(path) || path.IndexOfAny([';', '*', '?', '"', '\0']) >= 0 ||
+                path.Contains(',') && !(quoted && name.Equals("embed", StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidDataException("SourceLink and embedded-file switches require one explicit local path.");
+            result.Add((name.Equals("sourcelink", StringComparison.OrdinalIgnoreCase) ? "sourceLink:" : "embeddedFile:") + path);
+        }
+        return result.ToArray();
+    }
+
+    private static void RequireContainedRegularFile(string root, string path)
+    {
+        string fullRoot = Path.GetFullPath(root);
+        string fullPath = Path.GetFullPath(path);
+        string relative = Path.GetRelativePath(fullRoot, fullPath);
+        if (Path.IsPathRooted(relative) || relative == ".." || relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal) ||
+            !File.Exists(fullPath) || (File.GetAttributes(fullPath) & FileAttributes.Directory) != 0)
+            throw new InvalidDataException("SourceLink and embedded-file inputs must be regular files under the project root.");
+        string? current = fullPath;
+        while (current is not null)
+        {
+            if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException("SourceLink and embedded-file paths cannot contain reparse points.");
+            if (StringComparer.OrdinalIgnoreCase.Equals(current, fullRoot)) return;
+            current = Path.GetDirectoryName(current);
+        }
+        throw new InvalidDataException("Local compiler input escaped its project root.");
+    }
+
+    private static SnapshotContent SnapshotProjection(Request request) => new(
+        request.ResponseSha256, request.ProjectSha256, request.SdkVersion, request.TargetFramework, request.Configuration,
+        request.Sources, request.MetadataReferences, request.Analyzers, request.AdditionalFiles, request.AnalyzerConfigs,
+        request.EmbeddedFiles, request.GeneratedFiles, request.SourceLink);
 
     private static Microsoft.CodeAnalysis.Text.SourceText SourceText(FileRow row) =>
         Microsoft.CodeAnalysis.Text.SourceText.From(PinnedRoslynCandidateInputs.DecodeUtf8Source(Convert.FromBase64String(row.Base64)), Encoding.UTF8);

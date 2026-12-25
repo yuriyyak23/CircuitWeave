@@ -143,20 +143,25 @@ public sealed class StudioCompilationPublicationService(
             {
                 // Validate before writing *any* new snapshot. The journal is an
                 // unqualified pass observation and cannot grant functional proof.
+                if (candidate.PassJournalInputSnapshot is not { } inputSnapshot ||
+                    stages.Length != Enum.GetValues<CompilationStage>().Length)
+                    return new(candidate, null,
+                        "CWSP0905: Pass journal has no retained canonical input snapshot or complete stage set.");
                 byte[] passBytes = HardwarePassJournalCodec.Serialize(passJournal);
                 HardwarePassExecutionJournal frozenPass =
                     HardwarePassJournalCodec.Deserialize(passBytes);
+                byte[] originalCanonicalBytes = inputSnapshot.CopyCanonicalBytes();
+                HardwarePassJournalCodec.RequireOriginal(frozenPass, originalCanonicalBytes);
                 HardwarePassJournalCodec.RequireCandidate(frozenPass, design.Design);
-                if (stages.Length != Enum.GetValues<CompilationStage>().Length)
-                    return new(candidate, null,
-                        "CWSP0905: Pass journal requires a complete ordered compilation stage set.");
                 CompilationStageRecord passStage =
                     stages[(int)CompilationStage.HardwareIrValidation];
                 if (passStage.Stage != CompilationStage.HardwareIrValidation ||
                     passStage.Status != CompilationStageStatus.Completed ||
-                    !passStage.Message.Contains(frozenPass.Sha256, StringComparison.Ordinal))
+                    !string.Equals(passStage.Message,
+                        HardwarePassJournalCodec.CompletedStageMessage(frozenPass),
+                        StringComparison.Ordinal))
                     return new(candidate, null,
-                        "CWSP0905: Pass journal digest is not bound to completed HWIR validation stage.");
+                        "CWSP0905: Pass journal SHA and exact completion message are not bound to the completed HWIR validation stage.");
                 Add("cw-int07-pass-journal", "cw-int07-pass-journal.json", passBytes);
             }
             Add("cw-int09-journal", "cw-int09-stages.json", StudioVisualizationJson.Serialize(new
