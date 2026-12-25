@@ -222,6 +222,11 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
         token.ThrowIfCancellationRequested();
         if (payload.Length is < 1 or > MemoryBirMaximumBytes)
             throw new InvalidDataException("Memory materialization checkpoint exceeds its byte budget.");
+        // Reject an invalid alias contract before allocating copies of the
+        // checkpoint and its banks. Check it again against the owned images.
+        if (request is null || !request.HasValidMemoryBackings() ||
+            request.RequireFrontendInputPin && request.SemanticSnapshotSha256 is null)
+            throw new InvalidDataException("Invalid memory alias contract.");
         // The caller can supply memory backed by a writable array. Snapshot it
         // once before reading the outer lineage and nested typed BIR so both
         // validations and materialization operate on the same bytes.

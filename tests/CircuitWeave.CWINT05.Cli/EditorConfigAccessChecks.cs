@@ -53,7 +53,12 @@ internal static class EditorConfigAccessChecks
                 Denies(capture, [project, new[] { source }]);
                 Denies(verify, [snapshot]);
             }
-            finally { file.SetAccessControl(original); }
+            finally
+            {
+                denied.RemoveAccessRuleSpecific(new FileSystemAccessRule(sid, FileSystemRights.ReadData,
+                    AccessControlType.Deny));
+                file.SetAccessControl(denied);
+            }
             verify.Invoke(null, [snapshot]);
         }
         finally { Directory.Delete(root, recursive: true); }

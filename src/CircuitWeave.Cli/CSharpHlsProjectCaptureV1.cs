@@ -1078,6 +1078,11 @@ public static class CSharpHlsProjectCaptureV1
         // across the subsequent evaluation and final capture.
         VerifyEditorConfigProbes(initialEditorConfigProbes);
         var editorConfigProbes = CaptureEditorConfigProbes(projectRoot, initialEvaluation.CompileFiles);
+        // Capture evaluated analyzer configuration immediately after evaluation,
+        // before source and package capture can observe a different file.
+        var capturedAnalyzerConfigs = CaptureGeneratorFiles(initialEvaluation.AnalyzerConfigFiles, projectRoot,
+            "analyzer-configs", 256, 4 * 1024 * 1024, 4 * 1024 * 1024,
+            path => Path.GetExtension(path) is ".editorconfig" or ".globalconfig");
         VerifyEditorConfigProbes(editorConfigProbes);
         VerifyProjectPin();
         VerifyBuildImportPins(capturedBuildImports);
@@ -1217,8 +1222,7 @@ public static class CSharpHlsProjectCaptureV1
         CSharpHlsGeneratorInputCaptureV1? generatorInputs = new(
             evaluatedAnalyzers,
             CaptureGeneratorFiles(initialEvaluation.AdditionalFiles, projectRoot, "additional", 2048, 16 * 1024 * 1024, 16 * 1024 * 1024),
-            CaptureGeneratorFiles(initialEvaluation.AnalyzerConfigFiles, projectRoot, "analyzer-configs", 256, 4 * 1024 * 1024, 4 * 1024 * 1024,
-                path => Path.GetExtension(path) is ".editorconfig" or ".globalconfig"),
+            capturedAnalyzerConfigs,
             CaptureGeneratorFiles(initialEvaluation.EmbeddedFiles, projectRoot, "embedded", 256, 16 * 1024 * 1024, 16 * 1024 * 1024),
             evaluatedAnalyzerDependencies);
         if (generatorInputs.Analyzers.Count == 0 && generatorInputs.AdditionalFiles.Count == 0 &&
@@ -2640,7 +2644,7 @@ public static class CSharpHlsProjectCaptureV1
             FileInfo info = new(fullPath);
             if (!info.Exists || info.Length > maxFileBytes)
                 throw new InvalidDataException("Captured " + sandboxCategory + " input is missing or oversized: " + relative);
-            byte[] bytes = ReadCaptureFile(fullPath, maxFileBytes, allowEmpty: true);
+            byte[] bytes = ReadCaptureFile(fullPath, info.Length, allowEmpty: true);
             totalBytes += bytes.Length;
             if (bytes.Length != info.Length || totalBytes > maxTotalBytes)
                 throw new InvalidDataException("Captured " + sandboxCategory + " input changed or exceeds its aggregate byte limit: " + relative);

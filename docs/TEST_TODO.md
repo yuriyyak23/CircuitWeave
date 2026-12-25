@@ -2291,3 +2291,17 @@ NotRun verification debt for current binaries. Check v1/v2 rejection of unbound 
 2026-12-25 · RepairPlan caller, capture and RAM replay · NotRun. Observe original lost ACK through штатный Host caller with one successful CAS, exact recovery and one terminal consumer outcome. Cover failed readback, file mutation during capture and mismatched retained BIR before decoding.
 
 2026-12-25 · RepairPlan checkpoint retention, initial evaluation, RAM inputs · NotRun. Verify missing or altered predecessor capture at admission, CAS and recovery, ancestor config changes during first evaluation, and stable RAM image lineage throughout replay.
+
+2026-12-25 · RepairPlan approved scalar resume · NotRun. Run independently approved selection through original Host scope and compare fresh/resumed output. Cover wrong selection, policy, deadline, repeated handle invocation, one CAS and restart. Include analyzerconfig mutation and invalid RAM alias/backing.
+
+### QA · capture access, asset length and BIR pin · Core 73c185e20274f672971f7d4e8cb3b0c806ac705e
+
+H2/H3: EditorConfigAccessChecks exercises actual Windows read denial and restores the ACL. Initial run failed during ACL restoration. Removing the deny rule explicitly fixed the fixture. PASS on retry. CaptureAssetLengthChecks passes exact, empty, excess and truncated streams. The FileStream length-change race remains NotRun.
+
+SEM: HistoricalRamBirChecks checks the public cyclic transaction with a mismatched retained BIR pin and invalid nested bytes. The pin refusal precedes decoding. PASS on synthetic bound input. Concurrent mutation remains NotRun.
+
+- dotnet run --project tests/CircuitWeave.CWINT05.Cli/CircuitWeave.CWINT05.Cli.csproj --no-restore -p:UseSharedCompilation=false -p:EnableSourceLink=false -p:NoWarn=1591 -- --editorconfig-access — PASS exit 0 after fixture fix.
+- dotnet run --project tests/CircuitWeave.CWINT05.Cli/CircuitWeave.CWINT05.Cli.csproj --no-build --no-restore -- --capture-asset-length — PASS exit 0.
+- dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:UseSharedCompilation=false -p:EnableSourceLink=false -p:NoWarn=1591 -- --sem2-historical — PASS exit 0.
+
+R1/R2 and X2/U3 lost ACK with one CAS and one terminal consumer outcome remain Blocked pending approved Host authority, original ticket and controlled ACK loss. Owner Core/HB integration. Subagents added capture and BIR tests. The main agent wired selectors and corrected ACL cleanup. WinUI excluded.

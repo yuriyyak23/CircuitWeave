@@ -37,6 +37,7 @@ internal static class HistoricalRamBirChecks
             new byte[] { 1, 2, 3, 4 }, new Dictionary<int, ReadOnlyMemory<byte>> { [1] = new byte[] { 4, 3, 2, 1 } },
             HardwareMemoryAliasing.Disjoint, new("11.0.101", "15.0", HwClockedProfiles.BoundedRam1R1W, "fixture", "1.0"));
         IPersistentHardwareMemoryFrontend frontend = new BoundedRoslynHardwareFrontend(inputs);
+        RamImageLineageChecks.Run(frontend, request);
         Check(frontend.GetMemoryBirSha256(request, bir, default) == Hash(boundary), "opened boundary identity");
         var replay = frontend.MaterializeMemoryBir(request, bir, default);
         Check(replay.Accepted && replay.Validated?.CanonicalDigest ==

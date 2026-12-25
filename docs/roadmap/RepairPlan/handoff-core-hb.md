@@ -245,3 +245,22 @@ HB HEAD 9398744a24968fcfed12736442f964f7b9a3ee28 with prior LocalPublicationScop
 
 2026-12-25 · local-checkpoint-publication-retention-20261225-01 v1 · BuildConfirmed
 HB opens and verifies a resumed checkpoint capture under AuthorityLock at admission, CAS, receipt readback and before recovery promotion. Core H2/H3 pins ancestor editorconfig before initial evaluation and verifies those probes again at final capture. SEM verifies input lineage against bounded frozen RAM images. Release no-restore with SDK 11.0.101 passed with 0 errors, Core 1024 and HB 5 warnings. Runtime NotRun. Evidence C:/Users/Yuriy/Desktop/CW-S2/repair-checkpoint-retention-20261225/inventory.json.
+
+2026-12-25 · local-approved-scalar-resume-20261225-01 v1 · HB Proposed
+HB HEAD 9398744a24968fcfed12736442f964f7b9a3ee28 with prior LocalPublicationScope and store checkpoint deltas. Core HEAD 73c185e20274f672971f7d4e8cb3b0c806ac705e. Root owns CSharpCapture/LocalMsBuildCompiler.cs. New opt-in RunApprovedScalarResumeForPublicationAsync on the existing Local pipeline requires an independently supplied SHA for an exact UTF-8 selection document up to 4096 bytes. Predecessor read lease required, selected checkpoint and original attempt pins joined before Core resume, no policy fallback. Existing retained callback, admission and U3 delivery serve the same scope. Existing callers, flags and Studio wire remain unchanged. Caller and approved selection inputs are still needed.
+
+2026-12-25 · local-approved-scalar-resume-20261225-01 v1 · BuildConfirmed
+Actual opt-in API is PrepareApprovedScalarResumeForPublication. ApprovedScalarResume.RunAsync returns one task per handle. Selection is bounded to 4096 bytes and compared byte-for-byte before Core execution, after the original predecessor lease is obtained. Raw selection is retained alongside the result. JSON is compact UTF-8 generated with JsonSerializerOptions.Web. Ordered fields are schema, invocationId, attemptId, requestSha256, claimId, projectId, predecessorLedgerSha256, predecessorGeneration, predecessorCaptureSha256, birSha256, hwirSha256, inputs. Ordered inputs are semanticSnapshotSha256, symbolDigest, profile, contextSha256, coreCliSha256, compilerSha256, msBuildSha256, producerSourceSnapshotSha256, policySha256, companionSha256. Nulls use explicit JSON null. Independent caller approval and actual selection are still required. Existing store, callback and reconciliation paths are reused. Runtime NotRun.
+Core captures evaluated analyzerconfig bytes immediately after initial evaluation and checks them again before finishing. SEM validates alias and backing before allocating owned replay copies. Both Release no-restore builds on SDK 11.0.101 passed with 0 errors, HB 5 and Core 5943 warnings. Evidence C:/Users/Yuriy/Desktop/CW-S2/repair-approved-resume-20261225/inventory.json.
+
+### QA · capture access, asset length and BIR pin · Core 73c185e20274f672971f7d4e8cb3b0c806ac705e
+
+H2/H3: EditorConfigAccessChecks exercises actual Windows read denial and restores the ACL. Initial run failed during ACL restoration. Removing the deny rule explicitly fixed the fixture. PASS on retry. CaptureAssetLengthChecks passes exact, empty, excess and truncated streams. The FileStream length-change race remains NotRun.
+
+SEM: HistoricalRamBirChecks checks the public cyclic transaction with a mismatched retained BIR pin and invalid nested bytes. The pin refusal precedes decoding. PASS on synthetic bound input. Concurrent mutation remains NotRun.
+
+- dotnet run --project tests/CircuitWeave.CWINT05.Cli/CircuitWeave.CWINT05.Cli.csproj --no-restore -p:UseSharedCompilation=false -p:EnableSourceLink=false -p:NoWarn=1591 -- --editorconfig-access — PASS exit 0 after fixture fix.
+- dotnet run --project tests/CircuitWeave.CWINT05.Cli/CircuitWeave.CWINT05.Cli.csproj --no-build --no-restore -- --capture-asset-length — PASS exit 0.
+- dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:UseSharedCompilation=false -p:EnableSourceLink=false -p:NoWarn=1591 -- --sem2-historical — PASS exit 0.
+
+R1/R2 and X2/U3 lost ACK with one CAS and one terminal consumer outcome remain Blocked pending approved Host authority, original ticket and controlled ACK loss. Owner Core/HB integration. Subagents added capture and BIR tests. The main agent wired selectors and corrected ACL cleanup. WinUI excluded.

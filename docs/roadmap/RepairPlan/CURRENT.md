@@ -61,3 +61,5 @@ HB удерживает predecessor lease до проверки scalar-stage rec
 2026-12-25 · U3 exact recovery is now connected to CommitAndDeliverAuthorizedPublicationAsync. H2/H3 post-read length validation and SEM early RAM BIR pin validation also reached BuildConfirmed. Runtime NotRun. See Core/HB handoff.
 
 2026-12-25 · Checkpoint capture retention under authority, initial editorconfig probes and immutable RAM input lineage reached BuildConfirmed. Runtime NotRun. See the latest Core/HB handoff.
+
+2026-12-25 · Approved scalar resume handle, early evaluated analyzerconfig capture and early SEM alias/backing validation reached BuildConfirmed. Caller integration and runtime remain NotRun. See Core/HB handoff.
