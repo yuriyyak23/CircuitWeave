@@ -224,3 +224,24 @@ HB HEAD 221d4acb995da49ef811308b16deefcc54bbec1d. Root owns LocalPublicationScop
 
 2026-12-25 · local-live-publication-reconciliation-20261225-01 v1 · BuildConfirmed
 HB exposes ReconcileAndDeliverAuthorizedPublicationAsync for the original live scope. The existing recovery reader verifies the proposed ledger, consumed claim, attempt, capture and immutable staged workspace before confirmation. Delivery uses the existing single-outcome gate. Caller integration and runtime remain NotRun. H2/H3 now distinguishes missing ancestor .editorconfig from filesystem errors. SEM checks the expected BIR digest before boundary decoding. Core and HB Release no-restore completed with 0 errors, 5403 and 5 warnings. Evidence C:/Users/Yuriy/Desktop/CW-S2/repair-reconcile-live-20261225/inventory.json.
+
+2026-12-25 · local-live-publication-reconciliation-20261225-01 v1 · HB caller followup
+HB HEAD 9398744a24968fcfed12736442f964f7b9a3ee28, Core HEAD 3fdb68e42171ab442948bc5434c670ba41177023. Root owns CSharpCapture/LocalPublicationScope.cs. Existing CommitAndDeliverAuthorizedPublicationAsync caller enters exact live recovery once on a recorded uncertain CAS with an original recovery pin. Preserve the uncertain outcome if readback cannot establish the exact commit. No schema, bound or flag change.
+
+### QA · H2/H3 and SEM follow-up · Core `4bf1dffe710eea930e9789b43e2bf21f74a2258b`
+
+EditorConfigProbeChecks covers unchanged, changed, deleted and newly created configuration. HistoricalRamBirChecks covers synthetic bound BIR replay and substituted snapshot, pin requirement, frontend digest and nested symbol refusal. The full MSBuild race and concurrent buffer mutation remain NotRun.
+
+- `dotnet run --project tests/CircuitWeave.CWINT05.Cli/CircuitWeave.CWINT05.Cli.csproj --no-restore -p:UseSharedCompilation=false -p:EnableSourceLink=false -p:NoWarn=1591 -- --editorconfig-probes` passed, exit 0.
+- `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:UseSharedCompilation=false -p:EnableSourceLink=false -p:NoWarn=1591 -- --sem2-historical` passed, exit 0.
+
+Live lease expiry and recovery without root require an approved HB authority harness, original retained run and live lease. Core/HB integration owns these inputs.
+
+2026-12-25 · local-live-publication-reconciliation-20261225-01 v1 · caller BuildConfirmed
+CommitAndDeliverAuthorizedPublicationAsync attempts exact recovery once for its recorded uncertain advance under the original authorization. A failed recovery retains the original uncertain outcome. Successful readback uses the existing confirmed delivery. H2/H3 checks file length again after reading pinned capture bytes. SEM checks allocation BIR SHA before boundary decoding in PlanMemoryVariant and LowerMemory. Release no-restore succeeded with 0 errors on SDK 11.0.101. Runtime NotRun. Evidence C:/Users/Yuriy/Desktop/CW-S2/repair-reconcile-caller-20261225/inventory.json.
+
+2026-12-25 · local-checkpoint-publication-retention-20261225-01 v1 · HB Proposed
+HB HEAD 9398744a24968fcfed12736442f964f7b9a3ee28 with prior LocalPublicationScope caller delta. Core HEAD 3fdb68e42171ab442948bc5434c670ba41177023 with capture and SEM deltas. Root owns SourceSnapshot/CoreHlsSdkProjectCaptureAdapterV1.cs. Verify the resumed predecessor capture under AuthorityLock at admission, CAS and recovery, including before prepared-ledger promotion. Existing blob pins, schema, bounds and flags apply. Direct callers are AdmitLocal, LocalPublicationOutcome and ReconcileLocalPublication.
+
+2026-12-25 · local-checkpoint-publication-retention-20261225-01 v1 · BuildConfirmed
+HB opens and verifies a resumed checkpoint capture under AuthorityLock at admission, CAS, receipt readback and before recovery promotion. Core H2/H3 pins ancestor editorconfig before initial evaluation and verifies those probes again at final capture. SEM verifies input lineage against bounded frozen RAM images. Release no-restore with SDK 11.0.101 passed with 0 errors, Core 1024 and HB 5 warnings. Runtime NotRun. Evidence C:/Users/Yuriy/Desktop/CW-S2/repair-checkpoint-retention-20261225/inventory.json.

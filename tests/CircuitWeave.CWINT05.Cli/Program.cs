@@ -13,6 +13,20 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Reflection;
 
+if (args is ["--capture-asset-length"])
+{
+    CaptureAssetLengthChecks.Run();
+    Console.WriteLine("Capture asset length checks PASS");
+    return;
+}
+
+if (args is ["--editorconfig-access"])
+{
+    EditorConfigAccessChecks.Run();
+    Console.WriteLine("EditorConfig access checks PASS");
+    return;
+}
+
 if (args is ["--editorconfig-probes"])
 {
     EditorConfigProbeChecks.Run();

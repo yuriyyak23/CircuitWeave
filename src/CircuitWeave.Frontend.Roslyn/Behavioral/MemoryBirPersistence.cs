@@ -108,7 +108,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
         if (entry.Schema is not (MemoryBirSchemaV2 or SharedMemoryBirSchema) || entry.MaximumEnabledEdges is not int maximum) return null;
         string pin = HashBoundary(entry.Boundary, token);
         if (maximum < 2 || pin != expectedBirSha256)
-            throw new InvalidDataException("Reference execution requires the pinned cyclic semantic BIR.");
+            throw new InvalidDataException("Replay requires the pinned semantic BIR.");
         return BehavioralStateSnapshotTransitionInterpreter.StartTransaction(boundary, pin,
             maximum, token);
     }
@@ -150,7 +150,10 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
     private RamAllocationPlan PlanMemoryVariant(HardwareMemoryBirRequest request,
         ReadOnlyMemory<byte> payload, string? opcode, RamAllocationPlan? retained, CancellationToken token, bool exploring)
     {
-        MemoryBirEnvelope entry = ReadMemoryBirEnvelope(request, payload, token, out BehavioralFunctionBoundary? boundary);
+        if (retained is not null && !IsSnapshotPin(retained.BirSha256))
+            throw new InvalidDataException("A retained allocation requires a canonical BIR pin.");
+        MemoryBirEnvelope entry = ReadMemoryBirEnvelope(request, payload, token,
+            out BehavioralFunctionBoundary? boundary, retained?.BirSha256);
         if (entry.MaximumEnabledEdges is null || entry.Schema is not (MemoryBirSchemaV2 or SharedMemoryBirSchema))
             throw new InvalidDataException("Cyclic architecture planning requires a semantic v2 BIR.");
         return RamAllocationPlanner.Prepare(boundary, HashBoundary(entry.Boundary, token),
@@ -164,7 +167,10 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
     private HwValidationResult LowerMemory(HardwareMemoryBirRequest request, ReadOnlyMemory<byte> payload,
         CancellationToken token, string? temporalUnit, RamAllocationPlan? retained)
     {
-        MemoryBirEnvelope entry = ReadMemoryBirEnvelope(request, payload, token, out BehavioralFunctionBoundary boundary);
+        if (retained is not null && !IsSnapshotPin(retained.BirSha256))
+            throw new InvalidDataException("A retained allocation requires a canonical BIR pin.");
+        MemoryBirEnvelope entry = ReadMemoryBirEnvelope(request, payload, token,
+            out BehavioralFunctionBoundary boundary, retained?.BirSha256);
         bool legacyV1 = entry.Schema == MemoryBirSchema;
         if ((temporalUnit is not null || retained is not null) && (legacyV1 || entry.MaximumEnabledEdges is null))
             throw new InvalidDataException("Temporal sharing requires a semantic transaction FSM checkpoint.");
@@ -221,6 +227,20 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
         // validations and materialization operate on the same bytes.
         payload = payload.ToArray();
         token.ThrowIfCancellationRequested();
+        // Replay validation must use one image set even when the caller supplied
+        // mutable memory or a mutable dictionary. The decoded boundary and
+        // frontend-input digest are checked against this same owned request.
+        if (request.InitialBytes.Length > 4096 || request.AdditionalImages is null ||
+            request.AdditionalImages.Count > 3)
+            throw new InvalidDataException("Memory replay exceeds the admitted bank bounds.");
+        var ownedImages = new Dictionary<int, ReadOnlyMemory<byte>>();
+        foreach (var image in request.AdditionalImages)
+        {
+            token.ThrowIfCancellationRequested();
+            if (ownedImages.Count >= 3 || image.Value.Length > RamAllocationPlan.MaximumBankElements || !ownedImages.TryAdd(image.Key, image.Value.ToArray()))
+                throw new InvalidDataException("Memory replay has invalid additional banks.");
+        }
+        request = request with { InitialBytes = request.InitialBytes.ToArray(), AdditionalImages = ownedImages };
         if (!request.HasValidMemoryBackings() || request.RequireFrontendInputPin && request.SemanticSnapshotSha256 is null)
             throw new InvalidDataException("Invalid memory alias contract.");
         JsonElement? boundInput = null;
@@ -274,7 +294,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
             throw new InvalidDataException("Memory materialization checkpoint differs from the pinned source.");
         if (expectedBirSha256 is not null &&
             (!IsSnapshotPin(expectedBirSha256) || HashBoundary(entry.Boundary, token) != expectedBirSha256))
-            throw new InvalidDataException("Reference execution requires the pinned cyclic semantic BIR.");
+            throw new InvalidDataException("Replay requires the pinned semantic BIR.");
         bool boundCyclic = boundInput is not null && entry.MaximumEnabledEdges is not null;
         bool boundStraightLine = boundInput is not null && !boundCyclic;
         string? expectedSymbol = boundStraightLine ? request.Source.SymbolDigest : null;

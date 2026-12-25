@@ -1064,6 +1064,7 @@ public static class CSharpHlsProjectCaptureV1
                 throw new InvalidDataException("Netstandard package root changed during framework reference capture.");
             EnsureNoReparse(referencePack);
         }
+        var initialEditorConfigProbes = CaptureEditorConfigProbes(projectRoot, modeledCompilePaths);
         VerifyProjectPin();
         CSharpHlsMsBuildEvaluationV1 initialEvaluation = CSharpHlsMsBuildEvaluatorV1.Evaluate(project,
             targetFramework, configuration, sdkVersion, null, null, null, null, null, expectedProperties, dotnetRoot,
@@ -1075,6 +1076,7 @@ public static class CSharpHlsProjectCaptureV1
             incomingGlobalProperties: incomingGlobalProperties);
         // Retain ancestor membership, including absent editorconfig files,
         // across the subsequent evaluation and final capture.
+        VerifyEditorConfigProbes(initialEditorConfigProbes);
         var editorConfigProbes = CaptureEditorConfigProbes(projectRoot, initialEvaluation.CompileFiles);
         VerifyEditorConfigProbes(editorConfigProbes);
         VerifyProjectPin();
@@ -1398,6 +1400,7 @@ public static class CSharpHlsProjectCaptureV1
                 .OrderBy(row => row.ProjectSha256, StringComparer.Ordinal)
                 .ThenBy(row => row.Path, StringComparer.Ordinal).ToArray()
             : null;
+        VerifyEditorConfigProbes(initialEditorConfigProbes);
         VerifyEditorConfigProbes(editorConfigProbes);
         VerifyProjectPin();
         VerifyBuildImportPins(capturedBuildImports);
@@ -2529,7 +2532,10 @@ public static class CSharpHlsProjectCaptureV1
         long length = stream.Length;
         if (length < (allowEmpty ? 0 : 1) || length > maximum)
             throw new InvalidDataException("Capture input is outside its byte budget: " + path);
-        return ReadExactAsset(stream, length);
+        byte[] bytes = ReadExactAsset(stream, length);
+        if (stream.Length != length)
+            throw new InvalidDataException("Capture input length changed while reading: " + path);
+        return bytes;
     }
 
     private static byte[] ReadArchiveAsset(ZipArchiveEntry entry)

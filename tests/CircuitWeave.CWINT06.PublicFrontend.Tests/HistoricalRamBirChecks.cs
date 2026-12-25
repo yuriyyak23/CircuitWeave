@@ -78,6 +78,21 @@ internal static class HistoricalRamBirChecks
         byte[] bytes = extracted.Bir ?? throw new InvalidOperationException("Bound synthetic BIR extraction failed.");
         var result = frontend.MaterializeMemoryBir(bound, bytes, default);
         if (!result.Accepted) throw new InvalidOperationException("Bound synthetic replay failed.");
+        string birPin = extracted.BirSha256 ?? throw new InvalidOperationException("Missing BIR pin.");
+        if (frontend.GetMemoryBirSha256(bound, bytes, default) != birPin)
+            throw new InvalidOperationException("Bound BIR identity changed.");
+        if (frontend.OpenTransaction(bound, bytes, birPin) is null)
+            throw new InvalidOperationException("Bound cyclic transaction did not open.");
+
+        // A non-JSON nested boundary makes the refusal order observable.
+        var damaged = JsonNode.Parse(bytes)!.AsObject();
+        damaged["Input"]!["Boundary"] = Convert.ToBase64String([0xFF, 0x00]);
+        try
+        {
+            frontend.OpenTransaction(bound, JsonSerializer.SerializeToUtf8Bytes(damaged), birPin);
+            throw new InvalidOperationException("Substituted nested BIR accepted.");
+        }
+        catch (InvalidDataException error) when (error.Message == "Replay requires the pinned semantic BIR.") { }
 
         static void Refuses(IPersistentHardwareMemoryFrontend frontend, HardwareMemoryBirRequest request, byte[] payload)
         {

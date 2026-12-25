@@ -2273,4 +2273,21 @@ NotRun verification debt for current binaries. Check v1/v2 rejection of unbound 
 
 2026-12-25 · RepairPlan R1/R2 X2 U3 H2/H3 SEM · NotRun. Нужны live resume с lease expiry между выходом Core и проверкой receipt, recovery с manifest без root, изменение ancestor .editorconfig между evaluation и финальной проверкой, сверка вложенного BIR на неизменяемом снимке входа.
 
+### QA · R1/R2 X2 U3 H2/H3 SEM · Core `4bf1dffe710eea930e9789b43e2bf21f74a2258b`
+
+| ID | Проверка | Результат |
+|---|---|---|
+| H2/H3 | `EditorConfigProbeChecks` проверяет неизменный набор, изменение и удаление ancestor config, создание ранее отсутствующего project config | PASS для capture/verify probe. Гонка полного MSBuild capture остаётся NotRun, владелец Core/HB capture. |
+| SEM | `HistoricalRamBirChecks` проверяет bound extraction/replay, отказ при подмене snapshot, требования pin, frontend digest и nested symbol | PASS на synthetic producer-issued BIR. Конкурентная мутация входного буфера остаётся NotRun, владелец Core frontend QA. |
+| R1/R2 X2 U3 | Live lease expiry и recovery без root | Blocked до доступности утверждённого HB authority harness, исходного retained run и live lease. Владелец Core/HB integration. |
+
+- `dotnet run --project tests/CircuitWeave.CWINT05.Cli/CircuitWeave.CWINT05.Cli.csproj --no-restore -p:UseSharedCompilation=false -p:EnableSourceLink=false -p:NoWarn=1591 -- --editorconfig-probes` — PASS, exit 0.
+- `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:UseSharedCompilation=false -p:EnableSourceLink=false -p:NoWarn=1591 -- --sem2-historical` — PASS, exit 0.
+
+Субагенты capture и SEM добавили тесты, агент recovery проверил доступность authority harness. Основной исполнитель подключил selector. Параллельные production изменения сохранены. WinUI исключён.
+
 2026-12-25 · RepairPlan live reconciliation and capture/replay followup · NotRun. Cover original scope lost ACK readback with one commit and one consumer outcome, expired and changed scope refusal, ancestor .editorconfig access denial, and expected BIR digest mismatch before materialization.
+
+2026-12-25 · RepairPlan caller, capture and RAM replay · NotRun. Observe original lost ACK through штатный Host caller with one successful CAS, exact recovery and one terminal consumer outcome. Cover failed readback, file mutation during capture and mismatched retained BIR before decoding.
+
+2026-12-25 · RepairPlan checkpoint retention, initial evaluation, RAM inputs · NotRun. Verify missing or altered predecessor capture at admission, CAS and recovery, ancestor config changes during first evaluation, and stable RAM image lineage throughout replay.

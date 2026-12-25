@@ -57,3 +57,7 @@
 HB удерживает predecessor lease до проверки scalar-stage receipt и освобождает её перед admission новой попытки. Recovery отклоняет raw workspace manifest, переданный без workspace root. Core фиксирует наличие и SHA ancestor .editorconfig до завершения capture. SEM проверяет lineage и читает вложенный BIR из одного снимка входных байтов. Release no-restore прошёл на SDK 11.0.101. Runtime новых изменений NotRun. См. C:/Users/Yuriy/Desktop/CW-S2/repair-resume-20261225/inventory.json.
 
 2026-12-25 · HB live reconciliation, ancestor .editorconfig and SEM early BIR digest checks reached BuildConfirmed. Caller integration and runtime remain NotRun. See the latest Core/HB handoff.
+
+2026-12-25 · U3 exact recovery is now connected to CommitAndDeliverAuthorizedPublicationAsync. H2/H3 post-read length validation and SEM early RAM BIR pin validation also reached BuildConfirmed. Runtime NotRun. See Core/HB handoff.
+
+2026-12-25 · Checkpoint capture retention under authority, initial editorconfig probes and immutable RAM input lineage reached BuildConfirmed. Runtime NotRun. See the latest Core/HB handoff.
