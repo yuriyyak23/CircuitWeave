@@ -24,3 +24,7 @@ Studio ToolProviders сохраняет WslCgroupProcessRunner, bubblewrap, ми
 ## Confirmed delivery · BuildConfirmed · 2026-12-25
 
 HB retains the delivery task only after `ReadConfirmedCommit` succeeds. Each call rechecks live authority and receipt. Sequential calls observe the same terminal result, including failure, and concurrent calls remain refused. The existing applied-run/v2 contract remains. HB Release build succeeded with 5 warnings and 0 errors. Runtime NotRun for this change. See [build inventory](</C:/Users/Yuriy/Desktop/CW-S2/repair-delivery-20261225/inventory.json>).
+
+## X2 approved callback completion · BuildConfirmed · 2026-12-25
+
+The approved X2 retained callback now requires confirmed commit and then awaits the existing cached single consumer-delivery outcome before returning. Prior observation routes and wire/bounds remain unchanged. HB Release build on SDK 11.0.101 (`dotnet build CSharpCapture/HardwareBridge.CSharpCapture.csproj -c Release --no-restore -o C:/Users/Yuriy/Desktop/CW-S2/repair-x2-caller-outcome/hb`) exited 0 with 0 errors and 5 warnings. Source and DLL pins plus inventory are in [evidence](</C:/Users/Yuriy/Desktop/CW-S2/repair-x2-caller-outcome/inventory.json>). Studio adapter source still awaits compilation against approved pins and a real caller invocation. Runtime NotRun; this build does not prove consumer acceptance or publication. H2 external `.editorconfig` staging remains pending separately.

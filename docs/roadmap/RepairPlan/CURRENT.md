@@ -86,3 +86,13 @@ HB удерживает predecessor lease до проверки scalar-stage rec
 2026-12-25 · H2 checks observed generator and embedded input order across the two MSBuild evaluations. BuildConfirmed, runtime NotRun.
 2026-12-25 · Both V1 archived RAM manifests returned Compared with matching request, snapshot, BIR and checkpoint pins on the current Core Release reader. Structural comparison only. See 08-variants.md.
 2026-12-25 · H2/H3 bounded external ancestor .editorconfig raw capture is HB BuildConfirmed. Scoped staging, Studio reader agreement and compiler acceptance remain open.
+
+2026-12-25 · X2 callback completion · HB BuildConfirmed, runtime NotRun. The approved retained callback waits for confirmed commit and the cached single delivery outcome. Studio adapter source still needs compilation with approved pins and an actual caller invocation. Evidence C:/Users/Yuriy/Desktop/CW-S2/repair-x2-caller-outcome/inventory.json. H2 external .editorconfig scoped staging is still pending; no staging result is claimed here.
+
+2026-12-25 · H2 external editorconfig v1 Studio reader implementation compiled with Release --no-restore (SDK 11.0.101, 0 warnings/errors). Reader source/DLL pins are in handoff-studio.md and inventory C:/Users/Yuriy/Desktop/CW-S2/repair-external-editorconfig-studio-reader/inventory.json. Sidecar runtime, scoped mapping/staging, compiler acceptance and consumer activation remain NotRun.
+2026-12-25 · X2 caller/paired adapter source now exists in the two registered Studio files. Build and runtime remain NotRun because approved pinned provider DLL/SHA and deployment approval file are unavailable; original live Host inputs are also required. See handoff-studio.md.
+
+2026-12-25 · H2 external editorconfig scope-stage design is Proposed only. Fresh mirrored project/source/config tree preserves ancestor layout and negative dependencies, but rewriting physical source paths lacks an accepted logical-path/PathMap contract; scoped staging/compiler acceptance remain NotRun. See Core/HB handoff.
+2026-12-25 · X2 deployment approval exchange is Proposed only; pinned actor, approved selection/deployment files and exact deployed HB DLL are absent. No actor/runtime result is claimed.
+2026-12-25 · X2 atomic predecessor lease swap and SEM retained scalar BIR re-projection reached BuildConfirmed on SDK 11.0.101; Core 0 errors/5943 warnings, HB 0 errors/5 warnings. Runtime NotRun. See repair-x2-atomic-lease inventory and TEST_TODO.
+2026-12-25 · HB renews the exact predecessor lease before the X2 live approver callback. BuildConfirmed, runtime NotRun.

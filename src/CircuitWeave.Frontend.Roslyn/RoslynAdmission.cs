@@ -321,19 +321,29 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
                 Error(RoslynCfgDiagnosticCodes.UnreachableCode, "The scalar CFG contains unreachable operations.");
             else
             {
-                if (checkpoint is not null)
-                    function = checkpoint;
-                else
+                BehavioralFunctionBoundaryBuildResult built = new RoslynBehavioralScalarControlFlowBuilder()
+                    .BuildPureAssignmentCfgCore(model.Compilation, method, false, cancellationToken, graph,
+                        ownedExpressions);
+                if (built.Boundary is null)
+                    Error(RoslynCfgDiagnosticCodes.UnprovenControlFlow,
+                        $"{built.RefusalCode}: {built.RefusalReason}");
+                else if (checkpoint is not null)
                 {
-                    BehavioralFunctionBoundaryBuildResult built = new RoslynBehavioralScalarControlFlowBuilder()
-                        .BuildPureAssignmentCfgCore(model.Compilation, method, false, cancellationToken, graph,
-                            ownedExpressions);
-                    if (built.Boundary is null)
-                        Error(RoslynCfgDiagnosticCodes.UnprovenControlFlow,
-                            $"{built.RefusalCode}: {built.RefusalReason}");
+                    // A stage SHA pins the retained bytes; source and snapshot
+                    // pins identify the compilation. Neither proves that the
+                    // retained BIR represents that compilation. Re-project the
+                    // admitted source and require the complete canonical typed
+                    // boundary to match before using the portable checkpoint.
+                    byte[] projected = MemoryBoundaryCheckpointCodec.Encode(built.Boundary, cancellationToken);
+                    byte[] retained = MemoryBoundaryCheckpointCodec.Encode(checkpoint, cancellationToken);
+                    if (!projected.AsSpan().SequenceEqual(retained))
+                        Error(RoslynCfgDiagnosticCodes.InvalidRequest,
+                            "Retained scalar BIR differs from the canonical projection of its pinned source.");
                     else
-                        function = built.Boundary;
+                        function = checkpoint;
                 }
+                else
+                    function = built.Boundary;
             }
         }
         else if (checkpoint is not null && !useBehavioral)

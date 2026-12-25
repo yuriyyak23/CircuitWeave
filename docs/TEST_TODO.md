@@ -2359,3 +2359,6 @@ Capture and scalar subagents extended tests. The main agent added the BIR mutati
 - `--sem2-historical` was rerun and passed after adding canonical source projection and interface mismatch refusals. Positive source-bound replay passed.
 
 The full capture race between stat and open has no synchronization seam. Live R1/R2 and X2/U3 still require the original approved Host scope and retained capture. No WinUI access.
+
+2026-12-25 · X2 atomic predecessor lease swap and retained BIR projection · NotRun. With an original approved Host scope, predecessor lease and exact deployed pins, observe one live admission proposal verify/remove the exact still-live predecessor row while adding the new lease; prove stale, expired, revoked and changed-row refusals leave authority unchanged, exact confirmed readback clears live tracking, and legacy explicit release remains valid. For SEM, observe a matching retained scalar BIR projection accepted and a changed/mismatched typed projection refused before use. Record one outcome per original handle and no duplicate CAS/publication. No synthetic authority or fixture substitutes for the production inputs.
+2026-12-25 · X2 live approver lease budget · NotRun. Observe callback beyond the provisional lease window, bounded by the renewed lease, with exact original selection and no approval after expiry.
