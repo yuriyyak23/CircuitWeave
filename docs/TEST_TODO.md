@@ -2349,3 +2349,5 @@ Capture and scalar subagents extended tests. The main agent added the BIR mutati
 2026-12-25 · X2/U3 late authorization · NotRun. Verify that a pending external decision at deadline never confirms the claim or reaches CAS.
 2026-12-25 · H2 editorconfig ordering · NotRun. Exercise changed order with identical config membership and hashes across the two MSBuild evaluations.
 2026-12-25 · H2 MSBuild compiler input ordering · NotRun. Confirm reorder detection with identical filenames and SHA across the two evaluations.
+2026-12-25 · External editorconfig capture · NotRun. Verify raw response order, ancestor scope, bytes and SHA. Cover path traversal, oversized aggregate, and staging with anchored sections before enabling replacement operands.
+2026-12-25 · SEM replay origin validation · NotRun. Verify mismatched instruction and state-read paths/spans are refused before materialization.

@@ -85,3 +85,4 @@ HB удерживает predecessor lease до проверки scalar-stage rec
 2026-12-25 · H2 compares the actual EditorConfigFiles order across MSBuild evaluations. Core BuildConfirmed, runtime NotRun.
 2026-12-25 · H2 checks observed generator and embedded input order across the two MSBuild evaluations. BuildConfirmed, runtime NotRun.
 2026-12-25 · Both V1 archived RAM manifests returned Compared with matching request, snapshot, BIR and checkpoint pins on the current Core Release reader. Structural comparison only. See 08-variants.md.
+2026-12-25 · H2/H3 bounded external ancestor .editorconfig raw capture is HB BuildConfirmed. Scoped staging, Studio reader agreement and compiler acceptance remain open.

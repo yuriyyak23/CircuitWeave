@@ -27,7 +27,8 @@ internal static class MemoryBoundaryCheckpointCodec
     }
 
     internal static BehavioralFunctionBoundary Decode(byte[] bytes, CancellationToken token = default,
-        string? expectedSymbol = null, string? expectedSource = null, Action<BehavioralMemoryOrigin>? verifyMemoryOrigin = null)
+        string? expectedSymbol = null, string? expectedSource = null, Action<BehavioralMemoryOrigin>? verifyMemoryOrigin = null,
+        Action<BehavioralOrigin>? verifySourceOrigin = null)
     {
         ArgumentNullException.ThrowIfNull(bytes);
         token.ThrowIfCancellationRequested();
@@ -66,6 +67,24 @@ internal static class MemoryBoundaryCheckpointCodec
                     if (operation.Origin is { } origin)
                         verifyMemoryOrigin(origin.ToModel());
                 }
+            // Scalar instructions and state reads also carry source locations.
+            // Validate them against the pinned compilation before replay can
+            // expose those locations as semantic evidence or materialize BIR.
+            if (verifySourceOrigin is not null)
+            {
+                foreach (BodyBlockDto block in dto.Body.Blocks)
+                foreach (InstructionDto instruction in block.Instructions)
+                {
+                    token.ThrowIfCancellationRequested();
+                    verifySourceOrigin(instruction.Origin.ToModel());
+                }
+                foreach (StateEffectsDto commit in dto.StateCommits)
+                foreach (ReadStateDto read in commit.Reads)
+                {
+                    token.ThrowIfCancellationRequested();
+                    verifySourceOrigin(read.Origin.ToModel());
+                }
+            }
             BehavioralFunctionBoundary restored = FromDto(dto, token);
             token.ThrowIfCancellationRequested();
             if (!bytes.AsSpan().SequenceEqual(Encode(restored, token)))

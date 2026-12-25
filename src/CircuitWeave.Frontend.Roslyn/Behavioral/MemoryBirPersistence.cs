@@ -384,8 +384,25 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
                 (long)span.Start + span.Length > file.Length)
                 throw new InvalidDataException("Memory source span differs from the pinned file.");
         }
+
+        void VerifySourceOrigin(BehavioralOrigin span)
+        {
+            if (string.IsNullOrWhiteSpace(span.Path) || span.Start < 0 || span.Length <= 0 ||
+                (long)span.Start + span.Length > int.MaxValue)
+                throw new InvalidDataException("Behavioral source span is invalid.");
+            if (files is null)
+                VerifyPrimarySource();
+            string path = span.Path.Replace('\\', '/');
+            if (!files!.TryGetValue(path, out var file))
+            {
+                file = ReadPinnedSource(path);
+                files.Add(path, file);
+            }
+            if ((long)span.Start + span.Length > file.Length)
+                throw new InvalidDataException("Behavioral source span differs from the pinned file.");
+        }
         boundary = MemoryBoundaryCheckpointCodec.Decode(entry.Boundary, token, expectedSymbol,
-            boundStraightLine ? request.Source.SourceDigest : null, VerifySourceSpan);
+            boundStraightLine ? request.Source.SourceDigest : null, VerifySourceSpan, VerifySourceOrigin);
         int holdOrdinal = entry.MaximumEnabledEdges is null ? HoldOrdinal(boundary) : -1;
         if (boundary.Parameters.Count != entry.OrderedInputPorts.Length ||
             entry.OrderedInputPorts.Where((port, index) => index == holdOrdinal ? port != "" :

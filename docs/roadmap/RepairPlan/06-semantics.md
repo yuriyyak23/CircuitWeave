@@ -13,3 +13,4 @@
 Действующая очередь и межпроектные зависимости: [CURRENT.md](CURRENT.md). Верхние разделы этого документа сохраняют acceptance contract; формулировки исходного предложения не означают, что перечисленная реализация всё ещё отсутствует. Статус устанавливается по CURRENT и свежим handoff.
 
 Полная прежняя хронология, исходные ID/заголовки, точные pins и runtime evidence сохранены в [архиве](../archive/RepairPlan-refresh-20261224/RepairPlan/06-semantics.md) и [индексе](../archive/RepairPlan-refresh-20261224/RepairPlan/INDEX.md). Исторические результаты действуют только для своих входов; не переносятся на новый runtime.
+2026-12-25 · SEM replay validates instruction and state-read origins against pinned source spans. Core Release no-restore exit 0. Runtime NotRun. Evidence C:/Users/Yuriy/Desktop/CW-S2/repair-external-editorconfig/inventory.json.
