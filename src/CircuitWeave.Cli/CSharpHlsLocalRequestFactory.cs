@@ -1378,7 +1378,7 @@ internal static class CSharpHlsLocalRequestFactory
         }).ToArray();
         FileRow[] sources = Select("source").Concat(generated).ToArray();
         FileRow[] references = Select("metadataReference");
-        var trees = sources.Select(row => CSharpSyntaxTree.ParseText(SourceText(row), parsed.ParseOptions, row.Path)).ToArray();
+        var trees = sources.Select(row => CSharpSyntaxTree.ParseText(SourceText(row, parsed), parsed.ParseOptions, row.Path)).ToArray();
         var referencesActual = parsed.MetadataReferences.Select(reference =>
         {
             string physical = Full(root, reference.Reference);
@@ -1445,6 +1445,12 @@ internal static class CSharpHlsLocalRequestFactory
         if (parsed.Errors.Any(d => d.Severity == DiagnosticSeverity.Error) || parsed.EmbeddedFiles.Length > 512 ||
             parsed.SourceFiles.Length is < 1 or > 2048 || parsed.MetadataReferences.Length is < 1 or > 2048)
             throw new InvalidDataException("Roslyn rejected the captured response file.");
+        // The Local snapshot profile admits UTF-8 source bytes only. An explicit
+        // legacy code page must not be silently interpreted as UTF-8 during replay.
+        if (parsed.Encoding is { CodePage: not 65001 } ||
+            parsed.ChecksumAlgorithm is not (Microsoft.CodeAnalysis.Text.SourceHashAlgorithm.Sha1 or
+                Microsoft.CodeAnalysis.Text.SourceHashAlgorithm.Sha256))
+            throw new InvalidDataException("Local capture requires UTF-8 and a supported source checksum algorithm.");
 
         return parsed;
     }
@@ -1496,8 +1502,14 @@ internal static class CSharpHlsLocalRequestFactory
         request.Sources, request.MetadataReferences, request.Analyzers, request.AdditionalFiles, request.AnalyzerConfigs,
         request.EmbeddedFiles, request.GeneratedFiles, request.SourceLink);
 
-    private static Microsoft.CodeAnalysis.Text.SourceText SourceText(FileRow row) =>
-        Microsoft.CodeAnalysis.Text.SourceText.From(PinnedRoslynCandidateInputs.DecodeUtf8Source(Convert.FromBase64String(row.Base64)), Encoding.UTF8);
+    private static Microsoft.CodeAnalysis.Text.SourceText SourceText(FileRow row, CSharpCommandLineArguments parsed)
+    {
+        byte[] bytes = Convert.FromBase64String(row.Base64);
+        // Validate the supported encoding before Roslyn consumes the original
+        // bytes. Keeping the bytes preserves BOM handling and source checksums.
+        _ = PinnedRoslynCandidateInputs.DecodeUtf8Source(bytes);
+        return Microsoft.CodeAnalysis.Text.SourceText.From(bytes, bytes.Length, Encoding.UTF8, parsed.ChecksumAlgorithm);
+    }
     private static string Full(string root, string path) => Path.GetFullPath(path, root);
     private static byte[] ReadPinned(string path, string sha, int max)
     {

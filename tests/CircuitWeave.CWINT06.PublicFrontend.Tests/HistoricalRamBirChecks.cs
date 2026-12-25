@@ -103,6 +103,13 @@ internal static class HistoricalRamBirChecks
         }
         Refuses(frontend, bound with { SemanticSnapshotSha256 = new string('b', 64) }, bytes);
         Refuses(frontend, bound with { RequireFrontendInputPin = false }, bytes);
+        foreach (string field in new[] { "Schema", "SemanticSnapshotSha256", "FrontendInputsSha256" })
+        foreach (JsonNode? value in new JsonNode?[] { null, JsonValue.Create(42), new JsonArray(), new JsonObject() })
+        {
+            var malformed = JsonNode.Parse(bytes)!.AsObject();
+            malformed[field] = value?.DeepClone();
+            Refuses(frontend, bound, JsonSerializer.SerializeToUtf8Bytes(malformed));
+        }
         var envelope = JsonNode.Parse(bytes)!.AsObject();
         envelope["FrontendInputsSha256"] = new string('0', 64);
         Refuses(frontend, bound, JsonSerializer.SerializeToUtf8Bytes(envelope));
@@ -111,7 +118,21 @@ internal static class HistoricalRamBirChecks
         var boundary = JsonNode.Parse(Convert.FromBase64String(input["Boundary"]!.GetValue<string>()))!.AsObject();
         boundary["exactSymbol"] = "foreign-symbol";
         input["Boundary"] = Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(boundary));
-        Refuses(frontend, bound, JsonSerializer.SerializeToUtf8Bytes(envelope));
+        try
+        {
+            frontend.MaterializeMemoryBir(bound, JsonSerializer.SerializeToUtf8Bytes(envelope), default);
+            throw new InvalidOperationException("Foreign canonical boundary accepted.");
+        }
+        catch (InvalidDataException error) when (error.Message == "Memory checkpoint differs from its pinned source projection.") { }
+
+        envelope = JsonNode.Parse(bytes)!.AsObject();
+        envelope["Input"]!["OrderedInputPorts"]![0] = "foreign_port";
+        try
+        {
+            frontend.MaterializeMemoryBir(bound, JsonSerializer.SerializeToUtf8Bytes(envelope), default);
+            throw new InvalidOperationException("Foreign checkpoint interface accepted.");
+        }
+        catch (InvalidDataException error) when (error.Message == "Memory checkpoint interface differs from its pinned source projection.") { }
     }
 
     private static void CheckSpanRefusals(IPersistentHardwareMemoryFrontend frontend,

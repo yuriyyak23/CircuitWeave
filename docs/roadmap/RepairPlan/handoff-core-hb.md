@@ -287,3 +287,27 @@ RAM and scalar subagents added tests. The main agent wired the scalar selector. 
 
 2026-12-25 · local-approved-scalar-resume-20261225-01 v1 · HB admission BuildConfirmed
 AdmitLocal requires exactly one approved selection document matching the resumed result pin. The document is bounded at 4096 bytes within existing bundle limits. The admitted capture digest binds the bytes through publication and recovery. Each admitted document is sized once and length and EOF checked after reading. H2 bounds generated source allocation before reading. SEM owns bytes before decoding and validates canonical scalar type shape. Core and HB Release no-restore on SDK 11.0.101 passed with 0 errors. Runtime NotRun. Evidence C:/Users/Yuriy/Desktop/CW-S2/repair-resume-admission-20261225/inventory.json.
+
+2026-12-25 · local-approved-scalar-resume-20261225-01 v1 · HB delivery followup Proposed
+HB HEAD 69fa167794a1324bab2e787b661225bb342d6ca9 and Core HEAD d5ae26fd7595c2e5393587200f7b719e07524da0. Root owns CSharpCapture/LocalPublicationScope.cs. Expose bounded original selection via the live admitted scope, bind stage and authorization reads to the retained selection when present, and verify authority before and after read. Existing store/callback schemas and bounds apply.
+
+2026-12-25 · local-approved-scalar-resume-20261225-01 v1 · HB delivery BuildConfirmed
+ReadAdmittedScalarResumeSelectionAsync returns the exact bounded approval document under live authority. Approved resumed stage read and authorization verify the same pin. Stage readback checks lease, capture and revision after file reads. Release no-restore with SDK 11.0.101 passed with 0 errors and 5 warnings. Runtime NotRun. Studio caller and independent approved selection remain required. Evidence C:/Users/Yuriy/Desktop/CW-S2/repair-resume-delivery-20261225/inventory.json.
+
+### QA · controlled BIR mutation and capture growth · Core bb94d7106c79f2ba4848c0f39f4dba16d0d4b259
+
+SEM: RamImageLineageChecks now also overwrites the caller BIR during bank enumeration. Replay retains the original canonical digest after the payload copy. This is a deterministic mutation at a public API boundary. Simultaneous Host execution remains NotRun.
+
+H2/H3: CaptureAssetGrowthChecks checks exact, excess and truncated reads through ReadExactAsset. The stat/open race remains NotRun. X2: ScalarResumeSelectionChecks additionally rejects injected policy/deadline fields and a changed schedule digest with a recomputed outer pin. Live Host scope and CAS remain NotRun.
+
+- dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:UseSharedCompilation=false -p:EnableSourceLink=false -p:NoWarn=1591 -- --sem2-historical — PASS exit 0.
+- dotnet run --project tests/CircuitWeave.CWINT05.Cli/CircuitWeave.CWINT05.Cli.csproj --no-restore -p:UseSharedCompilation=false -p:EnableSourceLink=false -p:NoWarn=1591 -- --capture-asset-growth — PASS exit 0.
+- dotnet run --project tests/CircuitWeave.CWINT05.Cli/CircuitWeave.CWINT05.Cli.csproj --no-restore -p:UseSharedCompilation=false -p:EnableSourceLink=false -p:NoWarn=1591 -p:BridgeProjectPinV1=true -p:BridgeCaptureAssembly=C:\Users\Yuriy\Desktop\CW-S2\x2-input-deadline\hb\HardwareBridge.CSharpCapture.dll -p:BridgeCaptureAssemblySha256=F2B7F160BBDB085E3FA52A40C1183C72F5CFFF1A8E216537C939A79C4930A38C -- --scalar-resume-selection — PASS exit 0.
+
+Capture and scalar subagents extended tests. The main agent added the BIR mutation assertion and connected the capture selector. R1/R2 and live X2/U3 still require the original approved Host scope and retained capture. Core/HB integration owns these inputs. WinUI excluded.
+
+2026-12-25 · H2 and SEM BuildConfirmed
+Local request replay gives Roslyn validated original UTF-8 bytes and the parsed checksum algorithm. Unsupported codepages are refused. Snapshot-v2 RAM replay independently re-projects pinned sources and checks canonical BIR, origin, ports and edge bound before checkpoint decode. This adds source projection cost and requires runtime evidence for straight-line and cyclic replay. Core CLI Release no-restore on SDK 11.0.101 passed with 0 errors and 5943 warnings. Evidence C:/Users/Yuriy/Desktop/CW-S2/repair-resume-delivery-20261225/inventory.json.
+
+2026-12-25 · local-approved-scalar-resume-20261225-01 v1 · HB execution guard
+HB HEAD 69fa167794a1324bab2e787b661225bb342d6ca9 with prior LocalPublicationScope delta. Core HEAD d5ae26fd7595c2e5393587200f7b719e07524da0. Root owns LocalMsBuildCompiler.cs. Reject missing prepared input or unavailable approved predecessor before going into the fresh scalar branch. Existing approved path requires an exact selection and a live predecessor lease. Legacy explicit policy fallback remains intact.

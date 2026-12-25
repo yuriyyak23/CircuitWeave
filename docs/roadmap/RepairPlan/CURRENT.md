@@ -67,3 +67,7 @@ HB удерживает predecessor lease до проверки scalar-stage rec
 2026-12-25 · LocalProjectHost approved scalar resume entry and analyzerconfig allocation bound reached BuildConfirmed. External selection approval runtime remains NotRun. Cyclic SEM replay requires an ordered pinned source closure to recompute its source digest.
 
 2026-12-25 · Approved scalar selection is now bound to the resumed result at store admission. Generated reads and SEM checkpoint typed decoding reached BuildConfirmed. Runtime NotRun. See Core/HB handoff.
+
+2026-12-25 · Approved X2 selection is now readable under live admitted scope and verified before authorization. HB BuildConfirmed. External caller integration and runtime remain NotRun.
+
+2026-12-25 · H2 exact source byte checksums and SEM snapshot-v2 source reprojection reached BuildConfirmed. Runtime NotRun.

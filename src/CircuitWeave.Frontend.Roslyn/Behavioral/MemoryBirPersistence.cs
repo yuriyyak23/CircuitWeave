@@ -300,6 +300,28 @@ public sealed partial class BoundedRoslynHardwareFrontend : IPersistentHardwareM
         if (expectedBirSha256 is not null &&
             (!IsSnapshotPin(expectedBirSha256) || HashBoundary(entry.Boundary, token) != expectedBirSha256))
             throw new InvalidDataException("Replay requires the pinned semantic BIR.");
+        // Snapshot v2 binds the frontend inputs. Re-project the admitted source
+        // closure independently of the checkpoint, then compare the complete
+        // canonical boundary and interface before interpreting checkpoint IR.
+        // ExtractBoundedRamCore with deferMaterialization captures directly
+        // from Roslyn and never opens a persisted checkpoint.
+        if (request.RequireFrontendInputPin)
+        {
+            HwValidationResult reprojection = ExtractBoundedRamCore(request.Source, request.ModuleName,
+                request.SemanticId, request.ClockPort, request.ReadDataPort, request.InitialBytes,
+                request.AdditionalImages, request.MemoryAliasing, request.Toolchain,
+                out _, out _, out CyclicRamBirCapture? expected, deferFsm: false,
+                deferMaterialization: true, cancellationToken: token, receiverImages: request.Receivers,
+                memoryBackings: request.MemoryBackings);
+            if (!reprojection.Accepted || expected is null ||
+                expected.MaximumEnabledEdges != entry.MaximumEnabledEdges || expected.Origin != entry.Origin ||
+                !expected.OrderedInputPorts.SequenceEqual(entry.OrderedInputPorts, StringComparer.Ordinal))
+                throw new InvalidDataException("Memory checkpoint interface differs from its pinned source projection.");
+            byte[] canonicalBoundary = MemoryBoundaryCheckpointCodec.Encode(expected.Boundary, token);
+            token.ThrowIfCancellationRequested();
+            if (!canonicalBoundary.AsSpan().SequenceEqual(entry.Boundary))
+                throw new InvalidDataException("Memory checkpoint differs from its pinned source projection.");
+        }
         bool boundCyclic = boundInput is not null && entry.MaximumEnabledEdges is not null;
         bool boundStraightLine = boundInput is not null && !boundCyclic;
         string? expectedSymbol = boundStraightLine ? request.Source.SymbolDigest : null;

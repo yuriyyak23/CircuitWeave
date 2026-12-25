@@ -13,6 +13,20 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Reflection;
 
+if (args is ["--local-source-text"])
+{
+    LocalSourceTextChecks.Run();
+    Console.WriteLine("Local source text checks PASS");
+    return;
+}
+
+if (args is ["--scalar-approval-document"])
+{
+    ScalarApprovalDocumentChecks.Run();
+    Console.WriteLine("Scalar selection document checks PASS");
+    return;
+}
+
 if (args is ["--capture-asset-growth"])
 {
     CaptureAssetGrowthChecks.Run();

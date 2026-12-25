@@ -2320,3 +2320,19 @@ X2: ScalarResumeSelectionChecks verifies pinned codec roundtrip and refusal of w
 RAM and scalar subagents added tests. The main agent wired the scalar selector. R1/R2 predecessor capture at admission/CAS/recovery remains Blocked pending original Host scope, approved checkpoint inputs and authority. Owner Core/HB integration. WinUI excluded.
 
 2026-12-25 · RepairPlan approved selection admission · NotRun. Cover missing, duplicate, altered and oversized approval documents, exact capture pin through CAS and restart, changing SDK-generated file length, and invalid checkpoint scalar type shapes.
+
+2026-12-25 · X2 approval delivery · NotRun. Verify selection read, absent approval, changed staged bytes, admission revision change and expiry under one live callback.
+
+### QA · controlled BIR mutation and capture growth · Core bb94d7106c79f2ba4848c0f39f4dba16d0d4b259
+
+SEM: RamImageLineageChecks now also overwrites the caller BIR during bank enumeration. Replay retains the original canonical digest after the payload copy. This is a deterministic mutation at a public API boundary. Simultaneous Host execution remains NotRun.
+
+H2/H3: CaptureAssetGrowthChecks checks exact, excess and truncated reads through ReadExactAsset. The stat/open race remains NotRun. X2: ScalarResumeSelectionChecks additionally rejects injected policy/deadline fields and a changed schedule digest with a recomputed outer pin. Live Host scope and CAS remain NotRun.
+
+- dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:UseSharedCompilation=false -p:EnableSourceLink=false -p:NoWarn=1591 -- --sem2-historical — PASS exit 0.
+- dotnet run --project tests/CircuitWeave.CWINT05.Cli/CircuitWeave.CWINT05.Cli.csproj --no-restore -p:UseSharedCompilation=false -p:EnableSourceLink=false -p:NoWarn=1591 -- --capture-asset-growth — PASS exit 0.
+- dotnet run --project tests/CircuitWeave.CWINT05.Cli/CircuitWeave.CWINT05.Cli.csproj --no-restore -p:UseSharedCompilation=false -p:EnableSourceLink=false -p:NoWarn=1591 -p:BridgeProjectPinV1=true -p:BridgeCaptureAssembly=C:\Users\Yuriy\Desktop\CW-S2\x2-input-deadline\hb\HardwareBridge.CSharpCapture.dll -p:BridgeCaptureAssemblySha256=F2B7F160BBDB085E3FA52A40C1183C72F5CFFF1A8E216537C939A79C4930A38C -- --scalar-resume-selection — PASS exit 0.
+
+Capture and scalar subagents extended tests. The main agent added the BIR mutation assertion and connected the capture selector. R1/R2 and live X2/U3 still require the original approved Host scope and retained capture. Core/HB integration owns these inputs. WinUI excluded.
+
+2026-12-25 · Source and RAM replay · NotRun. Compare UTF-8 BOM and parsed checksum with the real compiler, verify non-UTF8 refusal, replay same pinned snapshot-v2 straight-line and cyclic boundaries, and check altered closure and interface refusals.
