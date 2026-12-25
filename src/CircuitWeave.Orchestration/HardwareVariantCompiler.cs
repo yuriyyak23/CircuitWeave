@@ -759,7 +759,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             if (stageStore is not null)
             {
                 token.ThrowIfCancellationRequested();
-                architecture ??= ArchitectureCheckpointCodec.Encode(prepared);
+                architecture ??= ArchitectureCheckpointCodec.Encode(prepared, token);
                 token.ThrowIfCancellationRequested();
             }
             stages = stages.Add(CompilerStep.Architecture, new { request.Target, graph.ImplementationId, Model = HwClockedProfiles.FixedPipeline,

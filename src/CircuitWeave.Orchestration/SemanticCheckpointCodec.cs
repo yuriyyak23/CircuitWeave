@@ -66,12 +66,12 @@ internal static class SemanticCheckpointCodec
         // projection from the current pinned source before opening stored HWIR.
         byte[] expected = Encode(reprojected, token);
         token.ThrowIfCancellationRequested();
-        if (!bytes.AsSpan().SequenceEqual(expected))
+        if (!EqualBytes(bytes, expected, token))
             throw new InvalidDataException("Semantic checkpoint differs from the current source projection.");
         Payload payload = JsonSerializer.Deserialize<Payload>(bytes, Options)
             ?? throw new InvalidDataException("Missing semantic checkpoint payload.");
         if (payload.Schema != Schema || payload.Sources is null || payload.Sources.Length != bindings.Length ||
-            !bytes.AsSpan().SequenceEqual(SerializeBounded(payload, token)))
+            !EqualBytes(bytes, SerializeBounded(payload, token), token))
             throw new InvalidDataException("Semantic checkpoint is malformed or noncanonical.");
 
         ImmutableArray<BehavioralScheduleProjectionResult>.Builder results = ImmutableArray.CreateBuilder<BehavioralScheduleProjectionResult>(bindings.Length);
@@ -96,8 +96,12 @@ internal static class SemanticCheckpointCodec
             HwDesign candidate = stored.Candidate.Open();
             // Re-admit stored structure against the current fail-closed HWIR validator.
             HwValidationResult validation = new FailClosedHardwareIrValidator().Validate(candidate, token);
+            token.ThrowIfCancellationRequested();
+            byte[] canonicalCandidate = validation.Validated is null
+                ? [] : new CanonicalHwirSerializer().Serialize(validation.Validated);
+            token.ThrowIfCancellationRequested();
             if (!validation.Accepted || validation.Validated is null ||
-                !stored.Candidate.Bytes.AsSpan().SequenceEqual(new CanonicalHwirSerializer().Serialize(validation.Validated)))
+                !EqualBytes(stored.Candidate.Bytes, canonicalCandidate, token))
                 throw new InvalidDataException("Semantic checkpoint candidate failed current HWIR admission.");
             HardwareSchedulingStages.ValidateRoot(stored.Projection, candidate, token);
             BehavioralScheduleProjectionV1 projection = Freeze(stored.Projection, token);
@@ -111,13 +115,28 @@ internal static class SemanticCheckpointCodec
         return graph;
     }
 
+    private static bool EqualBytes(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right, CancellationToken token)
+    {
+        if (left.Length != right.Length) return false;
+        const int ChunkBytes = 64 * 1024;
+        for (int offset = 0; offset < left.Length;)
+        {
+            token.ThrowIfCancellationRequested();
+            int count = Math.Min(ChunkBytes, left.Length - offset);
+            if (!left.Slice(offset, count).SequenceEqual(right.Slice(offset, count))) return false;
+            offset += count;
+        }
+        token.ThrowIfCancellationRequested();
+        return true;
+    }
+
     private static byte[] SerializeBounded(Payload payload, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         using BoundedOutput output = new(token);
         JsonSerializer.Serialize(output, payload, Options);
         token.ThrowIfCancellationRequested();
-        return output.ToArray();
+        return output.ToArray(token);
     }
 
     // Reject oversized writes before expanding the output buffer. This bound
@@ -126,7 +145,24 @@ internal static class SemanticCheckpointCodec
     {
         private readonly MemoryStream buffer = new();
 
-        internal byte[] ToArray() => buffer.ToArray();
+        internal byte[] ToArray(CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            int length = checked((int)buffer.Length);
+            byte[] copy = GC.AllocateUninitializedArray<byte>(length);
+            if (!buffer.TryGetBuffer(out ArraySegment<byte> source) || source.Array is null)
+                throw new InvalidOperationException("Semantic checkpoint output buffer is not accessible.");
+            const int ChunkBytes = 64 * 1024;
+            for (int offset = 0; offset < length;)
+            {
+                token.ThrowIfCancellationRequested();
+                int count = Math.Min(ChunkBytes, length - offset);
+                source.Array.AsSpan(source.Offset + offset, count).CopyTo(copy.AsSpan(offset, count));
+                offset += count;
+            }
+            token.ThrowIfCancellationRequested();
+            return copy;
+        }
         public override bool CanRead => false;
         public override bool CanSeek => false;
         public override bool CanWrite => true;

@@ -21,9 +21,38 @@ internal static class ArchitectureCheckpointCodec
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
     };
 
-    internal static byte[] Encode(PreparedHardwareSchedule prepared)
+    private sealed class BoundedCancellationStream(CancellationToken token) : MemoryStream(0)
+    {
+        private void CheckWrite(int count)
+        {
+            token.ThrowIfCancellationRequested();
+            if (count < 0 || Position > MaximumBytes - count)
+                throw new InvalidDataException("Architecture checkpoint exceeds its byte budget.");
+        }
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            CheckWrite(count);
+            base.Write(buffer, offset, count);
+        }
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            CheckWrite(buffer.Length);
+            base.Write(buffer);
+        }
+
+        public override void WriteByte(byte value)
+        {
+            CheckWrite(1);
+            base.WriteByte(value);
+        }
+    }
+
+    internal static byte[] Encode(PreparedHardwareSchedule prepared, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(prepared);
+        token.ThrowIfCancellationRequested();
         BehavioralScheduleProjectionV1 projection = prepared.Projection with
         {
             InputArgumentOrdinals = prepared.Projection.InputArgumentOrdinals.OrderBy(pair => pair.Key, StringComparer.Ordinal)
@@ -40,10 +69,38 @@ internal static class ArchitectureCheckpointCodec
             payload.Roots.Any(x => x is null) || payload.ConditionalUnits.Any(x => x is null) ||
             payload.Names.Distinct(StringComparer.Ordinal).Count() != payload.Names.Length)
             throw new InvalidDataException("Invalid architecture checkpoint schedule data.");
-        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(payload, Options);
-        if (bytes.Length is < 1 or > MaximumBytes)
+        using BoundedCancellationStream output = new BoundedCancellationStream(token);
+        JsonSerializer.Serialize(output, payload, Options);
+        token.ThrowIfCancellationRequested();
+        if (output.Length is < 1 or > MaximumBytes)
             throw new InvalidDataException("Architecture checkpoint exceeds its byte budget.");
+        byte[] source = output.GetBuffer();
+        byte[] bytes = new byte[checked((int)output.Length)];
+        for (int offset = 0; offset < bytes.Length; offset += 65536)
+        {
+            token.ThrowIfCancellationRequested();
+            int count = Math.Min(65536, bytes.Length - offset);
+            source.AsSpan(offset, count).CopyTo(bytes.AsSpan(offset, count));
+        }
+        token.ThrowIfCancellationRequested();
         return bytes;
+    }
+
+    private static bool BytesEqual(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right,
+        CancellationToken token)
+    {
+        if (left.Length != right.Length) return false;
+        const int block = 65536;
+        while (!left.IsEmpty)
+        {
+            token.ThrowIfCancellationRequested();
+            int count = Math.Min(block, left.Length);
+            if (!left[..count].SequenceEqual(right[..count])) return false;
+            left = left[count..];
+            right = right[count..];
+        }
+        token.ThrowIfCancellationRequested();
+        return true;
     }
 
     internal static PreparedHardwareSchedule Reopen(byte[] bytes, PreparedHardwareSchedule admitted,
@@ -54,9 +111,9 @@ internal static class ArchitectureCheckpointCodec
         if (bytes.Length is < 1 or > MaximumBytes) throw new InvalidDataException("Invalid checkpoint size.");
         // A reference-keyed batch entry can predate mutations of nested plan
         // collections. Re-encode the current composition for every reopen.
-        byte[] current = Encode(admitted);
+        byte[] current = Encode(admitted, token);
         token.ThrowIfCancellationRequested();
-        if (!bytes.AsSpan().SequenceEqual(current))
+        if (!BytesEqual(bytes, current, token))
             throw new InvalidDataException("Architecture checkpoint differs from the admitted BIR composition.");
 
         // Reopen from the retained document so later consumers do not continue
@@ -97,9 +154,9 @@ internal static class ArchitectureCheckpointCodec
             ConditionalUnits = payload.ConditionalUnits.ToImmutableArray()
         };
         token.ThrowIfCancellationRequested();
-        byte[] roundtrip = Encode(reopened);
+        byte[] roundtrip = Encode(reopened, token);
         token.ThrowIfCancellationRequested();
-        if (!bytes.AsSpan().SequenceEqual(roundtrip))
+        if (!BytesEqual(bytes, roundtrip, token))
             throw new InvalidDataException("Architecture checkpoint did not reopen losslessly.");
         return reopened;
     }
