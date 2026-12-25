@@ -2345,3 +2345,7 @@ Capture and scalar subagents extended tests. The main agent added the BIR mutati
 2026-12-25 · U3 scope change during recovery · NotRun. Verify that scope expiry, cancellation or a changed admission during staged-byte verification prevents live recovery promotion and delivery.
 2026-12-25 · U3 recovered lease row · NotRun. Observe live recovery refusal with absent, different or expired proposed lease, then verify historical restart receipt handling.
 2026-12-25 · X2 paired admitted evidence · NotRun. Verify wrong independent pin, lease expiry and revision changes during paired read.
+2026-12-25 · X2 Core drain deadline · NotRun. Observe refusal if the renewed lease expires as the Core reader finishes draining.
+2026-12-25 · X2/U3 late authorization · NotRun. Verify that a pending external decision at deadline never confirms the claim or reaches CAS.
+2026-12-25 · H2 editorconfig ordering · NotRun. Exercise changed order with identical config membership and hashes across the two MSBuild evaluations.
+2026-12-25 · H2 MSBuild compiler input ordering · NotRun. Confirm reorder detection with identical filenames and SHA across the two evaluations.

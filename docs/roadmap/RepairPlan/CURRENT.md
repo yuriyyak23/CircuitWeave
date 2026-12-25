@@ -79,3 +79,9 @@ HB удерживает predecessor lease до проверки scalar-stage rec
 2026-12-25 · U3 rechecks the live scope and original authorization under AuthorityLock before recovery promotion. BuildConfirmed, runtime NotRun.
 2026-12-25 · U3 validates the recovered ledger active lease before live promotion. BuildConfirmed, runtime NotRun.
 2026-12-25 · X2 paired stage and approved selection read is available under one live revision. HB BuildConfirmed, runtime NotRun.
+2026-12-25 · X2 checks absolute renewed lease expiry before consuming drained Core output. BuildConfirmed, runtime NotRun.
+2026-12-25 · Live HB admission exposes the independently supplied X2 approval SHA for the Studio paired read. BuildConfirmed, runtime NotRun.
+2026-12-25 · X2/U3 Host authorization wait is bounded by the original lifetime. HB BuildConfirmed, runtime NotRun.
+2026-12-25 · H2 compares the actual EditorConfigFiles order across MSBuild evaluations. Core BuildConfirmed, runtime NotRun.
+2026-12-25 · H2 checks observed generator and embedded input order across the two MSBuild evaluations. BuildConfirmed, runtime NotRun.
+2026-12-25 · Both V1 archived RAM manifests returned Compared with matching request, snapshot, BIR and checkpoint pins on the current Core Release reader. Structural comparison only. See 08-variants.md.

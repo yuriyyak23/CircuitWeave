@@ -409,7 +409,7 @@ internal static class CSharpHlsMsBuildEvaluatorV1
                     Convert.ToBase64String(generated)));
             }
 
-            string[] ReadPaths(string itemName, int maxCount, IReadOnlyList<string>? expected)
+            string[] ReadPaths(string itemName, int maxCount, IReadOnlyList<string>? expected, bool preserveOrder = false)
             {
                 JsonElement item = output.RootElement.GetProperty("Items").GetProperty(itemName);
                 if (item.ValueKind != JsonValueKind.Array || item.GetArrayLength() > maxCount)
@@ -418,21 +418,22 @@ internal static class CSharpHlsMsBuildEvaluatorV1
                     foreach (JsonElement row in item.EnumerateArray())
                         ValidateReferencePathMetadata(row);
                 string[] paths = item.EnumerateArray().Select(row => Path.GetFullPath(row.GetProperty("FullPath").GetString() ??
-                    throw new InvalidDataException("SDK " + itemName + " item has no full path."))).Order(pathComparer).ToArray();
+                    throw new InvalidDataException("SDK " + itemName + " item has no full path."))).ToArray();
                 if (paths.Distinct(pathComparer).Count() != paths.Length)
                     throw new InvalidDataException("Pinned SDK evaluated duplicate " + itemName + " paths.");
-                if (expected is not null && !paths.SequenceEqual(expected.Select(Path.GetFullPath).Order(pathComparer), pathComparer))
+                string[] ordered = paths.Order(pathComparer).ToArray();
+                if (expected is not null && !ordered.SequenceEqual(expected.Select(Path.GetFullPath).Order(pathComparer), pathComparer))
                     throw new InvalidDataException("Pinned SDK " + itemName + " items differ from the statically allowlisted explicit files.");
-                return paths;
+                return preserveOrder ? paths : ordered;
             }
-            string[] analyzerFiles = ReadPaths("Analyzer", 256, expectedAnalyzerFiles);
+            string[] analyzerFiles = ReadPaths("Analyzer", 256, expectedAnalyzerFiles, preserveOrder: true);
             string[] targetResolvedAnalyzerFiles = queryTargetResolvedAnalyzers
                 ? ReadPaths("ResolvedAnalyzers", 256, null)
                 : [];
-            string[] additionalFiles = ReadPaths("AdditionalFiles", 2048, expectedAdditionalFiles);
-            string[] analyzerConfigFiles = ReadPaths("EditorConfigFiles", 256, expectedAnalyzerConfigFiles);
-            string[] embeddedFiles = ReadPaths("EmbeddedFiles", 256, expectedEmbeddedFiles);
-            string[] embeddedResourceFiles = ReadPaths("EmbeddedResource", 256, null);
+            string[] additionalFiles = ReadPaths("AdditionalFiles", 2048, expectedAdditionalFiles, preserveOrder: true);
+            string[] analyzerConfigFiles = ReadPaths("EditorConfigFiles", 256, expectedAnalyzerConfigFiles, preserveOrder: true);
+            string[] embeddedFiles = ReadPaths("EmbeddedFiles", 256, expectedEmbeddedFiles, preserveOrder: true);
+            string[] embeddedResourceFiles = ReadPaths("EmbeddedResource", 256, null, preserveOrder: true);
             string[] noneFiles = allowApprovedDirectoryBuildImports ? ReadPaths("None", 8192, null) : [];
             static bool ArtifactPath(string path) => Path.GetFullPath(path).Split(
                 [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries)

@@ -370,3 +370,38 @@ HB HEAD 415859b6f994a0d8a1a18cb00d2a04c69d8008fd with U3 recovery deltas. Root o
 
 2026-12-25 · X2 paired admitted evidence · BuildConfirmed
 ReadAdmittedScalarResumeAsync takes the independent approval SHA and returns the admission, scalar stage and approved selection from one live lease and revision. It refuses approval pin mismatch and verifies authority after reading both documents. HB Release no-restore completed with 0 errors and 5 warnings. Studio caller and runtime NotRun. Evidence C:/Users/Yuriy/Desktop/CW-S2/repair-x2-paired-admission/inventory.json.
+
+2026-12-25 · X2 lease expiry after Core drain · HB pre-change
+HB HEAD b5f2651d31e69c0b4a06724ba984cae2fc69642f, Core HEAD 245e394b5c24097c3b852b5aa38adcde9ee19aeb. Root owns LocalMsBuildCompiler.cs. Preserve the absolute renewed lease expiry across reader launch and drain, then check it before consuming Core output. Existing flags, bounds and wire apply.
+
+2026-12-25 · X2 lease expiry after Core drain · BuildConfirmed
+HB checks the renewed lease's absolute expiry immediately after the Core reader and its output drain finish, before consuming scalar resume output. Release no-restore completed with 0 errors and 5 warnings. Runtime NotRun. Studio ToolProviders has no opt-in call at the checked paths. Evidence C:/Users/Yuriy/Desktop/CW-S2/repair-x2-drain-deadline/inventory.json.
+
+2026-12-25 · X2 approval pin handoff · HB pre-change
+HB HEAD b5f2651d31e69c0b4a06724ba984cae2fc69642f with reader deadline delta. Root owns LocalPublicationScope.cs. Studio paired-read response requests the original approval SHA from HB. Expose the compilation approval pin through the existing live admission context as an in-process read-only property. Preserve JsonIgnore and store wire. The deployment approver still supplies the independently pinned file.
+
+2026-12-25 · X2 approval pin handoff · BuildConfirmed
+Response to Studio X2 paired admitted scalar resume. Within the original retained callback, ReadAdmissionContext(token).Compilation.ApprovedScalarSelectionSha256 now returns the independently supplied and HB-verified approval SHA. Pass it to ReadAdmittedScalarResumeAsync under the same callback token. This avoids deriving the expected SHA from delivered bytes. JsonIgnore keeps store and Studio wire unchanged. The Studio owner still needs the opt-in caller and an approved deployment and approver. HB Release no-restore completed with 0 errors and 5 warnings. Runtime NotRun. Evidence C:/Users/Yuriy/Desktop/CW-S2/repair-x2-approval-handoff/inventory.json.
+
+2026-12-25 · X2/U3 authorization deadline · HB pre-change
+HB HEAD b5f2651d31e69c0b4a06724ba984cae2fc69642f with reader deadline delta, Core HEAD 245e394b5c24097c3b852b5aa38adcde9ee19aeb. Root owns LocalPublicationScope.cs. Bound the wait for the deployment authorization decision with the original Host lifetime. A late authorization cannot enter Confirm. Preserve the existing single-use claim and wire.
+
+2026-12-25 · X2/U3 authorization deadline · BuildConfirmed
+The Host waits for the authorization callback only within the original lifetime. A pending callback at expiry cannot reach approval confirmation. HB Release no-restore completed with 0 errors and 5 warnings. Runtime NotRun. Evidence C:/Users/Yuriy/Desktop/CW-S2/repair-x2-authorization-deadline/inventory.json.
+
+X2 consumer routing response for Studio ToolProviders. Use CSharpHlsProducerHost.LocalPublication.cs as the production adapter and retain the current BindLocalPublicationConsumer and exact applied-run/v2 ExpectedContext. Opt in through LocalProjectHost.RunApprovedScalarResumeForPublicationAsync with the deployment-owned approval callback, original workspace/project/claim and independently pinned policy and producer. In retain, obtain Compilation.ApprovedScalarSelectionSha256 from ReadAdmissionContext and pass it to ReadAdmittedScalarResumeAsync under the callback lifetime. The deployment still needs compatible approved HB bytes and independently approved selection. No Studio files modified by Core/HB.
+
+2026-12-25 · X2 scalar resume approval pin · Core/HB response to Studio Proposed
+Observed Studio HEAD 359a0c1eb1d8d11ff2c4c1b493a64cf0e60682f7 and HB HEAD 77688260adb8c0dfb195ad7c68e36af307d38478 with a local LocalPublicationScope authorization-deadline delta. Studio owns tools/LiveLocalPublicationCaller/Program.cs. The opt-in call is LocalProjectHost.RunApprovedScalarResumeForPublicationAsync(project, sdk, graph, core, outputParent, token, contextPath, contextSha, workspace, projectId, claimId, retain, policyPin, producerProvenancePin, authorize, stagedWorkspace, consume, approveSelection). Caller supplies the original Local workspace, project and claim, exact staged workspace, independent context and policy pins, and approved producer provenance. Host allocates the attempt and invocation. The deployer-owned approver receives those original Host-bound candidate bytes and the active predecessor lease deadline and returns a separately approved file path and digest. A missing decision refuses before resume. Within retain, use ReadAdmissionContext(token).Compilation.ApprovedScalarSelectionSha256 as the expected pin for ReadAdmittedScalarResumeAsync(pin, token). Call the existing authorization and commit delivery with the same scope and original claim. Build/applied-run consumer shapes stay unchanged. No runtime promotion or capability claim is supported until the deployer supplies matching approved HB/Core bytes, an independent approver and a live authority with the committed compatible scalar predecessor. The existing expiry inventory still pins b71bd269c8c5932d0468bc1b7d9505eafda098aaefb2c551778562dc62ec6f7a and does not provide that current runnable deployment.
+
+2026-12-25 · H2 evaluated analyzerconfig order · Core pre-change
+Core HEAD 245e394b5c24097c3b852b5aa38adcde9ee19aeb. Core owns CSharpHlsMsBuildEvaluatorV1.cs. Preserve actual EditorConfigFiles order for the initial/final MSBuild comparison. Compare allowlisted membership separately, and keep the existing canonical snapshot order. No wire, bounds or flags change. External config transfer still requires agreed mapping.
+
+2026-12-25 · H2 evaluated analyzerconfig order · BuildConfirmed
+Core preserves the original MSBuild EditorConfigFiles order across evaluation checks. Membership checks still compare sorted sets and the snapshot format is unchanged. Core Release no-restore completed with 0 errors on SDK 11.0.101. Runtime NotRun. Evidence C:/Users/Yuriy/Desktop/CW-S2/repair-h2-analyzerconfig-order/inventory.json.
+
+2026-12-25 · H2 evaluated compiler input ordering · Core pre-change
+Core HEAD 245e394b5c24097c3b852b5aa38adcde9ee19aeb with the prior EditorConfigFiles order change in CSharpHlsMsBuildEvaluatorV1.cs. Core owns the evaluator. Extend the existing two-evaluation comparison to actual Analyzer, AdditionalFiles and EmbeddedFiles ordering. Static allowlist membership and snapshot encoding retain their existing canonical sorting. Existing bounds and flags apply.
+
+2026-12-25 · H2 evaluated compiler input ordering · BuildConfirmed
+The two existing MSBuild evaluations compare observed Analyzer, AdditionalFiles, EmbeddedFiles and EmbeddedResource order alongside EditorConfigFiles. Static membership checks and snapshot encoding retain canonical ordering. Core Release no-restore completed with 0 errors and 5403 warnings on SDK 11.0.101. Runtime NotRun. Evidence C:/Users/Yuriy/Desktop/CW-S2/repair-h2-compiler-input-order/inventory.json.
