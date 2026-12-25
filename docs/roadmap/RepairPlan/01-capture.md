@@ -85,3 +85,43 @@ Studio HEAD 1698e92b8ce92a1183b4e3cf277bc8620a0dfe41. Integration Release --no-r
 ### 2026-12-25 · studio-external-editorconfig-staged-closure-20261225-01 v1 · contract registration
 
 Owner h2_current, Studio Integration external EditorConfig materializer, projection and raw-closure files. Studio HEAD 1698e92b8ce92a1183b4e3cf277bc8620a0dfe41, local changes from preceding H2 scopes. Extend the private stage to all independently verified raw file roles, preserving canonical drive-relative layout, ordered argv and repeated analyzer/embedded-source joins. Reuse 512 input, 64 MiB per-file, 256 MiB aggregate and existing config/response bounds. Check path overlap and collisions before I/O, create exclusively and recheck raw length/SHA under the stage lease. Host may consume planned paths while retaining the lease and owns cleanup or quarantine. This is planning-only, with no compiler authority, proven Roslyn response grammar or logical-path equivalence. Actual Host invocation and compiler identity/closure at use time remain external inputs.
+
+### 2026-12-25 · studio-external-editorconfig-staged-closure-20261225-01 v1 · BuildConfirmed
+
+The full raw-closure planning path now stages each distinct file-bearing input, including metadata references, analyzers, additional files and SourceLink, under the same protected drive-relative root. Duplicate analyzers and embedded-source roles reuse the verified file. The projection rewrites the corresponding ordered operands to the staged paths. Preflight checks raw pins, path containment, overlaps and file/directory collisions before creating the stage. Files are created exclusively and read back with length/SHA checks; the stage lease retains read handles. The existing narrower API remains available.
+
+Studio HEAD 1698e92b8ce92a1183b4e3cf277bc8620a0dfe41. Integration Release --no-restore, SDK 11.0.101 portable, exit 0, zero warnings/errors. Exact command, source and DLL pins are in [Studio inventory](</C:/Users/Yuriy/Desktop/CircuitWeave-Studio-main/TempEnv/RepairPlan/editorconfig-staged-closure-20261225-01/inventory.json>). Host owns cleanup/quarantine after success or partial failure.
+
+This remains a planning API with CanAuthorizeCompilerExecution=false. Actual Host invocation, tool/runtime closure, Roslyn grammar and logical-path equivalence remain NotRun. No tests, restore, CPU or WinUI.
+
+### 2026-12-25 · studio-external-editorconfig-stage-resource-preflight-20261225-01 v1 · contract registration
+
+Owner h2_current, Studio Integration external EditorConfig materializer/reader/raw closure. Current Studio HEAD 1698e92b8ce92a1183b4e3cf277bc8620a0dfe41 with the preceding H2 local changes. Preflight rejects drive roots as file operands and staged file paths equal to or above the working directory. Count distinct directory handles required by the actual stage, including parent ancestors and the projected working directory, before any I/O. Use a conservative stage-only ceiling of 4096 directory handles to bound Windows handle consumption from deeply nested inputs, with count and limit in the refusal. Existing wire, per-file and aggregate bounds remain unchanged. No acceptance or execution authority is claimed for unobserved inputs. Host owns cleanup after success or partial failure.
+
+### 2026-12-25 · External EditorConfig stage resource preflight · BuildConfirmed
+
+Absolute file operands now reject drive roots. Before any stage I/O the materializer counts distinct directory handles for the root and its ancestors, projected working directory and file parents. A file equal to a required directory or above the working directory is refused. The stage-only ceiling of 4096 directory handles bounds resource use for deeply nested inputs; refusal reports the observed lower bound and limit. This conservative implementation restriction leaves existing wire, input and byte bounds unchanged. No runtime acceptance of boundary cases is claimed.
+
+Studio HEAD 1698e92b8ce92a1183b4e3cf277bc8620a0dfe41. Integration Release --no-restore, SDK 11.0.101 portable, exit 0, zero warnings/errors. Exact command and source/DLL pins in [Studio inventory](</C:/Users/Yuriy/Desktop/CircuitWeave-Studio-main/TempEnv/RepairPlan/editorconfig-stage-resource-preflight-20261225-01/inventory.json>). Host invocation, execution authority and semantic equivalence remain NotRun. No tests, restore, CPU or WinUI.
+
+### 2026-12-25 · External EditorConfig stage resource count correction · BuildConfirmed
+
+Supersedes the preceding 4096 directory-handle ceiling and its source/DLL pins. No new resource cap is imposed without a concrete approved request and acceptance/refusal evidence. Drive roots remain rejected as file operands, and staged files equal to or above a required directory are refused before I/O. The materializer computes the distinct directory-handle count using sorted path components without storing every ancestor. A successful stage exposes RequiredDirectoryHandles for diagnostics. Large handle consumption remains an open resource risk pending a concrete bounded request and agreed resource rationale.
+
+Studio HEAD 1698e92b8ce92a1183b4e3cf277bc8620a0dfe41. Integration Release --no-restore, SDK 11.0.101 portable, exit 0, zero warnings/errors. Exact command and pins in [Studio inventory](</C:/Users/Yuriy/Desktop/CircuitWeave-Studio-main/TempEnv/RepairPlan/editorconfig-stage-resource-count-20261225-01/inventory.json>). Runtime and Host invocation remain NotRun. No tests, restore, CPU or WinUI.
+
+### 2026-12-25 · studio-external-editorconfig-quoted-operands-20261225-01 v1 · contract registration
+
+Owner h2_current, Studio Integration ExternalEditorConfigCompilerProjectionV1.cs only. Studio HEAD 1698e92b8ce92a1183b4e3cf277bc8620a0dfe41 with the preceding external EditorConfig changes local. The current planning parser rejects all quotes, including common MSBuild file operands with spaces. Extend only the bounded in-process planning profile to whole positional file paths or fully quoted file-switch operands. Preserve ordered pins and the existing 2 MiB response / 8192 argument / 512 input bounds. Reject mixed quotes, escaped quotes, control characters, comments and nested responses. Return ordered argv for a Host-owned consumer while the stage lease lives. No Roslyn grammar equivalence, execution authority or wire change is claimed. Host compiler identity and actual invocation remain separate inputs.
+
+### 2026-12-25 · External EditorConfig quoted file operands · BuildConfirmed
+
+The planning parser accepts whole quoted positional source paths and whole quoted file-switch operands, including spaces. It rejects mixed fragments, escaped/unterminated quotes, controls, comments, nested responses and unsupported quoted switches. Existing response, argument and input bounds are unchanged. The output is still a planned argv under the stage lease. This restricted parser does not establish Roslyn response grammar equivalence or execution authority.
+
+Studio HEAD 1698e92b8ce92a1183b4e3cf277bc8620a0dfe41. Integration Release --no-restore, SDK 11.0.101 portable, exit 0, zero warnings/errors. Exact command and pins in [Studio inventory](</C:/Users/Yuriy/Desktop/CircuitWeave-Studio-main/TempEnv/RepairPlan/editorconfig-quoted-operands-20261225-01/inventory.json>). Host invocation, runtime and logical-path equivalence remain NotRun. No tests, restore, CPU or WinUI.
+
+### 2026-12-25 · External EditorConfig planning gap · comma-bearing embedded paths
+
+HB packed capture permits a comma-bearing /embed operand only when the exact original response position contains the fully quoted operand. Studio planning still refuses commas in file operands, including this case. The gap remains open. Do not remove the general guard without a concrete bounded request and agreement on the HB and Studio validators, original token position, source membership, and raw pins.
+
+The Host must use ProcessStartInfo.ArgumentList for a future direct-argv invocation, accounting for executable and outer switches and the Windows command-line limit. The current planning profile does not establish Roslyn response grammar equivalence or logical-path equivalence. No compiler execution or authority is granted.

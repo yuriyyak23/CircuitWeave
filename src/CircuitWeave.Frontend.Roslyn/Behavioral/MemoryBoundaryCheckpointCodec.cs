@@ -19,11 +19,7 @@ internal static class MemoryBoundaryCheckpointCodec
         token.ThrowIfCancellationRequested();
         BoundaryDto dto = ToDto(boundary, token);
         ValidateCounts(dto, token);
-        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(dto, JsonOptions);
-        token.ThrowIfCancellationRequested();
-        if (bytes.Length > MaximumBytes)
-            throw new InvalidDataException("Behavioral checkpoint exceeds the maximum encoded size.");
-        return bytes;
+        return SerializeBounded(dto, token);
     }
 
     internal static BehavioralFunctionBoundary Decode(byte[] bytes, CancellationToken token = default,
@@ -56,7 +52,7 @@ internal static class MemoryBoundaryCheckpointCodec
         try
         {
             ValidateCounts(dto, token);
-            byte[] canonical = JsonSerializer.SerializeToUtf8Bytes(dto, JsonOptions);
+            byte[] canonical = SerializeBounded(dto, token);
             token.ThrowIfCancellationRequested();
             if (!bytes.AsSpan().SequenceEqual(canonical))
                 throw new InvalidDataException("Behavioral checkpoint is not in canonical form.");
@@ -95,6 +91,56 @@ internal static class MemoryBoundaryCheckpointCodec
         catch (Exception exception) when (exception is NullReferenceException or ArgumentException or OverflowException)
         {
             throw new InvalidDataException("Behavioral checkpoint contains an invalid typed field.", exception);
+        }
+    }
+
+    private static byte[] SerializeBounded(BoundaryDto dto, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        using BoundedOutput output = new(token);
+        JsonSerializer.Serialize(output, dto, JsonOptions);
+        token.ThrowIfCancellationRequested();
+        return output.ToArray();
+    }
+
+    // The limit covers encoded output buffering, not serializer working memory
+    // or the already materialized typed boundary and DTO.
+    private sealed class BoundedOutput(CancellationToken token) : Stream
+    {
+        private readonly MemoryStream buffer = new();
+
+        internal byte[] ToArray() => buffer.ToArray();
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush() => token.ThrowIfCancellationRequested();
+        public override int Read(byte[] data, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] data, int offset, int count) => Write(data.AsSpan(offset, count));
+
+        public override void Write(ReadOnlySpan<byte> data)
+        {
+            token.ThrowIfCancellationRequested();
+            long required = buffer.Length + data.Length;
+            if (required > MaximumBytes)
+                throw new InvalidDataException("Behavioral checkpoint exceeds the maximum encoded size.");
+            if (required > buffer.Capacity)
+                buffer.Capacity = (int)Math.Min(MaximumBytes, Math.Max(required, Math.Max(256L, 2L * buffer.Capacity)));
+            buffer.Write(data);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) buffer.Dispose();
+            base.Dispose(disposing);
         }
     }
 

@@ -30,3 +30,19 @@ Core CLI Release --no-restore, SDK 11.0.101, no explicit RID, default EnableBrid
 ## SEM1/SEM2 · bounded checkpoint encoding · pre-change · 2026-12-25
 
 Editor sem_current. Core HEAD c32cf27e0be5df39c731176526775daa924044d2. Target src/CircuitWeave.Orchestration/SemanticCheckpointCodec.cs has local request/v2 changes from the preceding entry. Encode currently serializes the complete output before checking the 64 MiB bound. Use a bounded output stream to reject writes exceeding that existing limit before growing the output buffer. Apply the same bound to canonical reserialization during Decode. Preserve JSON options, byte format, schema, request pins and callers. Serializer internal buffers and the pre-existing in-memory graph are outside the output-stream bound. Build and runtime remain pending.
+
+## SEM1/SEM2 · bounded checkpoint output · BuildConfirmed · 2026-12-25
+
+Encode and Decode canonical reserialization now reject output exceeding 64 MiB before growing the output buffer. Existing JSON options, schema, request pins and byte representation are unchanged. The bound covers output buffering, and excludes serializer working buffers and the existing graph. The original source graph is still materialized in memory.
+
+Core CLI Release --no-restore, SDK 11.0.101, no explicit RID, default EnableBridgeHwirCompat=false, exit 0, 0 errors, 5403 warnings. Shared compilation includes ArchitectureCheckpointCodec.cs and HardwareVariantCompiler.cs as recorded in [inventory](</C:/Users/Yuriy/Desktop/CircuitWeave-Studio-main/TempEnv/RepairPlan/repair-sem-bounded-output/inventory.json>). HEAD before change c32cf27e0be5df39c731176526775daa924044d2, HEAD observed after build 49486cb19de3f6bef5b3d384505da91d0b384ddf. Runtime, byte-for-byte replay and independent equivalence remain NotRun.
+
+## SEM1/SEM2 · typed BIR bounded output · pre-change · 2026-12-25
+
+Editor sem_current. Core HEAD 49486cb19de3f6bef5b3d384505da91d0b384ddf. Target src/CircuitWeave.Frontend.Roslyn/Behavioral/MemoryBoundaryCheckpointCodec.cs is clean. Encode and Decode canonical reserialization currently allocate the full JSON before enforcing the 16 MiB limit. Bound output writes before buffer growth, check cancellation during writing and retain the existing typed DTO validation and canonical byte format. Existing schema versions, collection bounds, callers and source pins remain unchanged. The limit covers output buffering only, not serializer working buffers or the typed DTO. Runtime and byte compatibility remain NotRun.
+
+## SEM1/SEM2 · typed BIR bounded output · BuildConfirmed · 2026-12-25
+
+MemoryBoundaryCheckpointCodec bounds output writes at the existing 16 MiB limit and checks cancellation during writes. Encode and Decode canonical reserialization share the bounded path. JSON options, schema versions, collection bounds and source checks remain unchanged. The limit covers output buffering only; the typed DTO and serializer working memory remain outside it.
+
+Frontend.Roslyn Release --no-restore, SDK 11.0.101, net11.0, RID unset, exit 0, 0 errors, 3006 warnings. The nine-project production reference graph was evaluated with existing assets; no excluded projects. [Inventory](</C:/Users/Yuriy/Desktop/CircuitWeave-Studio-main/TempEnv/RepairPlan/repair-typed-bir-bounded-output/inventory.json>) records source, project/assets, DLL and log hashes. Runtime, byte-for-byte compatibility and cancellation behavior remain NotRun. Direct callers include MemoryBirPersistence, RoslynBoundedRamMaterializer, BoundedRoslynHardwareFrontend and RoslynAdmission.

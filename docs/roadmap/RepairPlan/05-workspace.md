@@ -34,6 +34,34 @@ Studio HEAD after external commit 1698e92b8ce92a1183b4e3cf277bc8620a0dfe41. The 
 
 Read-only caller clarification at Studio HEAD 1698e92b8ce92a1183b4e3cf277bc8620a0dfe41. tools/LiveLocalPublicationCaller/Program.cs:599 already calls RunLocalPublicationAsync under PINNED_STUDIO_LOCAL_PROVIDER. Its Consume callback creates BindLocalPublicationConsumer(claim, ...) at line 502 and reuses the resulting delegate for duplicate delivery checks. The new RunClaimBoundLocalPublicationAsync is currently unreferenced by that caller. Existing callback wiring remains active. Adopting the new entry point requires a coordinated caller change that preserves workspace ownership, retained X2 evidence, typed refusals and acknowledgement handling. No caller change or runtime verification was made in this entry.
 
+### 2026-12-25 · studio-local-caller-relocation-20261225-01 v1 · pre-change
+
+Owner Studio tools/LiveLocalPublicationCaller/Program.cs, editor review. Studio HEAD 1698e92b8ce92a1183b4e3cf277bc8620a0dfe41, Core HEAD c32cf27e0be5df39c731176526775daa924044d2. Caller clean at registration. Existing unrelated HB and Core work retained.
+
+Update the provisioned context path and default output parent to the relocated samples/Actual8080/CW-Local8080 directory. Keep CW_LIVE_OUTPUT_PARENT override, the original context bytes and SHA calculation, existing project selection and Host callbacks. Refuse missing context before authority creation. Direct caller RunLocalPublicationAsync and its existing claim-bound consumer remain unchanged. No wire or authority change. Runtime requires the independently pinned producer, policy, context and live Host inputs. Roll back the two paths only if the original location is provisioned again.
+
+Source ready. Program.cs SHA-256 B7EC1E8E967348D95034BC204232914A1B580F4E2F4E28C07CEF1E793E1F3C37. Relocated context SHA-256 8D5F83CD773564C64239CF0F9213142BFAABF1CE4BEBABF39C8B0C7C7B2FBC65 is a local readback. The original bytes were left unchanged. git diff --check passed. Caller and Studio Integration/Contracts/Model/Traces assets exist. HB CSharpCapture default obj/project.assets.json is absent. Build NotRun pending the approved graph assets and pinned provider configuration. Runtime and CAS NotRun.
+
+### 2026-12-25 · studio-u3-claim-lifetime-20261225-01 v1 · pre-change
+
+Owner Studio tools/LiveLocalPublicationCaller/Program.cs, editor review. Studio HEAD 1698e92b8ce92a1183b4e3cf277bc8620a0dfe41, Core HEAD 49486cb19de3f6bef5b3d384505da91d0b384ddf. Preserve the uncommitted context/output relocation in Program.cs and unrelated concurrent work.
+
+Bind the existing claim-bound Studio consumer once per RunAsync for the pinned provider route. Guard concurrent or reentrant delivery, check the loaded session against the confirmed claim and manifest, and retain existing deferred commit, duplicate refusal, X2 evidence and lost ACK handling. Direct caller remains RunLocalPublicationAsync. No wire or authority change. Missing independently pinned deployment inputs prevent runtime and CAS evidence. Roll back the binding change if the existing callback lifetime cannot be preserved.
+
+Source ready. The pinned provider binds one consumer for the RunAsync claim. The loader checks claim and workspace manifest identity. Consume rejects concurrent entry with the existing DuplicateClaim refusal and releases its guard in finally. Existing duplicate, deferred commit and ACK handling remain in ConsumeCore. Program.cs SHA-256 B71A63ABF0658123A623DA7925840EA6E55A220E081D0CD55CE81833E0150BD9. git diff --check passed. Build, runtime and CAS NotRun.
+
+### 2026-12-25 · studio-u3-reentrant-delivery-20261225-01 v1 · pre-change
+
+Owner Studio ToolProviders, editor review. Studio HEAD 1698e92b8ce92a1183b4e3cf277bc8620a0dfe41, Core HEAD 49486cb19de3f6bef5b3d384505da91d0b384ddf. ToolProviders target clean. Preserve the uncommitted caller claim lifetime and relocation changes.
+
+BindLocalPublicationConsumer holds its semaphore through workspace loading and consumer callbacks. Reentry can await the same semaphore indefinitely. Use a zero-timeout acquisition with the original cancellation token and the existing typed DuplicateClaim refusal when busy. Release only an acquired gate. Preserve first host context, live revalidation and the adapter's single claim outcome. Build and runtime remain NotRun without the approved SDK and deployment pins. Roll back only with a caller contract that prevents reentry.
+
+Source ready. The claim-bound overload checks cancellation and uses WaitAsync(0, token). A busy gate throws StudioTrustedPublicationAdapter.RefusedException with DuplicateClaim before entering the try/finally. Successful acquisition retains the existing release and single outcome handling. Source SHA-256 411C504E4868FD5B009FE87FAAFCEF3D55038F295ECDE82205834DBE5FFC1EA5. git diff --check passed. Build, runtime and CAS NotRun.
+
 ### 2026-12-25 · u3-delivery-lifetime-20261225-01 v1 · pre-change
 
 Owner HB CSharpCapture/LocalPublicationScope.cs. HB HEAD cac5c4c68cf426b48ae632655fd2913c24eb97f3; local SourceSnapshot renewal changes owned separately. Core HEAD c32cf27e0be5df39c731176526775daa924044d2 plus SEM/docs local work. No wire, bounds, authority or caller changes. Direct caller DeliverConfirmedCommitAsync -> DeliverOnceAsync -> Host PublicationConsumer. Await the consumer only until the original linked Host/caller lifetime expires; revalidation and the cached single delivery outcome remain mandatory. Cancellation cannot forcibly stop arbitrary consumer code: a late callback must still pass the original revalidation and must not be reported as delivered. Missing inputs: independently approved producer, actor and live publication; runtime and same-attempt CAS remain NotRun. Roll back with the previous matching Host assembly if cancellation semantics are incompatible.
+
+### u3-delivery-lifetime-20261225-01 v1 · BuildConfirmed
+
+`DeliverOnceAsync` bounds the await of the returned consumer task with the linked Host/caller token. The cached single outcome and revalidation remain in place. This does not preempt synchronous consumer work before it returns a task, a blocking cancellation callback, or arbitrary work continuing after cancellation; such work has no authority to bypass the original revalidation. No same-attempt delivery, expiry or CAS was executed. HB Release `--no-restore` SDK 11.0.101 exited 0 with 0 warnings on an incremental build; [inventory](</C:/Users/Yuriy/Desktop/CircuitWeave-Studio-main/TempEnv/RepairPlan/u3-delivery-lifetime-20261225/inventory.json>) pins source, assets and DLL. A non-incremental compile of adjacent code previously reported five CA1416 warnings. Rollback and missing independent inputs are as above.

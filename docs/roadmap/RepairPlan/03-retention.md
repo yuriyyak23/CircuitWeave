@@ -16,6 +16,14 @@
 
 ## Актуальность и оставшаяся работа
 
+### R2 · срок входной аренды при возврате сохранённой стадии · до изменения
+
+Core HEAD `49486cb19de3f6bef5b3d384505da91d0b384ddf`. Владелец Core/HB. Файл `CSharpHlsCompileService.Reopen.cs` без локальных изменений. В обычной конфигурации без consumer проверка `InputLease.CheckLive` пропускается, а deadline берётся только из продлённой аренды run. HB предоставляет `InputLease.DeadlineUtc` из конца исходного challenge и проверяет также монотонное время в `CheckLive`. Нужно проверять живость входов при работе и перед возвратом, ограничивать срок меньшим из двух deadline. Схема receipt, flags и существующие typed refusals сохраняются.
+
+Теперь `CheckInputs` всегда вызывает `InputLease.CheckLive`. Срок reopened stage ограничен исходной входной арендой и продлённой арендой run. Проверка выполняется и после освобождения run перед возвратом результата. Существующее преобразование исключений в typed refusal сохранено. Runtime истечения и отзыва остаётся `NotRun`.
+
+Сборка этого пути остаётся `NotRun`. Файл компилируется только при `BridgeProjectPinV1=true` и заданном `BridgeCaptureAssembly`. Для проверки нужен утверждённый deployment экземпляр `HardwareBridge.CSharpCapture` с поддержкой project-pin/v1, его абсолютный путь и независимо утверждённый `BridgeCaptureAssemblySha256`. Локально вычисленный hash не устанавливает approval. Обычная Core CLI сборка не компилирует этот файл. Владелец HB должен предоставить согласованный SDK и pin, после чего возможна Release сборка с `--no-restore` и указанными свойствами при наличии assets. Отдельная runtime проверка остаётся `NotRun`.
+
 ### 2026-12-25 · R1 · проверка результата callback при сборке локальных копий
 
 До изменения. Core HEAD `f6135c1948c24f0b5303e5c3e34f0b6ec7a976ed`. Владелец Core/HB. Файл `CompilerStageStore.cs` без локальных изменений. Прямой вызов идёт из `CSharpHlsCompileService` через `HardwareBridgeStageRetention.WithRetained` в HB `WithRetainedCheckpoint`. HB возвращает false при отсутствии корня, вызывает callback под блокировкой authority и возвращает true после его завершения. Схема и pins checkpoint не меняются. Нужно сверить результат callback с фактом вызова и отказать при нарушении контракта, сохранив проверку bytes, SHA и синхронного исполнения. Runtime evidence ещё отсутствует.

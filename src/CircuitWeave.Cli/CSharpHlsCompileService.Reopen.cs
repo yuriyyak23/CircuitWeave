@@ -340,11 +340,7 @@ public sealed partial class CSharpHlsCompileService
                 var retained = new HardwareBridgeStageRetention(engine, approved.Project, issued.Run)
                 {
                     ApprovedScalarRequestSha256 = approved.RequestSha256,
-#if BRIDGE_PROTECTED_DEPLOYMENT_V1
                     CheckInputs = inputs.CheckLive,
-#else
-                    CheckInputs = consume is not null ? inputs.CheckLive : null,
-#endif
                     ApprovedTargetFramework = approved.TargetFramework,
                     ApprovedConfiguration = approved.Configuration
                 };
@@ -409,7 +405,7 @@ public sealed partial class CSharpHlsCompileService
                     token.ThrowIfCancellationRequested();
                     if (DateTimeOffset.UtcNow >= expires)
                         return Refuse("AuthorityUnavailable");
-                    DateTimeOffset deadlineUtc = consume is not null && inputs.DeadlineUtc < expires
+                    DateTimeOffset deadlineUtc = inputs.DeadlineUtc < expires
                         ? inputs.DeadlineUtc : expires;
                     stageResponse = result with
                     {
@@ -488,11 +484,7 @@ public sealed partial class CSharpHlsCompileService
             {
                 token.ThrowIfCancellationRequested();
                 if (DateTimeOffset.UtcNow >= deadline) return Refuse("AuthorityUnavailable");
-#if BRIDGE_PROTECTED_DEPLOYMENT_V1
                 inputs.CheckLive();
-#else
-                if (consume is not null) inputs.CheckLive();
-#endif
                 if (DateTimeOffset.UtcNow >= deadline) return Refuse("AuthorityUnavailable");
             }
             return stageResponse;

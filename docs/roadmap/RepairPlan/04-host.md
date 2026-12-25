@@ -79,3 +79,36 @@ Assets: `C:\Users\Yuriy\Desktop\HybridCPU Compilers\artifacts\HardwareBridge\Bui
 Editor HB. ID `local-lease-removal-machine-readback-20261225-01` v1. HB HEAD `cac5c4c68cf426b48ae632655fd2913c24eb97f3`, Core `6313e59d8be88631ef40a9c2087cefa4f1a8423d`, Studio `1698e92b8ce92a1183b4e3cf277bc8620a0dfe41`. `SourceSnapshot/CoreHlsSdkProjectCaptureAdapterV1.cs` contains the preceding local renewal no-op, SHA 1C29747E0F5D2FBD23D4D65BB93D831319281FE3E344D7E8AA3831F051150345. This editor owns the file and section.
 
 `ReleaseLocal` and expiry cleanup call `CommitLeaseRemoval`. Its uncertainty handler recognizes remote authority only; machine-head installs can also return an uncertain outcome. The existing `ReadLeaseAdvance` checks the exact proposed machine head and the handler verifies clock and removed rows. Extend its ownership guard to `OwnsMachineAdvance`, as the predecessor cleanup already does. Preserve the original commit, bounded readback, failure and no second write. No schema or flag changes. Runtime NotRun.
+## Lease removal machine-head readback · BuildConfirmed · 2026-12-25
+
+`local-lease-removal-machine-readback-20261225-01` v1. `CommitLeaseRemoval` now recognizes the exact machine-head uncertain advance as well as remote authority. Existing bounded readback verifies the proposed head, clock and removed rows without another write. Failed readback preserves the uncertain exception. This applies to callers of the shared removal helper, including Local cleanup and expiry. No wire changes.
+
+From HardwareBridge, SDK 11.0.101, net11.0, RID unset, `EnableBridgeHwirLegacyFixtures=false`: `dotnet build CSharpCapture/HardwareBridge.CSharpCapture.csproj -c Release --no-restore -o C:\Users\Yuriy\Desktop\CircuitWeave-Studio-main\TempEnv\RepairPlan\local-lease-removal-machine-readback-20261225\hb --nologo` exited 0, 0 errors, 5 CA1416 warnings. Runtime, tests and restore NotRun. Lost-ACK behavior for this binary remains unobserved.
+
+| File | Bytes | SHA-256 |
+|---|---:|---|
+| SourceSnapshot/CoreHlsSdkProjectCaptureAdapterV1.cs | 418660 | 7384673321FCBDDA30E7561A0042DA95CCD980BD6638249884D0F10D1FBCB58F |
+| CSharpCapture/HardwareBridge.CSharpCapture.csproj | 1982 | FE2A956D62E9BC58B1C538E73BD296EB5B8A805F476DA57E6E8096A99D0815AF |
+| project.assets.json | 24318 | 79F5AB9215EA3B28987FE97F4221177FA316F0A5E92538BD0365B0770F511BA4 |
+| HardwareBridge.CSharpCapture.dll | 1543680 | B4E086A743AFD6DCC34ADF6C04B5A85E20A7374E1F747FEB714EAB59B88B4579 |
+
+Assets: `C:\Users\Yuriy\Desktop\HybridCPU Compilers\artifacts\HardwareBridge\BuildCache\obj\HardwareBridge.CSharpCapture\project.assets.json`. DLL: `C:\Users\Yuriy\Desktop\CircuitWeave-Studio-main\TempEnv\RepairPlan\local-lease-removal-machine-readback-20261225\hb\HardwareBridge.CSharpCapture.dll`.
+## Local admission orphan sweep · proposed · 2026-12-25
+
+Editor HB. ID `local-admission-orphan-sweep-20261225-01` v1. HB HEAD `cac5c4c68cf426b48ae632655fd2913c24eb97f3`, Core `49486cb19de3f6bef5b3d384505da91d0b384ddf`, Studio `1698e92b8ce92a1183b4e3cf277bc8620a0dfe41`. Owned SourceSnapshot file has prior local renewal and lease-removal changes, SHA 7384673321FCBDDA30E7561A0042DA95CCD980BD6638249884D0F10D1FBCB58F.
+
+`AdmitLocal` can stage unique capture and run-key files before a failed commit. Unlike legacy admission it does not clean prior orphans, allowing repeated interruptions to exhaust the bounded orphan inventory. Before `ConsumeRun` and file writes, invoke the existing `RemoveOrphans` under AuthorityLock using the loaded committed inventory. The helper confirms the exact head before unlinking, preserves ledger-pinned files and refuses unresolved preparation. No schema, bounds, authority or flag changes. Missing/changed authority remains refused; no new publication is implied. Runtime NotRun.
+## Local admission orphan sweep · BuildConfirmed · 2026-12-25
+
+`local-admission-orphan-sweep-20261225-01` v1. The Local admission path sweeps the committed inventory before staging new files. Independent review found no material additional defect. Refusal or cancellation can still remove already orphaned files; the sweep does not advance the ledger. An external remote advance after the head check remains a shared boundary of the existing cleanup helper. Runtime NotRun.
+
+From HardwareBridge, SDK 11.0.101, net11.0, RID unset, `EnableBridgeHwirLegacyFixtures=false`: `dotnet build CSharpCapture/HardwareBridge.CSharpCapture.csproj -c Release --no-restore -o C:\Users\Yuriy\Desktop\CircuitWeave-Studio-main\TempEnv\RepairPlan\local-admission-orphan-sweep-20261225\hb --nologo` exited 0, 0 errors, 5 CA1416 warnings. No tests or restore. Build confirms compilation only.
+
+| File | Bytes | SHA-256 |
+|---|---:|---|
+| SourceSnapshot/CoreHlsSdkProjectCaptureAdapterV1.cs | 418862 | E4706ECA078EB22F5BEA3F781CAB6BC1500C95521851209E4BBA10F9292BAA9D |
+| CSharpCapture/HardwareBridge.CSharpCapture.csproj | 1982 | FE2A956D62E9BC58B1C538E73BD296EB5B8A805F476DA57E6E8096A99D0815AF |
+| project.assets.json | 24318 | 79F5AB9215EA3B28987FE97F4221177FA316F0A5E92538BD0365B0770F511BA4 |
+| HardwareBridge.CSharpCapture.dll | 1543680 | 8344CDAC0A90B1255A37C36307427C1FB1BDA7966C36F514D48FED74B63402F2 |
+
+Assets: `C:\Users\Yuriy\Desktop\HybridCPU Compilers\artifacts\HardwareBridge\BuildCache\obj\HardwareBridge.CSharpCapture\project.assets.json`. DLL: `C:\Users\Yuriy\Desktop\CircuitWeave-Studio-main\TempEnv\RepairPlan\local-admission-orphan-sweep-20261225\hb\HardwareBridge.CSharpCapture.dll`.
