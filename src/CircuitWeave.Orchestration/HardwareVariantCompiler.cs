@@ -401,9 +401,10 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
     private readonly CompositionMeasurements compositionMeasurements = new();
     public CompositionMetrics CompositionMetrics => compositionMeasurements.Read();
 
-    private sealed class BatchBir(HardwareSemanticGraph graph, CompositionMeasurements measurements)
+    private sealed class BatchBir(HardwareSemanticGraph graph, CompositionMeasurements measurements,
+        CancellationToken token)
     {
-        internal readonly Lazy<byte[]> Semantic = new(() => SemanticCheckpointCodec.Encode(graph));
+        internal readonly Lazy<byte[]> Semantic = new(() => SemanticCheckpointCodec.Encode(graph, token));
         internal readonly HardwareSemanticGraph.BatchCompositions Prepared = new(measurements);
         internal readonly CompilerStageGraph Prefix = SemanticStages(graph);
         private byte[]? payload;
@@ -548,7 +549,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
         }
         // Check all supplied problems and certificates before the first store
         // write or yield. Solver results are checked when the solver returns.
-        BatchBir semantic = new BatchBir(graph, compositionMeasurements);
+        BatchBir semantic = new BatchBir(graph, compositionMeasurements, token);
         CompilerStageKey bir = semantic.Prefix.Keys[^1];
         foreach (HardwareVariantRequest request in variants)
         {
@@ -645,7 +646,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                     // checks in HardwareCompiler.AnalyzeAsync. Match the complete root
                     // bindings, projection and design before reusing a descendant.
                     if (checkpoint.Semantic is { } stored &&
-                        !stored.AsSpan().SequenceEqual(batchSemantic?.Semantic.Value ?? SemanticCheckpointCodec.Encode(graph)))
+                        !stored.AsSpan().SequenceEqual(batchSemantic?.Semantic.Value ?? SemanticCheckpointCodec.Encode(graph, token)))
                         throw new InvalidDataException("Checkpoint semantic payload differs from the admitted roots.");
                 }
                 RequirePrefix(stages, prior);
@@ -694,7 +695,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
                         token.ThrowIfCancellationRequested();
                         if (!SameGraph(entry.Graph, WithRtlStage(parent, digest))) continue;
                     }
-                    admitted ??= SemanticCheckpointCodec.Encode(graph);
+                    admitted ??= SemanticCheckpointCodec.Encode(graph, token);
                     if (ancestor.Semantic is null || !ancestor.Semantic.AsSpan().SequenceEqual(admitted))
                         throw new InvalidDataException("Discovered checkpoint differs from the admitted scalar roots.");
                     if (!seen.Add(step))
@@ -737,7 +738,7 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             byte[]? semantic = checkpoint?.Semantic ?? admitted;
             if (stageStore is not null)
             {
-                semantic ??= batchSemantic?.Semantic.Value ?? SemanticCheckpointCodec.Encode(graph);
+                semantic ??= batchSemantic?.Semantic.Value ?? SemanticCheckpointCodec.Encode(graph, token);
                 if (prior is null || request.StopAfter == CompilerStep.Bir && !ReuseTerminal(CompilerStep.Bir))
                     checkpointPin = stageStore.Retain(stages, batchSemantic is not null && checkpoint is null ? batchSemantic.Payload : EncodeBir(semantic), token);
             }

@@ -32,13 +32,15 @@ internal static class SemanticCheckpointCodec
         Converters = { new JsonStringEnumConverter(namingPolicy: null, allowIntegerValues: false) }
     };
 
-    internal static byte[] Encode(HardwareSemanticGraph graph)
+    internal static byte[] Encode(HardwareSemanticGraph graph, CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(graph);
+        token.ThrowIfCancellationRequested();
         if (graph.Sources.IsDefaultOrEmpty || graph.Sources.Length != graph.RootBindings.Length)
             throw new InvalidDataException("Semantic graph is incomplete.");
         Source[] sources = graph.Sources.Select((source, index) =>
         {
+            token.ThrowIfCancellationRequested();
             BehavioralScheduleProjectionV1 projection = source.Projection ?? throw new InvalidDataException("Missing admitted BIR projection.");
             HwDesign candidate = source.Candidate ?? throw new InvalidDataException("Missing admitted semantic candidate.");
             return new Source(graph.RootBindings[index].Binding.BindingId,
@@ -50,8 +52,9 @@ internal static class SemanticCheckpointCodec
                         .ToDictionary(StringComparer.Ordinal)
                 }, CheckpointDesign.Capture(candidate));
         }).ToArray();
+        token.ThrowIfCancellationRequested();
         return SerializeBounded(new Payload(Schema, graph.InputsId,
-            graph.Toolchain, graph.SemanticId, graph.BirId, sources));
+            graph.Toolchain, graph.SemanticId, graph.BirId, sources), token);
     }
 
     internal static HardwareSemanticGraph Decode(byte[] bytes,
@@ -70,7 +73,7 @@ internal static class SemanticCheckpointCodec
         Payload payload = JsonSerializer.Deserialize<Payload>(bytes, Options)
             ?? throw new InvalidDataException("Missing semantic checkpoint payload.");
         if (payload.Schema != Schema || payload.Sources is null || payload.Sources.Length != bindings.Length ||
-            !bytes.AsSpan().SequenceEqual(SerializeBounded(payload)))
+            !bytes.AsSpan().SequenceEqual(SerializeBounded(payload, token)))
             throw new InvalidDataException("Semantic checkpoint is malformed or noncanonical.");
 
         ImmutableArray<BehavioralScheduleProjectionResult>.Builder results = ImmutableArray.CreateBuilder<BehavioralScheduleProjectionResult>(bindings.Length);
@@ -110,16 +113,18 @@ internal static class SemanticCheckpointCodec
         return graph;
     }
 
-    private static byte[] SerializeBounded(Payload payload)
+    private static byte[] SerializeBounded(Payload payload, CancellationToken token)
     {
-        using BoundedOutput output = new();
+        token.ThrowIfCancellationRequested();
+        using BoundedOutput output = new(token);
         JsonSerializer.Serialize(output, payload, Options);
+        token.ThrowIfCancellationRequested();
         return output.ToArray();
     }
 
     // Reject oversized writes before expanding the output buffer. This bound
     // does not cover serializer working buffers or the in-memory source graph.
-    private sealed class BoundedOutput : Stream
+    private sealed class BoundedOutput(CancellationToken token) : Stream
     {
         private readonly MemoryStream buffer = new();
 
@@ -134,7 +139,7 @@ internal static class SemanticCheckpointCodec
             set => throw new NotSupportedException();
         }
 
-        public override void Flush() { }
+        public override void Flush() => token.ThrowIfCancellationRequested();
         public override int Read(byte[] data, int offset, int count) => throw new NotSupportedException();
         public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
         public override void SetLength(long value) => throw new NotSupportedException();
@@ -142,6 +147,7 @@ internal static class SemanticCheckpointCodec
 
         public override void Write(ReadOnlySpan<byte> data)
         {
+            token.ThrowIfCancellationRequested();
             long required = buffer.Length + data.Length;
             if (required > MaximumBytes)
                 throw new InvalidDataException("Semantic checkpoint exceeds its byte budget.");

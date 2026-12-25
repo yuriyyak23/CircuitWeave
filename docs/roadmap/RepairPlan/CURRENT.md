@@ -136,3 +136,17 @@ BuildConfirmed подтверждает компиляцию отдельных 
 H2 Studio planning: quoted file operands BuildConfirmed. Comma-bearing /embed остаётся открытым разрывом между HB capture и Studio parser. Общий запрет запятой не снят. Нужны bounded request, согласованные validators, точная исходная позиция fully quoted operand, source membership и raw pins. Host invocation, Roslyn grammar и logical-path equivalence NotRun. [Capture](01-capture.md).
 
 SEM typed BIR output ограничен существующими 16 MiB с проверкой cancellation при записи. Frontend.Roslyn Release --no-restore, SDK 11.0.101, exit 0, 0 ошибок, 3006 предупреждений. [Inventory](</C:/Users/Yuriy/Desktop/CircuitWeave-Studio-main/TempEnv/RepairPlan/repair-typed-bir-bounded-output/inventory.json>). Runtime byte compatibility и cancellation остаются NotRun. [Semantics](06-semantics.md).
+
+## R2/X2/U3/SEM/A1 · актуальная граница итерации · 2026-12-25
+
+U3/X2: прежняя гарантия bounded WaitAsync отменена. HB ожидает завершения исходного consumer/retained task с linked cancellation, сохраняя quiescence и single outcome. Consumer, игнорирующий отмену, может удерживать scope неопределённо долго. BuildConfirmed HB Release --no-restore, SDK 11.0.101, exit 0, 5 CA1416; [inventory](</C:/Users/Yuriy/Desktop/CircuitWeave-Studio-main/TempEnv/RepairPlan/u3-callback-quiescence-20261225/inventory.json>). Runtime delivery, expiry и recovery NotRun. См. [Workspace](05-workspace.md).
+
+Host Local readback сверяет length/EOF после чтения, сохраняя live authority checks. HB Release BuildConfirmed, 0 ошибок, 5 CA1416; [Host](04-host.md). R2 opt-in project-pin путь имеет Build NotRun без утверждённого SDK и независимого SHA. Runtime expiry/revocation и отказов NotRun. См. [Retention](03-retention.md).
+
+SEM ограничивает output typed BIR 16 MiB и memory envelope 8 MiB с cancellation на writes. Frontend.Roslyn Release --no-restore BuildConfirmed, 0 ошибок, 3006 предупреждений. [Memory envelope inventory](</C:/Users/Yuriy/Desktop/CircuitWeave-Studio-main/TempEnv/RepairPlan/repair-memory-envelope-bounded-output/inventory.json>). Byte compatibility, cancellation и независимая equivalence NotRun. A1 свежая кодировка плана при записи BuildConfirmed в общей Core CLI сборке, [inventory](</C:/Users/Yuriy/Desktop/CircuitWeave-Studio-main/TempEnv/RepairPlan/repair-sem-bounded-output/inventory.json>). Runtime mutation/caller paths и batch cost NotRun. См. [Semantics](06-semantics.md), [Architecture](07-architecture.md).
+
+## H2 · Host command preflight · BuildConfirmed · 2026-12-25
+
+Studio checks duplicate /noconfig and the Windows command-line size before staging and again on the returned plan. The stage also rechecks projection. The unstarted ProcessStartInfo uses ArgumentList; it remains mutable and inherits the environment. CanAuthorizeCompilerExecution=false. Tool/runtime dependencies, later changes to StartInfo and child lifetime require independent Host control. No new tool-file length cap exists, so hashing a large pinned file may consume substantial I/O and time.
+
+Integration Release --no-restore, SDK 11.0.101 portable, exit 0, zero warnings/errors. [Inventory](</C:/Users/Yuriy/Desktop/CircuitWeave-Studio-main/TempEnv/RepairPlan/editorconfig-command-preflight-20261225-01/inventory.json>). Host invocation, runtime, Roslyn grammar and logical-path equivalence remain NotRun. См. [Capture](01-capture.md).

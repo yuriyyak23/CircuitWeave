@@ -2379,5 +2379,16 @@ The full capture race between stat and open has no synchronization seam. Live R1
 
 - H2 · Comma-bearing /embed. Verify exact original fully quoted token at the pinned response position, source membership and raw bytes across HB and Studio. Reject ambiguous commas, altered position or bytes. Host direct argv must use ProcessStartInfo.ArgumentList and account for executable and outer switches. Grammar and logical-path equivalence remain separate.
 - R1/R2/X2 · Observe orphan sweep and exact machine-head lost-ACK readback without another write, including refusal/cancellation after orphan removal. For R2 compile and run the opt-in project-pin path only with independently approved SDK and SHA. Observe original input lease expiry/revocation with and without a consumer, including final return after run disposal.
-- R2/U3 · A consumer may ignore cancellation or block before returning its task. Observe bounded await for a pending task, late completion and revalidation, synchronous blocking and blocking cancellation callbacks separately. Preserve the committed outcome, prohibit a second CAS and stale UI delivery.
+- R2/U3 · A consumer may ignore cancellation or block before returning its task. Observe quiescence of the original pending task, late completion and revalidation, synchronous blocking and blocking cancellation callbacks separately. A noncooperative consumer can hold the scope indefinitely. Preserve the committed outcome, prohibit a second CAS and stale UI delivery.
 - SEM · Exercise typed BIR Encode and Decode canonical output at the 16 MiB boundary and above, including cancellation during writes and byte compatibility with prior serialization. Serializer working buffers and DTO memory remain outside the output bound.
+
+
+### 2026-12-25 · current SEM/Host runtime debts · NotRun
+
+- U3/X2 · Supersedes bounded WaitAsync expectation. Verify original consumer and retained task quiescence after linked cancellation, including a consumer ignoring cancellation indefinitely. Observe lease cleanup ordering, revalidation, one cached outcome and no second CAS. A noncooperative callback can delay termination indefinitely.
+- Host · Verify bounded capture and predecessor BIR readback rejects growth or truncation after initial length check and before SHA acceptance. Observe live authority and subsequent mutation boundaries.
+- SEM · Compare exact old/new memory envelope bytes for unbound, snapshot v1/v2 and grouped forms, including null omission, ordered fields and raw pins. Exercise 8 MiB envelope and 16 MiB typed BIR output limits and cancellation during writes. Serializer working buffers and existing DTO/BIR memory remain outside these caps.
+
+### 2026-12-25 · H2 Host command plan · NotRun
+
+Verify duplicate /noconfig and Windows command-line bounds before physical stage and again after projection. Observe mutable ProcessStartInfo, inherited environment and changes after planning; Host must independently authorize and pin runtime dependencies, retain the stage/tool lease through child exit and own cleanup. Exercise large independently pinned tool files and record I/O/time without assuming a new cap. No process starts in planning. Host invocation, Roslyn response grammar and logical-path equivalence remain separate runtime debts.

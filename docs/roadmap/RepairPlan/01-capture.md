@@ -129,3 +129,33 @@ The Host must use ProcessStartInfo.ArgumentList for a future direct-argv invocat
 ### 2026-12-25 · studio-external-editorconfig-host-command-plan-20261225-01 v1 · contract registration
 
 Owner h2_current, Studio Integration external EditorConfig materializer and new Host command-plan file. Studio HEAD 36bd3b9e54bd5a98952a2ed5aa2ca1ad3244fabe; check current local H2 deltas before editing. The Host supplies independent absolute path, byte length and SHA-256 pins for dotnet.exe and csc.dll. Open and retain non-reparse tool files and their directory handles, verify raw hashes, then prepare the existing full staged closure. Return an immutable direct-argv command plan for dotnet exec, csc.dll and /noconfig plus ordered planned arguments, with the original working directory. Check the Windows command-line size including quoting and outer arguments. The Host owns actual launch, process lifetime, stage cleanup and separate runtime/tool dependency authority. No process is started and no compiler or path equivalence is claimed. Existing input bounds and wire contracts are unchanged.
+
+### 2026-12-25 · External EditorConfig Host command plan · BuildConfirmed
+
+ExternalEditorConfigHostCompilerPlanV1.Prepare holds independently pinned dotnet.exe and csc.dll files and their non-reparse directory handles, verifies raw length/SHA, and prepares the full staged closure. It returns an unstarted ProcessStartInfo using ArgumentList for dotnet exec, csc.dll, /noconfig and the ordered projected arguments. It rejects duplicate /noconfig and checks a quoted Windows command-line size upper bound including the executable and terminator. The Host must retain the plan until the child exits, own cleanup/quarantine, and independently establish runtime dependencies and execution authority.
+
+Studio HEAD 36bd3b9e54bd5a98952a2ed5aa2ca1ad3244fabe. The first Integration build failed with CS1010/CS1012/CS1026 due to a malformed backslash literal. After correction the final Release --no-restore build on SDK 11.0.101 portable passed with zero warnings/errors. A subsequent command-size and /noconfig correction was rebuilt successfully. [Inventory](</C:/Users/Yuriy/Desktop/CircuitWeave-Studio-main/TempEnv/RepairPlan/editorconfig-host-command-plan-20261225-01/inventory.json>) records the final command and pins; the initial failure is retained alongside it.
+
+No process was started. CanAuthorizeCompilerExecution remains false. Actual Host invocation, tool/runtime dependency closure, Roslyn grammar and logical-path equivalence remain NotRun. No tests, restore, CPU or WinUI.
+
+### 2026-12-25 · Host command preflight correction · contract registration
+
+Owner h2_current, Studio Integration external EditorConfig projection, raw closure and Host command plan. Studio HEAD 36bd3b9e54bd5a98952a2ed5aa2ca1ad3244fabe; local materializer and Host plan changes from the preceding scope. Move duplicate /noconfig and Windows command-line size checks to the pre-staging projection, repeat them on the returned plan. Keep existing input bounds. Tool-file pin length has no independent cap; streaming hash can consume substantial time and I/O for a large independently pinned file. A new cap requires a concrete bounded request and evidence. StartInfo is mutable, inherits the environment, and does not pin runtime dependencies. The Host owns authority, child lifetime and lease retention.
+
+### 2026-12-25 · External EditorConfig Host command preflight · BuildConfirmed
+
+Duplicate /noconfig and the Windows command-line size upper bound are checked against the projected arguments before physical staging, then checked again on the returned plan. The stage still rechecks the projected plan. The Host receives a mutable ProcessStartInfo with inherited environment. Its later modifications, runtime dependencies and actual child lifetime are outside the plan. The Host must retain the lease through child exit and independently authorize execution.
+
+No new tool-file length cap is imposed. Hashing is streamed against the independently pinned length, which can still consume substantial I/O and time for a large pin. A resource limit needs a concrete bounded request and evidence.
+
+Studio HEAD 36bd3b9e54bd5a98952a2ed5aa2ca1ad3244fabe. Integration Release --no-restore, SDK 11.0.101 portable, exit 0, zero warnings/errors. Exact command and pins in [Studio inventory](</C:/Users/Yuriy/Desktop/CircuitWeave-Studio-main/TempEnv/RepairPlan/editorconfig-command-preflight-20261225-01/inventory.json>). No executable closure, compiler invocation or semantic equivalence is established. Runtime NotRun. No tests, restore, CPU or WinUI.
+
+### 2026-12-25 · studio-external-editorconfig-tool-preflight-20261225-01 v1 · contract registration
+
+Owner h2_current, Studio Integration ExternalEditorConfigHostCompilerPlanV1.cs only. Studio HEAD 36bd3b9e54bd5a98952a2ed5aa2ca1ad3244fabe; prior external EditorConfig changes are local. Preflight validate both canonical absolute tool paths, exact roles, unique paths, stage overlap and independent length/SHA syntax before opening either file. Preserve streaming verification and current input bounds. No new tool-byte cap without an independently specified bounded request and evidence. The Host retains responsibility for tool/runtime dependencies, mutable process settings, launch authorization and child lifetime.
+
+### 2026-12-25 · External EditorConfig tool-pin preflight · BuildConfirmed
+
+Host command preparation now validates canonical absolute dotnet.exe and csc.dll paths, distinct tool identity, exact role names, positive independently pinned lengths, lowercase SHA-256 syntax, and stage overlap before opening either tool. Raw file hashes remain streamed and pinned independently. No tool-size cap was introduced. Runtime dependency closure, inherited environment and execution authority remain Host responsibilities.
+
+Studio HEAD 36bd3b9e54bd5a98952a2ed5aa2ca1ad3244fabe. Integration Release --no-restore, SDK 11.0.101 portable, exit 0, zero warnings/errors. Exact command and pins in [Studio inventory](</C:/Users/Yuriy/Desktop/CircuitWeave-Studio-main/TempEnv/RepairPlan/editorconfig-tool-preflight-20261225-01/inventory.json>). No compiler launch or runtime result was produced. No tests, restore, CPU or WinUI.
