@@ -50,10 +50,8 @@ internal static class SemanticCheckpointCodec
                         .ToDictionary(StringComparer.Ordinal)
                 }, CheckpointDesign.Capture(candidate));
         }).ToArray();
-        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(new Payload(Schema, graph.InputsId,
-            graph.Toolchain, graph.SemanticId, graph.BirId, sources), Options);
-        if (bytes.Length > MaximumBytes) throw new InvalidDataException("Semantic checkpoint exceeds its byte budget.");
-        return bytes;
+        return SerializeBounded(new Payload(Schema, graph.InputsId,
+            graph.Toolchain, graph.SemanticId, graph.BirId, sources));
     }
 
     internal static HardwareSemanticGraph Decode(byte[] bytes,
@@ -72,7 +70,7 @@ internal static class SemanticCheckpointCodec
         Payload payload = JsonSerializer.Deserialize<Payload>(bytes, Options)
             ?? throw new InvalidDataException("Missing semantic checkpoint payload.");
         if (payload.Schema != Schema || payload.Sources is null || payload.Sources.Length != bindings.Length ||
-            !bytes.AsSpan().SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(payload, Options)))
+            !bytes.AsSpan().SequenceEqual(SerializeBounded(payload)))
             throw new InvalidDataException("Semantic checkpoint is malformed or noncanonical.");
 
         ImmutableArray<BehavioralScheduleProjectionResult>.Builder results = ImmutableArray.CreateBuilder<BehavioralScheduleProjectionResult>(bindings.Length);
@@ -112,6 +110,53 @@ internal static class SemanticCheckpointCodec
         return graph;
     }
 
+    private static byte[] SerializeBounded(Payload payload)
+    {
+        using BoundedOutput output = new();
+        JsonSerializer.Serialize(output, payload, Options);
+        return output.ToArray();
+    }
+
+    // Reject oversized writes before expanding the output buffer. This bound
+    // does not cover serializer working buffers or the in-memory source graph.
+    private sealed class BoundedOutput : Stream
+    {
+        private readonly MemoryStream buffer = new();
+
+        internal byte[] ToArray() => buffer.ToArray();
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush() { }
+        public override int Read(byte[] data, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] data, int offset, int count) => Write(data.AsSpan(offset, count));
+
+        public override void Write(ReadOnlySpan<byte> data)
+        {
+            long required = buffer.Length + data.Length;
+            if (required > MaximumBytes)
+                throw new InvalidDataException("Semantic checkpoint exceeds its byte budget.");
+            if (required > buffer.Capacity)
+                buffer.Capacity = (int)Math.Min(MaximumBytes, Math.Max(required, Math.Max(256L, 2L * buffer.Capacity)));
+            buffer.Write(data);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) buffer.Dispose();
+            base.Dispose(disposing);
+        }
+    }
+
     private static BehavioralScheduleProjectionV1 Freeze(BehavioralScheduleProjectionV1 projection) =>
         projection with
         {
@@ -131,10 +176,10 @@ internal static class SemanticCheckpointCodec
     });
 
     private static string RequestDigest(CircuitWeave.Frontend.HardwareSourceRequest request) =>
-        CompilerStageGraph.Hash("semantic-request/v1", new
+        CompilerStageGraph.Hash("semantic-request/v2", new
         {
             request.SourceInputsDigest, request.Toolchain,
             request.SourcePaths, request.OwnedBodyReferences, request.MetadataOnlyReferences,
-            request.RootSelectors
+            request.RootSelectors, request.RetainBehavioralBoundary
         });
 }

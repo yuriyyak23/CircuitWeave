@@ -74,3 +74,8 @@ From HardwareBridge, SDK 11.0.101, net11.0, RID unset, `EnableBridgeHwirLegacyFi
 | HardwareBridge.CSharpCapture.dll | 1543168 | 139C50042F37F8062DEDF60ABFE09DF7851046E04B1F065C653719DBC67BD3BF |
 
 Assets: `C:\Users\Yuriy\Desktop\HybridCPU Compilers\artifacts\HardwareBridge\BuildCache\obj\HardwareBridge.CSharpCapture\project.assets.json`. DLL: `C:\Users\Yuriy\Desktop\CircuitWeave-Studio-main\TempEnv\RepairPlan\local-admitted-lease-noop-20261225\hb\HardwareBridge.CSharpCapture.dll`. Rollback: revert this scoped source change if a future contract introduces independently extendible admission deadlines.
+## Lease removal machine-head readback · proposed · 2026-12-25
+
+Editor HB. ID `local-lease-removal-machine-readback-20261225-01` v1. HB HEAD `cac5c4c68cf426b48ae632655fd2913c24eb97f3`, Core `6313e59d8be88631ef40a9c2087cefa4f1a8423d`, Studio `1698e92b8ce92a1183b4e3cf277bc8620a0dfe41`. `SourceSnapshot/CoreHlsSdkProjectCaptureAdapterV1.cs` contains the preceding local renewal no-op, SHA 1C29747E0F5D2FBD23D4D65BB93D831319281FE3E344D7E8AA3831F051150345. This editor owns the file and section.
+
+`ReleaseLocal` and expiry cleanup call `CommitLeaseRemoval`. Its uncertainty handler recognizes remote authority only; machine-head installs can also return an uncertain outcome. The existing `ReadLeaseAdvance` checks the exact proposed machine head and the handler verifies clock and removed rows. Extend its ownership guard to `OwnsMachineAdvance`, as the predecessor cleanup already does. Preserve the original commit, bounded readback, failure and no second write. No schema or flag changes. Runtime NotRun.

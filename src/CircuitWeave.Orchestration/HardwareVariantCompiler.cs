@@ -406,7 +406,6 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
         internal readonly Lazy<byte[]> Semantic = new(() => SemanticCheckpointCodec.Encode(graph));
         internal readonly HardwareSemanticGraph.BatchCompositions Prepared = new(measurements);
         internal readonly CompilerStageGraph Prefix = SemanticStages(graph);
-        internal readonly ArchitectureCheckpointCodec.BatchEncoding Encoding = new();
         private byte[]? payload;
         private object? payloadGate;
         private bool payloadReady;
@@ -757,7 +756,11 @@ public sealed class HardwareVariantCompiler(HardwareSchedulingStages scheduling,
             }
             byte[]? architecture = checkpoint?.Architecture;
             if (stageStore is not null)
-                architecture ??= batchSemantic?.Encoding.EncodeArchitecture(prepared, token) ?? ArchitectureCheckpointCodec.Encode(prepared);
+            {
+                token.ThrowIfCancellationRequested();
+                architecture ??= ArchitectureCheckpointCodec.Encode(prepared);
+                token.ThrowIfCancellationRequested();
+            }
             stages = stages.Add(CompilerStep.Architecture, new { request.Target, graph.ImplementationId, Model = HwClockedProfiles.FixedPipeline,
                 Clock = clock, request.DedicatedForwarding, Sharing = "exact-same-cycle/v1", prepared.ConditionalUnits, c.PeriodPicoseconds,
                 Timing = c.Timing.OrderBy(t => t.Signature, StringComparer.Ordinal),

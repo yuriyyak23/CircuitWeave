@@ -15,6 +15,10 @@ CW-RP-14. На production channel-bearing HWIR получить исходный
 
 ## Актуальность и оставшаяся работа
 
+### A1 · architecture-checkpoint/v1 · проверка записи в batch · до изменения
+
+Core HEAD `c32cf27e0be5df39c731176526775daa924044d2`. Владелец Core/HB. Файлы `ArchitectureCheckpointCodec.cs` и точечный вызов в `HardwareVariantCompiler.cs`. Прямой вызов `BatchEncoding.EncodeArchitecture` возвращает байты по ссылочной идентичности плана. Вложенные `IReadOnlyList` и `IReadOnlyDictionary` не гарантируют неизменность исходных коллекций. Требуется кодировать текущий admitted plan перед записью checkpoint, сохранив схему v1, лимит 48 MiB, pins и отмену. Повторное кодирование увеличит стоимость batch; измерения отсутствуют.
+
 Действующая очередь и межпроектные зависимости: [CURRENT.md](CURRENT.md). Верхние разделы этого документа сохраняют acceptance contract; формулировки исходного предложения не означают, что перечисленная реализация всё ещё отсутствует. Статус устанавливается по CURRENT и свежим handoff.
 
 Полная прежняя хронология, исходные ID/заголовки, точные pins и runtime evidence сохранены в [архиве](../archive/RepairPlan-refresh-20261224/RepairPlan/07-architecture.md) и [индексе](../archive/RepairPlan-refresh-20261224/RepairPlan/INDEX.md). Исторические результаты действуют только для своих входов; не переносятся на новый runtime.
