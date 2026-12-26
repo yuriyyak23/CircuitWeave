@@ -115,10 +115,10 @@ public sealed class SignedIndependentVerificationGates :
                     ImmutableVerificationEvidence.ReadPinnedFile(material.OracleSourceFile) ||
                 document.Scope != "exact-golden-method" ||
                 document.Bound is not null ||
-                !SnapshotMatches(document, material))
+                !SnapshotMatches(document, material, cancellationToken))
                 return Task.FromResult<QualifiedOracleAttestation?>(null);
             cancellationToken.ThrowIfCancellationRequested();
-            if (!SnapshotMatches(document, material))
+            if (!SnapshotMatches(document, material, cancellationToken))
                 return Task.FromResult<QualifiedOracleAttestation?>(null);
             return Task.FromResult<QualifiedOracleAttestation?>(new QualifiedOracleAttestation(
                 authorityId, signed!.ReceiptSha256, document.OracleSourceDigest,
@@ -162,11 +162,11 @@ public sealed class SignedIndependentVerificationGates :
                 run.ExactCommandLine != pin.ExactCommandLine ||
                 document.Scope is null or "" ||
                 !OutputArtifactsMatch(run, material, artifactDigest) ||
-                !SnapshotMatches(document, material))
+                !SnapshotMatches(document, material, cancellationToken))
                 return Task.FromResult<QualifiedStageAttestation?>(null);
             cancellationToken.ThrowIfCancellationRequested();
             if (!OutputArtifactsMatch(run, material, artifactDigest) ||
-                !SnapshotMatches(document, material) ||
+                !SnapshotMatches(document, material, cancellationToken) ||
                 document.ToolOutputDigest != ImmutableVerificationEvidence.Sha256(run.OutputPayload) ||
                 document.ToolDigest != ImmutableVerificationEvidence.Sha256(
                     FileSystemBindingEvidenceArtifactReader.ReadPinnedBytes(
@@ -188,7 +188,7 @@ public sealed class SignedIndependentVerificationGates :
     }
 
     private bool SnapshotMatches(SignedVerificationAuthorityDocument claim,
-        VerificationMaterial material)
+        VerificationMaterial material, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(rtlWorkspaceRoot) ||
             !Path.IsPathFullyQualified(rtlWorkspaceRoot) ||
@@ -213,7 +213,7 @@ public sealed class SignedIndependentVerificationGates :
         // Do not certify a caller-provided list without re-reading on-disk RTL.
         string currentRtlSet = ImmutableVerificationEvidence.HashFiles(
             rtlWorkspaceRoot, material.RtlFiles);
-        string lockJson = ImmutableVerificationEvidence.ReadBoundedUtf8Text(material.LockFile);
+        string lockJson = ImmutableVerificationEvidence.ReadBoundedUtf8Text(material.LockFile, cancellationToken: cancellationToken);
         HardwareBindingsLock bindingLock = HardwareBindingLockCodec.Parse(lockJson);
         if (lockJson != HardwareBindingLockCodec.CanonicalJson(bindingLock))
             return false;

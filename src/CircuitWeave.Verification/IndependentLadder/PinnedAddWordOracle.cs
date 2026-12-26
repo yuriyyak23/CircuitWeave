@@ -136,7 +136,8 @@ public sealed class PinnedAddWordOracleProvenanceGate(
                 independentSourceVerifier is null)
                 return Task.FromResult<QualifiedOracleAttestation?>(null);
 
-            string sourceSha = ImmutableVerificationEvidence.ReadPinnedFile(material.SourceFile);
+            byte[] bytes = FrozenSessionVerificationMaterialProvider.ReadBytes(material.SourceFile, cancellationToken);
+            string sourceSha = ImmutableVerificationEvidence.Sha256(bytes);
             string oracleSha = ImmutableVerificationEvidence.ReadPinnedFile(material.OracleSourceFile);
             string peSha = ImmutableVerificationEvidence.ReadPinnedFile(material.OracleAssemblyFile,
                 32 * 1024 * 1024);
@@ -153,7 +154,6 @@ public sealed class PinnedAddWordOracleProvenanceGate(
                 resolution.ResolvedSource?.SourceDigest != sourceSha ||
                 resolution.ResolvedSource.SymbolDigest != binding.Source.SymbolDigest)
                 return Task.FromResult<QualifiedOracleAttestation?>(null);
-            byte[] bytes = File.ReadAllBytes(material.SourceFile);
             byte[] header = Encoding.ASCII.GetBytes("blob " + bytes.Length + "\0");
             byte[] blob = new byte[header.Length + bytes.Length];
             header.CopyTo(blob, 0);
@@ -162,7 +162,7 @@ public sealed class PinnedAddWordOracleProvenanceGate(
             if (gitBlob != PinnedAddWordOracle.GoldenBlobSha1)
                 return Task.FromResult<QualifiedOracleAttestation?>(null);
             HardwareBindingsLock boundLock = HardwareBindingLockCodec.Parse(
-                ImmutableVerificationEvidence.ReadBoundedUtf8Text(material.LockFile));
+                ImmutableVerificationEvidence.ReadBoundedUtf8Text(material.LockFile, cancellationToken: cancellationToken));
             if (material.Manifest is null || material.Target is null ||
                 boundLock.Bindings.SingleOrDefault(x => x.BindingId == binding.BindingId) is not
                     { } locked || locked.SourceSymbolDigest != binding.Source.SymbolDigest)

@@ -11,12 +11,12 @@ namespace CircuitWeave.Cli;
 
 internal static class CSharpHlsOpenRamVariantsCommand
 {
-    internal static int Run(string[] args, bool compare = false)
+    internal static int Run(string[] args, bool compare = false, bool inventory = false)
     {
         if (args is not [_, _, "--manifest", var path, "--manifest-sha256", var pin, .. var tail] ||
             !Digest(pin) || tail is not ([] or ["--archive-origin", _]))
         {
-            Console.Error.WriteLine($"Usage: csharp-hls {(compare ? "compare" : "open")}-ram-variants --manifest <path> --manifest-sha256 <sha256> [--archive-origin <original-absolute-directory>]");
+            Console.Error.WriteLine($"Usage: csharp-hls {(inventory ? "inventory-ram-generations" : compare ? "compare-ram-variants" : "open-ram-variants")} --manifest <path> --manifest-sha256 <sha256> [--archive-origin <original-absolute-directory>]");
             return 2;
         }
 
@@ -45,6 +45,33 @@ internal static class CSharpHlsOpenRamVariantsCommand
             (string? request, string? snapshot, string? bir, string? checkpoint, List<ComparisonRow>? comparisons) =
                 Validate(workspace, set, compare, token, archiveOrigin);
             token.ThrowIfCancellationRequested();
+            if (inventory)
+            {
+                string referenced = $"ram-set-{set.GetProperty("invocation").GetGuid():N}";
+                var entries = new List<(string Name, string Kind)>();
+                foreach (string entry in Directory.EnumerateFileSystemEntries(workspace, "ram-set-*"))
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (entries.Count == 4096)
+                        throw new InvalidDataException("RAM generation inventory exceeds its limit.");
+                    string name = Path.GetFileName(entry);
+                    FileAttributes attributes = File.GetAttributes(entry);
+                    string kind = (attributes & FileAttributes.ReparsePoint) != 0 ? "ReparsePoint" :
+                        (attributes & FileAttributes.Directory) != 0 ? "Directory" : "File";
+                    entries.Add((name, kind));
+                }
+                string output = JsonSerializer.Serialize(new
+                {
+                    schema = "circuitweave.ram-generation-inventory/v1",
+                    manifest = path, manifestSha256 = pin,
+                    entries = entries.OrderBy(item => item.Name, StringComparer.Ordinal)
+                        .Select(item => new { name = item.Name, kind = item.Kind,
+                            status = item.Name == referenced && item.Kind == "Directory" ? "ReferencedByPinnedManifest" : "Unknown" }).ToArray()
+                });
+                token.ThrowIfCancellationRequested();
+                Console.WriteLine(output);
+                return 0;
+            }
             if (compare)
             {
                 string report = JsonSerializer.Serialize(new

@@ -287,7 +287,7 @@ public sealed class FrozenSessionVerificationMaterialProvider(VerificationSessio
         return ImmutableVerificationEvidence.ReadPinnedFile(path, 32 * 1024 * 1024, cancellationToken);
     }
 
-    private static byte[] ReadBytes(string path, CancellationToken cancellationToken)
+    internal static byte[] ReadBytes(string path, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         CheckNoLinks(path, directory: false);

@@ -84,7 +84,7 @@ public sealed class ToolBridgeVerificationAdapter :
                 material.Vectors is null || material.Vectors.Count is < 1 or > 4096)
                 throw new VerificationRefusal("HWV1104", "Explicit complete vector fixture required.");
             string file = ImmutableVerificationEvidence.ResolveConfined(rtlDirectory, relative);
-            string supplied = ImmutableVerificationEvidence.ReadBoundedUtf8Text(file);
+            string supplied = ImmutableVerificationEvidence.ReadBoundedUtf8Text(file, cancellationToken: ct);
             if (supplied != JsonSerializer.Serialize(material.Vectors))
                 throw new VerificationRefusal("HWV1104", "Vector file is not the exact frozen material.");
             vectorSha = ImmutableVerificationEvidence.HashText(supplied);
