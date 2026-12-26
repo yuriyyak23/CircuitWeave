@@ -150,6 +150,9 @@ public sealed class IndependentVerificationRunner(
         bool provenanceOk = false;
         try
         {
+            if (design.Design.Toolchain.HardwareLanguageProfile != binding.Policy.LanguageProfile)
+                throw new VerificationRefusal("HWV0603",
+                    "HWIR hardware-language profile differs from the exact binding policy.");
             if (material.Manifest is null || material.Target is null ||
                 material.Resolutions is null || string.IsNullOrWhiteSpace(binding.BindingId) ||
                 material.Manifest.Bindings.Count == 0 ||
@@ -201,7 +204,6 @@ public sealed class IndependentVerificationRunner(
             try
             {
                 ct.ThrowIfCancellationRequested();
-                // Only main's qualified scalar validator. P03 provides future full-graph admission.
                 HwValidationResult validation = new ScalarCombinationalHardwareIrValidator()
                     .Validate(design.Design, ct);
                 if (!validation.Accepted || validation.Validated is null ||

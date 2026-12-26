@@ -251,23 +251,26 @@ public sealed class StudioCompilationPublicationService(
                     !reportIds.Add(report.Id) || !originalPaths.Add(report.OriginalRelativePath) ||
                     !Sha256(report.Sha256) || report.Bytes is null ||
                     report.Bytes.Length is < 1 or > 32 * 1024 * 1024 ||
-                    Sha(report.Bytes) != report.Sha256 ||
                     !SafeName(report.ToolId) || string.IsNullOrWhiteSpace(report.ToolVersion) ||
                     report.ToolVersion.Length > 128 || !Sha256(report.ToolBinarySha256))
+                    return new(candidate, null,
+                        "CWSP0904: Duplicate, unsafe, stale or unpinned external raw report.");
+                byte[] reportBytes = (byte[])report.Bytes.Clone();
+                if (Sha(reportBytes) != report.Sha256)
                     return new(candidate, null,
                         "CWSP0904: Duplicate, unsafe, stale or unpinned external raw report.");
                 string file = $"cw-int09-raw-{i++:D3}.bin";
                 supplements.Add(new StudioSupplementArtifact(
                     "cw-int09-raw-" + (i - 1).ToString("D3"),
                     StudioArtifactKind.CandidateRunProvenance, file,
-                    (byte[])report.Bytes.Clone(), report.Sha256, Unindexed: true));
+                    reportBytes, report.Sha256, Unindexed: true));
                 index.Add(new
                 {
                     report.Id,
                     report.OriginalRelativePath,
                     SnapshotName = file,
                     report.Sha256,
-                    ByteLength = report.Bytes.LongLength,
+                    ByteLength = reportBytes.LongLength,
                     report.ToolId,
                     report.ToolVersion,
                     ToolBinarySha256Claim = report.ToolBinarySha256,
@@ -276,19 +279,17 @@ public sealed class StudioCompilationPublicationService(
                 });
             }
             if (index.Count > 0)
+            {
+                byte[] indexBytes = StudioVisualizationJson.Serialize(new
+                {
+                    SchemaVersion = "cw-int-09.raw-reports/v1",
+                    Disposition = "candidateUnqualified",
+                    Reports = index
+                });
                 supplements.Add(new StudioSupplementArtifact("cw-int09-raw-index",
                     StudioArtifactKind.CandidateRunProvenance,
-                    "cw-int09-raw-index.json", StudioVisualizationJson.Serialize(new
-                    {
-                        SchemaVersion = "cw-int-09.raw-reports/v1",
-                        Disposition = "candidateUnqualified",
-                        Reports = index
-                    }), Sha(StudioVisualizationJson.Serialize(new
-                    {
-                        SchemaVersion = "cw-int-09.raw-reports/v1",
-                        Disposition = "candidateUnqualified",
-                        Reports = index
-                    })), Unindexed: true));
+                    "cw-int09-raw-index.json", indexBytes, Sha(indexBytes), Unindexed: true));
+            }
 
             cancellationToken.ThrowIfCancellationRequested();
             StudioCompilerPublicationRequest publication = new(

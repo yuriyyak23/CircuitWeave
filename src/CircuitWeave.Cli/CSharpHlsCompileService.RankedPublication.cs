@@ -105,7 +105,7 @@ public sealed partial class CSharpHlsCompileService
                 .Concat(intent.Policies.Select(policy => policy.Selection()))))
             throw new InvalidDataException("Ranked policies differ from the canonical search order.");
         ImmutableArray<RamStructuralRow> rows = Read<ImmutableArray<RamStructuralRow>>("structuralRows");
-        RamStructuralComparison.ValidateRankedSelection(rows, order, Read<RamStructuralPareto>("pareto"), selected);
+        RamStructuralComparison.ValidateRankedSelection(rows, order, Read<RamStructuralPareto>("pareto"), selected, _token);
         JsonElement[] rejected = root.GetProperty("rejected").EnumerateArray().ToArray();
         HashSet<string> rejectionFields = new HashSet<string>(StringComparer.Ordinal)
             { "selection", "reason", "reasonCode", "required", "available", "isLowerBound" };

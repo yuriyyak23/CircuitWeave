@@ -263,9 +263,10 @@ public static class RamStructuralComparison
         return OrderFront(rows, priorities, columns, front);
     }
 
-    private static RamStructuralPareto ValidateRankedRows(ImmutableArray<RamStructuralRow> rows)
+    private static RamStructuralPareto ValidateRankedRows(ImmutableArray<RamStructuralRow> rows,
+        CancellationToken token = default)
     {
-        RamStructuralPareto actual = Pareto(rows);
+        RamStructuralPareto actual = Pareto(rows, token);
         // Every row participates in dominance, even when it loses the tie break.
         foreach (RamStructuralRow row in rows)
             if (row.Timing.MinimumEnabledEdges < 1 ||
@@ -281,13 +282,19 @@ public static class RamStructuralComparison
 
     /// <summary>Check a host-pinned structural inventory without performing synthesis or selecting a fallback.</summary>
     public static void ValidateRankedSelection(ImmutableArray<RamStructuralRow> rows,
-        ImmutableArray<string> priorities, RamStructuralPareto claimed, RamVariantCheckpoint selected)
+        ImmutableArray<string> priorities, RamStructuralPareto claimed, RamVariantCheckpoint selected) =>
+        ValidateRankedSelection(rows, priorities, claimed, selected, CancellationToken.None);
+
+    public static void ValidateRankedSelection(ImmutableArray<RamStructuralRow> rows,
+        ImmutableArray<string> priorities, RamStructuralPareto claimed, RamVariantCheckpoint selected,
+        CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         if (rows.IsDefaultOrEmpty || rows.Length > RamCapacitySearch.MaximumPairs + RamExplorationCapabilities.Current.BaseSelections.Length ||
             claimed is null || claimed.Objectives.IsDefault || claimed.Selections.IsDefault || selected is null)
             throw new InvalidDataException("Missing ranked inventory.");
         Dictionary<string, int> columns = ValidatePriorities(priorities);
-        RamStructuralPareto actual = ValidateRankedRows(rows);
+        RamStructuralPareto actual = ValidateRankedRows(rows, token);
         if (claimed.Direction != actual.Direction || !claimed.Selections.SequenceEqual(actual.Selections) ||
             !claimed.Objectives.SequenceEqual(actual.Objectives))
             throw new InvalidDataException("Ranked frontier differs from the structural rows.");
