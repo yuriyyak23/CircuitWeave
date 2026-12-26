@@ -168,7 +168,7 @@ public sealed class IndependentVerificationRunner(
                 !ImmutableVerificationEvidence.IsSha256(binding.Source.SymbolDigest))
                 throw new VerificationRefusal("HWV0603", "Source body or symbol SHA-256 stale.");
             source = sourceActual;
-            string rawLock = ImmutableVerificationEvidence.ReadBoundedUtf8Text(material.LockFile);
+            string rawLock = ImmutableVerificationEvidence.ReadBoundedUtf8Text(material.LockFile, cancellationToken: ct);
             HardwareBindingsLock parsedLock = HardwareBindingLockCodec.Parse(rawLock);
             if (rawLock != HardwareBindingLockCodec.CanonicalJson(parsedLock))
                 throw new VerificationRefusal("HWV0603", "Lock JSON is not canonical.");

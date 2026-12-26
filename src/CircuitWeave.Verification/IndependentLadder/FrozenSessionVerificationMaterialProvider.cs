@@ -74,7 +74,7 @@ public sealed class FrozenSessionVerificationMaterialProvider(VerificationSessio
         if (sourceSha != binding.Source.SourceDigest ||
             !ImmutableVerificationEvidence.IsSha256(binding.Source.SymbolDigest))
             throw new VerificationRefusal("HWV1003", "Selected source bytes or symbol pin stale.");
-        string lockText = ImmutableVerificationEvidence.ReadBoundedUtf8Text(session.LockFile);
+        string lockText = ImmutableVerificationEvidence.ReadBoundedUtf8Text(session.LockFile, cancellationToken: cancellationToken);
         HardwareBindingsLock parsedLock = HardwareBindingLockCodec.Parse(lockText);
         if (lockText != HardwareBindingLockCodec.CanonicalJson(parsedLock))
             throw new VerificationRefusal("HWV1003", "Session lock not canonical.");

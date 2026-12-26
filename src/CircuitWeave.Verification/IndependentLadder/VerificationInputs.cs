@@ -277,27 +277,32 @@ public static class ImmutableVerificationEvidence
                     "Symlinked ancestor of pinned input refused.");
     }
 
-    internal static string ReadBoundedUtf8Text(string file, int maxBytes = 4 * 1024 * 1024)
+    internal static string ReadBoundedUtf8Text(string file, int maxBytes = 4 * 1024 * 1024,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(file) || !File.Exists(file))
             throw new VerificationRefusal("HWV0601", "Missing UTF-8 snapshot.");
         CheckPinnedPathAncestry(file);
         using FileStream stream = new FileStream(file, FileMode.Open, FileAccess.Read,
             FileShare.Read, 4096, FileOptions.SequentialScan);
-        if (stream.Length is <= 0 || stream.Length > maxBytes)
+        long initialLength = stream.Length;
+        if (initialLength is <= 0 || initialLength > maxBytes)
             throw new VerificationRefusal("HWV0601", "UTF-8 snapshot exceeds byte budget.");
         using MemoryStream bytes = new MemoryStream();
         byte[] buffer = new byte[8192];
         while (true)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             int count = stream.Read(buffer);
             if (count == 0) break;
             if (bytes.Length + count > maxBytes)
                 throw new VerificationRefusal("HWV0601", "UTF-8 snapshot grew during read.");
             bytes.Write(buffer, 0, count);
         }
-        if (bytes.Length != stream.Length)
+        if (bytes.Length != initialLength || stream.Length != initialLength)
             throw new VerificationRefusal("HWV0601", "UTF-8 snapshot changed during read.");
+        cancellationToken.ThrowIfCancellationRequested();
         try { return new UTF8Encoding(false, true).GetString(bytes.ToArray()); }
         catch (DecoderFallbackException)
         {
