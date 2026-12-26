@@ -139,7 +139,7 @@ internal static class CSharpHlsLocalRequestFactory
     private sealed record Pins(string SnapshotSha256, string SymbolSha256, string RequestSha256);
 
     internal static int Create(string manifestPath, string manifestSha256, string outputPath,
-        string? contextPath = null, string? contextSha256 = null)
+        string? contextPath = null, string? contextSha256 = null, bool includeCscUsage = false)
     {
         try
         {
@@ -163,8 +163,18 @@ internal static class CSharpHlsLocalRequestFactory
             Verify(manifestPath, manifestSha256, path, out _, out _, context);
             if (request.GeneratorEvidence is not null)
                 WriteNew(path + ".analyzers.json", EncodeAnalyzerProvenance(request, manifest, manifestPath, manifestSha256));
-            Console.WriteLine(JsonSerializer.Serialize(new { status = "DiagnosticSnapshotCreated", requestSha256 = requestSha,
-                snapshotSha256 = snapshotSha, symbolSha256 = request.SymbolSha256, output = path }));
+            if (includeCscUsage)
+            {
+                string executionPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(manifestPath))!,
+                    manifest.AttemptId.ToString("N") + ".execution.json");
+                var usage = ReadDiagnosticCscUsage(executionPath, manifest.ExecutionSha256);
+                Console.WriteLine(JsonSerializer.Serialize(new { status = "DiagnosticSnapshotCreated", requestSha256 = requestSha,
+                    snapshotSha256 = snapshotSha, symbolSha256 = request.SymbolSha256, output = path,
+                    diagnosticSchema = "circuitweave.local-snapshot-diagnostics/v1", cscJobUsage = usage }));
+            }
+            else
+                Console.WriteLine(JsonSerializer.Serialize(new { status = "DiagnosticSnapshotCreated", requestSha256 = requestSha,
+                    snapshotSha256 = snapshotSha, symbolSha256 = request.SymbolSha256, output = path }));
             return 0;
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or
@@ -797,6 +807,48 @@ internal static class CSharpHlsLocalRequestFactory
             value.Inputs.Any(x => x is null))
             throw new InvalidDataException("Unsupported Local manifest scope or bounds.");
         return value;
+    }
+
+    private static object? ReadDiagnosticCscUsage(string path, string sha)
+    {
+        try
+        {
+            return ParseDiagnosticCscUsage(path, sha);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static object? ParseDiagnosticCscUsage(string path, string sha)
+    {
+        using var document = JsonDocument.Parse(ReadPinned(path, sha, 4 * 1024 * 1024),
+            new JsonDocumentOptions { MaxDepth = 16, AllowDuplicateProperties = false });
+        if (document.RootElement.ValueKind != JsonValueKind.Object ||
+            !document.RootElement.TryGetProperty("cscJobUsage", out var usage) ||
+            usage.ValueKind != JsonValueKind.Object ||
+            !usage.TryGetProperty("schema", out var schema) || schema.ValueKind != JsonValueKind.String ||
+            schema.GetString() != "hardwarebridge/csc-job-usage/v1" ||
+            !usage.TryGetProperty("scope", out var scope) || scope.ValueKind != JsonValueKind.String ||
+            scope.GetString() != "cscJobObjectTree")
+            return null;
+
+        string[] counters = ["userCpu100ns", "kernelCpu100ns", "peakJobMemoryBytes",
+            "readOperations", "writeOperations", "otherOperations", "readBytes", "writeBytes",
+            "otherBytes", "totalProcesses", "terminatedProcesses"];
+        var values = new Dictionary<string, ulong>(StringComparer.Ordinal);
+        foreach (string counter in counters)
+        {
+            if (!usage.TryGetProperty(counter, out var value) || value.ValueKind != JsonValueKind.Number ||
+                !value.TryGetUInt64(out ulong number))
+                return null;
+            if ((counter is "userCpu100ns" or "kernelCpu100ns") && number > long.MaxValue ||
+                (counter is "totalProcesses" or "terminatedProcesses") && number > uint.MaxValue)
+                return null;
+            values.Add(counter, number);
+        }
+        return new { schema = schema.GetString(), scope = scope.GetString(), counters = values };
     }
 
     private static void VerifyProjection(string manifestPath, Manifest manifest)

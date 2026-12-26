@@ -70,7 +70,7 @@ public sealed class FrozenSessionVerificationMaterialProvider(VerificationSessio
         if (session.Manifest.Bindings.Count(x => x.BindingId == binding.BindingId) != 1)
             throw new VerificationRefusal("HWV1003", "Binding is not unique in session manifest.");
 
-        string sourceSha = ReadChecked(session.SourceFile);
+        string sourceSha = ReadChecked(session.SourceFile, cancellationToken);
         if (sourceSha != binding.Source.SourceDigest ||
             !ImmutableVerificationEvidence.IsSha256(binding.Source.SymbolDigest))
             throw new VerificationRefusal("HWV1003", "Selected source bytes or symbol pin stale.");
@@ -84,7 +84,7 @@ public sealed class FrozenSessionVerificationMaterialProvider(VerificationSessio
             parsedLock.Bindings.Single(x => x.BindingId == binding.BindingId)
                 .SourceSymbolDigest != binding.Source.SymbolDigest)
             throw new VerificationRefusal("HWV1003", "Exact selected lock binding is stale.");
-        if (ReadChecked(session.HwirFile) != design.CanonicalDigest)
+        if (ReadChecked(session.HwirFile, cancellationToken) != design.CanonicalDigest)
             throw new VerificationRefusal("HWV1004", "Current canonical HWIR digest changed.");
 
         BindingResolutionResult resolved = session.Resolutions.SingleOrDefault(x =>
@@ -92,6 +92,9 @@ public sealed class FrozenSessionVerificationMaterialProvider(VerificationSessio
             throw new VerificationRefusal("HWV1003", "Missing owned resolution.");
         HwSourceClosure closure = resolved.OwnedSourceClosure ??
             throw new VerificationRefusal("HWV1005", "Owned source closure unavailable.");
+        if (closure.BodyReferenceDigests is null || closure.MetadataOnlyReferenceDigests is null ||
+            closure.BodyReferenceDigests.Count > 128 || closure.MetadataOnlyReferenceDigests.Count > 128)
+            throw new VerificationRefusal("HWV1005", "Source reference lists exceed the bounded closure inventory.");
         string[] expectedClosure = new[] { closure.PrimaryAssemblyDigest }
             .Concat(closure.BodyReferenceDigests)
             .Concat(closure.MetadataOnlyReferenceDigests)
@@ -102,12 +105,15 @@ public sealed class FrozenSessionVerificationMaterialProvider(VerificationSessio
                 !session.ClosureFilesBySha256.ContainsKey(d)))
             throw new VerificationRefusal("HWV1005", "Missing exact bounded assembly/reference closure.");
         foreach (string digest in expectedClosure)
-            if (ReadChecked(session.ClosureFilesBySha256[digest]) != digest)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (ReadChecked(session.ClosureFilesBySha256[digest], cancellationToken) != digest)
                 throw new VerificationRefusal("HWV1005", "Stale closure file: " + digest);
+        }
         if (session.OraclePdbFile is null)
             throw new VerificationRefusal("HWV1006", "Golden PDB/source-map prerequisite unavailable.");
-        string pdbSha = ReadChecked(session.OraclePdbFile);
-        string oracleSha = ReadChecked(session.OracleSourceFile);
+        string pdbSha = ReadChecked(session.OraclePdbFile, cancellationToken);
+        string oracleSha = ReadChecked(session.OracleSourceFile, cancellationToken);
         if (oracleSha != sourceSha)
             throw new VerificationRefusal("HWV1006", "Oracle and selected Golden source are different.");
         if (session.RtlRelativePaths.Count is < 1 or > 128 ||
@@ -132,21 +138,22 @@ public sealed class FrozenSessionVerificationMaterialProvider(VerificationSessio
         string Copy(string originalFile, string relative, string expectedSha)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            string srcSha = ReadChecked(originalFile);
+            string srcSha = ReadChecked(originalFile, cancellationToken);
             if (srcSha != expectedSha)
                 throw new VerificationRefusal("HWV1009", "Input changed during frozen capture.");
             string destination = ImmutableVerificationEvidence.ResolveConfined(capture, relative);
             Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-            byte[] bytes = ReadBytes(originalFile);
+            byte[] bytes = ReadBytes(originalFile, cancellationToken);
             if (ImmutableVerificationEvidence.Sha256(bytes) != srcSha)
                 throw new VerificationRefusal("HWV1009", "Input changed while reading snapshot.");
+            cancellationToken.ThrowIfCancellationRequested();
             using (FileStream file = new(destination, FileMode.CreateNew, FileAccess.Write,
                 FileShare.None, 4096, FileOptions.WriteThrough))
             {
                 file.Write(bytes);
                 file.Flush(flushToDisk: true);
             }
-            if (ReadChecked(destination) != expectedSha || ReadChecked(originalFile) != srcSha)
+            if (ReadChecked(destination, cancellationToken) != expectedSha || ReadChecked(originalFile, cancellationToken) != srcSha)
                 throw new VerificationRefusal("HWV1009", "Snapshot/source digest replay failed.");
             TrackOriginal(originalFile, srcSha);
             Track(destination, expectedSha, false);
@@ -167,8 +174,9 @@ public sealed class FrozenSessionVerificationMaterialProvider(VerificationSessio
         List<VerificationRtlFile> rtl = new List<VerificationRtlFile>();
         foreach (string relative in session.RtlRelativePaths.Order(StringComparer.Ordinal))
         {
+            cancellationToken.ThrowIfCancellationRequested();
             string full = ImmutableVerificationEvidence.ResolveConfined(rtlRoot, relative);
-            string sha = ReadChecked(full);
+            string sha = ReadChecked(full, cancellationToken);
             Copy(full, "rtl/" + relative.Replace('\\', '/'), sha);
             rtl.Add(new VerificationRtlFile(relative, sha));
         }
@@ -195,7 +203,7 @@ public sealed class FrozenSessionVerificationMaterialProvider(VerificationSessio
                 stream.Flush(flushToDisk: true);
             }
             string sha = ImmutableVerificationEvidence.Sha256(bytes);
-            if (ReadChecked(destination) != sha)
+            if (ReadChecked(destination, cancellationToken) != sha)
                 throw new VerificationRefusal("HWV1009", "Generated frozen manifest changed.");
             Track(destination, sha, false);
             return sha;
@@ -228,18 +236,22 @@ public sealed class FrozenSessionVerificationMaterialProvider(VerificationSessio
 
         void PinTool(VerificationToolPin? pin)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (pin is null) return;
             if (pin.ExactCommandLine != ImmutableVerificationEvidence.CanonicalCommand(pin) ||
                 string.IsNullOrWhiteSpace(pin.Version) ||
-                ReadChecked(pin.ExecutablePath) != pin.Sha256)
+                ReadChecked(pin.ExecutablePath, cancellationToken) != pin.Sha256)
                 throw new VerificationRefusal("HWV1010", "Invalid pinned tool version/command/hash.");
             TrackOriginal(pin.ExecutablePath, pin.Sha256);
         }
         PinTool(session.SimulatorTool);
         foreach (VerificationToolPin pin in session.StageTools.Values) PinTool(pin);
         foreach (VerificationFilePin pin in original)
-            if (ReadChecked(pin.AbsolutePath) != pin.Sha256)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (ReadChecked(pin.AbsolutePath, cancellationToken) != pin.Sha256)
                 throw new VerificationRefusal("HWV1009", "Session input changed during capture.");
+        }
 
         VerificationMaterial material = new VerificationMaterial
         {
@@ -269,23 +281,34 @@ public sealed class FrozenSessionVerificationMaterialProvider(VerificationSessio
         return Task.FromResult<VerificationMaterial?>(material);
     }
 
-    private static string ReadChecked(string path)
+    private static string ReadChecked(string path, CancellationToken cancellationToken)
     {
         CheckNoLinks(path, directory: false);
-        return ImmutableVerificationEvidence.ReadPinnedFile(path, 32 * 1024 * 1024);
+        return ImmutableVerificationEvidence.ReadPinnedFile(path, 32 * 1024 * 1024, cancellationToken);
     }
 
-    private static byte[] ReadBytes(string path)
+    private static byte[] ReadBytes(string path, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         CheckNoLinks(path, directory: false);
         using FileStream stream = new(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        if (stream.Length is <= 0 or > 32 * 1024 * 1024)
+        long initialLength = stream.Length;
+        if (initialLength is <= 0 or > 32 * 1024 * 1024)
             throw new VerificationRefusal("HWV1009", "Artifact exceeds 32 MiB snapshot budget.");
-        using MemoryStream output = new();
-        stream.CopyTo(output);
-        if (output.Length != stream.Length)
+        byte[] output = new byte[(int)initialLength];
+        int offset = 0;
+        while (offset < output.Length)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            int count = stream.Read(output, offset, Math.Min(8192, output.Length - offset));
+            if (count == 0)
+                throw new VerificationRefusal("HWV1009", "Artifact length changed during snapshot.");
+            offset += count;
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        if (stream.ReadByte() != -1 || output.Length != stream.Length)
             throw new VerificationRefusal("HWV1009", "Artifact length changed during snapshot.");
-        return output.ToArray();
+        return output;
     }
 
     private static void CheckNoLinks(string path, bool directory)

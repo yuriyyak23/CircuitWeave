@@ -727,8 +727,19 @@ public sealed class IndependentVerificationRunner(
         if (material.Vectors is null || material.Vectors.Count != canonicalVectors.Count)
             throw new VerificationRefusal("HWV1012",
                 "Frozen AddWord vector count, order or values differ from canonical catalogue.");
+        foreach (GoldenInputVector vector in material.Vectors)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (vector?.Inputs is null || vector.Inputs.Count != 2 ||
+                vector.Inputs.Any(pair => pair.Key is null || pair.Key.Length != 3 ||
+                    pair.Value is null || pair.Value.Length != 18))
+                throw new VerificationRefusal("HWV1012",
+                    "Frozen AddWord vector count, order or values differ from canonical catalogue.");
+        }
+        ct.ThrowIfCancellationRequested();
         string expected = JsonSerializer.Serialize(canonicalVectors);
         string received = JsonSerializer.Serialize(material.Vectors);
+        ct.ThrowIfCancellationRequested();
         string expectedDigest = ImmutableVerificationEvidence.HashText(expected);
         if (!string.Equals(expected, received, StringComparison.Ordinal) ||
             material.ExpectedVectorPayloadSha256 != expectedDigest)

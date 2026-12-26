@@ -4,6 +4,7 @@ namespace CircuitWeave.Cli;
 internal sealed class PendingRamGeneration : IDisposable
 {
     private DirectoryInfo? pending;
+    private FileStream? ownership;
 
     public string Create(string workspace, Guid invocation)
     {
@@ -14,32 +15,58 @@ internal sealed class PendingRamGeneration : IDisposable
             if (parent.Attributes.HasFlag(FileAttributes.ReparsePoint))
                 throw new InvalidDataException("Linked RAM workspace.");
         string path = Path.Combine(root.FullName, $"ram-set-{invocation:N}");
-        if (Directory.Exists(path) || File.Exists(path))
-            throw new IOException("RAM generation already exists.");
-        DirectoryInfo created = Directory.CreateDirectory(path);
-        if (created.Attributes.HasFlag(FileAttributes.ReparsePoint) || created.Parent?.FullName != root.FullName.TrimEnd(Path.DirectorySeparatorChar) &&
-            created.Parent?.FullName != root.FullName)
-            throw new InvalidDataException("Invalid RAM generation directory.");
-        pending = created;
-        return created.FullName;
+        string leasePath = path + ".owner";
+        FileStreamOptions options = new FileStreamOptions
+        {
+            Mode = FileMode.CreateNew,
+            Access = FileAccess.Write,
+            Share = FileShare.None
+        };
+        if (!OperatingSystem.IsWindows())
+            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        FileStream lease = new FileStream(leasePath, options);
+        ownership = lease;
+        try
+        {
+            if (Directory.Exists(path) || File.Exists(path))
+                throw new IOException("RAM generation already exists.");
+            DirectoryInfo created = Directory.CreateDirectory(path);
+            if (created.Attributes.HasFlag(FileAttributes.ReparsePoint) || created.Parent?.FullName != root.FullName.TrimEnd(Path.DirectorySeparatorChar) &&
+                created.Parent?.FullName != root.FullName)
+                throw new InvalidDataException("Invalid RAM generation directory.");
+            pending = created;
+            return created.FullName;
+        }
+        catch
+        {
+            ReleaseOwnership();
+            throw;
+        }
     }
 
-    public void Complete() => pending = null;
+    public void Complete()
+    {
+        pending = null;
+        ReleaseOwnership();
+    }
+
+    private void ReleaseOwnership()
+    {
+        if (ownership is not { } lease) return;
+        ownership = null;
+        lease.Dispose();
+    }
 
     public void Dispose()
     {
-        if (pending is not { } directory) return;
-        pending = null;
-        try
+        if (pending is null)
         {
-            for (DirectoryInfo? parent = directory; parent is not null; parent = parent.Parent)
-            {
-                parent.Refresh();
-                if (!parent.Exists || parent.Attributes.HasFlag(FileAttributes.ReparsePoint)) return;
-            }
-            directory.Delete(recursive: true);
+            ReleaseOwnership();
+            return;
         }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+        pending = null;
+        // A path can be replaced after validation. Retain the generation and
+        // marker for exclusive recovery instead of recursively deleting it.
+        ReleaseOwnership();
     }
 }

@@ -225,8 +225,10 @@ public static class ImmutableVerificationEvidence
 
     public static string HashText(string text) => Sha256(Encoding.UTF8.GetBytes(text));
 
-    internal static string ReadPinnedFile(string file, int maxBytes = 16 * 1024 * 1024)
+    internal static string ReadPinnedFile(string file, int maxBytes = 16 * 1024 * 1024,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(file) || !File.Exists(file))
             throw new VerificationRefusal("HWV0601", "Missing pinned file.");
         CheckPinnedPathAncestry(file);
@@ -234,13 +236,15 @@ public static class ImmutableVerificationEvidence
         // guarantee against a writer growing a file after the stat call.
         using FileStream stream = new FileStream(file, FileMode.Open, FileAccess.Read,
             FileShare.Read, 4096, FileOptions.SequentialScan);
-        if (stream.Length <= 0 || stream.Length > maxBytes)
+        long initialLength = stream.Length;
+        if (initialLength <= 0 || initialLength > maxBytes)
             throw new VerificationRefusal("HWV0601", "Empty or oversized pinned file.");
         using IncrementalHash sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         byte[] buffer = new byte[8192];
         long total = 0L;
         while (true)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             int count = stream.Read(buffer);
             if (count == 0) break;
             total += count;
@@ -248,8 +252,9 @@ public static class ImmutableVerificationEvidence
                 throw new VerificationRefusal("HWV0601", "Pinned file grew over its size limit.");
             sha.AppendData(buffer, 0, count);
         }
-        if (total == 0 || total != stream.Length)
+        if (total != initialLength || stream.Length != initialLength)
             throw new VerificationRefusal("HWV0601", "Pinned file changed during hashing.");
+        cancellationToken.ThrowIfCancellationRequested();
         return Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant();
     }
 

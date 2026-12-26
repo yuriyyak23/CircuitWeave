@@ -598,6 +598,13 @@ public static class Program
             var localSnapshot, var semanticContext, var semanticContextPin, var localBinding])
             return CSharpHlsLocalRequestFactory.Bind(localIndex, localIndexPin, localSnapshot,
                 semanticContext, semanticContextPin, localBinding);
+        if (args is ["csharp-hls", "snapshot-local-capture", var usageManifest, var usageDigest, var usageOutput,
+            "--include-csc-job-usage"])
+            return CSharpHlsLocalRequestFactory.Create(usageManifest, usageDigest, usageOutput, includeCscUsage: true);
+        if (args is ["csharp-hls", "snapshot-local-capture", var usageSelectedManifest, var usageSelectedDigest, var usageSelectedOutput,
+            "--semantic-context", var usageContext, "--semantic-context-sha256", var usageContextPin, "--include-csc-job-usage"])
+            return CSharpHlsLocalRequestFactory.Create(usageSelectedManifest, usageSelectedDigest, usageSelectedOutput,
+                usageContext, usageContextPin, includeCscUsage: true);
         if (args is ["csharp-hls", "snapshot-local-capture", var selectedManifest, var selectedDigest, var selectedOutput,
             "--semantic-context", var selectedContext, "--semantic-context-sha256", var selectedContextPin])
             return CSharpHlsLocalRequestFactory.Create(selectedManifest, selectedDigest, selectedOutput, selectedContext, selectedContextPin);

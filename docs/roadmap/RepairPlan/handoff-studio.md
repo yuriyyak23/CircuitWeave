@@ -2884,3 +2884,67 @@ Studio 8f56f1e, Core 20d7a85, HB 0095275. Независимый review обна
 
 ### H1–H3 · review после исправления refusal
 Редактор Studio H1. HEAD Core 17602d7, Studio 9905d49, HB f129f69. Studio reader содержит локальный исправленный фильтр InvalidDataException/IOException/KeyNotFoundException, сборка зафиксирована предыдущим проходом. Независимый review соседних исключений подтвердил освобождение JSON и propagation cancellation, нового подтверждённого дефекта не выявлено. HB удерживает receipt, но DTO callback не передаёт receipt и execution observation. Host/ST09 proposal 8 MiB receipt / 4 MiB execution с independent length/SHA, invocation/attempt и исходным lifetime остаётся Proposed. Production source не изменялся в этом проходе. Runtime/build/tests/smoke/restore NotRun.
+
+### H1–H3 · bounded snapshot decoding · Studio H1
+
+Studio bdce2d8, Core dffaed3, HB f129f69. Studio owns Integration/StudioPackedTransitionCandidateV1Reader.cs. Snapshot input Base64 encoded lengths are checked against the declared bounded byte lengths before decoding, using the canonical Convert.ToBase64String producer profile. Cancellation is checked per row, around decoding and during 64 KiB owned-copy chunks. Hashing, JSON parsing and individual decode calls remain synchronous. No wire schema change.
+
+Integration Release --no-restore -m:1 -nr:false UseSharedCompilation=false, SDK 11.0.101 net11.0; graph Integration/Contracts/Model/Traces, matching assets, no external packages. Exit 0, 0 warnings/errors. DLL SHA256 7C11D4F6D28B0A3CC569EF1E8D690B4235FE1B33D47E373B76E910B82C82B07F. Scoped diff --check passed. Runtime/tests/smoke/restore NotRun.
+
+Host/ST09 request local-packed-host-admission-material-20261225-01 v1 remains Proposed. Please confirm separate raw receipt (8 MiB) and execution observation (proposed 4 MiB) with independent length/SHA for each, invocation/attempt/deadline and response/capture identity, source scope, callback lifetime and refusal semantics. Host owns independent live ExpectedContext and pins; raw receipt has no invocation/attempt. Do not promote historical archive pins to live authority. CandidateOnly unchanged.
+
+### H1 · bounded decode/hash cancellation · Studio
+
+Studio bdce2d8, Core dffaed3. StudioPackedTransitionCandidateV1Reader.cs now decodes canonical Base64 in 64 Ki-character blocks into the declared bounded output buffer and hashes snapshot bytes in 64 KiB blocks. Cancellation is observed between blocks. Independent source review confirmed padding, zero length, bounds and SHA concatenation for canonical producer inputs. Noncanonical whitespace spanning a block boundary may be rejected. JSON parsing and GetString remain synchronous; encoded text allocation is bounded by the overall request cap, not by the declared decoded length.
+
+Integration Release --no-restore -m:1 -nr:false UseSharedCompilation=false SDK 11.0.101 net11.0; graph Integration/Contracts/Model/Traces, matching assets and no external packages. Exit 0, 0 warnings/errors. DLL SHA256 90C280998E9631C5DDBC58EC8C3E7739C337E47027B7440EB0231D640B215225. Scoped diff --check passed. Runtime/tests/smoke/restore NotRun. Host/ST09 transport request remains Proposed as above.
+
+### H1 · whitespace compatibility and UTF-8 cancellation · Studio
+
+Studio bdce2d8, Core dffaed3, HB f129f69. Studio owns Integration/StudioPackedTransitionCandidateV1Reader.cs. Canonical producer uses Convert.ToBase64String without formatting. Reader now counts significant Base64 characters before allocating decoded output, accepts Convert ASCII whitespace across blocks, and checks cancellation during scanning/decoding and hashing. UTF-8 validation uses a stateful strict decoder with cancellation checks; JsonDocument.Parse and GetString remain synchronous. Parse disposes the document if cancellation is observed immediately after parsing. Capture row loops check cancellation. Independent source review found no confirmed boundary defect.
+
+Integration Release --no-restore -m:1 -nr:false UseSharedCompilation=false SDK 11.0.101 net11.0, graph Integration/Contracts/Model/Traces, matching assets, no external packages. Exit 0, 0 warnings/errors. DLL SHA256 08E882BDC37BF2E5F6717F4807A7E28FD10F5009DD92D9E0D55EAEB233CBC718. Scoped diff --check passed. Tests/smoke/restore/runtime NotRun.
+
+Host/ST09 local-packed-host-admission-material-20261225-01 v1 remains Proposed. Suggested callback input adds a paired immutable raw receipt and execution observation with separate byte lengths and SHA256 pins, original invocationId/attemptId, UTC deadline, response and capture manifest identities and declared source scope. Receipt <= 8 MiB, execution <= 4 MiB proposed. Host must issue independent pins and live ExpectedContext, retain ownership through callback and reject missing, expired or mismatched pairs before candidate decision. HB supplies bounded bytes while capture is live; Core verifies PID/image/response and ordered outputs against pinned evidence. ST09/Host must agree DTO, paths/roles, custody, refusal codes and lifetime before activation. Receipt has no invocation/attempt fields. Existing callback has no raw pair, no live independent context supplied. CandidateOnly unchanged.
+
+### H1 · deadline during bounded reader work · Studio
+
+Studio bdce2d8, Core dffaed3, HB f129f69. Independent source reviews confirmed Base64 whitespace/padding, UTF-8 boundaries and disposal. Reader now checks the existing UTC deadline together with cancellation during owned-copy chunks, raw hashing, UTF-8 validation, Base64 scanning/decoding and snapshot row processing. Expiry returns expected_context_invalid_or_expired; caller cancellation still propagates. JsonDocument.Parse and GetString remain synchronous and cannot be interrupted. Encoded string allocation is bounded by the overall request cap.
+
+Integration Release --no-restore -m:1 -nr:false UseSharedCompilation=false SDK 11.0.101 net11.0; graph Integration/Contracts/Model/Traces, matching assets, no external packages. Exit 0, 0 warnings/errors. DLL SHA256 78FC50DD6D8E67238E632A3BE0CB5934FDA5F7B07DF076FFAD2701BD42595394. Scoped diff --check passed. Tests/smoke/restore/runtime NotRun.
+
+Host/ST09 read-only recheck found no matching agreement for local-packed-host-admission-material-20261225-01 v1. Existing callback lacks raw pair. Proposed receipt 8 MiB / observation 4 MiB, independent lengths/SHA, invocation/attempt/deadline and response/capture identity, source scope, custody/refusal/lifetime remain for Host/ST09 confirmation. Host must issue live independent ExpectedContext; CandidateOnly unchanged.
+
+### H1 · producer/lifetime review · Studio
+
+Studio bdce2d8, Core dffaed3, HB f129f69. Independent source reviews confirmed Core/HB emit unformatted Convert.ToBase64String and UTF-8 JSON, compatible with the reader's whitespace handling and strict UTF-8 validation. JsonElements do not escape their document scopes; candidate contains scalar/string values. Reader now converts ObjectDisposedException during initial copy of caller-backed memory into raw_document_unavailable. This hardens a custom disposed MemoryManager case; no producer lifetime violation was observed. Callback side effects cannot be undone by subsequent revalidation.
+
+Integration Release --no-restore -m:1 -nr:false UseSharedCompilation=false SDK 11.0.101 net11.0, graph Integration/Contracts/Model/Traces, matching assets, no external packages. Exit 0, 0 warnings/errors. DLL SHA256 F8D6D89168C113224A91F59E8EEDF29F09D3908FF718BC0B142640A7BC1A568F. Scoped diff --check passed. Tests/smoke/restore/runtime NotRun.
+
+Host/ST09 recheck found no matching agreement. Existing DeliverPackedCandidateForHost decision receives only the candidate. local-packed-host-admission-material-20261225-01 v1 remains Proposed with independent live context/pins and raw pair lifetime/roles/refusal outstanding. CandidateOnly unchanged.
+
+### H1 · raw symbol hash and property comparisons · Studio
+
+Studio bdce2d8, Core dffaed3, HB f129f69. Studio reader hashes the exact symbol object slice from the original strict UTF-8 snapshot in bounded blocks, avoiding GetRawText plus UTF-8 re-encoding allocations. Field validation uses JsonProperty.NameEquals without allocating property names. Independent source review confirmed token offsets, escaping and duplicate/missing-field behavior. Utf8JsonReader.Read/Skip, JsonDocument.Parse and GetString remain synchronous; a single large token can delay cancellation and deadline observation. Text and Base64 string extraction allocations remain bounded by the containing document cap.
+
+Integration Release --no-restore -m:1 -nr:false UseSharedCompilation=false SDK 11.0.101 net11.0; graph Integration/Contracts/Model/Traces, matching assets, no external packages. Exit 0, 0 warnings/errors. DLL SHA256 E569514C7EEE11377F508FF20217E331342D407A455F0C774BD6D141E9444E47. Scoped diff --check passed. Tests/smoke/restore/runtime NotRun.
+
+Host/ST09 review found no new agreement for local-packed-host-admission-material-20261225-01 v1. Existing callback receives candidate only. Independent live ExpectedContext, original invocation/attempt/deadline and paired raw receipt/observation pins, scope and lifetime remain outstanding. Proposed caps 8 MiB / 4 MiB. CandidateOnly unchanged.
+
+### H1 · synchronous JSON limits · review
+
+Read-only review at Studio bdce2d8 / Core dffaed3. GetString allocates before per-row length validation; the containing snapshot cap bounds this allocation. JsonDocument.Parse and Utf8JsonReader.Read/Skip cannot be interrupted mid-token. A bounded extraction implementation would need raw token offsets and Utf8JsonReader.CopyString with escape-aware whitespace handling; it is not implemented in this pass. No new build or runtime evidence.
+
+Host/ST09 raw-pair DTO remains Proposed. Host owns live ExpectedContext and independent length/SHA pins for receipt and observation, invocation/attempt/deadline and response/capture identity. ST09 must agree custody, roles, lifetime and refusal. Proposed caps 8 MiB / 4 MiB. CandidateOnly unchanged.
+
+### P/ST · binding and receipts · read-only recheck
+
+Studio bdce2d8, Core dffaed3, HB f129f69. Independent source reviews found no confirmed local refusal/receipt defect. preflight-refusal/v1 remains diagnostic PolicyRefused without independent request SHA and attempt binding. Host must supply live ExpectedContext with request/selection/invocation/attempt and deadline. ST05 Actual8080/Core simulation producer and ST06 independent verifier must supply distinct immutable receipts for the same attempt, with independently pinned inputs, RTL, ROM, stimulus, trace, tool and verdict as applicable. Producer and verifier assignments and transport remain unconfirmed. ST07 AUD/physical and Host must agree ordered bounded transport, descriptor SHA and aggregate budget. DEF 5,120,232 bytes exceeds capture 1,048,576 and DEF 524,288 limits. No writer activation or new runtime evidence. No production edits or builds in this recheck. Tests, smoke, restore and runtime NotRun.
+### H1 · bounded Base64 extraction
+Studio reader indexes raw JSON token slices and decodes escaped ASCII Base64 without GetString, retaining whitespace and v2/v3 profiles. Independent source review found no defect. Release --no-restore graph Integration/Contracts/Model/Traces, net11.0 matching assets, UseSharedCompilation=false: exit 0, 0 warnings/errors. DLL SHA256 D3415E5461507273BF9F8261E6E0238CBF1AEB35133B7F7722AAC072B37B99CC. Single JSON token scanning remains synchronous. Runtime/tests/smoke/restore NotRun. Host/ST09 raw-pair DTO and independent live pins remain Proposed.
+
+### P/ST · Host and producer input recheck
+
+Studio bdce2d8 / Core dffaed3. Independent read-only reviews of current handoffs and contracts found no new Host attempt binding or ST05/06 immutable receipts. Existing preflight-refusal/v1 remains diagnostic PolicyRefused. Host owns independently supplied live request/selection/invocation/attempt/deadline context. ST05 Core simulation provider (IExternalSimulationProvider / ToolBridgeSimulationTransport) needs a bounded immutable manifest and raw input/output pins. ST06 IndependentVerificationRunner needs a distinct verifier receipt with independently sourced reference/candidate RTL, assumptions, inputs, toolchain and verdict. Actual external producer/verifier assignments and same-attempt transport remain unconfirmed. No production changes, build or runtime in this recheck. Existing reader edits preserved. Tests, smoke and restore NotRun.
+### H1 · long token cancellation boundary
+Read-only source review: JsonDocument.Parse and Utf8JsonReader.Read/Skip have no cancellation hook within a token. A lexical pre-scan cannot bound subsequent DOM parsing. Hard latency requires a segmented parser and replacement of DOM consumers, preserving duplicate checks, UTF-8/escape validation and exact raw symbol bytes. No parser replacement or build in this pass. Existing bounded Base64 decode remains in place. Host/ST09 raw-pair DTO remains Proposed. Tests/smoke/restore/runtime NotRun.
