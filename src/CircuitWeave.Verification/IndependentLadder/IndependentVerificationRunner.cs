@@ -111,6 +111,7 @@ public sealed class IndependentVerificationRunner(
 
         VerificationLadderResult Finish()
         {
+            ct.ThrowIfCancellationRequested();
             foreach (VerificationStage stage in All)
                 if (!outcomes.ContainsKey(stage))
                     Put(stage, required.Contains(stage) ? VerificationDisposition.Blocked :
@@ -138,6 +139,7 @@ public sealed class IndependentVerificationRunner(
                 ? VerificationDisposition.Failed
                 : mandatory.Any(e => e.Disposition != VerificationDisposition.Passed)
                     ? VerificationDisposition.Blocked : VerificationDisposition.Passed;
+            ct.ThrowIfCancellationRequested();
             return new VerificationLadderResult(binding.BindingId, status, sorted,
                 ImmutableVerificationEvidence.Freeze(diagnostics))
             {

@@ -167,11 +167,15 @@ public static class RamStructuralComparison
     /// <summary>Rank feasible, non-dominated physical implementations in the caller's
     /// objective order. Equal costs use the canonical selection name as a stable tie break.</summary>
     public static ImmutableArray<RamStructuralRow> Rank(RamExplorationReport report,
-        ImmutableArray<string> priorities)
+        ImmutableArray<string> priorities) => Rank(report, priorities, CancellationToken.None);
+
+    public static ImmutableArray<RamStructuralRow> Rank(RamExplorationReport report,
+        ImmutableArray<string> priorities, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(report);
+        token.ThrowIfCancellationRequested();
         Dictionary<string, int> columns = ValidatePriorities(priorities);
-        return RankValidated(report, priorities, columns);
+        return RankValidated(report, priorities, columns, token);
     }
 
     internal static Dictionary<string, int> ValidatePriorities(ImmutableArray<string> priorities)
@@ -188,7 +192,7 @@ public static class RamStructuralComparison
     }
 
     private static ImmutableArray<RamStructuralRow> RankValidated(RamExplorationReport report,
-        ImmutableArray<string> priorities, Dictionary<string, int> columns)
+        ImmutableArray<string> priorities, Dictionary<string, int> columns, CancellationToken token)
     {
         ImmutableArray<RamStructuralRow> rows = report.StructuralRows;
         if (rows.IsDefault || report.Variants.IsDefault || report.Infeasible.IsDefault ||
@@ -241,7 +245,7 @@ public static class RamStructuralComparison
             throw new InvalidDataException("Missing RAM outcome.");
         CheckOrder(rows.Select(row => row.Selection));
         CheckOrder(report.Infeasible.Select(item => item.Selection));
-        RamStructuralPareto actual = ValidateRankedRows(rows);
+        RamStructuralPareto actual = ValidateRankedRows(rows, token);
         if (report.Pareto is not { } claimed || claimed.Objectives.IsDefault || claimed.Selections.IsDefault ||
             claimed.Direction != actual.Direction || !claimed.Objectives.SequenceEqual(actual.Objectives) ||
             !claimed.Selections.SequenceEqual(actual.Selections))
@@ -260,11 +264,12 @@ public static class RamStructuralComparison
                 row.DeclaredInitiationIntervalCeilingEnabledEdges != row.Timing.MaximumEnabledEdges)
                 throw new InvalidDataException("Structural row differs from the selected physical variant.");
 
+        token.ThrowIfCancellationRequested();
         return OrderFront(rows, priorities, columns, front);
     }
 
     private static RamStructuralPareto ValidateRankedRows(ImmutableArray<RamStructuralRow> rows,
-        CancellationToken token = default)
+        CancellationToken token)
     {
         RamStructuralPareto actual = Pareto(rows, token);
         // Every row participates in dominance, even when it loses the tie break.

@@ -422,7 +422,7 @@ public sealed partial class HardwareCompiler
         RamSynthesisResult search = await SynthesizeRamAsync(input, store, intent, birCheckpoint, token).ConfigureAwait(false);
         if (search.Status != RamSynthesisStatus.Feasible) return (search, null, null);
         RamExplorationReport report = search.Report ?? throw new InvalidDataException("Feasible search omitted its physical rows.");
-        RamStructuralRow winner = RamStructuralComparison.Rank(report, priorities).First();
+        RamStructuralRow winner = RamStructuralComparison.Rank(report, priorities, token).First();
         RamVariantCheckpoint selected = report.Variants.Single(row => row.Selection == winner.Selection);
         try
         {
