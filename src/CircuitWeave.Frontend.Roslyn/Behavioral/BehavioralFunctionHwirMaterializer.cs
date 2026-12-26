@@ -36,7 +36,13 @@ internal sealed record BehavioralFunctionHwirMaterializationOptions(
     HwSourceOrigin SourceOrigin,
     HwToolchainIdentity Toolchain,
     IReadOnlyList<HwEvidenceReference> Evidence,
-    Func<BehavioralOrigin, HwSourceOrigin>? ResolveOrigin = null);
+    Func<BehavioralOrigin, HwSourceOrigin>? ResolveOrigin = null)
+{
+    // Shared constants retain the first source origin in deterministic instruction order.
+    public bool InternConstants { get; init; }
+    public bool SharePureOperations { get; init; }
+    public bool SimplifyPredicates { get; init; }
+}
 
 internal sealed record BehavioralFunctionHwirMaterializationResult(
     HwDesign? Design,
@@ -87,8 +93,62 @@ internal static class BehavioralFunctionHwirMaterializer
             reservedNodeIds.Add(instruction.Result);
         foreach (BehavioralHwirOutputBinding binding in options.OrderedOutputs)
             reservedNodeIds.Add(binding.DriveNodeId);
+        Dictionary<(HwBitVectorType Type, string Bits), string>? constants =
+            options.InternConstants ? new() : null;
+        Dictionary<(string Opcode, HwBitVectorType Type, HwOverflowMode Overflow,
+            HwFaultSemantics Faults, string Operands), string>? expressions =
+            options.SharePureOperations ? new() : null;
+        Dictionary<string, string>? knownBits = options.SimplifyPredicates ? new(StringComparer.Ordinal) : null;
         foreach (BehavioralInstruction instruction in body.Instructions)
+        {
+            if (constants is not null && instruction.Opcode == BehavioralOpcode.Constant)
+            {
+                HwBitVectorType type = ToHwirType(instruction.Type);
+                BigInteger modulus = BigInteger.One << type.Width;
+                BigInteger bits = ((instruction.ConstantBits!.Value % modulus) + modulus) % modulus;
+                var key = (type, ToBitPattern(bits, type.Width));
+                if (constants.TryGetValue(key, out string? existing))
+                {
+                    signalByValue.Add(instruction.Result, existing);
+                    typeByValue.Add(instruction.Result, instruction.Type);
+                    continue;
+                }
+                constants.Add(key, instruction.Result);
+            }
+            int before = nodes.Count;
             EmitInstruction(instruction, options, nodes, signalByValue, typeByValue, reservedNodeIds);
+            if (knownBits is not null && nodes.Count == before + 1)
+            {
+                if (nodes[before] is HwConstantNode { Type.Width: 1 } constant)
+                    knownBits[constant.Id] = constant.BitPattern;
+                else if (nodes[before] is HwOperationNode { Opcode: "mux", Faults: HwFaultSemantics.None,
+                    ResultType.FourState: false, Operands: [var condition, var yes, var no] } &&
+                    (yes == no || knownBits.ContainsKey(condition)))
+                {
+                    string selected = yes == no ? yes : knownBits[condition] == "1" ? yes : no;
+                    nodes.RemoveAt(before);
+                    signalByValue[instruction.Result] = selected;
+                    continue;
+                }
+            }
+            // Only single-node, wrapping, fault-free bit-vector operations can be shared.
+            // Multi-node conversions and other node kinds keep their original identities.
+            if (expressions is not null && nodes.Count == before + 1 &&
+                nodes[before] is HwOperationNode { Overflow: HwOverflowMode.Wrap,
+                    Faults: HwFaultSemantics.None, ResultType.FourState: false } operation &&
+                operation.Opcode is "add" or "sub" or "mul" or "and" or "or" or "xor" or "not" or
+                    "eq" or "lt_signed" or "lt_unsigned" or "bitcast" or "trunc" or "zext" or "sext" or "mux")
+            {
+                var key = (operation.Opcode, operation.ResultType, operation.Overflow, operation.Faults,
+                    string.Join('\u001f', operation.Operands));
+                if (expressions.TryGetValue(key, out string? existing))
+                {
+                    nodes.RemoveAt(before);
+                    signalByValue[instruction.Result] = existing;
+                }
+                else expressions.Add(key, operation.Id);
+            }
+        }
 
         foreach (BehavioralHwirOutputBinding binding in options.OrderedOutputs)
         {

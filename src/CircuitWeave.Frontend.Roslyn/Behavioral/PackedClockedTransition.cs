@@ -17,7 +17,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
         HwSequentialClockIntent clock, HwToolchainIdentity toolchain, string repository, string commit,
         out IReadOnlyList<ClockedStateWriteV1> writes, CancellationToken cancellationToken = default,
         IReadOnlyDictionary<string, HwPackedRegisterControl>? registerControls = null, string? returnPort = null,
-        string? expectedReturnType = null)
+        string? expectedReturnType = null, bool optimizePureExpressions = false, bool simplifyPredicates = false)
     {
         writes = [];
         static HwValidationResult Refuse(string reason, string? path = null, int? start = null, int? length = null) =>
@@ -285,7 +285,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 new(clock.ModuleId, clock.ModuleId, semanticId, orderedPorts, outputs, new(0, 1),
                     HwOverflowMode.Wrap, HwFaultSemantics.None, meanings, origin,
                     toolchain with { HardwareLanguageProfile = "hwp-scalar-v1" }, [],
-                    ResolveOrigin: ResolveOrigin));
+                    ResolveOrigin: ResolveOrigin) { InternConstants = optimizePureExpressions,
+                        SharePureOperations = optimizePureExpressions, SimplifyPredicates = simplifyPredicates });
             if (materialized.Design is not { Modules: [var combinational] })
                 return Refuse("Packed transition materialization refused: " + materialized.Refusal);
 

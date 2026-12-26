@@ -1322,3 +1322,6 @@ Oracle provenance, signed authority SnapshotMatches и ToolBridge vector reader 
 
 ### SEM · oracle source immutable bytes · редактор SEM
 Oracle provenance читает source один раз через bounded ReadBytes и вычисляет SHA256 и git blob из тех же bytes. Сверка oracle source SHA и остальных authority gates сохранена. Verification Release --no-restore после preflight 6 проектов/assets net11.0 RID unset UseSharedCompilation=false прошёл 0/460. DLL SHA256 4121E0CACA007CDD8D85A543F197F45E2CB4A4A342CEB4D6AB7D1C87B1AB20A9. Runtime/tests/smoke/restore NotRun. RAM graph/provenance и binding/gates остаются входами SEM producer и verifier owner.
+
+### V1 · inventory entry types
+Редактор V1. Inventory классифицирует Directory, File и ReparsePoint без перехода по записи, referenced статус доступен только directory с именем из pinned manifest. Ошибки перечисления дают refusal до вывода, после сериализации проверяется cancellation. Marker остаётся File/Unknown. Снимок не атомарен и не является authority на deletion. CLI Release --no-restore после preflight graph/flags/assets exit 0, 0 ошибок, 3081 предупреждение. Логи inventory-review-preflight.log и inventory-review-build.log в TempEnv/Repair26/variants рабочего корня. Runtime/tests/smoke/restore NotRun.

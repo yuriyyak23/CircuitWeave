@@ -191,7 +191,7 @@ public sealed partial class CSharpHlsCompileService
             return new(CompilerOutcome.Refused, "Missing option value.", true);
         if (optional.Keys.Any(key => key is not ("--ram-cooperative-stop-file" or "--ram-candidate-pin-format" or "--expected-manifest-sha256" or "--require-missing-manifest" or "--ram-prefix-budget-ms" or "--writeback-hwir-sha256" or "--studio-graph-format" or "--fixed-binding-format" or "--root-sandbox-request" or "--root-sandbox-request-sha256" or "--generator-attestation-public-key" or "--generator-attestation-public-key-sha256" or
                     "--generator-attestation-key-id" or "--generator-request-pins" or "--generator-request-pins-sha256" or "--producer-image-sha256" or "--producer-source-snapshot-sha256" or "--writeback-memory-mapping-sha256" or
-                    "--capture-receipt" or "--capture-receipt-sha256" or "--packed-state" or "--packed-state-sha256" or "--schedule" or "--schedule-sha256" or "--clocked-rtl" or "--prototype-rtl-profile" or "--prototype-rtl-profile-sha256" or "--prototype-rtl-run-id" or "--memory-bir-format" or "--writeback-certificate-sha256" or
+                    "--capture-receipt" or "--capture-receipt-sha256" or "--packed-state" or "--packed-state-sha256" or "--packed-optimization" or "--schedule" or "--schedule-sha256" or "--clocked-rtl" or "--prototype-rtl-profile" or "--prototype-rtl-profile-sha256" or "--prototype-rtl-run-id" or "--memory-bir-format" or "--writeback-certificate-sha256" or
                     "--bridge-workspace" or "--bridge-key-file" or "--bridge-retention-manifest" or "--bridge-retention-sha256" or "--bridge-collect" or "--stage-store" or "--resume-stage" or "--schedule-store" or "--resume-schedule" or "--compare-forwarding" or "--snapshot-input" or "--stop-after" or "--result-format" or "--source-display-root" or "--schedule-circt" or "--validation-mode" or "--run-policy-session" or "--run-policy-result" or "--run-policy-session-sha256" or "--temporal-unit" or "--architecture" or "--architecture-unit" or "--ram-operator-budget" or "--ram-max-edges" or "--ram-max-ii" or "--ram-priorities" or "--temporal-max-edges" or "--ranked-report" or "--ranked-report-sha256" or "--resume-compatible" or "--run-policy-format" or "--elastic-stages" or "--elastic-module" or "--resume-elastic" or "--bridge-ledger-sha256")))
             return new(CompilerOutcome.Refused, null, true);
         try
@@ -760,6 +760,10 @@ public sealed partial class CSharpHlsCompileService
             if (retainedStages is not null && optional.ContainsKey("--bridge-collect"))
                 checkpointStore!.CollectRetainedCopies(retainedStages.WithRetained, _token);
 
+            if (optional.TryGetValue("--packed-optimization", out string? packedOptimization) &&
+                (packedOptimization is not ("baseline" or "intern-cse" or "intern-cse-pred") || parsed.PackedTransition is null ||
+                 format != "compilation-v1" || borrowed is not null || hasAnyPolicyOption))
+                throw new InvalidDataException("Packed optimization requires a standalone direct packed compilation and a supported profile.");
             using BoundedManagedWorkScheduler managedWork = new BoundedManagedWorkScheduler(1);
             BoundedRoslynHardwareFrontend frontend = new BoundedRoslynHardwareFrontend(parsed.Inputs);
             HardwareCompiler domain = new HardwareCompiler(requestSha256, parsed.SnapshotDigest!, frontend, managedWork,
@@ -1113,7 +1117,9 @@ public sealed partial class CSharpHlsCompileService
                     direct.Selection, direct.OutputPorts, direct.SemanticId, clock, toolchain,
                     request.SourceIdentity.Repository, request.SourceIdentity.Commit, out IReadOnlyList<ClockedStateWriteV1>? directWrites, _token,
                     registerControls: direct.RegisterControls, returnPort: direct.ReturnPort,
-                    expectedReturnType: request.Root.ReturnType);
+                    expectedReturnType: request.Root.ReturnType,
+                    optimizePureExpressions: packedOptimization is "intern-cse" or "intern-cse-pred",
+                    simplifyPredicates: packedOptimization == "intern-cse-pred");
                 return await CompleteTransitionAsync(domain, validation, null, directWrites, request, parsed, requestSha256,
                     producerImageSha256, producerSourceSnapshotSha256, inputSpec.Workspace, emit, captureSupplements, unifiedResult).ConfigureAwait(false);
             }
