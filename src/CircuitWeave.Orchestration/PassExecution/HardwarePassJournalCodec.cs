@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Collections.ObjectModel;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -38,7 +39,7 @@ public static class HardwarePassJournalCodec
         IReadOnlyList<HardwareModulePassExecutionRecord> entries)
     {
         ArgumentNullException.ThrowIfNull(entries);
-        HardwareModulePassExecutionRecord[] frozen = entries.ToArray();
+        IReadOnlyList<HardwareModulePassExecutionRecord> frozen = Freeze(entries);
         HardwarePassExecutionJournal candidate = new HardwarePassExecutionJournal(Schema,
             originalDesignDigest, postDesignDigest, frozen, "");
         Validate(candidate, checkHash: false);
@@ -51,11 +52,43 @@ public static class HardwarePassJournalCodec
     {
         // Use the same captured bytes for both hashing and return; never
         // reserialize mutable caller data after having checked another copy.
-        Validate(journal, checkHash: false);
-        byte[] bytes = BodyBytes(journal);
+        ArgumentNullException.ThrowIfNull(journal);
+        HardwarePassExecutionJournal snapshot = journal with { Entries = Freeze(journal.Entries) };
+        Validate(snapshot, checkHash: false);
+        byte[] bytes = BodyBytes(snapshot);
         if (!Sha(journal.Sha256) || Hash(bytes) != journal.Sha256)
             throw Refuse("Journal SHA-256 is absent or differs from its canonical bytes.");
         return bytes;
+    }
+
+    // Capture bounded collections once. Records and strings are immutable,
+    // while caller-provided list and dictionary implementations need not be.
+    private static IReadOnlyList<HardwareModulePassExecutionRecord> Freeze(
+        IReadOnlyList<HardwareModulePassExecutionRecord> entries)
+    {
+        if (entries is null) throw Refuse("Missing journal entries.");
+        List<HardwareModulePassExecutionRecord> result = [];
+        foreach (HardwareModulePassExecutionRecord entry in entries)
+        {
+            if (result.Count >= MaxEntries || entry?.ChildCanonicalDigests is null)
+                throw Refuse("Journal entries exceed bounds or lack child digests.");
+            SortedDictionary<string, string> children = new(StringComparer.Ordinal);
+            string? previous = null;
+            foreach (KeyValuePair<string, string> child in entry.ChildCanonicalDigests)
+            {
+                if (children.Count >= 128 || string.IsNullOrWhiteSpace(child.Key) ||
+                    child.Key.Length > 256 || !Sha(child.Value) ||
+                    previous is not null && StringComparer.Ordinal.Compare(previous, child.Key) >= 0)
+                    throw Refuse("Child canonical digests are invalid or out of order.");
+                children.Add(child.Key, child.Value);
+                previous = child.Key;
+            }
+            if (entry.ExactOptions is null || entry.ExactOptions.Length > MaxExactOptionsBytes)
+                throw Refuse("Exact options exceed the allowed bound.");
+            result.Add(entry with { ChildCanonicalDigests =
+                new ReadOnlyDictionary<string, string>(children) });
+        }
+        return result.AsReadOnly();
     }
 
     /// <summary>
@@ -155,16 +188,39 @@ public static class HardwarePassJournalCodec
     {
         // Preserve the field order/casing of CW-INT-07's original journal v1:
         // the content digest is NOT embedded in its own content.
-        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(new
+        using BoundedJournalStream stream = new();
+        JsonSerializer.Serialize(stream, new
         {
             schemaVersion = journal.SchemaVersion,
             originalDesignCanonicalDigest = journal.OriginalDesignCanonicalDigest,
             postDesignCanonicalDigest = journal.PostDesignCanonicalDigest,
             entries = journal.Entries
         });
-        if (bytes.Length > MaxJournalBytes)
-            throw Refuse("Journal serialization exceeds the 16 MiB bound.");
-        return bytes;
+        return stream.ToArray();
+    }
+
+    private sealed class BoundedJournalStream : MemoryStream
+    {
+        private void Check(int count)
+        {
+            if (count < 0 || Position > MaxJournalBytes - count)
+                throw Refuse("Journal serialization exceeds the 16 MiB bound.");
+        }
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            Check(count);
+            base.Write(buffer, offset, count);
+        }
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            Check(buffer.Length);
+            base.Write(buffer);
+        }
+        public override void WriteByte(byte value)
+        {
+            Check(1);
+            base.WriteByte(value);
+        }
     }
 
     private static void Validate(HardwarePassExecutionJournal? journal, bool checkHash)

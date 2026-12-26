@@ -284,7 +284,20 @@ public sealed class HardwareCompilationCoordinator(
                     return s.Refuse(current, OrchestrationDiagnosticCodes.OptimizationRefused,
                         "Post-pass HWIR failed independent semantic revalidation and canonical hashing.");
                 cancellationToken.ThrowIfCancellationRequested();
-                s.PassJournal = run.Journal;
+                // Retain a codec-owned copy before downstream backend callbacks.
+                // The executor's record collections can otherwise be mutable.
+                HardwarePassExecutionJournal frozenJournal = HardwarePassJournalCodec.Deserialize(
+                    HardwarePassJournalCodec.Serialize(run.Journal));
+                HardwarePassJournalCodec.RequireOriginal(frozenJournal, inputSnapshot.CopyCanonicalBytes());
+                HardwarePassJournalCodec.RequireCandidate(frozenJournal, post.Validated.Design);
+                byte[] postBytes = canonicalizer.Serialize(post.Validated with
+                {
+                    Design = post.Validated.Design with { Evidence = [] },
+                    CanonicalDigest = frozenJournal.PostDesignCanonicalDigest
+                });
+                inputSnapshot = new HardwarePassJournalInputSnapshot(inputSnapshot.CopyCanonicalBytes(),
+                    postBytes, HardwarePassJournalCodec.Serialize(frozenJournal));
+                s.PassJournal = frozenJournal;
                 s.PassJournalInputSnapshot = inputSnapshot;
                 emissionDesign = post.Validated;
                 s.Design = emissionDesign;
@@ -315,7 +328,7 @@ public sealed class HardwareCompilationCoordinator(
                     s.ExternalCandidates = observed.Candidates.ToArray();
                 }
                 s.Complete(current,
-                    HardwarePassJournalCodec.CompletedStageMessage(run.Journal));
+                    HardwarePassJournalCodec.CompletedStageMessage(frozenJournal));
             }
 
             current = CompilationStage.RtlEmission;

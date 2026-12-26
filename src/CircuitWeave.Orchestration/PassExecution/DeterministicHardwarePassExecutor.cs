@@ -164,11 +164,16 @@ public sealed class DeterministicHardwarePassExecutor
             HardwarePassDefinition[] definitions = runPasses.Select(p => p.Definition).ToArray();
             string[] beforePlanning = frozenModules.Select(Snapshot).ToArray();
             HardwarePassPlan reference = new DeterministicHardwarePassPlanner().Build(frozenInput, definitions);
-            plan = _planner is DeterministicHardwarePassPlanner ? reference :
+            // Execute only the independently built plan. An injected planner may
+            // retain writable collections after returning its comparison result.
+            HardwarePassPlan supplied = _planner is DeterministicHardwarePassPlanner ? reference :
                 _planner.Build(frozenInput, definitions);
-            if (!EquivalentPlan(reference, plan))
+            if (!EquivalentPlan(reference, supplied))
                 throw Refuse("P09E002",
                     "Injected pass planner does not match canonical module waves.");
+            plan = new HardwarePassPlan(Array.AsReadOnly(reference.Waves.Select(w =>
+                new HardwarePassWave(w.PassId, w.Wave, Array.AsReadOnly(w.ModuleIds.ToArray())))
+                .ToArray()), Array.AsReadOnly(reference.ModuleIds.ToArray()));
             if (frozenModules.Where((module, index) =>
                     Snapshot(module) != beforePlanning[index]).Any())
                 throw Refuse("P09E002",
@@ -319,6 +324,19 @@ public sealed class DeterministicHardwarePassExecutor
                 }).ToList();
             }
             cancellationToken.ThrowIfCancellationRequested();
+            string[] expectedIds = wave.ModuleIds.ToArray();
+            if (stagedRecords.Count != expectedIds.Length ||
+                !stagedRecords.Select(r => r.ModuleId).Order(StringComparer.Ordinal)
+                    .SequenceEqual(expectedIds.Order(StringComparer.Ordinal), StringComparer.Ordinal) ||
+                stagedRecords.Any(r => r.PassId != wave.PassId || r.Wave != wave.Wave ||
+                    r.PlanOrdinal != planOrdinal || r.Mode != pass.Definition.Mode ||
+                    r.Effects != pass.Effects || r.PassVersion != pass.Version ||
+                    r.ProfileId != pass.ProfileId || r.ExactOptions != pass.ExactOptions ||
+                    r.OptionsSha256 != pass.OptionsSha256))
+            {
+                if (canonicalizer is not null)
+                    throw Refuse("P09E012", "Completed journal wave differs from the canonical pass plan.");
+            }
             current = next;
             deferredCache.AddRange(stagedCache);
             records.AddRange(stagedRecords.OrderBy(r => r.ModuleId, StringComparer.Ordinal));
@@ -335,6 +353,21 @@ public sealed class DeterministicHardwarePassExecutor
         {
             try
             {
+                int position = 0;
+                for (int ordinal = 0; ordinal < plan.Waves.Count; ordinal++)
+                {
+                    HardwarePassWave wave = plan.Waves[ordinal];
+                    foreach (string moduleId in wave.ModuleIds)
+                    {
+                        if (position >= records.Count || records[position] is not { } entry ||
+                            entry.PlanOrdinal != ordinal || entry.PassId != wave.PassId ||
+                            entry.Wave != wave.Wave || entry.ModuleId != moduleId)
+                            throw Refuse("P09E012", "Journal does not match the complete canonical pass plan.");
+                        position++;
+                    }
+                }
+                if (position != records.Count)
+                    throw Refuse("P09E012", "Journal contains unexpected pass records.");
                 string post = canonicalizer.ComputeSha256(candidate);
                 journal = HardwarePassJournalCodec.Seal(originalDesignDigest!, post,
                     records.ToArray());

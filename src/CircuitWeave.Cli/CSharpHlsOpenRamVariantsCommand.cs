@@ -13,9 +13,10 @@ internal static class CSharpHlsOpenRamVariantsCommand
 {
     internal static int Run(string[] args, bool compare = false)
     {
-        if (args is not [_, _, "--manifest", var path, "--manifest-sha256", var pin] || !Digest(pin))
+        if (args is not [_, _, "--manifest", var path, "--manifest-sha256", var pin, .. var tail] ||
+            !Digest(pin) || tail is not ([] or ["--archive-origin", _]))
         {
-            Console.Error.WriteLine($"Usage: csharp-hls {(compare ? "compare" : "open")}-ram-variants --manifest <path> --manifest-sha256 <sha256>");
+            Console.Error.WriteLine($"Usage: csharp-hls {(compare ? "compare" : "open")}-ram-variants --manifest <path> --manifest-sha256 <sha256> [--archive-origin <original-absolute-directory>]");
             return 2;
         }
 
@@ -35,7 +36,14 @@ internal static class CSharpHlsOpenRamVariantsCommand
             byte[] manifest = ReadPinned(path, pin, 8 * 1024 * 1024, token);
             using JsonDocument document = Parse(manifest);
             JsonElement set = document.RootElement;
-            (string? request, string? snapshot, string? bir, string? checkpoint, List<ComparisonRow>? comparisons) = Validate(workspace, set, compare, token);
+            string? archiveOrigin = null;
+            if (tail is [_, var origin])
+            {
+                Require(Path.IsPathFullyQualified(origin));
+                archiveOrigin = Path.TrimEndingDirectorySeparator(Path.GetFullPath(origin));
+            }
+            (string? request, string? snapshot, string? bir, string? checkpoint, List<ComparisonRow>? comparisons) =
+                Validate(workspace, set, compare, token, archiveOrigin);
             token.ThrowIfCancellationRequested();
             if (compare)
             {
@@ -83,9 +91,10 @@ internal static class CSharpHlsOpenRamVariantsCommand
     }
 
     private static (string Request, string Snapshot, string Bir, string Checkpoint, List<ComparisonRow> Rows)
-        Validate(string workspace, JsonElement set, bool compare, CancellationToken token)
+        Validate(string workspace, JsonElement set, bool compare, CancellationToken token, string? archiveOrigin = null)
     {
         bool current = Text(set, "schema") == CurrentSchema;
+        Require(archiveOrigin is null || current);
         bool explicitList = Text(set, "schema") == "circuitweave.ram-variant-set/v4";
         bool singleCapacity = Text(set, "schema") == "circuitweave.ram-variant-set/v3";
         bool fixedCapacity = Text(set, "schema") == "circuitweave.ram-variant-set/v2";
@@ -94,7 +103,9 @@ internal static class CSharpHlsOpenRamVariantsCommand
         string request = Pin(set, "requestSha256"), snapshot = Pin(set, "snapshotSha256");
         Guid invocation = set.GetProperty("invocation").GetGuid();
         if (current) Require(invocation != Guid.Empty);
-        string generation = Path.Combine(workspace, $"ram-set-{invocation:N}");
+        string generationName = $"ram-set-{invocation:N}";
+        string generation = Path.Combine(workspace, generationName);
+        string recordedGeneration = Path.Combine(archiveOrigin ?? workspace, generationName);
         JsonElement variants = set.GetProperty("variants");
         JsonElement publications = set.GetProperty("publications");
         RamCapacitySearch? search = current && set.GetProperty("capacitySearch") is { ValueKind: not JsonValueKind.Null } range
@@ -142,9 +153,12 @@ internal static class CSharpHlsOpenRamVariantsCommand
             string architecture = Pin(variant, "architectureCheckpointSha256"), physical = Pin(variant, "hwirCheckpointSha256");
             Require(stagePins.Add(architecture) && stagePins.Add(physical) &&
                 architecture != checkpoint && physical != checkpoint);
-            string folder = Path.Combine(generation, selection.Replace(',', '-'));
+            string variantDirectory = selection.Replace(',', '-');
+            string folder = Path.Combine(generation, variantDirectory);
             string childPath = Path.Combine(folder, "studio.project.json");
-            Require(Text(publication, "publication") == childPath);
+            // The original root validates the recorded path. All reads use the local archive.
+            Require(Text(publication, "publication") ==
+                Path.Combine(recordedGeneration, variantDirectory, "studio.project.json"));
             if (current)
                 Require(Text(publication, "schema") == CSharpHlsCompilationResult.SchemaV1 &&
                     Text(publication, "status") == "CandidateOnly" && Text(publication, "publicationStatus") == "CandidateOnly" &&

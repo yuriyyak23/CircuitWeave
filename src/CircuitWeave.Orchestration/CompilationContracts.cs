@@ -106,15 +106,26 @@ public sealed record HardwareCandidateResearchResult(
 public sealed class HardwarePassJournalInputSnapshot
 {
     private readonly byte[] _canonicalBytes;
+    private readonly byte[]? _postBytes;
+    private readonly byte[]? _journalBytes;
 
-    internal HardwarePassJournalInputSnapshot(ReadOnlySpan<byte> canonicalBytes)
+    internal HardwarePassJournalInputSnapshot(ReadOnlySpan<byte> canonicalBytes,
+        ReadOnlySpan<byte> postBytes = default, ReadOnlySpan<byte> journalBytes = default)
     {
         if (canonicalBytes.IsEmpty)
             throw new ArgumentException("Canonical input bytes are required.", nameof(canonicalBytes));
         _canonicalBytes = canonicalBytes.ToArray();
+        _postBytes = postBytes.IsEmpty ? null : postBytes.ToArray();
+        _journalBytes = journalBytes.IsEmpty ? null : journalBytes.ToArray();
     }
 
     public byte[] CopyCanonicalBytes() => (byte[])_canonicalBytes.Clone();
+    public byte[] CopyPostCanonicalBytes() => _postBytes is null
+        ? throw new InvalidOperationException("Post HWIR has not been captured.")
+        : (byte[])_postBytes.Clone();
+    public byte[] CopyJournalBytes() => _journalBytes is null
+        ? throw new InvalidOperationException("Journal has not been captured.")
+        : (byte[])_journalBytes.Clone();
 }
 
 public static class OrchestrationDiagnosticCodes

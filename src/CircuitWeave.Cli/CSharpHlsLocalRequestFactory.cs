@@ -1471,7 +1471,8 @@ internal static class CSharpHlsLocalRequestFactory
             bool quoted = path.Length >= 2 && path[0] == '"' && path[^1] == '"';
             if (quoted) path = path[1..^1];
             if (string.IsNullOrWhiteSpace(path) || path.IndexOfAny([';', '*', '?', '"', '\0']) >= 0 ||
-                path.Contains(',') && !(quoted && name.Equals("embed", StringComparison.OrdinalIgnoreCase)))
+                path.Contains(',') && !name.Equals("sourcelink", StringComparison.OrdinalIgnoreCase) &&
+                    !(quoted && name.Equals("embed", StringComparison.OrdinalIgnoreCase)))
                 throw new InvalidDataException("SourceLink and embedded-file switches require one explicit local path.");
             result.Add((name.Equals("sourcelink", StringComparison.OrdinalIgnoreCase) ? "sourceLink:" : "embeddedFile:") + path);
         }
