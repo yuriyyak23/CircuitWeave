@@ -2,135 +2,124 @@
 
 **C# hardware compilation, architecture synthesis and incremental design exploration on .NET 11.**
 
-CircuitWeave is an architecture-first, fail-closed hardware compiler and structural composition research platform. It develops a path from admitted C# compiler inputs to executable behavioral semantics, physical architecture variants, portable HWIR and SystemVerilog candidates. Its companion [CircuitWeave Studio](https://github.com/yuriyyak23/CircuitWeave.Studio) provides the engineering workbench; [HardwareBridge](https://github.com/yuriyyak23/HybridCPU-Compilers/tree/master/Compilers/HybridCPU_Compiler/HardwareBridge) captures and retains compiler inputs for the applicable routes.
+CircuitWeave is a research and engineering platform for translating admitted C# hardware behavior into portable Hardware IR (HWIR) and SystemVerilog candidates. Unlike an HDL-first workflow, the developer can retain the same behavioral description while exploring different physical implementations of that behavior: dedicated or shared resources, register and memory placement, scheduling and interface timing.
 
-> **Development status.** The bounded C# HLS paths include stateful RAM/FSM, resource sharing and retained architecture variants. Opt-in structural v3 exploration and exact staged RAM publication v2 are available as candidate routes. Native production CIRCT EmitAsync returns HWC0709. [Current status](docs/current/STATUS.md) · [Test backlog](docs/TEST_TODO.md) · [Producer contract](docs/csharp-hls-producer.md)
+The platform includes [CircuitWeave Studio](https://github.com/yuriyyak23/CircuitWeave.Studio), a Windows engineering workbench, and integrates with [HardwareBridge](https://github.com/yuriyyak23/HybridCPU-Compilers/tree/master/Compilers/HybridCPU_Compiler/HardwareBridge) for compiler-input capture and persistent retention. HybridCPU Compilers is a separate software compiler, not a CircuitWeave hardware backend.
+
+> **Development status:** bounded scalar, explicit clocked, scheduled, elastic-wrapper and RAM/FSM compilation routes exist. Their admitted language subsets and evidence differ. Some routes generate RTL candidates; none should be interpreted as general-purpose C# HLS or automatic hardware qualification. See [current status](docs/current/STATUS.md) and the [active RepairPlan](docs/roadmap/RepairPlan/CURRENT.md).
 
 ## Architecture 4.0
 
-The [Architecture 4.0 strategy](docs/roadmap/unified-refactoring/STRATEGY_V4.md) targets one unchanged admitted C# program, one common executable Behavioral IR (BIR), multiple physical implementations and a persistent engineering workspace. Physical constraints should select an architecture without repeating semantic extraction when compiler inputs and semantic options are unchanged.
+The [Architecture 4.0 strategy](docs/roadmap/unified-refactoring/STRATEGY_V4.md) is built around **one unchanged admitted C# program, pinned compiler inputs and a shared executable Behavioral IR (BIR), with multiple physical realizations through the Architecture Synthesis Engine and a unified incremental CompilePipeline.**
 
 ```mermaid
 flowchart TD
-    A["C# project / pinned compiler inputs"] --> B["Admission and Roslyn semantic analysis"]
-    HB["HardwareBridge capture / provenance"] -.-> A
-    B --> C["Behavioral IR: value, state, memory, control"]
-    C --> D["Architecture selection and allocation"]
-    D --> E["Scheduling / physical execution plan"]
-    E --> F["HWIR materialization and validation"]
-    F --> G["RTL backend"]
-    G --> H["CompilationResult and candidate publication"]
-    F -.->|Backend failure: retained HWIR| H
-    W["Persistent compiler stage DAG"] -.-> C
-    W -.-> D
-    W -.-> E
-    W -.-> F
-    H --> S["Studio workspace / Design Catalog"]
-    H --> V["Independent verification and target-specific evidence"]
+    A["C# project / explicit sources"] --> H["HardwareBridge capture, when required"]
+    A --> C["Core admission / Roslyn"]
+    H --> C
+    C --> B["Semantic Core / executable BIR"]
+    B --> V["Architecture synthesis: allocate, schedule, bind"]
+    V --> W["HWIR materialization and validation"]
+    W --> R["SystemVerilog emission"]
+    W -. "Partial result on backend failure" .-> P["CompilationResult / candidate publication"]
+    R --> P
+    D["Content-addressed stage DAG and workspace"] -.-> B
+    D -.-> V
+    D -.-> W
+    P --> S["Studio / Design Catalog"]
+    P --> E["Separate verification and physical evidence"]
 ```
 
-This diagram describes the target ownership and data flow. Existing scalar/scheduled and bounded RAM/FSM paths share parts of this model, but are not yet one universal scheduling or materialization engine.
+This is the ownership model, not an assertion that all profiles already share a universal scheduler or materializer.
 
 | Component | Responsibility |
 |---|---|
-| [Frontend.Roslyn](src/CircuitWeave.Frontend.Roslyn) | Admitted C# semantics, CFG/SSA, typed behavioral projection and bounded memory/state/control profiles. |
-| [Frontend.Abstractions](src/CircuitWeave.Frontend.Abstractions) | Typed frontend and physical allocation contracts; separation of semantic inputs from implementation choices. |
-| [Orchestration](src/CircuitWeave.Orchestration) | `HardwareCompiler`, variant synthesis, stage keys/checkpoints, candidate validation and typed compiler results. |
-| [HWIR](src/CircuitWeave.HWIR) | Portable hardware representation and structural/semantic validation. |
-| [Backend.Circt](src/CircuitWeave.Backend.Circt) | Backend adapter and supported emission paths; backend support is profile-specific. |
-| [CLI](src/CircuitWeave.Cli) | Request admission, approved compiler invocation, stage/variant commands and publication. |
-| HardwareBridge | Compiler-input closure and provenance; content-addressed capture and optional authoritative stage retention. |
-| CircuitWeave Studio | Explicit build requests, validated publication admission, saved architecture variants and engineering views; not a second hardware compiler. |
+| HardwareBridge | Capture compiler inputs, project/SDK context and provenance; retain immutable snapshots and applicable leases. |
+| [Semantic Core / Roslyn frontend](src/CircuitWeave.Frontend.Roslyn) | Admit supported C# semantics; preserve types, widths, control flow, def-use and ordered state/memory effects in BIR. |
+| [Architecture Synthesis Engine / Orchestration](src/CircuitWeave.Orchestration) | Select storage, memory, functional units and interfaces; allocate and bind operations, schedule subject to latency, occupancy, capacity and initiation interval. |
+| [CompilePipeline / Compiler Domain](docs/current/COMPILER_DOMAIN.md) | Coordinate stages, typed results, identities, dependency keys, checkpoints and reuse. |
+| [HWIR](src/CircuitWeave.HWIR) / [backend](src/CircuitWeave.Backend.Circt) | Materialize and validate physical hardware; emit through admitted backend paths. |
+| [CLI / compiler SDK services](src/CircuitWeave.Cli) | Expose supported operations and versioned request/result contracts without reimplementing the compiler. |
+| Studio | Orchestrate approved requests, open validated publications, inspect and compare variants and collect separate engineering evidence. |
 
-## Implemented capabilities and their limits
+The semantic model preserves what the C# design computes; the architecture model determines how hardware computes it. Hardware attributes and bindings express intent and contracts, not proof. `HwComponent` is a structural authoring API: its host-side elaboration is distinct from a clocked state transition.
 
-| Area | Current implementation | Boundary / remaining work |
+## Implemented capabilities and boundaries
+
+| Area | Available scope | Important limit |
 |---|---|---|
-| Semantic Core | Typed value/state/memory/control BIR for bounded RAM/FSM; scalar and Memory Phi, ordered effects, reference execution, limited independent local receivers and instance updates. | General object formals, multi-field state, aliasing, interprocedural effects and wider C# admission remain open. |
-| Architecture synthesis | Scalar fixed/temporal/FSM selection and bounded RAM dedicated, shared ADD/MUL, multi-cycle MUL and explicit channel-capacity variants. | Common physical model across profiles, general FU/memory-port scheduling, loop pipelining, overlapping transactions and hierarchy remain open. |
-| Design exploration | `HardwareCompiler.CompileRamVariantsAsync`, bounded capacity search, retained RAM variant sets and structural Pareto comparison. | Structural counts and enabled-edge bounds are not mapped area, Fmax, throughput or power. Target-aware PPA exploration requires separate tool evidence. |
-| Execution checks | Allocation/operand/consumer wiring checks, retained HWIR replay, phase reference model and bounded two-state `RamHwirTrace` with regression/mutation tests. | Not universal equivalence, four-state RTL simulation or independent hardware qualification. |
-| Incremental compilation | Semantic/BIR, Architecture and HWIR checkpoints, scheduled stage retention, compatible BIR reuse and authoritative workspace discovery for supported RAM paths. | Full cross-profile dependency invalidation, lifecycle, efficient reuse and recovery acceptance remain open. |
-| Results and interchange | Typed `CompilationResult`, candidate publication, retained partial HWIR/checkpoint references on supported backend failures and versioned Studio artifacts. | Studio consumes structural v3 and exact staged v2 in the local tree. End-to-end acceptance and broader partial-artifact transport remain open. |
+| Behavioral semantics | Typed scalar CFG/SSA, ordered effects, bounded state/memory control, Memory Phi and reference execution; selected helper, local receiver and bounded span/array patterns. | Arbitrary C# objects, aliasing, recursion, dynamic allocation and interprocedural effects are not universally admitted. |
+| Stateful hardware | Explicit clocked and packed transitions, bounded RAM/FSM, dedicated or shared ADD/MUL, selected multi-cycle and staged/writeback variants. | General resource arbitration, memory-port scheduling and overlapping transactions remain bounded/profile-specific. |
+| Variant exploration | Common BIR checkpoints, capacity search, structural/ranked RAM exploration, retained variant sets and replay. | Structural ranks and enabled-edge bounds are not measured PPA; general target-aware DSE remains open. |
+| Stage results | Typed `CompilationResult`, supported stage-only stops, checkpoint reuse, partial HWIR on supported backend failures, immutable candidate artifacts. | Reuse requires compatible input/semantic/architecture pins; full cross-profile automatic resume, lifecycle and recovery acceptance remain open. |
+| RTL and evidence | Supported scalar and clocked candidate emitters, structural/candidate validation, reference comparisons and separately scoped tool experiments. | Native production CIRCT `EmitAsync` still refuses with HWC0709; generation or structural validation is not independent equivalence. |
 
-See the [Compiler Domain](docs/current/COMPILER_DOMAIN.md), [execution packages](docs/roadmap/unified-refactoring/07_EXECUTION_PACKAGES.md), [HLS semantic slices](docs/roadmap/unified-refactoring/08_SEMANTIC_SLICES.md), [TODO](docs/TODO.md) and [test backlog](docs/TEST_TODO.md) for exact contracts and outstanding work.
+### Execution models
 
-### Evidence and current integration gates
+The producer advertises bounded capabilities through `execution-models-v1`; these are profiles, not universal support for arbitrary C#.
 
-Source implementation, a passing build, a passing test, an admitted publication and independent verification are different milestones. Candidate artifacts remain `CandidateOnly` unless the independent evidence required for the requested scope exists. Prototype, Engineering and Qualification modes do not implicitly promote or downgrade results.
+| Execution model | Current producer scope |
+|---|---|
+| Combinational | Pure scalar logic, no clock. |
+| CycleExact | Explicit clocked transitions with reset/hold contracts. |
+| FixedLatency | Temporal implementations with latency in enabled edges. |
+| AutoScheduled | Supplied solver and checked scheduling certificate for supported fixed schedules. |
+| Pipelined | Dedicated fixed pipeline; supported profile advertises II = 1, not general cyclic loop pipelining. |
+| Elastic | Globally stalled wrapper around an admitted fixed pipeline, not general elastic scheduling. |
+| TransactionFsm (additional bounded profile) | Single transaction with bounded variable completion, not a fixed latency or arbitrary overlapping transactions. |
 
-At the reviewed [Core revision `90a59e5`](https://github.com/yuriyyak23/CircuitWeave/commit/90a59e5a13eafb4c30dd0d42da5369ec6fb0163e), several push workflows passed, but [net11-scaffold](https://github.com/yuriyyak23/CircuitWeave/actions/runs/49955584207) still failed. The fresh, unchanged Actual8080 ADC route remains blocked on the required signed generator observation and qualified capture environment (CWHLS1017); a fixture or historical candidate is not a substitute. Studio and HardwareBridge acceptance are tracked separately. These statements describe a reviewed revision, not a rolling CI badge.
+Modulo scheduling capability is analytical-certificate-only. Target measurements, independent verification and publication are separately assessed. See [HardwareCompiler](src/CircuitWeave.Orchestration/HardwareCompiler.cs) and [Compiler Domain](docs/current/COMPILER_DOMAIN.md).
 
-## Contract ownership
+## Getting started
 
-1. **Hardware Attributes** express *intent*; they do not prove synthesis legality.
-2. **Hardware Bindings Manifest** connects exact Golden C# source identity to hardware contract, implementation and independent evidence. Unverified/blocked bindings cannot produce accepted RTL.
-3. **Binding Lock** pins resolved source, contract, implementation, toolchain and target identities; status labels are not authority.
-4. **HwComponent** is a Reactor-inspired **structural authoring** API. `Describe()` elaborates a static graph on the host; it is not a CPU tick nor runtime UI reconciliation. Arbitrary host code is not guaranteed deterministic.
-5. **HWIR** owns hardware semantics; independent verification owns acceptance. HardwareBridge supplies software facts and Studio consumes artifacts; neither grants hardware authority.
+Install the exact stable .NET SDK **11.0.101** from [global.json](global.json). Core targets `net11.0`; SDK roll-forward and prerelease are disabled. C# 15 is an implementation language choice, not a guarantee of hardware admission. For IDE builds use Visual Studio 2026 18.12+ as appropriate; the CLI uses the pinned SDK's MSBuild. See [toolchain](docs/architecture/toolchain.md) for conditional dependencies.
 
-Portable HWIR remains independent of CIRCT and Golden HybridCPU ISE. CIRCT is an adapter, not the public IR. Provider-supplied IP is checked for functional, temporal, structural, technology, licence and evidence compatibility. Verification is independent of both the importer and RTL generator.
+From the repository root:
 
-## Tool integration and compiler services
-
-- **`CircuitWeave.ToolBridge`**: pinned-process invocation, SHA-256 executable identity, no shell, argv-safe, explicit environment, timeout/cancellation, bounded stdout/stderr capture. Integrates with existing `IExternalToolRunner`. Includes a bounded scheduler for CPU-bound Roslyn stages.
-- **`CircuitWeave.Orchestration`**: typed compiler services and stage coordination for Bindings → Roslyn → BIR / architecture → HWIR validation → backend → independent verification/evidence gate. It refuses every unverified/blocked binding and does not infer proof from an exit code.
-- See [ToolBridge and orchestration](docs/architecture/ToolBridge_And_Orchestration.md) and [ADR-0016](docs/adr/ADR-0016.md).
-
-## Navigate
-
-- [Current status and blockers](docs/current/STATUS.md)
-- [Bridge compatibility](docs/current/COMPATIBILITY.md)
-- [Document inventory](docs/current/INVENTORY.md)
-
-- [Architecture and dependencies](docs/architecture/README.md)
-- [Whitebook v0.2 adaptation](docs/whitebook/README.md)
-- [Strategy 4.0 and execution packages](docs/roadmap/unified-refactoring/README.md)
-- [ADRs](docs/adr/README.md)
-- [Golden ISE bindings (proposed/blocked)](samples/HybridCPU/bindings.v0.2.json)
-- [Contracts / schema](schemas/bindings.v0.2.schema.json)
-- [Toolchain and verification](docs/architecture/toolchain.md)
-
-## Build (pinned stable .NET 11, see global.json)
-
-```bash
-dotnet restore CircuitWeave.slnx
-dotnet build CircuitWeave.slnx --no-restore
-dotnet run --project tests/CircuitWeave.Architecture.Smoke
-dotnet run --project tests/CircuitWeave.ToolBridge.Smoke
-dotnet run --project src/CircuitWeave.Cli -- --help
+```sh
+dotnet --info
+dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Release
+dotnet run --project src/CircuitWeave.Cli -c Release -- --help
+dotnet run --project src/CircuitWeave.Cli -c Release -- csharp-hls architecture-capabilities --result-format execution-models-v1
 ```
 
-CircuitWeave pins SDK `11.0.101` with roll-forward and prerelease disabled. For IDE builds targeting `net11.0`, use Visual Studio 2026 18.12 or later; the `dotnet` CLI also uses the pinned SDK's MSBuild. Visual Studio 2022's MSBuild 17.x cannot resolve this SDK and reports `NETSDK1141`. The reference Golden snapshot pins RC2 separately. C# 15 is the implementation language, not hardware admission. SDK and NuGet Roslyn references coexist; resolved assemblies remain unverified here. See [toolchain](docs/architecture/toolchain.md). The commands above are examples, not current execution receipts.
+To explore the interchange format without a C# capture or EDA setup, create a new empty directory and export a demonstrative bundle:
 
-Large logs, proofs and evidence can be retained outside this repository. Missing bytes here mean that the artifact cannot be independently inspected from this checkout; they do not establish that a run did not occur. Record location, digest, scope and provenance before relying on external evidence.
-
-## Golden model ownership
-
-Upstream ISE: https://github.com/yuriyyak23/HybridCPU-v2 ; reference snapshot (not blanket approval for every lane): `6946ccab9d888f7dae0a4d8e18480f436138acd9`. This repository does not vendor or modify Golden ISE.
-
-## Implementation readiness audit
-
-See [the v0.2 architecture audit](docs/architecture/AUDIT_2026-11-10.md), [LiveHD-informed module pass waves](docs/architecture/Pass_Planning_LiveHD.md), and the [current execution packages](docs/roadmap/unified-refactoring/07_EXECUTION_PACKAGES.md). The planner is planning-only; the separate bounded pass executor has concrete code. Neither establishes equivalence or arbitrary Describe() determinism.
-
-## CircuitWeave-Studio interchange (.NET 11, cross-platform)
-
-Compiler-owned read-only integration: `CircuitWeave.Visualization` (versioned Studio-compatible JSON DTOs) and `CircuitWeave.Visualization.Export` (HWIR structural graph, DOT, partial source maps and project artifact exporter). **No dependency on WinUI 3/Reactor or Studio binaries.**
-
-```bash
-mkdir /tmp/cwstudio-preview
-dotnet run --project src/CircuitWeave.Cli -- studio export-demo /tmp/cwstudio-preview
+```sh
+mkdir cwstudio-preview
+dotnet run --project src/CircuitWeave.Cli -c Release -- studio export-demo cwstudio-preview
 ```
 
-This command exports a **synthetic unverified fixture**, not a compiled HybridCPU CPU. `studio.project.json` is intended for [CircuitWeave-Studio](https://github.com/yuriyyak23/CircuitWeave.Studio); the default `hwir-preview.json` can be shown with its existing structural importer. The additional `graph.json` is a standalone `cwstudio.graph/v1` snapshot, not mislabelled as a DOT artifact. See [interchange contract](docs/architecture/Studio_Interchange.md). The source map is partial; RTL signal links and verification proof are not fabricated.
+Open its generated `studio.project.json` in Studio. This is a **synthetic unverified example**, not compiled CPU hardware. For real C# compilation, use `csharp-hls produce` with an admitted versioned request and the required input, producer and runtime identities. See the [producer contract](docs/csharp-hls-producer.md), [structural authoring example](docs/architecture/component-example.md) and [Studio Actual8080 sample](https://github.com/yuriyyak23/CircuitWeave.Studio/tree/master/samples/Actual8080). Commands are source-based usage guidance, not fresh execution receipts.
 
-## Studio immutable publication and candidate interchange
+### SDK and incremental compilation
 
-The additive `CircuitWeave.Visualization.Publishing` package writes already-produced compiler artifacts as **content-addressed, read-only candidate snapshots**. `snapshots/<digest>/` is immutable; the top-level `studio.project.json` is atomically replaced **last** and stays at a stable path for CircuitWeave-Studio's FileSystemWatcher. The output contains exact SHA-256, byte lengths, a candidate-only `studio-build-state.json`, optional SystemVerilog and simulation/retire traces, and no fabricated verification certificate.
+The SDK is currently a set of in-repository typed services and contracts, not a standalone distribution. The Core entry points include `HardwareCompiler.CompileAsync`, `AnalyzeAsync`, `Variants(...).CompileVariantsAsync`, `CompileRamVariantsAsync` and the CLI-hosted `CSharpHlsCompileService`. HardwareBridge provides capture/retention services; Studio Integration and ToolProviders consume the supported interfaces and artifacts. Do not treat those layers as alternative compilers.
 
-```bash
-mkdir -p /tmp/studio-workspace
-dotnet run --project src/CircuitWeave.Cli -- studio publish-demo /tmp/studio-workspace
-```
+The stage DAG links Semantic → BIR → Architecture / Schedule → HWIR → RTL → Publication. Compatible semantic checkpoints can be reused when only architecture or target constraints change. A change to sources, references, generated output, semantic options or an unknown capture dependency requires fresh admission or invalidation. Retention and reopen use exact content digests, independently established input pins and a live lease where required.
 
-`publish-demo` still uses **synthetic HWIR**; it does not execute C#→HWIR→CIRCT or Golden HybridCPU, and never claims proof. A real `StudioCompilationPublicationService` has been connected to `IHardwareCompilationCoordinator`; it will publish a candidate only once that coordinator actually returns a validated HWIR design. See [Studio compiler TODO implementation matrix](docs/architecture/STUDIO_COMPILER_TODO_IMPLEMENTATION.md).
+Supported candidate publication writes immutable snapshots and updates the manifest last. Host-owned Local publication additionally requires a live claim, store admission, matching predecessor and atomic compare-and-swap before the consumer commits its workspace. Failed, stale or cancelled attempts do not authorize a new publication; preserve the last accepted result. Protected and resumed execution require their own evidence.
+
+The [RepairPlan](docs/roadmap/RepairPlan/README.md) records bounded ordinary Local Standard and ExtendedLocal integration, plus open capture closure, retained-stage recovery, packed publication and comparison work. A previous integration receipt does not authorize a new attempt.
+
+## Verification and Physical Design
+
+[ADR-0031](docs/adr/ADR-0031-optional-qualification.md) separates mandatory functional checks from optional independent qualification. Prototype, Engineering and Qualification are requested run modes; Standard, ExtendedLocal and StrictIndependent are evidence profiles. Supported ordinary Local paths do not require unavailable strict infrastructure. Explicit strict requests without their required providers refuse rather than silently downgrade; legacy routes retain their own policies.
+
+- **CandidateOnly:** artifacts are not independently qualified; structural or reader acceptance is scoped to the artifacts and checks performed.
+- **BuildConfirmed / Integrated:** component build or a particular cross-project contract passage; neither is a semantic verdict.
+- **Verified / Qualified:** require the applicable independent checks or qualification verdict bound to exact inputs, target and execution evidence.
+
+Physical tools may report mapping, timing or layout measurements for specific artifacts and constraints. Structural counts, estimated timing, reported synthesis area and independently accepted measurements must not be conflated.
+
+The [Intel 8080 whole-CPU demonstration](https://github.com/yuriyyak23/CircuitWeave.Studio/tree/master/samples/Actual8080) exercises a packed clocked C# transition with CPU state, memory/bus interactions and control flow. Candidate HWIR/RTL, managed and clocked reference execution, bounded MAME/RTL comparisons and Sky130 synthesis have documented separate evidence. Full opcode/state/interrupt and bus equivalence, packed Host publication and independent physical acceptance remain open. A standalone strict scalar ADC capture is a separate route.
+
+## Documentation and contributing
+
+- [Compiler Domain](docs/current/COMPILER_DOMAIN.md) · [Producer contract](docs/csharp-hls-producer.md) · [Studio interchange](docs/architecture/Studio_Interchange.md)
+- [Architecture and dependencies](docs/architecture/README.md) · [Whitebook](docs/whitebook/README.md) · [ADRs](docs/adr/README.md)
+- [Architecture 4.0](docs/roadmap/unified-refactoring/STRATEGY_V4.md) · [Execution packages](docs/roadmap/unified-refactoring/07_EXECUTION_PACKAGES.md) · [Semantic slices](docs/roadmap/unified-refactoring/08_SEMANTIC_SLICES.md)
+- [Current RepairPlan](docs/roadmap/RepairPlan/CURRENT.md) · [Open functional work](docs/roadmap/RepairPlanErrorsTask/README.md) · [Separate QualificationTrustPlan](docs/roadmap/QualificationTrustPlan/README.md)
+- [Status](docs/current/STATUS.md) · [TODO](docs/TODO.md) · [Test backlog](docs/TEST_TODO.md) · [License](LICENSE)
+
+When contributing, record exact revisions, SDK and tool identities, inputs, commands and scope of observed results. External evidence archives may not be available in a checkout; missing bytes prevent independent replay, not necessarily the historical observation.
