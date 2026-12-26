@@ -421,6 +421,12 @@ public sealed partial class CSharpHlsCompileService
                         if (remaining <= TimeSpan.Zero) return Refuse("AuthorityUnavailable");
                         using var delivery = CancellationTokenSource.CreateLinkedTokenSource(token);
                         delivery.CancelAfter(remaining);
+                        // Keep the response buffer private even if a consumer unwraps the
+                        // ImmutableArray backing storage. Validate the delivered copy at each gate.
+                        var delivered = stageResponse with
+                        {
+                            ReopenedStageBytes = System.Runtime.InteropServices.ImmutableCollectionsMarshal.AsImmutableArray(receiptBytes.AsSpan().ToArray())
+                        };
                         var deliveryGate = new object();
                         bool deliveryOpen = true;
                         void Revalidate()
@@ -432,6 +438,9 @@ public sealed partial class CSharpHlsCompileService
                                 delivery.Token.ThrowIfCancellationRequested();
                                 inputs.CheckLive();
                                 engine.VerifyRetainedRunLease(issued.Run, approved.Project, delivery.Token);
+                                inputs.CheckLive();
+                                if (!delivered.ReopenedStageBytes.AsSpan().SequenceEqual(receiptBytes.AsSpan()))
+                                    throw new InvalidDataException("Reopened stage changed during delivery.");
                                 if (DateTimeOffset.UtcNow >= deadlineUtc)
                                     throw new OperationCanceledException("Reopened stage delivery expired.");
                                 delivery.Token.ThrowIfCancellationRequested();
@@ -440,7 +449,7 @@ public sealed partial class CSharpHlsCompileService
                         try
                         {
                             Revalidate();
-                            bool accepted = await consume(stageResponse, deadlineUtc, Revalidate, delivery.Token).ConfigureAwait(false);
+                            bool accepted = await consume(delivered, deadlineUtc, Revalidate, delivery.Token).ConfigureAwait(false);
                             Revalidate();
                             if (!accepted) return Refuse("ConsumerRejected");
                         }

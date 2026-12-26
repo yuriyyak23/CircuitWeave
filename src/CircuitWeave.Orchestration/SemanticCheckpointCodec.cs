@@ -43,8 +43,7 @@ internal static class SemanticCheckpointCodec
             token.ThrowIfCancellationRequested();
             BehavioralScheduleProjectionV1 projection = source.Projection ?? throw new InvalidDataException("Missing admitted BIR projection.");
             HwDesign candidate = source.Candidate ?? throw new InvalidDataException("Missing admitted semantic candidate.");
-            BehavioralScheduleProjectionV1 frozen = Freeze(projection, token);
-            frozen = frozen with { InputArgumentOrdinals = OrderProjectionOrdinals(frozen.InputArgumentOrdinals, token) };
+            BehavioralScheduleProjectionV1 frozen = FreezeForWire(projection, token);
             return new Source(graph.RootBindings[index].Binding.BindingId,
                 BindingDigest(graph.RootBindings[index], token), RequestDigest(graph.RootBindings[index].Request, token),
                 frozen.SymbolDigest, frozen.TypedBodyDigest, frozen.BehavioralDigest,
@@ -64,14 +63,15 @@ internal static class SemanticCheckpointCodec
             throw new InvalidDataException("Invalid semantic checkpoint size or bindings.");
         // A self-consistent checkpoint is insufficient. Compare against a fresh
         // projection from the current pinned source before opening stored HWIR.
+        byte[] retained = SnapshotBytes(bytes, token);
         byte[] expected = Encode(reprojected, token);
         token.ThrowIfCancellationRequested();
-        if (!EqualBytes(bytes, expected, token))
+        if (!EqualBytes(retained, expected, token))
             throw new InvalidDataException("Semantic checkpoint differs from the current source projection.");
-        Payload payload = JsonSerializer.Deserialize<Payload>(bytes, Options)
+        Payload payload = JsonSerializer.Deserialize<Payload>(retained, Options)
             ?? throw new InvalidDataException("Missing semantic checkpoint payload.");
         if (payload.Schema != Schema || payload.Sources is null || payload.Sources.Length != bindings.Length ||
-            !EqualBytes(bytes, SerializeBounded(payload, token), token))
+            !EqualBytes(retained, SerializeBounded(payload, token), token))
             throw new InvalidDataException("Semantic checkpoint is malformed or noncanonical.");
 
         ImmutableArray<BehavioralScheduleProjectionResult>.Builder results = ImmutableArray.CreateBuilder<BehavioralScheduleProjectionResult>(bindings.Length);
@@ -112,7 +112,27 @@ internal static class SemanticCheckpointCodec
         HardwareSemanticGraph graph = new HardwareSemanticGraph(inputId, toolchain, bindings, results.MoveToImmutable());
         if (graph.SemanticId != payload.SemanticId || graph.BirId != payload.BirId)
             throw new InvalidDataException("Semantic checkpoint identities differ from recomputed identities.");
+        if (!EqualBytes(bytes, retained, token))
+            throw new InvalidDataException("Semantic checkpoint changed during admission.");
         return graph;
+    }
+
+    // Call only after the codec-specific length check. Validate and parse
+    // this same private copy even when the caller can still write its array.
+    internal static byte[] SnapshotBytes(ReadOnlySpan<byte> bytes, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        byte[] retained = new byte[bytes.Length];
+        const int ChunkBytes = 64 * 1024;
+        for (int offset = 0; offset < bytes.Length;)
+        {
+            token.ThrowIfCancellationRequested();
+            int count = Math.Min(ChunkBytes, bytes.Length - offset);
+            bytes.Slice(offset, count).CopyTo(retained.AsSpan(offset, count));
+            offset += count;
+        }
+        token.ThrowIfCancellationRequested();
+        return retained;
     }
 
     private static bool EqualBytes(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right, CancellationToken token)
@@ -195,6 +215,13 @@ internal static class SemanticCheckpointCodec
             if (disposing) buffer.Dispose();
             base.Dispose(disposing);
         }
+    }
+
+    internal static BehavioralScheduleProjectionV1 FreezeForWire(BehavioralScheduleProjectionV1 projection,
+        CancellationToken token)
+    {
+        BehavioralScheduleProjectionV1 frozen = Freeze(projection, token);
+        return frozen with { InputArgumentOrdinals = OrderProjectionOrdinals(frozen.InputArgumentOrdinals, token) };
     }
 
     private static BehavioralScheduleProjectionV1 Freeze(BehavioralScheduleProjectionV1 projection,

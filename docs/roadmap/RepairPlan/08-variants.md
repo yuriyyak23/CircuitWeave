@@ -34,3 +34,11 @@ V3 различает structural, estimated, provider-reported и measured. Ср
 ### V1 structural comparison on the current reader
 
 On 2026-12-25 the Core Release CLI from the compiler input order build returned Compared and exit 0 for both exact historical V1 manifests. Request, snapshot, canonical BIR and checkpoint pins agree across the two reports. This result covers the structural comparison of the retained variant sets. New generation, semantic execution and publication remain NotRun. [Commands and evidence](</C:/Users/Yuriy/Desktop/CW-S2/repair-ram-compare-current/inventory.json>)
+
+## 2026-12-26 · Repair26 · изолированные копии · редактор Core docs
+
+V1 structural rank consistency v1 · Core. В RamExploration.cs путь HardwareCompiler.CompileRankedRamAsync → RamStructuralComparison.Rank использует проверки физических счётчиков и timing из ValidateRankedSelection для всех строк. Дополнительно проверяются форматы request/snapshot, BIR и stage SHA, optional RTL, общий loop BIR и logical edge budget. Лимит MaximumPairs плюс BaseSelections сохранён. Исторический Opened/Compared относится к прежнему specimen. Новые replay, synthesis, measured physical и publication остаются NotRun.
+
+Core · SDK 11.0.101, net11.0, RID unset. dotnet build src/CircuitWeave.Orchestration/CircuitWeave.Orchestration.csproj -c Release --no-restore -m:1 -p:UseSharedCompilation=false --nologo · exit 0, 2981 предупреждение. CircuitWeave.Orchestration.dll 1363456 байт, SHA-256 FA6CA88FBCA4459B161097E155EC3A9FB31581936963CC8B49B38AE0D9F0175B. Итог retention/build3.log уточняет ранние статусы только для копии Orchestration с R1, SEM/A1 и V1. Reopen.cs в сборку не входит.
+
+Runtime NotRun. Корень evidence C:/Users/Yuriy/Documents/ChatGPT/CircuitWeave/TempEnv/Repair26. Preflight и pins находятся в каталогах retention, hb, capture, studio, core и variants рядом с соответствующими patch. Изменений схем, DTO и лимитов нет. Новых Integrated, ReaderReady или WriterReady нет. При несовпадении pins патчи не применять.

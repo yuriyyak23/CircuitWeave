@@ -53,11 +53,7 @@ internal static class ArchitectureCheckpointCodec
     {
         ArgumentNullException.ThrowIfNull(prepared);
         token.ThrowIfCancellationRequested();
-        BehavioralScheduleProjectionV1 projection = prepared.Projection with
-        {
-            InputArgumentOrdinals = prepared.Projection.InputArgumentOrdinals.OrderBy(pair => pair.Key, StringComparer.Ordinal)
-                .ToDictionary(StringComparer.Ordinal)
-        };
+        BehavioralScheduleProjectionV1 projection = SemanticCheckpointCodec.FreezeForWire(prepared.Projection, token);
         Payload payload = new Payload(Schema, CheckpointDesign.Capture(prepared.Design), projection, prepared.Problem,
             [.. prepared.Names.Order(StringComparer.Ordinal)],
             prepared.Resets.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToDictionary(StringComparer.Ordinal), [.. prepared.Roots],
@@ -111,17 +107,18 @@ internal static class ArchitectureCheckpointCodec
         if (bytes.Length is < 1 or > MaximumBytes) throw new InvalidDataException("Invalid checkpoint size.");
         // A reference-keyed batch entry can predate mutations of nested plan
         // collections. Re-encode the current composition for every reopen.
+        byte[] retained = SemanticCheckpointCodec.SnapshotBytes(bytes, token);
         byte[] current = Encode(admitted, token);
         token.ThrowIfCancellationRequested();
-        if (!BytesEqual(bytes, current, token))
+        if (!BytesEqual(retained, current, token))
             throw new InvalidDataException("Architecture checkpoint differs from the admitted BIR composition.");
 
-        // Reopen from the retained document so later consumers do not continue
-        // reading nested collections owned by the mutable admitted composition.
+        // Parse the exact retained snapshot compared above. The caller still
+        // owns the original byte array and may mutate it during admission.
         Payload payload;
         try
         {
-            payload = JsonSerializer.Deserialize<Payload>(bytes, Options)
+            payload = JsonSerializer.Deserialize<Payload>(retained, Options)
                 ?? throw new InvalidDataException("Missing architecture checkpoint payload.");
         }
         catch (JsonException exception)
@@ -156,8 +153,10 @@ internal static class ArchitectureCheckpointCodec
         token.ThrowIfCancellationRequested();
         byte[] roundtrip = Encode(reopened, token);
         token.ThrowIfCancellationRequested();
-        if (!BytesEqual(bytes, roundtrip, token))
+        if (!BytesEqual(retained, roundtrip, token))
             throw new InvalidDataException("Architecture checkpoint did not reopen losslessly.");
+        if (!BytesEqual(bytes, retained, token))
+            throw new InvalidDataException("Architecture checkpoint changed during admission.");
         return reopened;
     }
 }

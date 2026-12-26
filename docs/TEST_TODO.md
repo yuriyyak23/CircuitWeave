@@ -2474,3 +2474,18 @@ For `SemanticCheckpointCodec.Encode` and `Decode`, observe cancellation during e
 ### SEM · cancellable streaming request/binding digests · NotRun
 
 For `SemanticCheckpointCodec` request and binding digest callers, compare the token-aware streaming SHA against the existing byte-array hash over representative complete wrapper values and exact property/domain ordering; exercise cancellation during emitted chunks. No new cap was added; source values and serializer working buffers remain outside a bound. Runtime byte identity, cancellation behavior and independent equivalence remain NotRun.
+
+## 2026-12-26 · Repair26 · изолированные копии · редактор Core docs
+
+Core f90cf480b9fb8763def171ef6c4dac4bd6a73f92, HB 7ad54033173b6ed54ea01b9980ee511544235ba5, Studio 50bcd2d48fc17e47c7f9d58bf7f0946dc1e5b4ac. На старте у Core локально изменён промпт Core-Studio-HWBridge, у Studio пять файлов Actual8080, HB чист. Владельческие деревья Desktop доступны только для чтения.
+
+Все пункты ниже остаются NotRun. Привязка к шести патчам Repair26 в handoff-core-hb и handoff-studio.
+
+- R1/R2/X2. Проверить подавленную ошибку, повтор и чужой поток callback, конкуренцию GC с reader, повреждение delivery copy и отзыв lease. Зафиксировать revision до и после, фактическое состояние локальной копии и отсутствие побочной публикации.
+- X2. Сравнить fresh/resume, отказ на stale checkpoint и expiry, потерю ACK до и после перехода head, exact restart без повторного callback или CAS.
+- P2/U3. Зафиксировать отказ при пустых обязательных checks, конфликте provider/profile/qualification, вложенной revalidation и повторе после отказа. Durable UI ACK проверить отдельно после назначения состояния и перезапуска.
+- SEM1/SEM2/A1. Проверить отмену, изменение буфера при разборе, перестановку operands, canonical bytes, пиковую память и независимую equivalence на production archive.
+- V1. Проверить битые адреса проигравших строк, чужой BIR, несовместимый logical edge budget и сохранение порядка валидных результатов.
+- H2. Проверить /embed до и после source, дубликат source, чужой staged path при совпадающем SHA и quoted comma на обоих концах.
+
+- 2026-12-26 Repair26Live H2 · Studio/HB. Проверить quoted /embed с запятой до и после соответствующего quoted source, отказ для некавыченного /embed, чужих pins и смешанных кавычек. Отдельно проверить расхождение для source без кавычек с запятой. Runtime NotRun.

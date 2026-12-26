@@ -46,3 +46,27 @@ Observed Core HEAD is `deab998271cced411f2f8340c099d11c70246021`. The build inve
 - **COST1/COST2:** no approved, pinned production batch workload or original correlation UUID is available in this scope. Do not start a pilot or treat a build as a distribution; the batch encoding cost and comparable cohort remain `NotRun`.
 
 The named inventories and exact commands are retained in the linked RepairPlan sections and handoffs. Ordinary Local historical acceptance, CandidateOnly results, BuildConfirmed source changes and strict/PQ qualification remain separate outcomes.
+
+## 2026-12-26 · Repair26 · изолированные копии · редактор Core docs
+
+Подготовлены шесть патчей для H2, R1/R2/X2, U3/P2, SEM1/SEM2, A1 и V1. Результаты сборок относятся только к изолированным копиям. Оригинальные checkout не изменены.
+
+Core f90cf480b9fb8763def171ef6c4dac4bd6a73f92, HB 7ad54033173b6ed54ea01b9980ee511544235ba5, Studio 50bcd2d48fc17e47c7f9d58bf7f0946dc1e5b4ac. На старте у Core локально изменён промпт Core-Studio-HWBridge, у Studio пять файлов Actual8080, HB чист. Владельческие деревья Desktop доступны только для чтения.
+
+Core · SDK 11.0.101, net11.0, RID unset. dotnet build src/CircuitWeave.Orchestration/CircuitWeave.Orchestration.csproj -c Release --no-restore -m:1 -p:UseSharedCompilation=false --nologo · exit 0, 2981 предупреждение. CircuitWeave.Orchestration.dll 1363456 байт, SHA-256 FA6CA88FBCA4459B161097E155EC3A9FB31581936963CC8B49B38AE0D9F0175B. Итог retention/build3.log уточняет ранние статусы только для копии Orchestration с R1, SEM/A1 и V1. Reopen.cs в сборку не входит.
+
+HB · SDK 11.0.101, net11.0, RID unset. После отказа доступа к registry в telemetry повтор с DOTNET_CLI_TELEMETRY_OPTOUT=1 и DOTNET_NOLOGO=1 прошёл. dotnet build CSharpCapture\HardwareBridge.CSharpCapture.csproj -c Release --no-restore -p:EnableBridgeHwirLegacyFixtures=false -p:UseSharedCompilation=false --nologo · exit 0, 6 CA1416. HardwareBridge.CSharpCapture.dll 1604608 байт, SHA-256 955ECC586F4ADB44313A7D465B84ED20E581A70438C30866E3E336DD9EF5C2D0.
+
+Studio · SDK 11.0.101, net11.0, RID unset. dotnet build src/CircuitWeave.Studio.Integration/CircuitWeave.Studio.Integration.csproj -c Release --no-restore -p:UseSharedCompilation=false -m:1 · exit 0, 0 предупреждений. CircuitWeave.Studio.Integration.dll 2727936 байт, SHA-256 5FCC4358840A7474A9E1E9C15DC43676DC6269490D17C1D94A162BA3B3300469. Это уточняет раннюю запись BuildNotRun только для копии Integration.
+
+Для Core CLI и Studio ToolProviders с BridgeLocalPublicationV2=true владелец deployment должен дать согласованные BridgeCaptureAssembly и независимый BridgeCaptureAssemblySha256. HB/Host должен предоставить исходный live handle, активную input lease и утверждённые отдельно scalar selection bytes/SHA. Требуются fresh/resumed comparison, CAS receipt и restart recovery той же попытки. Для packed нужны утверждённые producer/actor/SDK inventory и независимый ExpectedContext. Runtime, отказные сценарии, CAS, durable ACK и PQ остаются NotRun. Новых invocation/attempt/claim, lease и revision нет.
+
+Архив по ссылке индекса docs/roadmap/archive/RepairPlan-refresh-20261224/RepairPlan/INDEX.md отсутствует как в Core, так и в CWLEGACY/currentSave/CircuitWeave-main по тому же пути. Владелец Core должен предоставить проверяемую копию архива с относительными путями. Полная сверка acceptance заблокирована.
+
+COST1/COST2 требуют согласованного batch workload, исходного correlation UUID, machine/cache, прогревов и серии повторов. Измерений нет.
+
+Корень evidence C:/Users/Yuriy/Documents/ChatGPT/CircuitWeave/TempEnv/Repair26. Preflight и pins находятся в каталогах retention, hb, capture, studio, core и variants рядом с соответствующими patch. Изменений схем, DTO и лимитов нет. Новых Integrated, ReaderReady или WriterReady нет. При несовпадении pins патчи не применять.
+
+hb-h2-embed-join-20261226-01 v1 · HB. Для packed studio-sourcelink-capture-20261224-01 v1 и csc-input-projection/v1 в LocalCompilerHost.ValidateProjectionResult после всех ordered joins до argv проверяется однозначность original source и точное совпадение staged path, length и SHA у embeddedFile с source независимо от позиции /embed. Grammar и guards сохранены. Studio по-прежнему отказывает для имени с запятой. Нет независимого Host ExpectedContext. Реальное потребление Roslyn, логические пути и cleanup остаются NotRun.
+
+HB · повторная сборка hb/hb.patch вместе с capture/capture.patch, SDK 11.0.101, net11.0, RID unset. dotnet build CSharpCapture\HardwareBridge.CSharpCapture.csproj -c Release --no-restore -p:EnableBridgeHwirLegacyFixtures=false -p:UseSharedCompilation=false --nologo -m:1 · exit 0, 6 предупреждений. HardwareBridge.CSharpCapture.dll 1605632 байт, SHA-256 C53F5533D1A0D3A96088B4976D5F6E379A789C709D41C07AA2B5AF39FB88F6FF. Для совмещённой копии действует этот pin. См. capture/build.log.

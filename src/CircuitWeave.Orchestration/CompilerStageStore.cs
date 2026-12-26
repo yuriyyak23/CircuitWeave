@@ -353,14 +353,29 @@ public sealed class CompilerStageStore
                     int ownerThread = Environment.CurrentManagedThreadId;
                     bool active = true;
                     bool invoked = false;
+                    bool completed = false;
+                    int invalidInvocation = 0;
                     try
                     {
                         queried++;
                         bool owned = withRetained(digest, retained =>
                         {
                             if (Environment.CurrentManagedThreadId != ownerThread || !active || invoked)
+                            {
+                                Interlocked.Exchange(ref invalidInvocation, 1);
                                 throw new InvalidOperationException("Retained callback must run once synchronously.");
+                            }
                             invoked = true;
+                            Evict(retained);
+                            completed = true;
+                        }, token);
+                        token.ThrowIfCancellationRequested();
+                        // A provider can catch a callback exception and still report ownership.
+                        if (Volatile.Read(ref invalidInvocation) != 0 || owned != invoked || invoked != completed)
+                            throw new InvalidDataException("Retained ownership requires one successful synchronous callback.");
+
+                        void Evict(byte[] retained)
+                        {
                             token.ThrowIfCancellationRequested();
                             if (retained is not { Length: > 0 and <= MaximumEntryBytes })
                                 throw new InvalidDataException("Retained checkpoint exceeds the stage entry budget.");
@@ -387,10 +402,7 @@ public sealed class CompilerStageStore
                             }
                             removed++;
                             removedBytes += local.LongLength;
-                        }, token);
-                        if (owned != invoked)
-                            throw new InvalidDataException("Retained ownership result disagrees with the synchronous callback.");
-                        token.ThrowIfCancellationRequested();
+                        }
                     }
                     finally { active = false; }
                 }

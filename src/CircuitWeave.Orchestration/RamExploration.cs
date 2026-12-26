@@ -193,7 +193,12 @@ public static class RamStructuralComparison
         ImmutableArray<RamStructuralRow> rows = report.StructuralRows;
         if (rows.IsDefault || report.Variants.IsDefault || report.Infeasible.IsDefault ||
             rows.Length != report.Variants.Length ||
-            !HardwareBuildSession.IsSha256(report.BirSha256))
+            !HardwareBuildSession.IsSha256(report.RequestSha256) ||
+            !HardwareBuildSession.IsSha256(report.SnapshotSha256) ||
+            !HardwareBuildSession.IsSha256(report.BirCheckpointSha256) ||
+            !HardwareBuildSession.IsSha256(report.BirSha256) ||
+            report.Loop is null || report.Loop.BirSha256 != report.BirSha256 ||
+            report.Loop.MaximumEnabledEdges < 1)
             throw new InvalidDataException("Incomplete RAM comparison.");
         ImmutableArray<string> requested = report.RequestedSelections;
         int baseCount = RamExplorationCapabilities.Current.BaseSelections.Length;
@@ -236,7 +241,7 @@ public static class RamStructuralComparison
             throw new InvalidDataException("Missing RAM outcome.");
         CheckOrder(rows.Select(row => row.Selection));
         CheckOrder(report.Infeasible.Select(item => item.Selection));
-        RamStructuralPareto actual = Pareto(rows);
+        RamStructuralPareto actual = ValidateRankedRows(rows);
         if (report.Pareto is not { } claimed || claimed.Objectives.IsDefault || claimed.Selections.IsDefault ||
             claimed.Direction != actual.Direction || !claimed.Objectives.SequenceEqual(actual.Objectives) ||
             !claimed.Selections.SequenceEqual(actual.Selections))
@@ -246,6 +251,11 @@ public static class RamStructuralComparison
             if (variant is null || variant.Selection != row.Selection || variant.BirSha256 != report.BirSha256 ||
                 variant.BirCheckpointSha256 != report.BirCheckpointSha256 || variant.Metrics != row.Metrics ||
                 variant.HwirSha256 != row.Metrics.HwirSha256 || row.Metrics.BirSha256 != report.BirSha256 ||
+                !HardwareBuildSession.IsSha256(variant.ArchitectureCheckpointSha256) ||
+                !HardwareBuildSession.IsSha256(variant.HwirCheckpointSha256) ||
+                (variant.RtlSha256 is not null && !HardwareBuildSession.IsSha256(variant.RtlSha256)) ||
+                variant.LogicalMaximumEnabledEdges != report.Loop.MaximumEnabledEdges ||
+                variant.LogicalMaximumEnabledEdges > variant.PhysicalMaximumEnabledEdges ||
                 variant.PhysicalMaximumEnabledEdges != row.Timing.MaximumEnabledEdges ||
                 row.DeclaredInitiationIntervalCeilingEnabledEdges != row.Timing.MaximumEnabledEdges)
                 throw new InvalidDataException("Structural row differs from the selected physical variant.");
@@ -253,14 +263,8 @@ public static class RamStructuralComparison
         return OrderFront(rows, priorities, columns, front);
     }
 
-    /// <summary>Check a host-pinned structural inventory without performing synthesis or selecting a fallback.</summary>
-    public static void ValidateRankedSelection(ImmutableArray<RamStructuralRow> rows,
-        ImmutableArray<string> priorities, RamStructuralPareto claimed, RamVariantCheckpoint selected)
+    private static RamStructuralPareto ValidateRankedRows(ImmutableArray<RamStructuralRow> rows)
     {
-        if (rows.IsDefaultOrEmpty || rows.Length > RamCapacitySearch.MaximumPairs + RamExplorationCapabilities.Current.BaseSelections.Length ||
-            claimed is null || claimed.Objectives.IsDefault || claimed.Selections.IsDefault || selected is null)
-            throw new InvalidDataException("Missing ranked inventory.");
-        Dictionary<string, int> columns = ValidatePriorities(priorities);
         RamStructuralPareto actual = Pareto(rows);
         // Every row participates in dominance, even when it loses the tie break.
         foreach (RamStructuralRow row in rows)
@@ -272,6 +276,18 @@ public static class RamStructuralComparison
                 row.HwirNodes < (long)row.Metrics.Operations + row.Metrics.Registers + row.Muxes ||
                 row.Metrics.Operations < (long)row.PhysicalOperators.Add + row.PhysicalOperators.Mul)
                 throw new InvalidDataException("Ranked row has inconsistent physical counts or single-flight timing.");
+        return actual;
+    }
+
+    /// <summary>Check a host-pinned structural inventory without performing synthesis or selecting a fallback.</summary>
+    public static void ValidateRankedSelection(ImmutableArray<RamStructuralRow> rows,
+        ImmutableArray<string> priorities, RamStructuralPareto claimed, RamVariantCheckpoint selected)
+    {
+        if (rows.IsDefaultOrEmpty || rows.Length > RamCapacitySearch.MaximumPairs + RamExplorationCapabilities.Current.BaseSelections.Length ||
+            claimed is null || claimed.Objectives.IsDefault || claimed.Selections.IsDefault || selected is null)
+            throw new InvalidDataException("Missing ranked inventory.");
+        Dictionary<string, int> columns = ValidatePriorities(priorities);
+        RamStructuralPareto actual = ValidateRankedRows(rows);
         if (claimed.Direction != actual.Direction || !claimed.Selections.SequenceEqual(actual.Selections) ||
             !claimed.Objectives.SequenceEqual(actual.Objectives))
             throw new InvalidDataException("Ranked frontier differs from the structural rows.");
