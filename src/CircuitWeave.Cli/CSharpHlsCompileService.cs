@@ -761,7 +761,7 @@ public sealed partial class CSharpHlsCompileService
                 checkpointStore!.CollectRetainedCopies(retainedStages.WithRetained, _token);
 
             if (optional.TryGetValue("--packed-optimization", out string? packedOptimization) &&
-                (packedOptimization is not ("baseline" or "intern-cse" or "intern-cse-pred") || parsed.PackedTransition is null ||
+                (packedOptimization is not ("baseline" or "intern" or "cse" or "pred" or "intern-cse" or "intern-cse-pred") || parsed.PackedTransition is null ||
                  format != "compilation-v1" || borrowed is not null || hasAnyPolicyOption))
                 throw new InvalidDataException("Packed optimization requires a standalone direct packed compilation and a supported profile.");
             using BoundedManagedWorkScheduler managedWork = new BoundedManagedWorkScheduler(1);
@@ -1118,7 +1118,8 @@ public sealed partial class CSharpHlsCompileService
                     request.SourceIdentity.Repository, request.SourceIdentity.Commit, out IReadOnlyList<ClockedStateWriteV1>? directWrites, _token,
                     registerControls: direct.RegisterControls, returnPort: direct.ReturnPort,
                     expectedReturnType: request.Root.ReturnType,
-                    optimizePureExpressions: packedOptimization is "intern-cse" or "intern-cse-pred",
+                    internConstants: packedOptimization is "intern" or "intern-cse" or "intern-cse-pred",
+                    sharePureOperations: packedOptimization is "cse" or "intern-cse" or "intern-cse-pred",
                     simplifyPredicates: packedOptimization == "intern-cse-pred");
                 return await CompleteTransitionAsync(domain, validation, null, directWrites, request, parsed, requestSha256,
                     producerImageSha256, producerSourceSnapshotSha256, inputSpec.Workspace, emit, captureSupplements, unifiedResult).ConfigureAwait(false);
