@@ -47,6 +47,8 @@ internal static class CSharpHlsOpenRamVariantsCommand
             token.ThrowIfCancellationRequested();
             if (inventory)
             {
+                for (string? ancestor = workspace; ancestor is not null; ancestor = Path.GetDirectoryName(ancestor))
+                    Require((File.GetAttributes(ancestor) & FileAttributes.ReparsePoint) == 0);
                 string referenced = $"ram-set-{set.GetProperty("invocation").GetGuid():N}";
                 var entries = new List<(string Name, string Kind)>();
                 foreach (string entry in Directory.EnumerateFileSystemEntries(workspace, "ram-set-*"))
@@ -63,12 +65,14 @@ internal static class CSharpHlsOpenRamVariantsCommand
                 string output = JsonSerializer.Serialize(new
                 {
                     schema = "circuitweave.ram-generation-inventory/v1",
-                    manifest = path, manifestSha256 = pin,
+                    manifest = path, manifestSha256 = pin, snapshotConsistency = "NonAtomic",
                     entries = entries.OrderBy(item => item.Name, StringComparer.Ordinal)
                         .Select(item => new { name = item.Name, kind = item.Kind,
                             status = item.Name == referenced && item.Kind == "Directory" ? "ReferencedByPinnedManifest" : "Unknown" }).ToArray()
                 });
                 token.ThrowIfCancellationRequested();
+                for (string? ancestor = workspace; ancestor is not null; ancestor = Path.GetDirectoryName(ancestor))
+                    Require((File.GetAttributes(ancestor) & FileAttributes.ReparsePoint) == 0);
                 Console.WriteLine(output);
                 return 0;
             }

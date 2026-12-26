@@ -55,8 +55,9 @@ internal static class P06P02ReceiptMappingV1
     public static MappedReceipt Map(VerificationEvidence evidence, string bindingId,
         string sourceSymbolSha256, ReadOnlySpan<byte> rawOutputPayload,
         ReadOnlySpan<byte> authorityEvidencePayload, string artifactRoot,
-        IReadOnlyList<VerificationRtlFile> artifacts)
+        IReadOnlyList<VerificationRtlFile> artifacts, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(evidence);
         if (evidence.Disposition != VerificationDisposition.Passed ||
             evidence.Stage is VerificationStage.SourceIdentity or VerificationStage.HardwareAdmission or VerificationStage.CanonicalHwir ||
@@ -70,12 +71,14 @@ internal static class P06P02ReceiptMappingV1
             Sha256(authorityEvidencePayload) != evidence.AuthorityEvidenceSha256)
             throw new InvalidOperationException("Only passed P06 stages with output artifacts and authority references can be mapped.");
 
+        if (rawOutputPayload.IsEmpty || rawOutputPayload.Length > 16_777_216)
+            throw new InvalidOperationException("Raw P06 output bytes are absent, oversized, or do not match the retained evidence.");
         string rawOutputSha256 = Sha256(rawOutputPayload);
-        if (rawOutputPayload.IsEmpty || rawOutputPayload.Length > 16_777_216 ||
+        if (
             !rawOutputPayload.SequenceEqual(evidence.RawOutputPayload) ||
             evidence.OutputSha256 != rawOutputSha256)
             throw new InvalidOperationException("Raw P06 output bytes are absent, oversized, or do not match the retained evidence.");
-        string artifactSetSha256 = HashFiles(artifactRoot, artifacts);
+        string artifactSetSha256 = HashFiles(artifactRoot, artifacts, cancellationToken);
         if (evidence.ArtifactDigest != artifactSetSha256)
             throw new InvalidOperationException("P06 raw output or ordered artifact-set digest changed before P02 mapping.");
 
@@ -179,6 +182,7 @@ internal static class P06P02ReceiptMappingV1
 
     private static bool IsRawOutputPayloadValid(string base64, string sha256)
     {
+        if (base64 is null || base64.Length is < 1 or > 22_369_624) return false;
         try
         {
             byte[] bytes = Convert.FromBase64String(base64);
@@ -203,7 +207,8 @@ internal static class P06P02ReceiptMappingV1
     private static string Sha256(ReadOnlySpan<byte> bytes) =>
         Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
 
-    private static string HashFiles(string root, IReadOnlyList<VerificationRtlFile> artifacts)
+    private static string HashFiles(string root, IReadOnlyList<VerificationRtlFile> artifacts,
+        CancellationToken cancellationToken)
     {
         StringComparer pathComparer = OperatingSystem.IsWindows()
             ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
@@ -218,6 +223,7 @@ internal static class P06P02ReceiptMappingV1
         StringBuilder canonical = new();
         foreach (VerificationRtlFile artifact in artifacts.OrderBy(x => x.RelativePath, StringComparer.Ordinal))
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (Path.IsPathRooted(artifact.RelativePath) || artifact.RelativePath.Split('/', '\\')
                     .Any(part => part is "" or "." or ".."))
                 throw new InvalidOperationException("Artifact path is not a confined relative path.");
@@ -227,7 +233,27 @@ internal static class P06P02ReceiptMappingV1
                 (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0 ||
                 new FileInfo(path).Length > 32 * 1024 * 1024)
                 throw new InvalidOperationException("Artifact is missing, redirected, or outside its root.");
-            string actual = Sha256(File.ReadAllBytes(path));
+            using FileStream stream = new(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            long initialLength = stream.Length;
+            if (initialLength > 32 * 1024 * 1024)
+                throw new InvalidOperationException("Artifact is missing, redirected, or outside its root.");
+            using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            byte[] buffer = new byte[8192];
+            long total = 0;
+            while (true)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                int count = stream.Read(buffer);
+                if (count == 0) break;
+                total += count;
+                if (total > 32 * 1024 * 1024)
+                    throw new InvalidOperationException("Artifact bytes changed before P02 mapping.");
+                hash.AppendData(buffer, 0, count);
+            }
+            if (total != initialLength || stream.Length != initialLength)
+                throw new InvalidOperationException("Artifact bytes changed before P02 mapping.");
+            cancellationToken.ThrowIfCancellationRequested();
+            string actual = Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
             if (actual != artifact.Sha256)
                 throw new InvalidOperationException("Artifact bytes changed before P02 mapping.");
             canonical.Append(artifact.RelativePath).Append('\0').Append(artifact.Sha256).Append('\n');

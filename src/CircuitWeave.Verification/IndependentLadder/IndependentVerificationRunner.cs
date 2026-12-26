@@ -163,7 +163,7 @@ public sealed class IndependentVerificationRunner(
                     x.BindingId == binding.BindingId)) != JsonSerializer.Serialize(binding))
                 throw new VerificationRefusal("HWV0603",
                     "Manifest must contain the exact binding and independent resolution.");
-            string sourceActual = ImmutableVerificationEvidence.ReadPinnedFile(material.SourceFile);
+            string sourceActual = ImmutableVerificationEvidence.ReadPinnedFile(material.SourceFile, cancellationToken: ct);
             if (sourceActual != binding.Source.SourceDigest ||
                 !ImmutableVerificationEvidence.IsSha256(binding.Source.SymbolDigest))
                 throw new VerificationRefusal("HWV0603", "Source body or symbol SHA-256 stale.");
@@ -231,7 +231,7 @@ public sealed class IndependentVerificationRunner(
         {
             try
             {
-                hwir = ImmutableVerificationEvidence.ReadPinnedFile(material.HwirFile);
+                hwir = ImmutableVerificationEvidence.ReadPinnedFile(material.HwirFile, cancellationToken: ct);
                 if (!ImmutableVerificationEvidence.IsSha256(design.CanonicalDigest) ||
                     hwir != design.CanonicalDigest)
                     throw new VerificationRefusal("HWV0605",
@@ -267,7 +267,7 @@ public sealed class IndependentVerificationRunner(
         {
             try
             {
-                oracleDigest = ImmutableVerificationEvidence.ReadPinnedFile(material.OracleSourceFile);
+                oracleDigest = ImmutableVerificationEvidence.ReadPinnedFile(material.OracleSourceFile, cancellationToken: ct);
                 if (oracleDigest != material.OracleSourceSha256 || oracle is null ||
                     material.Vectors.Count is 0 or > 4096)
                     throw new VerificationRefusal("HWV0607", "Pinned independent Golden oracle/vectors unavailable.");
@@ -502,8 +502,8 @@ public sealed class IndependentVerificationRunner(
         {
             try
             {
-                if (ImmutableVerificationEvidence.ReadPinnedFile(material.SourceFile) != source ||
-                    ImmutableVerificationEvidence.ReadPinnedFile(material.LockFile) != lockDigest)
+                if (ImmutableVerificationEvidence.ReadPinnedFile(material.SourceFile, cancellationToken: ct) != source ||
+                    ImmutableVerificationEvidence.ReadPinnedFile(material.LockFile, cancellationToken: ct) != lockDigest)
                 {
                     replayFailures.Add("Source or canonical binding lock changed.");
                     Put(VerificationStage.SourceIdentity, VerificationDisposition.Blocked,
@@ -521,7 +521,7 @@ public sealed class IndependentVerificationRunner(
         {
             try
             {
-                if (ImmutableVerificationEvidence.ReadPinnedFile(material.HwirFile) != hwir)
+                if (ImmutableVerificationEvidence.ReadPinnedFile(material.HwirFile, cancellationToken: ct) != hwir)
                 {
                     replayFailures.Add("Canonical HWIR changed.");
                     Put(VerificationStage.CanonicalHwir, VerificationDisposition.Blocked,
@@ -557,7 +557,7 @@ public sealed class IndependentVerificationRunner(
         {
             try
             {
-                if (ImmutableVerificationEvidence.ReadPinnedFile(material.OracleSourceFile) != oracleDigest)
+                if (ImmutableVerificationEvidence.ReadPinnedFile(material.OracleSourceFile, cancellationToken: ct) != oracleDigest)
                 {
                     replayFailures.Add("Oracle source changed.");
                     Put(VerificationStage.GoldenVectors, VerificationDisposition.Blocked,
@@ -584,7 +584,7 @@ public sealed class IndependentVerificationRunner(
                     ct.ThrowIfCancellationRequested();
                     if (!ImmutableVerificationEvidence.IsSha256(pin.Sha256) ||
                         ImmutableVerificationEvidence.ReadPinnedFile(
-                            pin.AbsolutePath, 32 * 1024 * 1024) != pin.Sha256)
+                            pin.AbsolutePath, 32 * 1024 * 1024, ct) != pin.Sha256)
                         throw new VerificationRefusal("HWV1012",
                             "Original or frozen material mutated: " + pin.AbsolutePath);
                 }
@@ -765,7 +765,7 @@ public sealed class IndependentVerificationRunner(
             if (pin is null || !ImmutableVerificationEvidence.IsSha256(pin.Sha256) ||
                 !Path.IsPathFullyQualified(pin.AbsolutePath) ||
                 ImmutableVerificationEvidence.ReadPinnedFile(pin.AbsolutePath,
-                    32 * 1024 * 1024) != pin.Sha256)
+                    32 * 1024 * 1024, ct) != pin.Sha256)
                 throw new VerificationRefusal("HWV1012",
                     "Producer/frozen input changed before verification.");
         }

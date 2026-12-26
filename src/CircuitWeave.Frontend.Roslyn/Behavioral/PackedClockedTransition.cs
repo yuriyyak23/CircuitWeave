@@ -18,7 +18,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
         out IReadOnlyList<ClockedStateWriteV1> writes, CancellationToken cancellationToken = default,
         IReadOnlyDictionary<string, HwPackedRegisterControl>? registerControls = null, string? returnPort = null,
         string? expectedReturnType = null, bool internConstants = false, bool sharePureOperations = false,
-        bool simplifyPredicates = false)
+        bool simplifyPredicates = false, bool narrowArithmetic = false, bool shareArithmetic = false,
+        bool balancePredicates = false)
     {
         writes = [];
         static HwValidationResult Refuse(string reason, string? path = null, int? start = null, int? length = null) =>
@@ -287,7 +288,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     HwOverflowMode.Wrap, HwFaultSemantics.None, meanings, origin,
                     toolchain with { HardwareLanguageProfile = "hwp-scalar-v1" }, [],
                     ResolveOrigin: ResolveOrigin) { InternConstants = internConstants,
-                        SharePureOperations = sharePureOperations, SimplifyPredicates = simplifyPredicates });
+                        SharePureOperations = sharePureOperations, SimplifyPredicates = simplifyPredicates,
+                        NarrowArithmetic = narrowArithmetic, ShareArithmetic = shareArithmetic,
+                        BalancePredicates = balancePredicates });
             if (materialized.Design is not { Modules: [var combinational] })
                 return Refuse("Packed transition materialization refused: " + materialized.Refusal);
 

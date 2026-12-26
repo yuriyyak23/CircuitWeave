@@ -42,6 +42,9 @@ internal sealed record BehavioralFunctionHwirMaterializationOptions(
     public bool InternConstants { get; init; }
     public bool SharePureOperations { get; init; }
     public bool SimplifyPredicates { get; init; }
+    public bool NarrowArithmetic { get; init; }
+    public bool ShareArithmetic { get; init; }
+    public bool BalancePredicates { get; init; }
 }
 
 internal sealed record BehavioralFunctionHwirMaterializationResult(
@@ -159,6 +162,13 @@ internal static class BehavioralFunctionHwirMaterializer
                     instruction.Result == selector.Value)?.Origin)));
         }
 
+        if (options.NarrowArithmetic)
+            NarrowSingleUseArithmetic(nodes, reservedNodeIds);
+        if (options.ShareArithmetic)
+            ShareSingleUseArithmetic(nodes, reservedNodeIds);
+        if (options.BalancePredicates)
+            BalanceBooleanTrees(nodes, reservedNodeIds);
+
         HwHardwareContract contract = new HwHardwareContract(options.SemanticId, HwModuleKind.Combinational, ports,
             options.Timing, Overflow: options.ContractOverflow!.Value,
             Faults: options.ContractFaults!.Value);
@@ -167,6 +177,234 @@ internal static class BehavioralFunctionHwirMaterializer
         HwDesign design = new(SchemaVersion, options.ModuleId, [module], options.Toolchain,
             options.Evidence);
         return new BehavioralFunctionHwirMaterializationResult(design, null);
+    }
+
+    // Low-bit truncation commutes with wrapping add/sub/mul. Only replace a
+    // single-use producer so that no observer can see its discarded high bits.
+    private static void NarrowSingleUseArithmetic(List<HwNode> nodes, HashSet<string> reserved)
+    {
+        Dictionary<string, HwOperationNode> operations = nodes.OfType<HwOperationNode>()
+            .ToDictionary(n => n.Id, StringComparer.Ordinal);
+        Dictionary<string, int> uses = new(StringComparer.Ordinal);
+        void Use(string id) => uses[id] = uses.GetValueOrDefault(id) + 1;
+        foreach (HwNode node in nodes)
+        {
+            switch (node)
+            {
+                case HwOperationNode op:
+                    foreach (string operand in op.Operands) Use(operand);
+                    break;
+                case HwOutputDriveNode drive: Use(drive.Value); break;
+                case HwRomReadNode rom: Use(rom.Address); break;
+                default:
+                    if (node is not HwConstantNode) return;
+                    break;
+            }
+        }
+        Dictionary<string, HwNode[]> replacements = new(StringComparer.Ordinal);
+        HashSet<string> removed = new(StringComparer.Ordinal);
+        foreach (HwOperationNode trunc in operations.Values)
+        {
+            if (trunc is not { Opcode: "trunc", Operands: [var input], Faults: HwFaultSemantics.None,
+                    Overflow: HwOverflowMode.Wrap, ResultType.FourState: false } ||
+                !operations.TryGetValue(input, out HwOperationNode? wide) || uses.GetValueOrDefault(input) != 1 ||
+                wide is not { Opcode: "add" or "sub" or "mul", Operands: [var left, var right],
+                    Faults: HwFaultSemantics.None, Overflow: HwOverflowMode.Wrap, ResultType.FourState: false } ||
+                wide.ResultType.Width <= trunc.ResultType.Width)
+                continue;
+            string a = AllocateSafeId(reserved, trunc.Id + "_narrow_a");
+            string b = AllocateSafeId(reserved, trunc.Id + "_narrow_b");
+            replacements.Add(trunc.Id,
+            [new HwOperationNode(a, "trunc", [left], trunc.ResultType, Origin: trunc.Origin),
+             new HwOperationNode(b, "trunc", [right], trunc.ResultType, Origin: trunc.Origin),
+             trunc with { Opcode = wide.Opcode, Operands = [a, b] }]);
+            removed.Add(wide.Id);
+        }
+        if (removed.Count == 0) return;
+        List<HwNode> result = new(nodes.Count + removed.Count);
+        foreach (HwNode node in nodes)
+        {
+            if (removed.Contains(node.Id)) continue;
+            if (replacements.TryGetValue(node.Id, out HwNode[]? replacement)) result.AddRange(replacement);
+            else result.Add(node);
+        }
+        nodes.Clear();
+        nodes.AddRange(result);
+    }
+
+    // Move a mux before two mutually exclusive, single-use wrapping operators.
+    // Both branches must use the same operation and exact bit-vector type.
+    private static void ShareSingleUseArithmetic(List<HwNode> nodes, HashSet<string> reserved)
+    {
+        Dictionary<string, HwOperationNode> operations = nodes.OfType<HwOperationNode>()
+            .ToDictionary(n => n.Id, StringComparer.Ordinal);
+        Dictionary<string, int> uses = new(StringComparer.Ordinal);
+        void Use(string id) => uses[id] = uses.GetValueOrDefault(id) + 1;
+        foreach (HwNode node in nodes)
+        {
+            switch (node)
+            {
+                case HwOperationNode op:
+                    foreach (string operand in op.Operands) Use(operand);
+                    break;
+                case HwOutputDriveNode drive: Use(drive.Value); break;
+                case HwRomReadNode rom: Use(rom.Address); break;
+                default:
+                    if (node is not HwConstantNode) return;
+                    break;
+            }
+        }
+        HashSet<string> removed = new(StringComparer.Ordinal);
+        Dictionary<string, HwNode[]> replacements = new(StringComparer.Ordinal);
+        foreach (HwOperationNode mux in operations.Values)
+        {
+            if (mux is not { Opcode: "mux", Operands: [var condition, var yes, var no],
+                    Faults: HwFaultSemantics.None, Overflow: HwOverflowMode.Wrap, ResultType.FourState: false } ||
+                yes == no || uses.GetValueOrDefault(yes) != 1 || uses.GetValueOrDefault(no) != 1 ||
+                !operations.TryGetValue(yes, out HwOperationNode? a) ||
+                !operations.TryGetValue(no, out HwOperationNode? b) ||
+                a is not { Opcode: "add" or "sub" or "mul", Operands: [var a0, var a1],
+                    Faults: HwFaultSemantics.None, Overflow: HwOverflowMode.Wrap } ||
+                b is not { Operands: [var b0, var b1], Faults: HwFaultSemantics.None, Overflow: HwOverflowMode.Wrap } ||
+                a.ResultType != mux.ResultType || b.ResultType != mux.ResultType ||
+                removed.Contains(yes) || removed.Contains(no))
+                continue;
+            if (a.Opcode != b.Opcode)
+            {
+                if (mux.ResultType.Width <= 1 || a1 != b1 ||
+                    !((a.Opcode == "add" && b.Opcode == "sub") ||
+                      (a.Opcode == "sub" && b.Opcode == "add"))) continue;
+                HwBitVectorType word = mux.ResultType;
+                HwBitVectorType bit = new(1), signedBit = new(1, HwSignedness.Signed);
+                HwBitVectorType unsignedWord = new(word.Width);
+                HwBitVectorType signedWord = new(word.Width, HwSignedness.Signed);
+                List<HwNode> shared = new();
+                string Add(string suffix, string opcode, string[] operands, HwBitVectorType type)
+                {
+                    string id = AllocateSafeId(reserved, mux.Id + suffix);
+                    shared.Add(new HwOperationNode(id, opcode, operands, type, Origin: mux.Origin));
+                    return id;
+                }
+                string sub = a.Opcode == "sub" ? condition : Add("_sub", "not", [condition], bit);
+                string sign = Add("_sign", "bitcast", [sub], signedBit);
+                string mask = Add("_mask", "sext", [sign], signedWord);
+                if (word != signedWord) mask = Add("_mask_bits", "bitcast", [mask], word);
+                string carry = Add("_carry", "zext", [sub], unsignedWord);
+                if (word != unsignedWord) carry = Add("_carry_bits", "bitcast", [carry], word);
+                string lhs = Add("_lhs", "mux", [condition, a0, b0], word);
+                string rhs = Add("_rhs", "xor", [a1, mask], word);
+                string sum = Add("_sum", "add", [lhs, rhs], word);
+                shared.Add(mux with { Opcode = "add", Operands = [sum, carry] });
+                replacements.Add(mux.Id, shared.ToArray());
+                removed.Add(yes);
+                removed.Add(no);
+                continue;
+            }
+            string x = AllocateSafeId(reserved, mux.Id + "_shared_a");
+            string y = AllocateSafeId(reserved, mux.Id + "_shared_b");
+            replacements.Add(mux.Id,
+            [new HwOperationNode(x, "mux", [condition, a0, b0], mux.ResultType, Origin: mux.Origin),
+             new HwOperationNode(y, "mux", [condition, a1, b1], mux.ResultType, Origin: mux.Origin),
+             mux with { Opcode = a.Opcode, Operands = [x, y] }]);
+            removed.Add(yes);
+            removed.Add(no);
+        }
+        if (removed.Count == 0) return;
+        List<HwNode> result = new(nodes.Count);
+        foreach (HwNode node in nodes)
+        {
+            if (removed.Contains(node.Id)) continue;
+            if (replacements.TryGetValue(node.Id, out HwNode[]? replacement)) result.AddRange(replacement);
+            else result.Add(node);
+        }
+        nodes.Clear();
+        nodes.AddRange(result);
+    }
+
+    // Rebalance single-use Boolean trees by estimated arrival depth. This
+    // changes only associative two-state operations and never crosses a register.
+    private static void BalanceBooleanTrees(List<HwNode> nodes, HashSet<string> reserved)
+    {
+        Dictionary<string, HwOperationNode> operations = nodes.OfType<HwOperationNode>()
+            .ToDictionary(n => n.Id, StringComparer.Ordinal);
+        Dictionary<string, int> uses = new(StringComparer.Ordinal), depth = new(StringComparer.Ordinal);
+        void Use(string id) => uses[id] = uses.GetValueOrDefault(id) + 1;
+        foreach (HwNode node in nodes)
+        {
+            switch (node)
+            {
+                case HwOperationNode op:
+                    foreach (string operand in op.Operands) Use(operand);
+                    depth[op.Id] = 1 + op.Operands.Select(id => depth.GetValueOrDefault(id)).DefaultIfEmpty().Max();
+                    break;
+                case HwOutputDriveNode drive: Use(drive.Value); break;
+                case HwRomReadNode rom: Use(rom.Address); break;
+                default: if (node is not HwConstantNode) return; break;
+            }
+        }
+        HashSet<string> removed = new(StringComparer.Ordinal);
+        Dictionary<string, HwNode[]> replacements = new(StringComparer.Ordinal);
+        foreach (HwOperationNode root in nodes.OfType<HwOperationNode>().Reverse())
+        {
+            if (removed.Contains(root.Id) || root.Opcode is not ("and" or "or" or "xor") ||
+                root.ResultType != new HwBitVectorType(1) || root.Operands.Count != 2 ||
+                root.Overflow != HwOverflowMode.Wrap || root.Faults != HwFaultSemantics.None)
+                continue;
+            List<string> leaves = new();
+            HashSet<string> inner = new(StringComparer.Ordinal);
+            Stack<string> pending = new(root.Operands.Reverse());
+            while (pending.TryPop(out string? id))
+            {
+                if (!removed.Contains(id) && uses.GetValueOrDefault(id) == 1 &&
+                    operations.TryGetValue(id, out HwOperationNode? op) && op.Opcode == root.Opcode &&
+                    op.ResultType == root.ResultType && op.Overflow == root.Overflow &&
+                    op.Faults == root.Faults && op.Operands.Count == 2)
+                {
+                    inner.Add(id);
+                    pending.Push(op.Operands[1]);
+                    pending.Push(op.Operands[0]);
+                }
+                else leaves.Add(id);
+            }
+            if (leaves.Count < 4) continue;
+            PriorityQueue<string, (int Depth, int Order)> queue = new();
+            int order = 0;
+            foreach (string leaf in leaves) queue.Enqueue(leaf, (depth.GetValueOrDefault(leaf), order++));
+            List<(string Left, string Right, int Depth)> plan = new();
+            while (queue.Count > 1)
+            {
+                queue.TryDequeue(out string? left, out var ld);
+                queue.TryDequeue(out string? right, out var rd);
+                int d = 1 + Math.Max(ld.Depth, rd.Depth);
+                string marker = "#" + plan.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                plan.Add((left!, right!, d));
+                queue.Enqueue(marker, (d, order++));
+            }
+            if (plan[^1].Depth >= depth[root.Id]) continue;
+            Dictionary<string, string> markers = new(StringComparer.Ordinal);
+            List<HwNode> generated = new();
+            for (int i = 0; i < plan.Count; i++)
+            {
+                var (left, right, _) = plan[i];
+                string id = i == plan.Count - 1 ? root.Id : AllocateSafeId(reserved, root.Id + "_balanced");
+                string Resolve(string value) => markers.GetValueOrDefault(value, value);
+                generated.Add(new HwOperationNode(id, root.Opcode, [Resolve(left), Resolve(right)],
+                    root.ResultType, root.Overflow, root.Faults, root.Origin));
+                markers.Add("#" + i.ToString(System.Globalization.CultureInfo.InvariantCulture), id);
+            }
+            replacements.Add(root.Id, generated.ToArray());
+            removed.UnionWith(inner);
+        }
+        if (removed.Count == 0) return;
+        List<HwNode> result = new(nodes.Count);
+        foreach (HwNode node in nodes)
+        {
+            if (removed.Contains(node.Id)) continue;
+            if (replacements.TryGetValue(node.Id, out HwNode[]? replacement)) result.AddRange(replacement);
+            else result.Add(node);
+        }
+        nodes.Clear();
+        nodes.AddRange(result);
     }
 
     private static string? ValidateBoundaryAndOptions(BehavioralFunctionBoundary boundary,

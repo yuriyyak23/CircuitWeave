@@ -138,11 +138,11 @@ public sealed class PinnedAddWordOracleProvenanceGate(
 
             byte[] bytes = FrozenSessionVerificationMaterialProvider.ReadBytes(material.SourceFile, cancellationToken);
             string sourceSha = ImmutableVerificationEvidence.Sha256(bytes);
-            string oracleSha = ImmutableVerificationEvidence.ReadPinnedFile(material.OracleSourceFile);
+            string oracleSha = ImmutableVerificationEvidence.ReadPinnedFile(material.OracleSourceFile, cancellationToken: cancellationToken);
             string peSha = ImmutableVerificationEvidence.ReadPinnedFile(material.OracleAssemblyFile,
-                32 * 1024 * 1024);
+                32 * 1024 * 1024, cancellationToken);
             string pdbSha = ImmutableVerificationEvidence.ReadPinnedFile(material.OraclePdbFile,
-                32 * 1024 * 1024);
+                32 * 1024 * 1024, cancellationToken);
             if (sourceSha != oracleSha || sourceSha != binding.Source.SourceDigest ||
                 sourceSha != material.OracleSourceSha256 ||
                 peSha != material.OracleAssemblySha256 || pdbSha != material.OraclePdbSha256)

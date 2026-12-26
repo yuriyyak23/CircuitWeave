@@ -7,7 +7,21 @@ namespace CircuitWeave.Backend.Circt;
 /// <summary>Candidate-only SystemVerilog for validated, single-clock register graphs.</summary>
 public sealed class ClockedRegisterSystemVerilogEmitter
 {
-    public string Emit(HwValidatedDesign candidate)
+    public string Emit(HwValidatedDesign candidate) => EmitCore(candidate, false, false, false, false);
+
+    /// <summary>Candidate lowering with explicit reset/enable/hold selection on each register D input.</summary>
+    public string EmitExplicitRegisterMux(HwValidatedDesign candidate) => EmitCore(candidate, true, false, false, false);
+
+    /// <summary>Lower wide state registers into independently named byte banks.</summary>
+    public string EmitByteBanked(HwValidatedDesign candidate) => EmitCore(candidate, false, false, false, true);
+
+    /// <summary>Separate the synchronous state registers from their combinational next-state module.</summary>
+    public string EmitHierarchical(HwValidatedDesign candidate) => EmitCore(candidate, false, true, false, false);
+
+    /// <summary>Preserve named combinational and state nets for synthesis-time debug inspection.</summary>
+    public string EmitDebug(HwValidatedDesign candidate) => EmitCore(candidate, false, false, true, false);
+
+    private string EmitCore(HwValidatedDesign candidate, bool explicitRegisterMux, bool hierarchical, bool debug, bool byteBank)
     {
         ArgumentNullException.ThrowIfNull(candidate);
         HwValidationResult checkedDesign = new FailClosedHardwareIrValidator().Validate(candidate.Design);
@@ -15,14 +29,19 @@ public sealed class ClockedRegisterSystemVerilogEmitter
             candidate.Design.Toolchain.HardwareLanguageProfile is not ("hwp-clocked-sync-enable-v1" or HwClockedProfiles.PerRegisterReset or HwClockedProfiles.FixedPipeline or HwClockedProfiles.Temporal or HwClockedProfiles.TransactionFsm or "hwp-clocked-init-enable-v1" or "hwp-clocked-init-enable-phase-output-v1" or HwClockedProfiles.BoundedRam1R1W))
             throw new InvalidDataException("Clocked candidate failed validation or canonical identity changed.");
         HwModule module = candidate.Design.Modules.Single();
+        if ((explicitRegisterMux || hierarchical || debug || byteBank) && candidate.Design.Toolchain.HardwareLanguageProfile is not
+            ("hwp-clocked-sync-enable-v1" or HwClockedProfiles.PerRegisterReset))
+            throw new InvalidDataException("Explicit register mux lowering requires a direct synchronous register profile.");
         if (candidate.Design.Toolchain.HardwareLanguageProfile == HwClockedProfiles.BoundedRam1R1W)
             return EmitBoundedRam(candidate, module);
         HwRegisterNode[] registers = module.Nodes.OfType<HwRegisterNode>().ToArray();
         HwOutputDriveNode[] outputs = module.Nodes.OfType<HwOutputDriveNode>().ToArray();
         if (candidate.Design.Toolchain.HardwareLanguageProfile is "hwp-clocked-sync-enable-v1" or HwClockedProfiles.PerRegisterReset or HwClockedProfiles.FixedPipeline or HwClockedProfiles.Temporal or HwClockedProfiles.TransactionFsm)
         {
-            return EmitSynchronousGraph(candidate, module, registers, outputs);
+            return EmitSynchronousGraph(candidate, module, registers, outputs, explicitRegisterMux, hierarchical, debug, byteBank);
         }
+        if (explicitRegisterMux)
+            throw new InvalidDataException("Explicit register mux lowering requires a synchronous register graph.");
         return EmitResetlessInitialCounter(candidate, module, registers, outputs);
     }
 
@@ -142,7 +161,7 @@ public sealed class ClockedRegisterSystemVerilogEmitter
     }
 
     private static string EmitSynchronousGraph(HwValidatedDesign candidate, HwModule module,
-        HwRegisterNode[] registers, HwOutputDriveNode[] outputs)
+        HwRegisterNode[] registers, HwOutputDriveNode[] outputs, bool explicitRegisterMux, bool hierarchical, bool debug, bool byteBank)
     {
         if (registers.Length == 0 || outputs.Length == 0 || module.Instances.Count != 0 ||
             module.Ports.Any(p => p.Direction == HwPortDirection.InOut || p.Type.FourState ||
@@ -186,53 +205,144 @@ public sealed class ClockedRegisterSystemVerilogEmitter
         string[] portDeclarations = module.Ports.Select(p =>
             $"{(p.Direction == HwPortDirection.Output ? "output" : "input")} logic {(p.Type.Width == 1 ? "" : $"[{p.Type.Width - 1}:0] ")}{p.Name}").ToArray();
         text.AppendLine($"module {module.Name}({string.Join(", ", portDeclarations)});");
+        string keep = debug ? "(* keep = \"true\" *) " : "";
+        Dictionary<string, string> banks = new(StringComparer.Ordinal);
+        HashSet<string> names = module.Ports.Select(p => p.Name).Concat(module.Nodes.Select(n => n.Id))
+            .ToHashSet(StringComparer.Ordinal);
+        if (byteBank)
+        {
+            foreach (HwRegisterNode register in registers.Where(r => r.Type.Width >= 32 && r.Type.Width % 8 == 0))
+            {
+                string bank = register.Id + "_bytes";
+                while (!names.Add(bank)) bank += "_";
+                banks.Add(register.Id, bank);
+            }
+            if (banks.Count == 0) throw new InvalidDataException("Byte banking requires a wide byte-aligned state register.");
+        }
         foreach (HwRegisterNode register in registers.OrderBy(r => r.Id, StringComparer.Ordinal))
-            text.AppendLine($"  logic [{register.Type.Width - 1}:0] {register.Id};");
+        {
+            if (banks.TryGetValue(register.Id, out string? bank))
+            {
+                int count = register.Type.Width / 8;
+                text.AppendLine($"  logic [7:0] {bank} [0:{count - 1}];");
+                text.AppendLine($"  wire [{register.Type.Width - 1}:0] {register.Id};");
+                for (int i = 0; i < count; i++)
+                    text.AppendLine($"  assign {register.Id}[{8 * i + 7}:{8 * i}] = {bank}[{i}];");
+            }
+            else text.AppendLine($"  {keep}logic [{register.Type.Width - 1}:0] {register.Id};");
+        }
+
+        StringBuilder logic = hierarchical ? new StringBuilder() : text;
+        Dictionary<string, string> boundary = new(StringComparer.Ordinal);
+        if (hierarchical)
+        {
+            Dictionary<string, HwBitVectorType> types = new(StringComparer.Ordinal);
+            foreach (HwPortContract port in module.Ports) types.Add(port.Name, port.Type);
+            foreach (HwNode node in module.Nodes)
+            {
+                HwBitVectorType? type = node switch
+                {
+                    HwRegisterNode r => r.Type, HwConstantNode c => c.Type,
+                    HwOperationNode o => o.ResultType, HwMuxNode m => m.ResultType,
+                    HwRomReadNode r => r.ResultType, _ => null
+                };
+                if (type is not null) types.Add(node.Id, type);
+            }
+            HashSet<string> reserved = module.Ports.Select(p => p.Name)
+                .Concat(module.Nodes.Select(n => n.Id)).ToHashSet(StringComparer.Ordinal);
+            string[] inputs = module.Ports.Where(p => p.Direction == HwPortDirection.Input)
+                .Select(p => p.Name).Concat(registers.OrderBy(r => r.Id, StringComparer.Ordinal).Select(r => r.Id)).ToArray();
+            string[] values = registers.Select(r => r.NextValue).Concat(outputs.Select(o => o.Value))
+                .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+            for (int i = 0; i < values.Length; i++)
+            {
+                string alias = "cw_next_" + i.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                while (!reserved.Add(alias)) alias += "_";
+                boundary.Add(values[i], alias);
+            }
+            string child = module.Name + "_next_state";
+            string instance = "cw_next_state";
+            while (!reserved.Add(instance)) instance += "_";
+            foreach (string value in values)
+                text.AppendLine($"  wire [{types[value].Width - 1}:0] {boundary[value]};");
+            string[] connections = inputs.Select(id => $".{id}({id})")
+                .Concat(values.Select(id => $".{boundary[id]}({boundary[id]})")).ToArray();
+            text.AppendLine($"  {child} {instance}({string.Join(", ", connections)});");
+            string[] declarations = inputs.Select(id => $"input wire [{types[id].Width - 1}:0] {id}")
+                .Concat(values.Select(id => $"output wire [{types[id].Width - 1}:0] {boundary[id]}")).ToArray();
+            logic.AppendLine($"module {child}({string.Join(", ", declarations)});");
+        }
 
         foreach (HwConstantNode constant in module.Nodes.OfType<HwConstantNode>().OrderBy(n => n.Id, StringComparer.Ordinal))
         {
             if (constant.BitPattern.Length != constant.Type.Width || constant.BitPattern.Any(c => c is not ('0' or '1')))
                 throw new InvalidDataException("Clocked graph constant is malformed.");
-            text.AppendLine($"  localparam logic [{constant.Type.Width - 1}:0] {constant.Id} = {constant.Type.Width}'b{constant.BitPattern};");
+            logic.AppendLine($"  localparam logic [{constant.Type.Width - 1}:0] {constant.Id} = {constant.Type.Width}'b{constant.BitPattern};");
         }
 
         foreach (HwNode node in logicNodes)
         {
             int width = node is HwMuxNode mux ? mux.ResultType.Width : ((HwOperationNode)node).ResultType.Width;
-            text.AppendLine($"  wire [{width - 1}:0] {node.Id};");
+            logic.AppendLine($"  {keep}wire [{width - 1}:0] {node.Id};");
         }
         foreach (HwRomReadNode? rom in module.Nodes.OfType<HwRomReadNode>().OrderBy(n => n.Id, StringComparer.Ordinal))
         {
             int width = rom.ResultType.Width;
-            text.AppendLine($"  logic [{width - 1}:0] {rom.Id};");
-            text.AppendLine("  always_comb begin");
-            text.AppendLine($"    case (64'($unsigned({rom.Address})))");
+            logic.AppendLine($"  logic [{width - 1}:0] {rom.Id};");
+            logic.AppendLine("  always_comb begin");
+            logic.AppendLine($"    case (64'($unsigned({rom.Address})))");
             for (int address = 0; address < rom.Words.Length; address++)
-                text.AppendLine(FormattableString.Invariant($"      64'd{address}: {rom.Id} = {width}'b{rom.Words[address]};"));
-            text.AppendLine($"      default: {rom.Id} = '0;");
-            text.AppendLine("    endcase");
-            text.AppendLine("  end");
+                logic.AppendLine(FormattableString.Invariant($"      64'd{address}: {rom.Id} = {width}'b{rom.Words[address]};"));
+            logic.AppendLine($"      default: {rom.Id} = '0;");
+            logic.AppendLine("    endcase");
+            logic.AppendLine("  end");
         }
         foreach (HwNode node in logicNodes)
         {
             string expression = node is HwMuxNode mux
                 ? $"{mux.Condition} ? {mux.WhenTrue} : {mux.WhenFalse}"
                 : OperationExpression((HwOperationNode)node);
-            text.AppendLine($"  assign {node.Id} = {expression};");
+            logic.AppendLine($"  assign {node.Id} = {expression};");
+        }
+        if (hierarchical)
+        {
+            foreach ((string value, string alias) in boundary.OrderBy(pair => pair.Value, StringComparer.Ordinal))
+                logic.AppendLine($"  assign {alias} = {value};");
+            logic.AppendLine("endmodule");
         }
 
         foreach (HwRegisterNode register in registers.OrderBy(r => r.Id, StringComparer.Ordinal))
         {
+            if (banks.TryGetValue(register.Id, out string? bank))
+            {
+                int count = register.Type.Width / 8;
+                for (int i = 0; i < count; i++)
+                {
+                    string resetByte = register.Reset!.Value!.Substring(register.Type.Width - 8 * (i + 1), 8);
+                    text.AppendLine($"  always_ff @(posedge {clock}) begin");
+                    text.AppendLine($"    if ({register.Reset.Signal}) {bank}[{i}] <= 8'b{resetByte};");
+                    text.AppendLine($"    else if ({register.Enable}) {bank}[{i}] <= {register.NextValue}[{8 * i + 7}:{8 * i}];");
+                    text.AppendLine("  end");
+                }
+                continue;
+            }
+            string next = hierarchical ? boundary[register.NextValue] : register.NextValue;
             text.AppendLine($"  always_ff @(posedge {clock}) begin");
-            text.AppendLine($"    if ({register.Reset!.Signal}) {register.Id} <= {register.Type.Width}'b{register.Reset.Value};");
-            text.AppendLine($"    else if ({register.Enable}) {register.Id} <= {register.NextValue};");
+            if (explicitRegisterMux)
+                text.AppendLine($"    {register.Id} <= {register.Reset!.Signal} ? {register.Type.Width}'b{register.Reset.Value} : ({register.Enable} ? {next} : {register.Id});");
+            else
+            {
+                text.AppendLine($"    if ({register.Reset!.Signal}) {register.Id} <= {register.Type.Width}'b{register.Reset.Value};");
+                text.AppendLine($"    else if ({register.Enable}) {register.Id} <= {next};");
+            }
             text.AppendLine("  end");
         }
         foreach (HwOutputDriveNode drive in outputs.OrderBy(o => o.OutputPort, StringComparer.Ordinal))
         {
-            text.AppendLine($"  assign {drive.OutputPort} = {drive.Value};");
+            text.AppendLine($"  assign {drive.OutputPort} = {(hierarchical ? boundary[drive.Value] : drive.Value)};");
         }
         text.AppendLine("endmodule");
+        if (hierarchical) text.Append(logic);
         return text.ToString().Replace("\r\n", "\n", StringComparison.Ordinal);
 
         static string OperationExpression(HwOperationNode operation)
