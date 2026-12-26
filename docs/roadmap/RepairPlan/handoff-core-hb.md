@@ -1168,3 +1168,30 @@ Studio P/ST подтвердила, что по ST03 ещё нужны rootNames
 ### X2/U3 · повторная сверка Studio и recovery
 
 Редактор HB Local. Core 20d7a856, Studio 8f56f1e4, HB 0095275; caller scoped clean. Два независимых read-only обзора не нашли Studio acceptance generation bundle, shared authority, миграции и retention или другого подтверждённого независимого исправления. Раздельные записи key/manifest/metadata остаются crash recovery availability defect. Предложение bundle остаётся Proposed, UI sidecar untrusted. Deployment-approved SDK/SHA, live scope/lease, scalar approval, independent ExpectedContext и durable ACK provider не предоставлены. Production edits/build/runtime/tests/smoke/restore в этом проходе отсутствуют. Параллельные scoped изменения сохранены.
+
+### X2/U3 · восстановление после прерывания
+
+Редактор HB Local. HEAD Core 17602d792386331536c6b3a6fc5abfc38f648e63, Studio 9905d4971c5c14a46761fece80b4f7fdf2298651, HB f129f692d1e91b41ffd29741ecc72e20fc17680a; scoped worktrees clean на момент проверки. Studio handoff не содержит ответа по generation bundle, shared authority, legacy и retention. Caller по-прежнему пишет key, manifest, metadata раздельно, и crash gap остаётся. Два запрошенных субагента остановлены лимитом использования; сверка выполнена самостоятельно. Новых production изменений и сборок нет. Для reader-first нужны решение Studio о формате и lifecycle и Host security custody; durable ACK и deployment/live inputs остаются отдельными блокерами. Runtime/tests/smoke/restore NotRun.
+
+### A1–A3 · восстановление после прерывания
+
+Редактор A1–A3. Core 17602d7, Studio 9905d49, HB f129f69. При проверке checkout чисты. Два независимых source review coordinator и publisher подтвердили retained journal, canonical pre/post HWIR и validation-stage binding. Нового доказанного дефекта не найдено. Production source не менялся, build/runtime/tests/smoke/restore NotRun.
+
+ST03 studio-pass-journal-publication-20261225-01 v1 остаётся Proposed: Host должен предоставить production caller, authoritative rootNamespace/selectedRootId → module/specialization/candidate, independently issued шесть ID/length/SHA и same-commit snapshot/manifest/revision receipt исходной попытки. Studio P/ST согласует resolver/transport/lifetime и reader; deployment предоставляет approved HWIR/Contracts codec identities/closure. Writer следует за ReaderReady. Source→RTL Unmapped до selected-root hardwareBindings и independent verifier receipt.
+
+### X2 · recovery persistence failure handoff
+
+Редактор HB Local, Studio owner caller. На Studio 9905d49 в LiveLocalPublicationCaller/Program.cs:1393 ошибка записи key/manifest/metadata выходит из catch и вытесняет исходное исключение с ConfirmedLocalPublication pin. Предлагается Studio owner сохранить исходное исключение и прикрепить IOException/UnauthorizedAccessException записи в Exception.Data с последующим ExceptionDispatchInfo.Throw; это отдельное failure handling и не устраняет crash gap. Требуется согласовать семантику вызывающего и владение Program.cs. Generation bundle/shared authority/legacy/retention остаются Proposed. UI sidecar untrusted; deployment SDK/SHA, live scope/lease, scalar approval, independent ExpectedContext и durable ACK provider не предоставлены. Source/build/runtime/tests/smoke/restore без изменений в этом проходе.
+
+### COST · diagnostic consumer surface
+Core 17602d7, HB f129f69, Studio 9905d49. Независимый source review CSharpHlsLocalRequestFactory: execution JSON читается с проверкой SHA и пределом 4 MiB, diagnostic snapshot хранит execution SHA, но production API выдачи cscJobUsage отсутствует. Core/COST owner должен определить диагностическую модель и caller/lifetime, статус unavailable при null, неизвестной версии или некорректных полях и отдельную обработку числового нуля. Разбор не должен влиять на admission. Не добавлен неиспользуемый API. Runtime/build/tests/smoke/restore NotRun. H1 transport receipt 8 MiB + execution 4 MiB с independent pins и исходным callback lifetime остаётся Proposed, Host/Studio agreement и cohort provider/authority/predecessor/baseline-follow-up отсутствуют.
+
+### A1–A3 · publication cleanup и RAM lineage
+
+Редактор A1–A3. Core 17602d7, Studio 9905d49, HB f129f69. Независимый source review File.Move failure, reconciliation, lock/witness и staging cleanup не выявил подтверждённого нового дефекта. Отдельно проверены RamPortLineage.Build и RamWritebackMemoryMapping.Encode: отсутствующие source span и выход за periodic scope дают Unmapped. Эти RAM пути не предоставляют общий selected-root Source→RTL mapping. Production edits, build, runtime, tests, smoke и restore в проходе отсутствуют. Параллельные правки сохранены.
+
+ST03 studio-pass-journal-publication-20261225-01 v1 Proposed: Host предоставляет caller, authoritative root resolver, input snapshot и шесть independent pins с same-commit output snapshot/manifest/revision и original attempt/lease. Studio P/ST согласует resolver/transport/lifetime и reader; deployment выдаёт approved codec identities/closure. Writer следует за ReaderReady. Source→RTL Unmapped до selected-root hardwareBindings и независимого verifier receipt.
+
+### SEM · bounded frozen vectors · редактор SEM
+
+Core 17602d792386331536c6b3a6fc5abfc38f648e63, scoped verifier source чист до edit. RequireFrozenIntegrity теперь сверяет количество полученных векторов с каноническим AddWord каталогом до сериализации полученного списка, сохраняя HWV1012 и полное сравнение содержимого. Независимый source review выявил предварительное выделение для несоответствующего количества. Вложенные размеры и прочие inventory caps требуют отдельного анализа контракта. Diff check прошёл. Build и runtime NotRun, tests/smoke/restore запрещены. RAM binding, независимые graph/provenance и oracle/stage authority остаются внешними входами; CandidateOnly сохраняется.

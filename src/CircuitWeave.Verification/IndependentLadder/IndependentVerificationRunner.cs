@@ -723,7 +723,11 @@ public sealed class IndependentVerificationRunner(
             throw new VerificationRefusal("HWV1013",
                 "Incomplete or aliased frozen source, closure, vector or RTL inventory.");
 
-        string expected = JsonSerializer.Serialize(PinnedAddWordOracle.CreateVectors(binding));
+        var canonicalVectors = PinnedAddWordOracle.CreateVectors(binding);
+        if (material.Vectors is null || material.Vectors.Count != canonicalVectors.Count)
+            throw new VerificationRefusal("HWV1012",
+                "Frozen AddWord vector count, order or values differ from canonical catalogue.");
+        string expected = JsonSerializer.Serialize(canonicalVectors);
         string received = JsonSerializer.Serialize(material.Vectors);
         string expectedDigest = ImmutableVerificationEvidence.HashText(expected);
         if (!string.Equals(expected, received, StringComparison.Ordinal) ||
