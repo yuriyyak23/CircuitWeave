@@ -3926,3 +3926,18 @@ Tests, smoke, restore and runtime NotRun; WinUI was not read or included.
 ### F27/ST03 · current authoritative root ownership · Proposed
 
 ID `studio-f27-st03-root-current-20261228-01`, editor Root; owner Studio Integration root/receipt readers and ToolProviders Host caller. Studio HEAD `916fbad059c80e737923096995f40cea7a0db149`; preserve untracked Studio source and test-owned changes. Review scope: Integration `CSharpHlsDesignIndexReader.cs`, `CSharpHlsIncomingContextReaderV1.cs`, `CSharpHlsAppliedRunV2Reader.cs`, `StudioTrustedPublicationAdapter.cs`, `WorkspaceReload/StudioWorkspaceLoader.cs`, `WorkspaceReload/StudioPublicationFiles.cs`; ToolProviders `External/CSharpHlsProducerHost.LocalPublication.cs`. No edits without confirmed defect and independent review. Tests/smoke/restore and WinUI excluded.
+
+### F27/ST03 · current authoritative root review · Blocked/NotRun
+
+ID `studio-f27-st03-root-current-20261228-01`, editor Root; Studio HEAD moved during review from `916fbad059c80e737923096995f40cea7a0db149` to `637fb6a4fb1ed15844798d2d9a8b71174d68e5f3`; final tracked worktree clean. Independent reviewer `/root/f27_latest_review` reviewed final HEAD and found no confirmed local defect; no source edits. Only committed changes in the permitted project directories between these HEADs are `StudioCoreEffectMapDraftParser.cs` and `StudioCoreSourceTextDraft.cs`, outside F27 scope. Design index checks snapshot, root inventory/default and HWIR/RTL artifact consistency. AppliedRunV2 checks six independently supplied raw SHA values and length bounds, attempt/claim/deadline/commit generation; its pins DTO has no independently supplied exact document IDs or lengths. Correction: prior F27 entries claiming that this reader checks six independent ID/length/SHA pins overstate it. Conditional caller joins Host admission/claim and revalidates the live lease but does not establish independent selected-root authority or UI assignment.
+
+Host/Core must supply original input snapshot → selected root ID → module/specialization/candidate artifact ID, raw length/SHA and root-map/manifest ID/length/SHA, tied to original invocation/attempt/claim/request/deadline/generation and live lease/receipt. Core owns source/BIR/HWIR/RTL root lineage; Deployment owns approved codec/bridge/SDK/runtime paths, lengths, independent SHA and flags; Studio UI owns ticket/session/generation assignment evidence. Resume reader-first after this immutable same-attempt tuple and mapping are agreed and issued; WriterReady/Integrated unconfirmed.
+
+Preflight: SDK 11.0.101, net11.0, RID and bridge opt-in environment variables unset; recursive direct ProjectReference graph 8 projects/8 assets and no WinUI/UIv2 edge. Both commands below returned exit 0, 0 warnings/errors. HEAD changed concurrently during the build, so this is compile evidence for the observed working tree only, not a clean revision-pinned build; conditional bridge caller was not compiled.
+
+```powershell
+dotnet build src/CircuitWeave.Studio.Integration/CircuitWeave.Studio.Integration.csproj -c Release --no-restore -p:TargetFramework=net11.0 -p:UseSharedCompilation=false -p:EnableSourceLink=false -m:1 --nologo -clp:ErrorsOnly
+dotnet build src/CircuitWeave.Studio.ToolProviders/CircuitWeave.Studio.ToolProviders.csproj -c Release --no-restore -p:TargetFramework=net11.0 -p:UseSharedCompilation=false -p:EnableSourceLink=false -m:1 --nologo -clp:ErrorsOnly
+```
+
+Tests, smoke, restore and runtime NotRun; WinUI was not read or included.
