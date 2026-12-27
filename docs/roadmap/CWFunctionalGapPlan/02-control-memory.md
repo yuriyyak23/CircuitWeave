@@ -133,3 +133,13 @@ FG-04 addendum 14: Studio syntax-only parser review identifies undocumented empt
 FG-04 HB fg04-hb-transfer-recheck-20261228-02: no new explicit test-owner HB 0/3/6/9 transfer record or Target/Memory reset/cancel and timing decision found. Isolated model pass remains scoped; target and reset/cancel Blocked.
 
 FG-04 addendum 15 decides empty generic strings are syntactically valid; specified identity/path fields must be nonempty and NUL-free at semantic admission. Studio parser still rejects empty strings; test-owner parser vectors NotRun. Source helper limited Pass; reader Proposed/Blocked, writer off.
+
+FG-03 `fg03-step-retirement-recheck-20261228-10`: current HEAD 5fe38c9, scoped source clean. Reconfirmed null-on-refusal, frozen image reads, deferred immutable store, and final cancellation check. PC=0002 is conditional on unchecked overflow; post-check cancellation may race publication. No source edit/build/test/restore.
+
+FG-04 addendum 16: no Studio acceptance of the empty-string decision yet; parser still rejects empty strings. Core schema decision remains generic-empty/specific-identity-nonempty-NUL-free. Source helper limited Pass; parser/semantic queue NotRun; reader Blocked, writer off.
+
+FG-04 HB fg04-target-memory-input-request-20261229-01: confirmed evidence covers isolated request/response holds, accepted write commit, duplicate refusal and single outstanding only. HB 0/3/6/9 trace and Target/Memory timing/reset/cancel inputs remain absent; status Blocked. Required versioned input list is in Core/HB handoff.
+
+FG-03 `fg03-step-retirement-recheck-20261229-01`: current HEAD 5fe38c9 source review confirms frozen reads, deferred immutable write, null retirement on refusal and final cancellation check. FFFF vector and PC=0002 unchecked caveat remain queued; post-check cancellation race remains explicit. No production edit/build/test/restore.
+
+FG-04 addendum 17: Studio parser now permits empty generic strings per Core schema; semantic admission still rejects empty/NUL identity/path fields. Parser remains syntax-only and NotRun in queue; source helper limited Pass; reader Proposed/Blocked, writer off.

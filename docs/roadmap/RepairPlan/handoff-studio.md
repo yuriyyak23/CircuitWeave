@@ -3941,3 +3941,22 @@ dotnet build src/CircuitWeave.Studio.ToolProviders/CircuitWeave.Studio.ToolProvi
 ```
 
 Tests, smoke, restore and runtime NotRun; WinUI was not read or included.
+
+### FG-S01…S08 · empty-string parser alignment · Proposed / NotRun
+Applied Core Semantic addendum 15 to StudioCoreEffectMapDraftParser.cs: generic JSON strings may be empty at syntax level; exact schema, alias, version and SHA checks still reject invalid empty values. Identity/path nonempty and NUL refusal belong to later semantic admission with independent BIR/source/Host joins. CandidateOnly and CapabilityAvailable=false remain. Parser hash recorded at review; no test or restore. Production build remains pending test-owner completion and fresh no-WinUI preflight. Next pool P0-SEM1/SEM2-RETIREMENT-INTEGRATION; nearest result is test-owner final syntax vectors, then isolated production build and Host/Deployment tuple.
+
+### F27/ST03 · current authoritative root final review · Blocked/NotRun
+
+ID `studio-f27-st03-root-current-20261228-01`, editor Root; Studio HEAD `637fb6a4fb1ed15844798d2d9a8b71174d68e5f3`. Independent reviewer `/root/f27_final_current` found no confirmed local defect; no source edits. AppliedRunV2 is fail-closed and binds invocation/attempt/claim, request/snapshot, producer/runtime/compilation/isolation/design/manifest SHA, deadline, ledger/generation and six raw document SHA bytes. `StudioAppliedRunV2DocumentPins` has SHA only, not independent artifact IDs or exact lengths. Allowed readers contain no authoritative snapshot→selectedRoot→module/specialization/artifact/root-map tuple and no actual Host/UI assignment receipt. Same-attempt acceptance remains conditional on externally issued ExpectedContext with CommitConfirmed and live Host lease.
+
+Core/Host must issue immutable original snapshot, selectedRootId, module/specialization/candidate, artifact and root-map/manifest IDs with exact raw lengths/SHA, tied to invocation/attempt/claim/request/deadline/generation and receipt. Deployment owns approved binary/toolchain pins; Studio caller owns live lease consumption and UI ticket/session/generation assignment evidence. Resume reader-first after fresh tuple and independent pins; WriterReady/Integrated unconfirmed.
+
+Preflight: SDK 11.0.101, net11.0, RID and bridge flags unset; recursive graph 8 projects/8 assets, no WinUI/UIv2 edge. Integration and ToolProviders Release `--no-restore` both exited 0 with 0 warnings/errors. Tests, smoke, restore and runtime NotRun; WinUI excluded.
+
+### FG-S01 effect-map syntax vectors · `fg-s01-effect-map-syntax-637fb6a4-20261228-01` · Pass, parse-only
+
+Studio HEAD `637fb6a4fb1ed15844798d2d9a8b71174d68e5f3`. Parser source was owner-modified in place and remained uncommitted. Smoke graph preflight had 9 projects, 16 references, 9/9 existing assets, SDK 11.0.101, net11.0, RID unset, zero WinUI edges. Existing Smoke fixture was extended only for syntax vectors. Release build and focused run used `--no-restore`, `BuildProjectReferences=false`, analyzers disabled, one node. Build exit 0 with 0 warnings/errors. Run exit 0 and printed `RepairPlan F06/F18 and FG-S01 source decode checks passed.`
+
+Vectors covered a valid four-occurrence map with repeated SourceEffectId, alias and ordinal order, lowercase hashes, empty generic strings, strict UTF-8 bytes, NUL/control escape policy through the parser, wrong alias order, uppercase hash, initial BOM, invalid UTF-8, duplicate occurrence shape, and pre-cancelled token. The parser returned expected acceptance/refusal outcomes. This is syntax inspection only. It does not prove boundary/source/attempt joins, canonical external codec approval, Host custody, source inventory, semantic BIR equivalence or ReaderReady. Owner-created `StudioCoreEffectMapDraftParser.cs` was concurrent and uncommitted. No WinUI project was accessed.
+
+Next owner is Studio Integration with Core Semantic and Host. Needed inputs are stable parser source, approved codec identity and independently held same-attempt context. Nearest result is exact byte vectors for duplicate keys, unknown fields, length/depth limits and cancellation after a stable parser revision.

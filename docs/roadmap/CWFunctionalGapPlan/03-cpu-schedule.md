@@ -108,3 +108,17 @@ FG-05/06 addendum 13: Studio effect-map parser is syntax-only; semantic occurren
 Studio parser recheck fg-s01-s08-v23-export-context-20261228-01 draft 1: syntax subset amended; build and effect-map vectors NotRun. Source decode helper passed its separate test-owner fixture only. Full boundary join/custody remains blocked; see Studio handoff.
 
 FG-05/06 addendum 14: source helper fixture Pass is distinct from parser syntax vectors, still NotRun; semantic join and independent Host/codec/target inputs remain Proposed/Blocked. See Core/HB handoff.
+
+FG-05/06 addendum 15: syntax parser empty-string rules do not alter FU mapping. Schema-3 backing, source identities, seven SSA IDs and separate digest domains require semantic reader joins and Host pins; raw map SHA remains outside candidate intent. Proposed/Blocked.
+
+FG-05/06 addendum 15: Core Semantic resolved empty-string syntax versus semantic identity rules; current Studio parser still rejects generic empty strings and remains syntax-only. Reader join and independent Host/codec/target inputs remain Proposed/Blocked.
+
+Parser aligned with Core addendum 15: empty generic strings syntax-valid; identity/path empty or NUL refusal reserved for semantic join. FG04 parser vectors remain NotRun; no ReaderReady or BuildConfirmed.
+
+FG-05 final parser-contract cross-check: syntax remains distinct from schema-3/FU semantic joins. Backing, source identities, seven SSA IDs, canonical boundary SHA and raw/logical digest domains require independent reader validation and Host pins. Proposed/Blocked.
+
+FG-05/06 addendum 16: owner-aligned empty-string syntax and semantic NUL/identity refusal recorded; reader join still Proposed/Blocked pending independent Host, codec and target inputs.
+
+FG-05 final reader alignment: parser vectors pass syntax only; schema-3, source identities, seven SSA IDs and separate digest domains still require semantic joins and Host pins. Proposed/Blocked.
+
+FG-05/06 addendum 17: syntax vectors passed parse-only on Studio 637fb6a; semantic BIR/Host/codec/target join remains Proposed/Blocked, writer off.

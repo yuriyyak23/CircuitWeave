@@ -753,3 +753,19 @@ does not identify the compiler invocation that consumed it. Host/capture must
 provide same-attempt effective options and source/toolchain custody, and the
 CPU/sample owner and independent qualifier must approve or correct this vector.
 Until then unchecked retirement remains conditional and oracle status Proposed.
+
+### Required receipt pins for approval
+
+The approval packet must carry one immutable receipt for the same invocation:
+original request and attempt ID, source repository/commit/worktree digest,
+exact paths and raw SHA-256 for `Cpu.cs`, `Ops.cs`, `Registers.cs`, `Memory.cs`,
+`Utils.cs` and `emu8080.Core.csproj`, compiler executable path/version/SHA,
+SDK/MSBuild/RID and target framework, complete ordered Csc argv or response
+file bytes plus response-file length/SHA, effective `/checked` or `/checked-`
+setting, and the consumed source/toolchain closure. It must also pin the full
+initial CPU state, the complete 65,536-byte input image and SHA, output image
+and SHA, ordered effects, exception or refusal boundary if checked arithmetic
+is active, and the owner/qualifier verdict bound to that receipt. The historical
+response SHA and `/checked-` token alone satisfy none of the same-attempt or
+consumption joins. These requirements are inputs for approval; they do not
+raise the vector above Proposed.
