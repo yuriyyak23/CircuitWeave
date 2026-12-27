@@ -2535,3 +2535,23 @@ A1 · FrozenSessionVerificationMaterialProvider generated-output bound preflight
 ### 2026-12-27 · ST09/P2 · Host profile length race · NotRun
 
 В `CSharpHlsProducerHost.ReadAsync` добавлены post-read проверки исходной длины и EOF для bounded Host profile. До исправления файл мог измениться после initial length check, а reader продолжал JSON parse первоначального prefix без отказа по lifetime. Release ToolProviders build `--no-restore` прошёл (0 предупреждений/ошибок), DLL SHA256 `F260ABAEA6195156E395095AE40C553A700661C906FE473BBE028F99835BC2C8`. Тесты/smoke/runtime не запускались; добавить fault-injection на append/truncate/replace во время profile read. Внешний blocker и условие возобновления writer activation: независимые Host receipt/observation pins, роли/lifetime и live ExpectedContext.
+
+- A1 generated artifact partial-file cleanup · BuildConfirmed: failures/cancellation before successful `Track` now best-effort delete the newly-created artifact, preserving original exception and preventing stale `CreateNew` blockers. Verify partial cleanup, retry, readback SHA and no deletion of foreign files. Release build 0 errors/1008 warnings; tests/runtime/restore NotRun.
+
+### 2026-12-27 · V1–V3 cleanup identity handle lifetime · NotRun
+
+`TryRemoveStaging` удерживает проверенный destination handle до `Directory.Delete`, закрывая окно подмены между identity-check и cleanup. Release BuildConfirmed: 0 ошибок, 2543 существующих предупреждения. Тесты/runtime/smoke/restore NotRun. Нужен runtime nested-replacement race на Windows/Linux и recovery authority Core/Deployment.
+
+### 2026-12-27 · ST09/P2 · external profile length race · NotRun
+
+`ExternalToolProfileReader` теперь сверяет исходную длину и EOF после bounded `ReadExactlyAsync`. Это закрывает gap, при котором append/truncate/replace после initial length check мог не быть отражён в отказе до JSON admission. Release ToolProviders build `--no-restore` прошёл (0 предупреждений/ошибок), DLL SHA256 `B719668DEDA7EFD47274E9FEA2D0D32233760B51CD57235F863289FBCB816E87`. Тесты/smoke/runtime не запускались; добавить fault-injection profile read. Внешний blocker и условие возобновления writer activation прежние: независимые Host receipt/observation pins, lifetime/roles и live ExpectedContext.
+
+- A1 cleanup ownership guard · BuildConfirmed: partial-artifact deletion is now gated by successful `CreateNew`; pre-existing foreign files are preserved on create failure. Verify foreign-file preservation, retry and cancellation cleanup. Release build 0 errors/460 warnings; tests/runtime/restore NotRun.
+
+### 2026-12-27 · V1–V3 abandoned marker identity · NotRun
+
+Abandoned project markers теперь удаляются только при совпадении retained file identity; path-only delete устранён. Release BuildConfirmed: 0 ошибок, 574 предупреждения. Тесты/runtime/smoke/restore NotRun. Нужен runtime marker replacement race и recovery authority Core/Deployment.
+
+### 2026-12-27 · ST09/P2 · design-index artifact length race · NotRun
+
+`CSharpHlsDesignIndexReader.ReadBoundedArtifact` теперь отказывает при изменении длины или наличии trailing bytes после bounded `ReadExactly`, до SHA/manifest admission. Тесты/smoke/runtime не запускались; добавить fault-injection на append/truncate/replace артефакта во время read. Release Integration build `--no-restore` прошёл (0 предупреждений/ошибок), DLL SHA256 `B7185E729EC1135CEFC59736178BB34A0584976B9EEF58AF3F045BFE8536497D`. Внешний blocker и условие возобновления writer activation: независимые Host receipt/observation pins, lifetime/roles и live ExpectedContext.

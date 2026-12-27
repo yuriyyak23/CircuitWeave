@@ -204,25 +204,39 @@ public sealed class FrozenSessionVerificationMaterialProvider(VerificationSessio
             string destination = ImmutableVerificationEvidence.ResolveConfined(capture, name);
             if (bytes.Length is < 1 or > 4 * 1024 * 1024)
                 throw new VerificationRefusal("HWV1009", "Session manifest exceeds 4 MiB budget.");
-            using (FileStream stream = new(destination, FileMode.CreateNew, FileAccess.Write,
-                FileShare.None, 4096, FileOptions.WriteThrough))
+            bool created = false;
+            try
             {
-                const int chunkBytes = 64 * 1024;
-                for (int offset = 0; offset < bytes.Length;)
+                using (FileStream stream = new(destination, FileMode.CreateNew, FileAccess.Write,
+                    FileShare.None, 4096, FileOptions.WriteThrough))
                 {
+                    created = true;
+                    const int chunkBytes = 64 * 1024;
+                    for (int offset = 0; offset < bytes.Length;)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        int count = Math.Min(chunkBytes, bytes.Length - offset);
+                        stream.Write(bytes, offset, count);
+                        offset += count;
+                    }
                     cancellationToken.ThrowIfCancellationRequested();
-                    int count = Math.Min(chunkBytes, bytes.Length - offset);
-                    stream.Write(bytes, offset, count);
-                    offset += count;
+                    stream.Flush(flushToDisk: true);
                 }
-                cancellationToken.ThrowIfCancellationRequested();
-                stream.Flush(flushToDisk: true);
+                string sha = ImmutableVerificationEvidence.Sha256(bytes);
+                if (ReadChecked(destination, cancellationToken) != sha)
+                    throw new VerificationRefusal("HWV1009", "Generated frozen manifest changed.");
+                Track(destination, sha, false);
+                return sha;
             }
-            string sha = ImmutableVerificationEvidence.Sha256(bytes);
-            if (ReadChecked(destination, cancellationToken) != sha)
-                throw new VerificationRefusal("HWV1009", "Generated frozen manifest changed.");
-            Track(destination, sha, false);
-            return sha;
+            catch
+            {
+                if (created)
+                {
+                    try { File.Delete(destination); }
+                    catch { /* Preserve the original cancellation or verification failure. */ }
+                }
+                throw;
+            }
         }
         string vectorSha = WriteGenerated("vectors.v1.json", vectorJson);
         // The legacy envelope contains source/selection metadata, whereas the

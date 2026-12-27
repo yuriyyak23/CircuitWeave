@@ -76,7 +76,10 @@ public sealed class PublicationDirectoryWitness : IDisposable
         if (Interlocked.Exchange(ref _ownedPath, null) is not { } path || _source is null) return;
         try
         {
-            HoldInstalled(path)?.Dispose();
+            // Keep the destination handle alive through the delete. Disposing
+            // the identity witness before Directory.Delete leaves a replacement
+            // window on platforms that can hold the directory open.
+            using IDisposable? held = HoldInstalled(path);
             // Never recursively delete a retained staging directory. A file or
             // subdirectory can appear after the identity check; recursive delete
             // would then remove content that this attempt did not create. Leave

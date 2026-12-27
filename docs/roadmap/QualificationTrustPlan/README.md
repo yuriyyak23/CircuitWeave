@@ -5,14 +5,14 @@ QualificationTrustPlan ведёт независимую квалификаци�
 ## Быстрый разблокированный пул
 
 1. **PQ-01 threat model draft** — Core + governance. Сверить текущие policy readers с угрозами и оформить versioned control/evidence matrix. Выход — draft с владельцами, без активации authority.
-2. **[PQ-02 role and pin schema](PQ-02-role-pin-schema.md)** — Deployment + Core + Studio. Зафиксировать issuer, verifier, audience, expiry, nonce, correlation и независимые expected pins. Выход — schema и refusal rules.
+2. **[PQ-02 role and pin schema](PQ-02-role-pin-schema.md)** — Deployment + Core + Studio. Зафиксировать issuer, verifier, audience, expiry, nonce, correlation и независимые expected pins. См. также [PQ-02 ↔ PQ-07/08 ↔ PQ-18 reader cross-reference](PQ-02-pq07-pq18-reader-cross-reference.md). Выход — schema и refusal rules.
 3. **PQ-18 rotation/refocation design** — CA + Host + Studio. Описать двухпоколенческое окно, lease shutdown, session revoke и recovery. Выход — versioned runbook.
 4. **PQ-10 observer contract** — HB governance + independent observer. Зарегистрировать coverage, unavailable events, limits, ordered digest и loss semantics. Live trace ждёт G1 tuple и observer adapter.
 5. **PQ-09 capture checklist** — HB observer + Core. Подготовить inventory process keys, resolver, environment, reads, analyzers, generated output, gaps и closure для одной attempt. См. [PQ-09 checklist](PQ-09-capture-checklist.md).
 6. **PQ-07/08 transport reader** — Host + Studio. Сверить TLS/mTLS contract, DER pins, challenge, ExpectedContext и one-consume semantics. Подготовленный reader contract: [PQ-07/08 reader contract](PQ-07-08-reader-contract.md). Подключение writer возможно после approved credentials.
 7. **PQ-13–16 physical evidence intake** — Architecture, IP, EDA, Release. Подготовить шаблон subject digest, intent, supplier package, runtime lock, constraints, reports и independent observer receipt. См. [PQ-13–16 evidence template](PQ-13-16-evidence-template.md).
 8. **PQ-17/20 verdict schema** — Independent verifier + Publishing + Studio. [Schema v1](PQ-17-20-scoped-verdict-schema.md) определяет immutable fields, evidence IDs, G1–G5/COST rows, scope, expiry, signer и refusal semantics. Статус `Proposed`/`Blocked`; verdict не выдан.
-9. **UI-RP-01…24 readiness projection** — Studio Integration/UIv2 owner. Отображать requested/applied policy, readiness, missing evidence и CandidateOnly отдельно от qualification. Не включать capability без provider.
+9. **UI-RP-01…24 readiness projection** — Studio Integration/UIv2 owner. Отображать requested/applied policy, readiness, missing evidence и CandidateOnly отдельно от qualification. См. [readiness projection matrix](PQ-UI-RP-readiness-matrix.md). Не включать capability без provider.
 10. **COST qualification intake** — Core/HB + Deployment. Зафиксировать workload, paired baseline/follow-up, machine/cache, warmup, repeats, correlation UUID и raw counters. Измерение начинается после pinned cohort.
 
 Пункты 1–5 и 7–8 можно вести параллельно при одном редакторе каждого файла. Пункты 6 и 9 зависят от schema/pins. PQ-20 зависит от G1–G5 evidence.

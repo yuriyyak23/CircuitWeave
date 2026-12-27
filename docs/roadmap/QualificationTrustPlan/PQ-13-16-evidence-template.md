@@ -139,6 +139,9 @@ pq16:
     signature: "<signature file, length, sha256>"
   attempt_observation:
     attempt_id: "<must equal record.correlation.attempt_id>"
+    invocation_id: "<must equal record.correlation.invocation_id>"
+    claim_id: "<must equal record.correlation.claim_id>"
+    challenge: "<same challenge/nonce as approved capture pins>"
     policy_digest: "<exact>"
     input_manifest_digest: "<exact>"
     limits_manifest_digest: "<exact>"
@@ -161,6 +164,8 @@ pq16:
 ```
 
 The observer receipt must bind the original attempt, policy, inputs, limits, outputs and every report. A repeated run, provider-generated summary, or report without raw bytes is separate evidence and cannot repair a gap in the original attempt. Missing timing/DRC/LVS/CTS/RC or other required physical stages stay explicit in `missing_stages` or `metrics_withheld`; never insert zero or estimated values.
+
+PQ-16 capture identity follows [PQ-09](PQ-09-capture-checklist.md): the receipt must also bind the approved expected-pins challenge, observer configuration identity, ordered trace digest and loss/gap accounting. `EvidenceUnavailable` is required for an unavailable event; it cannot be converted to `Passed` by a repeated capture.
 
 ## 5. Scope and status matrix
 
@@ -195,7 +200,74 @@ Reader outcomes are monotonic: missing or mismatched evidence yields `Blocked`/`
 
 Validation is fail-closed: a reader may record a missing field and preserve the original bytes, but may not synthesize a value, downgrade a mismatch to a warning, or promote a scope from Standard/ExtendedLocal to Physical.
 
-## 7. Current intake record
+## 8. Separate acceptance checklists
+
+These checklists are intake gates. An unchecked item is missing evidence, not an implicit pass.
+
+### PQ-13 · subject and intent acceptance
+
+- **Owner:** IP owner with Architecture reviewer.
+- **Scope:** one named implementation and one `attempt_id`; Standard or ExtendedLocal only until PQ-17 review.
+- **Exact byte/SHA inputs:** canonical subject manifest; source snapshot; BIR; HWIR; RTL/implementation; source-to-BIR-to-HWIR mapping; selected-root identity; sequential intent; detached signature and rights/expiry record. Every item requires byte length and SHA-256.
+- **Accept when:** all six subject identities resolve to one `subject_digest`; selected root, ports, widths, clock/reset, latency/stall, state/memory and mapping are explicit; signed intent scope equals the subject and attempt.
+- **Refuse when:** any byte/SHA is absent or unequal, mapping is ambiguous, signature is detached from the subject, rights are expired, or an item comes from another attempt.
+- **Minimal external handoff:** IP owner supplies the signed intent bundle and canonical manifest; Architecture supplies the selected-root/mapping confirmation. No local build or replay substitutes for either handoff.
+
+### PQ-14 · supplier package acceptance
+
+- **Owner:** EDA supplier; Release owner is the receiving verifier.
+- **Scope:** the exact supplier release used by the subject and attempt; no package-name-only acceptance.
+- **Exact byte/SHA inputs:** signed release manifest; approval receipt; license manifest; SPDX/CycloneDX SBOM; component inventory; collateral manifest; installed-bytes manifest; tool/PDK binding. Each file and installed component requires byte length and SHA-256.
+- **Accept when:** every installed component and collateral file is enumerated by the signed release, license/SBOM coverage is complete, signer validity is explicit, and the package-to-attempt `subject_digest` matches.
+- **Refuse when:** any installed byte is unlisted, collateral is only a generated summary, signer/approval cannot be checked, license/SBOM coverage is incomplete, or provenance is inferred from local hashes.
+- **Minimal external handoff:** supplier provides the signed release bundle and its manifest; Release owner provides the installed-bytes inventory and signer/validity check.
+
+### PQ-15 · runtime lock and constraints acceptance
+
+- **Owner:** Release owner; EDA owner confirms tool and PDK resolution.
+- **Scope:** one immutable runtime tuple for the same subject, supplier release and attempt; Standard/ExtendedLocal scope remains separate.
+- **Exact byte/SHA inputs:** canonical runtime lock; OpenROAD/Yosys versions; PDK identity; LEF/Liberty/SDC files per corner; container/host image digest; toolchain path manifest; environment/flags manifest; constraint manifest covering clocks, I/O delays, exceptions, corners and units; expiry/revocation state.
+- **Accept when:** the lock resolves to the installed bytes, all constraints are present and bounded, units/corners are explicit, and supplier release, runtime lock and subject digests form one tuple.
+- **Refuse when:** any tool/image/PDK/constraint changed, expired or was revoked; a path/flag is unpinned; a corner or unit is missing; or reports are imported from another tuple.
+- **Minimal external handoff:** Release owner supplies the signed lock and installed tuple; EDA owner supplies resolved tool/PDK and constraint manifests.
+
+### PQ-16 · independent reports and observer receipt acceptance
+
+- **Owner:** independent observer; physical evaluator checks report completeness.
+- **Scope:** the original attempt only, including its policy and declared profile; repeated attempts are separate records.
+- **Exact byte/SHA inputs:** observer identity/independence statement; signed receipt; policy digest; input, limits and output manifest digests; report files for every required stage; parser version; implementation ID; input/output SHA; units; corner; constraints SHA; warning list; unavailable-event log; start/end timestamps.
+- **Accept when:** the receipt binds the original attempt and all reports, raw bytes can be rechecked, required stages and gaps are enumerated, and metrics are tied to the exact implementation and constraints.
+- **Refuse when:** observation is provider-only, a repeated run substitutes for the original, raw report bytes are absent, an unavailable event or required stage is omitted, or a metric is unbound or replaced with zero/estimate.
+- **Minimal external handoff:** observer supplies the signed receipt and raw report manifest; evaluator supplies the independent completeness and pin recheck.
+
+## 9. PQ-17/20 cross-scope handoff binding
+
+PQ-13–16 physical evidence is eligible only as a G5 input to [PQ-17/20](06-verdict.md). Before a verifier opens any report, the evidence reference and its signed receipt must carry the complete verdict subject tuple:
+
+```yaml
+verdict_binding:
+  evidence_kind: G5
+  evidence_id: "<content-addressed id>"
+  evidence_digest: "<sha256 of immutable evidence bytes>"
+  receipt_id: "<signed receipt id>"
+  receipt_digest: "<sha256>"
+  attempt_id: "<same>"
+  invocation_id: "<same>"
+  claim_id: "<same>"
+  challenge: "<same approved nonce/challenge>"
+  subject_digest: "<same>"
+  candidate_digest: "<exact candidate sha256>"
+  manifest_digest: "<exact manifest sha256>"
+  snapshot_digest: "<exact snapshot sha256>"
+  input_digest: "<exact input sha256>"
+  policy_digest: "<same applied policy sha256>"
+  scope_digest: "<canonical scope sha256>"
+  limits_digest: "<exact limits sha256>"
+```
+
+The reader refuses a PQ-13–16 package when any binding above is absent, differs from the PQ-17/20 subject, or points to a different profile/attempt. PQ-09's independent expected pins, observer identity, ordered trace and gap accounting must be represented by the PQ-16 receipt; a supplier or producer report alone is not a G5 evidence reference. Standard and ExtendedLocal use separate `scope_digest` values and cannot be joined into one verdict row.
+
+## 10. Current intake record
 
 ```yaml
 current_record:

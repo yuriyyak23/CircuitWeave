@@ -24,6 +24,10 @@ Reader validation/refusal gates:
 
 Правила fail-closed применяются отдельно для Standard и ExtendedLocal. Reader не синтезирует значения, не превращает mismatch в warning и не повышает локальный scope до Physical.
 
+Отдельные acceptance checklists по каждому ID находятся в разделе 8 [PQ-13–16 evidence template](PQ-13-16-evidence-template.md). Внешний handoff обязателен для перехода от шаблона к evidence; локальные hashes, build или replay его не заменяют.
+
+Перед передачей в PQ-17/20 применяются cross-scope bindings из раздела 9 шаблона: evidence/receipt, attempt, invocation, claim, challenge, subject/candidate/manifest/snapshot/input, policy, scope и limits должны совпадать побайтно по SHA-256. Standard и ExtendedLocal не объединяются в одну verdict row.
+
 ## Последовательность изменений в коде
 
 1. После [A3](../RepairPlan/07-architecture.md) передавать independent intent pin вне sidecar. Сопоставлять raw SHA, доменный HWIR SHA, implementation ID и mapping. Независимый IP owner подтверждает version, ports, latency, reset, protocol, provenance и права на конкретный IP. Отклонить перенос подписи между экземплярами.

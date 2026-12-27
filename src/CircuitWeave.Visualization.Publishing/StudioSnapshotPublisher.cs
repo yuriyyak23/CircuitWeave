@@ -919,7 +919,17 @@ public sealed class StudioSnapshotPublisher(
             {
                 if (new FileInfo(path).Length > StudioCurrentSnapshotIntegrity.MaxManifestBytes)
                     throw Refuse("Oversized abandoned manifest proposal.");
-                File.Delete(path);
+                // Reopen the abandoned marker and delete only that same file
+                // identity. A path-only delete could remove a replacement that
+                // appeared after the bounded directory scan.
+                try
+                {
+                    using FileStream writer = new(path, FileMode.Open, FileAccess.Read,
+                        PublicationFileIdentity.WriterShare);
+                    PublicationFileIdentity.TryRemoveProposal(writer, null, path);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or
+                    InvalidDataException or ObjectDisposedException) { }
                 continue;
             }
 
