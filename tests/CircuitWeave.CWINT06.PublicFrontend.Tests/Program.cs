@@ -1,5 +1,11 @@
 using CircuitWeave.CWINT06.BehavioralMultiResultPrototype;
 
+if (args is ["--fg05-06-sem-current"])
+{
+    await Fg05_06SemCurrentChecks.Run();
+    return;
+}
+
 if (args is ["--sem2-historical"])
 {
     HistoricalRamBirChecks.Run();

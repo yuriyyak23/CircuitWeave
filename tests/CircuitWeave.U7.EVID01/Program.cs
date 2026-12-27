@@ -101,6 +101,41 @@ try
     Check(read.RawOutputSha256 != read.ArtifactSetSha256,
         "receipt never aliases raw payload SHA to aggregate artifact SHA");
 
+    byte[] maximumRawOutput = new byte[16_777_216];
+    var maximumEvidence = evidence with
+    {
+        OutputSha256 = Hash(maximumRawOutput),
+        RawOutputPayload = maximumRawOutput
+    };
+    maximumEvidence = maximumEvidence with
+        { EvidenceId = ImmutableVerificationEvidence.ComputeId(maximumEvidence) };
+    var maximumMapped = P06P02ReceiptMappingV1.Map(maximumEvidence, bindingId, symbol,
+        maximumRawOutput, authorityPayload, root, files);
+    var maximumRead = P06P02ReceiptMappingV1.ReadAndValidate(maximumMapped.Payload,
+        maximumMapped.Reference, bindingId, symbol);
+    Check(Convert.FromBase64String(maximumRead.RawOutputPayloadBase64).AsSpan()
+        .SequenceEqual(maximumRawOutput),
+        "exact 16 MiB raw P06 payload must map, round-trip and retain canonical bytes");
+    byte[] oversizedRawOutput = new byte[16_777_218];
+    Refuse(() => P06P02ReceiptMappingV1.Map(maximumEvidence with
+        { RawOutputPayload = oversizedRawOutput }, bindingId, symbol, oversizedRawOutput,
+        authorityPayload, root, files),
+        "raw P06 payload above the established 16 MiB bound must refuse before evidence revalidation");
+
+    using (var cancelledRead = new CancellationTokenSource())
+    {
+        cancelledRead.Cancel();
+        bool observedCancellation = false;
+        try
+        {
+            P06P02ReceiptMappingV1.ReadAndValidate(mapped.Payload, mapped.Reference,
+                bindingId, symbol, cancelledRead.Token);
+        }
+        catch (OperationCanceledException) { observedCancellation = true; }
+        Check(observedCancellation,
+            "pre-cancelled canonical receipt read must preserve caller cancellation");
+    }
+
     Refuse(() => P06P02ReceiptMappingV1.Map(evidence with { OutputSha256 = artifactSet },
         bindingId, symbol, rawOutput, authorityPayload, root, files),
         "aggregate substituted for raw output SHA must refuse");

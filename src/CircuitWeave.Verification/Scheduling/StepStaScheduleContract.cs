@@ -36,21 +36,41 @@ public sealed record StepStaScheduleV1(ScheduleProblemInput Problem, ScheduleCer
         if (!check.Feasible)
             return check;
 
-        // The generic verifier checks only the supplied graph. Rebuild the expected
-        // effect sequence so that removing an edge and rehashing cannot pass here.
-        StepStaScheduleV1 expected = Create(expectedIntent);
+        // Reconstruct from the submitted profiles and independent memory inputs.
+        // The generic verifier alone cannot detect omitted semantic edges.
+        StepStaScheduleV1 expected;
+        try
+        {
+            if (Problem.Operations.Length != 7 || Problem.Resources.IsDefault ||
+                Problem.MemoryPorts.Length != 1 || Problem.MemoryPorts[0] != target ||
+                readConsumption != target.ReadLatencyCycles + 1)
+                return new(false, "Serial schedule requires the matching shared memory profile and response transfer boundary.");
+            ScheduleOperationProfile? address = Problem.Operations.FirstOrDefault(o => o.Id == "sta.form-address");
+            ScheduleOperationProfile? pc = Problem.Operations.FirstOrDefault(o => o.Id == "step.next-pc");
+            ScheduleOperationProfile? fetch = Problem.Operations.FirstOrDefault(o => o.Id == "step.fetch-opcode");
+            if (address is null || pc is null || fetch?.CombinationalDelayPicoseconds is not long delay)
+                return new(false, "Serial schedule lacks explicit operation profiles.");
+            var units = Problem.Resources.Where(r => r.Id != target.ResourceId).ToImmutableArray();
+            expected = CreateSerial(expectedIntent, target, issueIntervalCycles.Value,
+                maximumWaitCycles.Value, Problem.ClockDomain, Problem.ClockPeriodPicoseconds,
+                delay, address, pc, units);
+        }
+        catch (Exception error) when (error is InvalidDataException or ArgumentException or OverflowException)
+        {
+            return new(false, "Serial schedule cannot be reconstructed from the supplied inputs.");
+        }
         if (Certificate.ProblemDigest != expected.Certificate.ProblemDigest ||
             !Certificate.Assignments.SequenceEqual(expected.Certificate.Assignments) ||
-            RetirementCycle != ExpectedRetirementCycle || Calendar is null ||
+            RetirementCycle != expected.RetirementCycle || Calendar is null ||
             Calendar.Count != expected.Calendar.Count || !Calendar.SequenceEqual(expected.Calendar))
             return new(false, "Step/STA graph, resource calendar or retirement boundary differs from the candidate.");
 
         long nextIssue = 0;
         foreach (ScheduleResourceCalendarEntry entry in expected.Calendar)
         {
-            if (entry.ResourceId is not (StaScheduleV1.ReadResource or StaScheduleV1.WriteResource))
+            if (entry.ResourceId != target.ResourceId)
                 continue;
-            int latency = entry.ResourceId == StaScheduleV1.ReadResource
+            int latency = entry.OperationId != "sta.write-accumulator"
                 ? readConsumption : target.WriteLatencyCycles;
             if (entry.CompletionCycle - entry.IssueCycle != latency)
                 return new(false, $"Target read transfer or write commit timing differs at '{entry.OperationId}'.");
@@ -64,6 +84,8 @@ public sealed record StepStaScheduleV1(ScheduleProblemInput Problem, ScheduleCer
     /// <summary>Schedules the single outstanding request profile on accepted edges.
     /// The caller supplies aggregate FU timing for address assembly and PC update.
     /// Retirement follows PC completion. The instruction returns 13 T-states.
+    /// Operation IDs below are schedule-local names. The supplied intent does not
+    /// map them to BIR operations or establish same-attempt BIR lineage.
     /// </summary>
     public static StepStaScheduleV1 CreateSerial(ScheduleBirIntent intent,
         ScheduleMemoryPortConstraint memory, int issueIntervalCycles, int maximumWaitCycles,
@@ -76,7 +98,7 @@ public sealed record StepStaScheduleV1(ScheduleProblemInput Problem, ScheduleCer
         ArgumentNullException.ThrowIfNull(address);
         ArgumentNullException.ThrowIfNull(nextPc);
         if (memory.ResourceId != "memory" || memory.ReadPorts != 1 || memory.WritePorts != 1 ||
-            !memory.RequiresHandshake || memory.ReadLatencyCycles is < 0 or > 1_000_000 ||
+            !memory.RequiresHandshake || memory.ReadLatencyCycles is < 0 or > 30 ||
             memory.WriteLatencyCycles != 0 || maximumWaitCycles != 0 ||
             issueIntervalCycles < memory.ReadLatencyCycles + 2 || issueIntervalCycles > 32)
             throw new InvalidDataException("Expected one shared slot, immediate write commit, zero stalls and an issue interval covering read transfer and slot release.");

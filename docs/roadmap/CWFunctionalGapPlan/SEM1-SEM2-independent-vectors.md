@@ -206,3 +206,37 @@ the independent qualifier supply the approved snapshot and retirement reference.
 Scheduler integration requires that projection with operation IDs, effect order,
 timing rows and port bounds. Host/HB joins the original attempt. Runtime,
 equivalence and qualification are `NotRun`. [CPU schedule](03-cpu-schedule.md)
+
+## Serial schedule and dispatch review
+
+Core HEAD `b5540bb8a7e385649eb82e5491d869160429c533`, source review only.
+`StepStaScheduleContract.cs` raw SHA-256 `909138B545EEED38EF91C4D621AB8EA18AF3DB1010FBD2DDA698C5DE8285635A`.
+`ProcessOpSourceBinding.cs` raw SHA-256 `C22D4DEF872E0408EDB9D7ABCB817A487D49E27302A756F16D5C1924EA721C63`.
+For the conditional HB profile L=1, zero waits, shared issue interval 3 and
+one-cycle address and PC units, `CreateSerial` assigns reads 0/3/6, address
+assembly 8, write 9, PC operation 10 and retirement 11. Adding one to the
+memory issue indices gives HB acceptance edges 1/4/7/10. These are schedule
+expectations conditional on the specified memory and FU profile. The CPU
+source oracle separately requires the ordered values, PC=0103h and 13 T-states.
+Neither clock cycle 11 nor 13 proves the other timing measure.
+
+The corrected binder examines the switch expression over `memory[loc]`,
+selects constant arm 32h, and requires the owned `Ops.STA(memory, this)`
+symbol. This matches the selected source arm under the pinned sample. The
+comparison is static. BIR lineage, actual transfer timing and retirement remain
+NotRun. `CheckMemoryCalendar` rebuilds the fixed `Create` candidate, so the
+serial candidate requires its own compatible validation path before acceptance.
+
+## Serial reader recheck
+
+Core HEAD `b5540bb8a7e385649eb82e5491d869160429c533`, local
+`StepStaScheduleContract.cs` SHA-256 `280B89DA289974ED2C8E20C829A7326F66F8EE72B9BCE3F2FD1D99305FCC90AC`.
+`CheckMemoryCalendar` now reconstructs `CreateSerial` from independently
+supplied intent and target plus operation profiles taken from the submitted
+problem. It verifies the certificate and compares reconstructed digest,
+assignments, retirement and calendar. The earlier statement that the reader
+only rebuilds `Create` is superseded for this source pin. The address and PC
+profiles still require independent target approval, and reconstruction does
+not independently map schedule-local IDs to actual BIR operations. The source
+oracle and the conditional HB transfer table above remain the expected values.
+No runtime or certificate acceptance is claimed by this source review.

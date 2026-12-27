@@ -55,6 +55,7 @@ internal static class StepSourceBinding
             !SymbolEqualityComparer.Default.Equals(variable.Symbol, returned.Local))
             throw new InvalidDataException("Step must return the unchanged result of ProcessOp(memory, Registers.ProgramCounter).");
 
+        CoreObjectIdentityAnalyzer.RequireStepEdge(method, call);
         ProcessOpSourceBinding.Bind(compilation, process, token);
         if (process.DeclaredAccessibility != Accessibility.Private ||
             process.Parameters is not [var image, var location] ||

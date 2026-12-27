@@ -3652,3 +3652,37 @@ Tests, smoke, restore and runtime NotRun; WinUI was not read or included.
 ### F04/H3 · packed v3 current reader recheck ownership · Proposed
 
 ID `studio-f04-h3-packed-v3-current-20261227-02`, editor Root; owner Studio Integration packed/EditorConfig readers and ToolProviders caller. Studio HEAD `c9c5777534fb3bba6b8239f8d1759901ca399175`; preserve existing changes in `StudioCoreBirStaArtifactV1Reader.cs`, `StudioCoreBirStaDiagnosticProjection.cs` and Studio handoff. Review-owned scope: Integration `StudioPackedTransitionCandidateV1Reader.cs`, `CSharpHlsPrototypeProjectBundleReaderV2.cs`, `ExternalEditorConfigCaptureV1Reader.cs`, `ExternalEditorConfigCscInputProjectionV1Reader.cs`, `ExternalEditorConfigRawClosureV1.cs`, `ExternalEditorConfigCompilerProjectionV1.cs`; ToolProviders `External/CSharpHlsProducerHost.PackedCandidate.cs`. Audit SourceLink, EditorConfig, embedded files, quoted paths, raw length/SHA and mismatch refusal. No source/DTO edits without confirmed defect and independent review. Tests/smoke/restore and WinUI excluded.
+
+### F04/H3 · packed v3 current reader recheck · Blocked/NotRun
+
+ID `studio-f04-h3-packed-v3-current-20261227-02`, editor Root; Studio HEAD `c9c5777534fb3bba6b8239f8d1759901ca399175`. Independent read-only reviewer `/root/f04_current_packed` found no confirmed local defect in inspected raw closure; quoted response projection additionally reviewed locally. Raw closure checks ordered roles/path/length/SHA, rejects duplicate/colliding paths, requires SourceLink with embedded inputs and matches embedded bytes to independently pinned source. Projection checks independent response SHA, input ordinal/token index, rejects missing/reordered indices and ambiguous quote grammar. These checks do not prove actual Roslyn consumption. No source/DTO edits.
+
+Deployment owns approved writer/compiler/SDK/Roslyn/ref-pack/runtime path, length, independent SHA, versions and flags. Host owns original invocation/attempt/deadline/live lease, independent ExpectedContext, exact request/capture/response/SourceLink and ordered source/embedded/EditorConfig raw bytes+lengths+SHAs, actual Csc argv/consumption receipt and outputs for that attempt. Resume reader-first when these inputs agree; H3 remains CandidateOnly/NotRun.
+
+Preflight: SDK 11.0.101, net11.0, RID and bridge opt-in environment variables unset; recursive graph 8 projects/8 assets, no WinUI/UIv2 edge. From Studio root, both commands exited 0 with 0 warnings/errors:
+
+```powershell
+dotnet build src/CircuitWeave.Studio.Integration/CircuitWeave.Studio.Integration.csproj -c Release --no-restore -p:TargetFramework=net11.0 -p:UseSharedCompilation=false -p:EnableSourceLink=false -m:1 --nologo -clp:ErrorsOnly
+dotnet build src/CircuitWeave.Studio.ToolProviders/CircuitWeave.Studio.ToolProviders.csproj -c Release --no-restore -p:TargetFramework=net11.0 -p:UseSharedCompilation=false -p:EnableSourceLink=false -m:1 --nologo -clp:ErrorsOnly
+```
+
+Tests, smoke, restore and runtime NotRun; WinUI was not read or included.
+
+### F06/ST09 · counting and lifetime current recheck ownership · Proposed
+
+ID `studio-f06-st09-count-lifetime-current-20261227-02`, editor Root; owner Studio Integration packed candidate reader and ToolProviders caller. Studio HEAD `f9aac636720271c0ec3529c71672b3b457b7c49d`; preserve existing `StudioCoreBirStaArtifactV1Reader.cs` and Studio handoff changes. Review-owned scope: Integration `StudioPackedTransitionCandidateV1Reader.cs`, ToolProviders `External/CSharpHlsProducerHost.PackedCandidate.cs`. Review bounded property counting, document/index ownership and cancellation/deadline. No edit before confirmed defect and independent review. Tests/smoke/restore and WinUI excluded.
+
+### F06/ST09 · counting and lifetime current recheck · Blocked/NotRun
+
+ID `studio-f06-st09-count-lifetime-current-20261227-02`, editor Root; Studio HEAD `f9aac636720271c0ec3529c71672b3b457b7c49d`. Independent read-only reviewer `/root/f06_current_review` found no new confirmed local defect; no source or test edits. Existing `CountPropertiesAtMost` checks cancellation/deadline per property and refuses at max+1; string maps and register controls use it. OwnedDocument owns the JsonDocument and disposes it on indexing failure and on normal exit. Copy/hash/index traversal polls liveness, but synchronous `JsonDocument.Parse` cannot observe cancellation during a parse: delay may last one bounded document parse, with SnapshotRequest cap 384 MiB. No hard latency guarantee or runtime claim.
+
+Studio reader/API owner must agree a segmented-parser strategy and cancellation-latency contract preserving v1 duplicate/escape/raw-byte semantics; Host/ST09 must provide independent original attempt/ExpectedContext, raw document length/SHA pins and deadline/live authority. Resume with that contract and tuple; runtime checks remain NotRun. Studio QA/test coordinator: see TEST_TODO ID below for bounded-count, owner disposal and cancellation cases; no tests run here.
+
+Preflight: SDK 11.0.101, net11.0, RID and bridge opt-in environment variables unset; recursive direct ProjectReference graph 8 projects/8 assets, no WinUI/UIv2 edge. From Studio root, both commands exited 0 with 0 warnings/errors:
+
+```powershell
+dotnet build src/CircuitWeave.Studio.Integration/CircuitWeave.Studio.Integration.csproj -c Release --no-restore -p:TargetFramework=net11.0 -p:UseSharedCompilation=false -p:EnableSourceLink=false -m:1 --nologo -clp:ErrorsOnly
+dotnet build src/CircuitWeave.Studio.ToolProviders/CircuitWeave.Studio.ToolProviders.csproj -c Release --no-restore -p:TargetFramework=net11.0 -p:UseSharedCompilation=false -p:EnableSourceLink=false -m:1 --nologo -clp:ErrorsOnly
+```
+
+Tests, smoke, restore and runtime NotRun; WinUI was not read or included.

@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using CircuitWeave.Bindings;
 using CircuitWeave.Contracts;
 using CircuitWeave.Frontend.Roslyn.Behavioral;
+using CircuitWeave.Verification.Scheduling;
 using Microsoft.CodeAnalysis;
 
 namespace CircuitWeave.Frontend.Roslyn;
@@ -16,7 +17,25 @@ public sealed record Cpu8080P0StaEffect(string OperationId, string BlockId, int 
 public sealed record Cpu8080P0StaScheduleInput(string SemanticDigest, string ImageSha256,
     ImmutableArray<(int Order, BehavioralScheduleOperationV1 Operation)> Operations,
     ImmutableArray<Cpu8080P0StaEffect> Effects, string NextPc, string Cycles,
-    BehavioralScheduleCatalogBindingResult Resources);
+    BehavioralScheduleCatalogBindingResult Resources)
+{
+    /// <summary>Translate the actual PC update binding to the serial scheduler profile.</summary>
+    public ScheduleOperationProfile GetSerialNextPcProfile()
+    {
+        var operation = Operations.Single(row => row.Operation.ResultValueId == NextPc).Operation;
+        if (operation.Signature != "Add:ushort(ushort,ushort)" || !Resources.Accepted)
+            throw new InvalidDataException("STA PC update has no accepted ushort add binding.");
+        var binding = Resources.TimingBindings.Single(row => row.Signature == operation.Signature);
+        if (binding.ResultLatencyCycles is not (>= 1 and <= 1_000_000) ||
+            binding.CombinationalDelayPicoseconds is null or < 0 ||
+            !binding.ResourceModelKnown || binding.RequiredResourceId is null ||
+            binding.ResourceOccupancyCycles is < 1 or > 32 ||
+            !Resources.Resources.Any(row => row.Id == binding.RequiredResourceId))
+            throw new InvalidDataException("STA PC update lacks a compatible target FU reservation.");
+        return new("step.next-pc", binding.ResultLatencyCycles, binding.CombinationalDelayPicoseconds,
+            true, binding.RequiredResourceId, binding.ResourceOccupancyCycles);
+    }
+}
 
 public sealed partial class BoundedRoslynHardwareFrontend
 {

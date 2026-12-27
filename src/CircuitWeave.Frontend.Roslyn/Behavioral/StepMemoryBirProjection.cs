@@ -83,7 +83,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 effect.InputVersion != region.CurrentVersion))
             throw new InvalidDataException("Expected two operand reads and a store consuming the same memory version.");
 
-        // PC is event zero in STA. Insert fetch after PC and shift the STA effects once.
+        // ProcessOp reserves event 1 for fetch and event 2 for opcode acceptance.
         var opcode = new BehavioralMemoryReadOperation(1, block.Id, region.Id, pc,
             region.CurrentVersion, "step.opcode")
         { Origin = new(path, fetch.Syntax.SpanStart, fetch.Syntax.Span.Length, pin.ToLowerInvariant()) };
@@ -94,21 +94,21 @@ public sealed partial class BoundedRoslynHardwareFrontend
 
         var commit = boundary.StateCommits.Single();
         var next = commit.Write.Incoming.Single();
-        var shifted = next with { EffectOrder = next.EffectOrder + 1 };
+        var shifted = next with { EffectOrder = next.EffectOrder + 2 };
         boundary = boundary with
         {
             Body = boundary.Body with { Blocks = [block with
             {
-                Instructions = block.Instructions.Select(i => i with { EffectOrder = i.EffectOrder + 1 }).ToImmutableArray()
+                Instructions = block.Instructions.Select(i => i with { EffectOrder = i.EffectOrder + 2 }).ToImmutableArray()
             }] },
             StateCommits = [commit with
             {
-                Reads = commit.Reads.Select(r => r.EffectOrder == 0 ? r : r with { EffectOrder = r.EffectOrder + 1 }).ToImmutableArray(),
+                Reads = commit.Reads.Select(r => r.EffectOrder == 0 ? r : r with { EffectOrder = r.EffectOrder + 2 }).ToImmutableArray(),
                 Write = commit.Write with { Incoming = [shifted] }
             }],
             Selectors = boundary.Selectors.Select(s => s == next ? shifted : s).ToImmutableArray(),
-            MemoryOperations = [opcode, low with { Order = low.Order + 1 }, high with { Order = high.Order + 1 },
-                write with { Order = write.Order + 1 }]
+            MemoryOperations = [opcode, low with { Order = low.Order + 2 }, high with { Order = high.Order + 2 },
+                write with { Order = write.Order + 2 }]
         };
 
         StepMemoryBirEffect Project(string id, BehavioralMemoryOperation effect)

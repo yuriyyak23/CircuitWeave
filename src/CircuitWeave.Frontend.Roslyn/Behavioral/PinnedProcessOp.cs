@@ -53,6 +53,14 @@ public sealed partial class BoundedRoslynHardwareFrontend
             var boundary = BuildSta(owner.Compilation, sta, pins, image, token);
             var declaration = (Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax)
                 processOp.DeclaringSyntaxReferences.Single().GetSyntax(token);
+            var dispatch = (Microsoft.CodeAnalysis.Operations.ISwitchExpressionOperation)
+                (owner.Compilation.GetSemanticModel(declaration.SyntaxTree)
+                    .GetOperation(declaration.ExpressionBody!.Expression, token)
+                    ?? throw new InvalidDataException("Missing ProcessOp dispatch operation."));
+            var staCall = dispatch.Arms.Select(arm => arm.Value)
+                .OfType<Microsoft.CodeAnalysis.Operations.IInvocationOperation>()
+                .Single(call => SymbolEqualityComparer.Default.Equals(call.TargetMethod, sta));
+            CoreObjectIdentityAnalyzer.RequireProcessEdge(processOp, staCall);
             var fetch = ((Microsoft.CodeAnalysis.CSharp.Syntax.SwitchExpressionSyntax)
                 declaration.ExpressionBody!.Expression).GoverningExpression;
             string path = fetch.SyntaxTree.FilePath.Replace('\\', '/');
