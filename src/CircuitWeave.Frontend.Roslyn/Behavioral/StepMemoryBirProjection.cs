@@ -106,6 +106,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
             boundary.MemoryOperations.Any(effect => effect.TargetId != region.Id || effect.BlockId != block.Id ||
                 effect.InputVersion != region.CurrentVersion) ||
             fetch.Order != 1 || low.Order <= 2 || high.Order <= low.Order || write.Order <= high.Order ||
+            write.OutputVersion != 1 ||
             fetch.GuardValueId is not null || low.GuardValueId is not null ||
             high.GuardValueId is not null || write.GuardValueId is not null ||
             fetch.HoldValueId is not null || low.HoldValueId is not null || high.HoldValueId is not null ||
@@ -122,8 +123,10 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 instruction.Operands.SequenceEqual(new[] { fetch.ResultValueId, "step.sta" })))
             throw new InvalidDataException("The ProcessOp opcode guard is absent from the memory boundary.");
         var versions = boundary.MemoryVersionIdentities.ToDictionary(row => (row.TargetId, row.Version), row => row.SourceVersionId);
-        if (versions[(region.Id, region.CurrentVersion)] != "mem_v0" ||
-            versions[(region.Id, write.OutputVersion)] != "mem_v1")
+        if (!versions.TryGetValue((region.Id, region.CurrentVersion), out string? initialVersion) ||
+            initialVersion != "mem_v0" ||
+            !versions.TryGetValue((region.Id, write.OutputVersion), out string? writtenVersion) ||
+            writtenVersion != "mem_v1")
             throw new InvalidDataException("Expected memory versions mem_v0 and mem_v1 at the STA boundary.");
         StepMemoryBirEffect Project(string id, BehavioralMemoryOperation effect)
         {

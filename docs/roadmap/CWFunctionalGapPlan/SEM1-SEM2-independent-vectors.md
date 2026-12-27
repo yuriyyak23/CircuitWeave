@@ -374,3 +374,41 @@ Target/Memory and Architecture own timing, port and aggregate FU approval.
 The closest checkable result is the queued v23 mutation and frozen-boundary
 comparison on exact source, image, intent and attempt pins, with a recorded
 trace and refusal result.
+
+## v24 source and evidence reconciliation · 28 December
+
+Core HEAD `1231a9d9d8a7b660baa5910cd7119db7cd821743`, local source
+`PinnedStepSchedule.cs` SHA-256
+`6E71CD127A61AAC8A55A6F23498C5458B8D093F5EE8A2041E5C7940512B3EDFA`
+at this documentation review. The FG-05/06 v24 handoff reports that the
+candidate calls `MapSharedAddress` on the same boundary, compares its BIR SHA
+with canonical encoding, checks local effect aliases and the PC selector, and
+binds the serialized SSA mapping digest to attempt digest v2. These are reported
+source/build observations. They leave independent expected intent, target
+approval, aggregate FU implementation, runtime and equivalence outstanding.
+
+The local Actual8080 working files were rehashed and all five match the source
+pin table above. A fresh calculation over the explicitly described 65536-byte
+zero-filled image produced input SHA-256
+`A9C979DED871CDDF30D17DC39A0408638B32CA52A0782945D46521F80FC079F3`
+and, after setting address `2010h` to `5Ah`, output SHA-256
+`ABCD26EF4937EC5EB5AE0196BA42412E55E2BE844A5C90E91C3B1D4D7EF28636`.
+The source-derived proposal is fetch `0100:32`, reads `0101:10` then `0102:20`,
+write `2010:5A`, PC `0103h`, unchanged A and return 13 T-states. CPU/sample
+owner and an independent semantic qualifier must approve the exact source,
+image, state and expected retirement before these pins serve as an approved
+independent oracle. The separate HB L=1/II=3 timing remains conditional on
+Target/Memory approval.
+
+The test-owner synthetic pass recorded at `f47ed43f` covers its own source slice.
+The reviewed queue lists `FG-05/06 v24`, `FG-05-SHARED-ADDRESS-20261228-04`,
+`FG04-V23-EFFECT-GUARD-20261228-01` and the frozen-Step request as NotRun.
+No v24 runtime result or approved same-attempt C#/BIR/HWIR/RTL equivalence is
+reported there. The HB edge/stall request also remains NotRun.
+
+Next open pool is P0 SEM1/SEM2 retirement integration. Core Semantic,
+ProcessOp, FG-04 and Scheduling own the same-attempt boundary and mapping.
+CPU/sample and independent qualifier own oracle approval. Target/Memory and
+Architecture own approved latency, ports and aggregate FU behavior. The nearest
+checkable result is the queued v24 test-owner comparison with exact input,
+source, attempt, mapping and intent pins once those inputs are joined. [Queue](../../TEST_TODO.md)

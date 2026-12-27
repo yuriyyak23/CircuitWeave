@@ -96,6 +96,25 @@ internal static class Fg05_06SemCurrentChecks
                 false, false, false, 0, out var identityRetirement, out var identityRefusal) &&
             identityRetirement is null && identityRefusal?.Contains("CWID024", StringComparison.Ordinal) == true,
             "mutable Registers storage did not trigger CWID024 refusal");
+        string cpuText = PinnedRoslynCandidateInputs.DecodeUtf8Source(
+            sourceRows.Single(row => row.name == "Cpu.cs").bytes);
+        byte[] changedCpuReceiver = System.Text.Encoding.UTF8.GetBytes(cpuText.Replace(
+            "Ops.STA(memory, this)", "Ops.STA(memory, new Cpu(Registers, Bus))", StringComparison.Ordinal));
+        var receiverRows = sourceRows.Select(row => row.name == "Cpu.cs"
+            ? (row.name, changedCpuReceiver, Sha(changedCpuReceiver)) : row).ToArray();
+        var receiverInputs = new PinnedRoslynCandidateInputs("Cpu.cs", "emu8080.Core", receiverRows, references,
+            configuration: "ExplicitFilesOnly", languageVersion: "15.0", outputType: "Library");
+        var receiverFrontend = new BoundedRoslynHardwareFrontend(receiverInputs);
+        var receiverStep = receiverInputs.DescribeSource("urn:circuitweave:actual8080-local-test", commit,
+            "emu8080.Core.Cpu", "Step", ["emu8080.Core.Memory"], "System.Int32");
+        var receiverProcess = receiverInputs.DescribeSource("urn:circuitweave:actual8080-local-test", commit,
+            "emu8080.Core.Cpu", "ProcessOp", ["emu8080.Core.Memory", "System.UInt16"], "System.Int32");
+        var receiverSta = receiverInputs.DescribeSource("urn:circuitweave:actual8080-local-test", commit,
+            "emu8080.Core.Ops", "STA", ["emu8080.Core.Memory", "emu8080.Core.Cpu"], "System.Int32");
+        Require(!receiverFrontend.TryEvaluateStep(receiverStep, receiverProcess, receiverSta, 0x0100, 0x5a, image,
+                false, false, false, 0, out var processReceiverRetirement, out var processReceiverRefusal) &&
+            processReceiverRetirement is null && processReceiverRefusal is not null,
+            "altered STA Cpu receiver unexpectedly produced a retirement");
 
         var intent = new ScheduleBirIntent("M:" + step.Type + "." + step.Member + "(" +
             string.Join(',', step.ParameterTypes) + ")", new string('a', 64), new string('b', 64), new string('c', 64));

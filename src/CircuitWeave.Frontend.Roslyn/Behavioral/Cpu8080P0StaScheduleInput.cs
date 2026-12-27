@@ -71,12 +71,16 @@ public sealed partial class BoundedRoslynHardwareFrontend
             fetch.BlockId != block.Id || low.BlockId != block.Id || high.BlockId != block.Id ||
             write.BlockId != block.Id || string.IsNullOrWhiteSpace(fetch.ResultValueId) ||
             string.IsNullOrWhiteSpace(low.ResultValueId) || string.IsNullOrWhiteSpace(high.ResultValueId) ||
+            fetch.GuardValueId is not null || low.GuardValueId is not null ||
+            high.GuardValueId is not null || write.GuardValueId is not null ||
+            fetch.HoldValueId is not null || low.HoldValueId is not null || high.HoldValueId is not null ||
             new[] { fetch.ResultValueId, low.ResultValueId, high.ResultValueId }.Distinct(StringComparer.Ordinal).Count() != 3 ||
             fetch.Order >= low.Order || low.Order >= high.Order || high.Order >= write.Order)
             throw new InvalidDataException("Shared BIR memory identity, versions or ordering are unsupported.");
         var nodes = block.Instructions.ToDictionary(i => i.Result, StringComparer.Ordinal);
         if (nodes.ContainsKey(fetch.ResultValueId) || nodes.ContainsKey(low.ResultValueId) ||
             nodes.ContainsKey(high.ResultValueId) ||
+            boundary.MemoryVersionIdentities.Count(v => v.TargetId == region.Id) != 2 ||
             boundary.MemoryVersionIdentities.Count(v => v.TargetId == region.Id && v.Version == 0 &&
                 v.SourceVersionId == "mem_v0") != 1 ||
             boundary.MemoryVersionIdentities.Count(v => v.TargetId == region.Id && v.Version == 1 &&

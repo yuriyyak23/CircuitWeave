@@ -65,6 +65,18 @@ public sealed partial class BoundedRoslynHardwareFrontend
             mapping.Mapping.Truncation != "word_u16" ||
             boundary.StateCommits.Single().Write.Incoming.Single().Value != "sta.next")
             throw new InvalidDataException("Step BIR does not match the serial schedule operation mapping.");
+        if (effects.Effects.Length != 4 ||
+            effects.Effects[0].OperationId != "step.fetch-opcode" ||
+            effects.Effects[1].OperationId != "sta.read-low" ||
+            effects.Effects[2].OperationId != "sta.read-high" ||
+            effects.Effects[3].OperationId != "sta.write-accumulator" ||
+            effects.Effects[0].DataValueId != fetch.ResultValueId ||
+            effects.Effects[1].DataValueId != mapping.Mapping.LowRead ||
+            effects.Effects[2].DataValueId != mapping.Mapping.HighRead ||
+            effects.Effects[3].IndexValueId != mapping.Mapping.Truncation ||
+            effects.ProgramCounter != programCounter ||
+            !string.Equals(effects.ImageSha256, Convert.ToHexStringLower(SHA256.HashData(image)), StringComparison.Ordinal))
+            throw new InvalidDataException("Memory projection differs from the executed BIR mapping or input image.");
         var execution = BehavioralStateSnapshotTransitionInterpreter.EvaluateProcessOp(boundary, programCounter, accumulator);
         if (execution.Cycles != StepStaScheduleV1.ExpectedRetirementCycle)
             throw new InvalidDataException("The executed BIR must retire the STA instruction.");

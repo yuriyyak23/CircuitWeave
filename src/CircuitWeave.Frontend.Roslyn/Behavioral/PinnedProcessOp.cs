@@ -158,6 +158,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             low.Order <= 2 || high.Order <= low.Order || store.Order <= high.Order ||
             fetch.GuardValueId is not null || low.GuardValueId is not null ||
             high.GuardValueId is not null || store.GuardValueId is not null ||
+            fetch.HoldValueId is not null || low.HoldValueId is not null || high.HoldValueId is not null ||
             state.Write.Incoming.Single().EffectOrder <= store.Order)
             throw new InvalidDataException("Invalid ordered ProcessOp memory boundary.");
 
