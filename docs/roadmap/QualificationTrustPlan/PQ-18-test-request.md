@@ -1,0 +1,9 @@
+# PQ-18 · test request: proposed signed response coverage
+
+- **ID:** PQ18-TEST-REQUEST-20261227-01
+- **Owner:** dedicated test chat; intake/results owned by test owner. Status `NotRun`.
+- **Input:** Core HEAD `f47ed43f64ec43381e4cf6beac0461b063e7b7e2`; `docs/roadmap/QualificationTrustPlan/PQ-18-status-resolver-owner-response.md`, sections R1–R18, V4 typed questions, Proposed mandatory signed set and common signed decision; compare `PQ-18-resolver-response-v4-review.md`. Recheck exact current bytes and revisions before any test.
+- **Positive case:** only after owners provide an approved versioned profile and authorized synthetic fixtures, verify a complete signed set covers response version, every R1–R18 row, V4 questions, explicit unresolved/refused entries, scope and every attachment or authenticated versioned join. A syntactically complete unresolved form remains Blocked, not an approved admission.
+- **Refusal cases:** missing required row/V4 question; omitted unresolved marker; changed scope/version/attachment or mismatched digest; unresolvable/unauthenticated join; unknown enum; stale/revoked/ambiguous status; unavailable authority; uncertain status-to-commit boundary; changed retry key/artifact. Verify fail-closed classification under the subsequently approved reader contract.
+- **Dependencies:** governance-approved exact byte projection, required-set version and source/authority semantics; independently review applicable current reader and its allowed project graph before selecting any test. No production resolver or approved fixture is asserted here. If missing, report Blocked/EvidenceUnavailable, NotRun.
+- **Limits:** no real credentials, pins, approvals, provenance, receipts or verdicts; preserve scope and same-attempt bindings. WinUI and its graph prohibited; restore prohibited absent separate authorization. Test owner controls intake/results and chooses authorized verification.

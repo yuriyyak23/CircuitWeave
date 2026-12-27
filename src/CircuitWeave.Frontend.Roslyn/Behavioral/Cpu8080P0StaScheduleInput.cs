@@ -13,12 +13,19 @@ public sealed record Cpu8080P0StaEffect(string OperationId, string BlockId, int 
     string IndexValueId, string DataValueId, string InputVersion, string? OutputVersion,
     string SourcePath, int SourceStart, int SourceLength, string SourceSha256);
 
+/// <summary>Source BIR values contributing to the STA store address.</summary>
+public sealed record Cpu8080P0AddressMapping(string LowRead, string HighRead,
+    string LowExtension, string HighExtension, string Shift, string Or, string Truncation);
+
 /// <summary>STA diagnostic graph keyed by local SSA values, with memory events in the same order domain.</summary>
 public sealed record Cpu8080P0StaScheduleInput(string SemanticDigest, string ImageSha256,
     ImmutableArray<(int Order, BehavioralScheduleOperationV1 Operation)> Operations,
     ImmutableArray<Cpu8080P0StaEffect> Effects, string NextPc, string Cycles,
     BehavioralScheduleCatalogBindingResult Resources)
 {
+    /// <summary>STA-local address mapping, established while inspecting the source boundary.</summary>
+    public Cpu8080P0AddressMapping? AddressMapping { get; init; }
+
     /// <summary>Translate the actual PC update binding to the serial scheduler profile.</summary>
     public ScheduleOperationProfile GetSerialNextPcProfile()
     {
@@ -93,7 +100,31 @@ public sealed partial class BoundedRoslynHardwareFrontend
             operations.Select(row => row.Operation).ToArray(), variant, target);
         if (!resources.Accepted)
             throw new InvalidDataException(resources.Refusal);
+
+        // Verify the exact dataflow and constant before describing the aggregate.
+        // Operation names are local SSA identities, not scheduler or physical-unit IDs.
+        var definitions = block.Instructions.ToDictionary(i => i.Result, StringComparer.Ordinal);
+        var storeEffect = boundary.MemoryOperations.OfType<BehavioralMemoryWriteOperation>().Single();
+        BehavioralInstruction Node(string value, BehavioralOpcode opcode, BehavioralConversionKind? conversion,
+            params string[] operands)
+        {
+            if (!definitions.TryGetValue(value, out var instruction) || instruction.Opcode != opcode ||
+                instruction.ConversionKind != conversion || !instruction.Operands.SequenceEqual(operands))
+                throw new InvalidDataException("STA address assembly does not match the pinned BIR dataflow.");
+            return instruction;
+        }
+        Node(storeEffect.IndexValueId, BehavioralOpcode.Convert, BehavioralConversionKind.Truncate, "word_i32");
+        Node("word_i32", BehavioralOpcode.BitwiseOr, null, "hi_shift", "lo_i32");
+        Node("hi_shift", BehavioralOpcode.ShiftLeft, null, "hi_i32", "shift_8");
+        Node("hi_i32", BehavioralOpcode.Convert, BehavioralConversionKind.ZeroExtend, "read_hi");
+        Node("lo_i32", BehavioralOpcode.Convert, BehavioralConversionKind.ZeroExtend, "read_lo");
+        var shiftAmount = Node("shift_8", BehavioralOpcode.Constant, null);
+        if (shiftAmount.ConstantBits != 8 || shiftAmount.Type.ClrType != "int")
+            throw new InvalidDataException("STA address shift amount is not the pinned Int32 constant eight.");
+        var mapping = new Cpu8080P0AddressMapping("read_lo", "read_hi", "lo_i32", "hi_i32",
+            "hi_shift", "word_i32", storeEffect.IndexValueId);
         return new(boundary.SemanticTextSha256, Convert.ToHexStringLower(SHA256.HashData(image)),
-            operations, effects.ToImmutable(), block.ReturnValues[1], block.ReturnValues[0], resources);
+            operations, effects.ToImmutable(), block.ReturnValues[1], block.ReturnValues[0], resources)
+        { AddressMapping = mapping };
     }
 }

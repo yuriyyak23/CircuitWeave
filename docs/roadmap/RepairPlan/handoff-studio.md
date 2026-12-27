@@ -3686,3 +3686,60 @@ dotnet build src/CircuitWeave.Studio.ToolProviders/CircuitWeave.Studio.ToolProvi
 ```
 
 Tests, smoke, restore and runtime NotRun; WinUI was not read or included.
+
+### F07/X1 · current containment and callback lifetime ownership · Proposed
+
+ID `studio-f07-x1-containment-current-20261227-02`, editor Root; owner Studio Integration/ToolProviders caller boundary. Studio HEAD `f9aac636720271c0ec3529c71672b3b457b7c49d`; preserve existing changes in Studio handoff, `StudioCoreBirStaArtifactV1Reader.cs` and test-owned files. Review-owned scope: ToolProviders `BoundedProcessRunner.cs`, `IConfinedDuplexToolRunner.cs`, `External/WslCgroupProcessRunner.cs`, `External/CSharpHlsProducerHost.LocalPublication.cs`, `External/PrivateWindowsToolStage.cs`; Integration `StudioTrustedPublicationAdapter.cs`, `CSharpHlsAppliedRunV2Reader.cs`. Audit containment, cancellation, callback lifetime/late effects and cleanup. No production edit before confirmed defect and independent review. Tests/smoke/restore and WinUI excluded.
+
+### F07/X1 · current containment and callback lifetime review · Blocked/NotRun
+
+ID `studio-f07-x1-containment-current-20261227-02`, editor Root; Studio HEAD `f9aac636720271c0ec3529c71672b3b457b7c49d`. Independent read-only reviewer `/root/f07_latest_review` found no confirmed local defect; no production or test edits. BoundedProcessRunner binds the publication challenge, cancels and attempts process-tree termination on cancellation/quota and refuses when root or pipe cleanup cannot be confirmed. Descendant termination is explicitly best effort; source review cannot establish containment of hostile or detached descendants. Host-backed adapter checks deadline and revalidates the live Host claim around the commit callback; it cannot constrain arbitrary side effects by an external noncooperative callback after deadline or establish last-good UI assignment.
+
+Host owns the original invocation/attempt/request/claim/deadline and live authority handle, callback lifetime and revocation boundary, and atomic commit or reconciliation semantics for late effects. Deployment owns an approved OS job/sandbox implementation, binary/runtime pins and cleanup guarantees. Studio UI owner supplies ticket/generation and last-good assignment evidence. Resume after those contracts and same-attempt pins are agreed, then separately authorize cancellation, deadline, detached-child, callback-fault and late-side-effect scenarios; X1 containment remains Blocked/NotRun. Existing other-owner source/test/handoff changes were preserved.
+
+Preflight: SDK 11.0.101, net11.0, RID and bridge opt-in environment variables unset; recursive direct ProjectReference graph 8 projects/8 assets, no WinUI/UIv2 edge. From Studio root, both commands exited 0 with 0 warnings/errors; conditional Host bridge path not compiled:
+
+```powershell
+dotnet build src/CircuitWeave.Studio.Integration/CircuitWeave.Studio.Integration.csproj -c Release --no-restore -p:TargetFramework=net11.0 -p:UseSharedCompilation=false -p:EnableSourceLink=false -m:1 --nologo -clp:ErrorsOnly
+dotnet build src/CircuitWeave.Studio.ToolProviders/CircuitWeave.Studio.ToolProviders.csproj -c Release --no-restore -p:TargetFramework=net11.0 -p:UseSharedCompilation=false -p:EnableSourceLink=false -m:1 --nologo -clp:ErrorsOnly
+```
+
+Tests, smoke, restore and runtime NotRun; WinUI was not read or included.
+
+### F06/ST09 · counting/lifetime follow-up ownership · Proposed
+
+ID `studio-f06-st09-count-lifetime-current-20261227-03`, editor Root; owner Studio Integration packed reader and ToolProviders caller. Studio HEAD `f9aac636720271c0ec3529c71672b3b457b7c49d`; preserve existing Studio handoff, `StudioCoreBirStaArtifactV1Reader.cs` and test-owned worktree changes. Review scope: Integration `StudioPackedTransitionCandidateV1Reader.cs`, ToolProviders `External/CSharpHlsProducerHost.PackedCandidate.cs`; no source edit before confirmed defect and independent review. Tests/smoke/restore and WinUI excluded.
+
+### F06/ST09 · counting/lifetime follow-up · Blocked/NotRun
+
+ID `studio-f06-st09-count-lifetime-current-20261227-03`, editor Root; Studio HEAD `f9aac636720271c0ec3529c71672b3b457b7c49d`. Independent read-only reviewer `/root/f06_final_current` found no confirmed new defect; no source or test edits. Existing bounded property count polls cancellation/deadline per property and refuses at max+1; OwnedDocument guards access after disposal and disposes its JsonDocument on indexing or liveness failure. UTF-8 validation, copy/hash and indexing poll liveness. `JsonDocument.Parse` is synchronous and may delay cancellation until one bounded parse completes (SnapshotRequest cap 384 MiB); no hard latency guarantee or runtime claim.
+
+Studio reader/API owner must agree segmented parsing and latency semantics preserving v1 duplicate/escape/raw-byte behavior; Host/ST09 must provide original attempt/ExpectedContext, independent raw length/SHA pins and live deadline. Resume after contract and same-attempt tuple; QA coordinator receives the explicit NotRun checks in TEST_TODO. Pre-existing unrelated source, handoff and test-owned changes preserved.
+
+Preflight: SDK 11.0.101, net11.0, RID and bridge opt-in environment variables unset; recursive direct ProjectReference graph 8 projects/8 assets, no WinUI/UIv2 edge. From Studio root, both commands exited 0 with 0 warnings/errors:
+
+```powershell
+dotnet build src/CircuitWeave.Studio.Integration/CircuitWeave.Studio.Integration.csproj -c Release --no-restore -p:TargetFramework=net11.0 -p:UseSharedCompilation=false -p:EnableSourceLink=false -m:1 --nologo -clp:ErrorsOnly
+dotnet build src/CircuitWeave.Studio.ToolProviders/CircuitWeave.Studio.ToolProviders.csproj -c Release --no-restore -p:TargetFramework=net11.0 -p:UseSharedCompilation=false -p:EnableSourceLink=false -m:1 --nologo -clp:ErrorsOnly
+```
+
+Tests, smoke, restore and runtime NotRun; WinUI was not read or included.
+
+### F18/ST07 · post-fixture binary framing ownership · Proposed
+
+ID `studio-f18-st07-post-fixture-20261227-04`, editor Root; owner Studio ToolProviders capture and Integration downstream reader. Studio HEAD `f9aac636720271c0ec3529c71672b3b457b7c49d`; preserve existing Studio handoff, `StudioCoreBirStaArtifactV1Reader.cs` and test-owned changes. Review-owned scope `src/CircuitWeave.Studio.ToolProviders/External/OpenRoadWslPhysicalRun.cs`, `BoundedProcessRunner.cs`, `External/WslCgroupProcessRunner.cs`, Integration `WorkspaceReload/StudioPublicationFiles.cs`. Audit bounded binary framing, exact bytes/length/SHA and refusal; no production edit without confirmed defect and independent review. Tests/smoke/restore and WinUI excluded.
+
+### F18/ST07 · post-fixture binary framing result · CandidateOnly/Blocked
+
+ID `studio-f18-st07-post-fixture-20261227-04`, editor Root; Studio HEAD `f9aac636720271c0ec3529c71672b3b457b7c49d`. Independent reviewer `/root/f18_after_tests_review` found a local producer defect missed by the short synthetic parser fixture: Tcl `binary encode base64` may wrap output, while shell `read` consumes only the first line. Larger artifacts therefore lose the remainder and are refused by the canonical frame reader. In sole owned `src/CircuitWeave.Studio.ToolProviders/External/OpenRoadWslPhysicalRun.cs`, set `binary encode base64 -maxlen 0` so each artifact is emitted as one canonical line; no cap, DTO or authority change. Independent reviewer checked the diff. Source SHA-256 `53B7911154FA3E607591E3F26F9EBE61A74A0E8D8BD9BEFF6BAF87B2CCC9AF85`. Reader preserves decoded bytes and hashes raw DEF, rejects missing/duplicate/noncanonical/oversize frame; valid altered bytes still need independently issued pins. Existing 512 KiB DEF and 1 MiB aggregate stdout bounds remain; aggregate overflow refuses, including otherwise per-artifact-valid combinations.
+
+Test owner previously reported focused synthetic `ReadGuestArtifact` check passing raw bytes `00 FF 0A 0D 80 41`, cursor advance and missing/duplicate/noncanonical/over-cap refusal (TEST_TODO test-owner result); it did not exercise Tcl encoder or long producer output and predates this edit. QA coordinator must verify actual pinned Tcl encode→shell read→reader for payloads above 76 characters, CRLF/final newline, binary bytes, near-cap and aggregate overflow, without claiming physical approval. Host/physical still own versioned descriptor, independent ID/raw length/SHA and ordered chunk or bounded whole-artifact contract, per-artifact/aggregate budgets, same-attempt request/RTL/target/constraints/recipe/tool pins, deadline/lease and receipt/custody; Deployment owns approved binaries/runtime and rights. Resume reader-first after those inputs agree; Integrated unconfirmed.
+
+Preflight: SDK 11.0.101, net11.0, RID and bridge opt-in environment variables unset; recursive direct ProjectReference graph 8 projects/8 assets, no WinUI/UIv2 edge. Integration Release build before edit and ToolProviders Release build after edit both exited 0 with 0 warnings/errors:
+
+```powershell
+dotnet build src/CircuitWeave.Studio.Integration/CircuitWeave.Studio.Integration.csproj -c Release --no-restore -p:TargetFramework=net11.0 -p:UseSharedCompilation=false -p:EnableSourceLink=false -m:1 --nologo -clp:ErrorsOnly
+dotnet build src/CircuitWeave.Studio.ToolProviders/CircuitWeave.Studio.ToolProviders.csproj -c Release --no-restore -p:TargetFramework=net11.0 -p:UseSharedCompilation=false -p:EnableSourceLink=false -m:1 --nologo -clp:ErrorsOnly
+```
+
+No tests, smoke, restore or physical runtime in this pass; WinUI was not read or included. Existing unrelated Studio source, handoff and test-owned edits preserved.

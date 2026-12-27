@@ -1,0 +1,9 @@
+# PQ-02 role binding · test request
+
+ID: PQ-02-TEST-REQUEST-20261227-01. Request owner: Deployment + Core + Studio. Test owner: dedicated test chat. Status: Proposed / NotRun.
+
+Inputs: Core HEAD f47ed43f64ec43381e4cf6beac0461b063e7b7e2; HB 062ca5af99a0e4066327c6e66370528f0c92365f; Studio f9aac636720271c0ec3529c71672b3b457b7c49d. Review `PQ-02-role-binding-owner-response.md` revision 4 and `PQ-02-role-binding-response-v4-review.md`, plus current approved reader contracts and actual scoped implementation before selecting any test target. Proposed documentation fields are not an implemented wire schema.
+
+Request: independently determine whether an existing permitted reader implements relevant semantics. If so, test synthetic authorized fixture acceptance for exact matching signed bytes, original attempt tuple and independent custody; refusals for missing/reordered custody, mismatched digest/attempt/claim/policy/scope, missing source authorization or signature coverage, unresolved/conflicting quorum or overlap, replay and unsupported versions. Confirm PQ-07/08 allowlist selector is separate, and blank/multiple/conflicting selections refuse where implemented. If functionality or authorized fixture is absent, report NotRun with precise dependency rather than fabricating proof.
+
+Limits: no real credentials, pins, authority, provenance, approvals or verdicts; no WinUI or its transitive graph; no restore without separate authorization. Distinguish synthetic correctness from qualification and G1–G5, COST, remote, protected and physical scopes. Test owner owns intake/results and commands; modernization owner has not run tests, smoke, harness, build, restore or runtime. Dependencies: current reader ownership and approved versioned contracts, independent expected-pin custody, original same-attempt context, receipt and governance decisions. Record exact inputs/revisions, commands/outcome and missing dependencies.

@@ -224,8 +224,7 @@ The corrected binder examines the switch expression over `memory[loc]`,
 selects constant arm 32h, and requires the owned `Ops.STA(memory, this)`
 symbol. This matches the selected source arm under the pinned sample. The
 comparison is static. BIR lineage, actual transfer timing and retirement remain
-NotRun. `CheckMemoryCalendar` rebuilds the fixed `Create` candidate, so the
-serial candidate requires its own compatible validation path before acceptance.
+NotRun. At the earlier source pin `CheckMemoryCalendar` rebuilt the fixed `Create` candidate. The later serial reader recheck below supersedes that observation.
 
 ## Serial reader recheck
 
@@ -240,3 +239,21 @@ profiles still require independent target approval, and reconstruction does
 not independently map schedule-local IDs to actual BIR operations. The source
 oracle and the conditional HB transfer table above remain the expected values.
 No runtime or certificate acceptance is claimed by this source review.
+
+## Shared composer evidence update
+
+At Core HEAD `f47ed43f64ec43381e4cf6beac0461b063e7b7e2` with the local
+FG-04 change recorded in `fg04-bir-shared-composer-20261227-01`, projection
+and execution call the same `ComposeProcessOp` implementation, but currently
+construct separate boundaries. The same-instance or same-attempt identity join
+remains an independent obligation. Compare the source-derived CPU values above
+with the actual bound execution and projection, including guard, source and
+image pins, IDs, backing, memory versions and retirement. HB edge predictions
+remain conditional on the approved memory profile and do not determine the
+CPU's 13 T-states.
+
+The queue entries `fg03-step-shared-bir-20261227-01`,
+`FG04-SHARED-BIR-20261227-01` and the FG-06 verifier resource collection
+recheck are `NotRun` in the current `TEST_TODO.md`. They request the relevant
+comparison, wrap, self-overwrite, invalid opcode, pins and serial certificate
+cases. They are requests, and the independent execution result is outstanding.

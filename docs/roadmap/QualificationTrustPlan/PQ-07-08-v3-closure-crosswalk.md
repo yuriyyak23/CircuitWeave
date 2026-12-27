@@ -1,6 +1,6 @@
 # PQ-07/08 · v3 reader-first closure crosswalk
 
-**ID:** PQ-07/08 v3 closure crosswalk; **revision:** v1.  
+**ID:** PQ-07/08 v3 closure crosswalk; **revision:** v2.  
 **Owners:** Host + Studio Integration, Deployment, CA/endpoint and independent pin issuer; PQ-02 register + Authority/schema for allowlist mapping; independent verifier/Publishing for evidence join.  
 **Status:** `Proposed` / `Blocked`; external inputs `EvidenceUnavailable`; execution and live checks `NotRun`.
 
@@ -24,6 +24,12 @@ The common PQ-02 join is the exact frozen grant/package and schema revision, dep
 HB authority HTTPS is a separate channel and cannot supply either G3 peer check. Existing PQ-17/20 v1 does not expressly define the two side-specific TLS observations and session binding; do not infer them from generic applied pins.
 
 ## Inputs, checks and limits
+
+### v2 review corrections · Proposed
+
+In D2–D6 “same selector” refers only to the conditional allowlist mapping described above. Applicability requires an owner decision; it is not a TLS, receipt, or universal review selector. For D1/D2, source review must identify the G3 validation boundary before application data, and later independent connection evidence must identify the actual peer leaf DER length/SHA and comparison outcome on the admitted connection. These are required inputs, not an assertion that the current implementation performs them. D4 also needs independent delivery/correlation and role/endpoint/generation binding. D5 additionally needs owner-defined chain and endpoint identity criteria, recheck points, overlap, cutover and retirement. D6 requires a separately approved mapping binding both side-specific observations, independent pin references, one session/generation and the original attempt to exact immutable receipt bytes; the present receipt reference alone does not establish those semantics. All remain blocked when missing, conflicting or unverified.
+
+Current Core HEAD observed `f47ed43f64ec43381e4cf6beac0461b063e7b7e2`; Studio `f9aac636720271c0ec3529c71672b3b457b7c49d`; HB `062ca5af99a0e4066327c6e66370528f0c92365f`. These document corrections do not establish the current reader implementation; modernization impact on source paths remains unverified. Parallel local changes were preserved. No build was needed for documentation.
 
 Core HEAD observed `64eca38a541f6b1f2e9ea0c30eacc3da583309a4`; HB `9b71dd854d34f220998249558c5d5509a8cdf93c` and Studio `76ffca4459ac417b072cc06288601538a0dad062` are revision references recorded by the input documents, not freshly verified in this pool. Local planning documents are untracked or modified; HEAD does not freeze their bytes.
 

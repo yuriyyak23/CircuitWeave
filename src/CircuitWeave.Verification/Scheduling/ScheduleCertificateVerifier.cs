@@ -272,9 +272,9 @@ public static class ScheduleCertificateVerifier
                     backingPools is not null && !backingPools.Add((descriptor.Kind, descriptor.BackingId))) ||
                 !capacities.TryAdd(resource.Id, resource.Capacity))
                 return Refuse("Resource capacity/issue-interval model is invalid or unsupported.");
+        }
         if (!MemoryPortsValid(problem, capacities, out string? memoryFailure))
             return Refuse(memoryFailure!);
-        }
         foreach (ScheduleOperationProfile operation in operations.Values)
             if (operation.RequiredResourceId is { } resourceId && !capacities.ContainsKey(resourceId))
                 return Refuse($"Operation '{operation.Id}' names an unknown resource.");

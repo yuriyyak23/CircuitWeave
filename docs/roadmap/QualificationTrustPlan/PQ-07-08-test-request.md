@@ -1,0 +1,9 @@
+# PQ-07/08 reader test request
+
+**ID:** PQ-07/08 reader test request; **owner:** test chat; **status:** `NotRun` / `Blocked` pending current reader identification and approved inputs.
+
+Inputs: [closure crosswalk v2](PQ-07-08-v3-closure-crosswalk.md), [independent review](PQ-07-08-v3-crosswalk-review.md), [protected host phase](04-protected-host.md), [reader contract](PQ-07-08-reader-contract.md). Core HEAD `f47ed43f64ec43381e4cf6beac0461b063e7b7e2`, Studio `f9aac636720271c0ec3529c71672b3b457b7c49d`, HB `062ca5af99a0e4066327c6e66370528f0c92365f`; verify current revisions and local changes before work. Phase names Core `tools/linux/csharp-hls-guest-peer.py` and Studio Integration `StudioG3TlsReceiver.ReceiveAsync` / `StudioG3AppliedPinSession.Consume`; independently verify current paths and scope.
+
+Requested cases, after owner-approved contract and appropriate synthetic fixtures: positive two-sided independent pin comparison bound to one connection and original context; refusal for wrong/missing peer pin, custody or context, cross-session/attempt mix, replay and expired/revoked/unknown status; prove validation precedes G3 data; distinguish Consume/ACK from durable receipt and test trailing-data/shutdown ordering where supported. Verify exact expected results against current accepted contract before implementing; proposed D1–D6 mapping is not an implemented test oracle. Separate mapping-design review from actual signed receipt acceptance.
+
+Dependencies: Host/Studio identify current source boundaries; Deployment/CA provide authorized policy and independent fixture approach; schema/verifier owners resolve receipt mapping. Real credentials, approval, production pins and verdicts are not supplied. No WinUI or its transitive graph; no restore without separate authorization. Report scope, revisions, inputs, commands and exact outcomes in test-owner intake/results. No test, smoke, harness, build or runtime was performed by request author.

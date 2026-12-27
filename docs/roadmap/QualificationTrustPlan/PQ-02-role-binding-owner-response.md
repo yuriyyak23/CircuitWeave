@@ -424,3 +424,17 @@ Every fixed item must have exactly one response object. Duplicate, missing or mi
 ## Revision note and current state
 
 Revision 3 adds typed evidence subfields for signed-byte identity, signature coverage, custody and grant/receipt tuple joins. Unknown decision slots are explicitly `UNRESOLVED`; authority/quorum decisions are not selected. **Status:** Proposed / Blocked. **Blocker:** external frozen schema/authority/governance decisions and exact evidence bytes/custody are not supplied. **Next pool:** receive the owner-completed, signed and byte-frozen package; review each exact slot and refusal before considering any status change.
+
+## Revision 4 · proposed custody and decision binding
+
+The following adds response fields only; no wire schema, role or authority is selected. Unknown values remain `UNRESOLVED`; absent, inconsistent or unverifiable links refuse the affected use.
+
+For each Slot A/B evidence object, provide an ordered `custody_edges` list: `ordinal`, `sender_role_ref`, `receiver_role_ref`, `object_evidence_id`, `object_length_bytes`, `digest_algorithm`, `digest`, `transfer_evidence_id`, `transfer_length_bytes`, `transfer_digest_algorithm`, `transfer_digest`, `authentication_and_signed_coverage_ref`, `observed_time_ref`, `resolver_and_immutable_readback_ref`. Each edge must bind identical referenced bytes and be independently authenticated; specify capture-to-receipt and receipt-to-reader edges when applicable. Owner supplies exact capture-receipt signature coverage of raw observation bytes. Missing edge, incorrect order, byte mismatch or producer-only proof refuses the independence claim.
+
+For every Slot E mapping specify `source_slot_and_object_path`, `target_slot_and_object_path`, exact source/target evidence ID, length, digest algorithm/value, signed coverage and custody-edge list, plus exact attempt/invocation/claim/subject/policy/scope comparison. Resolve `grant_receipt_tuple_reference` to these exact objects and verifier rule. An applicable member without a path or verified byte identity refuses the join; applicability exceptions require an explicit signed schema-owner rule, never an inferred N/A.
+
+For each Slot C domain supply owner-defined `allowed_states`, `transition_rule`, `signed_authority_bytes_ref`, `exact_target_bytes_ref`, threshold/counting/recusal, trusted time/revocation and custody evidence. The only currently documented state is `UNRESOLVED`; no resolved state is selected. Missing rule or invalid signature/quorum refuses that domain, independently of the other domain.
+
+For each Slot D pair, principal and key permissions each use `YES`, `NO`, or `UNRESOLVED`; governance must explicitly define their relation to `PERMIT`/`DENY` and the existing issuer/verifier separation. Record signed policy ID, length, digest algorithm/value, signer/quorum authority, validity/revocation and authenticated custody edges. Unknown, contradictory or unauthorized entries refuse the dependent claim. These are proposed form conventions, not an approved policy.
+
+PQ-07/08 allowlist mapping has its own single canonical selector; no response in these slots chooses it or establishes normative coverage. Current modernization HEADs are Core f47ed43f64ec43381e4cf6beac0461b063e7b7e2, HB 062ca5af99a0e4066327c6e66370528f0c92365f, Studio f9aac636720271c0ec3529c71672b3b457b7c49d. The document gaps remain unresolved owner decisions; this documentation-only update does not establish current reader implementation coverage. Status Proposed / Blocked / EvidenceUnavailable; runtime NotRun.

@@ -208,9 +208,15 @@ Fill the matrix with owner-defined precedence and evidence rules. Blank cells me
 - **Receipt persistence ordering:** status read, linearization/commit and receipt persistence causal ordering ______; atomicity proof/source ______; crash-after-commit recovery and durable resolver ______; replay/correction rule ______. An unresolved commit remains `Unknown` and does not authorize a repeated side effect.
 - **Idempotency preimage:** key grammar/version, namespace and exact canonical preimage ______; binding to assignment revision, status epoch, complete artifact bytes/digest and scope, and original request/attempt ______; collision/concurrent duplicate handling and authorized same-request lookup ______. Missing or changed binding refuses retry as the original request.
 
+## Proposed mandatory signed set · owner decision pending
+
+The proposed versioned set comprises all R1–R18 rows, all V4 typed owner questions, response version, scope, explicit unanswered/unresolved/refused markers, and all authorized attachments or independently verifiable versioned joins. An omitted or unbound required entry is incomplete and blocks admission; omission is never an implicit exclusion. The owner must define the exact canonical byte projection, attachment inventory and independently verifiable join, signature coverage and version before acceptance. No owner response, signer, authority or trust source is supplied.
+
+**Required-set version:** ______; **canonical byte projection:** ______; **attachment inventory/join:** ______; **authorized approver:** ______.
+
 ## Common signed decision and exact binding
 
-The returned decision record must define its canonical byte/version profile, exact scope representation, authorized signature role and independently resolvable trust source. Signature verification covers the precise immutable decision bytes and full assignment scope, including the response form version and every selected response in R1–R18, explicit unresolved/refused entries, and all authorized attachments or their independently verifiable versioned joins. Resolver responses and admission receipts reference the assignment digest/revision, scope, status version/observation and artifact digest actually checked. Do not infer identity or authority from a digest alone.
+The returned decision record must define its canonical byte/version profile, exact scope representation, authorized signature role and independently resolvable trust source. Signature verification covers the precise immutable decision bytes and full assignment scope, including the versioned required-set definition, response form version, every R1–R18 row and every V4 typed owner question, explicit unanswered/unresolved/refused entries, and all authorized attachments or their independently verifiable versioned joins. Resolver responses and admission receipts reference the assignment digest/revision, scope, status version/observation and artifact digest actually checked. Do not infer identity or authority from a digest alone.
 
 **Decision record exact bytes/reference:** ______  
 **Length and digest:** ______  
@@ -238,6 +244,3 @@ A completed owner form defines governance inputs only. It does not prove a gener
 - **Status:** response `Proposed` / `Blocked`; resolver evidence `EvidenceUnavailable`; operational/runtime `NotRun`.
 - **Blocker:** Governance + Host admission reader have not returned authorized decisions or resolver evidence for R1–R6 and common signed bytes/scope.
 - **Next pool:** owners return the versioned signed response or explicit refusal, with independently resolvable authority and status source. Reader owners then map the response to admission/refusal behavior. Any same-attempt runtime demonstration remains a separate later gate.
-
-
-

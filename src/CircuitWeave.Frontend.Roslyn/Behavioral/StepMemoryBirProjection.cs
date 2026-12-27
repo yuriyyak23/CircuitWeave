@@ -75,7 +75,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
             image.Select(value => (ulong)value).ToImmutableArray(), token);
         var region = boundary.MemoryTargets.Single();
         var block = boundary.Body.Blocks.Single();
-        var pc = block.Instructions.Single(instruction => instruction.ArgumentOrdinal == 0).Result;
+
         if (boundary.MemoryOperations is not [BehavioralMemoryReadOperation low,
                 BehavioralMemoryReadOperation high, BehavioralMemoryWriteOperation write] ||
             region.Id != region.BackingRegionId ||
@@ -83,34 +83,38 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 effect.InputVersion != region.CurrentVersion))
             throw new InvalidDataException("Expected two operand reads and a store consuming the same memory version.");
 
-        // ProcessOp reserves event 1 for fetch and event 2 for opcode acceptance.
-        var opcode = new BehavioralMemoryReadOperation(1, block.Id, region.Id, pc,
-            region.CurrentVersion, "step.opcode")
-        { Origin = new(path, fetch.Syntax.SpanStart, fetch.Syntax.Span.Length, pin.ToLowerInvariant()) };
+        var origin = new BehavioralMemoryOrigin(path, fetch.Syntax.SpanStart, fetch.Syntax.Span.Length, pin);
+        boundary = ComposeProcessOp(boundary, process, origin);
+        return ProjectStepMemoryBir(boundary, sourceRegion, programCounter, image);
+    }
+
+    // The caller must pass the same admitted boundary to the interpreter and this reader.
+    internal static StepMemoryBirProjection ProjectStepMemoryBir(BehavioralFunctionBoundary boundary,
+        string sourceRegion, ushort programCounter, ReadOnlyMemory<byte> frozenImage)
+    {
+        ArgumentNullException.ThrowIfNull(boundary);
+        if (string.IsNullOrWhiteSpace(sourceRegion) || frozenImage.Length != 65_536 ||
+            frozenImage.Span[programCounter] != 0x32)
+            throw new InvalidDataException("A pinned backing and STA input image are required.");
+        var region = boundary.MemoryTargets.Single();
+        var block = boundary.Body.Blocks.Single();
+        if (region.Id != region.BackingRegionId || region.ElementCount != frozenImage.Length ||
+            region.InitialElements.Length != frozenImage.Length || region.CurrentVersion != 0 ||
+            boundary.MemoryOperations is not [BehavioralMemoryReadOperation fetch,
+                BehavioralMemoryReadOperation low, BehavioralMemoryReadOperation high,
+                BehavioralMemoryWriteOperation write] ||
+            boundary.MemoryOperations.Any(effect => effect.TargetId != region.Id || effect.BlockId != block.Id ||
+                effect.InputVersion != region.CurrentVersion) ||
+            fetch.Order != 1 || low.Order <= 2 || high.Order <= low.Order || write.Order <= high.Order ||
+            !region.InitialElements.SequenceEqual(frozenImage.ToArray().Select(value => (ulong)value)))
+            throw new InvalidDataException("The executed boundary does not match the pinned memory image and effect chain.");
+        if (!block.Instructions.Any(instruction => instruction.Result == "step.accept" &&
+                instruction.EffectOrder == 2 && instruction.Operands.Contains(fetch.ResultValueId)))
+            throw new InvalidDataException("The ProcessOp opcode guard is absent from the memory boundary.");
         var versions = boundary.MemoryVersionIdentities.ToDictionary(row => (row.TargetId, row.Version), row => row.SourceVersionId);
         if (versions[(region.Id, region.CurrentVersion)] != "mem_v0" ||
             versions[(region.Id, write.OutputVersion)] != "mem_v1")
             throw new InvalidDataException("Expected memory versions mem_v0 and mem_v1 at the STA boundary.");
-
-        var commit = boundary.StateCommits.Single();
-        var next = commit.Write.Incoming.Single();
-        var shifted = next with { EffectOrder = next.EffectOrder + 2 };
-        boundary = boundary with
-        {
-            Body = boundary.Body with { Blocks = [block with
-            {
-                Instructions = block.Instructions.Select(i => i with { EffectOrder = i.EffectOrder + 2 }).ToImmutableArray()
-            }] },
-            StateCommits = [commit with
-            {
-                Reads = commit.Reads.Select(r => r.EffectOrder == 0 ? r : r with { EffectOrder = r.EffectOrder + 2 }).ToImmutableArray(),
-                Write = commit.Write with { Incoming = [shifted] }
-            }],
-            Selectors = boundary.Selectors.Select(s => s == next ? shifted : s).ToImmutableArray(),
-            MemoryOperations = [opcode, low with { Order = low.Order + 2 }, high with { Order = high.Order + 2 },
-                write with { Order = write.Order + 2 }]
-        };
-
         StepMemoryBirEffect Project(string id, BehavioralMemoryOperation effect)
         {
             var origin = effect.Origin ?? throw new InvalidDataException("Memory effect source origin is absent.");
@@ -125,7 +129,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
         }
 
         return new(region.Id, region.BackingRegionId, sourceRegion, region.ElementCount,
-            Convert.ToHexStringLower(SHA256.HashData(image)), programCounter,
+            Convert.ToHexStringLower(SHA256.HashData(frozenImage.Span)), programCounter,
             [
                 Project("step.fetch-opcode", boundary.MemoryOperations[0]),
                 Project("sta.read-low", boundary.MemoryOperations[1]),

@@ -48,26 +48,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
             if (!SymbolEqualityComparer.Default.Equals(sta, resolver.ResolveExactMethod(owner.Compilation, staSource)))
                 throw new InvalidDataException("The selected STA source differs from the 0x32 dispatch target.");
 
-            var pins = inputs.SourcePins();
-            var image = memory.Span.ToArray().Select(value => (ulong)value).ToImmutableArray();
-            var boundary = BuildSta(owner.Compilation, sta, pins, image, token);
-            var declaration = (Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax)
-                processOp.DeclaringSyntaxReferences.Single().GetSyntax(token);
-            var dispatch = (Microsoft.CodeAnalysis.Operations.ISwitchExpressionOperation)
-                (owner.Compilation.GetSemanticModel(declaration.SyntaxTree)
-                    .GetOperation(declaration.ExpressionBody!.Expression, token)
-                    ?? throw new InvalidDataException("Missing ProcessOp dispatch operation."));
-            var staCall = dispatch.Arms.Select(arm => arm.Value)
-                .OfType<Microsoft.CodeAnalysis.Operations.IInvocationOperation>()
-                .Single(call => SymbolEqualityComparer.Default.Equals(call.TargetMethod, sta));
-            CoreObjectIdentityAnalyzer.RequireProcessEdge(processOp, staCall);
-            var fetch = ((Microsoft.CodeAnalysis.CSharp.Syntax.SwitchExpressionSyntax)
-                declaration.ExpressionBody!.Expression).GoverningExpression;
-            string path = fetch.SyntaxTree.FilePath.Replace('\\', '/');
-            if (!pins.TryGetValue(path, out string? pin))
-                throw new InvalidDataException("Missing ProcessOp source pin.");
-            var origin = new BehavioralMemoryOrigin(path, fetch.SpanStart, fetch.Span.Length, pin);
-            var function = ComposeProcessOp(boundary, processOp, origin);
+            var function = BuildPinnedProcessOp(owner.Compilation, processOp, sta, inputs.SourcePins(), memory, token);
             var result = BehavioralStateSnapshotTransitionInterpreter.EvaluateProcessOp(
                 function, programCounter, accumulator);
             token.ThrowIfCancellationRequested();
@@ -90,6 +71,31 @@ public sealed partial class BoundedRoslynHardwareFrontend
             refusal = "FG-06 ProcessOp: " + error.Message;
             return false;
         }
+    }
+
+    internal static BehavioralFunctionBoundary BuildPinnedProcessOp(Compilation compilation,
+        IMethodSymbol processOp, IMethodSymbol sta, IReadOnlyDictionary<string, string> pins,
+        ReadOnlyMemory<byte> memory, CancellationToken token)
+    {
+            var image = memory.Span.ToArray().Select(value => (ulong)value).ToImmutableArray();
+            var boundary = BuildSta(compilation, sta, pins, image, token);
+            var declaration = (Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax)
+                processOp.DeclaringSyntaxReferences.Single().GetSyntax(token);
+            var dispatch = (Microsoft.CodeAnalysis.Operations.ISwitchExpressionOperation)
+                (compilation.GetSemanticModel(declaration.SyntaxTree)
+                    .GetOperation(declaration.ExpressionBody!.Expression, token)
+                    ?? throw new InvalidDataException("Missing ProcessOp dispatch operation."));
+            var staCall = dispatch.Arms.Select(arm => arm.Value)
+                .OfType<Microsoft.CodeAnalysis.Operations.IInvocationOperation>()
+                .Single(call => SymbolEqualityComparer.Default.Equals(call.TargetMethod, sta));
+            CoreObjectIdentityAnalyzer.RequireProcessEdge(processOp, staCall);
+            var fetch = ((Microsoft.CodeAnalysis.CSharp.Syntax.SwitchExpressionSyntax)
+                declaration.ExpressionBody!.Expression).GoverningExpression;
+            string path = fetch.SyntaxTree.FilePath.Replace('\\', '/');
+            if (!pins.TryGetValue(path, out string? pin))
+                throw new InvalidDataException("Missing ProcessOp source pin.");
+            var origin = new BehavioralMemoryOrigin(path, fetch.SpanStart, fetch.Span.Length, pin);
+            return ComposeProcessOp(boundary, processOp, origin);
     }
 
     private static BehavioralFunctionBoundary ComposeProcessOp(BehavioralFunctionBoundary sta,
