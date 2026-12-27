@@ -1,34 +1,28 @@
-# QualificationTrustPlan · после RepairPlan
+# QualificationTrustPlan · актуальная очередь
 
-[ADR-0031](../../adr/ADR-0031-optional-qualification.md) принят по [отчёту](../CircuitWeave_RepairPlanTrustChanges.md). Здесь собраны оставшиеся задачи строгой квалификации. Квалификационная приёмка опирается на функциональный [RepairPlan](../RepairPlan/README.md); подготовка требований, поставок и провайдеров ведётся отдельным направлением. Готовые защищённые компоненты сохраняются. Ни одна запись плана не выдаёт полномочия.
+QualificationTrustPlan ведёт независимую квалификацию поверх функционального [RepairPlan](../RepairPlan/README.md). Наличие Local Integrated, CandidateOnly или build evidence не выдаёт StrictIndependent, G1–G5 или PQ verdict.
 
-| Фаза | Владелец и работа | Выход |
-|---|---|---|
-| [01 · UIv2](01-ui-v2.md) | Studio, UI-RP-01…24. Settings → Qualification & Trust, выбор и проверка готовности | Настройки, отдельный выбор для запуска, reader, история и явное отсутствие недоступных возможностей |
-| [02 · Authority](02-authority.md) | Deployment, CA, Core и Studio. PQ-01, 02, 05, 06, 18 | Модель угроз, разделение ролей, выдача, независимые pins, отзыв и ротация |
-| [03 · Deployment и capture](03-deployment-capture.md) | HB, governance и observer. PQ-03, 04, 09, 10, 11 | G1, G2, подписанный комплект и непрерывное наблюдение |
-| [04 · Host](04-protected-host.md) | Linux Host, HB, Studio. PQ-07, 08, 12, 19 | G3, защищённый запуск, транспорт, подписанная доставка и отдельно remote |
-| [05 · IP и EDA](05-physical.md) | Architecture, IP и EDA supplier. PQ-13…16 | Независимый intent, поставка и физические свидетельства |
-| [06 · Решение](06-verdict.md) | Независимый verifier, Publishing и Studio. PQ-17, 20 | G4 protected, G5 и отдельная приёмка серии COST |
+## Быстрый разблокированный пул
 
-Фазы задают порядок подключения. После PQ-01/02 подготовка поставки и CA возможна параллельно. Сначала определить требования и подготовить наблюдателей, затем провести единую защищённую попытку с уже готовыми G1 и G3. Получить G2 из её интервала. Для PQ-12 подписывать фактическое исполнение после его завершения. Подготовка supplier документов не требует запуска. Квалификация конкретной реализации требует связанной попытки.
+1. **PQ-01 threat model draft** — Core + governance. Сверить текущие policy readers с угрозами и оформить versioned control/evidence matrix. Выход — draft с владельцами, без активации authority.
+2. **[PQ-02 role and pin schema](PQ-02-role-pin-schema.md)** — Deployment + Core + Studio. Зафиксировать issuer, verifier, audience, expiry, nonce, correlation и независимые expected pins. Выход — schema и refusal rules.
+3. **PQ-18 rotation/refocation design** — CA + Host + Studio. Описать двухпоколенческое окно, lease shutdown, session revoke и recovery. Выход — versioned runbook.
+4. **PQ-10 observer contract** — HB governance + independent observer. Зарегистрировать coverage, unavailable events, limits, ordered digest и loss semantics. Live trace ждёт G1 tuple и observer adapter.
+5. **PQ-09 capture checklist** — HB observer + Core. Подготовить inventory process keys, resolver, environment, reads, analyzers, generated output, gaps и closure для одной attempt. См. [PQ-09 checklist](PQ-09-capture-checklist.md).
+6. **PQ-07/08 transport reader** — Host + Studio. Сверить TLS/mTLS contract, DER pins, challenge, ExpectedContext и one-consume semantics. Подготовленный reader contract: [PQ-07/08 reader contract](PQ-07-08-reader-contract.md). Подключение writer возможно после approved credentials.
+7. **PQ-13–16 physical evidence intake** — Architecture, IP, EDA, Release. Подготовить шаблон subject digest, intent, supplier package, runtime lock, constraints, reports и independent observer receipt. См. [PQ-13–16 evidence template](PQ-13-16-evidence-template.md).
+8. **PQ-17/20 verdict schema** — Independent verifier + Publishing + Studio. [Schema v1](PQ-17-20-scoped-verdict-schema.md) определяет immutable fields, evidence IDs, G1–G5/COST rows, scope, expiry, signer и refusal semantics. Статус `Proposed`/`Blocked`; verdict не выдан.
+9. **UI-RP-01…24 readiness projection** — Studio Integration/UIv2 owner. Отображать requested/applied policy, readiness, missing evidence и CandidateOnly отдельно от qualification. Не включать capability без provider.
+10. **COST qualification intake** — Core/HB + Deployment. Зафиксировать workload, paired baseline/follow-up, machine/cache, warmup, repeats, correlation UUID и raw counters. Измерение начинается после pinned cohort.
 
-## Правила передачи
+Пункты 1–5 и 7–8 можно вести параллельно при одном редакторе каждого файла. Пункты 6 и 9 зависят от schema/pins. PQ-20 зависит от G1–G5 evidence.
 
-- Версии, лимиты, роли, ключи корреляции и отказы согласовать в [Core/HB](../RepairPlan/handoff-core-hb.md) и [Studio](../RepairPlan/handoff-studio.md). Один редактор файла. Proposed → ReaderReady → WriterReady → Integrated либо Blocked с владельцем и недостающим входом.
-- [Границы сборок](../RepairPlan/README.md#build) сохраняются. Сверить HEAD, локальные изменения, references, assets, SDK, RID и flags. Сборка без требуемого define не покрывает соответствующий код. [Сценарии](../../TEST_TODO.md) пока NotRun.
-- При отказе отключать только недоступную capability, сохранять историю и ограничения исходной политики. Никакой автоматической замены StrictIndependent на Standard. Независимость выводится из проверенной поставки и решения, а не из названия режима.
+## Внешние блокеры
 
-## Что должно быть готово раньше
+Нет утверждённых deployment/controller manifests, independent expected pins, CA/mTLS credentials, observer adapter и same-attempt trace. Нет protected Host containment evidence, signed receipts, supplier/physical collateral и independent verdict. Native/Race, remote execution и runtime qualification остаются NotRun. Эти статусы нельзя закрывать локальными hashes, обычной Local authority или повторным запуском.
 
-В RepairPlan остаются CW-RP-01…13, 18, 19 в [P1/P2](../RepairPlan/02-policy.md) и фазах 03–07, CW-RP-14 в [A3](../RepairPlan/07-architecture.md), CW-RP-15/16 в [V1/V2](../RepairPlan/08-variants.md), CW-RP-17 в [COST](../RepairPlan/09-cost.md), CW-RP-20 в индексе и ADR. [HB-RP-01…18](../RepairPlan/01-capture.md) отделяют ordinary capture от witness. Реальное независимое наблюдение выполняется здесь. Минимальный reader и честная проекция статусов нужны до UI настроек. Для applied-run/v2 draft 1 согласован ReaderReady Integration. Live writer, ExpectedContext и CAS остаются открыты. Защищённая приёмка требует собственных PQ-входов.
+## Правила доказательств
 
-## Граница с функциональной разработкой
+Статусы `Proposed`, `ReaderReady`, `WriterReady`, `Integrated`, `BuildConfirmed`, `Blocked`, `EvidenceUnavailable` и `NotRun` относятся к конкретному ID, revision, policy, attempt и scope. Храни exact bytes/length/SHA, owner, role, correlation, pins, limits и refusal. Отсутствие обязательного evidence даёт Incomplete или Blocked. Standard/ExtendedLocal и PQ ведутся раздельно.
 
-UI-RP-01…24 в фазе 01 описывают потребление политик и настроек Studio. Минимальный Local reader, честные статусы и workspace admission относятся к RepairPlan P2/U1–U3. Trust resolver, credentials, независимые pins и квалификационный verdict относятся к PQ. Наличие Settings, reader или локальной истории не подтверждает доступность provider.
-
-Архивы датированных UI-изменений и прежних срезов находятся [вне рабочего плана](../archive/RepairPlan-20261223/QualificationTrustPlan/README.md). Сохраняются PQ-01…20 и требования фаз 02–06. Их перенос не считается исполнением. Нет новых заявлений о deployment, runtime или квалификационной приёмке.
-
-## Current handoff status · 2026-12-23
-
-The functional RepairPlan ordinary Local Standard slice has reached `WriterReady` and `Integrated`, including one live applied-run/v2 reader acceptance, capability publication, lost-ACK recovery and restart recovery. This does not satisfy PQ-01…20. Protected deployment, independent pins, CA/mTLS, G1/G2/G3 observers, supplier evidence and independent verdict remain `Blocked` or `NotRun` under their named owners. No qualification status is inferred from the ordinary Local capability.
+См. [01 UIv2](01-ui-v2.md), [02 Authority](02-authority.md), [03 Deployment/Capture](03-deployment-capture.md), [04 Protected Host](04-protected-host.md), [05 Physical](05-physical.md), [06 Verdict](06-verdict.md), [RepairPlanErrorsTask](../RepairPlanErrorsTask/README.md) и [ADR-0031](../../adr/ADR-0031-optional-qualification.md).

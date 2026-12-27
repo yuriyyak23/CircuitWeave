@@ -959,17 +959,18 @@ public sealed class StudioSnapshotPublisher(
         if (actual.Length != expected.Count ||
             actual.Any(path => !expected.ContainsKey(Path.GetFileName(path))))
             throw Refuse("An existing content-addressed snapshot differs from the expected file set.");
-        Dictionary<string, (long Length, DateTime Written)> inventory = new(StringComparer.Ordinal);
+        Dictionary<string, (long Length, DateTime Written, string Sha256)> inventory = new(StringComparer.Ordinal);
         foreach ((string? name, byte[]? bytes) in expected)
         {
             string path = Path.Combine(folder, name);
-            inventory.Add(name, (bytes.LongLength, File.GetLastWriteTimeUtc(path)));
             string digest = await StudioCurrentSnapshotIntegrity.ReadArtifactShaAsync(path, bytes.LongLength,
                 cancellationToken).ConfigureAwait(false);
             if (digest != Sha(bytes))
                 throw Refuse("Existing snapshot bytes differ from their content address.");
+            inventory.Add(name, (bytes.LongLength, File.GetLastWriteTimeUtc(path), digest));
         }
-        StudioCurrentSnapshotIntegrity.RequireUnchangedInventory(folder, inventory, cancellationToken);
+        await StudioCurrentSnapshotIntegrity.RequireUnchangedInventoryAsync(folder, inventory, cancellationToken)
+            .ConfigureAwait(false);
     }
 
     private static StudioArtifactReference Reference(

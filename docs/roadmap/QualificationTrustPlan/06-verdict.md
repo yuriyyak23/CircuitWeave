@@ -6,6 +6,8 @@
 
 Ввести отдельный versioned verdict с subject digest, scope, policy digest, verifier identity, списком evidence IDs и digest, решением, датой, сроком и подписью. В [V3](../RepairPlan/08-variants.md) и Studio сначала подключить bounded reader с проверкой доверенного signer, актуальности и полного subject. Запретить присоединение к другой попытке с тем же BIR. Затем включить writer квалификатора. Хранить историю отдельно, не менять исходные байты кандидата. Только действительное положительное решение для Qualification может дать IndependentlyQualified в его scope. Истечение и отзыв снимают актуальную отметку. Политика отображения не повышает CandidateOnly на основании отчёта поставщика.
 
+Нормативная reader-first форма, ограничения и refusal semantics зафиксированы в [PQ-17/20 scoped verdict schema v1](PQ-17-20-scoped-verdict-schema.md). Схема требует отдельный signed receipt для каждой обязательной same-attempt evidence reference и различает `Incomplete`, `Blocked`, `EvidenceUnavailable` и `NotRun`; эта подготовка не выдаёт verdict и не включает writer.
+
 ## PQ-20 · приёмка по профилям
 
 | Владелец | Обязательное наблюдение | При отказе |

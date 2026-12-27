@@ -1,6 +1,6 @@
 # CircuitWeave 4.0 · функциональный RepairPlan
 
-Начинай с [CURRENT.md](CURRENT.md): актуальная очередь, устранённые legacy-блокеры и владение параллельных чатов. Готовое задание: [WORK_PROMPT.md](WORK_PROMPT.md). Хронология 01–09 вынесена в [проверенный архив](../archive/RepairPlan-refresh-20261224/RepairPlan/INDEX.md). Handoff сохраняются append-only из-за продолжающихся записей соседних чатов; старые утверждения в них читаются с учётом superseding evidence и CURRENT.
+Начинай с [открытых направлений](CURRENT.md), [реестра ошибок и блокеров](../RepairPlanErrorsTask/README.md) и [единого промпта](../Prompts/RepairPlan-Core-Studio-HWBridge.md). Разделы 01–09 содержат критерии и историю отдельных задач. Handoff используются как журналы доказательств. Ищи в них свежие записи по нужному ID и сверяй применимость к текущей конфигурации.
 
 [ADR-0031](../../adr/ADR-0031-optional-qualification.md) определяет инженерный маршрут Standard/ExtendedLocal, стандартный Roslyn и внутреннюю Local authority. Основная разработка сосредоточена здесь. [QualificationTrustPlan](../QualificationTrustPlan/README.md) ведёт отдельное направление строгой независимой квалификации.
 
@@ -10,7 +10,7 @@
 2. [R1/R2](03-retention.md) регистрируют Local capture в постоянном store с активной lease исходной попытки. Архив evidence не заменяет store admission.
 3. [X1/X2](04-host.md) удерживают scope, containment и deadline через capture, compilation и retained stage.
 4. [U3](05-workspace.md) проверяет исходный claim, predecessor, ledger и scope непосредственно перед commit под общей CAS lock. Отдельная read-only проверка не авторизует более позднюю запись.
-5. [P1/P2](02-policy.md#applied-run-v2-draft-1) передают live ExpectedContext и подтверждённый commit Studio. Для обычных Local Standard и ExtendedLocal подтверждены WriterReady и Integrated по отдельным live-попыткам draft 1. Capability относится к подтверждённому маршруту и его pins. Protected, reopened X2 и другие маршруты оцениваются по собственному runtime evidence.
+5. [P1/P2](02-policy.md#applied-run-v2-draft-1) передают live ExpectedContext и подтверждённый commit Studio. Исторические ordinary Local Standard/ExtendedLocal claims относятся только к названным попыткам и pins; текущая cross-project сверка не подтверждает WriterReady/Integrated, пока отсутствуют live ExpectedContext, independent receipt pins и same-attempt evidence. Protected, reopened X2 и другие маршруты оцениваются по собственному runtime evidence.
 6. [SEM1/SEM2](06-semantics.md), [A1–A3](07-architecture.md) и [V1–V3](08-variants.md) продвигаются независимо в своих границах. [COST1/COST2](09-cost.md) требуют работающего R1/R2.
 
 <a id="gates"></a>
@@ -24,7 +24,7 @@
 <a id="baseline"></a>
 ## Передача и доказательства
 
-[Очередь 12 групп](../RepaiePlanErrorsTask/README.md) содержит следующий шаг и владельца. [Core/HB handoff](handoff-core-hb.md) фиксирует текущую границу реализации, [Studio handoff](handoff-studio.md) принадлежит агенту Studio. Сверять ответы по ID/версии. Proposed → ReaderReady → WriterReady → Integrated. BuildConfirmed относится только к названной конфигурации; Integrated требует реального прохождения контракта. Проценты внешнего отчёта не являются критерием закрытия.
+[Открытая очередь](../RepairPlanErrorsTask/README.md) содержит следующий шаг и владельца. [Core/HB handoff](handoff-core-hb.md) фиксирует текущую границу реализации, [Studio handoff](handoff-studio.md) принадлежит агенту Studio. Сверять ответы по ID/версии. Proposed → ReaderReady → WriterReady → Integrated. BuildConfirmed относится только к названной конфигурации; Integrated требует реального прохождения контракта. Проценты внешнего отчёта не являются критерием закрытия.
 
 Исторические срезы и сборочные журналы вынесены в [архив](../archive/RepairPlan-20261223/RepairPlan/README.md). Они не задают текущий порядок блокировки.
 

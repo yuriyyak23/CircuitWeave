@@ -192,14 +192,30 @@ public sealed class FrozenSessionVerificationMaterialProvider(VerificationSessio
         });
         string WriteGenerated(string name, string value)
         {
-            string destination = ImmutableVerificationEvidence.ResolveConfined(capture, name);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (Encoding.UTF8.GetByteCount(value) is < 1 or > 4 * 1024 * 1024)
+                throw new VerificationRefusal("HWV1009", "Session manifest exceeds 4 MiB budget.");
             byte[] bytes = Encoding.UTF8.GetBytes(value);
+            return WriteGeneratedBytes(name, bytes);
+        }
+        string WriteGeneratedBytes(string name, byte[] bytes)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            string destination = ImmutableVerificationEvidence.ResolveConfined(capture, name);
             if (bytes.Length is < 1 or > 4 * 1024 * 1024)
                 throw new VerificationRefusal("HWV1009", "Session manifest exceeds 4 MiB budget.");
             using (FileStream stream = new(destination, FileMode.CreateNew, FileAccess.Write,
                 FileShare.None, 4096, FileOptions.WriteThrough))
             {
-                stream.Write(bytes);
+                const int chunkBytes = 64 * 1024;
+                for (int offset = 0; offset < bytes.Length;)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    int count = Math.Min(chunkBytes, bytes.Length - offset);
+                    stream.Write(bytes, offset, count);
+                    offset += count;
+                }
+                cancellationToken.ThrowIfCancellationRequested();
                 stream.Flush(flushToDisk: true);
             }
             string sha = ImmutableVerificationEvidence.Sha256(bytes);
@@ -218,12 +234,12 @@ public sealed class FrozenSessionVerificationMaterialProvider(VerificationSessio
             "rtl/" + ScalarTransportVectorsPath, scalarTransportJson);
         if (scalarTransportSha != ImmutableVerificationEvidence.HashText(scalarTransportJson))
             throw new VerificationRefusal("HWV1009", "Scalar transport vectors were not frozen.");
-        string manifestJson = JsonSerializer.Serialize(session.Manifest);
-        string resolutionJson = JsonSerializer.Serialize(session.Resolutions);
-        string targetJson = JsonSerializer.Serialize(session.Target);
-        string manifestSha = WriteGenerated("manifest.json", manifestJson);
-        string resolutionSha = WriteGenerated("resolution.json", resolutionJson);
-        string targetSha = WriteGenerated("target.json", targetJson);
+        byte[] manifestJson = SerializeBounded(session.Manifest, cancellationToken);
+        byte[] resolutionJson = SerializeBounded(session.Resolutions, cancellationToken);
+        byte[] targetJson = SerializeBounded(session.Target, cancellationToken);
+        string manifestSha = WriteGeneratedBytes("manifest.json", manifestJson);
+        string resolutionSha = WriteGeneratedBytes("resolution.json", resolutionJson);
+        string targetSha = WriteGeneratedBytes("target.json", targetJson);
         // No mutable caller-owned manifest, resolution or target collection is shared
         // with simulator / attestation DI consumers after capture.
         HardwareBindingsManifest frozenManifest =
@@ -281,6 +297,27 @@ public sealed class FrozenSessionVerificationMaterialProvider(VerificationSessio
                 { Arguments = Array.AsReadOnly(x.Value.Arguments.ToArray()) }))
         };
         return Task.FromResult<VerificationMaterial?>(material);
+    }
+
+    private static byte[] SerializeBounded<T>(T value, CancellationToken cancellationToken)
+    {
+        using var buffer = new BoundedJsonStream(cancellationToken);
+        JsonSerializer.Serialize(buffer, value);
+        cancellationToken.ThrowIfCancellationRequested();
+        return buffer.ToArray();
+    }
+
+    private sealed class BoundedJsonStream(CancellationToken cancellationToken) : MemoryStream
+    {
+        public override void Write(byte[] buffer, int offset, int count) => Write(buffer.AsSpan(offset, count));
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (buffer.Length > 4 * 1024 * 1024 - Length)
+                throw new VerificationRefusal("HWV1009", "Session manifest exceeds 4 MiB budget.");
+            base.Write(buffer);
+        }
     }
 
     private static string ReadChecked(string path, CancellationToken cancellationToken)

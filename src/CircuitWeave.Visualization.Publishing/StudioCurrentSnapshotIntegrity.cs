@@ -118,7 +118,7 @@ internal static class StudioCurrentSnapshotIntegrity
 
         SortedDictionary<string, (long Length, string Sha256)> found =
             new(StringComparer.Ordinal);
-        Dictionary<string, (long Length, DateTime Written)> inventory = new(StringComparer.Ordinal);
+        Dictionary<string, (long Length, DateTime Written, string Sha256)> inventory = new(StringComparer.Ordinal);
         names.Clear();
         byte[]? originalManifest = null;
         long totalBytes = 0;
@@ -153,7 +153,7 @@ internal static class StudioCurrentSnapshotIntegrity
             }
             if (!found.TryAdd(name, (info.Length, sha)))
                 throw Refuse("Current CAS snapshot contains duplicate filenames.");
-            inventory.Add(name, (info.Length, info.LastWriteTimeUtc));
+            inventory.Add(name, (info.Length, info.LastWriteTimeUtc, sha));
         }
         if (originalManifest is null)
             throw Refuse("Current CAS snapshot has no self-contained manifest.");
@@ -200,12 +200,15 @@ internal static class StudioCurrentSnapshotIntegrity
             throw Refuse("Current snapshot's internal manifest is malformed.");
         }
 
-        RequireUnchangedInventory(snapshot, inventory, cancellationToken);
+        await RequireUnchangedInventoryAsync(snapshot, inventory, cancellationToken).ConfigureAwait(false);
     }
 
-    // Consumes the caller's bounded inventory.
-    internal static void RequireUnchangedInventory(string snapshot,
-        Dictionary<string, (long Length, DateTime Written)> inventory, CancellationToken cancellationToken)
+    // Consumes the caller's bounded inventory. Metadata alone is not an identity:
+    // a same-length replacement can preserve its timestamp on several filesystems.
+    // Rehash every retained entry before accepting the content address.
+    internal static async Task RequireUnchangedInventoryAsync(string snapshot,
+        Dictionary<string, (long Length, DateTime Written, string Sha256)> inventory,
+        CancellationToken cancellationToken)
     {
         // A supplementary file can appear or disappear while other artifacts
         // are hashed. Recheck the bounded inventory before accepting its address.
@@ -220,6 +223,10 @@ internal static class StudioCurrentSnapshotIntegrity
                 (file.Attributes & FileAttributes.ReparsePoint) != 0 ||
                 file.Length != expected.Length || file.LastWriteTimeUtc != expected.Written)
                 throw Refuse("CAS snapshot inventory changed during verification.");
+            string actualSha = await ReadArtifactShaAsync(path, expected.Length, cancellationToken)
+                .ConfigureAwait(false);
+            if (actualSha != expected.Sha256)
+                throw Refuse("CAS snapshot bytes changed during verification.");
         }
         if (inventory.Count != 0)
             throw Refuse("CAS snapshot lost files during verification.");

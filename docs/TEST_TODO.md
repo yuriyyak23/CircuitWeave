@@ -2495,3 +2495,43 @@ Core f90cf480b9fb8763def171ef6c4dac4bd6a73f92, HB 7ad54033173b6ed54ea01b9980ee51
 - A1 schema preflight/cancellation: verify canonical v1 bytes and SHA, all 14 fields, escaped and duplicate names, unknown nested fields, boundary counts and cancellation before/during/after scan. NotRun under current prohibition. Core 5d5f592 with local A1 diff.
 
 - A1 raw scalar preflight: verify canonical v1 byte/SHA compatibility for UTF-8, surrogate pairs and escaped strings at existing 128/256/16384 limits, plus overlong names/options and cancellation. NotRun under current prohibition. Core 5d5f592 with local A1 diff.
+
+- A1 numeric journal preflight: verify max 11-byte Int32 tokens, canonical negative/enum/flags forms, exponent/decimal rejection, SHA and cancellation. NotRun under current prohibition. Core 5d5f592 with local A1 diff.
+
+## 2026-12-27 · HB Local cleanup propagation · NotRun
+
+- Exercise `LocalPublicationScope.Dispose` with predecessor cleanup success plus `ReleaseLocal` failure, both cleanup failures, cancellation/expiry and `OutOfMemoryException`. Verify the local failure is surfaced, combined metadata retains both failures, lease identity is unchanged and no second CAS occurs. Runtime and tests were not run in this pass.
+
+A1 · FrozenSessionVerificationMaterialProvider generated-output bound preflight · BuildConfirmed. `WriteGenerated` checks UTF-8 byte count and cancellation before allocation; `WriteGeneratedBytes` checks cancellation before file creation. 4 MiB per-artifact bound and wire identity unchanged. Release `CircuitWeave.Verification --no-restore -m:1 -p:UseSharedCompilation=false`: 0 warnings, 0 errors. Tests/runtime/smoke/restore NotRun.
+
+- A1 journal cancellable serialization: exercise cancellation before snapshot freeze, during bounded stream writes and after SHA calculation through Coordinator and Publisher; verify canonical bytes/SHA remain unchanged when not cancelled and no partial artifact is published on cancellation. Runtime/tests remain NotRun under the current prohibition.
+
+### 2026-12-27 · V1–V3 retained inventory identity · NotRun
+
+В Core publishing исправлена подтверждённая дыра retained CAS inventory: metadata-only повторная проверка могла пропустить same-length replacement с сохранённым `LastWriteTimeUtc`. Inventory теперь сохраняет SHA и повторно хеширует каждый файл перед принятием snapshot. Release `CircuitWeave.Visualization.Publishing --no-restore` BuildConfirmed (0 ошибок, 114 существующих предупреждений), `git diff --check` прошёл. Tests/runtime/smoke/restore NotRun. Нужна runtime-проверка замены файла, одинакового размера и метки времени, с обязательным отказом; authority/pointer/recovery acceptance остаются незакрыты.
+
+- SEM1/SEM2 journal revalidation cancellation · BuildConfirmed source fix in `HardwarePassJournalCodec`: `Deserialize(payload, token)` now propagates cancellation through `Seal`/`Freeze` and final canonical `BodyBytes`; verify cancellation before/during/after freeze and serialization, exact canonical bytes/SHA, mutable collection refusal and bounded peak memory. Release build passed 0 errors/1047 warnings. Tests/runtime/restore remain NotRun.
+
+### 2026-12-27 · ST09/P2 · receipt digest casing regression · NotRun
+
+В разрешённом `CircuitWeave.Studio.Integration/CSharpHlsCaptureBindingReceiptReaderV1.cs` исправлена подтверждённая identity-регрессия: SHA-256 поля допускались валидатором в обоих hex-регистрах, но сравнивались регистрозависимо и отклоняли uppercase receipt pins. Сверки receipt, request, snapshot, content и explicit-transition scalar теперь регистронезависимы при сохранении формата 64 hex и null-семантики. Release Integration build `--no-restore` прошёл (0 предупреждений/ошибок), DLL SHA256 `435C4022F7877DEB2E5A18A8C325CC6E15BF431853334C58668980C4D01C7B77`. Тесты/smoke/runtime не запускались по RepairPlan; добавить runtime-проверку mixed-case/uppercase pins в существующую ST09/P2 очередь после разрешения запрета. Host raw receipt/observation pins, lifetime/roles и live ExpectedContext остаются внешним blocker.
+
+- SEM1/SEM2 journal hashing cancellation · BuildConfirmed: token-aware journal serialization/revalidation now hashes canonical bytes in 64 KiB chunks with cancellation checks; legacy hash API and canonical bytes remain unchanged. Verify cancellation during hashing and exact SHA/bytes equivalence. Release build 0 errors/1047 warnings; tests/runtime/restore NotRun.
+
+### 2026-12-27 · V1–V3 recovery staging identity · NotRun
+
+`PublicationDirectoryWitness` больше не делает recursive delete после retained identity check: это могло удалить injected nested content, появившееся после проверки. Cleanup удаляет только пустой каталог, оставляя непустой stage следующему bounded проходу. Release `CircuitWeave.Visualization.Publishing --no-restore` BuildConfirmed (0 ошибок, 1161 существующих предупреждений). Тесты/runtime/smoke/restore NotRun. Нужен runtime-сценарий с nested entry race и подтверждённая recovery authority от Core/Deployment.
+
+### 2026-12-27 · ST09/P2 · pinned-file length race · NotRun
+
+В `CircuitWeave.Studio.ToolProviders/External/CSharpHlsGeneratorRouteHost.cs` добавлена post-read проверка длины и EOF в `ReadPinnedFileAsync`. До исправления размер проверялся только до чтения; изменение длины после открытия могло оставить принятой первоначальную порцию файла до SHA-сверки. Release ToolProviders build `--no-restore` прошёл (0 предупреждений/ошибок), DLL SHA256 `AAB6ED77ECC7F33D1572202AC5B2B3ECDB41F75F67BB9E728890A7144AFE553D`. Тесты/smoke/runtime не запускались по RepairPlan; добавить fault-injection на append/truncate/replace во время чтения. Внешний blocker: независимые Host receipt/observation pins, lifetime/roles и live ExpectedContext; writer activation возобновляется после их поставки.
+
+- A1 generated artifact write cancellation · BuildConfirmed: `WriteGeneratedBytes` now performs bounded 64 KiB writes with token checks before each write and flush; 4 MiB cap, SHA and wire unchanged. Verify cancellation during disk write, partial artifact cleanup and exact readback SHA. Release build 0 errors/460 warnings; tests/runtime/restore NotRun.
+
+### 2026-12-27 · V1–V3 failed-rename ownership · NotRun
+
+`PublicationDirectoryWitness.MoveTo` теперь возвращает ownership только после подтверждения, что исходный staging path с прежней identity всё ещё существует после failed rename. Это закрывает бесхозный stage при раннем отказе `Directory.Move`; ambiguous rename остаётся consumed. Release BuildConfirmed: 0 ошибок, 114 предупреждений. Тесты/runtime/smoke/restore NotRun. Нужен runtime-сценарий destination-exists/ambiguous rename и recovery authority Core/Deployment.
+
+### 2026-12-27 · ST09/P2 · Host profile length race · NotRun
+
+В `CSharpHlsProducerHost.ReadAsync` добавлены post-read проверки исходной длины и EOF для bounded Host profile. До исправления файл мог измениться после initial length check, а reader продолжал JSON parse первоначального prefix без отказа по lifetime. Release ToolProviders build `--no-restore` прошёл (0 предупреждений/ошибок), DLL SHA256 `F260ABAEA6195156E395095AE40C553A700661C906FE473BBE028F99835BC2C8`. Тесты/smoke/runtime не запускались; добавить fault-injection на append/truncate/replace во время profile read. Внешний blocker и условие возобновления writer activation: независимые Host receipt/observation pins, роли/lifetime и live ExpectedContext.

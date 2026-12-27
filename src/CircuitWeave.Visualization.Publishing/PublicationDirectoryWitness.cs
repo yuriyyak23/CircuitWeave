@@ -48,7 +48,25 @@ public sealed class PublicationDirectoryWitness : IDisposable
         if (Interlocked.CompareExchange(ref _ownedPath, null, path) != path)
             throw new InvalidOperationException("Publication staging already consumed.");
         MoveAttempted = true;
-        Directory.Move(path, destination);
+        try
+        {
+            Directory.Move(path, destination);
+        }
+        catch
+        {
+            // Directory.Move can fail before the source is consumed (for
+            // example when the destination already exists). Restore ownership
+            // only after proving the original identity is still at its source;
+            // an ambiguous rename remains consumed and is left to recovery.
+            try
+            {
+                RequireSource(path);
+                if (Interlocked.CompareExchange(ref _ownedPath, path, null) is null)
+                    MoveAttempted = false;
+            }
+            catch { }
+            throw;
+        }
     }
 
     /// <summary>Only clean up a still-owned staging directory before rename.
@@ -59,7 +77,11 @@ public sealed class PublicationDirectoryWitness : IDisposable
         try
         {
             HoldInstalled(path)?.Dispose();
-            Directory.Delete(path, recursive: true);
+            // Never recursively delete a retained staging directory. A file or
+            // subdirectory can appear after the identity check; recursive delete
+            // would then remove content that this attempt did not create. Leave
+            // a non-empty stage for the next lock holder's bounded cleanup.
+            Directory.Delete(path, recursive: false);
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException) { }
     }

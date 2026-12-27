@@ -1,0 +1,13 @@
+# QualificationTrustPlan · рабочий промпт
+
+Выполняй независимую qualification CircuitWeave поверх функционального RepairPlan. QualificationTrustPlan не блокирует и не заменяет открытые production-задачи RepairPlan. Если PQ ждёт внешний вход, продолжай доступные RepairPlan или документные PQ-задачи и укажи зависимость. Начни с [актуальной очереди](../QualificationTrustPlan/README.md), затем читай только нужную фазу и свежие handoff [Core/HB](../RepairPlan/handoff-core-hb.md) и [Studio](../RepairPlan/handoff-studio.md). Сверяй HEAD, local changes, владельцев, SDK, flags и evidence scope.
+
+Приоритет отдавай быстрым документным и reader-first задачам PQ-01, PQ-02, PQ-18, PQ-09, PQ-10, PQ-13–16 и PQ-17/20, которые получили доступные входы благодаря модернизации RepairPlan. Подготовка схемы, threat/control matrix, capture checklist или шаблона evidence не закрывает PQ и не создаёт authority. После этого подключай PQ-07/08 и UI readiness при наличии approved pins и credentials. UIv2 относится к Studio Integration/UIv2 и не разрешает работу с CircuitWeave.Studio.WinUI. Не жди внешних inputs для подготовки schemas, threat/control matrix, capture checklist, evidence templates и refusal rules.
+
+Для параллельных задач активно используй субагентов. Назначай непересекающиеся файлы и владельцев, поручай независимое ревью и сохраняй чужие изменения. Общие schemas, DTO и trust contracts согласовывай последовательно.
+
+Qualification не выводится из Local Integrated, CandidateOnly, build, producer claims или локальных hashes. Требуй independent authority, expected pins, same-attempt correlation, signed receipts и scope-bound verdict. Разделяй G1–G5, Standard/ExtendedLocal, protected, remote, physical и COST outcomes. Не фабрикуй credentials, approvals, provenance, mappings или verdicts.
+
+**Тесты не запускай.** Не читай, не изменяй, не собирай и не запускай `CircuitWeave.Studio.WinUI`, включая транзитивный граф. Используй только выборочные Release `dotnet build --no-restore` после проверки references, assets, SDK, RID и flags. Restore требует отдельного разрешения. Runtime и qualification execution помечай `NotRun`, если они фактически не выполнялись. Результаты RepairPlan со статусами BuildConfirmed, Integrated или CandidateOnly сохраняй в их исходном scope и не повышай до PQ verdict.
+
+В каждом результате запиши ID, owner, revisions, exact inputs, limits, command/build outcome, evidence links, status и blocker. В завершении каждого запроса напиши следующий открытый пул задач, включая параллельные направления для разных чатов. Для каждого укажи владельца, зависимость и ближайший проверяемый результат.

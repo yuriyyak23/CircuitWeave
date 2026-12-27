@@ -37,26 +37,39 @@ public static class HardwarePassJournalCodec
     public static HardwarePassExecutionJournal Seal(
         string originalDesignDigest, string postDesignDigest,
         IReadOnlyList<HardwareModulePassExecutionRecord> entries)
+        => Seal(originalDesignDigest, postDesignDigest, entries, CancellationToken.None);
+
+    private static HardwarePassExecutionJournal Seal(
+        string originalDesignDigest, string postDesignDigest,
+        IReadOnlyList<HardwareModulePassExecutionRecord> entries,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(entries);
-        IReadOnlyList<HardwareModulePassExecutionRecord> frozen = Freeze(entries);
+        cancellationToken.ThrowIfCancellationRequested();
+        IReadOnlyList<HardwareModulePassExecutionRecord> frozen = Freeze(entries, cancellationToken);
         HardwarePassExecutionJournal candidate = new HardwarePassExecutionJournal(Schema,
             originalDesignDigest, postDesignDigest, frozen, "");
         Validate(candidate, checkHash: false);
-        byte[] bytes = BodyBytes(candidate);
-        return candidate with { Sha256 = Hash(bytes) };
+        byte[] bytes = BodyBytes(candidate, cancellationToken);
+        return candidate with { Sha256 = Hash(bytes, cancellationToken) };
     }
 
     /// <summary>Serialize a journal only when every declared field and hash agrees.</summary>
     public static byte[] Serialize(HardwarePassExecutionJournal journal)
+        => Serialize(journal, CancellationToken.None);
+
+    public static byte[] Serialize(HardwarePassExecutionJournal journal,
+        CancellationToken cancellationToken)
     {
         // Use the same captured bytes for both hashing and return; never
         // reserialize mutable caller data after having checked another copy.
         ArgumentNullException.ThrowIfNull(journal);
-        HardwarePassExecutionJournal snapshot = journal with { Entries = Freeze(journal.Entries) };
+        cancellationToken.ThrowIfCancellationRequested();
+        HardwarePassExecutionJournal snapshot = journal with { Entries = Freeze(journal.Entries, cancellationToken) };
+        cancellationToken.ThrowIfCancellationRequested();
         Validate(snapshot, checkHash: false);
-        byte[] bytes = BodyBytes(snapshot);
-        if (!Sha(journal.Sha256) || Hash(bytes) != journal.Sha256)
+        byte[] bytes = BodyBytes(snapshot, cancellationToken);
+        if (!Sha(journal.Sha256) || Hash(bytes, cancellationToken) != journal.Sha256)
             throw Refuse("Journal SHA-256 is absent or differs from its canonical bytes.");
         return bytes;
     }
@@ -64,18 +77,21 @@ public static class HardwarePassJournalCodec
     // Capture bounded collections once. Records and strings are immutable,
     // while caller-provided list and dictionary implementations need not be.
     private static IReadOnlyList<HardwareModulePassExecutionRecord> Freeze(
-        IReadOnlyList<HardwareModulePassExecutionRecord> entries)
+        IReadOnlyList<HardwareModulePassExecutionRecord> entries,
+        CancellationToken cancellationToken = default)
     {
         if (entries is null) throw Refuse("Missing journal entries.");
         List<HardwareModulePassExecutionRecord> result = [];
         foreach (HardwareModulePassExecutionRecord entry in entries)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (result.Count >= MaxEntries || entry?.ChildCanonicalDigests is null)
                 throw Refuse("Journal entries exceed bounds or lack child digests.");
             SortedDictionary<string, string> children = new(StringComparer.Ordinal);
             string? previous = null;
             foreach (KeyValuePair<string, string> child in entry.ChildCanonicalDigests)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (children.Count >= 128 || string.IsNullOrWhiteSpace(child.Key) ||
                     child.Key.Length > 256 || !Sha(child.Value) ||
                     previous is not null && StringComparer.Ordinal.Compare(previous, child.Key) >= 0)
@@ -128,9 +144,9 @@ public static class HardwarePassJournalCodec
             cancellationToken.ThrowIfCancellationRequested();
             if (entries is null)
                 throw Refuse("Journal entries could not be decoded.");
-            HardwarePassExecutionJournal decoded = Seal(original, post, entries);
+            HardwarePassExecutionJournal decoded = Seal(original, post, entries, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
-            if (schema != Schema || !payload.SequenceEqual(BodyBytes(decoded)))
+            if (schema != Schema || !payload.SequenceEqual(BodyBytes(decoded, cancellationToken)))
                 throw Refuse("Journal bytes are not the exact canonical v1 encoding.");
             return decoded;
         }
@@ -172,6 +188,9 @@ public static class HardwarePassJournalCodec
             if (reader.TokenType == JsonTokenType.String &&
                 reader.ValueSpan.Length > 6 * MaxExactOptionsBytes)
                 throw Refuse("Journal string exceeds the allowed bound.");
+            if (reader.TokenType == JsonTokenType.Number &&
+                reader.ValueSpan.Length > 11)
+                throw Refuse("Journal numeric token exceeds the Int32 bound.");
             if (reader.TokenType == JsonTokenType.PropertyName)
             {
                 if (reader.CurrentDepth == 1 &&
@@ -281,11 +300,12 @@ public static class HardwarePassJournalCodec
         }
     }
 
-    private static byte[] BodyBytes(HardwarePassExecutionJournal journal)
+    private static byte[] BodyBytes(HardwarePassExecutionJournal journal,
+        CancellationToken cancellationToken = default)
     {
         // Preserve the field order/casing of CW-INT-07's original journal v1:
         // the content digest is NOT embedded in its own content.
-        using BoundedJournalStream stream = new();
+        using BoundedJournalStream stream = new(cancellationToken);
         JsonSerializer.Serialize(stream, new
         {
             schemaVersion = journal.SchemaVersion,
@@ -296,10 +316,11 @@ public static class HardwarePassJournalCodec
         return stream.ToArray();
     }
 
-    private sealed class BoundedJournalStream : MemoryStream
+    private sealed class BoundedJournalStream(CancellationToken cancellationToken) : MemoryStream
     {
         private void Check(int count)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (count < 0 || Position > MaxJournalBytes - count)
                 throw Refuse("Journal serialization exceeds the 16 MiB bound.");
         }
@@ -436,6 +457,19 @@ public static class HardwarePassJournalCodec
         value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
     private static string Hash(ReadOnlySpan<byte> bytes) =>
         Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+    private static string Hash(ReadOnlySpan<byte> bytes, CancellationToken cancellationToken)
+    {
+        using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        while (!bytes.IsEmpty)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            int count = Math.Min(bytes.Length, 64 * 1024);
+            hash.AppendData(bytes[..count]);
+            bytes = bytes[count..];
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+    }
     private static HardwarePassExecutionException Refuse(string reason) =>
         new("P09E012", reason);
 }

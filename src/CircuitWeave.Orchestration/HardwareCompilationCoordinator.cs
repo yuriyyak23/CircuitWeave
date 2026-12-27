@@ -286,7 +286,7 @@ public sealed class HardwareCompilationCoordinator(
                 cancellationToken.ThrowIfCancellationRequested();
                 // Retain a codec-owned copy before downstream backend callbacks.
                 // The executor's record collections can otherwise be mutable.
-                byte[] journalBytes = HardwarePassJournalCodec.Serialize(run.Journal);
+                byte[] journalBytes = HardwarePassJournalCodec.Serialize(run.Journal, cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
                 HardwarePassExecutionJournal frozenJournal = HardwarePassJournalCodec.Deserialize(journalBytes, cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
@@ -301,7 +301,7 @@ public sealed class HardwareCompilationCoordinator(
                 });
                 cancellationToken.ThrowIfCancellationRequested();
                 inputSnapshot = new HardwarePassJournalInputSnapshot(inputSnapshot.CopyCanonicalBytes(),
-                    postBytes, HardwarePassJournalCodec.Serialize(frozenJournal));
+                    postBytes, HardwarePassJournalCodec.Serialize(frozenJournal, cancellationToken));
                 s.PassJournal = frozenJournal;
                 s.PassJournalInputSnapshot = inputSnapshot;
                 emissionDesign = post.Validated;

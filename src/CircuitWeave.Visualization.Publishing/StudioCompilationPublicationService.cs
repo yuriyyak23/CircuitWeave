@@ -150,7 +150,7 @@ public sealed class StudioCompilationPublicationService(
                     stages.Length != Enum.GetValues<CompilationStage>().Length)
                     return new(candidate, null,
                         "CWSP0905: Pass journal has no retained canonical input snapshot or complete stage set.");
-                byte[] passBytes = HardwarePassJournalCodec.Serialize(passJournal);
+                byte[] passBytes = HardwarePassJournalCodec.Serialize(passJournal, cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
                 if (!passBytes.AsSpan().SequenceEqual(inputSnapshot.CopyJournalBytes()))
                     return new(candidate, null,

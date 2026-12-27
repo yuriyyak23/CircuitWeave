@@ -11,6 +11,19 @@
 
 Статус Blocked для независимых входов, проверки NotRun.
 
+Заполняемый reader-first шаблон intake находится в [PQ-13–16 evidence template](PQ-13-16-evidence-template.md). Он фиксирует subject digest, sequential intent, supplier package, runtime lock, constraints, reports и independent observer receipt, а также раздельный scope Standard/ExtendedLocal. Шаблон не создаёт provenance, approval или verdict; текущая запись остаётся `EvidenceUnavailable`.
+
+Reader validation/refusal gates:
+
+| PQ | Проверка | Отказ |
+|---|---|---|
+| PQ-13 | Один canonical subject digest связывает snapshot, BIR, HWIR, implementation, mapping и signed intent | Любой отсутствующий или межпопыточный pin, неясный mapping, истёкшие права или неподписанный transfer; `Blocked` |
+| PQ-14 | Signed release manifest покрывает установленные bytes, license, SBOM, inventory и collateral | Неперечисленный компонент, detached collateral, непроверяемый signer или вывод provenance по локальному hash; `EvidenceUnavailable` |
+| PQ-15 | Runtime lock и constraints разрешаются в точные tool/PDK/image bytes того же subject и supplier release | Update/revocation/expiry, изменённый flag/path, неполный corner/constraint или tuple mismatch; `Blocked` |
+| PQ-16 | Independent receipt связывает исходный attempt, policy, manifests, limits, reports, gaps и completeness | Provider-only observation, повторная попытка, отсутствующий raw report или незафиксированный gap; `EvidenceUnavailable` |
+
+Правила fail-closed применяются отдельно для Standard и ExtendedLocal. Reader не синтезирует значения, не превращает mismatch в warning и не повышает локальный scope до Physical.
+
 ## Последовательность изменений в коде
 
 1. После [A3](../RepairPlan/07-architecture.md) передавать independent intent pin вне sidecar. Сопоставлять raw SHA, доменный HWIR SHA, implementation ID и mapping. Независимый IP owner подтверждает version, ports, latency, reset, protocol, provenance и права на конкретный IP. Отклонить перенос подписи между экземплярами.
