@@ -95,3 +95,41 @@ FG-03 fg03-step-fg04-recheck-20261228-02: Step and FG-04 admission source-review
 FG-04 HB production HWIR assets на локальном пути BuildCache обнаружены; полный test-owner graph/assets требует отдельной сверки. Edge trace NotRun, reset/cancel и target approval Blocked. Подробности fg04-hb-assets-recheck-20261228-01 в handoff Core/HB.
 
 FG-04 effect-map draft addendum 7 response specifies ordinal scalar equality, Unicode byte vectors, strict source text/span policy and boundary codec pin requirements. Status Proposed/Blocked pending Studio/Scheduling review and Host custody/budget approval. No reader or writer activation.
+
+FG-03 fg03-step-selfwrite-review-20261228-01: at Core 5ed4a84, source review confirms reads precede staged store into a new image and retirement follows final cancellation check. Selected boundary mutations passed at 66026e17; self-overwrite, deterministic cancellation and independent oracle remain queued.
+
+FG-04 HB production assets проверены по projectPath/net11.0 и переданы с точным путём и SHA в TEST_TODO fg04-hb-edge-stall-20261228-03. Полный test graph и edge trace остаются за test owner. Reset/cancel и target approval Blocked.
+
+FG-04 addendum 8 response records boundary codec/dependency tuple fields and an unapproved local DLL specimen. Exact deployed codec closure and Host custody remain missing. Effect-map v1-draft remains Proposed/Blocked; see Core/HB handoff.
+
+FG-03 `fg03-step-cancel-selfwrite-recheck-20261228-05`: rechecked `PinnedStep.cs` at Core `5ed4a84d06cde459eebcbb71c4ab2f02ca0ae3ef`. One boundary feeds both memory projection and interpreter; staged write produces a new image and one retirement is published after the final cancellation check. No defect confirmed. Cancellation during synchronous stages is observed at that check; cancellation after it can race publication. `fg03-step-cancel-guard-20261228-03` remains queued for exact pinned self-overwrite/wrap, deterministic cancellation where a seam exists, and independent oracle comparison; broader cases remain NotRun. No production edit/build/test/restore. Next pool P0-SEM1/SEM2-RETIREMENT-INTEGRATION: Core Semantic/CPU owns digest-bound BIR and oracle, Scheduler consumes it, Target/Memory owns timing/port pins; those inputs are still missing.
+
+FG-04 addendum 10 response: schema-3-only effect-map boundary profile, internal codec access constraint, source-backed strict UTF-8/BOM and UTF-16 span policy are recorded in Core/HB handoff. Deployment endpoint and loaded dependency closure plus Host same-attempt source/context/budget remain missing; effect-map reader remains Proposed/Blocked, writer off, and FG04-EFFECT-MAP-BYTES-20261228-01 NotRun.
+
+FG-04 HB assets discrepancy: standalone HWIR BuildCache assets match this checkout; the smoke graph and its five reported missing assets remain unverified. Test-owner preflight request fg04-hb-assets-recheck-20261228-03; trace NotRun and Target/Memory reset/cancel Blocked.
+
+FG-04 addendum 11 identifies the proposed codec facade's mandatory source-origin verifiers and the missing Deployment endpoint/closure and Host custody/revalidation inputs. Reader remains Proposed/Blocked; writer remains off; FG04-EFFECT-MAP-BYTES-20261228-01 remains NotRun.
+
+FG-03 `fg03-step-wrap-selfwrite-pins-20261228-06`: source review at Core 5ed4a84 confirms frozen image, deferred immutable write and final cancellation check; no Step defect found. Concrete FFFF wrap/operand self-overwrite vector and exact pin requirements added to `fg03-step-cancel-guard-20261228-03`; test and independent oracle remain NotRun. Cancellation after final check can race publication.
+
+FG-03 `fg03-step-wrap-selfwrite-pins-20261228-07`: queue now specifies the complete expected final and unchanged caller images for the FFFF vector; expectations are hand-derived and independent oracle approval remains missing. Source review confirms deferred store and final cancellation check, with post-check cancellation race. No test/build/restore.
+
+FG-04 HB: test owner reports isolated edge model Pass for L=0/1/2/1000000, stalls, one commit, duplicate and 4096 cap; precise scope and hashes in handoff fg04-hb-edge-pass-review-20261228-01. Target approval and reset/cancel remain Blocked; RTL/integration not established.
+
+FG-04 addendum 12 reviews StudioCoreSourceTextDraft source subset; canonical lowercase map hashes remain a parser requirement. Deployment endpoint/closure and Host custody remain missing; reader Proposed/Blocked, writer off; source and map requests remain NotRun.
+
+FG-04 HB fg04-hb-trace-evidence-20261228-01: isolated local stall checks passed in test-owner report; 0/3/6/9 is explicitly observed for the synthetic Core scheduler, while HB transfer observation awaits test-owner clarification. Target timing/reset/cancel remain Blocked.
+
+FG-03 `fg03-step-wrap-overflow-pins-20261228-08`: input/output raw image hashes added to queue; proposed PC=0002 depends on unchecked 16-bit overflow and requires exact compilation context and independent oracle. Source review only; wrap and cancellation remain NotRun.
+
+FG-04 addendum 13 reaffirms source subset and v1-draft parser requirements; mandatory facade origin validation, Deployment closure and Host custody remain proposed and missing. Source and effect-map test requests remain NotRun; reader Blocked, writer off.
+
+FG-03 `fg03-step-retirement-recheck-20261228-09`: source review reconfirms initial-image reads, staged write and null retirement on supported refusal before publication. FFFF expected PC=0002 depends on unchecked overflow; independent oracle and deterministic cancellation remain NotRun. Post-check cancellation may race publication.
+
+FG-04 HB fg04-hb-transfer-next-20261228-01: no independent HB 0/3/6/9 transfer record found; isolated local L/stall pass remains scoped. Target/Memory reset/cancel and target timing remain Blocked pending recorded inputs.
+
+FG-04 addendum 14: Studio syntax-only parser review identifies undocumented empty-string rejection; effect ordering and source/Host joins remain admission obligations. Test owner reports source helper subset Pass; effect-map parser checks NotRun. Reader Proposed/Blocked pending Deployment and Host; writer off.
+
+FG-04 HB fg04-hb-transfer-recheck-20261228-02: no new explicit test-owner HB 0/3/6/9 transfer record or Target/Memory reset/cancel and timing decision found. Isolated model pass remains scoped; target and reset/cancel Blocked.
+
+FG-04 addendum 15 decides empty generic strings are syntactically valid; specified identity/path fields must be nonempty and NUL-free at semantic admission. Studio parser still rejects empty strings; test-owner parser vectors NotRun. Source helper limited Pass; reader Proposed/Blocked, writer off.

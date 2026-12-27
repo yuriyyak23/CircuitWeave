@@ -80,3 +80,31 @@ FG-05 version alignment at Core 66026e17: FG-04 projection, ProcessOp and MapSha
 FG-05 effect-map draft cross-review at Core 66026e17: the mapper hashes canonical boundary bytes and returns address SSA IDs; the proposed four-effect artifact and its independent raw pin remain separate inputs. See handoff fg-s01-s08-v23-export-context-20261228-01 draft 1 FU response.
 
 FG-05 v1-draft recheck at Core 66026e17 confirms v25 pins canonical BIR and address SSA mapping in its local intent, while the proposed separate effect-map raw bytes have no current pin. See handoff fg-s01-s08-v23-export-context-20261228-01 draft 1.
+
+FG-05 codec review at Core 5ed4a84d: current Step boundary encoding selects schema 3 for memory origins; effect-map v1-draft and address mapping have separate byte domains. Approved codec binary/dependency and independent Host context remain required. See handoff fg-s01-s08-v23-export-context-20261228-01 draft 1 FU codec cross-review.
+
+FG-05 schema-3/effect-map recheck at Core `5ed4a84d`: schema 3 pins each memory operation origin, while MapSharedAddress returns canonical-boundary SHA plus address SSA IDs. ProjectStepMemoryBir separately constructs SourceEffectId/source-region rows; no raw effect-map bytes/SHA or independent Host context is currently emitted or joined by v25. No confirmed FU code defect and no source edit. Effect-map codec/independent pins remain blocked on Core Semantic and Host inputs; nearest result is approved codec tuple and same-attempt Host context. See Core/HB handoff entry `fg-s01-s08-v23-export-context-20261228-01` draft 1. Runtime qualification NotRun.
+
+FG-05 addendum 10 review at Core 5ed4a84d: schema 3 includes boundary target and backing IDs; source-region and source-effect IDs are separately derived. Local intent binds boundary bytes and address mapping hash, not raw effect-map or independent Host context. Codec endpoint/tuple and Host pins remain blocked. See Core/HB handoff fg-s01-s08-v23-export-context-20261228-01 draft 1 / addendum 10 review.
+
+FG-05/06 scheduler artifact reader proposal: see Core/HB handoff fg-s01-s08-v23-export-context-20261228-01 draft 1 / scheduler addendum 10. Independent Host pins, approved codec and target inputs remain blocked; writer off, runtime NotRun.
+
+Studio FG-S01…S08, fg-s01-s08-v23-export-context-20261228-01 draft 1: source decoding/span subset implemented for review; effect-map parser and boundary join remain open. CandidateOnly, capability false; test request FG-S01-SOURCE-DECODE-20261228-01 NotRun. Deployment owns approved schema-3 codec endpoint/closure; Host owns original context, custody and budget. See handoff-studio addendum 10.
+
+FG-05 FU recheck: schema-3 backing ID, seven SSA IDs and separate effect-map SHA domains confirmed in source; independent Host pins and approved codec endpoint remain open. See Core/HB handoff draft 1/addendum 10. Proposed/Blocked; runtime NotRun.
+
+FG-05/06 addendum 11: backing identity and source provenance are distinct; Studio source-span helper is a partial reader. Independent context and approved codec/target inputs remain blocked; see Core/HB handoff.
+
+FG-05 FU addenda 11–12 review: schema-3 backing, source identities, SSA mapping and distinct raw hash domains remain consistent; effect-map wire hashes require lowercase. Host pins and approved codec endpoint remain blocked; see Core/HB handoff. No new runtime evidence.
+
+FG-05/06 addendum 12: candidate-created intent establishes local consistency only; independent Host context and approved codec/target profile remain required. See Core/HB handoff; Proposed/Blocked.
+
+Studio effect-map syntax-only draft added under fg-s01-s08-v23-export-context-20261228-01; compilation and parser fixtures NotRun, occurrence join and Host custody remain open. See Studio handoff and FG04-EFFECT-MAP-BYTES-20261228-01.
+
+FG-05 FU syntax-reader cross-review: Studio parser checks draft syntax only and cannot join map IDs to schema-3 boundary or seven SSA IDs. Raw map pin and independent Host context remain missing; syntax test queued. See Core/HB handoff draft 1. Proposed/Blocked.
+
+FG-05/06 addendum 13: Studio effect-map parser is syntax-only; semantic occurrence join, NUL prohibition and independent Host pins remain required. See Core/HB handoff; Proposed/Blocked.
+
+Studio parser recheck fg-s01-s08-v23-export-context-20261228-01 draft 1: syntax subset amended; build and effect-map vectors NotRun. Source decode helper passed its separate test-owner fixture only. Full boundary join/custody remains blocked; see Studio handoff.
+
+FG-05/06 addendum 14: source helper fixture Pass is distinct from parser syntax vectors, still NotRun; semantic join and independent Host/codec/target inputs remain Proposed/Blocked. See Core/HB handoff.

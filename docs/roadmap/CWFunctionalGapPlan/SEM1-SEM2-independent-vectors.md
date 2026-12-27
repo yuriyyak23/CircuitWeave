@@ -610,3 +610,146 @@ CPU/sample and independent qualifier own approval of both complete images and
 traces. The closest checkable result is an independently pinned compiler input
 for that attempt plus explicit approval or correction of the expected trace.
 The targeted synthetic wrap pass remains scoped to its recorded fixture.
+
+FG-02 `fg02-mutation-review-20261228-01`: test-owner focused mutation pass at Core 66026e17 covers fetch guard/hold, extra version, wrong mem_v1 and opcode constant. Remaining individual effect/guard/version and atomicity cases remain NotRun against current HEAD 5ed4a84.
+
+### Same-attempt provenance recheck
+
+At Core `5ed4a84d06cde459eebcbb71c4ab2f02ca0ae3ef`, an exact-string search
+of the Core/HB handoff and `TEST_TODO.md` found no reference to either the
+historical response SHA `7A4580AF2E82FD1B7CF5B3607A35259EF1D67848862CEEA92538D0B1A5AE0723`
+or its containing attempt-directory identifier. This search does not establish
+absence outside those records. The response remains an uncorrelated local
+artifact, and the bound compiler overflow setting remains an owner input.
+
+The test-owner report `test-sem1-sem2-66026e1-20261228-01` records a synthetic
+wrap assertion at its own fixture inputs, without establishing this response as
+the compiler input. The reviewed queue retains wrap/self-overwrite and admission
+mutation requests; `fg02-admission-mutation-66026e1-20261228-01` separately
+reports a focused consumer mutation pass, with full mutation matrix and external
+expected context outstanding. Neither result approves the proposed wrap or
+self-overwrite image pins. CPU/sample and independent qualifier must approve
+those complete bytes, compiler mode and expected trace. Host/capture must join
+the original response, compiler and source inventory to the same attempt.
+
+Next open pool remains P0 SEM1/SEM2 retirement integration. Core Semantic,
+FG-04 and Scheduling own boundary/mapping, Host/capture owns the compiler-input
+and attempt join, and CPU/sample plus independent qualifier own the oracle.
+Nearest checkable result is an independently pinned, same-attempt response or
+compiler-options receipt establishing the overflow mode, followed by explicit
+approval of the proposed images and traces. [Queue](../../TEST_TODO.md)
+
+### FG-02 prepared-boundary admission recheck · `fg02-processop-final-admission-review-20261228-02`
+
+Source review at Core `5ed4a84d06cde459eebcbb71c4ab2f02ca0ae3ef` found no confirmed `PinnedProcessOp` defect. Executor admission checks the four ordered effects, guards, read holds, exact selected-region version identities and PC fetch binding; it constructs a new image privately and publishes only after the outer cancellation check. A write hold is not representable in `BehavioralMemoryWriteOperation` (it exposes a guard but no hold field). This is source review, not a fresh mutation pass or an independent atomicity test. The complete negative matrix and independent retirement oracle remain NotRun; exact cases are queued in `TEST_TODO.md` under the same ID.
+
+### Compiler-option and owner-input recheck
+
+Read-only recheck at Core `5ed4a84d06cde459eebcbb71c4ab2f02ca0ae3ef` found
+the same five source-file SHA-256 values and the same project SHA-256 listed
+above. The historical `.rsp` still has length 23,592 bytes, SHA-256
+`7A4580AF2E82FD1B7CF5B3607A35259EF1D67848862CEEA92538D0B1A5AE0723`, and
+one whitespace-delimited `/checked-` token. No new artifact or provenance
+link was found in the reviewed owner records. This is a repeat observation of
+that local file, not a second compilation and not evidence that the file was
+consumed by the target sample build. `/checked-` only describes the option
+spelled in that artifact; without attempt/compiler identity and consumption
+evidence it does not bind the overflow context for the proposed vector.
+
+The source trace remains: `STA` reads the immediate address, writes A to that
+address, advances PC by three, and returns 13; only the PC compound assignment
+needs the compile context at `FFFEh`. The successful wrap vector is therefore
+conditional on unchecked PC addition. The self-overwrite vector starts at
+`0100h`; its PC advance does not overflow. These are source-derived candidate
+effects, not independent CPU/sample approval. The test-owner report remains a
+synthetic local-candidate pass at Core `66026e17ac1e0ed0f491feb54207eff62711ebeb`
+and does not approve the current proposed image pins.
+
+Open input for Host/capture: provide the original attempt ID and exact
+compiler/toolchain identity, the same-attempt ordered response or equivalent
+effective options (including checked arithmetic), and the source/project
+inventory joined to that attempt. CPU/sample owner and the independent
+qualifier then need to approve or correct the exact input/output image hashes,
+ordered fetch/operand/store effects, final PC and 13-T-state source return;
+for checked arithmetic they must instead provide an independently observed
+exception/effect trace and define whether any effects precede failure. Until
+those owner inputs arrive, the vectors remain Proposed, the wrap result is
+conditional, and no retirement-equivalence claim follows.
+
+### Compact owner decision package
+
+All images are exactly 65,536 bytes, zero except the listed offsets; SHA-256
+is over the complete raw image in address order. Initial A is `5A`, halt and
+interrupt enable are false, interrupt queue empty and delay zero. The owner
+must also pin the complete remaining CPU state and memory/CPU identity.
+
+| Candidate | Initial PC and nonzero input bytes | Ordered source-derived effects | Final PC / source return |
+| --- | --- | --- | --- |
+| Wrap, unchecked PC update | `FFFE`; `FFFE:32 FFFF:10 0000:20` | read `FFFE:32`, `FFFF:10`, `0000:20`; write `2010:5A` | `0001` / 13 T-states |
+| Self-overwrite | `0100`; `0100:32 0101:01 0102:01` | read `0100:32`, `0101:01`, `0102:01`; write `0101:5A` | `0103` / 13 T-states |
+
+| Candidate | Input SHA-256 | Expected output SHA-256 |
+| --- | --- | --- |
+| Wrap | `9E93C711F9B019741ECCDABD29D3D26340FED1C4CB303B62B05A1B5E8C3F63D5` | `1C16344ACBDA0230A3F7EB12E0C8748FA909046AC564CBA627EBBB4422369C82` |
+| Self-overwrite | `C78C49340143C702E0227AD6955C3A534E2B36E884FDB66E2AAA5EB07F0AFC6E` | `F33C058552859075E832C3640A9E8BE37E10AD9B068829F368AB0B16015A2AD4` |
+
+In both successful candidates A is unchanged and the output image differs
+only at the listed write address. Recomputed image hashes and sample source
+pins at Core `5ed4a84d06cde459eebcbb71c4ab2f02ca0ae3ef` match the earlier
+tables. These calculations are proposed inputs for review, not owner approval.
+The source pins, project pin, uncorrelated response artifact and prior synthetic
+test scope are recorded above. Host/capture must supply the original attempt,
+effective compiler options and consumed source/toolchain closure; CPU/sample
+and the independent qualifier must approve or correct the complete state,
+images and trace. Checked wrap requires a separately established failure trace.
+P0 SEM1/SEM2 retirement integration remains blocked on these inputs; the next
+checkable result is the same-attempt receipt and scoped owner decision.
+
+### FFFF wrap and operand self-overwrite · proposed
+
+For `fg03-step-cancel-guard-20261228-03`, take a 65,536-byte zero image
+except `FFFF:32`, PC=`FFFF`, A=`5A`, interrupt disabled and pending false,
+halt false and delay zero; the remaining CPU state and object identity still
+need owner pins. Raw input SHA-256 is
+`50789D4146908C029502AA3DD8B61D76D325D2791EBC8D27C577DEF9C9B9C07A`.
+The source-derived expected order is fetch `FFFF:32`, operand reads `0000:00`
+and `0001:00`, then store `0000:5A`. Under unchecked STA PC addition the
+result is PC=`0002`, A unchanged, return 13 T-states, and output image SHA-256
+`8F81A4DBAF148973A41D5ED846BF55CBF01F6F6672680539A29719D8CC933501`.
+The input image stays unchanged for the proposed immutable Core boundary. The
+operand address casts are explicitly unchecked in the sample; STA's `PC += 3`
+is not. Checked compilation requires a separately established failure/effect
+trace and does not justify the successful retirement above. The historical
+response `/checked-` has no verified same-attempt Csc consumption link.
+
+The five source hashes above were recomputed at Studio HEAD
+`916fbad059c80e737923096995f40cea7a0db149` and match; full image hashes above
+were recomputed at Core `5ed4a84d06cde459eebcbb71c4ab2f02ca0ae3ef`.
+CPU/sample and independent qualifier must approve or correct this trace, state
+and hashes, with Host/capture providing same-attempt compiler and source pins.
+The test-owner report `fg04-hb-edge-stall-20261228-03` now reports Pass for an
+isolated local HB model harness, including latency/stalls and one write commit;
+it is not execution of this CPU vector or approval of target timing. Reset and
+cancel are outside that model API; the owner review says the report does not
+explicitly assert the `0/3/6/9` issue offsets. A subsequent read-only recheck
+recomputed both FFFF image hashes and the five source hashes and project hash
+above, with matching values. The FFFF vector and independent oracle remain
+NotRun/Proposed; P0 SEM1/SEM2 retirement integration remains blocked on the
+owner inputs and the test-owner comparison of the pinned attempt.
+
+Latest queue and provenance review at Core `5ed4a84d06cde459eebcbb71c4ab2f02ca0ae3ef`:
+the FG-03 queue now independently records the same two image hashes and asks
+the test owner to record the compilation mode and actual refusal or diagnostic.
+It still marks this vector NotRun and its trace unapproved. FG-03's later source
+review reports staged writes and null retirement on supported refusal paths;
+that is a review of the Core candidate, not an observed CPU execution or
+approval of the expected trace. Cancellation after the final check can race
+publication. The image hashes were recomputed here and match the queue.
+
+An exact search of both handoffs and the queue for the historical response SHA,
+response filename and containing directory ID found no match. The local response
+was rehashed at 23,592 bytes with the same SHA and one `/checked-` token; this
+does not identify the compiler invocation that consumed it. Host/capture must
+provide same-attempt effective options and source/toolchain custody, and the
+CPU/sample owner and independent qualifier must approve or correct this vector.
+Until then unchecked retirement remains conditional and oracle status Proposed.
