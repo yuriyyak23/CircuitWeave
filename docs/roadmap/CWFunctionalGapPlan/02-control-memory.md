@@ -62,4 +62,12 @@ RepairPlan зависимости: SEM1/SEM2 (independent oracle/stage gates), A
 
 ### FG-03 implementation slice · bounded Cpu.Step source binding
 
-The new [`StepSourceBinding.cs`](/C:/Users/Yuriy/Desktop/CircuitWeave-main/src/CircuitWeave.Frontend.Roslyn/Behavioral/StepSourceBinding.cs) and [`PinnedStep.cs`](/C:/Users/Yuriy/Desktop/CircuitWeave-main/src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedStep.cs) files bind the exact sample `Cpu.Step(Memory)` to one `ProcessOp` call and a single normal-path `cycles` commit. The contract preserves source pins and digest identity. Interrupt delivery and the halted return are explicit refusals for this bounded normal-retirement slice. Opcode lowering and runtime evaluation are intentionally deferred until the FG-01 input is ready. The selective build is currently blocked by pre-existing syntax errors in `src/CircuitWeave.Verification/Scheduling/ScheduleProblemBuilder.cs`; runtime and qualification remain `NotRun`.
+The new [`StepSourceBinding.cs`](/C:/Users/Yuriy/Desktop/CircuitWeave-main/src/CircuitWeave.Frontend.Roslyn/Behavioral/StepSourceBinding.cs) and [`PinnedStep.cs`](/C:/Users/Yuriy/Desktop/CircuitWeave-main/src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedStep.cs) files bind the exact sample `Cpu.Step(Memory)` to one `ProcessOp` call and a single normal-path `cycles` commit. The contract preserves source pins and digest identity. Interrupt delivery and the halted return are explicit refusals for this bounded normal-retirement slice. Opcode lowering and runtime evaluation are intentionally deferred until the FG-01 input is ready. The ProcessOp/Step compile blocker is cleared by the Core Roslyn Release build. Scheduling still depends on the exact admitted ProcessOp/Step BIR projection and its integration with the STA memory schedule. Runtime and qualification remain `NotRun`.
+
+### FG-03 implementation follow-up · normal Step boundary
+
+`StepSourceBinding` now structurally composes the existing `ProcessOpSourceBinding`, requiring the exact normal `Cpu.Step` edge to contain the accepted `0x32 -> STA` dispatch. The change does not execute opcode lowering or publish state. Core Roslyn Release `--no-restore` passed with 0 errors and 1037 warnings. Runtime and qualification remain `NotRun`.
+
+### FG-03 final source review
+
+The bounded normal path now has a compile-confirmed structural contract from `Cpu.Step` through `ProcessOp` to the accepted `0x32 -> STA` dispatch. Source pins, digest identity, normal `cycles` commit, and interrupt/halt refusals are retained. The final Core Roslyn Release `--no-restore` build passed with 0 warnings and 0 errors. Runtime, tests and qualification remain `NotRun`.

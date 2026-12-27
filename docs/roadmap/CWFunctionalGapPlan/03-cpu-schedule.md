@@ -23,6 +23,12 @@
 
 `ScheduleProblemBuilder` сохраняет bounded SSA dependency graph из projected BIR, а расширенный overload принимает только явно переданные `ScheduleMemoryPortConstraint` с read/write port count и read/write latency. `ScheduleProblemInput.BirIntent` фиксирует exact symbol, symbol digest, typed-body digest и behavioral digest. `ScheduleCertificate.BirIntentDigest` обязан совпадать с хэшем этого intent, когда intent включён. `ScheduleCertificateVerifier.CreateResourceCalendar` выдаёт проверенный issue-to-completion calendar для каждой resource-bound операции после полной проверки зависимостей, occupancy и cycle placement. Отсутствие memory constraints или BIR intent в legacy structural callers сохраняет прежний диагностический режим, а расширенный путь требует их явно.
 
+Для pinned `Ops.STA` добавлен независимый `StaScheduleV1`. Его certificate содержит два упорядоченных memory reads, address formation, один accumulator write, `PC+3` и retirement на cycle 13. Read и write используют отдельные single-port resources с explicit one-cycle latency и handshake flag. Проверка повторно запускает общий certificate verifier, сверяет BIR intent digest, состав операций, две read reservations, одну write reservation и retirement boundary. Этот slice описывает scheduling contract для STA и не утверждает runtime, RTL или equivalence.
+
+Статус этого среза `Proposed / Candidate`. Reader может сопоставить dependency graph, resource calendar и certificate с BIR intent. Compile blocker ProcessOp/Step снят Core Roslyn Release build. Оставшийся вход — exact admitted ProcessOp/Step BIR projection с operation identities, effect edges и timing bindings, после чего STA memory schedule можно связать с `Cpu.Step`. Runtime verdict и `Integrated` не заявлены.
+
+`StepStaScheduleV1` расширяет contract на opcode fetch перед двумя STA reads и сохраняет одну single-port read calendar, один write reservation, `PC+3` и retirement на cycle 13. Его dependency edges требуют fetch → low-byte read → high-byte read → address formation → store → next-PC → retirement. Contract остаётся `Proposed / Candidate` до получения exact ProcessOp/Step BIR projection и target timing rows.
+
 | Поле | План |
 |---|---|
 | Источники и ревизии | GAP-06; A01, A02, A04, A05, A08, A09, A17, A18; C10/C11; M11; GAP-03/04/05; audit Core HEAD выше. |
@@ -50,3 +56,19 @@ Core semantic producer emits BIR vN, Core architecture consumer verifies same BI
 RepairPlan dependencies: SEM1/SEM2 independent oracle/stage gates, A1–A3 lineage, V1–V3 downstream variants/recovery/physical, H1–H3 capture для external inputs. Сходство ID не означает объединения задач. По ADR-0031 Standard/ExtendedLocal остаётся самостоятельным инженерным маршрутом. StrictIndependent требует применимые G1–G5, independent expected pins, source attempt correlation, signed receipts и scope-bound verdict. `BuildConfirmed`, `Integrated`, `CandidateOnly` сохраняют свой исходный смысл. Protected, remote, physical и COST оцениваются только в применимом scope. Все будущие acceptance сценарии добавляются в `docs/TEST_TODO.md` со статусом `NotRun`.
 
 **Условие перехода к HybridCPU-v2:** P0 acceptance на замороженном 8080 sample, доказанная межпроцедурная state/object identity, alias/effect ordering, clocked memory handshakes, два schedule variants и C#↔BIR↔HWIR/RTL retirement equivalence в указанном subset; дополнительно для v2 должны быть описаны собственные программные roots, state/memory model, external inputs/interrupts/ports, bounds и независимый oracle. Это входные условия следующей фазы, а не утверждение текущей поддержки. Отсутствие входов сохраняет blocked/not accepted состояние.
+
+### FG-05/P0 implementation deposit · `fg05-fu-catalog-20261227-01`
+
+Core now has a BIR-bound target catalog for the bounded 8080 FU subset. Dedicated and shared resource definitions are split into separate catalog files and cover address arithmetic plus PC increment, shift, OR and width conversion. Binding emits explicit latency, occupancy, issue interval and capacity rows only for operations present in an admitted `BehavioralScheduleProjectionV1`. Missing or ambiguous operation coverage returns refusal. Release build of the Roslyn frontend completed with zero errors and 1037 warnings. Runtime, scheduler certificate and equivalence evidence remain `NotRun`. Target owner supplies approved timing and capacity pins before acceptance.
+
+### FG-05 scheduling input deposit · ProcessOp/Step follow-up
+
+After the exact normal-path ProcessOp/Step BIR is admitted, consume both catalog variants against the same projection. The expected pure FU signatures are address/PC arithmetic `Add:ushort(ushort,ushort)`, scalar shifts, immediate-word `BitwiseOr`, and explicit width conversions. Pass the resulting deterministic timing and resource rows to `ScheduleProblemBuilder.BuildStraightLinePure`. Opcode fetch and STA memory effects require the separate FG-06 memory schedule input. The exact ProcessOp/Step BIR remains the next missing input.
+
+### FG-05 metadata correction · compiled STA/Step operations
+
+The FU catalog now includes the exact conversion signatures emitted by `ImmediateReadProjection` and `PinnedSta`, including `Convert.ZeroExtend:int(ushort)` and `Convert.Truncate:ushort(int)`. The current pure STA/Step operation set therefore has catalog rows for address/PC arithmetic, widening, shifts, OR and truncation. Release build remains green with 0 errors and 1037 warnings. ProcessOp/Step BIR admission and runtime scheduling are still pending.
+
+### FG-05 opcode fetch and retirement review
+
+Catalog metadata covers pure STA/Step operations. Opcode fetch, memory reads and write, memory versioning and 13-cycle retirement remain FG-06 effect and timing inputs. Scheduling requires the exact admitted ProcessOp/Step BIR with operation identities, effect order and retirement selector.

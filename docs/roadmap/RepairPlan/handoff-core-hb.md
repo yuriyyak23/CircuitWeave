@@ -2684,3 +2684,403 @@ ID `f23-a1-d01-d06-current-20261227-02`, editor Root, owner Core Verification/Ve
 ### F23/A1 D01/D06 · aggregate authority bounds current result · Blocked/NotRun
 
 ID `f23-a1-d01-d06-current-20261227-02`. Fixed confirmed local pre-scan bug: camelCase v1 JSON fields were compared as PascalCase, so raw bounds were checked only after typed JSON allocation. Changed only the three property-name literals; wire and 16 MiB raw bound preserved. Source SHA `A05C15327E9FC11461CE85B6E994A7C539BB85EEDC2B982F8C1FF8A4D7A93DE8`; independent reviewer confirmed. Remaining verifier-contract decisions: total envelope cap, authority encoded/decoded allowance, bytes-counted/in-flight budget, digest domains, Base64/JSON canonical rules, parser strategy and max cancellation latency. Verification Release `--no-restore` passed after fix: SDK 11.0.101, 6-project graph/assets, no WinUI, exit 0, 0 errors/461 warnings; DLL SHA `42D59FF37734A93582A034784FA81A3200C72463E40027F7FE51E7C2B61008E3`. `CS8602` remains triage; `CS1591` docs warnings observed. Tests, smoke, restore and runtime compatibility NotRun.
+
+### FG-03/P0 follow-up · `fg03-step-retirement-binding-20261227-01`
+
+The existing Core syntax blocker remains in `ScheduleProblemBuilder.cs`, so the Step binder is retained as a standalone bounded source contract. No ProcessOp opcode lowering or STA composition was activated. The queue entry was added to `docs/TEST_TODO.md` with Core semantic/CPU owner as the next input owner. Status remains `Proposed / BuildBlocked / Runtime NotRun`.
+
+### FG-HB H1-H3 · capture readiness recheck · `fg-hb-h1-h3-readiness-recheck-20261227-02` · Blocked/NotRun
+
+Editor: Codex `/root`; scope remains HardwareBridge capture and this handoff. Recheck used HB HEAD `9b71dd854d34f220998249558c5d5509a8cdf93c` and preserved all existing local HB work. The current HB working tree also contains local edits in `HWIR/HardwareBridge.Hwir.csproj`, new `HWIR/MemoryHandshakeLatencyContracts.cs`, new `HWIR/MemoryHandshakeLatencyModel.cs`, and the earlier `SourceSnapshot/CoreHlsSdkProjectCaptureAdapterV1.cs` delta. Those files belong to a separate memory-handshake slice and were not edited, evaluated as capture evidence, or included in the H1-H3 readiness result.
+
+The capture boundary remains source-ready only. `CoreCSharpHlsRequestV2` and `CoreHlsExecutionEvidenceV1` expose ordered source, reference, project-graph, generator, target-input, response, observation and compiler-input identities with fail-closed count, path, digest, ordering, lease and stale-input checks. `CoreHlsEvaluationBindingV1` remains `CandidateOnly` with `SdkClosureComplete=false` and `Admission=NotAdmitted`. Static presence of these guards does not provide a live capture.
+
+No approved Deployment tuple is present in the current HB tree. The missing tuple still includes the immutable capture assembly path, byte length, SHA-256, MVID/assembly identity, API version, SDK/runtime/compiler/MSBuild inventory, RID, feature flags and provenance. No Host-issued immutable `ExpectedContext` or same-attempt lease/receipt is present. No independent Actual8080 source/project/reference/generated-tree snapshot, real Roslyn callback trace, response/options receipt or fresh-repeat pair is present.
+
+Result remains `Blocked/NotRun` for H1, H2 and H3. This recheck changed no production or schema files and ran no build, test, restore, smoke or runtime command. Deployment owns the approved binary/toolchain tuple. Host owns invocation/attempt/claim/deadline, live lease, `ExpectedContext` and custody receipt. The independent observer owns ordered callback and evaluated-closure evidence. Resume reader-first when those owners supply one consistent attempt-bound tuple. No `ReaderReady`, `WriterReady` or `Integrated` promotion follows from this static recheck.
+
+### SEM1/SEM2 · ProcessOp plus STA vector follow-up · `sem1-sem2-processop-sta-20261227-02` · Proposed / NotRun · editor Codex (/root)
+
+Documentation-only continuation at Core `64eca38a541f6b1f2e9ea0c30eacc3da583309a4`, Studio `76ffca4459ac417b072cc06288601538a0dad062`, and HybridCPU Compilers `9b71dd854d34f220998249558c5d5509a8cdf93c`. Extended [`SEM1-SEM2-independent-vectors.md`](../CWFunctionalGapPlan/SEM1-SEM2-independent-vectors.md) with the ProcessOp dispatch vector. Expected order is opcode read `0x0100 -> 0x32`, operand reads `0x0101 -> 0x10` and `0x0102 -> 0x20`, store `0x2010 <- 0x5A`, then retirement `PC=0x0103`, `cycles=13`. Added refusal cases for wrong image size/opcode, missing or mismatched ProcessOp/STA/source pins, reordered or duplicated reads, early or incorrect store, stale attempt joins, and missing or changed timing. The fetch event is kept distinct from the STA boundary's two reads. ProcessOp source pin, exact symbol, canonical BIR binding, and same-attempt receipt remain required external inputs. Status stays Proposed / NotRun. No tests, build, restore, runtime, equivalence, qualification, or WinUI access.
+
+### FG-04 follow-up · blocker recheck · `fg04-memory-backing-wrap-20261227-02` · editor Codex (/root)
+
+Rechecked the existing CoreObjectIdentity work before continuing. `src/CircuitWeave.Frontend.Roslyn/Behavioral/CoreObjectIdentity.cs` is a foreign local slice and was not edited. Preflight reports SDK `11.0.101`, Core HEAD `64eca38a541f6b1f2e9ea0c30eacc3da583309a4`, and the same selective Roslyn Release build command with `--no-restore` remains blocked at the foreign `src/CircuitWeave.Frontend.Roslyn/Behavioral/StepSourceBinding.cs:29` (`CS1503`, `SyntaxReference` passed where `SyntaxNode` is required). No diagnostic was reported in the three FG-04 owned files before this blocker. No tests, restore, runtime, equivalence or qualification were run. The backing-identity and UInt16-wrap changes remain BuildBlocked/Runtime NotRun pending the owner of the foreign Core source slices.
+
+## FG-06 · STA dependency/calendar slice · версия 1
+
+Редактор Root, 27.12.2026. Добавлен `src/CircuitWeave.Verification/Scheduling/StaScheduleContract.cs`. `StaScheduleV1` владеет только независимым scheduling/certificate slice для pinned STA и использует существующие `ScheduleProblemInput`, `ScheduleCertificateVerifier` и resource calendar. Зафиксированы два ordered reads, address formation, один accumulator write, PC+3 и retirement boundary cycle 13. Reads и write имеют отдельные single-port resources с явной one-cycle memory latency и handshake flag. Certificate pin включает `ScheduleBirIntent` digest. HWBridge, wire и Studio production code не менялись.
+
+Проверка — `dotnet build src/CircuitWeave.Verification/CircuitWeave.Verification.csproj -c Release --no-restore -clp:ErrorsOnly`, Release net11.0, 0 ошибок, 467 существующих предупреждений. Тесты, restore и runtime не запускались. Статус `Proposed / NotRun`, writer activation и Integrated не заявлены. Следующий вход — независимый STA runtime/oracle owner с подтверждёнными memory handshake и cycle observations.
+
+### FG-01 correction · `fg01-core-object-identity-20261227-03` · Core file syntax verified
+
+`CoreObjectIdentity.cs` was rechecked after the reported CS1513/CS1022. Its braces and declarations are valid, and the Core Roslyn project compilation reached the existing unrelated error in `Behavioral/StepSourceBinding.cs:29` (`SyntaxReference` passed where `SyntaxNode` is required). No CS1513 or CS1022 remains from the owned file. The file remains the only production source owned in this slice. No tests or restore were run. Runtime, equivalence and qualification remain `NotRun`.
+
+### FG-06 build recheck · `fg06-processop-sta-fetch-20261227-01` · BuildBlocked/Runtime NotRun · editor Codex (/root)
+
+Working tree recheck found ProcessOp files present at Core HEAD `4ce9982`. The first retry was transiently blocked by a locked `CircuitWeave.Verification.dll` (`CS2012`). After the lock cleared, the same Release `--no-restore` build reached an existing unrelated source error in `src/CircuitWeave.Frontend.Roslyn/Behavioral/StepSourceBinding.cs:29`, where a `SyntaxReference` is passed where a `SyntaxNode` is required (`CS1503`). No edit was made to that file. ProcessOp source binding and opcode refusal remain statically reviewed only. Tests, runtime and restore remain NotRun. Existing Core editor owning `StepSourceBinding.cs` owns the build blocker.
+
+### FG-05/P0 · BIR-bound 8080 FU catalog · result · BuildConfirmed/Runtime NotRun · editor Root
+
+ID `fg05-fu-catalog-20261227-01` remains owned by Core scheduling/allocation. The catalog is now split into `Cpu8080P0DedicatedResourceCatalog.cs` and `Cpu8080P0SharedResourceCatalog.cs`, backed by `Cpu8080P0ResourceCatalog.cs`, with `Cpu8080P0FunctionalUnitCatalog.cs` exposing both variants. `BehavioralScheduleFunctionalUnitCatalog.Bind` requires the admitted `BehavioralScheduleProjectionV1`, rejects absent BIR, null operations, missing or ambiguous signatures and conflicting rows, then emits deterministic timing and capacity rows. Covered families are address arithmetic plus PC increment, shift, OR and width conversion. Dedicated/shared rows use distinct resource IDs. The source does not alter DTOs or scheduler behavior.
+
+Verification: `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -m:1 -p:UseSharedCompilation=false --nologo -clp:ErrorsOnly` completed successfully with 0 errors and 1037 existing warnings. Tests, restore, runtime, certificate and equivalence remain NotRun. Next owner is target owner for approved latency, occupancy, issue interval and capacity pins, followed by scheduler acceptance owner for BIR-bound scenarios.
+
+FG-04 source-backed identity note: the pinned `ReadImmediate`/`ReadAddress` path already binds both reads to the same instance readonly `Memory._bytes` field in `ImmediateReadProjection.cs`, and `StaSourceBinding.cs` binds the indexed STA setter to that same field. The owned memory projection keeps that identity as one `memory` region with `BackingRegionId == Id`; it does not create a second region for the indexer view. RAW/WAR/WAW remain derived from the existing HWIR Memory SSA reaching-effect analysis, with source order preserved through the boundary projection.
+
+### FG-06 build confirmation · `fg06-processop-sta-fetch-20261227-01` · BuildConfirmed/Runtime NotRun · editor Codex (/root)
+
+After the existing `StepSourceBinding.cs` correction landed in the shared Core tree, the owned ProcessOp slice built successfully with `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -m:1 -p:UseSharedCompilation=false --nologo -clp:ErrorsOnly`. Result: exit 0, 0 errors, 1037 warnings, SDK 11.0.101/net11.0. Roslyn output SHA-256 was captured locally. Owned source SHA-256 values are recorded in the final report. ProcessOp refuses non-0x32 opcode and malformed/missing dispatch before delegating the existing STA BIR. No tests, runtime, equivalence or qualification were run. Next owner is CPU/sample owner for the pinned ProcessOp source and independent opcode/retirement oracle.
+
+### SEM1/SEM2 correction · ProcessOp binder scope · `sem1-sem2-processop-sta-20261227-03` · Proposed / NotRun · editor Codex (/root)
+
+Read-only reconciliation against `PinnedProcessOp.cs` and `ProcessOpSourceBinding.cs` confirms the expected API trace. `TryEvaluateProcessOp` fetches `memory[programCounter]`, refuses non-`0x32` before STA, prepends the fetch tuple to the STA read trace, and clears all outputs on refusal. The source binder currently checks a `0x32` switch label and an invocation expression ending in `STA`. It does not independently prove the exact `emu8080.Core.Ops.STA(Memory,Cpu)` symbol or selected runtime target. The oracle was corrected to keep exact ProcessOp symbol/target identity as an SEM1 input and to avoid treating the text check as semantic dispatch proof. No production changes, tests, build, restore, runtime, equivalence, qualification, or WinUI access.
+
+### FG-05/P0 · ProcessOp/Step scheduling input handoff · `fg05-fu-catalog-20261227-01` · ReaderReady/WriterBlocked · editor Root
+
+When the pinned ProcessOp/Step BIR is available, the scheduling consumer should call `Cpu8080P0FunctionalUnitCatalog.Dedicated.Bind(projection)` and `Cpu8080P0FunctionalUnitCatalog.Shared.Bind(projection)` against the same immutable projection bytes. Expected operation families are `Add:ushort(ushort,ushort)` for address and PC+3 arithmetic, `ShiftLeft`/`ShiftRight` for the admitted scalar width, `BitwiseOr` for immediate-word assembly, and explicit `Convert.ZeroExtend`/`Convert.Truncate` rows for width conversion. The returned timing and resource arrays are the direct inputs to `ScheduleProblemBuilder.BuildStraightLinePure`; no inferred latency or resource default is permitted. The ProcessOp fetch read and STA memory read/write effects remain outside this pure FU catalog and require the FG-06 memory schedule input.
+
+The current ProcessOp/Step source bindings exist, but no complete ProcessOp-to-schedule BIR is available. The next missing input is the exact admitted BIR projection with operation identities and signatures for the normal `0x32` path. Status is `ReaderReady/WriterBlocked`, runtime and certificate qualification remain `NotRun`.
+
+## FG-06 · STA status correction · версия 2
+
+Редактор Root, 27.12.2026. `StaScheduleV1` проверен как статический dependency/calendar/certificate contract для двух reads, одного write, PC+3 и retirement cycle 13. Статус `ReadyForReader / BlockedForActivation`. Причина блокировки — открытый ProcessOp/Step compile blocker, который требуется закрыть до подключения STA schedule к `Cpu.Step`. До этого certificate не получает runtime verdict и не переводится в `Integrated`. Следующий владелец входа — Core Semantic/ProcessOp-Step owner. Тесты не создавались и не запускались.
+
+### FG-06 · bounded Step retirement integration input · `fg06-step-retirement-input-20261227-01` · Proposed · editor Codex (/root)
+
+The next Core input consumes the pinned `Cpu.Step(Memory)` caller and the accepted ProcessOp/STA slice. CPU/sample owner must provide the exact Step source pin, ProcessOp source pin and the finite initial image. For `PC=0100h`, bytes `32 10 20`, `A=5Ah`, interrupts disabled and no delay, the expected ordered retirement is opcode read `0100h -> 32`, operand reads `0101h -> 10` and `0102h -> 20`, one write `2010h <- 5Ah`, `PC=0103h`, and `13` T-states. Unsupported interrupt queue, unknown opcode and non-pinned storage must refuse before partial commit. Core Semantic owns the bounded caller composition, CPU owner supplies the independent oracle, and Host/HB later bind same-attempt evidence.
+
+Final Core Roslyn Release build after the StepSourceBinding correction succeeded with `--no-restore`, exit 0, 1037 warnings, 0 errors, SDK 11.0.101/net11.0. Roslyn DLL SHA-256 `39D69F6640951727355C3312CDD3F94753F3DD84A7EBA5DC38EC1D8D30D36D5C`. ProcessOp runtime, tests, equivalence and qualification remain NotRun.
+
+### FG-HB H1-H3 · Core build impact recheck · `fg-hb-h1-h3-core-build-impact-20261227-03` · Blocked/NotRun
+
+Editor: Codex `/root`. A successful Core build was reported by the upstream slice, but it does not supply or alter the HB capture inputs. Current HB HEAD remains `9b71dd854d34f220998249558c5d5509a8cdf93c`, with the same local HWIR and adapter changes recorded in the prior readiness recheck. No current approved Deployment tuple, Host-issued `ExpectedContext`, live lease/receipt, or independent ordered H1-H3 observation bundle was found in the scoped HB tree.
+
+H1, H2 and H3 therefore remain `Blocked/NotRun`. The Core build is compile evidence only and does not promote HB capture to `ReaderReady`, `WriterReady` or `Integrated`. Deployment, Host and the independent observer remain the owners of the missing inputs. No HB production or schema files were changed, and no tests, restore, runtime or smoke command was run.
+
+### FG-03/P0 follow-up · normal Step boundary connected · `fg03-step-retirement-binding-20261227-01`
+
+Editor: Codex `/root`. Core HEAD `64eca38a541f6b1f2e9ea0c30eacc3da583309a4`; owned files remain `src/CircuitWeave.Frontend.Roslyn/Behavioral/StepSourceBinding.cs` and `PinnedStep.cs`. `StepSourceBinding` now invokes the existing `ProcessOpSourceBinding` after checking the exact `Cpu.Step` call edge, so the normal structural boundary includes the accepted `0x32 -> STA` dispatch. This is source binding only. Opcode execution, BIR state publication, interrupt/halt execution and runtime retirement remain deferred.
+
+Core Roslyn Release `--no-restore` build passed with SDK `11.0.101`, 0 errors and 1037 warnings. No tests, restore, runtime, equivalence or qualification were run. Status remains `Proposed / BuildConfirmed / Runtime NotRun`. Next owner is Core semantic/CPU for the finite retirement evaluator and independent oracle.
+
+### SEM1/SEM2 · Step retirement vector and pins · `sem1-sem2-step-retirement-20261227-04` · BuildConfirmed / Runtime NotRun · editor Codex (/root)
+
+Core Roslyn build blocker is recorded as cleared after the existing `StepSourceBinding.cs` correction. The ProcessOp slice build confirmation reports Release `--no-restore`, SDK 11.0.101/net11.0, exit 0, 0 errors, 1037 existing warnings. Documentation adds the Step caller admission pins and expected retirement vector to [`SEM1-SEM2-independent-vectors.md`](../CWFunctionalGapPlan/SEM1-SEM2-independent-vectors.md). `StepSourceBinding` requires the exact `Cpu.Step(Memory)` symbol, one normal `ProcessOp` call with `Memory` and `Registers.ProgramCounter`, and return through local `cycles`. Expected retirement remains fetch `0100h -> 32h`, operand reads `0101h/0102h`, store `2010h <- 5Ah`, `PC=0103h`, `cycles=13`, followed by Step returning `13`. ProcessOp source pin, immediate helper pin, BIR digest, input image digest, and same-attempt receipt remain required. Interrupt and halt paths require separate policy vectors. Runtime, equivalence, qualification, and tests remain NotRun. No production changes were made.
+
+### FG-05/P0 · compiled STA/Step metadata correction · `fg05-fu-catalog-20261227-01` · BuildConfirmed/Runtime NotRun · editor Root
+
+Compared catalog signatures against the compiled `ImmediateReadProjection` and `PinnedSta` paths. Added the missing exact rows `Convert.ZeroExtend:int(ushort)` and `Convert.Truncate:ushort(int)`, while retaining the existing byte/word widening, shift, OR and ushort address/PC increment rows. This covers the pure FU operations emitted by the current STA/Step helper path. No shared DTO or scheduler code changed.
+
+Verification: Roslyn Release `--no-restore` build completed with 0 errors and 1037 warnings. Tests, runtime, schedule certificate and equivalence remain NotRun. The next scheduling input is still the exact admitted ProcessOp/Step BIR projection. Target owner must approve latency, occupancy, issue interval and capacity pins before acceptance.
+
+## FG-06 · STA status correction · версия 3
+
+Редактор Root, 27.12.2026. Core Roslyn Release build для ProcessOp/Step теперь проходит с 0 ошибок и 1037 предупреждениями, поэтому прежний compile blocker снят. `StaScheduleV1` остаётся `ReadyForReader / IntegrationPending`. Оставшийся вход — exact admitted ProcessOp/Step BIR projection с operation identities, effect edges и timing bindings для объединения opcode fetch, STA memory effects и retirement schedule. Runtime, equivalence и qualification остаются `NotRun`; `Integrated` не заявлен. Проверка выполнялась только production build с `--no-restore`, тесты не запускались.
+
+### FG-04 · Memory._bytes backing integration input · `fg04-memory-backing-wrap-20261227-03` · BuildConfirmed / Runtime NotRun · editor Codex (/root)
+
+Rechecked the owned Memory SSA slice against Core HEAD `4ce9982d26684f0194be90fb495e1e1d7167f3a6`. The foreign `StepSourceBinding.cs` correction is now present and the scoped production build completed with SDK `11.0.101`, Release/net11.0, `--no-restore`, 0 warnings and 0 errors. Roslyn DLL `src/CircuitWeave.Frontend.Roslyn/bin/Release/net11.0/CircuitWeave.Frontend.Roslyn.dll` is 2,533,376 bytes, SHA-256 `DD644E58720C72DBEC786A86BC805192CE914F8B84F0CDA3E9E72557C7F462FD`.
+
+Owned source hashes are `RoslynMemoryAccessAnalysis.cs` `D3A3EFF5ED34C27D60814ED6166FD1AAD6491B92E7D6AA6B14C6FAD780738212`, `TransactionMemoryVersions.cs` `9490E84AAB07762FA619B6BCDFC898A6A16B72C7A0B83E2AF78E2930B38EA533`, and `TransactionBoundaryMemoryProjection.cs` `FEAEC696CD72D5246E582494C4181C653BAC580EC4B7E7FAFED90C1535AFE198`. The slice preserves one `memory` region for the readonly `Memory._bytes` backing, accepts direct unchecked UInt16 wrapping at extent 65536, retains conservative whole-region ranges for dynamic wrapped addresses, validates canonical backing identity and bounded access images, and leaves RAW/WAR/WAW derivation to the existing HWIR Memory SSA reaching-effect analysis.
+
+Next integration input is owned by Core Semantic/ProcessOp-Step and scheduler consumers. They must provide the admitted same-attempt BIR for the normal `0x32` path, bind fetch plus STA reads/write to this single `memory` backing, and supply pinned memory latency, ready/valid and port limits before schedule activation. Runtime, equivalence, certificate and qualification remain NotRun. No tests were created, changed or run, and no restore or WinUI work was performed.
+
+### SEM1/SEM2 correction · fetch image and backing pins · `sem1-sem2-fetch-image-pins-20261227-05` · Proposed / NotRun · editor Codex (/root)
+
+The oracle now explicitly requires a digest for the complete 65536-byte pre-instruction image and a backing implementation pin joining `Memory.ReadAddress` and the indexed setter to the same `_bytes` region. Three observed opcode/operand bytes do not form an admissible image pin. Missing, post-execution, producer-recomputed, or mismatched image/backing pins refuse before fetch admission. Documentation only. Tests, build, restore, runtime, equivalence, qualification, and WinUI remain untouched.
+
+#### FG-03/04-HB-MEMORY · contract clarification
+
+Compile-ready refusal boundaries are explicit. Construction rejects latency outside `0..1,000,000` and any initial image other than exactly 65536 bytes. `TryPresent` rejects null requests, undefined operation values, zero or reused transaction IDs, a full completed-transaction budget of 4096, and any second request while a request, in-flight operation or response is outstanding. `Tick` never accepts a request unless the held request has `requestReady` and the model has no in-flight request or unconsumed response. Responses remain valid until `responseReady`. Writes commit only at acceptance and never re-commit during latency or response stalls. The model has no timeout, cancellation, reset, multi-outstanding, alias, Memory SSA or wire-schema behavior. Those inputs require a Core Memory SSA contract and remain blocked outside this local model.
+
+### FG-HB H1-H3 · final readiness confirmation after Core build · `fg-hb-h1-h3-final-readiness-20261227-04` · Blocked/NotRun
+
+Editor: Codex `/root`; HardwareBridge-only scope. HB HEAD remains `9b71dd854d34f220998249558c5d5509a8cdf93c`. Existing local HB edits in `HWIR/HardwareBridge.Hwir.csproj`, the memory-handshake files, and `SourceSnapshot/CoreHlsSdkProjectCaptureAdapterV1.cs` remain owned by their other slices and were not changed.
+
+The reported Core build success adds no Deployment, Host or observer evidence. No approved capture assembly/toolchain tuple, immutable Host `ExpectedContext`, live lease and custody receipt, or independent ordered H1-H3 source/evaluation/callback observation bundle is available for this HB revision. H1, H2 and H3 remain `Blocked/NotRun`. No `ReaderReady`, `WriterReady` or `Integrated` promotion is justified.
+
+No production, schema or test files were changed. No build, test, restore, runtime or smoke command was run in this confirmation. Deployment owns binary/toolchain pins, Host owns the attempt-bound context and lease/receipt, and the independent observer owns ordered callback and closure evidence.
+
+### FG-04 · STA/ProcessOp path reconciliation · `fg04-memory-backing-wrap-20261227-04` · BuildConfirmed / Runtime NotRun · editor Codex (/root)
+
+Static reconciliation against Core HEAD `4ce9982d26684f0194be90fb495e1e1d7167f3a6` confirms `PinnedSta.BuildSta` starts from `ImmediateReadProjection`'s single `memory` target, appends the STA store as version `mem_v1`, and preserves the same region ID and backing identity. `StaSourceBinding` independently requires the indexer setter to write the same readonly `Memory._bytes` field bound by `ReadAddress`. `PinnedProcessOp` adds opcode fetch at the same 65536-byte image and delegates the accepted `0x32` branch to STA, preserving the fetch/read/store order. The owned Memory SSA slice is compatible with this path. Production Roslyn build remains confirmed at 0 errors and 0 warnings with the previously recorded DLL and source hashes.
+
+The next integration input is the admitted same-attempt ProcessOp/Step BIR carrying fetch, two immediate reads, one `Memory._bytes` write, and retirement `PC+3`/13 cycles. Scheduler activation still requires target-pinned memory latency, ready/valid and port limits. Tests, restore, runtime, equivalence and qualification remain NotRun.
+
+### FG-01 continuation · `fg01-core-object-identity-20261227-04` · BuildConfirmed
+
+Current Core Roslyn Release build completed successfully with `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -m:1 -p:UseSharedCompilation=false --nologo -clp:ErrorsOnly`, 0 warnings and 0 errors. `CoreObjectIdentity.cs` remains compile-ready and unchanged in this continuation. The finite API exposes object identities, storage identities, pairwise `MustAlias`, `MayAlias`, and `ProvenDisjoint` proofs, plus `Unknown` as an explicit relation value and source-span refusal records. No tests, restore, runtime, equivalence, qualification, Studio, HardwareBridge, or WinUI work was performed.
+
+## FG-06 · Step+STA schedule extension · версия 4
+
+Редактор Root, 27.12.2026. Добавлен `src/CircuitWeave.Verification/Scheduling/StepStaScheduleContract.cs`. `StepStaScheduleV1` фиксирует opcode fetch, два STA operand reads, address formation, accumulator write, PC+3 и retirement cycle 13. Все memory effects проходят через одну explicit read calendar и отдельную write reservation. Certificate привязан к `ScheduleBirIntent` и проверяется общим verifier. Core ProcessOp/Step build blocker уже снят, но exact admitted ProcessOp/Step BIR projection и target timing rows ещё не переданы для integration. Статус `ReadyForReader / IntegrationPending`. Runtime, equivalence, qualification и Integrated не заявлены.
+
+Проверка — `dotnet build src/CircuitWeave.Verification/CircuitWeave.Verification.csproj -c Release --no-restore -clp:ErrorsOnly`, 0 ошибок, 469 предупреждений. Тесты не запускались.
+
+### SEM1/SEM2 status reconciliation · `sem1-sem2-status-reconciliation-20261227-06` · Proposed / NotRun · editor Codex (/root)
+
+The oracle records BuildConfirmed / Runtime NotRun for the STA projection, ProcessOp fetch-plus-STA slice, and StepSourceBinding caller admission based on existing Core handoff build evidence. C# to BIR/HWIR/RTL retirement equivalence and qualification remain NotRun. Future receipts must identify the tested surface and cannot reuse a STA-only observation as a full Step verdict. Documentation only. No tests, build, restore, runtime, or production changes.
+
+### FG-HB H1-H3 · owner-input checkpoint · `fg-hb-h1-h3-owner-inputs-20261227-05` · Blocked/NotRun
+
+Editor: Codex `/root`. The current H1-H3 handoff remains accurate at HB HEAD `9b71dd854d34f220998249558c5d5509a8cdf93c`. No new Deployment, Host or observer artifacts are present in the scoped tree.
+
+Nearest required inputs are the approved BridgeCaptureAssembly and SDK/runtime/toolchain pin package from Deployment, one immutable attempt-bound `ExpectedContext` with lease and custody receipt from Host, and the independent ordered source/evaluation/callback closure bundle from the observer. Until all three owners join these inputs to one invocation and attempt, H1, H2 and H3 remain `Blocked/NotRun` and no readiness promotion is made. No production, schema or test files were changed, and no build, restore, runtime or smoke command was run.
+
+## FG-06 · Step+STA status correction · версия 5
+
+Редактор Root, 27.12.2026. Сохраняю Step+STA dependency/calendar/certificate contract в статусе `Proposed / Candidate`. Core ProcessOp/Step Release build проходит, однако exact admitted ProcessOp/Step BIR projection, target timing rows и runtime evidence ещё отсутствуют. `Integrated` не заявлен. Проверка ограничена production build ранее выполненного scheduling project, тесты не запускались.
+
+### FG-01 recheck · `fg01-core-object-identity-20261227-05` · BuildConfirmed / NoDefect
+
+Rechecked the owned finite identity/alias slice on the current Core tree. No confirmed defect was found in `CoreObjectIdentity.cs`. The Release/no-restore Roslyn build completed with 0 errors and 1037 existing warnings. The API still exposes bounded object/storage identities, pairwise alias proofs and explicit refusal codes. No production source change was needed. Tests, restore, runtime, equivalence and qualification remain NotRun. WinUI was excluded.
+
+### F27/ST03 · root resolver and source-to-HWIR boundary · Blocked/NotRun
+
+ID `f27-st03-root-resolver-20261227-01`; source review found fail-closed selected-root and mapping validation, with no confirmed local resolver/pin defect. Selected root/source/symbol/span and canonical HWIR rows are checked against captured source bytes and exact origin identity; mismatches become `Unmapped`. No current Host same-commit receipt, six-ID bundle, selected-root hardwareBindings or independent Source→BIR→HWIR→RTL verdict is available. Host/CPU/Core/Deployment must provide the exact tuple in §07, then resume reader-first. Current HEAD `4ce9982d26684f0194be90fb495e1e1d7167f3a6`; prior CLI build evidence is not reused because HEAD changed. Tests, smoke, restore, WinUI and qualification remain NotRun.
+
+### FG-01 recheck · `fg01-core-object-identity-20261227-06` · BuildConfirmed / NoDefect
+
+Rechecked the finite object/storage identity API and current Core build. `CoreObjectIdentity.cs` compiles unchanged. The Roslyn Release/no-restore build completed with 0 warnings and 0 errors. The API exposes bounded identities, `MustAlias`, `MayAlias`, `ProvenDisjoint`, and explicit `Unknown` relation vocabulary with refusal records for unresolved receivers, dynamic dispatch, bounds, and missing operation identity. No confirmed production gap was found, so no production source change was made. Tests, restore, runtime, equivalence, and qualification remain NotRun. WinUI remains excluded.
+
+## FG-06 · latest reconciliation · версия 6
+
+Редактор Root, 27.12.2026. Последний `StepStaScheduleV1` сопоставлен с текущими `ProcessOpSourceBinding`, `PinnedProcessOp` и `StepSourceBinding`. Core Roslyn Release build уже проходит с 0 ошибок, поэтому исторические `BuildBlocked` записи выше относятся к предыдущим ревизиям и не описывают текущий status. Актуальный статус scheduling slice — `Proposed / Candidate`.
+
+Contract covers opcode fetch, two ordered STA operand reads, address formation, one memory write, `PC+3`, and retirement at cycle 13. Remaining integration inputs are the admitted same-attempt ProcessOp/Step BIR projection, exact operation IDs and effect edges, target-pinned read/write latency, ready/valid behavior, and port capacities. Runtime, equivalence, qualification and `Integrated` remain unclaimed. No tests were run.
+
+### FG-05/P0 · opcode fetch and retirement metadata review · `fg05-fu-catalog-20261227-01` · ReaderReady/WriterBlocked · editor Root
+
+Reviewed the compiled ProcessOp/STA/Step path. FU catalog rows cover `Add:ushort(ushort,ushort)` for address and PC+3, `ShiftLeft:int(int,int)`, `BitwiseOr:int(int,int)`, and the exact widening/truncation rows emitted by `ImmediateReadProjection`. Opcode fetch at the program counter, two STA memory reads, accumulator store, memory version transition and `Step` retirement are effect/timing inputs for FG-06 and are not represented as FU rows. The expected schedule input is one admitted normal-path BIR projection plus the ordered memory effects and 13-cycle retirement contract. No shared DTO or scheduler change was made.
+
+The current catalog source remains compile-ready. The next missing scheduler input is the exact admitted ProcessOp/Step BIR with operation IDs, signatures, effect order and retirement selector. Runtime and certificate qualification remain NotRun.
+
+#### FG-03/04-HB-MEMORY · current reconciliation
+
+Rechecked the bounded model against its scoped contract. No confirmed implementation defect was found. Latency 0 publishes the read response on the acceptance edge, latency 1 publishes on the next edge, and larger latency values decrement one edge at a time. A held request cannot be accepted during an in-flight request or response, and a write has one acceptance-side commit pulse. The model remains independent of Core Memory SSA. Core Memory SSA must supply canonical region/backing identity, version transitions and RAW/WAR/WAW ordering before any consumer or wire activation. No scoped source change was needed in this pass. HWIR Release `--no-restore` build remains 0 warnings and 0 errors. Runtime, tests, restore and qualification remain NotRun.
+
+### FG-HB H1-H3 · latest HB head checkpoint · `fg-hb-h1-h3-head-check-20261227-06` · Blocked/NotRun
+
+Editor: Codex `/root`; HardwareBridge-only review. HB HEAD is now `cc07c45de2233c8e9921f8175bf9ec234577f288`. The scoped tree still exposes only CandidateOnly/NotAdmitted capture paths and validation guards. The changed HEAD does not provide an approved Deployment binary/toolchain tuple, a Host-issued immutable `ExpectedContext` with live lease and custody receipt, or an independent ordered H1-H3 source/evaluation/callback closure bundle.
+
+H1, H2 and H3 remain `Blocked/NotRun`. Deployment owns the approved BridgeCaptureAssembly and runtime pins. Host owns the attempt-bound ExpectedContext, lease and receipt. The independent observer owns ordered callback and evaluated-closure evidence. No production or schema files were changed in this checkpoint, and no build, test, restore, runtime or smoke command was run.
+
+### FG-03/P0 final source review · `fg03-step-retirement-binding-20261227-01`
+
+Editor: Codex `/root`. Final review confirms [`StepSourceBinding.cs`](/C:/Users/Yuriy/Desktop/CircuitWeave-main/src/CircuitWeave.Frontend.Roslyn/Behavioral/StepSourceBinding.cs) resolves the method syntax through `GetSyntax(token)`, binds one exact `Cpu.Step` normal call to private `ProcessOp`, validates the `Memory` and `Registers.ProgramCounter` arguments, requires one `cycles` return, and invokes `ProcessOpSourceBinding` for the accepted `0x32 -> STA` edge. [`PinnedStep.cs`](/C:/Users/Yuriy/Desktop/CircuitWeave-main/src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedStep.cs) carries source pins, digest and explicit interrupt/halt refusal text.
+
+Core Roslyn Release `--no-restore` passed on SDK `11.0.101` with 0 warnings and 0 errors. This verifies compilation only. Opcode execution, state publication, runtime retirement, tests, restore and qualification remain `NotRun`. Status is `Proposed / BuildConfirmed / Runtime NotRun`. Next owner is Core semantic/CPU for the bounded evaluator and independent retirement oracle.
+
+### SEM1/SEM2 final oracle consistency · `sem1-sem2-final-oracle-consistency-20261227-07` · Proposed / NotRun · editor Codex (/root)
+
+Final documentation review confirms one consistent expected sequence across ProcessOp, STA, and Step. Fetch occurs once at `0x0100`, ReadImmediate supplies ordered reads at `0x0101` and `0x0102`, STA supplies the single write at `0x2010`, and retirement yields `PC=0x0103`, `cycles=13`, followed by Step returning `13`. Refusal clears observable ProcessOp outputs and does not admit a fetch-only success. Required external pins remain ProcessOp/ReadImmediate/ReadAddress source bytes, full image digest, shared `_bytes` backing identity, BIR digest, and same-attempt receipt tuple. Runtime and equivalence remain NotRun. Documentation only.
+
+### FG-06 · ProcessOp final build recheck and Step input · `fg06-step-retirement-input-20261227-02` · BuildConfirmed / IntegrationPending · editor Codex (/root)
+
+Current Core checkout `4ce9982` compiles the owned ProcessOp slice. `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -m:1 -p:UseSharedCompilation=false --nologo -clp:ErrorsOnly` exited 0 with 0 warnings and 0 errors. Roslyn DLL SHA-256 `88F99ECC2FE2D3AF63F80E0DFA65E5A2D75B409BA588F2FDD8253471DE99C5C3`. Owned source pins remain `ProcessOpSourceBinding.cs` `72482F730F74876B955FDAC05A0EF8047E5002A4781D4A81BA510330450AE952` and `PinnedProcessOp.cs` `3883D8DA77AEA6ACC18541BF4A41957E2ADF155D125460F13D829C7544DED724`.
+
+Next bounded Step input is the exact pinned `Cpu.Step(Memory)` caller, the pinned `ProcessOp` and STA sources, a 65536-byte image with `0x32 0x10 0x20` at `PC=0x0100`, `A=0x5A`, interrupts disabled, and an independent retirement oracle. Required ordered effects are fetch `0100->32`, reads `0101->10` and `0102->20`, write `2010<-5A`, `PC=0103`, and 13 T-states. Unsupported interrupt, unknown opcode, stale source pin, or non-pinned storage must refuse before partial commit. Core Semantic owns composition, CPU/sample owner supplies the oracle, and Host/HB later bind same-attempt evidence. Runtime, equivalence and qualification remain NotRun.
+
+### FG-04 · scoped compile-readiness reconciliation · `fg04-memory-backing-wrap-20261227-05` · BuildConfirmed / Runtime NotRun · editor Codex (/root)
+
+Reconciled the owned Memory SSA files with the current ProcessOp/STA/Step tree at Core HEAD `4ce9982d26684f0194be90fb495e1e1d7167f3a6`. `ImmediateReadProjection` and `StaSourceBinding` prove the same readonly `Memory._bytes` field for both reads and the STA indexer write. `PinnedSta` carries the single `memory` target from version 0 to version 1. `PinnedProcessOp` requires a 65536-byte image, fetches at the UInt16 PC, then delegates the accepted `0x32` path to STA. `StepSourceBinding` supplies the exact Cpu.Step/ProcessOp source entry used by that path.
+
+The scoped Roslyn production build completed again with `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -m:1 -p:UseSharedCompilation=false --nologo -clp:ErrorsOnly`, SDK 11.0.101, Release/net11.0, 0 warnings and 0 errors. DLL size is 2,533,376 bytes, SHA-256 `DD644E58720C72DBEC786A86BC805192CE914F8B84F0CDA3E9E72557C7F462FD`.
+
+The integration input remains an admitted same-attempt ProcessOp/Step BIR with fetch plus two reads and one write bound to the single `Memory._bytes` region, followed by pinned memory latency, ready/valid and port constraints. Tests, restore, runtime, equivalence and qualification remain NotRun.
+
+### FG-01 recheck · `fg01-core-object-identity-20261227-07` · BuildConfirmed / NoDefect
+
+The owned finite identity/alias slice was rechecked against the current Core tree. `CoreObjectIdentity.cs` passed `git diff --check` and required no production change. The Roslyn Release/no-restore build completed with 0 warnings and 0 errors. No confirmed production gap was found. Tests, restore, runtime, equivalence, and qualification remain NotRun.
+
+## FG-06 · current Core status crosswalk · версия 7
+
+Редактор Root, 27.12.2026. Current Core tree contains `StepSourceBinding`, `PinnedProcessOp`, `PinnedStep`, and the CPU 8080 P0 resource catalog files alongside `StaScheduleV1` and `StepStaScheduleV1`. The schedule contract still uses the explicit fetch → low-byte read → high-byte read → address formation → store → next-PC → retirement graph and cycle-13 retirement boundary. Resource catalog presence supplies candidate timing/resource rows, while exact admitted same-attempt BIR and target memory handshake evidence remain required inputs. Status remains `Proposed / Candidate`. No tests, runtime, equivalence, qualification, or Integrated claim.
+
+### FG-HB H1-H3 · unchanged external-input gate · `fg-hb-h1-h3-input-gate-20261227-07` · Blocked/NotRun
+
+Editor: Codex `/root`; HardwareBridge-only checkpoint. HB remains at `cc07c45de2233c8e9921f8175bf9ec234577f288`. No Deployment package, Host `ExpectedContext`/lease/receipt, or independent observer closure bundle has been supplied since the prior checkpoint. H1, H2 and H3 therefore remain `Blocked/NotRun`.
+
+The next owners are Deployment for the approved BridgeCaptureAssembly and toolchain pins, Host for the immutable attempt-bound context and custody lease, and the independent observer for ordered source, evaluation and callback evidence. No scoped production or schema edit was needed. No build, test, restore, runtime or smoke command was run.
+
+### SEM1/SEM2 status alignment · `sem1-sem2-current-status-alignment-20261227-08` · BuildConfirmed / IntegrationPending · editor Codex (/root)
+
+Reconciled the oracle with the latest Core handoff. ProcessOp/Step compilation is `BuildConfirmed`, while integration remains `IntegrationPending` until the admitted same-attempt BIR, operation IDs, effect edges, shared `Memory._bytes` region, and pinned memory latency/ready-valid/port inputs arrive. The successful Roslyn build does not provide runtime retirement or equivalence evidence. Documentation only.
+
+### FG-05/P0 · ProcessOp/STA/Step final preflight · `fg05-fu-catalog-20261227-01` · BuildConfirmed/IntegrationPending · editor Root
+
+Core HEAD `4ce9982d26684f0194be90fb495e1e1d7167f3a6`. Rechecked the owned FU catalog against the current ProcessOp/STA/Step lowering. Pure FU metadata covers address and PC+3 arithmetic, shift, OR, widening and truncation. Opcode fetch, ordered STA reads, accumulator write, memory versioning and 13-cycle retirement are carried as the separate Step/STA scheduling input. The existing handoff contract identifies the next input as an admitted same-attempt ProcessOp/Step BIR with exact operation IDs, effect edges, retirement selector, memory latency, ready/valid and port constraints.
+
+Preflight and production verification: `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -m:1 -p:UseSharedCompilation=false --nologo -clp:ErrorsOnly` completed with 0 warnings and 0 errors. Tests, restore, runtime, certificate and equivalence remain NotRun. Integrated status is not claimed.
+
+### FG-04 · compile-ready backing/wrap recheck · `fg04-memory-backing-wrap-20261227-06` · BuildConfirmed / Runtime NotRun · editor Codex (/root)
+
+Scoped files are clean in the current Core HEAD `4ce9982d26684f0194be90fb495e1e1d7167f3a6` and the Memory SSA implementation is present in that HEAD. Rechecked `TryWrappedUshortAddress`, the single `memory` target, the `Memory._bytes` identity checks in `ImmediateReadProjection` and `StaSourceBinding`, and the ProcessOp image boundary. The Roslyn Release production build with `--no-restore`, SDK 11.0.101, completed with 0 warnings and 0 errors. No test or restore command was run. Runtime, equivalence and qualification remain NotRun. Next integration owner remains Core ProcessOp/Step semantic plus scheduler, requiring same-attempt BIR and pinned memory latency/ready-valid/port limits.
+
+### FG-04 · next integration contract · `fg04-memory-backing-wrap-20261227-07` · ReaderReady / WriterBlocked · editor Codex (/root)
+
+The compile-ready Core slice is ready for reader-first integration. The expected same-attempt boundary is one canonical `memory` region sourced from `Memory._bytes`, opcode fetch at the UInt16 PC, two ordered immediate reads using UInt16-wrapped addresses, one store through the same backing, and retirement at `PC+3` with 13 cycles. The consumer must bind all four memory events to the same backing identity and preserve the existing Memory SSA order and version transition `mem_v0 -> mem_v1`. Activation remains blocked until the scheduler reader receives pinned memory latency, ready/valid and port constraints. Roslyn Release build remains confirmed with `--no-restore`, 0 errors and 0 warnings. Tests, restore, runtime, equivalence and qualification remain NotRun.
+
+### FG-01 recheck · `fg01-core-object-identity-20261227-08` · BuildConfirmed / NoDefect
+
+Current Core status remains healthy for the owned slice. `CoreObjectIdentity.cs` passed `git diff --check` and the Roslyn Release/no-restore build completed with 0 warnings and 0 errors. No confirmed gap was found and no production source change was needed. Tests, restore, runtime, equivalence, and qualification remain NotRun.
+
+### SEM1/SEM2 refusal evidence matrix · `sem1-sem2-refusal-evidence-20261227-09` · BuildConfirmed / Runtime NotRun · editor Codex (/root)
+
+Added a refusal matrix for fetch/ProcessOp, STA source and memory, Step caller, and retirement integration. Static guards are documented separately from runtime evidence. A refusal receipt must retain attempt identity, source span or binding reason, original input digest, and zero committed writes. Current Core evidence remains static build evidence. Documentation only.
+
+## FG-06 · ProcessOp/Step crosswalk · версия 8
+
+Редактор Root, 27.12.2026. `StepSourceBinding` now invokes `ProcessOpSourceBinding` during source binding, while `PinnedProcessOp` fetches one opcode and delegates only accepted `0x32` to STA. The schedule dependency graph therefore remains aligned with the source path, but the scheduler still needs an admitted BIR projection carrying those effects as typed operations. Status stays `Proposed / Candidate`. The next owner supplies operation IDs, effect order, retirement selector, and target-pinned memory timing. No tests, runtime, qualification, or Integrated claim.
+
+### FG-HB H1-H3 · capture gate recheck · `fg-hb-h1-h3-capture-gate-20261227-08` · Blocked/NotRun
+
+Editor: Codex `/root`; scope limited to HardwareBridge capture and this handoff. HB HEAD is unchanged at `cc07c45de2233c8e9921f8175bf9ec234577f288`. The scoped tree contains no newly supplied Deployment artifact, Host-issued attempt context with active lease and receipt, or independent observer closure evidence. H1–H3 remain `Blocked/NotRun`.
+
+Deployment, Host and the independent observer remain the next input owners. No production or schema change was required, and no build, test, restore, runtime or smoke command was run.
+
+### FG-05/P0 · scheduling input reconciliation · `fg05-fu-catalog-20261227-01` · BuildConfirmed/IntegrationPending · editor Root
+
+Reconciled the owned FU catalog with `StepStaScheduleV1`. The catalog supplies candidate pure FU rows for address/PC arithmetic, shift, OR and width conversion. `StepStaScheduleV1` supplies the effect graph for fetch, two ordered reads, address formation, accumulator write, next-PC and retirement at cycle 13. Integration still requires one admitted same-attempt BIR whose operation IDs and effect edges match that graph, plus pinned memory latency, ready/valid and port limits. The Roslyn production build remains 0 warnings and 0 errors. No tests, runtime, certificate replay or equivalence were run.
+
+### FG-06 · Step linkage recheck · `fg06-step-retirement-input-20261227-03` · BuildConfirmed / IntegrationPending · editor Codex (/root)
+
+Static recheck confirms `StepSourceBinding` resolves exactly one `Cpu.ProcessOp` call and invokes `ProcessOpSourceBinding.Bind` before the bounded caller path proceeds. The owned ProcessOp path then fetches the image opcode, accepts only `0x32`, and delegates to `TryEvaluateSta`. Current Core Roslyn Release `--no-restore` build exits 0 with 0 warnings and 0 errors. No confirmed defect was found in the owned ProcessOp files. Runtime, tests, equivalence and qualification remain NotRun. The next missing input remains the CPU/sample owner's exact Step/ProcessOp/STA pins and independent retirement oracle.
+
+### FG-01 recheck · `fg01-core-object-identity-20261227-09` · BuildConfirmed / NoDefect
+
+The latest finite identity/alias result remains valid. `CoreObjectIdentity.cs` passed `git diff --check`. Core Roslyn Release/no-restore build completed with 0 warnings and 0 errors. No confirmed owned production gap was found and no source change was made. Tests, restore, runtime, equivalence, and qualification remain NotRun.
+
+## FG-06 · source-path recheck · версия 9
+
+Редактор Root, 27.12.2026. Source-path recheck confirms `StepSourceBinding`, `PinnedProcessOp.TryEvaluateProcessOp`, and `PinnedSta.TryEvaluateSta` align with the StepSta dependency order. The scheduler contract remains a candidate projection because no admitted typed BIR has been supplied to bind these source operations to certificate operation IDs and target timing rows. Status remains `Proposed / Candidate`. No tests, runtime, qualification, or Integrated claim.
+
+### SEM1/SEM2 provenance cross-check · `sem1-sem2-provenance-crosscheck-20261227-10` · BuildConfirmed / IntegrationPending · editor Codex (/root)
+
+Cross-checked the existing fetch, STA, and retirement vectors against the current Core handoff. Source pins remain those recorded for the Actual8080 sample. The outstanding owner inputs remain the admitted ProcessOp/Step BIR, operation IDs, effect edges, shared memory backing, and target timing pins. No pin value was inferred from build output. Documentation only.
+
+### FG-HB H1-H3 · external evidence still absent · `fg-hb-h1-h3-external-evidence-20261227-09` · Blocked/NotRun
+
+Editor: Codex `/root`. HB remains at `cc07c45de2233c8e9921f8175bf9ec234577f288`. The latest scoped check found no Deployment binary/toolchain package, Host attempt-bound `ExpectedContext` with live lease and receipt, or independent ordered observer evidence. H1–H3 remain `Blocked/NotRun`.
+
+Deployment, Host and independent observer retain ownership of the next inputs. No scoped HB production or schema edit was made, and no build, test, restore, runtime or smoke command was run.
+
+### FG-05/P0 · next open-task pool · `fg05-fu-catalog-20261227-01` · IntegrationPending · editor Root
+
+Open pool: Core Semantic/ProcessOp-Step must emit the admitted same-attempt BIR with exact operation IDs, effect edges and retirement selector. Core Scheduler then joins that BIR to the FU catalog and `StepStaScheduleV1`. Target/Memory owner must provide read/write latency, ready/valid behavior and port capacities. CPU/sample owner must provide the independent retirement oracle for fetch `0100->32`, reads `0101->10` and `0102->20`, write `2010<-5A`, `PC=0103`, cycles `13`. Ownership and dependency are explicit. Scheduler activation depends on all three inputs. Runtime, certificate qualification and equivalence remain NotRun.
+
+### FG-04 · open integration pool · `fg04-memory-backing-wrap-20261227-08` · ReaderReady / WriterBlocked · editor Codex (/root)
+
+Next open pool: same-attempt ProcessOp/Step BIR integration. Owner: Core Semantic/ProcessOp-Step reader, with Core scheduler as downstream consumer. Dependency: target-owner supplied memory contract containing latency, ready/valid handshake and read/write port capacity. The reader must map opcode fetch, the two UInt16-wrapped immediate reads and the STA store to one `Memory._bytes` backing identity, then preserve `mem_v0 -> mem_v1` and retirement `PC+3`/13 cycles. Until that pinned input is available, no schedule activation or runtime qualification is claimed. Tests and restore remain NotRun.
+
+#### FG-03/04-HB-MEMORY · next pool handoff
+
+The next open pool is FG-05/FG-06 scheduling and memory-latency integration. Owner is Core Architecture/Scheduling and Memory SSA consumer. Required input is a reader-ready, same-attempt memory contract with canonical region/backing identity, `mem_v0 -> mem_v1` version transitions, RAW/WAR/WAW edges, ready/valid semantics, declared latency, port count and refusal behavior for unknown timing or alias. The current HWIR model remains a local Proposed/NotRun preparation slice until that input is supplied.
+
+### FG-06 · Step retirement final handoff · `fg06-step-retirement-input-20261227-04`
+
+Editor: Codex `/root`. The owned Step files remain source-pinned and compile-confirmed. `StepSourceBinding` binds one normal `Cpu.ProcessOp` call, checks `Memory` and `Registers.ProgramCounter`, requires the `cycles` return commit, and invokes `ProcessOpSourceBinding.Bind` for the accepted `0x32 -> STA` edge. `PinnedStep` carries the source digest and explicit interrupt/halt refusal reasons. The bounded normal path is ready for reader-first integration. Current status is `BuildConfirmed / IntegrationPending`, with runtime, tests, equivalence and qualification still `NotRun`.
+
+Next open pool is FG-05/FG-06 scheduler and retirement integration. The CPU/sample owner must provide exact Step/ProcessOp/STA source pins and an independent retirement oracle. The scheduler owner then supplies an admitted BIR operation/effect graph plus target-pinned memory latency, ready/valid and port limits. Integration depends on those inputs and the same-attempt BIR lineage.
+
+## FG-06 · next open pool · версия 10
+
+Редактор Root, 27.12.2026. Следующий открытый пул плана — admission of the normal `0x32` ProcessOp/Step BIR into the scheduler. Владелец входа — Core Semantic/CPU owner совместно с Core scheduler. Требуется один same-attempt typed BIR projection с exact operation IDs, fetch/read/write effect order, shared `Memory._bytes` backing, retirement selector, and target-pinned read/write latency, ready/valid and port limits. `StepStaScheduleV1` остаётся `Proposed / Candidate` до этого входа. No tests, runtime, qualification or Integrated claim.
+
+### SEM1/SEM2 next open pool · `sem1-sem2-next-open-pool-20261227-11` · BuildConfirmed / IntegrationPending · editor Codex (/root)
+
+Next open pool is `P0-SEM1/SEM2-RETIREMENT-INTEGRATION`. Owner is Core Semantic/CPU. Missing input is one same-attempt digest-bound ProcessOp/Step BIR projection with opcode fetch, ordered STA reads, single store, PC+3 retirement, operation IDs, effect edges, and target memory timing/port pins, plus the independent retirement oracle. Host/HWBridge owns the subsequent receipt and custody join. Until delivery, status remains `BuildConfirmed / IntegrationPending / Runtime NotRun`. Documentation only.
+
+### FG-01 recheck · `fg01-core-object-identity-20261227-10` · BuildConfirmed / NoDefect
+
+The owned finite identity/alias result remains valid. Core Roslyn Release/no-restore build completed with 0 warnings and 0 errors. No confirmed production gap was found and no source change was made. The next open pool is FG-02 instance-call and ordered-effect lowering. Owner is Core Semantic/BIR. Missing input is the pinned `Cpu.Step` subset contract covering finite dispatch, RAM read/write ordering, receiver/storage graph, interrupt boundary, and independent semantic oracle inputs. Tests, restore, runtime, equivalence, and qualification remain NotRun.
+
+### FG-HB H1-H3 · next-pool ownership checkpoint · `fg-hb-h1-h3-next-pool-20261227-10` · Blocked/NotRun
+
+Editor: Codex `/root`. HB HEAD remains `cc07c45de2233c8e9921f8175bf9ec234577f288`. H1–H3 remain blocked because the external evidence tuple is incomplete.
+
+The next open pool is Deployment/Host/observer intake. Deployment owns the approved BridgeCaptureAssembly plus SDK/runtime/toolchain pins. Host owns the immutable invocation/attempt-bound `ExpectedContext`, active lease and custody receipt. The independent observer owns the ordered source, project-evaluation and Roslyn callback closure bundle. The missing joined input is one consistent tuple for a single invocation and attempt. Status remains `Blocked/NotRun`. No scoped production or schema edit was made, and no build, test, restore, runtime or smoke command ran.
+
+### SEM1/SEM2 integration refusal boundary · `sem1-sem2-integration-refusal-boundary-20261227-12` · BuildConfirmed / IntegrationPending · editor Codex (/root)
+
+The next integration gate refuses an admitted BIR that omits fetch, operand read, store, PC update, operation identity, effect edge, backing identity, or target timing/port pin. It also refuses a BIR digest mismatch against the same-attempt source pins or image digest. Partial schedule and retirement receipts are not accepted. Next pool remains `P0-SEM1/SEM2-RETIREMENT-INTEGRATION`, owned by Core Semantic/CPU. Missing input is the complete same-attempt digest-bound ProcessOp/Step BIR and independent retirement oracle. Documentation only.
+
+## FG-06 · scope/status alignment · версия 11
+
+Редактор Root, 27.12.2026. For the scheduling-owned artifact, the active status remains `Proposed / Candidate` as required by the current work scope. The next open pool is `P0-SEM1/SEM2-RETIREMENT-INTEGRATION`. Core Semantic/CPU owns the digest-bound ProcessOp/Step BIR and independent retirement oracle. Core Scheduler consumes the BIR and joins it to the FU catalog and `StepStaScheduleV1`. Target/Memory owner supplies latency, ready/valid and port limits. Host/HWBridge only joins later custody evidence. No tests, runtime, qualification or Integrated claim.
+
+### FG-HB H1-H3 · external-input pool unchanged · `fg-hb-h1-h3-next-pool-20261227-11` · Blocked/NotRun
+
+Editor: Codex `/root`. HB HEAD remains `cc07c45de2233c8e9921f8175bf9ec234577f288`. The next pool is unchanged because no approved Deployment tuple, Host attempt context and receipt, or independent observer closure bundle has arrived. H1–H3 remain `Blocked/NotRun`.
+
+Deployment, Host and independent observer remain the owners. The missing input is the joined, attempt-consistent evidence tuple. No scoped production or schema edit was made, and no build, test, restore, runtime or smoke command ran.
+
+### FG-01 recheck · `fg01-core-object-identity-20261227-11` · BuildConfirmed / NoDefect
+
+Rechecked the owned identity/alias result. The Core Roslyn Release/no-restore build completed with 0 warnings and 0 errors, and `CoreObjectIdentity.cs` passed `git diff --check`. No confirmed production gap was found. The next open pool is FG-02 ordered interprocedural BIR. Core Semantic/BIR owns it. The missing input is the pinned `Cpu.Step` subset with finite opcode dispatch, RAM access ordering, receiver/storage graph, interrupt boundary, and independent semantic-oracle inputs. Tests, restore, runtime, equivalence, and qualification remain NotRun.
+
+## FG-06 · unchanged-input checkpoint · версия 12
+
+Редактор Root, 27.12.2026. Recheck found no admitted ProcessOp/Step BIR, target memory timing pins, or independent retirement oracle beyond the inputs recorded in version 11. The dependency graph and calendar remain unchanged. Status stays `Proposed / Candidate`. Next pool remains `P0-SEM1/SEM2-RETIREMENT-INTEGRATION`, owned by Core Semantic/CPU with Core Scheduler as consumer. No tests, runtime, qualification or Integrated claim.
+
+### FG-01 recheck · `fg01-core-object-identity-20261227-12` · BuildConfirmed / NoDefect
+
+Final recheck of the owned Core object identity slice completed. Release/no-restore build passed with 0 warnings and 0 errors, and the owned file passed diff validation. No confirmed production gap was found. Next pool is FG-02 ordered interprocedural BIR. Owner is Core Semantic/BIR. Required input remains the pinned `Cpu.Step` subset contract with finite dispatch, RAM ordering, receiver/storage graph, interrupt boundary, and independent semantic-oracle inputs. Tests, restore, runtime, equivalence, and qualification remain NotRun.
+
+### SEM1/SEM2 minimum retirement receipt · `sem1-sem2-minimum-retirement-receipt-20261227-13` · BuildConfirmed / IntegrationPending · editor Codex (/root)
+
+Defined the minimum receipt for `P0-SEM1/SEM2-RETIREMENT-INTEGRATION`. It must bind invocation/attempt IDs, source and image digests, ProcessOp/STA/Step symbols, BIR digest/version, ordered events, memory version `0 -> 1`, final PC, cycles, refusal code when applicable, and producer revision. Missing fields keep integration pending. Next owner remains Core Semantic/CPU. Missing input remains the complete same-attempt digest-bound ProcessOp/Step BIR and independent retirement oracle. Documentation only.
+
+### FG-HB H1-H3 · external blocker confirmation · `fg-hb-h1-h3-blocker-confirmation-20261227-12` · Blocked/NotRun
+
+Editor: Codex `/root`. HB HEAD is still `cc07c45de2233c8e9921f8175bf9ec234577f288`. No external Deployment, Host or observer input has been added. H1–H3 remain `Blocked/NotRun`.
+
+The next pool is the same joined evidence intake. Deployment owns approved binary and toolchain pins, Host owns the immutable attempt context with lease and receipt, and the independent observer owns ordered closure evidence. The missing input is the complete tuple bound to one invocation and attempt. No production, schema, test, restore or WinUI work was performed.
+
+## FG-06 · dependency/calendar hold · версия 13
+
+Редактор Root, 27.12.2026. Dependency graph and resource calendar remain held at the StepSta candidate contract. No new admitted BIR, operation identity set, memory timing/port contract, or retirement oracle was supplied. Status remains `Proposed / Candidate`. Next pool is `P0-SEM1/SEM2-RETIREMENT-INTEGRATION`, owned by Core Semantic/CPU, with Core Scheduler consuming the BIR and Target/Memory owner supplying timing and ports. No tests, runtime, qualification or Integrated claim.
+
+### SEM1/SEM2 no-new-evidence checkpoint · `sem1-sem2-no-new-evidence-20261227-14` · BuildConfirmed / IntegrationPending · editor Codex (/root)
+
+Current review found no new independent pin, receipt, or runtime observation. Existing fetch/STA/retirement vectors and refusal rules remain authoritative. No value was inferred from build artifacts or static source checks. Next pool remains `P0-SEM1/SEM2-RETIREMENT-INTEGRATION`, owned by Core Semantic/CPU. Missing input remains the complete same-attempt digest-bound ProcessOp/Step BIR and independent retirement oracle. Documentation only.
+
+### FG-01 recheck · `fg01-core-object-identity-20261227-13` · BuildConfirmed / NoDefect
+
+Current FG-01 result remains valid. Core Roslyn Release/no-restore build completed with 0 warnings and 0 errors. No confirmed production gap was found in the owned finite identity/alias slice. Next pool is FG-02 ordered interprocedural BIR, owned by Core Semantic/BIR. Required input is the pinned `Cpu.Step` subset contract with finite dispatch, RAM ordering, receiver/storage graph, interrupt boundary, and independent semantic-oracle inputs. Tests, restore, runtime, equivalence, and qualification remain NotRun.
+
+### FG-HB H1-H3 · readiness hold · `fg-hb-h1-h3-readiness-hold-20261227-13` · Blocked/NotRun
+
+Editor: Codex `/root`. HB HEAD remains `cc07c45de2233c8e9921f8175bf9ec234577f288`. The external blocker is unchanged. Deployment has not supplied the approved binary/toolchain pins, Host has not supplied the immutable attempt context with active lease and receipt, and the independent observer has not supplied ordered closure evidence. H1–H3 remain `Blocked/NotRun`.
+
+The next pool is the joined evidence intake for one invocation and attempt. Owners are Deployment, Host and the independent observer respectively. No production, schema, test, restore or WinUI work was performed.
+
+### F21/AD03 · semantic storage and memory legality modernization result · `f21-ad03-semantic-storage-20261227-01` · Blocked/NotRun · editor Root
+
+Ownership was recorded before review. Core HEAD `4ce9982d26684f0194be90fb495e1e1d7167f3a6`; existing local changes preserved. Independent read-only review `/root/f21_sem_review` found no confirmed local semantic defect and no source files changed. Existing paths reject alias mismatches, require explicit shared or disjoint memory backing, validate loop BIR/bank identities and access versions, enforce canonical single-latch loops, and check Phi inputs against CFG predecessors. Current modified `Cpu8080P0FunctionalUnitCatalog.cs` and `StepSourceBinding.cs` were not edited or claimed.
+
+Equivalence remains unproven without Core Verification/Semantics QA inputs: a pinned production source snapshot and independently produced canonical BIR/effect trace; receiver identity/alias and shared/disjoint backing contract; checked conversion/fault/commit behavior; reset/hold semantics; and a bounded loop-carried memory specimen with expected Value/Memory Phi and ordering. Resume reader-first after this tuple is supplied, then compare fresh/reopened BIR and permitted runtime evidence. No competing frontend or public wire change. Status remains Blocked/NotRun; no ReaderReady, WriterReady or Integrated claim.
+
+Existing Frontend Roslyn Release `--no-restore` evidence is reused for the unchanged reviewed path: SDK 11.0.101/net11.0, exit 0, 0 errors/1024 warnings, DLL SHA-256 `75035B0796576D295222581FBCB9E3AC01A09D1A2C71920E3FB01B5A6428366D`. This is source/build evidence only, not semantic equivalence. Tests, smoke, restore, runtime, qualification and WinUI remain NotRun/excluded.
+
+### F06/ST09 · residual cancellation and parser-boundary audit · `f06-st09-cancellation-boundary-20261227-01` · Proposed · editor Root
+
+Ownership recorded before source edits. Core HEAD `64eca38a541f6b1f2e9ea0c30eacc3da583309a4`; existing local changes preserved. Read-only/edit scope limited to `src/CircuitWeave.Verification/IndependentLadder/P06P02ReceiptMappingV1.cs` (26,843 bytes, SHA-256 `A05C15327E9FC11461CE85B6E994A7C539BB85EEDC2B982F8C1FF8A4D7A93DE8`); locally modified `SignedIndependentVerificationGates.cs` is excluded. Independent reviewer `/root/f06_cancel_review` assigned. No tests/test edits, smoke, restore or WinUI.
+
+Audit residual cancellation and allocation boundaries after prior F06/F23 fixes: bounded property/payload counts, long synchronous JSON tokens, document lifetime, refusal before allocation and deadline propagation. No aggregate cap or parser contract is invented; source edit only for a confirmed local defect against the existing contract.
+
+### F06/ST09 · residual cancellation and parser-boundary audit result · `f06-st09-cancellation-boundary-20261227-01` · Blocked/NotRun · editor Root
+
+Independent read-only review `/root/f06_cancel_review` found no confirmed local defect in the bounded raw fields; no source files changed. `P06P02ReceiptMappingV1` pre-scans `rawOutputPayloadBase64` and embedded raw output with `MaxDepth=64`, cancellation checks per token/64 KiB, and caps of 16,777,216 decoded bytes and 22,369,624 Base64 characters. It then deserializes, canonicalizes through a cancellable writer and compares bytes in chunks. These guards preserve the established raw contract.
+
+Residual gap is contract-owned: `AuthorityEvidenceBase64`, ToolVersion and other nested strings are not bounded by this mapper; total in-flight memory across caller input, deserialized strings/raw arrays, authority payload and canonical output is not bounded; synchronous `JsonSerializer.Deserialize`/serialization can exceed a defined cancellation-latency target. Core/Verifier must define outer, authority and per-field byte/UTF-16 budgets, aggregate accounting, duplicate/unknown JSON and Base64 rules, parser/canonicalization strategy and maximum cancellation latency. Resume reader-first after that versioned contract and approved inputs; do not invent an aggregate cap. Status remains Blocked/NotRun.
+
+Existing Verification Release `--no-restore` evidence is reused for the unchanged path: SDK 11.0.101/net11.0, exit 0, 0 errors/460 warnings, prior DLL SHA recorded in handoff. This is source/build evidence only. Tests, smoke, restore, runtime and WinUI remain NotRun/excluded.
+
+### F31/F32 S08 · physical evidence reader boundary · Blocked/NotRun
+
+ID `f31-f32-s08-physical-lineage-core-20261227-01`; source review found no confirmed local mapping defect. Existing readers bind selected RTL/netlist and tool/runtime/PDK/collateral/constraint pins, target/units and raw report digests; nullable physical metrics retain unknown versus zero. Evidence remains `EvidenceUnavailable`/`CompletedUnqualified`; historical V1/V2/V3 runs are specimen-scoped. Physical/Deployment must supply the approved collateral/rights, exact target/units/constraints/tool pins, selected RTL and same-attempt raw receipt/report tuple, then an independent stage verdict. Resume reader-first. Current HEAD is `4ce9982d26684f0194be90fb495e1e1d7167f3a6`; no build reused or run because the physical audit is docs/source-only. Tests, smoke, restore, external EDA and WinUI remain NotRun.
+
+Independent review `/root/f31_physical_reader_review` completed and found no mapping defect. Receipt/preflight/evidence readers fail closed and grant no physical signoff; the same-attempt physical tuple and independent observer receipt remain missing.

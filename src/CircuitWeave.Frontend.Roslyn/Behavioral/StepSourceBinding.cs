@@ -24,9 +24,11 @@ internal static class StepSourceBinding
             method.ReturnType.SpecialType != SpecialType.System_Int32 ||
             method.Parameters is not [{ RefKind: RefKind.None } parameter] ||
             parameter.Type.ToDisplayString() != "emu8080.Core.Memory" ||
-            method.DeclaringSyntaxReferences is not [var declaration] ||
-            declaration.GetSyntax(token) is not Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax ||
-            compilation.GetSemanticModel(declaration.SyntaxTree).GetOperation(declaration, token)
+            method.DeclaringSyntaxReferences is not [var declaration])
+            throw Invalid("Expected the pinned Cpu.Step(Memory) method body.");
+
+        if (declaration.GetSyntax(token) is not Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax syntax ||
+            compilation.GetSemanticModel(syntax.SyntaxTree).GetOperation(syntax, token)
                 is not IMethodBodyOperation body)
             throw Invalid("Expected the pinned Cpu.Step(Memory) method body.");
 
@@ -56,6 +58,11 @@ internal static class StepSourceBinding
                     Instance: IPropertyReferenceOperation { Property.Name: "Registers",
                         Instance: IInstanceReferenceOperation } } }])
             throw Invalid("ProcessOp must receive Memory and Cpu.Registers.ProgramCounter.");
+
+        // Keep the normal retirement boundary structural. The existing bounded
+        // ProcessOp binder verifies the accepted 0x32 -> STA edge, while opcode
+        // execution and state publication remain owned by the evaluator.
+        ProcessOpSourceBinding.Bind(compilation, process, token);
 
         IReturnOperation[] returns = body.DescendantsAndSelf().OfType<IReturnOperation>().ToArray();
         IReturnOperation normalReturn = returns.SingleOrDefault(item =>

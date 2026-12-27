@@ -3098,3 +3098,43 @@ ID `f23-a1-d01-d06-current-20261227-02`; no new source fix. Existing reader chun
 ### F23/A1 D01/D06 · aggregate authority bounds current result · Blocked/NotRun
 
 ID `f23-a1-d01-d06-current-20261227-02`; confirmed/fixed pre-scan defect: camelCase payload names were missed by PascalCase checks, allowing typed JSON allocation before raw bound refusal. Wire and 16 MiB raw bound unchanged. Contract owner still must define envelope/authority limits, counted bytes, in-flight budget, digest/Base64/JSON rules, parser and cancellation latency. Verification build after fix: exit 0, 0 errors/461 warnings; observed `CS8602` at `PinnedAddWordOracle.cs:293` and `CS1591` documentation warnings; DLL SHA `42D59FF37734A93582A034784FA81A3200C72463E40027F7FE51E7C2B61008E3`. Tests, smoke, restore, runtime byte compatibility and latency NotRun.
+
+### FG-03/P0 · Step retirement queue entry · `fg03-step-retirement-binding-20261227-01`
+
+Owner: Core semantic/CPU owner. Inputs are the pinned `Cpu.Step(Memory)` and `ProcessOp(Memory, ushort)` source bodies, exact source pins, and the finite normal-path retirement contract. The current bounded binder is present in [`StepSourceBinding.cs`](/C:/Users/Yuriy/Desktop/CircuitWeave-main/src/CircuitWeave.Frontend.Roslyn/Behavioral/StepSourceBinding.cs) and [`PinnedStep.cs`](/C:/Users/Yuriy/Desktop/CircuitWeave-main/src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedStep.cs). Verify one `ProcessOp` edge, `Registers.ProgramCounter` location binding, one `cycles` commit, interrupt/halt refusal, and the eventual STA composition. Runtime, equivalence and qualification remain `NotRun`. Build is currently blocked by pre-existing syntax errors in `src/CircuitWeave.Verification/Scheduling/ScheduleProblemBuilder.cs`.
+
+FG-06 build recheck 27.12.2026. Release `--no-restore` reached existing `StepSourceBinding.cs:29` `CS1503` after a transient locked-output `CS2012`; ProcessOp files were not implicated. Runtime and tests remain NotRun.
+
+FG-06 build confirmation 27.12.2026. After the shared StepSourceBinding correction, Core Roslyn Release `--no-restore` passed with 0 errors and 1037 warnings. ProcessOp runtime, tests, equivalence and qualification remain NotRun.
+
+FG-06 bounded Step retirement input recorded in handoff as `fg06-step-retirement-input-20261227-01`. CPU/sample owner owes exact Step/ProcessOp source pins and independent retirement oracle. Status remains Proposed/NotRun.
+
+### F07/X1 · containment and cancellation · Blocked/NotRun
+
+ID `studio-f07-x1-containment-20261227-01`, Studio HEAD `76ffca4459ac417b072cc06288601538a0dad062`. Independent review found no local defect. Process/root cleanup and claim binding are bounded, but hostile-child containment and callback late-effect lifetime remain external Host/Deployment inputs. Resume condition and owners are in handoff-studio. No tests, smoke, restore or runtime.
+
+### F27/ST03 · root resolver and source-to-HWIR mapping · Blocked/NotRun
+
+ID `f27-st03-root-resolver-20261227-01`; no confirmed resolver/pin defect. Existing validators fail closed on selected-root, source span/SHA, symbol identity, canonical HWIR and endpoint mismatches, returning `Unmapped`. Missing tuple: Host same-commit receipt/attempt context, six independent IDs/lengths/SHAs, selected root/hardwareBindings, Core source/BIR/HWIR/RTL pins, Deployment producer/runtime pins and independent mapping verdict. Current HEAD changed, so no build reused; tests, smoke, restore and WinUI NotRun.
+
+FG-06 final build recheck `fg06-step-retirement-input-20261227-02`: Core Roslyn Release `--no-restore` passed with 0 warnings and 0 errors. The next bounded Step input is recorded in handoff. ProcessOp runtime, tests, equivalence and qualification remain NotRun.
+
+FG-06 linkage recheck `fg06-step-retirement-input-20261227-03`: StepSourceBinding invokes ProcessOpSourceBinding, and ProcessOp delegates accepted opcode 0x32 to STA. Core Roslyn Release build passed with 0 warnings and 0 errors. Runtime and tests remain NotRun.
+
+### F21/AD03 · semantic storage and memory legality modernization · Blocked/NotRun
+
+ID `f21-ad03-semantic-storage-20261227-01`; Core HEAD `4ce9982d26684f0194be90fb495e1e1d7167f3a6`. Independent review found no confirmed defect: alias/backing checks, loop BIR and bank identity validation, canonical loop restriction and Phi predecessor checks are present. No source edit. Missing oracle tuple: pinned source snapshot, canonical BIR/effect trace, receiver/alias/backing contract, checked conversion/fault/commit, reset/hold and bounded loop-carried memory specimen with expected Phi/order. Resume reader-first after Core Verification/Semantics QA supplies it, then permitted comparison. Existing Frontend Roslyn Release evidence reused (0 errors/1024 warnings); tests/smoke/restore/runtime/qualification and WinUI excluded.
+
+### F06/ST09 · residual cancellation and parser boundary · Blocked/NotRun
+
+ID `f06-st09-cancellation-boundary-20261227-01`; independent review found no confirmed bounded raw-field defect. Raw output has depth, decoded/encoded bounds, token polling and chunked canonical comparison. Remaining contract gap: authority/other strings and aggregate in-flight memory are unbounded, and synchronous JSON parse/serialization lacks a defined maximum cancellation latency. Core/Verifier owns budgets, duplicate/unknown/Base64 policy, parser strategy and latency decision. No source edit or invented cap. Resume after versioned contract and approved inputs; tests/smoke/restore/runtime and WinUI excluded.
+
+### F31/F32 S08 · physical evidence reader boundary · Blocked/NotRun
+
+ID `f31-f32-s08-physical-lineage-core-20261227-01`; no confirmed local mapping defect. Physical readers preserve selected-artifact/runtime/collateral/constraint/target/unit pins and unknown-vs-zero metrics, but no current approved collateral package, same-attempt raw stage receipt or independent verdict is present. Physical/Deployment owner must provide the exact tuple in §08, then resume reader-first. Historical physical runs remain specimen-scoped. No EDA tools, tests, smoke, restore or WinUI work.
+
+### F12/U1-U2 · publication lifecycle · Blocked/NotRun
+
+ID `studio-f12-u1-u2-publication-lifecycle-review-20261227-02`, Studio HEAD `c9c5777534fb3bba6b8239f8d1759901ca399175`. Independent review found no lifecycle defect. Approval ordering, stage disposal, manifest/pin checks and Host revalidation are present; durable UI assignment ticket/session/generation and same-attempt Host lease/manifest receipt are missing. No tests, smoke or restore.
+
+Independent review `/root/f31_physical_reader_review` completed with no defect. Readers fail closed and preserve CandidateOnly/NotAdmitted; physical signoff remains blocked on the approved same-attempt artifact/collateral/report tuple and independent observer receipt.
