@@ -106,10 +106,20 @@ public sealed partial class BoundedRoslynHardwareFrontend
             boundary.MemoryOperations.Any(effect => effect.TargetId != region.Id || effect.BlockId != block.Id ||
                 effect.InputVersion != region.CurrentVersion) ||
             fetch.Order != 1 || low.Order <= 2 || high.Order <= low.Order || write.Order <= high.Order ||
+            fetch.GuardValueId is not null || low.GuardValueId is not null ||
+            high.GuardValueId is not null || write.GuardValueId is not null ||
+            fetch.HoldValueId is not null || low.HoldValueId is not null || high.HoldValueId is not null ||
             !region.InitialElements.SequenceEqual(frozenImage.ToArray().Select(value => (ulong)value)))
             throw new InvalidDataException("The executed boundary does not match the pinned memory image and effect chain.");
-        if (!block.Instructions.Any(instruction => instruction.Result == "step.accept" &&
-                instruction.EffectOrder == 2 && instruction.Operands.Contains(fetch.ResultValueId)))
+        var pcRead = boundary.StateCommits.Single().Reads.Single(read => read.EffectOrder == 0);
+        if (fetch.IndexValueId != pcRead.Value ||
+            !block.Instructions.Any(instruction => instruction.Result == "step.sta" &&
+                instruction.Opcode == BehavioralOpcode.Constant && instruction.Type == region.ElementType &&
+                instruction.ConstantBits == 0x32) ||
+            !block.Instructions.Any(instruction => instruction.Result == "step.accept" &&
+                instruction.Opcode == BehavioralOpcode.Equal && instruction.EffectOrder == 2 &&
+                instruction.Type is { Width: 1, IsBoolean: true } &&
+                instruction.Operands.SequenceEqual(new[] { fetch.ResultValueId, "step.sta" })))
             throw new InvalidDataException("The ProcessOp opcode guard is absent from the memory boundary.");
         var versions = boundary.MemoryVersionIdentities.ToDictionary(row => (row.TargetId, row.Version), row => row.SourceVersionId);
         if (versions[(region.Id, region.CurrentVersion)] != "mem_v0" ||

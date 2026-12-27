@@ -257,3 +257,120 @@ The queue entries `fg03-step-shared-bir-20261227-01`,
 recheck are `NotRun` in the current `TEST_TODO.md`. They request the relevant
 comparison, wrap, self-overwrite, invalid opcode, pins and serial certificate
 cases. They are requests, and the independent execution result is outstanding.
+
+## Candidate v21 and test-owner evidence · 28 December
+
+The CPU values in the source vector remain the expected reference derived from
+Actual8080 source and the stated initial state. The file pins and zero-filled
+input/output image digests above are locally calculated candidates. An independent
+CPU/sample qualifier must approve their provenance and expected retirement before
+SEM1/SEM2 independent acceptance. The 13 T-states are the source method result.
+
+The test-owner record `fg05-06-sem-current-test-20261227-02` reports a focused
+local synthetic pass at Core HEAD `f47ed43f64ec43381e4cf6beac0461b063e7b7e2`
+plus the then-local Scheduler correction. It reports three ordered reads and one
+write, image SHA checks, PC+3 and 13 T-states, ushort wrap, non-STA empty
+retirement refusal, and CWID024 refusal for a settable Registers mutation. Its
+conditional serial candidate has issues 0/3/6/9 and retirement cycle 11 with
+L=1, consumption=2, write commit=0, II=3 and zero wait. These are reported
+fixture observations at that source slice. The execution record does not give
+an independently approved CPU oracle or establish same-attempt C#/BIR/HWIR/RTL
+equivalence. HB transfer-model execution and isolated CWID025 negative path
+remain NotRun. Source [test queue](../../TEST_TODO.md).
+
+The separate `FG-05/06 · executed Step certificate v21` request remains
+`NotRun` in that queue. Its requested four-effect calendar, changed attempt,
+image, PC and A, stale certificate, unsupported opcode and profile refusals
+therefore have no reported v21 verdict. Do not extend the earlier synthetic
+pass to that candidate. Current Core HEAD at this documentation review is
+`3ad85bd6e527bfedd4b82b40ed6efbb0786c2c24`. The new HEAD and candidate
+must be joined to exact source, image, intent and certificate bytes before
+comparing observations. Expected HB edges 1/4/7/10 assume the separately
+stated one-outstanding zero-wait HB profile and are not an observation of HB.
+
+Next open pool is P0 SEM1/SEM2 retirement integration. Core Semantic/ProcessOp
+and FG-04 own one frozen executable boundary with image/source pins, guard,
+backing and ordered effects joined to retirement. CPU/sample and the
+independent qualifier own approval of the source vector and reference trace.
+Target/Memory owns timing and readiness bounds. The nearest checkable result is
+the test-owner v21 comparison with recorded candidate and input pins, once the
+owners provide that joined boundary and approved inputs.
+
+## Step and v22 source reconciliation · 28 December
+
+Core HEAD `3ad85bd6e527bfedd4b82b40ed6efbb0786c2c24` with local edits to
+`PinnedStep.cs`, `PinnedStepSchedule.cs` and `StepMemoryBirProjection.cs`.
+The current FG-03 handoff reports that normal Step now builds one ProcessOp
+boundary and passes that boundary and one private image to projection and
+execution. The FG-05/06 v22 handoff reports the same single-boundary design
+for `EvaluateStepScheduleCandidate` and a `CheckMemoryCalendar` call before
+candidate delivery. These are source-review reports. Later handoff records a
+successful incremental Roslyn Release build after the earlier CS0136 blocker
+was corrected. Runtime identity and equivalence remain unverified.
+
+For the proposed zero-filled 65536-byte image at PC `0100h`, A `5Ah`, the
+independent source-derived expectation remains ordered fetch `(0100,32)`,
+reads `(0101,10)` and `(0102,20)`, store `(2010,5A)`, memory version 0 to 1,
+PC `0103h`, A `5Ah` and return `13` T-states. The input image raw SHA-256 is
+`A9C979DED871CDDF30D17DC39A0408638B32CA52A0782945D46521F80FC079F3`.
+The output image raw SHA-256 is
+`ABCD26EF4937EC5EB5AE0196BA42412E55E2BE844A5C90E91C3B1D4D7EF28636`.
+These are proposed local expected pins over the explicitly described bytes.
+The CPU/sample owner and independent semantic qualifier must approve the input,
+source provenance, expected effects and reference state before independent
+acceptance. The tested synthetic trace on earlier `f47ed43f` remains limited to
+its recorded inputs and does not establish a v22 result.
+
+Conditional on one outstanding memory request, no stalls, L=1, II=3, read
+transfer latency 2, write commit latency 0 and one-cycle address/PC units,
+the separate schedule expectation is issues 0/3/6/9 and retirement cycle 11.
+Target/Memory and Architecture must approve the actual timing and FU inputs.
+The `FG-05/06 v22` and `fg03-step-frozen-boundary-20261228-02` requests in
+`TEST_TODO.md` are NotRun. A refusal observation must retain the failing stage
+and available attempt/input identity, with no retirement reported for a rejected
+Step. Do not infer a runtime no-effect result solely from source checks.
+
+Next open pool remains P0 SEM1/SEM2 retirement integration. Core
+Semantic/ProcessOp and FG-04 own the frozen boundary and effect join. CPU/sample
+and the independent qualifier own the approved oracle. Target/Memory and
+Scheduling own timing, FU and port contracts. The nearest checkable result is
+the test-owner v22/frozen-boundary comparison using exact working-tree source,
+image and attempt pins after those inputs are joined. [Queue](../../TEST_TODO.md)
+
+## v23 independent oracle reconciliation · 28 December
+
+Core HEAD `3ad85bd6e527bfedd4b82b40ed6efbb0786c2c24` with local candidate
+edits. The local `PinnedStepSchedule.cs` raw SHA-256 at this review is
+`D60FE1F4C2E1FFDB0431FA3E480C2AA6B06ADF333875A32536693C9A6DFB59D9`.
+The FG-05/06 v23 handoff reports a structural mapping check from the same
+executable boundary to the schedule aliases, including low/high reads, store,
+PC selector, byte extensions, shift-by-eight, OR and truncation. Canonical
+boundary bytes are bound into the candidate intent. FG-05's separate
+`MapSharedAddress` reader has its own integration status. The v23 structural
+check does not establish independent target timing approval, complete type
+coverage, runtime equivalence or an independent semantic verdict.
+
+The five Actual8080 working-file hashes in the source pin table were re-read
+for this review and still match. Their provenance is the local Studio sample,
+including raw line endings, at the checkout state. CPU/sample owner must approve
+the exact source and input image for this attempt. Independent semantic qualifier
+must approve the expected ordered effects and architectural retirement. The
+zero-filled image and its input/output SHA values remain the reproducible
+proposed reference described above, with fetch `0100:32`, operand reads
+`0101:10`, `0102:20`, store `2010:5A`, `PC=0103`, A unchanged and return 13.
+The conditional HB L=1 schedule and retirement cycle 11 depend on independently
+approved target and FU profiles, separate from CPU source semantics.
+
+The latest queue still records the v23 mutation request, v22 check and frozen
+Step boundary request as NotRun. The earlier `fg05-06-sem-current-test-20261227-02`
+synthetic pass applies to its recorded `f47ed43f` slice and does not establish
+v23 acceptance. `FG-05-SHARED-ADDRESS-20261228-03` is separately NotRun. No
+new test or HB transfer observation was found in the reviewed queue.
+
+Next open pool is P0 SEM1/SEM2 retirement integration. Core Semantic,
+ProcessOp, FG-04 and Scheduling own the single-boundary provenance and verified
+BIR-to-schedule join. CPU/sample and independent qualifier own oracle approval;
+Target/Memory and Architecture own timing, port and aggregate FU approval.
+The closest checkable result is the queued v23 mutation and frozen-boundary
+comparison on exact source, image, intent and attempt pins, with a recorded
+trace and refusal result.

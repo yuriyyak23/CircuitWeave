@@ -156,8 +156,18 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 m.InputVersion != 0) || store.OutputVersion != 1 ||
             fetch.IndexValueId != state.Reads[0].Value || fetch.Order != 1 ||
             low.Order <= 2 || high.Order <= low.Order || store.Order <= high.Order ||
+            fetch.GuardValueId is not null || low.GuardValueId is not null ||
+            high.GuardValueId is not null || store.GuardValueId is not null ||
             state.Write.Incoming.Single().EffectOrder <= store.Order)
             throw new InvalidDataException("Invalid ordered ProcessOp memory boundary.");
+
+        if (block.Instructions.SingleOrDefault(i => i.Result == "step.sta") is not
+                { Opcode: BehavioralOpcode.Constant, ConstantBits: var expected, Type.Width: 8, Type.IsSigned: false } ||
+            expected != 0x32 ||
+            block.Instructions.SingleOrDefault(i => i.Result == "step.accept") is not
+                { Opcode: BehavioralOpcode.Equal, EffectOrder: 2, Type.IsBoolean: true,
+                  Operands: [var opcodeValue, "step.sta"] } || opcodeValue != fetch.ResultValueId)
+            throw new InvalidDataException("ProcessOp requires the exact opcode fetch and 0x32 guard.");
 
         var types = block.Instructions.ToDictionary(i => i.Result, i => i.Type);
         var values = new Dictionary<string, ulong>();

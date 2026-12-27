@@ -1,5 +1,7 @@
 using System.Collections.Immutable;
 using CircuitWeave.Bindings;
+using CircuitWeave.Frontend.Roslyn.Behavioral;
+using Microsoft.CodeAnalysis;
 
 namespace CircuitWeave.Frontend.Roslyn;
 
@@ -31,18 +33,36 @@ public sealed partial class BoundedRoslynHardwareFrontend
             ArgumentNullException.ThrowIfNull(stepSource);
             ArgumentNullException.ThrowIfNull(processOpSource);
             ArgumentNullException.ThrowIfNull(staSource);
-            // Fetch and STA must observe the same pre-instruction bytes, including self-overwriting STA.
             byte[] image = memory.ToArray();
-            var effects = InspectStepMemoryBir(stepSource, processOpSource, staSource, programCounter, image, token);
-            if (!TryEvaluateProcessOp(processOpSource, staSource, programCounter, accumulator, image,
-                    out var nextPc, out var cycles, out var nextMemory, out var reads, out var write,
-                    out refusal, token))
-                return false;
+            var owner = inputs.CompileSourceNodes(token).SingleOrDefault(node =>
+                node.Compilation.AssemblyName == stepSource.Assembly && node.PinnedTrees.ContainsKey(stepSource.Path));
+            if (owner is null || owner.Compilation.GetDiagnostics(token).Any(d => d.Severity == DiagnosticSeverity.Error))
+                throw new InvalidDataException("Step requires one compilable pinned owner.");
+            var resolver = new RoslynHardwareSymbolResolver();
+            IMethodSymbol Resolve(HardwareBindingSource source)
+            {
+                if (source.Repository != stepSource.Repository || source.Commit != stepSource.Commit ||
+                    source.Assembly != stepSource.Assembly || !owner.PinnedTrees.ContainsKey(source.Path))
+                    throw new InvalidDataException("Step, ProcessOp and STA must share one pinned compilation and revision.");
+                return resolver.ResolveExactMethod(owner.Compilation, source);
+            }
 
-            if (write is not { } store || reads.Length != 3 || nextMemory.Length != image.Length)
+            var step = Resolve(stepSource);
+            var process = Resolve(processOpSource);
+            var sta = Resolve(staSource);
+            StepSourceBinding.Bind(owner.Compilation, step, process, sta, token);
+            var pins = inputs.SourcePins();
+            var field = process.Parameters[0].Type.GetMembers("_bytes").OfType<IFieldSymbol>().Single();
+            string path = field.DeclaringSyntaxReferences.Single().SyntaxTree.FilePath.Replace('\\', '/');
+            if (field.GetDocumentationCommentId() is not { } fieldId || !pins.TryGetValue(path, out var pin))
+                throw new InvalidDataException("Memory backing requires a pinned field declaration.");
+            var boundary = BuildPinnedProcessOp(owner.Compilation, process, sta, pins, image, token);
+            var effects = ProjectStepMemoryBir(boundary, $"{fieldId}@{pin.ToLowerInvariant()}", programCounter, image);
+            var result = BehavioralStateSnapshotTransitionInterpreter.EvaluateProcessOp(boundary, programCounter, accumulator);
+            if (result.Reads.Length != 3 || result.NextMemory.Length != image.Length)
                 throw new InvalidDataException("Incomplete ProcessOp retirement.");
             token.ThrowIfCancellationRequested();
-            retirement = new(nextPc, cycles, nextMemory, reads, store, effects);
+            retirement = new(result.NextPc, result.Cycles, result.NextMemory, result.Reads, result.Write, effects);
             refusal = null;
             return true;
         }

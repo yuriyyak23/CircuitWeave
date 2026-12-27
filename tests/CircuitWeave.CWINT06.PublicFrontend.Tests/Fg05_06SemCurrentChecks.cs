@@ -118,7 +118,98 @@ internal static class Fg05_06SemCurrentChecks
             Require(staInput.Resources.Accepted && staInput.Resources.TimingBindings.Any(binding =>
                     binding.Signature == "Add:ushort(ushort,ushort)" && binding.RequiredResourceId is not null),
                 $"{variant.Item1} catalog did not bind the STA PC update");
+            Require(staInput.AddressMapping == new Cpu8080P0AddressMapping(
+                    "read_lo", "read_hi", "lo_i32", "hi_i32", "hi_shift", "word_i32", "word_u16"),
+                $"{variant.Item1} address mapping does not match expected SSA identities: {staInput.AddressMapping}");
+            Require(staInput.Effects.Select(effect => effect.OperationId).SequenceEqual(
+                    ["sta.read-low", "sta.read-high", "sta.write-accumulator"]) &&
+                staInput.Effects.Select(effect => effect.InputVersion).Distinct(StringComparer.Ordinal).Count() == 1 &&
+                staInput.Effects.All(effect => effect.InputVersion == "mem_v0") &&
+                staInput.Effects.Single(effect => effect.OperationId == "sta.write-accumulator").OutputVersion == "mem_v1",
+                $"{variant.Item1} address mapping does not preserve ordered memory versions");
         }
+        string utilsText = PinnedRoslynCandidateInputs.DecodeUtf8Source(
+            sourceRows.Single(row => row.name == "Utils.cs").bytes);
+        byte[] alteredUtils = System.Text.Encoding.UTF8.GetBytes(utilsText.Replace("hi << 8", "hi << 7", StringComparison.Ordinal));
+        var alteredRows = sourceRows.Select(row => row.name == "Utils.cs"
+            ? (row.name, alteredUtils, Sha(alteredUtils)) : row).ToArray();
+        var alteredInputs = new PinnedRoslynCandidateInputs("Cpu.cs", "emu8080.Core", alteredRows, references,
+            configuration: "ExplicitFilesOnly", languageVersion: "15.0", outputType: "Library");
+        var alteredSta = alteredInputs.DescribeSource("urn:circuitweave:actual8080-local-test", commit,
+            "emu8080.Core.Ops", "STA", ["emu8080.Core.Memory", "emu8080.Core.Cpu"], "System.Int32");
+        bool mappingRefused = false;
+        try
+        {
+            _ = new BoundedRoslynHardwareFrontend(alteredInputs).InspectStaScheduleInput(
+                alteredSta, image, "dedicated", Cpu8080P0FunctionalUnitCatalog.Dedicated.Units
+                    .ToImmutableDictionary(unit => unit.ResourceId,
+                        _ => new Cpu8080P0ResourceTiming(1, 50, 1, 1, 1), StringComparer.Ordinal));
+        }
+        catch (InvalidDataException) { mappingRefused = true; }
+        Require(mappingRefused, "altered STA shift constant was accepted by address mapping");
+
+        var target = Cpu8080P0FunctionalUnitCatalog.Dedicated.Units.ToImmutableDictionary(unit => unit.ResourceId,
+            _ => new Cpu8080P0ResourceTiming(1, 50, 1, 1, 1), StringComparer.Ordinal);
+        var inspected = frontend.InspectStaScheduleInput(sta, image, "dedicated", target);
+        var memoryProfile = new ScheduleMemoryPortConstraint("memory", 1, 1, 1, 0, true);
+        ScheduleOperationProfile addressProfile = new("sta.form-address", 1, 50, true, "address", 1);
+        ScheduleOperationProfile pcProfile = inspected.GetSerialNextPcProfile();
+        ImmutableArray<ScheduleResourceCapacity> units = [.. inspected.Resources.Resources.Select(resource =>
+            new ScheduleResourceCapacity(resource.Id, resource.Capacity, resource.IssueIntervalCycles)),
+            new("address", 1, 1)];
+        Guid attemptId = Guid.NewGuid();
+        var integrated = frontend.EvaluateStepScheduleCandidate(attemptId, step, process, sta,
+            0x0100, 0x5a, image, false, false, false, 0, memoryProfile, 3, 0,
+            "8080-step", 1000, 50, addressProfile, pcProfile, units);
+        Require(integrated.AttemptId == attemptId && integrated.Retirement.NextPc == 0x0103 &&
+            integrated.Retirement.Cycles == 13 && integrated.Retirement.MemoryEffects.Effects.SequenceEqual(
+                current.MemoryEffects.Effects) && integrated.Retirement.Reads.SequenceEqual(current.Reads) &&
+            integrated.Retirement.Write == current.Write &&
+            integrated.Schedule.Calendar.Where(entry => entry.ResourceId == "memory")
+                .Select(entry => entry.IssueCycle).SequenceEqual([0, 3, 6, 9]) &&
+            integrated.Schedule.RetirementCycle == 11,
+            "shared-boundary Step candidate differs from the direct candidate or serial schedule");
+        var wrongIntent = new ScheduleBirIntent("M:Changed.Step()", new string('a', 64),
+            new string('b', 64), new string('c', 64));
+        Require(!integrated.Schedule.CheckMemoryCalendar(wrongIntent, memoryProfile, 3, 0, 2).Feasible,
+            "certificate accepted an independent intent for another Step symbol");
+        var retry = frontend.EvaluateStepScheduleCandidate(Guid.NewGuid(), step, process, sta,
+            0x0100, 0x5a, image, false, false, false, 0, memoryProfile, 3, 0,
+            "8080-step", 1000, 50, addressProfile, pcProfile, units);
+        Require(retry.AttemptId != integrated.AttemptId &&
+            retry.Schedule.Certificate.ProblemDigest != integrated.Schedule.Certificate.ProblemDigest,
+            "a changed attempt ID reused the previous schedule certificate");
+        var changedAccumulator = frontend.EvaluateStepScheduleCandidate(Guid.NewGuid(), step, process, sta,
+            0x0100, 0x5b, image, false, false, false, 0, memoryProfile, 3, 0,
+            "8080-step", 1000, 50, addressProfile, pcProfile, units);
+        byte[] changedImage = image.ToArray(); changedImage[0x3000] = 0x7f;
+        var changedSnapshot = frontend.EvaluateStepScheduleCandidate(Guid.NewGuid(), step, process, sta,
+            0x0100, 0x5a, changedImage, false, false, false, 0, memoryProfile, 3, 0,
+            "8080-step", 1000, 50, addressProfile, pcProfile, units);
+        byte[] movedPcImage = new byte[65_536]; movedPcImage[0x0200] = 0x32;
+        movedPcImage[0x0201] = 0x10; movedPcImage[0x0202] = 0x20;
+        var changedPc = frontend.EvaluateStepScheduleCandidate(Guid.NewGuid(), step, process, sta,
+            0x0200, 0x5a, movedPcImage, false, false, false, 0, memoryProfile, 3, 0,
+            "8080-step", 1000, 50, addressProfile, pcProfile, units);
+        Require(new[] { changedAccumulator.Schedule.Certificate.ProblemDigest,
+                changedSnapshot.Schedule.Certificate.ProblemDigest, changedPc.Schedule.Certificate.ProblemDigest }
+                .All(digest => digest != integrated.Schedule.Certificate.ProblemDigest),
+            "changed A, frozen image or PC reused the original schedule digest");
+        Require(!integrated.Schedule.CheckMemoryCalendar(integrated.Schedule.Problem.BirIntent,
+                new ScheduleMemoryPortConstraint("memory", 2, 1, 1, 0, true), 3, 0, 2).Feasible &&
+            !integrated.Schedule.CheckMemoryCalendar(integrated.Schedule.Problem.BirIntent,
+                memoryProfile, 3, 1, 2).Feasible,
+            "schedule accepted changed memory-port capacity or nonzero wait allowance");
+        byte[] badOpcode = image.ToArray(); badOpcode[0x0100] = 0;
+        bool badOpcodeRefused = false;
+        try
+        {
+            _ = frontend.EvaluateStepScheduleCandidate(Guid.NewGuid(), step, process, sta,
+                0x0100, 0x5a, badOpcode, false, false, false, 0, memoryProfile, 3, 0,
+                "8080-step", 1000, 50, addressProfile, pcProfile, units);
+        }
+        catch (InvalidDataException) { badOpcodeRefused = true; }
+        Require(badOpcodeRefused, "shared-boundary candidate accepted a non-STA opcode");
         Console.WriteLine("FG05/06 SEM1/SEM2 current checks PASS (local candidate behavior; no independent approval/receipt).");
         return Task.CompletedTask;
     }

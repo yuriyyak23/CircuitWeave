@@ -58,24 +58,40 @@ public sealed partial class BoundedRoslynHardwareFrontend
 
         var boundary = BuildPinnedProcessOp(owner.Compilation, process, sta, pins, image, token);
         var effects = ProjectStepMemoryBir(boundary, $"{fieldId}@{fieldPin.ToLowerInvariant()}", programCounter, image);
+        var mapping = MapSharedAddress(boundary, token);
+        if (boundary.MemoryOperations is not [BehavioralMemoryReadOperation fetch, _, _, _] ||
+            fetch.ResultValueId != "step.opcode" ||
+            mapping.Mapping.LowRead != "read_lo" || mapping.Mapping.HighRead != "read_hi" ||
+            mapping.Mapping.Truncation != "word_u16" ||
+            boundary.StateCommits.Single().Write.Incoming.Single().Value != "sta.next")
+            throw new InvalidDataException("Step BIR does not match the serial schedule operation mapping.");
         var execution = BehavioralStateSnapshotTransitionInterpreter.EvaluateProcessOp(boundary, programCounter, accumulator);
         if (execution.Cycles != StepStaScheduleV1.ExpectedRetirementCycle)
             throw new InvalidDataException("The executed BIR must retire the STA instruction.");
 
         byte[] bir = MemoryBoundaryCheckpointCodec.Encode(boundary, token);
+        string birSha = Convert.ToHexStringLower(SHA256.HashData(bir));
+        if (!string.Equals(birSha, mapping.BirSha256, StringComparison.Ordinal))
+            throw new InvalidDataException("Shared address mapping does not match the executed BIR.");
+        byte[] mappingBytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(mapping.Mapping);
         Span<byte> attemptInputs = stackalloc byte[19];
         attemptId.TryWriteBytes(attemptInputs[..16]);
         BinaryPrimitives.WriteUInt16LittleEndian(attemptInputs[16..18], programCounter);
         attemptInputs[18] = accumulator;
         using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        digest.AppendData("cw.step-schedule-attempt/v1"u8);
+        digest.AppendData("cw.step-schedule-attempt/v2"u8);
         digest.AppendData(attemptInputs);
         digest.AppendData(Convert.FromHexString(step.SourceDigest));
         digest.AppendData(bir);
+        digest.AppendData(SHA256.HashData(mappingBytes));
         var intent = new ScheduleBirIntent(step.Method.GetDocumentationCommentId()!, step.SymbolDigest,
-            Convert.ToHexStringLower(SHA256.HashData(bir)), Convert.ToHexStringLower(digest.GetHashAndReset()));
+            birSha, Convert.ToHexStringLower(digest.GetHashAndReset()));
         var schedule = StepStaScheduleV1.CreateSerial(intent, memoryTiming, issueIntervalCycles, maximumWaitCycles,
             clockDomain, periodPicoseconds, memoryDelayPicoseconds, address, nextPc, units);
+        ScheduleCertificateCheck calendarCheck = schedule.CheckMemoryCalendar(intent, memoryTiming,
+            issueIntervalCycles, maximumWaitCycles, checked(memoryTiming.ReadLatencyCycles + 1));
+        if (!calendarCheck.Feasible)
+            throw new InvalidDataException(calendarCheck.Refusal ?? "The serial memory calendar was refused.");
         token.ThrowIfCancellationRequested();
         return new(attemptId, new(execution.NextPc, execution.Cycles, execution.NextMemory, execution.Reads,
             execution.Write, effects), schedule);

@@ -17,6 +17,8 @@ public sealed record Cpu8080P0StaEffect(string OperationId, string BlockId, int 
 public sealed record Cpu8080P0AddressMapping(string LowRead, string HighRead,
     string LowExtension, string HighExtension, string Shift, string Or, string Truncation);
 
+internal sealed record Cpu8080P0SharedAddressMapping(string BirSha256, Cpu8080P0AddressMapping Mapping);
+
 /// <summary>STA diagnostic graph keyed by local SSA values, with memory events in the same order domain.</summary>
 public sealed record Cpu8080P0StaScheduleInput(string SemanticDigest, string ImageSha256,
     ImmutableArray<(int Order, BehavioralScheduleOperationV1 Operation)> Operations,
@@ -46,6 +48,70 @@ public sealed record Cpu8080P0StaScheduleInput(string SemanticDigest, string Ima
 
 public sealed partial class BoundedRoslynHardwareFrontend
 {
+    // The producer must supply the very boundary used for execution and scheduling.
+    internal static Cpu8080P0SharedAddressMapping MapSharedAddress(
+        BehavioralFunctionBoundary boundary, CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(boundary);
+        token.ThrowIfCancellationRequested();
+        if (boundary.Body.Blocks.Count != 1 ||
+            boundary.MemoryOperations is not [BehavioralMemoryReadOperation fetch,
+                BehavioralMemoryReadOperation low, BehavioralMemoryReadOperation high,
+                BehavioralMemoryWriteOperation write])
+            throw new InvalidDataException("Shared BIR must contain fetch, two reads and one store.");
+        var block = boundary.Body.Blocks[0];
+        var region = boundary.MemoryTargets.Single();
+        if (block.Id != boundary.Body.EntryBlock ||
+            region.Id != region.BackingRegionId || region.ElementCount != 65_536 ||
+            region.ElementType != new BehavioralScalarType("byte", 8, false, false) ||
+            region.CurrentVersion != 0 ||
+            fetch.TargetId != region.Id || low.TargetId != region.Id || high.TargetId != region.Id ||
+            write.TargetId != region.Id || fetch.InputVersion != 0 || low.InputVersion != 0 ||
+            high.InputVersion != 0 || write.InputVersion != 0 || write.OutputVersion != 1 ||
+            fetch.BlockId != block.Id || low.BlockId != block.Id || high.BlockId != block.Id ||
+            write.BlockId != block.Id || string.IsNullOrWhiteSpace(fetch.ResultValueId) ||
+            string.IsNullOrWhiteSpace(low.ResultValueId) || string.IsNullOrWhiteSpace(high.ResultValueId) ||
+            new[] { fetch.ResultValueId, low.ResultValueId, high.ResultValueId }.Distinct(StringComparer.Ordinal).Count() != 3 ||
+            fetch.Order >= low.Order || low.Order >= high.Order || high.Order >= write.Order)
+            throw new InvalidDataException("Shared BIR memory identity, versions or ordering are unsupported.");
+        var nodes = block.Instructions.ToDictionary(i => i.Result, StringComparer.Ordinal);
+        if (nodes.ContainsKey(fetch.ResultValueId) || nodes.ContainsKey(low.ResultValueId) ||
+            nodes.ContainsKey(high.ResultValueId) ||
+            boundary.MemoryVersionIdentities.Count(v => v.TargetId == region.Id && v.Version == 0 &&
+                v.SourceVersionId == "mem_v0") != 1 ||
+            boundary.MemoryVersionIdentities.Count(v => v.TargetId == region.Id && v.Version == 1 &&
+                v.SourceVersionId == "mem_v1") != 1)
+            throw new InvalidDataException("Shared BIR SSA identities or memory version identities are invalid.");
+        var int32 = new BehavioralScalarType("int", 32, true, false);
+        var uint16 = new BehavioralScalarType("ushort", 16, false, false);
+        void Check(string id, BehavioralOpcode opcode, BehavioralScalarType type,
+            BehavioralConversionKind? conversion, params string[] operands)
+        {
+            if (!nodes.TryGetValue(id, out var node) || node.Opcode != opcode || node.Type != type ||
+                node.ConversionKind != conversion || !node.Operands.SequenceEqual(operands))
+                throw new InvalidDataException("Shared BIR address computation is unsupported.");
+        }
+        Check("hi_i32", BehavioralOpcode.Convert, int32, BehavioralConversionKind.ZeroExtend, high.ResultValueId);
+        Check("lo_i32", BehavioralOpcode.Convert, int32, BehavioralConversionKind.ZeroExtend, low.ResultValueId);
+        Check("hi_shift", BehavioralOpcode.ShiftLeft, int32, null, "hi_i32", "shift_8");
+        Check("word_i32", BehavioralOpcode.BitwiseOr, int32, null, "hi_shift", "lo_i32");
+        Check(write.IndexValueId, BehavioralOpcode.Convert, uint16, BehavioralConversionKind.Truncate, "word_i32");
+        Check("shift_8", BehavioralOpcode.Constant, int32, null);
+        if (nodes["shift_8"].ConstantBits != 8)
+            throw new InvalidDataException("Shared BIR shift constant must be eight.");
+        if (nodes["hi_i32"].EffectOrder is not int hiOrder || hiOrder <= high.Order ||
+            nodes["lo_i32"].EffectOrder is not int loOrder || loOrder <= low.Order ||
+            nodes["hi_shift"].EffectOrder is not int shiftOrder || shiftOrder <= hiOrder ||
+            nodes["word_i32"].EffectOrder is not int orOrder || orOrder <= shiftOrder || orOrder <= loOrder ||
+            nodes[write.IndexValueId].EffectOrder is not int truncateOrder ||
+            truncateOrder <= orOrder || truncateOrder >= write.Order)
+            throw new InvalidDataException("Shared BIR address computation order is unsupported.");
+        byte[] bytes = MemoryBoundaryCheckpointCodec.Encode(boundary, token);
+        return new(Convert.ToHexStringLower(SHA256.HashData(bytes)),
+            new(low.ResultValueId, high.ResultValueId, "lo_i32", "hi_i32", "hi_shift",
+                "word_i32", write.IndexValueId));
+    }
+
     /// <summary>Inspect the pinned STA body before opcode fetch composition.</summary>
     public Cpu8080P0StaScheduleInput InspectStaScheduleInput(HardwareBindingSource source,
         ReadOnlyMemory<byte> memory, string variant, ImmutableDictionary<string, Cpu8080P0ResourceTiming> target,
@@ -121,6 +187,22 @@ public sealed partial class BoundedRoslynHardwareFrontend
         var shiftAmount = Node("shift_8", BehavioralOpcode.Constant, null);
         if (shiftAmount.ConstantBits != 8 || shiftAmount.Type.ClrType != "int")
             throw new InvalidDataException("STA address shift amount is not the pinned Int32 constant eight.");
+        var int32 = new BehavioralScalarType("int", 32, true, false);
+        var uint16 = new BehavioralScalarType("ushort", 16, false, false);
+        var byteType = new BehavioralScalarType("byte", 8, false, false);
+        if (types["read_lo"] != byteType || types["read_hi"] != byteType ||
+            types["lo_i32"] != int32 || types["hi_i32"] != int32 ||
+            types["hi_shift"] != int32 || types["word_i32"] != int32 ||
+            types[storeEffect.IndexValueId] != uint16 || shiftAmount.Type != int32)
+            throw new InvalidDataException("STA address assembly has unsupported widths or signedness.");
+        if (boundary.MemoryOperations is not [BehavioralMemoryReadOperation low,
+                BehavioralMemoryReadOperation high, BehavioralMemoryWriteOperation finalWrite] ||
+            low.ResultValueId != "read_lo" || high.ResultValueId != "read_hi" ||
+            finalWrite.IndexValueId != storeEffect.IndexValueId ||
+            low.TargetId != high.TargetId || low.TargetId != finalWrite.TargetId ||
+            low.InputVersion != high.InputVersion || low.InputVersion != finalWrite.InputVersion ||
+            low.Order >= high.Order || high.Order >= finalWrite.Order)
+            throw new InvalidDataException("STA address assembly requires ordered reads and a store on one memory version.");
         var mapping = new Cpu8080P0AddressMapping("read_lo", "read_hi", "lo_i32", "hi_i32",
             "hi_shift", "word_i32", storeEffect.IndexValueId);
         return new(boundary.SemanticTextSha256, Convert.ToHexStringLower(SHA256.HashData(image)),
