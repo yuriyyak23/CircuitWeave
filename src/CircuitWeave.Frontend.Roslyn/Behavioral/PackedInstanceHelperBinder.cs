@@ -81,7 +81,8 @@ internal static class PackedInstanceHelperBinder
         if (receiver is null || method.IsStatic ||
             method.IsVirtual || method.IsOverride || method.IsAbstract || method.IsGenericMethod ||
             method.IsExtern || method.IsAsync || method.ReturnsByRef || method.ReturnsByRefReadonly ||
-            method.MethodKind is not (MethodKind.Ordinary or MethodKind.PropertySet) || !method.ReturnsVoid ||
+            method.MethodKind is not (MethodKind.Ordinary or MethodKind.PropertySet) ||
+            (!method.ReturnsVoid && RoslynBehavioralScalarBuilder.ScalarType(method.ReturnType) is null) ||
             (method.ContainingType.TypeKind != TypeKind.Struct &&
              method.ContainingType.TypeKind != TypeKind.Class) ||
             method.ContainingType.IsRefLikeType ||

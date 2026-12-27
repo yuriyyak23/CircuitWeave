@@ -47,6 +47,12 @@ internal static class TransactionMemoryVersions
 
         foreach (BehavioralMemoryRegionTarget target in boundary.MemoryTargets)
         {
+            if (string.IsNullOrWhiteSpace(target.Id) ||
+                string.IsNullOrWhiteSpace(target.BackingRegionId) ||
+                !StringComparer.Ordinal.Equals(target.Id, target.BackingRegionId) ||
+                target.ElementCount <= 0 || target.ElementOffset < 0 ||
+                target.CurrentVersion < 0)
+                throw new InvalidDataException("Transaction memory target lacks one canonical backing region.");
             string Source(int version) => identities.TryGetValue((target.Id, version), out string? identity) &&
                 !string.IsNullOrWhiteSpace(identity) ? identity :
                     throw new InvalidDataException("Transaction memory version lacks its source identity.");

@@ -1,0 +1,65 @@
+# P0 · Управление Cpu.Step и память процессора
+
+**Пакет:** FG-03 / GAP-03 и FG-04 / GAP-04. **Статус:** FG-04 имеет локальные срезы Core `ReadImmediate` и `Ops.STA` в BIR; BuildConfirmed только для Core Roslyn Release --no-restore, SDK 11.0.101, net11.0, 0 ошибок и 1024 предупреждения. Runtime и qualification NotRun.  
+**Источник:** `docs/roadmap/CW_FunctionalGAP.md`, аудит Core `64eca38a541f6b1f2e9ea0c30eacc3da583309a4`; проверено по этому Core HEAD на 2026-12-27. GAP ID относятся к аудиту, не к RepairPlan.
+
+## FG-03 · GAP-03 — CFG, runtime control и sequencer
+
+| Поле | План |
+|---|---|
+| Источник и ревизия | GAP-03; C01–C14, преимущественно C03–C13; C15 explicitly deferred as arbitrary CLR exception handling; A01; FG-01/02; аудит Core HEAD `64eca38a541f6b1f2e9ea0c30eacc3da583309a4`. |
+| Владелец и приоритет | Core владеет C# control semantics, CFG/BIR и synthesis; Studio Integration/UIv2 показывает FSM, transitions, bounds и refusal. P0. |
+| Текущая → целевая поддержка | CFG/SSA и ограниченные FSM имеются, общий Cpu.Step lowering не доказан → clocked transition для bounded C# control subset. |
+| Зависимости и точные входы | FG-02 межпроцедурный BIR; entry/clock/reset; state inputs/outputs; predicates; bounded runtime loops; FG-04 memory handshake; termination/timing bounds и профиль. |
+| Ожидаемые результаты | State-transition/sequencer IR с точными control states, next-state logic, wait states, exits, reset, watchdog/bound diagnostics и source-to-state provenance; versioned Core capability/result для Studio. |
+| Инварианты | За такт принимается только protocol-valid действие; при not-ready состояние удерживается; branch использует текущее значение; side effect случается ровно при semantic event; reset снимает pending requests согласно контракту; loop bound доказывается либо превращается в явный watchdog/refusal. |
+| Ограничения и отказ | Bounded reducible CFG, конечные bounds, определённый reset и явные handshakes. C15 arbitrary CLR exception handling откладывается; неподдерживаемая fault boundary диагностируется. Неограниченная либо недоказуемая остановка не поддерживается. `break`, `continue`, ранний return принимаются при сохранении CFG/effect semantics. Отказ называет source span и стабильную причину. |
+| Приёмка и evidence | В `docs/TEST_TODO.md` записать `NotRun`: конечный runtime loop; nested branch/loop; memory wait; reset во время ожидания; break/continue/return; watchdog timeout. Evidence `src/CircuitWeave.Orchestration/HardwareSchedulingStages.cs`, `src/CircuitWeave.Orchestration/ModuloScheduling.cs` подтверждает downstream mechanisms. Studio handoff указывает scalar zero-latency и отдельный bounded RAM root, не общую автоматику. |
+| Статус и блокер | Proposed / NotRun; зависит от FG-02 и FG-04. Без memory/latency model sequencer не может стать Integrated. |
+
+## FG-04 · GAP-04 — массивы и память от C# до BIR/HWIR
+
+### Частичный срез `Registers.ReadImmediate(Memory)` · FG-02/04
+
+`BoundedRoslynHardwareFrontend.TryEvaluateReadImmediate` разрешает exact pinned symbol `emu8080.Core.Registers.ReadImmediate(Memory)` и строит BIR через `ImmediateReadProjection`. BIR получает PC как `UInt16`, один immutable byte-region размером 65536 и результат `UInt16`. Для PC=`0100h` ожидаются два упорядоченных memory read events по `0101h` и `0102h`, затем результат `2010h` для байтов `10h 20h`. Вход — снимок `Memory._bytes`; trace выдаётся по двум реально исполненным BIR read operations.
+
+Расширение 65536 элементов ограничено `ProjectCore(..., immediate: true)` для единственного read-only региона и ровно двух безусловных reads. Обычная memory projection сохраняет лимит 4096. Это in-process Core slice. Оно не создаёт сохранённый RAM checkpoint и не подтверждает latency, handshake, stall, RTL или полный `Cpu.Step`. Root `Cpu.Step` пока не связан с этой точкой входа, а вход memory подаётся как снимок вызывающей стороны. Проверяемый вызов и отказные формы остаются `NotRun` в [очереди](../../TEST_TODO.md#cw-functional-gap-acceptance).
+
+Допуск проверяет полные синтаксические формы трёх методов и их символы, включая `Utils.GetValue(byte, byte)` (Utils.cs SHA-256 `E2BE4D216FF9A1F2243A4993509D668EE544ABAFB0844C4CEF8477032948FA13`). Изменённый порядок аргументов или другая реализация отклоняются. Срез STA использует этот BIR как часть одного перехода.
+
+**Точные входы:** исходный pinned `ReadImmediate(Memory)`, PC, ровно 65536 байт снимка и pinned `Memory.ReadAddress` implementation с двумя byte reads. **Инвариант:** read по `PC+1`, затем `PC+2` с C# `ushort` wrapping и результат `hi << 8 | lo`. **Отказ:** другая сигнатура/тело, неподходящая адресная арифметика, не два безусловных чтения, иной размер либо ширина image.
+
+### Составной срез `Ops.STA(Memory, Cpu)` · FG-02/04
+
+Добавлен локальный producer `TryEvaluateSta` и binder для pinned `Ops.STA`. Он соединяет BIR `ReadImmediate` с памятью и состоянием CPU, добавляет запись аккумулятора по вычисленному адресу, PC+3 и результат 13 T-states. Память и два регистра подаются как pre-instruction snapshot. Изменения собираются только после принятого полного BIR перехода. Ожидается при PC=`0100h`, A=`5Ah`, bytes `10h 20h` по `0101h/0102h`: два чтения по порядку, запись `5Ah` в `2010h`, PC=`0103h`, результат 13.
+
+Этот вызов не включает fetch opcode в `Cpu.Step`, interrupt queue, dynamic dispatch, hardware scheduling или RTL. Текущий результат не имеет runtime evidence; acceptance остаётся `NotRun`. BuildConfirmed относится к сборке Roslyn, указанной в начале фазы. Точные закреплённые method bodies, включая setter индексатора памяти, обязательны. При отказе PC сохраняет входное значение, выходной образ и трасса пусты, запись отсутствует. При успехе оба чтения используют версию памяти 0, запись создаёт версию 1, затем фиксируется PC. Снимок вызывающей стороны не изменяется.
+
+
+
+| Поле | План |
+|---|---|
+| Срез | Вход `HardwareBindingSource` для `Ops.STA(Memory,Cpu)`, PC, A и ровно 65536 байт снимка. Ожидаются два read, один write, PC+3, cycles=13. Это subset-only boundary без opcode fetch. |
+| Источники и ревизия | GAP-04; M01–M18. P0 subset начинается с M01/M04/M05/M10/M11/M15/M16. M02 многомерный flat layout с проверкой размеров, M03 finite jagged subarrays, M07 struct array layout/stride/value-copy — отложенные расширения после CPU baseline. M08/M09/M12/M13/M14/M17/M18 требуют расширения/отдельного профиля; O07 массива объектов/структур связан с memory layout, не только структурным node. Audit Core HEAD выше. |
+| Владелец и приоритет | Core владеет behavioral memory semantics, Memory SSA, allocation и export contracts. HWBridge захватывает реальные входы/context. Studio предоставляет binding, diagnostics, visualization. P0. |
+| Текущая → целевая поддержка | Bounded RAM и Memory SSA доступны в специализированных путях, unknown alias отклоняется → bounded array lowering для Cpu.Step с latency и явной physical strategy. |
+| Точные входы | FG-01/02 identity и effects; array shape/element type/width; compile-time bounds; access CFG; alias facts; read/write ordering; target resource/port/latency limits; external memory range/handshake config. |
+| Результаты | Typed memory operations in BIR, region/view/access graph, Memory SSA/phi, allocation plan, RAM/register/external-mapped strategy, port-conflict/arbitration plan, cycle latency contract и diagnostics. M15 CPU profile — простой внешний request/response bus для 16-bit address space: address, read/write, write data, byte enable, ready/valid, read data, reset и optional wait-state. Это простая плата/SoC memory port для 8080, а не утверждение о полном DRAM interface. Полная AXI4 не является входом CPU P0. |
+| Семантические и интерфейсные инварианты | Bounds до адресной реализации; byte/word order и wrapping определены профилем; запрос держит address/data/control до handshake; read завершается лишь после accepted response; stall не дублирует effect; выбранная strategy соблюдает port count/latency; MayAlias упорядочивается консервативно; Unknown alias отказывает; reset/cancel не маскируют незавершённый effect. |
+| Ограничения и отказ | Начальная поверхность — bounded one-dimensional arrays и Cpu.Step memory interface. Multidimensional/jagged arrays, `Array.Copy`, automatic external placement, dual-port guarantee, automatic block/cyclic reshape и dynamic heap требуют отдельного профиля. Указанные аудитом RAM depths 64 для поддерживаемых SDK profiles и 16 в CLI/publication — не глобальный предел аппаратуры. Полный DRAM controller, AXI/DMA и arbitrarily shared memory не требуются 8080. Отсутствие capacity/timing данных оставляет architecture unavailable. |
+| Приёмка и evidence | `TEST_TODO.md`, `NotRun`: bounds/address wrap; aliases across views; conditional write plus join; one/two-port conflict; memory wait; ровно один write при stalls; reset/refusal; BIR-HWIR lineage/timing. Точечные файлы: `src/CircuitWeave.HWIR/MemoryRegionAnalysis.cs`, `src/CircuitWeave.Frontend.Abstractions/HardwareMemoryBir.cs`, `src/CircuitWeave.Frontend.Abstractions/RamAllocationPlan.cs`, `src/CircuitWeave.Frontend.Roslyn/Behavioral/RamAllocationPlanner.cs`, `src/CircuitWeave.Frontend.Abstractions/IRamTransactionState.cs`. Их наличие подтверждает компоненты и профиль, не общий C# lowering. |
+| Статус и блокер | Proposed / NotRun. Требует FG-01/02 и target latency/port declaration. Target owner должен предоставить измеримые limits; неизвестные значения не заменять нулями. |
+
+**Проверка чисел из §3 аудита.** В циклическом профиле `RamAllocationPlan` требует размер банка — степень двойки от 2 до 64 элементов, с отдельным `MaximumPublishedBankElements = 16`. В другой ветви материализатора и в разборе одиночного initial image допускается степень двойки до 4096 байт при дополнительных ограничениях на форму метода и адресацию. Поэтому для конкретного входа фиксировать путь метода, профиль и лимит публикации. Ни один из этих входных лимитов сам по себе не предоставляет 64 КиБ памяти исходного 8080. [RamAllocationPlan](../../../src/CircuitWeave.Frontend.Abstractions/RamAllocationPlan.cs) · [RoslynBoundedRamMaterializer](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBoundedRamMaterializer.cs) · [CLI RAM transition reader](../../../src/CircuitWeave.Cli/CSharpHlsRamTransitionV1.cs)
+
+## Межрепозиторные переходы
+
+Core Semantic/BIR producer → Core architecture/scheduling consumer: контракт Core, версия BIR/effect/memory закрепляет widths, alias, ordering и bounds. Core result producer → Studio Integration/UIv2 consumer: контракт Core, reader-first schema, diagnostics и absence показывается как unavailable/refused. HWBridge producer → Core capture reader: реальные input pins/context по действующей schema без семантических предположений. Статус `Integrated` требует проверенные ревизии, конфигурацию и границы проверки. Общие правила producer/consumer и handoff — в [реестре контрактов](00-capture-studio.md#contracts).
+
+RepairPlan зависимости: SEM1/SEM2 (independent oracle/stage gates), A1–A3 (lineage), V1–V3 (downstream variants/recovery/physical), H1–H3 (capture). ADR-0031 оставляет Standard/ExtendedLocal отдельным инженерным маршрутом. StrictIndependent требует применимые G1–G5, независимые expected pins, attempt correlation, signed receipts и scope-bound verdict. Planned acceptance scenarios in `TEST_TODO.md` remain `NotRun`. Сборка не подтверждает Integrated или CandidateOnly. Protected, remote, physical и COST имеют самостоятельные scopes.
+
+**Вход:** FG-01/02 semantic BIR с identity/calls/effects/alias; CPU target и memory latency contract. **Выход следующего этапа:** связать object receiver `Memory`/`Registers` с этим read pair в helper-call BIR, затем включить write `STA` и retirement. Нужны bounded memory handshake и independent CPU oracle. Runtime и whole-CPU qualification NotRun.
+
+### FG-03 implementation slice · bounded Cpu.Step source binding
+
+The new [`StepSourceBinding.cs`](/C:/Users/Yuriy/Desktop/CircuitWeave-main/src/CircuitWeave.Frontend.Roslyn/Behavioral/StepSourceBinding.cs) and [`PinnedStep.cs`](/C:/Users/Yuriy/Desktop/CircuitWeave-main/src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedStep.cs) files bind the exact sample `Cpu.Step(Memory)` to one `ProcessOp` call and a single normal-path `cycles` commit. The contract preserves source pins and digest identity. Interrupt delivery and the halted return are explicit refusals for this bounded normal-retirement slice. Opcode lowering and runtime evaluation are intentionally deferred until the FG-01 input is ready. The selective build is currently blocked by pre-existing syntax errors in `src/CircuitWeave.Verification/Scheduling/ScheduleProblemBuilder.cs`; runtime and qualification remain `NotRun`.

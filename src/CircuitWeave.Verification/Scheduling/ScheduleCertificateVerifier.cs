@@ -25,6 +25,33 @@ public enum ScheduleDependenceKind
 /// <summary>Capacity counts interchangeable, explicitly indexed instances.</summary>
 public sealed record ScheduleResourceCapacity(string Id, int Capacity, int IssueIntervalCycles);
 
+/// <summary>Exact BIR identity carried into scheduling and certificate verification.</summary>
+public sealed record ScheduleBirIntent(string ExactSymbol, string SymbolDigest,
+    string TypedBodyDigest, string BehavioralDigest)
+{
+    public string ComputeDigest()
+    {
+        StringBuilder text = new();
+        Field(text, "symbol", ExactSymbol);
+        Field(text, "symbol-sha256", SymbolDigest);
+        Field(text, "body-sha256", TypedBodyDigest);
+        Field(text, "behavior-sha256", BehavioralDigest);
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString())));
+    }
+
+    private static void Field(StringBuilder target, string name, string value) =>
+        target.Append(name.Length).Append(':').Append(name)
+            .Append(value.Length).Append(':').Append(value).Append(';');
+}
+
+/// <summary>Explicit read/write port and response-latency contract for one memory resource.</summary>
+public sealed record ScheduleMemoryPortConstraint(string ResourceId, int ReadPorts,
+    int WritePorts, int ReadLatencyCycles, int WriteLatencyCycles, bool RequiresHandshake);
+
+/// <summary>One occupied interval in the verified resource calendar.</summary>
+public sealed record ScheduleResourceCalendarEntry(string OperationId, string ResourceId,
+    int ResourceInstance, int IssueCycle, int CompletionCycle, int OccupancyCycles);
+
 /// <summary>
 /// Immutable scheduling input. This model does not assert source semantics, memory legality,
 /// clock closure, or production admission.
@@ -34,6 +61,11 @@ public sealed record ScheduleProblemInput(string ClockDomain, long ClockPeriodPi
     ImmutableArray<ScheduleDependence> Dependences,
     ImmutableArray<ScheduleResourceCapacity> Resources)
 {
+    /// <summary>Exact semantic producer identity. Null is retained for legacy structural callers.</summary>
+    public ScheduleBirIntent? BirIntent { get; init; }
+    /// <summary>Explicit memory port and latency limits. Empty is retained for non-memory callers.</summary>
+    public ImmutableArray<ScheduleMemoryPortConstraint> MemoryPorts { get; init; }
+
     /// <summary>Computes the canonical problem digest.</summary>
     public string ComputeDigest() => ComputeDigest(default);
 
@@ -45,6 +77,19 @@ public sealed record ScheduleProblemInput(string ClockDomain, long ClockPeriodPi
         Field(text, "clock", ClockDomain);
         Field(text, "period-ps", ClockPeriodPicoseconds.ToString(CultureInfo.InvariantCulture));
         Field(text, "ii", InitiationInterval?.ToString(CultureInfo.InvariantCulture) ?? "none");
+        if (BirIntent is not null)
+        {
+            Field(text, "bir-intent", BirIntent.ComputeDigest());
+        }
+        foreach (ScheduleMemoryPortConstraint port in MemoryPorts.IsDefault ? [] : MemoryPorts)
+        {
+            Field(text, "memory-resource", port.ResourceId);
+            Field(text, "memory-read-ports", port.ReadPorts.ToString(CultureInfo.InvariantCulture));
+            Field(text, "memory-write-ports", port.WritePorts.ToString(CultureInfo.InvariantCulture));
+            Field(text, "memory-read-latency", port.ReadLatencyCycles.ToString(CultureInfo.InvariantCulture));
+            Field(text, "memory-write-latency", port.WriteLatencyCycles.ToString(CultureInfo.InvariantCulture));
+            Field(text, "memory-handshake", port.RequiresHandshake ? "1" : "0");
+        }
         foreach (ScheduleOperationProfile operation in Operations)
         {
             token.ThrowIfCancellationRequested();
@@ -86,7 +131,11 @@ public sealed record ScheduleAssignment(string OperationId, int StartCycle, stri
 
 /// <summary>Solver-independent proposed assignment bound to the exact problem digest.</summary>
 public sealed record ScheduleCertificate(string ProblemDigest,
-    ImmutableArray<ScheduleAssignment> Assignments);
+    ImmutableArray<ScheduleAssignment> Assignments)
+{
+    /// <summary>Digest of the exact BIR intent used to create the certificate.</summary>
+    public string? BirIntentDigest { get; init; }
+}
 
 public sealed record ScheduleCertificateCheck(bool Feasible, string? Refusal)
 {
@@ -182,6 +231,14 @@ public static class ScheduleCertificateVerifier
             return Refuse("Clock profile, II, or bounded immutable input collections are invalid.");
         if (certificate.Assignments.IsDefault || certificate.Assignments.Length > maxOperations)
             return Refuse("Certificate assignments are absent or exceed the bounded operation count.");
+        if (problem.BirIntent is not null)
+        {
+            if (!IntentValid(problem.BirIntent) ||
+                !DigestEquals(certificate.BirIntentDigest, problem.BirIntent.ComputeDigest()))
+                return Refuse("Certificate is not bound to the exact BIR intent.");
+        }
+        else if (certificate.BirIntentDigest is not null)
+            return Refuse("Certificate carries a BIR intent digest for a problem without BIR intent.");
 
         Dictionary<string, ScheduleOperationProfile> operations = new(StringComparer.Ordinal);
         foreach (ScheduleOperationProfile? operation in problem.Operations)
@@ -215,6 +272,8 @@ public static class ScheduleCertificateVerifier
                     backingPools is not null && !backingPools.Add((descriptor.Kind, descriptor.BackingId))) ||
                 !capacities.TryAdd(resource.Id, resource.Capacity))
                 return Refuse("Resource capacity/issue-interval model is invalid or unsupported.");
+        if (!MemoryPortsValid(problem, capacities, out string? memoryFailure))
+            return Refuse(memoryFailure!);
         }
         foreach (ScheduleOperationProfile operation in operations.Values)
             if (operation.RequiredResourceId is { } resourceId && !capacities.ContainsKey(resourceId))
@@ -313,6 +372,32 @@ public static class ScheduleCertificateVerifier
         return true;
     }
 
+    /// <summary>Returns the verified issue-to-completion calendar for every resource-bound operation.</summary>
+    public static IReadOnlyList<ScheduleResourceCalendarEntry> CreateResourceCalendar(
+        ScheduleProblemInput problem, ScheduleCertificate certificate, CancellationToken token = default)
+    {
+        ScheduleCertificateCheck check = Verify(problem, certificate, token);
+        if (!check.Feasible)
+            throw new InvalidDataException(check.Refusal ?? "Schedule certificate is infeasible.");
+
+        Dictionary<string, ScheduleOperationProfile> operations = problem.Operations
+            .ToDictionary(operation => operation.Id, StringComparer.Ordinal);
+        return certificate.Assignments
+            .Where(assignment => assignment.ResourceId is not null)
+            .OrderBy(assignment => assignment.StartCycle)
+            .ThenBy(assignment => assignment.ResourceId, StringComparer.Ordinal)
+            .ThenBy(assignment => assignment.ResourceInstance)
+            .Select(assignment =>
+            {
+                ScheduleOperationProfile operation = operations[assignment.OperationId];
+                return new ScheduleResourceCalendarEntry(assignment.OperationId, assignment.ResourceId!,
+                    assignment.ResourceInstance!.Value, assignment.StartCycle,
+                    checked(assignment.StartCycle + operation.ResultLatencyCycles!.Value),
+                    operation.ResourceOccupancyCycles);
+            })
+            .ToArray();
+    }
+
     private static bool SameCycleDelayFits(ScheduleProblemInput problem,
         IReadOnlyDictionary<string, ScheduleOperationProfile> operations,
         IReadOnlyDictionary<string, ScheduleAssignment> assignments, CancellationToken token,
@@ -409,6 +494,36 @@ public static class ScheduleCertificateVerifier
         refusal = "Zero-distance dependence graph contains an unsupported cycle.";
         return false;
     }
+
+    private static bool MemoryPortsValid(ScheduleProblemInput problem,
+        IReadOnlyDictionary<string, int> capacities, out string? refusal)
+    {
+        refusal = null;
+        if (problem.MemoryPorts.IsDefaultOrEmpty) return true;
+        HashSet<string> ids = new(StringComparer.Ordinal);
+        foreach (ScheduleMemoryPortConstraint? port in problem.MemoryPorts)
+        {
+            if (port is null || !Identity(port.ResourceId) || !ids.Add(port.ResourceId) ||
+                !capacities.ContainsKey(port.ResourceId) || port.ReadPorts < 1 || port.WritePorts < 1 ||
+                port.ReadLatencyCycles < 0 || port.WriteLatencyCycles < 0)
+            {
+                refusal = "Memory port constraints require unique resources, positive port counts, and known non-negative latency.";
+                return false;
+            }
+            if (capacities[port.ResourceId] < Math.Max(port.ReadPorts, port.WritePorts))
+            {
+                refusal = $"Memory resource '{port.ResourceId}' capacity is below its declared port count.";
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static bool IntentValid(ScheduleBirIntent intent) =>
+        !string.IsNullOrWhiteSpace(intent.ExactSymbol) && Sha256(intent.SymbolDigest) &&
+        Sha256(intent.TypedBodyDigest) && Sha256(intent.BehavioralDigest);
+
+    private static bool Sha256(string? value) => value is { Length: 64 } && value.All(Uri.IsHexDigit);
 
     private static bool Identity(string? value) => value is { Length: > 0 and <= 128 } &&
         value.All(character => char.IsAsciiLetterOrDigit(character) || character is '_' or '.' or ':' or '-');

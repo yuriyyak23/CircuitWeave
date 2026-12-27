@@ -64,8 +64,38 @@ public static class ScheduleProblemBuilder
             projection.ReturnValueIds.Any(id => !knownValues.Contains(id)))
             return ScheduleProblemBuildResult.Reject("Projected return value is not a declared input or operation result.");
 
-        return BuildStraightLinePure(clockDomain, clockPeriodPicoseconds,
+        ScheduleProblemBuildResult built = BuildStraightLinePure(clockDomain, clockPeriodPicoseconds,
             expectedOperations, projection.InputValueIds, timingBindings, resources);
+        return built;
+    }
+
+    /// <summary>Builds the same bounded graph with explicit memory port and latency constraints.</summary>
+    public static ScheduleProblemBuildResult BuildStraightLinePure(
+        BehavioralScheduleProjectionV1? projection,
+        string clockDomain,
+        long clockPeriodPicoseconds,
+        IReadOnlyList<ScheduleOperationTimingBinding>? timingBindings,
+        IReadOnlyList<ScheduleResourceCapacity>? resources,
+        IReadOnlyList<ScheduleMemoryPortConstraint>? memoryPorts)
+    {
+        ScheduleProblemBuildResult built = BuildStraightLinePure(projection, clockDomain,
+            clockPeriodPicoseconds, timingBindings, resources);
+        if (!built.Accepted)
+            return built;
+        if (memoryPorts is null)
+            return ScheduleProblemBuildResult.Reject("Memory port constraints must be explicit when supplied.");
+        ScheduleMemoryPortConstraint[] copied = memoryPorts.ToArray();
+        if (copied.Any(port => port is null))
+            return ScheduleProblemBuildResult.Reject("Memory port constraints cannot contain null rows.");
+        return built with
+        {
+            Problem = built.Problem! with
+            {
+                BirIntent = new ScheduleBirIntent(projection!.ExactSymbol, projection.SymbolDigest,
+                    projection.TypedBodyDigest, projection.BehavioralDigest),
+                MemoryPorts = copied.ToImmutableArray()
+            }
+        };
     }
 
     private static ScheduleProblemBuildResult BuildStraightLinePure(

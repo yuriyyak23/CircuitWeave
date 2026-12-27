@@ -189,6 +189,13 @@ public static class RoslynPackedStateProjection
                     if (++helperBudget[0] > 256)
                         return Refuse("Packed state helper call budget exceeded.");
                     IMethodSymbol helper = instanceCall.TargetMethod;
+                    // A non-readonly struct call on a readonly root mutates a defensive
+                    // copy. Never publish those writes as versions of the caller's fields.
+                    if (layout.StateType.IsValueType && helper.ContainingType.IsValueType && !helper.IsReadOnly &&
+                        (instanceRoot ? method.IsReadOnly : layout.StateParameter.RefKind is RefKind.In or RefKind.RefReadOnlyParameter))
+                        return Refuse($"Packed helper requires a writable receiver at {instanceCall.Syntax.GetLocation().GetLineSpan()}.");
+                    if (!helper.ReturnsVoid && !HasScalarDestination(instanceCall))
+                        return Refuse(UnsupportedResult(instanceCall));
                     SyntaxReference helperSite = helper.DeclaringSyntaxReferences[0];
                     SemanticModel helperModel = compilation.GetSemanticModel(helperSite.SyntaxTree);
                     if (helperSite.GetSyntax(cancellationToken) is not MethodDeclarationSyntax helperDeclaration ||
@@ -275,6 +282,8 @@ public static class RoslynPackedStateProjection
                         return Refuse("The state helper requires one exact ref parameter.");
                     if (!IsSupportedStateHelper(helper, receiverType, compilation, isPinned, cancellationToken))
                         return Refuse("State calls require an owned static helper with scalar value arguments.");
+                    if (!helper.ReturnsVoid && !HasScalarDestination(invocation))
+                        return Refuse(UnsupportedResult(invocation));
                     SyntaxReference helperSite = helper.DeclaringSyntaxReferences[0];
                     SyntaxNode helperSyntax = helperSite.GetSyntax(cancellationToken);
                     SemanticModel helperModel = compilation.GetSemanticModel(helperSite.SyntaxTree);
@@ -565,11 +574,31 @@ public static class RoslynPackedStateProjection
         return matches == 1;
     }
 
+    // FG-01/02: one complete call per local definition. Embedded expressions
+    // would require sequencing their other operands around the callee's writes.
+    private static bool HasScalarDestination(IInvocationOperation call)
+    {
+        ILocalSymbol? destination = call.Parent switch
+        {
+            IVariableInitializerOperation { Parent: IVariableDeclaratorOperation declaration } => declaration.Symbol,
+            ISimpleAssignmentOperation { IsRef: false, Target: ILocalReferenceOperation local,
+                Parent: IExpressionStatementOperation } => local.Local,
+            _ => null
+        };
+        return destination is { RefKind: RefKind.None } &&
+            SymbolEqualityComparer.Default.Equals(destination.Type, call.TargetMethod.ReturnType);
+    }
+
+    private static string UnsupportedResult(IInvocationOperation call) =>
+        $"Packed helper result requires a direct exact-type scalar local for {call.TargetMethod.ToDisplayString()} " +
+        $"at {call.Syntax.GetLocation().GetLineSpan()} (span {call.Syntax.Span}).";
+
     private static bool IsSupportedStateHelper(IMethodSymbol method, INamedTypeSymbol stateType,
         Compilation compilation, Func<SyntaxTree, bool> isPinned, CancellationToken token)
     {
         if (!method.IsStatic || method.IsGenericMethod || method.MethodKind != MethodKind.Ordinary ||
-            method.IsExtern || method.IsAsync || !method.ReturnsVoid || method.ReturnsByRef ||
+            method.IsExtern || method.IsAsync || method.ReturnsByRef ||
+            (!method.ReturnsVoid && Behavioral.RoslynBehavioralScalarBuilder.ScalarType(method.ReturnType) is null) ||
             method.ReturnsByRefReadonly || !SymbolEqualityComparer.Default.Equals(method.ContainingAssembly,
                 compilation.Assembly) || method.DeclaringSyntaxReferences is not [var site] ||
             !isPinned(site.SyntaxTree) || site.GetSyntax(token) is not MethodDeclarationSyntax ||

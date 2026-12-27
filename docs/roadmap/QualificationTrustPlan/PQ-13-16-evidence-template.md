@@ -20,10 +20,23 @@ record:
   qualification_scope: "<exact profile, target, implementation and expiry>"
   correlation:
     attempt_id: "<same attempt across all documents>"
-    invocation_id: "<same invocation or unavailable>"
-    claim_id: "<same claim or unavailable>"
+    invocation_id: "<required exact invocation; missing is refusal>"
+    claim_id: "<required exact claim; missing is refusal>"
   subject_digest: "<SHA-256 of canonical subject manifest>"
-  supplied_files: [] # path, byte_length, sha256, media_type, owner, received_utc
+  canonical_binding: # Proposed; one immutable tuple referenced by every evidence item and receipt
+    schema: "pq-13-16-binding/v1 (proposed)"
+    binding_evidence_id: "<assigned by authorized owner; do not invent>"
+    subject_digest: "<exact SHA-256>"
+    policy_digest: "<exact SHA-256>"
+    scope_digest: "<exact canonical scope SHA-256>"
+    attempt_id: "<required exact UUID>"
+    invocation_id: "<required exact UUID>"
+    claim_id: "<required exact UUID>"
+    challenge: "<required approved challenge/nonce reference>"
+    canonical_bytes_item_id: "<raw inventory item reference>"
+    canonical_bytes_length: "<exact integer>"
+    canonical_bytes_sha256: "<exact SHA-256>"
+  supplied_files: [] # Proposed per-artifact tuple: evidence_id, path/ref, byte_length, sha256, media_type, owner, custodian, recipient, transfer_id, received_utc, raw_bytes_item_id
   limits:
     max_document_bytes: "<declared limit>"
     max_report_bytes: "<declared limit>"
@@ -33,6 +46,10 @@ record:
 ```
 
 `subject_digest` is calculated from supplied canonical bytes only. A path, filename, local build result or producer assertion is not a substitute for a digest. Every file entry must carry exact byte length and SHA-256; unknown values remain unknown and force `Blocked` or `EvidenceUnavailable`.
+
+**Proposed custody/evidence extension, pending owner approval:** every supplied artifact, detached signature, report, lock, manifest and receipt has a stable immutable `evidence_id`, raw `byte_length`, raw-byte `sha256`, media type, source owner, custodian, authenticated recipient/transport reference, transfer ID and received time. The exact raw bytes remain available read-only. Each cross-reference names the evidence ID and digest; names or paths alone do not identify evidence. These fields create no owner, custodian, recipient, provenance or approval until external owners supply and authenticate them.
+
+The `canonical_binding` is one immutable record for subject, policy, scope, attempt, invocation, claim and challenge. Every PQ-13–16 package, installed-byte manifest, report and signed receipt references its evidence ID/digest and repeats or verifiably binds this tuple. Missing `invocation_id` or `claim_id`, an unavailable value, or a mismatch is `SameAttemptMismatch`/`ScopeBindingMismatch` and refuses the package; neither field is a wildcard. This proposed binding must be approved and versioned before reader activation.
 
 ## 1. PQ-13 · subject digest and sequential intent
 
@@ -76,11 +93,11 @@ pq14:
     release_name: "<release>"
     release_version: "<version>"
     release_digest: "<SHA-256 of signed release manifest>"
-    approval_receipt: "<signed receipt file and digest>"
+    approval_receipt: "<evidence_id, raw byte_length, sha256, signed receipt file reference>"
     license_manifest: "<file, length, sha256>"
     sbom: "<SPDX/CycloneDX file, length, sha256>"
-    component_inventory: [] # component, version, installed bytes, sha256, source
-    collateral_manifest: [] # file, role, length, sha256, signature/issuer
+    component_inventory: [] # component, version, installed evidence_id, raw byte_length, sha256, source owner/custodian/recipient refs
+    collateral_manifest: [] # evidence_id, file, role, raw byte_length, sha256, signature/issuer evidence refs, custody refs
   package_to_attempt:
     subject_digest: "<must equal record.subject_digest>"
     installed_bytes_manifest: "<file, length, sha256>"
@@ -135,8 +152,8 @@ pq16:
     identity: "<independent observer>"
     role_and_independence: "<canonical statement>"
     receipt_schema: "<version>"
-    receipt_file: "<file, length, sha256>"
-    signature: "<signature file, length, sha256>"
+    receipt_file: "<evidence_id, file ref, raw byte_length, sha256, custodian/recipient refs>"
+    signature: "<evidence_id, signature file ref, raw byte_length, sha256, signer/custodian refs>"
   attempt_observation:
     attempt_id: "<must equal record.correlation.attempt_id>"
     invocation_id: "<must equal record.correlation.invocation_id>"

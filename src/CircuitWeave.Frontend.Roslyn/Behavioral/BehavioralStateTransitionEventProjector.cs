@@ -38,7 +38,10 @@ internal sealed record BehavioralStateTransitionProjectionResult(
 /// </summary>
 internal static class BehavioralStateTransitionEventProjector
 {
-    public static BehavioralStateTransitionProjectionResult Project(BehavioralFunctionBoundary function)
+    public static BehavioralStateTransitionProjectionResult Project(BehavioralFunctionBoundary function) =>
+        ProjectCore(function, false);
+
+    internal static BehavioralStateTransitionProjectionResult ProjectCore(BehavioralFunctionBoundary function, bool immediate, bool sta = false)
     {
         ArgumentNullException.ThrowIfNull(function);
         if (string.IsNullOrWhiteSpace(function.ExactSymbol) ||
@@ -63,16 +66,31 @@ internal static class BehavioralStateTransitionEventProjector
                 operation is null || string.IsNullOrWhiteSpace(operation.BlockId) ||
                 string.IsNullOrWhiteSpace(operation.TargetId) || string.IsNullOrWhiteSpace(operation.IndexValueId)))
             return BehavioralStateTransitionProjectionResult.Refuse("Invalid memory domain or effect count.");
+        // Only explicit local CPU evaluations can opt into a full 16-bit image.
+        if (immediate || sta)
+        {
+            if (immediate == sta || function.MemoryTargets is not [{ ElementCount: 65536, ElementOffset: 0,
+                    CurrentVersion: 0, ElementType: { Width: 8, IsSigned: false }, InitialElements.Length: 65536 }] ||
+                function.Body.Blocks.Count != 1 || function.MemoryOperations.Count != (sta ? 3 : 2) ||
+                function.MemoryOperations[0] is not BehavioralMemoryReadOperation { GuardValueId: null, InputVersion: 0 } low ||
+                function.MemoryOperations[1] is not BehavioralMemoryReadOperation { GuardValueId: null, InputVersion: 0 } high ||
+                low.Order >= high.Order || function.StateTargets.Count != (sta ? 2 : 0) ||
+                function.StateCommits.Count != (sta ? 1 : 0) ||
+                sta && (function.MemoryOperations[2] is not BehavioralMemoryWriteOperation
+                    { GuardValueId: null, InputVersion: 0, OutputVersion: 1 } store || store.Order <= high.Order))
+                return BehavioralStateTransitionProjectionResult.Refuse("Expected the ordered immediate pair and exact CPU state effects.");
+        }
+        int maximumElements = immediate || sta ? 65536 : 4096;
         HashSet<string> regions = new HashSet<string>(StringComparer.Ordinal);
         Dictionary<string, BehavioralMemoryRegionTarget> memoryTargets = new Dictionary<string, BehavioralMemoryRegionTarget>(StringComparer.Ordinal);
         foreach (BehavioralMemoryRegionTarget? target in function.MemoryTargets)
             if (target is null || string.IsNullOrWhiteSpace(target.Id) ||
                 string.IsNullOrWhiteSpace(target.BackingRegionId) || target.ElementType is null ||
-                !BehavioralScalarTypeRules.IsCanonical(target.ElementType) || target.ElementCount is < 1 or > 4096 ||
+                !BehavioralScalarTypeRules.IsCanonical(target.ElementType) || target.ElementCount < 1 || target.ElementCount > maximumElements ||
                 target.ElementOffset < 0 || target.CurrentVersion < 0 || target.CurrentVersion == int.MaxValue ||
                 target.ReadDuringWrite is not (CircuitWeave.Contracts.HwReadDuringWrite.OldData or
                     CircuitWeave.Contracts.HwReadDuringWrite.NewData) ||
-                target.InitialElements.IsDefaultOrEmpty || target.InitialElements.Length > 4096 || target.ElementOffset > int.MaxValue - target.ElementCount ||
+                target.InitialElements.IsDefaultOrEmpty || target.InitialElements.Length > maximumElements || target.ElementOffset > int.MaxValue - target.ElementCount ||
                 target.InitialElements.Length < target.ElementOffset + target.ElementCount ||
                 target.InitialElements.Any(bits => !FitsWidth(bits, target.ElementType.Width)) ||
                 !regions.Add(target.BackingRegionId) || !memoryTargets.TryAdd(target.Id, target))

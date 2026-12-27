@@ -102,6 +102,12 @@ internal sealed class TransactionBoundaryMemoryProjection
     {
         if (blockId is not null) throw new InvalidDataException("Unfinished memory projection.");
         Region[] ordered = regions.Values.OrderBy(region => region.Source.Parameter.Ordinal).ToArray();
+        if (ordered.Any(region => string.IsNullOrWhiteSpace(region.Id) ||
+                region.Source.InitialBytes.Length == 0 ||
+                region.Blocks.Values.SelectMany(block => block.Accesses)
+                    .Any(access => access.Offset > (ulong)region.Source.InitialBytes.Length ||
+                        access.Length > (ulong)region.Source.InitialBytes.Length - access.Offset)))
+            throw new InvalidDataException("Memory projection lacks one bounded canonical backing image.");
         BehavioralScalarType elementType = RoslynBehavioralScalarBuilder.ScalarType(
             ((IArrayTypeSymbol)ordered[0].Source.Parameter.Type).ElementType)!;
         return boundary with

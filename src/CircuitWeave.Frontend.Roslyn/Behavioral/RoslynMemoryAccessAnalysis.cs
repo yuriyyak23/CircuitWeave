@@ -96,6 +96,29 @@ public sealed partial class BoundedRoslynHardwareFrontend
         static SourceMemorySsaReportV1 Refuse(string message) => RefuseMemory(message);
     }
 
+    private static bool TryWrappedUshortAddress(IOperation operation, ulong extent,
+        out ulong offset, out ulong length)
+    {
+        offset = 0;
+        length = 0;
+        if (extent != ushort.MaxValue + 1UL || operation is not IConversionOperation
+            {
+                IsChecked: false,
+                Conversion: { IsUserDefined: false },
+                Type.SpecialType: SpecialType.System_UInt16,
+                Operand: { } operand
+            }) return false;
+        if (operand.ConstantValue is { HasValue: true, Value: int constant })
+        {
+            offset = unchecked((ushort)constant);
+            length = 1;
+            return true;
+        }
+        offset = 0;
+        length = extent;
+        return true;
+    }
+
     private static bool TryInductionExtent(Compilation compilation, BasicBlock[] blocks, ILocalReferenceOperation address,
         CancellationToken token, out int extent, IOperation? update = null)
     {
@@ -381,7 +404,17 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         boundedAddress = actual;
                     if (accesses.Count >= 512) return false;
                     ulong offset = 0, length = 1;
-                    if (boundedAddress.ConstantValue is { HasValue: true, Value: int index })
+                    // An unchecked UInt16 cast is the 8080 address-space
+                    // boundary. A dynamic wrapped value is conservatively
+                    // represented as the whole region because its wrapped
+                    // range is not contiguous in the source integer domain.
+                    if (TryWrappedUshortAddress(boundedAddress, view.Extent,
+                            out ulong wrappedOffset, out ulong wrappedLength))
+                    {
+                        offset = wrappedOffset;
+                        length = wrappedLength;
+                    }
+                    else if (boundedAddress.ConstantValue is { HasValue: true, Value: int index })
                     {
                         if (index < 0 || (ulong)index >= view.Extent) return false;
                         offset = (ulong)index;

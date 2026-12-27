@@ -49,6 +49,7 @@ internal static class PackedStateExecutableGraph
             is { IsBoolean: true, Width: 1 } conditionType
                 ? conditionType : new Behavioral.BehavioralScalarType("bool", 1, false, true);
         int helperExpansions = 0;
+        int loweredStateCalls = 0;
         void ChargeExpansion()
         {
             if (++helperExpansions > 256)
@@ -252,12 +253,21 @@ internal static class PackedStateExecutableGraph
             foreach (IOperation statement in block.Operations)
             {
                 IOperation operation = statement is IExpressionStatementOperation expression ? expression.Operation : statement;
+                ILocalSymbol? destination = null;
+                if (operation is ISimpleAssignmentOperation { IsRef: false, Target: ILocalReferenceOperation targetLocal,
+                        Value: IInvocationOperation rhsCall } &&
+                    stateCalls.ContainsKey((rhsCall.Syntax.SpanStart, rhsCall.Syntax.Span.Length)))
+                {
+                    destination = targetLocal.Local;
+                    operation = rhsCall;
+                }
                 TextSpan span = operation.Syntax.Span;
                 if (stateCalls.TryGetValue((span.Start, span.Length), out PackedStateCall? helper) &&
                     (operation is IInvocationOperation && !helper.IsSetter ||
                      operation is ISimpleAssignmentOperation && helper.IsSetter))
                 {
                     ChargeExpansion();
+                    loweredStateCalls++;
                     Dictionary<int, string> arguments = new Dictionary<int, string>();
                     if (operation is ISimpleAssignmentOperation setter)
                     {
@@ -316,6 +326,20 @@ internal static class PackedStateExecutableGraph
                         });
                         remap.Add(instruction.Result, value);
                     }
+                    // FG-02: the result and all exit fields use the same cloned CFG.
+                    // Keep the returned SSA id even when the caller overwrites its source field.
+                    if (destination is not null)
+                    {
+                        if (destination.RefKind != RefKind.None ||
+                            !SymbolEqualityComparer.Default.Equals(destination.Type, helper.Method.ReturnType) ||
+                            helper.Ssa.ReturnType is not { } resultType ||
+                            Behavioral.RoslynBehavioralScalarBuilder.ScalarType(destination.Type) != resultType ||
+                            helper.Ssa.ReturnValue is not { } result || !remap.TryGetValue(result, out string? captured))
+                            throw new InvalidOperationException("Packed helper result lacks an exact scalar definition.");
+                        locals[destination] = captured;
+                    }
+                    else if (!helper.Method.ReturnsVoid)
+                        throw new InvalidOperationException("Packed helper result has no local destination.");
                     foreach (PackedStateEffectV1? callEffect in callWrites[span.Start])
                     {
                         string value = remap[helper.Ssa.ExitValues[callEffect.Location]];
@@ -471,6 +495,8 @@ internal static class PackedStateExecutableGraph
             }
         }
 
+        if (loweredStateCalls != stateCalls.Count)
+            throw new InvalidOperationException("Not every packed state call was lowered as a complete statement.");
         Dictionary<PackedStateFieldBindingV1, string> finalValues = blockValues[cfg.Blocks[^1].Ordinal];
         foreach (PackedStateFieldBindingV1 field in stateVersions.Keys)
             if (!finalValues.ContainsKey(field))

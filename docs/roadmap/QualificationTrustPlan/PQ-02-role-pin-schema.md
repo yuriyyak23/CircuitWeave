@@ -82,7 +82,7 @@ Payload кодируется как canonical UTF-8 JSON без BOM. Подпи�
 
 ## Независимые expected pins
 
-Expected pins выдаются и доставляются отдельно от producer receipt/documents. Для каждого pin хранится `name`, `sourceRole`, exact byte `length`, `digest`, acquisition time, source reference и correlation. Источник verifier не может быть тем же exact byte stream, который producer приложил как доказательство; если независимый канал недоступен, pin имеет статус `EvidenceUnavailable`, а операция отказывается.
+Expected pins выдаются и доставляются отдельно от producer receipt/documents. Для каждого pin хранится `name`, `sourceRole`, exact byte `length`, `digest`, acquisition time, source reference и correlation. Expected pin и его provenance должны поступать по утверждённому независимому каналу, отдельно от представленных producer доказательств. При проверке независимо закреплённые subject bytes могут совпадать с представленными producer bytes; само совпадение не доказывает независимость источника pin. Если независимый канал недоступен, pin имеет статус `EvidenceUnavailable`, а операция отказывается.
 
 Минимальный v1 pin set:
 

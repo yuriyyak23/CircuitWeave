@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -15,11 +16,51 @@ namespace CircuitWeave.Verification.IndependentLadder;
 internal static class P06P02ReceiptMappingV1
 {
     public const string Schema = "cw.p06-p02.receipt-map/v1";
+    private const int MaxRawOutputPayloadBytes = 16_777_216;
+    private const int MaxRawOutputPayloadBase64Chars = 22_369_624;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
     };
+
+    private sealed class CancellableBufferWriter(CancellationToken cancellationToken) : IBufferWriter<byte>
+    {
+        private readonly ArrayBufferWriter<byte> buffer = new();
+
+        public void Advance(int count)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            buffer.Advance(count);
+        }
+
+        public Memory<byte> GetMemory(int sizeHint = 0)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return buffer.GetMemory(sizeHint);
+        }
+
+        public Span<byte> GetSpan(int sizeHint = 0)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return buffer.GetSpan(sizeHint);
+        }
+
+        internal ReadOnlySpan<byte> WrittenSpan => buffer.WrittenSpan;
+        internal byte[] ToArray(CancellationToken cancellationToken)
+        {
+            ReadOnlySpan<byte> source = buffer.WrittenSpan;
+            byte[] result = new byte[source.Length];
+            for (int offset = 0; offset < source.Length; offset += 64 * 1024)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                int count = Math.Min(64 * 1024, source.Length - offset);
+                source.Slice(offset, count).CopyTo(result.AsSpan(offset, count));
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            return result;
+        }
+    }
 
     public sealed record Receipt(
         string Schema,
@@ -68,14 +109,14 @@ internal static class P06P02ReceiptMappingV1
             string.IsNullOrWhiteSpace(evidence.ToolVersion) ||
             string.IsNullOrWhiteSpace(evidence.AuthorityId) ||
             authorityEvidencePayload.IsEmpty ||
-            Sha256(authorityEvidencePayload) != evidence.AuthorityEvidenceSha256)
+            Sha256Cancellable(authorityEvidencePayload, cancellationToken) != evidence.AuthorityEvidenceSha256)
             throw new InvalidOperationException("Only passed P06 stages with output artifacts and authority references can be mapped.");
 
         if (rawOutputPayload.IsEmpty || rawOutputPayload.Length > 16_777_216)
             throw new InvalidOperationException("Raw P06 output bytes are absent, oversized, or do not match the retained evidence.");
-        string rawOutputSha256 = Sha256(rawOutputPayload);
+        string rawOutputSha256 = Sha256Cancellable(rawOutputPayload, cancellationToken);
         if (
-            !rawOutputPayload.SequenceEqual(evidence.RawOutputPayload) ||
+            !SequenceEqualCancellable(rawOutputPayload, evidence.RawOutputPayload, cancellationToken) ||
             evidence.OutputSha256 != rawOutputSha256)
             throw new InvalidOperationException("Raw P06 output bytes are absent, oversized, or do not match the retained evidence.");
         string artifactSetSha256 = HashFiles(artifactRoot, artifacts, cancellationToken);
@@ -116,8 +157,8 @@ internal static class P06P02ReceiptMappingV1
             if (!IsSha256(digest))
                 throw new InvalidOperationException("P06 receipt mapping requires complete SHA-256 pins.");
 
-        byte[] payload = JsonSerializer.SerializeToUtf8Bytes(descriptor, JsonOptions);
-        string payloadDigest = Convert.ToHexString(SHA256.HashData(payload)).ToLowerInvariant();
+        byte[] payload = SerializeCancellable(descriptor, cancellationToken);
+        string payloadDigest = Sha256Cancellable(payload, cancellationToken);
         HwEvidenceReference reference = new HwEvidenceReference(evidence.EvidenceId, payloadDigest,
             Level(evidence.Stage), evidence.SourceDigest, evidence.HwirDigest,
             evidence.RtlDigest, evidence.ToolchainDigest);
@@ -125,14 +166,25 @@ internal static class P06P02ReceiptMappingV1
     }
 
     public static Receipt ReadAndValidate(ReadOnlySpan<byte> payload, HwEvidenceReference reference,
-        string expectedBindingId, string expectedSourceSymbolSha256)
+        string expectedBindingId, string expectedSourceSymbolSha256,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(reference);
-        if (payload.IsEmpty || !IsSha256(reference.Digest) || Sha256(payload) != reference.Digest)
+        if (payload.IsEmpty || !IsSha256(reference.Digest) ||
+            Sha256Cancellable(payload, cancellationToken) != reference.Digest)
             throw new InvalidOperationException("P02 reference must pin the exact mapping payload bytes.");
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!HasBoundedRawPayloadFields(payload, cancellationToken))
+            throw new InvalidOperationException("P06 raw output payload exceeds its established bound or is not canonical Base64 JSON.");
         Receipt? descriptor = JsonSerializer.Deserialize<Receipt>(payload, JsonOptions);
-        if (descriptor is null ||
-            !payload.SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(descriptor, JsonOptions)) ||
+        cancellationToken.ThrowIfCancellationRequested();
+        if (descriptor is null)
+            throw new InvalidOperationException("Receipt mapping identity, scope, or status does not match the P02 reference.");
+        cancellationToken.ThrowIfCancellationRequested();
+        CancellableBufferWriter canonicalPayload = SerializeCancellableToBuffer(descriptor, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!SequenceEqualCancellable(payload, canonicalPayload.WrittenSpan, cancellationToken) ||
             descriptor.Schema != Schema || descriptor.BindingId != expectedBindingId ||
             descriptor.SourceSymbolSha256 != expectedSourceSymbolSha256 ||
             descriptor.EvidenceId != reference.EvidenceId ||
@@ -157,15 +209,40 @@ internal static class P06P02ReceiptMappingV1
             descriptor.P06Evidence.InputSha256 != descriptor.InputSha256 ||
             descriptor.P06Evidence.ToolBinarySha256 != descriptor.ToolBinarySha256 ||
             descriptor.P06Evidence.OutputSha256 != descriptor.RawOutputSha256 ||
-            !IsRawOutputPayloadValid(descriptor.RawOutputPayloadBase64, descriptor.RawOutputSha256) ||
+            !IsRawOutputPayloadValid(descriptor.RawOutputPayloadBase64, descriptor.RawOutputSha256,
+                descriptor.P06Evidence.RawOutputPayload, cancellationToken) ||
             descriptor.P06Evidence.ArtifactDigest != descriptor.ArtifactSetSha256 ||
             descriptor.P06Evidence.AuthorityId != descriptor.AuthorityId ||
             descriptor.P06Evidence.AuthorityEvidenceSha256 != descriptor.AuthorityEvidenceSha256 ||
             !IsSha256(descriptor.AuthorityEvidenceSha256) ||
             !IsSha256(descriptor.SourceSymbolSha256) ||
-            !IsAuthorityPayloadValid(descriptor.AuthorityEvidenceBase64, descriptor.AuthorityEvidenceSha256))
+            !IsAuthorityPayloadValid(descriptor.AuthorityEvidenceBase64, descriptor.AuthorityEvidenceSha256,
+                cancellationToken))
             throw new InvalidOperationException("Receipt mapping identity, scope, or status does not match the P02 reference.");
         return descriptor;
+    }
+
+    private static byte[] SerializeCancellable<T>(T value, CancellationToken cancellationToken)
+    {
+        CancellableBufferWriter output = SerializeCancellableToBuffer(value, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        byte[] bytes = output.ToArray(cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        return bytes;
+    }
+
+    private static CancellableBufferWriter SerializeCancellableToBuffer<T>(T value,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        CancellableBufferWriter output = new(cancellationToken);
+        using (Utf8JsonWriter writer = new(output))
+        {
+            JsonSerializer.Serialize(writer, value, JsonOptions);
+            writer.Flush();
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        return output;
     }
 
     private static bool IsMappableStage(VerificationStage stage) => stage is
@@ -174,21 +251,199 @@ internal static class P06P02ReceiptMappingV1
         VerificationStage.CycleEquivalence or VerificationStage.RetireTraceEquivalence or
         VerificationStage.Synthesis or VerificationStage.TimingAndArea;
 
-    private static bool IsAuthorityPayloadValid(string base64, string sha256)
+    private static bool IsAuthorityPayloadValid(string base64, string sha256, CancellationToken cancellationToken)
     {
-        try { return Sha256(Convert.FromBase64String(base64)) == sha256; }
-        catch (FormatException) { return false; }
+        // Map only emits a non-empty authority payload. Keep the reader's
+        // admission rule aligned. Decode in fixed-size chunks so this field
+        // cannot force an unbounded decoded-byte allocation before validation.
+        return IsBase64PayloadValid(base64, sha256, expectedPayload: default,
+            comparePayload: false, cancellationToken);
     }
 
-    private static bool IsRawOutputPayloadValid(string base64, string sha256)
+    private static bool IsRawOutputPayloadValid(string base64, string sha256, byte[] embeddedPayload,
+        CancellationToken cancellationToken)
     {
-        if (base64 is null || base64.Length is < 1 or > 22_369_624) return false;
-        try
+        if (base64 is null || base64.Length is < 1 or > MaxRawOutputPayloadBase64Chars) return false;
+        return IsBase64PayloadValid(base64, sha256, embeddedPayload,
+            comparePayload: true, cancellationToken);
+    }
+
+    private static bool IsBase64PayloadValid(string base64, string sha256, ReadOnlySpan<byte> expectedPayload,
+        bool comparePayload, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrEmpty(base64)) return false;
+        using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        Span<char> quartet = stackalloc char[4];
+        Span<byte> decoded = stackalloc byte[3];
+        int quartetLength = 0;
+        int decodedLength = 0;
+        bool padded = false;
+        for (int i = 0; i < base64.Length; i++)
         {
-            byte[] bytes = Convert.FromBase64String(base64);
-            return bytes.Length is > 0 and <= 16_777_216 && Sha256(bytes) == sha256;
+            if ((i & 0xFFFF) == 0) cancellationToken.ThrowIfCancellationRequested();
+            char value = base64[i];
+            if (value is ' ' or '\t' or '\r' or '\n') continue;
+            if (padded) return false;
+            quartet[quartetLength++] = value;
+            if (quartetLength != quartet.Length) continue;
+            if (!Convert.TryFromBase64Chars(quartet, decoded, out int written) || written is < 1 or > 3)
+                return false;
+            if (comparePayload &&
+                (written > MaxRawOutputPayloadBytes - decodedLength ||
+                 written > expectedPayload.Length - decodedLength ||
+                 !expectedPayload.Slice(decodedLength, written).SequenceEqual(decoded[..written])))
+                return false;
+            hash.AppendData(decoded[..written]);
+            decodedLength += written;
+            padded = quartet[2] == '=' || quartet[3] == '=';
+            quartetLength = 0;
         }
-        catch (FormatException) { return false; }
+        cancellationToken.ThrowIfCancellationRequested();
+        return quartetLength == 0 && decodedLength > 0 &&
+            (!comparePayload || decodedLength == expectedPayload.Length) &&
+            Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant() == sha256;
+    }
+
+    private static bool HasBoundedRawPayloadFields(ReadOnlySpan<byte> payload,
+        CancellationToken cancellationToken)
+    {
+        Utf8JsonReader reader = new(payload, new JsonReaderOptions { MaxDepth = 64 });
+        int p06EvidenceDepth = -1;
+        bool p06EvidenceObjectPending = false;
+        bool rawPayloadValuePending = false;
+        bool embeddedRawPayloadValuePending = false;
+
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!reader.Read()) break;
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (rawPayloadValuePending || embeddedRawPayloadValuePending)
+            {
+                bool boundedCanonicalBase64 = IsBoundedRawBase64JsonString(ref reader, cancellationToken);
+                rawPayloadValuePending = false;
+                embeddedRawPayloadValuePending = false;
+                if (!boundedCanonicalBase64) return false;
+            }
+
+            if (p06EvidenceObjectPending)
+            {
+                p06EvidenceObjectPending = false;
+                if (reader.TokenType != JsonTokenType.StartObject) return false;
+                p06EvidenceDepth = reader.CurrentDepth;
+            }
+
+            if (reader.TokenType == JsonTokenType.PropertyName)
+            {
+                if (reader.CurrentDepth == 1 && reader.ValueTextEquals("rawOutputPayloadBase64"u8))
+                    rawPayloadValuePending = true;
+                if (reader.CurrentDepth == 1 && reader.ValueTextEquals("p06Evidence"u8))
+                    p06EvidenceObjectPending = true;
+                else if (p06EvidenceDepth >= 0 && reader.CurrentDepth == p06EvidenceDepth + 1 &&
+                    reader.ValueTextEquals("rawOutputPayload"u8))
+                    embeddedRawPayloadValuePending = true;
+            }
+            else if (reader.TokenType == JsonTokenType.EndObject && reader.CurrentDepth == p06EvidenceDepth)
+            {
+                p06EvidenceDepth = -1;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IsBoundedRawBase64JsonString(ref Utf8JsonReader reader,
+        CancellationToken cancellationToken)
+    {
+        if (reader.TokenType != JsonTokenType.String) return false;
+        ReadOnlySpan<byte> value = reader.ValueSpan;
+        int stringLength = 0;
+        int significantLength = 0;
+        int padding = 0;
+        int firstPaddingPosition = -1;
+        bool paddingStarted = false;
+        for (int i = 0; i < value.Length;)
+        {
+            if ((i & 0xFFFF) == 0) cancellationToken.ThrowIfCancellationRequested();
+            int current = value[i++];
+            if (current == '\\')
+            {
+                if (i >= value.Length) return false;
+                byte escape = value[i++];
+                current = escape switch
+                {
+                    (byte)'/' => '/',
+                    (byte)'t' => '\t',
+                    (byte)'r' => '\r',
+                    (byte)'n' => '\n',
+                    (byte)'u' => ReadEscapedAscii(value, ref i),
+                    _ => -1
+                };
+                if (current < 0) return false;
+            }
+            else if (current > 0x7F)
+            {
+                return false;
+            }
+
+            if (++stringLength > MaxRawOutputPayloadBase64Chars) return false;
+            if (current is ' ' or '\t' or '\r' or '\n') continue;
+
+            int position = significantLength & 3;
+            if (current == '=')
+            {
+                if (padding == 0 && position >= 2)
+                {
+                    padding = 1;
+                    firstPaddingPosition = position;
+                }
+                else if (padding == 1 && firstPaddingPosition == 2 && position == 3)
+                {
+                    padding = 2;
+                }
+                else
+                {
+                    return false;
+                }
+                paddingStarted = true;
+            }
+            else
+            {
+                bool base64 = (current >= 'A' && current <= 'Z') ||
+                    (current >= 'a' && current <= 'z') ||
+                    (current >= '0' && current <= '9') || current == '+' || current == '/';
+                if (!base64 || paddingStarted) return false;
+            }
+            significantLength++;
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        if (significantLength == 0 || (significantLength & 3) != 0 ||
+            (padding == 1 && firstPaddingPosition != 3) || (padding == 2 && firstPaddingPosition != 2))
+            return false;
+        int decodedLength = (significantLength / 4) * 3 - padding;
+        return decodedLength is > 0 and <= MaxRawOutputPayloadBytes;
+    }
+
+    private static int ReadEscapedAscii(ReadOnlySpan<byte> value, ref int index)
+    {
+        if (value.Length - index < 4) return -1;
+        int decoded = 0;
+        for (int i = 0; i < 4; i++)
+        {
+            byte c = value[index++];
+            int digit = c switch
+            {
+                >= (byte)'0' and <= (byte)'9' => c - '0',
+                >= (byte)'a' and <= (byte)'f' => c - 'a' + 10,
+                >= (byte)'A' and <= (byte)'F' => c - 'A' + 10,
+                _ => -1
+            };
+            if (digit < 0) return -1;
+            decoded = (decoded << 4) | digit;
+        }
+        return decoded <= 0x7F ? decoded : -1;
     }
 
     private static HwProofLevel Level(VerificationStage stage) => stage switch
@@ -204,8 +459,35 @@ internal static class P06P02ReceiptMappingV1
     private static bool IsSha256(string? value) => value is { Length: 64 } &&
         value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
 
-    private static string Sha256(ReadOnlySpan<byte> bytes) =>
-        Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+    private static string Sha256Cancellable(ReadOnlySpan<byte> bytes, CancellationToken cancellationToken)
+    {
+        using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        while (!bytes.IsEmpty)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            int count = Math.Min(bytes.Length, 64 * 1024);
+            hash.AppendData(bytes[..count]);
+            bytes = bytes[count..];
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+    }
+
+    private static bool SequenceEqualCancellable(ReadOnlySpan<byte> left, ReadOnlySpan<byte> right,
+        CancellationToken cancellationToken)
+    {
+        if (left.Length != right.Length) return false;
+        while (!left.IsEmpty)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            int count = Math.Min(left.Length, 64 * 1024);
+            if (!left[..count].SequenceEqual(right[..count])) return false;
+            left = left[count..];
+            right = right[count..];
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        return true;
+    }
 
     private static string HashFiles(string root, IReadOnlyList<VerificationRtlFile> artifacts,
         CancellationToken cancellationToken)

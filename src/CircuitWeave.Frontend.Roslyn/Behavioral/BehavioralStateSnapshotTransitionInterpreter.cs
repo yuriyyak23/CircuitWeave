@@ -28,7 +28,22 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
         BehavioralFunctionBoundary function,
         IReadOnlyDictionary<string, BehavioralStateSnapshotValue> snapshot,
         IReadOnlyList<ulong> dataArguments,
-        IReadOnlyDictionary<string, BehavioralMemorySnapshotValue>? memorySnapshot = null)
+        IReadOnlyDictionary<string, BehavioralMemorySnapshotValue>? memorySnapshot = null) =>
+        EvaluateCore(function, snapshot, dataArguments, memorySnapshot, null);
+
+    internal static BehavioralStateSnapshotEvaluationResult EvaluateImmediate(BehavioralFunctionBoundary function,
+        ushort pc, List<(ushort Address, byte Value)> reads) =>
+        EvaluateCore(function, ImmutableDictionary<string, BehavioralStateSnapshotValue>.Empty, [pc], null, reads);
+
+    internal static BehavioralStateSnapshotEvaluationResult EvaluateSta(BehavioralFunctionBoundary function,
+        IReadOnlyDictionary<string, BehavioralStateSnapshotValue> snapshot, List<(ushort Address, byte Value)> reads,
+        List<(ushort Address, byte Value)> writes) => EvaluateCore(function, snapshot, [], null, reads, writes);
+
+    private static BehavioralStateSnapshotEvaluationResult EvaluateCore(BehavioralFunctionBoundary function,
+        IReadOnlyDictionary<string, BehavioralStateSnapshotValue> snapshot, IReadOnlyList<ulong> dataArguments,
+        IReadOnlyDictionary<string, BehavioralMemorySnapshotValue>? memorySnapshot,
+        List<(ushort Address, byte Value)>? immediateReads,
+        List<(ushort Address, byte Value)>? staWrites = null)
     {
         BehavioralStateSnapshotEvaluationResult Refuse(string reason) => new(false, reason, null, null);
 
@@ -39,7 +54,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             function.StateCommits is null || function.StateTargets.Count > 16 ||
             function.StateTargets.Count == 0 && function.MemoryTargets.Count == 0 ||
             function.Parameters.Count != dataArguments.Count + function.StateTargets.Count ||
-            BehavioralStateTransitionEventProjector.Project(function) is not { Accepted: true } projection)
+            BehavioralStateTransitionEventProjector.ProjectCore(function, immediateReads is not null && staWrites is null, staWrites is not null) is not { Accepted: true } projection)
             return Refuse("A validated typed state boundary, snapshot, and complete non-state argument vector are required.");
 
         if (memorySnapshot is { Count: > 0 } &&
@@ -126,6 +141,11 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 else resultBits = initialMemories[read.TargetId].Elements[address];
                 if (!values.TryAdd(read.ResultValueId, resultBits & Mask(target.ElementType.Width)))
                     return "A memory read result SSA value was defined more than once.";
+                if (immediateReads is not null)
+                {
+                    if (nextMemoryOperation == 1) immediateReads.Add((checked((ushort)address), checked((byte)resultBits)));
+                    else immediateReads.Add((checked((ushort)address), checked((byte)resultBits)));
+                }
             }
             else if (operation is BehavioralMemoryWriteOperation write)
             {
@@ -138,6 +158,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                         return "A memory write data value is unavailable.";
                     ImmutableArray<ulong>.Builder elements = memory.Elements.ToBuilder();
                     elements[address] = data;
+                    staWrites?.Add((checked((ushort)address), checked((byte)data)));
                     memories[write.TargetId] = memory with { Version = outputVersion, Elements = elements.ToImmutable() };
                     changedAddresses.Add((write.TargetId, address));
                 }

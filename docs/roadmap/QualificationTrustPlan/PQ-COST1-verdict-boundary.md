@@ -1,0 +1,66 @@
+# COST1 standalone assessment vs PQ verdict boundary · 2026-12-27
+
+- **ID:** `PQ-COST1-verdict-boundary-20261227-01`
+- **Owner:** COST/Deployment defines the single-attempt assessment; Publishing owns immutable artifact and receipt resolution; independent verifier/qualifier owns row applicability, evidence completeness and any verdict. Host/HB supplies attempt-bound source evidence; Studio supplies originating correlation. This is a static review, not an issued decision.
+- **Status:** `Proposed / Blocked`; COST1 `NotRun`; COST2 `NotRun`; all G1–G5 `NotRun` here; pair, improvement and qualification `NotRun`.
+- **Revisions:** Core HEAD `64eca38a541f6b1f2e9ea0c30eacc3da583309a4`; Studio HEAD `76ffca4459ac417b072cc06288601538a0dad062`; HybridCPU Compilers HEAD `9b71dd854d34f220998249558c5d5509a8cdf93c`. Core has parallel local tracked/untracked edits, preserved. HB `src` and scoped Studio Integration/ToolProviders status were clean when checked.
+- **Limits:** document-only cross-check; no schema/handoff/source edits, no measurements, no verdict or status promotion. No tests, restore, build or runtime. No WinUI project or dependency graph accessed.
+
+## Exact inputs and commands
+
+Read the current [QualificationTrustPlan queue](README.md), [COST1 evidence boundary](PQ-COST1-evidence-boundary-review.md), [COST1 standalone review](PQ-COST1-standalone-review.md), [COST intake](PQ-COST-intake.md), [attempt-pair proposal](PQ-17-20-attempt-pair-proposal.md), [pair closure review](PQ-17-20-pair-closure-review.md), [PQ-17/20 schema](PQ-17-20-scoped-verdict-schema.md), [PQ-17/20 verdict review](PQ-17-20-verdict-review.md), [phase 06](06-verdict.md), and fresh [Core/HB](../RepairPlan/handoff-core-hb.md) and [Studio](../RepairPlan/handoff-studio.md) handoff tails.
+
+Commands/outcomes: read-only `git rev-parse HEAD`, `git status --short`, scoped `git status --short -- src`, `Get-Content` of named docs/handoff tails and scoped `rg` for COST1/2, row applicability, evidence IDs, receipt cardinality, lifecycle and status terms. Core HEAD rechecked as above; HB and Studio HEADs rechecked as above. No build/test/restore/runtime/measurement command ran. Reviewed documents and handoff claims only; no live source/provider or external trust input was examined.
+
+## Boundary and allowed single-attempt output
+
+A future COST1-only assessment may state that one frozen baseline plan and one original measured attempt were complete, incomplete, refused, or unavailable under a versioned COST1 contract. It must bind the exact workload/cohort and baseline role, request/input and tool/runtime pins, machine/cache protocol and observed state, predeclared warmup/repeat rules, every planned raw sample and outcome, measurement scope, original correlation, attempt/invocation/claim/challenge, receipt, observer coverage, and trusted verifier disposition. It may report the measured baseline values in the declared units and scope only after the method, bounds, source bytes and interpretation are approved and independently checked. No baseline result or numeric limit exists in this review.
+
+The safest current projection is a **separate COST1-only assessment artifact**, not a PQ qualification verdict. Its artifact status may preserve `Incomplete`, `Blocked`, `Refused`, `Expired` or `Revoked` as applicable to the approved lifecycle contract; a complete assessment may receive only an owner-defined baseline-specific accepted/disposition label after authority is approved. That label is not schema `decision=Passed` and must not be presented as a qualification verdict. `EvidenceUnavailable` describes missing external provider/authority/receipt; it is not evidence that the baseline passed or failed. Preserve original bytes and terminal history.
+
+PQ-17/20 schema v1 contains a separate `COST1` row, but also makes a `Passed` **verdict decision** valid only when every required applicable row is Passed with resolved same-attempt evidence and signed receipts. Phase 06 requires profile-specific applicability/exclusion decisions; current schema/review do not provide a complete immutable applicability record, COST1 subrequirement IDs/cardinality or row-to-receipt mapping. Therefore:
+
+- A baseline-only assessment must not be serialized as an Active/Passed PQ verdict, and must not fill or change G1–G5 or COST2 rows.
+- Do not label other rows “not applicable” by omission. A future qualification profile needs a versioned applicable-row set, explicit exclusion reasons and owner/verifier binding. Until then, a positive PQ verdict remains `Blocked` or `Incomplete` as the applicable missing-input semantics require.
+- If a future PQ verdict includes COST1, its COST1 row needs exact IDs for all required subrequirements and immutable evidence refs; every ref must resolve to exact bytes and an independently authorized receipt with matching kind/digest and same subject/policy/scope/attempt/invocation/claim/challenge. No evidence ID can be guessed from this review.
+- A valid COST1-only artifact can exist without COST2 only as a separate baseline assessment. It cannot change the COST2 row from `Blocked`/`Incomplete` or supply the second side of a pair.
+
+## Explicit non-implications
+
+| Single-attempt COST1 assessment does **not** establish | Why the inference is invalid | Required independent input for any later claim |
+|---|---|---|
+| **G1** deployment/controller approval or independent expected pins | A measurement's self-reported binary/runtime identity is not deployment authority. | Versioned approved deployment tuple and independently sourced expected pins with same-attempt receipt binding. |
+| **G2** complete observer interval, process tree, trace ordering, or no-loss closure | COST counters or a job-scoped sample do not prove complete observer coverage. | G2 observer contract, interval/process inventory, loss accounting and signed same-attempt evidence. |
+| **G3** protected Host containment, TLS/mTLS, lease, guest checks or one-consume | A COST sample/receipt is not Host admission or consume evidence. | Approved Host context, pins, lease/session and one-consume receipt under G3. |
+| **G4** publication/cancellation/restart/GC/concurrent writer/CommitUnknown correctness | Measurement evidence does not prove publication lifecycle or a Host ACK. | G4 scenario receipts and original-attempt reconciliation evidence. |
+| **G5** independent semantic, RTL, physical or implementation checks | Performance counters are not independent functional/physical checks. | Predeclared G5 requirement set and independently sourced evidence for each check. |
+| **COST2** follow-up outcome | COST2 requires a distinct follow-up attempt and its own exact evidence and receipt. | Independently reviewed COST2 artifact and attempt-bound follow-up receipt. |
+| **Pair comparability** or cohort pairing | A cohort label is not pair identity. Single baseline lacks the second signed side and assessment-level relation. | Versioned pair contract, exact baseline/follow-up roles and two per-attempt receipts joined by approved cohort/subject/scope/policy/machine invariants. |
+| **Improvement, causality, or target attainment** | There is no paired delta, controlled-change verification, or approved comparison/threshold decision. | Approved paired assessment, declared single delta, complete comparable samples and owner-approved interpretation/threshold. |
+| **Qualification or PQ-20 pass** | Schema requires all applicable rows and trust gates; COST1 alone cannot satisfy them. | Versioned profile applicability, all required row evidence, approved verifier/signer and fresh valid verdict. |
+
+`cscJobObjectTree` (where that is the declared provider) remains exactly that provider scope; it cannot be projected as whole-Host, graph or publication cost without a separate observer/provider proving those boundaries. COST1 contains no implicit evidence for missing rows.
+
+## Publisher/verifier and evidence identity decisions still needed
+
+The verdict schema identifies a `verifier` and a `signer`, but it does not yet settle the following COST1-specific publication decisions. All options below are `Proposed`; missing owner approval blocks positive admission.
+
+| Decision | Owner and dependency | Required record/mapping | Missing or invalid input |
+|---|---|---|---|
+| **Separate artifact vs qualification row** | Qualification profile owner + Independent verifier; before any positive mapping | Version and digest a COST1-only assessment contract and state whether it is external to PQ verdicts. If included in PQ, publish the applicable row set and explicit exclusions. | No profile/contract ⇒ keep COST1 NotRun or baseline artifact Blocked; never imply verdict Passed. |
+| **Evidence ID and subrequirement cardinality** | COST measurement owner + Publishing + verifier | Freeze requirement IDs (plan, machine/cache, method, samples, scope, observer, receipt, signer); map each to exact `evidenceId`, kind, digest, length, attempt tuple and exact immutable receipt ID/digest. Define required/optional cardinality and whether distinct items may share one receipt; prohibit accidental aliasing or replay. | Missing ID, duplicate ID/ordinal, unresolved ref, undeclared cardinality or receipt reuse ⇒ `Incomplete` for known missing records, `EvidenceUnavailable` for missing resolver/provider, `Refused` for collision/replay/mismatch. |
+| **Publisher and receipt resolver** | Publishing/storage owner + Host; depends on bounded durable sink and same-attempt context | Version issuer/source, immutable byte retention, exact-byte digest/length, resolver behavior, receipt freshness/lifetime, ACK binding and recovery after lost delivery. A transport ACK is not publication receipt. | Unavailable resolver/ACK ⇒ `EvidenceUnavailable / Blocked`; changed bytes, wrong attempt or duplicate/replay ⇒ `Refused`. |
+| **Verifier and signer role binding** | Independent verifier governance + CA/trust owner; depends on approved keys, time and revocation | Version key-to-identity/org/role/profile authority, signature framing and algorithm, whether verifier and signer must be distinct, signer authorization to attest measurement receipt versus issue assessment, and full-subject binding. | Unknown/unauthorized role or key, invalid signature, expired/revoked key or unverifiable binding ⇒ refuse/typed terminal state; no producer self-signing promotion. |
+| **Verdict projection** | PQ-17/20 schema owner + Independent verifier; after applicability and mapping decisions | Define how a separate COST1 result is referenced without rewriting its signed bytes; define exact row status/reason/evidence IDs and how `Incomplete`, `Blocked`, `Refused`, `Expired`, `Revoked` propagate. | Until versioned mapping, do not synthesize row Passed or a PQ decision from a COST1-only artifact. |
+
+The schema's 1 MiB artifact / 256-reference bounds apply to the verdict envelope, not automatically to raw COST sample bytes or a COST1 standalone artifact. COST intake numeric proposals remain unapproved. The standalone contract must version separate pre-allocation record/count/aggregate limits, receipt lifetime and exact refusal points before capture.
+
+## Outcome, blockers and next pool
+
+Keep `Incomplete` for known absent required planned fields/samples; `EvidenceUnavailable / Blocked` for absent provider, authority, trusted time/revocation or receipt resolver; `Refused` for malformed, mismatched, replayed, unauthorized or integrity-invalid evidence. Expiry/revocation preserve historical artifact and bytes while invalidating current use under the approved lifecycle contract. Cancellation and `CommitUnknown` remain tied to the original attempt; no replacement attempt, retry CAS or later COST2 evidence fills them.
+
+Current status: COST1 and COST2 `NotRun`; G1–G5 `NotRun` in this review; no measurements, signed receipt, assessment artifact or verdict. Blockers: approved baseline plan/cohort and protocol; raw provider and bounded durable sink; same-attempt Host expected context and independent pins; complete observer coverage; signed receipt resolution; verifier/signer authority and freshness/revocation; profile-specific row applicability; COST1 evidence IDs/cardinality and publisher/verifier mapping.
+
+Next pool: COST/Deployment and profile owners version the COST1-only contract, frozen evidence requirements and limits; Host/HB/Studio/Publishing define one-attempt byte/receipt source and resolution; trust governance binds publisher, verifier and signer roles and freshness; then schema owners decide if/how to reference that artifact in a qualification row. Only after these inputs exist can a static reader cross-check proceed. Measurement, COST2, pair assessment and qualification remain separate future gates.
+
+Evidence links: [COST1 evidence boundary](PQ-COST1-evidence-boundary-review.md), [COST1 standalone review](PQ-COST1-standalone-review.md), [COST intake](PQ-COST-intake.md), [pair proposal](PQ-17-20-attempt-pair-proposal.md), [pair closure review](PQ-17-20-pair-closure-review.md), [PQ-17/20 schema](PQ-17-20-scoped-verdict-schema.md), [verdict review](PQ-17-20-verdict-review.md), [phase 06](06-verdict.md), [Core/HB handoff](../RepairPlan/handoff-core-hb.md), [Studio handoff](../RepairPlan/handoff-studio.md). No shared file edited; no WinUI graph accessed.

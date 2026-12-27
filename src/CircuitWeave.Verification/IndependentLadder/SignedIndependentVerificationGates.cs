@@ -102,9 +102,9 @@ public sealed class SignedIndependentVerificationGates :
             if (document is null || document.Kind != OracleKey ||
                 !Path.IsPathFullyQualified(assemblyPath) ||
                 !ImmutableVerificationEvidence.IsSha256(document.OracleAssemblyDigest) ||
-                document.OracleAssemblyDigest != ImmutableVerificationEvidence.Sha256(
+                document.OracleAssemblyDigest != HashCancellable(
                     FileSystemBindingEvidenceArtifactReader.ReadPinnedBytes(
-                        assemblyPath, 256 * 1024 * 1024, cancellationToken)) ||
+                        assemblyPath, 256 * 1024 * 1024, cancellationToken), cancellationToken) ||
                 document.OracleRuntimeType != runtimeType ||
                 document.ToolDigest != "" || document.ToolVersion != "" ||
                 document.ExactCommandLine != "" ||
@@ -252,6 +252,20 @@ public sealed class SignedIndependentVerificationGates :
 
     private sealed record CheckedReceipt(
         SignedVerificationAuthorityDocument Claim, string ReceiptSha256);
+
+    private static string HashCancellable(ReadOnlySpan<byte> bytes, CancellationToken token)
+    {
+        using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        while (!bytes.IsEmpty)
+        {
+            token.ThrowIfCancellationRequested();
+            int count = Math.Min(bytes.Length, 64 * 1024);
+            hash.AppendData(bytes[..count]);
+            bytes = bytes[count..];
+        }
+        token.ThrowIfCancellationRequested();
+        return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+    }
 
     private CheckedReceipt? ReadVerified(string key,
         CancellationToken cancellationToken)

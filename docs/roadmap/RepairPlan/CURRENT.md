@@ -14,3 +14,5 @@
 | AUD-N15–18 | Physical, Host, Studio, DRC/G5, Release и CPU owner. Согласовать ST07 raw length/SHA, chunks, budgets и receipt. Получить routed evidence и независимые verdicts. |
 
 Обычный Local, CandidateOnly, независимая верификация, publication и PQ подтверждаются отдельно. Исторический результат применим к зафиксированному контракту и набору pins.
+
+F41 traceability audit: текущую cross-project границу читать по этой очереди, нижнему срезу `RepairPlanErrorsTask/README.md` и последним записям Core/HB и Studio handoff по ID. P2 ordinary Local `WriterReady`/`Integrated` в `02-policy.md` — исторический attempt-scoped report; последняя сверка не подтверждает его для текущих ревизий. Архивный `INDEX.md` и исходные ID→artifact pins в checkout отсутствуют; не восстанавливать mapping до передачи и проверки точного архива Core RepairPlan owner-ом.

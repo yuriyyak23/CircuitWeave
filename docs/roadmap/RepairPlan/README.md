@@ -26,7 +26,13 @@
 
 [Открытая очередь](../RepairPlanErrorsTask/README.md) содержит следующий шаг и владельца. [Core/HB handoff](handoff-core-hb.md) фиксирует текущую границу реализации, [Studio handoff](handoff-studio.md) принадлежит агенту Studio. Сверять ответы по ID/версии. Proposed → ReaderReady → WriterReady → Integrated. BuildConfirmed относится только к названной конфигурации; Integrated требует реального прохождения контракта. Проценты внешнего отчёта не являются критерием закрытия.
 
-Исторические срезы и сборочные журналы вынесены в [архив](../archive/RepairPlan-20261223/RepairPlan/README.md). Они не задают текущий порядок блокировки.
+## F41 · актуальность ID и архива
+
+Для текущего статуса приоритетны `CURRENT.md`, последняя reconciliation запись в [RepairPlanErrorsTask](../RepairPlanErrorsTask/README.md) и свежие handoff записи по тому же ID. Старые `WriterReady`/`Integrated` сообщения сохраняются как attempt-scoped history и не переносятся на новый Core/Studio HEAD без совпадающих raw pins и подтверждения контракта.
+
+Упомянутые archive targets `../archive/RepairPlan-20261223/...` и `../archive/RepairPlan-refresh-20261224/RepairPlan/INDEX.md` в этом checkout отсутствуют; каталог `docs/roadmap/archive` пуст. Точный ID→source/artifact mapping не восстановлен. Владелец восстановления — Core RepairPlan archive maintainer; Studio handoff остаётся под владельцем Studio. Продолжить после передачи точных архивных файлов, относительных путей и проверяемого source/artifact SHA inventory. Host-local absolute paths и существование файлов сами по себе не подтверждают архивный ID или evidence.
+
+Исторический archive target `../archive/RepairPlan-20261223/RepairPlan/README.md` отсутствует в checkout. Если архив будет восстановлен, его срезы и сборочные журналы не зададут текущий порядок блокировки.
 
 <a id="build"></a>
 ## Выборочные production-сборки

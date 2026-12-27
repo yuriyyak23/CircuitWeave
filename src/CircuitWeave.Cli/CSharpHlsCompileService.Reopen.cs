@@ -391,6 +391,11 @@ public sealed partial class CSharpHlsCompileService
                 token.ThrowIfCancellationRequested();
                 if (result.Outcome is CompilerOutcome.CandidateOnly or CompilerOutcome.BackendFailed)
                 {
+                    // A returned receipt needs the run lease through the consumer's decision.
+                    // This method releases issued.Run in finally, so it cannot safely return
+                    // a stage for later delivery when no consumer owns that interval.
+                    if (consume is null) return Refuse("AuthorityUnavailable");
+
                     var identity = new ReopenedProjectIdentity(issued.Run.RunId, approvedRevision, approved);
                     var receipt = FreezeReopenedStage(result, identity, issued.RequestSha256, transitionPin,
                         frozen["--result-format"], frozen["--stop-after"]);

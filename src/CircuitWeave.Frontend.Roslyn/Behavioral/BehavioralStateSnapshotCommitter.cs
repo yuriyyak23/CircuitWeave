@@ -79,7 +79,7 @@ internal static class BehavioralStateSnapshotCommitter
         BehavioralFunctionBoundary function,
         IReadOnlyDictionary<string, BehavioralStateSnapshotValue> snapshot,
         string returnBlockId,
-        IReadOnlyList<BehavioralStateResultValue> results)
+        IReadOnlyList<BehavioralStateResultValue> results, bool sta = false)
     {
         BehavioralStateSnapshotCommitResult Refuse(string reason) => new(
             ImmutableDictionary<string, BehavioralStateSnapshotValue>.Empty.WithComparers(StringComparer.Ordinal),
@@ -87,7 +87,7 @@ internal static class BehavioralStateSnapshotCommitter
 
         if (function is null || snapshot is null || string.IsNullOrWhiteSpace(returnBlockId) || results is null ||
             function.Results is null || function.StateCommits is null || function.Body?.Blocks is null ||
-            function.Body.Blocks.Count == 0 || !BehavioralStateTransitionEventProjector.Project(function).Accepted)
+            function.Body.Blocks.Count == 0 || !BehavioralStateTransitionEventProjector.ProjectCore(function, false, sta).Accepted)
             return Refuse("A validated typed state boundary, snapshot, return block, and result set are required.");
 
         BehavioralFunctionBodyBlock? returnBlock = function.Body.Blocks.SingleOrDefault(block =>
