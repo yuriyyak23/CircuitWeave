@@ -4764,3 +4764,7 @@ The reader must require the applicable artifact members, reject absent/duplicate
 ### Reader continuation · `repairplan-reader-continuation-20261229-02` · Pass/NotRun
 
 Editor Codex `/root`; Core HEAD `3a4a072abf2baed3135304d4b4c4a7eeff52d0a5`; SDK 11.0.101/net11.0, no restore, RID/bridge flags unset, WinUI excluded. CscFileIoObservationReaderV2 passed 28 diagnostic-only reader checks. CscAnalyzerLoadOutputJoin was NotRun because its exact 8080 run directory and same-attempt pinned observations are absent. Host/Csc capture owns the missing directory, Deployment owns approved runtime tuple. No production changes or authority claims.
+
+### Reader continuation · `repairplan-reader-continuation-20261229-03` · Pass/Blocked
+
+Editor Codex `/root`; Core HEAD `8359249980223bdd4a68d2c87eefbef0e51f8ad6`; SDK 11.0.101/net11.0, no restore, RID/bridge flags unset, WinUI excluded. CscCapturedOutputManifestProducer passed 15 refusal/candidate checks and remained CandidateOnly/NotEstablished/NotAdmitted. StudioPublication.Smoke passed publication/trace/provenance smoke with hardware equivalence NotRun. CscCandidateReplayRunner was blocked because project.assets.json is absent and restore is not authorized. Deployment/Build owns the missing assets or restore decision.

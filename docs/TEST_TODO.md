@@ -3692,3 +3692,13 @@ Core HEAD `3a4a072abf2baed3135304d4b4c4a7eeff52d0a5`; SDK 11.0.101/net11.0, `--n
 * `CircuitWeave.CscAnalyzerLoadOutputJoin.Tests` — **NotRun**. The reader requires an exact externally supplied 8080 run directory containing manifest, Csc inputs, launch/load observations and output receipt. No approved same-attempt directory was present. Owner Host/Csc capture. Resume when that pinned directory and Deployment tuple are supplied.
 
 No production edits, restore, Host authority substitution or runtime F09/F14/F03 path was used.
+
+### Reader continuation · `repairplan-reader-continuation-20261229-03` · Pass/Blocked
+
+Core HEAD `8359249980223bdd4a68d2c87eefbef0e51f8ad6`; SDK 11.0.101/net11.0, `--no-restore`, RID unset, bridge flags unset, WinUI excluded.
+
+* `dotnet run --project tests/CircuitWeave.CscCapturedOutputManifestProducer.Tests/CircuitWeave.CscCapturedOutputManifestProducer.Tests.csproj -c Release --no-restore -p:TargetFramework=net11.0` — **Pass**, 15 checks. Strict three-role candidate, absent resource state, stale/missing/duplicate inventory, path/row/length/bytes/crosswalk/comparison/profile mismatches, unknown/duplicate CLI flags and overwrite refusal all passed. Result remains `CandidateOnly/NotEstablished/NotAdmitted`.
+* `CircuitWeave.StudioPublication.Smoke` — **Pass**, publication/trace/provenance smoke; hardware equivalence explicitly `NOT RUN`.
+* `CircuitWeave.CscCandidateReplayRunner.Tests` — **Blocked/NotRun**. `project.assets.json` is absent and restore is not authorized. Owner Deployment/Build must provide the approved restored assets or separate restore authorization.
+
+No production edits, Host authority substitution or WinUI access.
