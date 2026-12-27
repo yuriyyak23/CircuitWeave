@@ -56,10 +56,11 @@ public static class PublicationFileIdentity
                 WindowsPublicationIdentity.TryDeleteProposal(original, path, length);
             else if (OperatingSystem.IsLinux())
             {
-                // Linux has no conditional unlink by inode. The private workspace
-                // and the held commit lock serialize cooperating writers.
+                // A path-based unlink is not conditional on Linux: the name can
+                // be replaced after the inode check. Keep the marker for the
+                // next bounded recovery pass rather than deleting another file.
                 LinuxPublicationIdentity.RequireInstalled(original, path, length);
-                File.Delete(path);
+                return;
             }
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or

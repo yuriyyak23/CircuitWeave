@@ -72,3 +72,6 @@ status: Blocked
 
 No external valid receipt, invalid receipt pair, trusted key set, revocation source, bounded fixture inventory or live same-attempt subject is present. Therefore this checklist remains `Proposed`/`Blocked`; all cases are `EvidenceUnavailable` and `NotRun`. The next verifier input is the complete fixture bundle and its independently supplied inventory, after which the reader can be exercised without activating a writer or authority.
 
+
+Use the [fixture intake handoff template](PQ-17-20-fixture-intake-handoff-template.md) to transfer the raw-byte inventory, receipt pair, mutation manifest, trusted key references and revocation lookup without inventing missing inputs.
+

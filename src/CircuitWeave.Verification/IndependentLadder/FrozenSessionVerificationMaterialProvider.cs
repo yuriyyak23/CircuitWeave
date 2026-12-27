@@ -232,11 +232,36 @@ public sealed class FrozenSessionVerificationMaterialProvider(VerificationSessio
             {
                 if (created)
                 {
-                    try { File.Delete(destination); }
+                    try
+                    {
+                        // Do not remove a path that was replaced after our
+                        // handle was closed; cleanup is limited to our bytes.
+                        FileInfo info = new(destination);
+                        if (info.Length == bytes.Length && ReadSameBytes(destination, bytes, cancellationToken))
+                            File.Delete(destination);
+                    }
                     catch { /* Preserve the original cancellation or verification failure. */ }
                 }
                 throw;
             }
+        }
+        static bool ReadSameBytes(string path, byte[] expected, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            using FileStream stream = new(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+                64 * 1024, FileOptions.SequentialScan);
+            byte[] actual = GC.AllocateUninitializedArray<byte>(expected.Length);
+            int offset = 0;
+            while (offset < actual.Length)
+            {
+                token.ThrowIfCancellationRequested();
+                int read = stream.Read(actual, offset, actual.Length - offset);
+                if (read == 0) return false;
+                offset += read;
+            }
+            if (stream.ReadByte() != -1) return false;
+            token.ThrowIfCancellationRequested();
+            return actual.AsSpan().SequenceEqual(expected);
         }
         string vectorSha = WriteGenerated("vectors.v1.json", vectorJson);
         // The legacy envelope contains source/selection metadata, whereas the

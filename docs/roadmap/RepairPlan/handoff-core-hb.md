@@ -1672,3 +1672,237 @@ Fail-closed codes: `PQ01_MATRIX_DIGEST_MISSING`, `PQ01_MATRIX_DIGEST_MISMATCH`, 
 Подтверждён production-дефект в `CleanupAbandonedStaging`: abandoned `.studio-project-*.tmp` marker удалялся path-only после bounded scan. При подмене имени между scan и delete recovery мог удалить чужой marker. Теперь marker открывается отдельным handle и удаляется только через `PublicationFileIdentity.TryRemoveProposal`, с сохранением штатного отказа при identity mismatch.
 
 Release `CircuitWeave.Visualization.Publishing --no-restore -p:UseSharedCompilation=false -m:1`: exit 0, 0 ошибок, 574 предупреждения. BuildConfirmed; tests/runtime/smoke/restore NotRun. Внешний вход: runtime marker replacement race и recovery authority Core/Deployment; возобновление после isolated workspace.
+
+### PQ-10 · approved signature-package handoff checklist · Proposed / Blocked / EvidenceUnavailable
+
+Editor: Core/HB governance documentation pass. Extended `PQ-10-owner-decision-v1` with a handoff checklist for exact contract/decision bytes and digests, owner authority, key custody reference, revocation lookup evidence, G1 tuple and independent pins, observer adapter/deployment identity, coverage/limits/taxonomy profiles, same-attempt binding and eventual trace receipt. The checklist requires verified owner signature; without it the package remains `Proposed`/`Blocked` and cannot become `ReaderReady`. No signature, adapter or trace was created. Revisions remain Core `fb14dc894e8575fa357df9a5c48bbfc1c842d126` and HB `add92ff373951a41771e220d9dcc04cf1c284b41`; WinUI was not inspected or changed. No build, test, restore, smoke or runtime command was run. External dependencies: approved owner key/custody and revocation source, signed G1 tuple, independent pins, signed observer profiles and same-attempt trace receipt after reader readiness.
+
+### A1 · foreign replacement guard during cleanup · редактор Root
+
+Уточнён cleanup после записи generated artifact: перед `File.Delete` текущие bytes перечитываются и сравниваются с исходными; если путь был заменён другим содержимым, файл сохраняется. Это закрывает race между закрытием собственного handle и cleanup и сохраняет foreign-file preservation. Release `CircuitWeave.Verification --no-restore -m:1 -p:UseSharedCompilation=false --nologo`: 0 ошибок, 1640 предупреждений. Tests/runtime/smoke/restore NotRun. Проверка race, retry и readback integrity остаётся NotRun.
+
+### V1–V3 · Windows abandoned marker delete share · редактор Root
+
+Подтверждён production-дефект в abandoned marker cleanup: после перехода на identity-aware delete marker открывался с `WriterShare`, который на Windows не включает `FileShare.Delete`; условное удаление всегда получало sharing violation и marker оставался бесхозным. Recovery read handle теперь использует `WriterShare | FileShare.Delete`, сохраняя identity guard и не меняя live proposal semantics.
+
+Release `CircuitWeave.Visualization.Publishing --no-restore -p:UseSharedCompilation=false -m:1`: exit 0, 0 ошибок, 2672 предупреждения. BuildConfirmed; tests/runtime/smoke/restore NotRun. Внешний вход: Windows runtime marker cleanup и recovery authority Core/Deployment; возобновление после isolated workspace.
+
+### PQ-01-SIGNOFF-HANDOFF-2026-12-27-v1 · unsigned-to-signed governance handoff · Proposed
+
+Добавлен документ `docs/roadmap/QualificationTrustPlan/PQ-01-matrix-signoff-handoff.md`. Он задаёт unsigned-to-signed процедуру для `pq01.matrix-signoff/v1`: exact UTF-8/no-BOM/LF canonical bytes, SHA-256 и byte length, frozen revision, six required signer roles, role separation, policy/version/expiry, trusted-clock and revocation gates, T01–T12 plus eight evidence-ID and seven verdict-row coverage checks, и fail-closed codes `PQ01_MATRIX_DIGEST_MISSING`, `PQ01_MATRIX_DIGEST_MISMATCH`, `PQ01_MATRIX_SIGNER_UNTRUSTED`, `PQ01_MATRIX_VERSION_MISMATCH`, `PQ01_MATRIX_EXPIRED`, `PQ01_MATRIX_REVOCATION_UNKNOWN`, `PQ01_MATRIX_COVERAGE_INCOMPLETE`, `PQ01_MATRIX_ROLE_COLLISION`.
+
+Current state: `Unsigned / EvidenceUnavailable / Proposed`; digest/signature/trusted signer registry/revocation source/owner decisions отсутствуют. Подпись не создавалась, authority/verdict/capability не активировались. Changed files: новый QualificationTrustPlan handoff и эта запись. Production source не менялся; WinUI/tests/restore/runtime/build не затрагивались. Governance blocker: approved signer/key registry, revocation source, frozen matrix bytes with exact SHA/length and six owner decisions.
+
+### PQ-17/20 · fixture intake handoff template · редактор Root · 2026-12-27
+
+Added `docs/roadmap/QualificationTrustPlan/PQ-17-20-fixture-intake-handoff-template.md`. The blank template covers handoff metadata, immutable raw-byte inventory, valid/invalid receipt pair, one-mutation manifest, trusted signer/verifier key references, revocation lookup and expected refusal codes. It explicitly preserves `Pending`, `NotRun` and `Blocked` states and forbids invented identifiers, signatures, trust roots or verdicts.
+
+Changed files: the new template and a link in `PQ-17-20-verifier-intake-checklist.md`. Status remains `Proposed`/`Blocked`; external inputs are `EvidenceUnavailable`; execution `NotRun`. Missing inputs are the complete independently sourced fixture inventory, valid/invalid receipt pair, trusted keys, revocation source and same-attempt subject. No fixture, signature, verdict, test, restore or runtime action was performed.
+
+### A1 · bounded cleanup readback · редактор Root
+
+Cleanup comparison теперь проверяет `FileInfo.Length` до `ReadAllBytes`, поэтому oversized foreign/replaced artifact не вызывает неограниченную аллокацию при обработке ошибки. При несовпадении длины файл сохраняется; wire/API и 4 MiB artifact bound не менялись. `CircuitWeave.Verification` Release `--no-restore -m:1 -p:UseSharedCompilation=false --nologo`: 0 ошибок, 460 предупреждений. Tests/runtime/smoke/restore NotRun. Oversized replacement, retry и readback race остаются NotRun.
+
+### V1–V3 · unsupported-platform ambiguous rename ownership · редактор Root
+
+Подтверждён production-дефект в `PublicationDirectoryWitness.MoveTo`: при отсутствии `_source` на платформе без file identity `RequireSource` был no-op, и failed/ambiguous rename мог ошибочно восстановить `_ownedPath`. Теперь ownership возвращается только при наличии identity handle и успешной проверке исходного объекта; без identity marker остаётся consumed для recovery.
+
+Release `CircuitWeave.Visualization.Publishing --no-restore -p:UseSharedCompilation=false -m:1`: exit 0, 0 ошибок, 114 предупреждений. BuildConfirmed; tests/runtime/smoke/restore NotRun. Внешний вход: runtime ambiguous rename на unsupported platform; владелец Core/Deployment, возобновление после platform identity provider и recovery authority.
+
+### PQ-10 · bounded owner-package acceptance matrix · Proposed / Blocked / EvidenceUnavailable
+
+Editor: Core/HB governance documentation pass. Added a bounded OP-01..OP-12 acceptance matrix linking contract digest, owner signature/scope, G1 tuple and independent pins, observer profile, key custody, revocation lookup, ExpectedContext issuer, package manifest and later same-attempt trace receipt. Matrix is fail-closed; `AcceptedForReaderRegistration` excludes G2/writer activation and requires OP-11 only as a pending runtime input. No package was signed and no adapter/trace was created. External blockers remain the signed owner package, approved key custody/revocation, G1 tuple, independent pins, ExpectedContext issuer and same-attempt trace receipt.
+
+### PQ-01-SIGNER-REGISTRY-2026-12-27-v1 · signer-registry intake appendix · Proposed
+
+В `docs/roadmap/QualificationTrustPlan/PQ-01-matrix-signoff-handoff.md` добавлен Appendix A для intake шести signer roles: Core policy reader, Deployment issuer/controller, HB governance/observer, independent verifier, Studio Integration/UIv2 readiness owner и governance approver. Для каждой роли зафиксированы обязательные поля: opaque key custody reference, approved algorithm, public-key SHA-256, validity window, revocation lookup и owner decision. Все значения остаются `<pending>`; keys, signatures и digest не создавались.
+
+Добавлены intake проверки и fail-closed codes `PQ01_SIGNER_REGISTRY_MISSING`, `PQ01_SIGNER_KEY_DIGEST_MISMATCH`, `PQ01_SIGNER_ALGORITHM_UNKNOWN`, `PQ01_SIGNER_EXPIRED`, `PQ01_SIGNER_REVOCATION_UNKNOWN`, `PQ01_SIGNER_ROLE_COLLISION`, `PQ01_SIGNER_OWNER_UNDECIDED`. Статус `Pending / Unsigned / EvidenceUnavailable`; authority/verdict/capability не активированы. Production source не менялся; WinUI/tests/restore/runtime/build не затрагивались. Governance blockers: approved signer registry, protected custody references, algorithm registry, key digests, validity/revocation source and six owner decisions.
+
+### PQ-17/20 · immutable transfer manifest checklist extension · редактор Root · 2026-12-27
+
+Extended `PQ-17-20-fixture-intake-handoff-template.md` with an immutable transfer manifest section. It now requires manifest/inventory digests, unique item references, read-only byte handling, explicit mutation IDs, signer/verifier/trust-root/revocation references, complete scope/attempt tuple, and pre-run expected refusal codes. Tuple mismatches are rejected as `ScopeBindingMismatch` or `SameAttemptMismatch`; unresolved or locally regenerated items keep the handoff `Blocked`.
+
+Changed file: `docs/roadmap/QualificationTrustPlan/PQ-17-20-fixture-intake-handoff-template.md`. Status remains `Proposed`/`Blocked`; external inputs `EvidenceUnavailable`; execution `NotRun`. Missing inputs: independently supplied immutable transfer manifest, raw-byte inventory, valid/invalid receipt pair, mutation artifacts, trusted key references, revocation source and same-attempt tuple. No fixtures, signatures, verdict, tests, restore or runtime were created or run.
+
+### A1 · fixed-size cleanup readback · редактор Root
+
+Устранён TOCTOU в cleanup comparison: после проверки длины destination больше не используется `ReadAllBytes`; `ReadSameBytes` выделяет только ожидаемый размер, читает ровно его через `FileStream` и проверяет отсутствие extra byte. Рост заменённого файла между stat/read не вызывает oversized allocation. Wire/API и artifact bound сохранены. Release `CircuitWeave.Verification --no-restore -m:1 -p:UseSharedCompilation=false --nologo`: 0 ошибок, 460 предупреждений. Tests/runtime/smoke/restore NotRun. Replacement race/retry/readback остаются NotRun.
+
+### PQ-10 · OP-01…OP-12 evidence acceptance worksheet · Proposed / Blocked / EvidenceUnavailable
+
+Editor: Core/HB governance documentation pass. Added [PQ-10 evidence acceptance worksheet](../QualificationTrustPlan/PQ-10-evidence-acceptance-worksheet.md) with exact input IDs, expected pre-evidence status, refusal reason and promotion gate for each owner-package row. Promotion is monotonic and fail-closed; OP-11 remains a later runtime trace gate and is never inferred from reader registration. No signed package, adapter or trace was created. External blockers remain the signed owner package, G1 tuple, independent pins, observer profile, key custody/revocation evidence, ExpectedContext issuer and same-attempt trace receipt.
+
+### PQ-01 owner-decision matrix extension · Proposed / Unsigned
+
+`PQ-01-matrix-signoff-handoff.md` расширен Appendix B owner-decision matrix. Для всех шести ролей зафиксированы required decision, custody/revocation proof, validity/algorithm decision и collision check. Добавлены tuple-based collision rules, protected custody/HSM proof requirements, revocation response proof, validity-window gate, external algorithm allowlist dependency и rotation-overlap refusal.
+
+Новые fail-closed codes: `PQ01_OWNER_DECISION_MISSING`, `PQ01_OWNER_DECISION_UNAUTHORIZED`, `PQ01_CUSTODY_PROOF_MISSING`, `PQ01_REVOCATION_PROOF_MISSING`, `PQ01_VALIDITY_WINDOW_INVALID`, `PQ01_ALGORITHM_NOT_ALLOWLISTED`, `PQ01_ROLE_COLLISION_UNRESOLVED`, `PQ01_ROTATION_OVERLAP_UNAPPROVED`. Ключи, signatures и digest не создавались; authority/verdict/capability не активировались. Status `Proposed / Unsigned / EvidenceUnavailable`. Changed files: QualificationTrustPlan handoff и этот journal entry. Production source, WinUI, tests, restore и runtime не затрагивались. Governance blockers: owner decisions, protected custody/HSM references, revocation source, algorithm allowlist and approved rotation/exception records.
+
+### PQ-17/20 · transfer-manifest review checklist · редактор Root · 2026-12-27
+
+Added `docs/roadmap/QualificationTrustPlan/PQ-17-20-transfer-manifest-review-checklist.md` and linked it from the fixture handoff template. The checklist enforces fail-before-execution review order for canonicalization, inventory digest, reference closure, mutation uniqueness, trusted key references, revocation lookup, full scope/attempt tuple and expected refusal codes. It defines stable preflight refusal codes and explicitly permits no receipt parsing, writer, CAS, retry or cleanup after a failed preflight.
+
+Changed files: new review checklist and fixture handoff template link. Status remains `Proposed`/`Blocked`; external inputs `EvidenceUnavailable`; execution `NotRun`. Missing inputs are the externally supplied transfer manifest, canonical raw-byte inventory, receipt pair, mutation artifacts, trusted key set, revocation source and same-attempt tuple. No fixtures, signatures or verdict were created.
+
+### V1–V3 · witness construction orphan marker · редактор Root
+
+Подтверждён production-дефект lifecycle: `CreateNew` создавал staging directory, а затем открывал identity witness; при ошибке открытия пустой каталог оставался orphaned и попадал в последующие recovery scans. Теперь failure path удаляет только свежий пустой каталог без recursive traversal и повторно выбрасывает исходную ошибку.
+
+Release `CircuitWeave.Visualization.Publishing --no-restore -p:UseSharedCompilation=false -m:1`: exit 0, 0 ошибок, 1161 предупреждение. BuildConfirmed; tests/runtime/smoke/restore NotRun. Внешний вход: runtime отказ identity acquisition после mkdir и recovery authority Core/Deployment; возобновление после isolated workspace.
+
+### A1 · cancellable cleanup readback · редактор Root
+
+`ReadSameBytes` cleanup comparison теперь проверяет cancellation до открытия файла и перед каждым чтением replacement bytes. Ошибка/отмена в cleanup сохраняет исходное исключение, а bounded fixed-size readback остаётся прежним. Release `CircuitWeave.Verification --no-restore -m:1 -p:UseSharedCompilation=false --nologo`: 0 ошибок, 460 предупреждений. Tests/runtime/smoke/restore NotRun. Cancellation during replacement readback, retry и exact integrity остаются NotRun.
+
+### PQ-10 · worksheet correction appendix · Proposed / Blocked / EvidenceUnavailable
+
+Review against owner-decision v1, PQ-09 and G1/G2 requirements clarified the promotion gates: OP-02 is the singular signature gate; stale evidence is terminal and requires re-issuance; OP-11 must bind the full package/G1/attempt/pin tuple plus authenticated ordered trace closure; ReaderReviewable, AcceptedForReaderRegistration and AcceptedForG2CrossCheck are distinct states; required unavailable evidence cannot be reclassified after capture. No package/signature, adapter or trace was created. External blockers remain unchanged: signed owner package, G1 tuple, independent pins, observer profile/key custody/revocation, ExpectedContext issuer and same-attempt trace receipt.
+
+### PQ-17/20 · transfer-manifest review correction · редактор Root · 2026-12-27
+
+Review found one concrete completeness gap: the handoff template listed reader refusal codes but omitted the transfer-preflight codes defined by the manifest review checklist. The expected-code vocabulary now also includes `InventoryDigestMismatch`, `ReferenceClosureFailure`, `MutationIdDuplicate`, `MutationAttributionInvalid`, `RevocationUnavailable`, `RevocationStale`, `ExpectedCodeMissing` and `UnknownReasonCode`.
+
+Changed file: `docs/roadmap/QualificationTrustPlan/PQ-17-20-fixture-intake-handoff-template.md`. Status remains `Proposed`/`Blocked`; external inputs `EvidenceUnavailable`; execution `NotRun`. No fixtures, signatures, verdict, tests, restore or runtime were created or run. Missing inputs remain the supplied manifest/inventory, receipt pair, mutation artifacts, trusted keys, revocation source and same-attempt tuple.
+
+### PQ-01-SIGNER-CLOSURE-2026-12-27-v1 · signer-registry closure checklist · Open
+
+В `PQ-01-matrix-signoff-handoff.md` добавлен Appendix C closure checklist. Он требует closure evidence по восьми gate: шесть owner decisions, HSM/custody proof, algorithm allowlist, validity window, revocation evidence, collision resolution, rotation overlap approval и final registry digest. Closure остаётся `Open / Unsigned / EvidenceUnavailable`; ни один gate не отмечен закрытым.
+
+Добавлены refusal codes `PQ01_SIGNER_CLOSURE_OWNER_MISSING`, `PQ01_SIGNER_CLOSURE_CUSTODY_UNPROVEN`, `PQ01_SIGNER_CLOSURE_ALGORITHM_UNAPPROVED`, `PQ01_SIGNER_CLOSURE_VALIDITY_UNPROVEN`, `PQ01_SIGNER_CLOSURE_REVOCATION_UNPROVEN`, `PQ01_SIGNER_CLOSURE_COLLISION_OPEN`, `PQ01_SIGNER_CLOSURE_ROTATION_OPEN`, `PQ01_SIGNER_CLOSURE_DIGEST_MISSING`. Keys/signatures/digest не создавались; authority/verdict/capability не активировались. Status `Open / Unsigned / EvidenceUnavailable`. Production source, WinUI, tests, restore и runtime не затрагивались. Governance blockers: все восемь closure inputs и отдельная последующая signing operation.
+
+### V1–V3 · Linux conditional unlink safety · редактор Root
+
+Подтверждён production-дефект в `PublicationFileIdentity.TryRemoveProposal`: Linux path выполнял `RequireInstalled` по inode, затем небезопасный `File.Delete(path)`. Между проверкой и unlink имя могло быть заменено. Path-based delete отключён; после identity check marker остаётся следующему bounded recovery проходу, исключая удаление чужого файла.
+
+Release `CircuitWeave.Visualization.Publishing --no-restore -p:UseSharedCompilation=false -m:1`: exit 0, 0 ошибок, 1161 предупреждение. BuildConfirmed; tests/runtime/smoke/restore NotRun. Внешний вход: Linux runtime replacement race и conditional-unlink primitive/recovery authority от Core/Deployment; возобновление после безопасного unlink API.
+
+### A1 · final cleanup cancellation boundary · редактор Root
+
+Добавлена финальная проверка cancellation после EOF/readback перед exact byte comparison в `ReadSameBytes`; отмена на последней границе cleanup теперь не теряется. Wire/API и bounded readback не изменены. Release `CircuitWeave.Verification --no-restore -m:1 -p:UseSharedCompilation=false --nologo`: 0 ошибок, 460 предупреждений. Tests/runtime/smoke/restore NotRun. Cleanup cancellation, retry и exact integrity остаются NotRun.
+
+### PQ-17/20 · final verifier preflight summary · редактор Root · 2026-12-27
+
+Added `docs/roadmap/QualificationTrustPlan/PQ-17-20-final-verifier-preflight-summary.md`. It consolidates canonical bytes, inventory/reference closure, mutation uniqueness, trusted key and revocation checks, full scope/attempt tuple binding and the complete transfer/reader refusal vocabulary. It states the fail-before-execution gate and lists the missing external bundle, receipt pair, keys, revocation source and same-attempt subject.
+
+Status remains `Proposed`/`Blocked`; evidence `EvidenceUnavailable`; execution `NotRun`. No fixtures, signatures, credentials, verdict, writer or authority were created or activated. WinUI, tests, restore and runtime were not touched.
+
+### PQ-01 final signer-registry handoff summary · Proposed / Open
+
+`PQ-01-matrix-signoff-handoff.md` получил Appendix D с итоговой таблицей восьми closure gates. Для каждого gate зафиксированы owner, exact input, proposed evidence ID, refusal code и approval dependency: `pq01.signer.owner-decisions/v1`, `pq01.signer.custody-proof/v1`, `pq01.signer.algorithm-allowlist/v1`, `pq01.signer.validity-proof/v1`, `pq01.signer.revocation-proof/v1`, `pq01.signer.collision-resolution/v1`, `pq01.signer.rotation-approval/v1`, `pq01.signer.registry-digest/v1`.
+
+Все IDs остаются reference-only: bytes, keys, signatures, digest и approvals отсутствуют. Status `Proposed / Open / Unsigned / EvidenceUnavailable`; authority/verdict/capability не активированы. Production source, WinUI, tests, restore и runtime не затрагивались. Governance blockers — все восемь exact inputs и отдельная signing operation после их проверки.
+
+### PQ-10 · final reader-registration readiness summary · Proposed / Blocked / EvidenceUnavailable
+
+Editor: Core/HB governance documentation pass. Added [PQ-10 reader-registration readiness summary](../QualificationTrustPlan/PQ-10-reader-registration-readiness.md), separating static OP-01…OP-12 contract checks from live G1/G2 dependencies. Terminal stale/unavailable/refusal rules and the full OP-11 signed trace-closure binding are explicit. Static artifacts do not authorize a live observer or writer. No signed package, adapter or trace was created. External blockers remain owner signature/key custody, G1 tuple and independent pins, observer profile, ExpectedContext issuer and original same-attempt OP-11 receipt.
+
+### V1–V3 · Linux staging directory cleanup safety · редактор Root
+
+Подтверждён production-дефект: `PublicationDirectoryWitness.TryRemoveStaging` вызывал path-based `Directory.Delete` после Linux identity check, хотя `HoldInstalled` на Linux не удерживает handle. Между проверкой и удалением каталог можно было заменить. Linux directory cleanup теперь оставляет stage bounded recovery pass до conditional-unlink primitive; Windows handle-protected cleanup сохраняется.
+
+Release `CircuitWeave.Visualization.Publishing --no-restore -p:UseSharedCompilation=false -m:1`: exit 0, 0 ошибок, 574 предупреждения. BuildConfirmed; tests/runtime/smoke/restore NotRun. Внешний вход: Linux directory replacement race и conditional-unlink/recovery authority Core/Deployment; возобновление после безопасного unlink API.
+
+### A1 · stable cleanup readback sharing · редактор Root
+
+`ReadSameBytes` теперь открывает replacement с `FileShare.Read`, запрещая concurrent write/delete во время bounded exact comparison. Это закрывает integrity race, при котором другой writer мог изменить файл между чтением и cleanup delete. Wire/API и SHA contract сохранены. Release `CircuitWeave.Verification --no-restore -m:1 -p:UseSharedCompilation=false --nologo`: 0 ошибок, 460 предупреждений. Tests/runtime/smoke/restore NotRun. Concurrent replacement, retry и exact integrity остаются NotRun.
+
+### PQ-10 · external G1/G2 input register · Proposed / Blocked / EvidenceUnavailable
+
+Editor: Core/HB governance documentation pass. Added [PQ-10 external G1/G2 input register](../QualificationTrustPlan/PQ-10-external-input-register.md) with owners and exact required inputs for tuple, independent pins, owner decision, observer profile/key custody, ExpectedContext, OP-11 receipt, event coverage and closure. All inputs remain missing or pending runtime trace; no trace, adapter or signature was created. External blockers are the approved G1 package, independent pins, signed owner decision, observer deployment/key/revocation evidence, independent ExpectedContext issuer and original same-attempt receipt.
+
+### PQ-17/20 · external verifier-input register · редактор Root · 2026-12-27
+
+Added `docs/roadmap/QualificationTrustPlan/PQ-17-20-external-verifier-input-register.md`. The register names canonical manifest, immutable inventory/reference closure, valid/invalid receipt pair, mutation set, trusted key set, revocation lookup, scope/attempt tuple and expected refusal vocabulary as VI-01–VI-10. VI-01–VI-09 are `Missing`; VI-10 is documentally `Pending` until fixture mapping exists.
+
+Status remains `Proposed`/`Blocked`; evidence `EvidenceUnavailable`; execution `NotRun`. No fixtures, signatures, verdict, writer or authority were created. Missing inputs are the complete independently sourced VI-01–VI-09 bundle and same-attempt receipt pair.
+
+### PQ-01 external signer-input register · Proposed / EvidenceUnavailable
+
+`PQ-01-matrix-signoff-handoff.md` получил Appendix E external signer-input register для восьми evidence IDs. Для каждого указаны owner, exact artifact, byte/length/SHA requirement, validity/revocation condition, refusal code и approval dependency. Реальные artifacts, keys, signatures, digest и approvals не предоставлены.
+
+Status остаётся `Proposed / Open / Unsigned / EvidenceUnavailable`. Governance blockers: external delivery всех восьми immutable artifacts с owner custody, authenticated revocation/validity proof, algorithm allowlist, collision/rotation approvals и frozen registry bytes. Production source, WinUI, tests, restore и runtime не затрагивались.
+
+### V1–V3 · abandoned child path identity · редактор Root
+
+Подтверждён production-дефект: populated abandoned staging cleanup удалял child entries по path после проверки только directory identity. Подмена child между enumeration и delete могла удалить чужой файл. Cleanup теперь fail-closed: populated stages оставляются recovery-владельцу с conditional child-unlink primitive; пустые каталоги удаляются как раньше.
+
+Release `CircuitWeave.Visualization.Publishing --no-restore -p:UseSharedCompilation=false -m:1`: exit 0, 0 ошибок, 114 предупреждений. BuildConfirmed; tests/runtime/smoke/restore NotRun. Внешний вход: runtime child replacement race и conditional child-unlink/recovery authority Core/Deployment; возобновление после безопасного unlink API.
+
+### V1–V3 · Linux empty abandoned directory cleanup · редактор Root
+
+Подтверждён production-дефект: пустой abandoned staging directory после `RequireSource` удалялся path-based на Linux, где identity handle не удерживается. Replacement между проверкой и удалением оставался возможен. Linux empty-directory cleanup теперь fail-closed и оставляет marker до conditional directory-unlink primitive; Windows handle-protected deletion сохраняется.
+
+Release `CircuitWeave.Visualization.Publishing --no-restore -p:UseSharedCompilation=false -m:1`: exit 0, 0 ошибок, 114 предупреждений. BuildConfirmed; tests/runtime/smoke/restore NotRun. Внешний вход: Linux empty-directory replacement race и conditional directory unlink/recovery authority Core/Deployment; возобновление после безопасного unlink API.
+
+### PQ-17/20 · VI-01–VI-10 completeness audit · редактор Root · 2026-12-27
+
+Audited `PQ-17-20-external-verifier-input-register.md` against the final verifier preflight summary. Three concrete omissions were corrected: VI-01 now requires canonicalization rules and `inventoryDigest`; VI-02 explicitly requires read-only original bytes; VI-08 requires fail-closed behavior for unavailable or stale revocation state. The remaining fields cover reference closure, valid/invalid receipt pair, mutation IDs/categories, trusted keys, complete scope/attempt tuple and expected refusal vocabulary.
+
+Status remains `Proposed`/`Blocked`; external evidence `EvidenceUnavailable`; execution `NotRun`. No fixtures, signatures, verdict, tests, restore or runtime were created or run. Missing inputs remain the independently supplied VI-01–VI-09 bundle and same-attempt receipt pair.
+
+### PQ-10 · external input register completeness correction · Proposed / Blocked / EvidenceUnavailable
+
+Audit against reader readiness and PQ-09 added explicit G1 tuple fields (protected revision, SDK/root, binaries, runtime, paths, principals, signer, lease/expiry), independent pin correlation (audience/nonce/invocation/challenge/attempt/request/snapshot), policy/resolver/environment inputs, negative probes/Update-Remove/signed package responses, process containment/lineage, and observer start/closure/loss/digest binding. Documentation only; no trace, adapter or signature created. External blockers and status remain unchanged.
+
+### PQ-01 external signer-input completeness audit · no correction required
+
+Read-only audit `PQ-01-SIGNER-AUDIT-2026-12-27-v1` проверил все восемь Appendix E IDs по owner, exact artifact, byte/length/SHA, validity/revocation, refusal code, approval dependency и handoff ordering. Все восемь строк имеют заполненные contract fields; порядок соответствует intake → custody/algorithm → validity/revocation → collision/rotation → final registry digest. Concrete gap не найден, поэтому QualificationTrustPlan content correction не вносилась.
+
+Owner references являются ответственностями intake, а не утверждёнными уникальными identities; collision/uniqueness остаётся отдельным closure gate. Status остаётся `Proposed / Open / Unsigned / EvidenceUnavailable`; keys/signatures/digest отсутствуют. Governance blockers прежние: external immutable artifacts, protected custody, algorithm allowlist, validity/revocation proofs, collision/rotation approvals and final registry bytes. Production source, WinUI, tests, restore и runtime не затрагивались.
+
+### PQ-10 · external G1/G2 closure summary · Proposed / Blocked / EvidenceUnavailable
+
+Editor: Core/HB governance documentation pass. Added [PQ-10 external G1/G2 closure summary](../QualificationTrustPlan/PQ-10-external-closure-summary.md) with reader-verifiable tuple/pin/context/trace fields, observer and deployment deliverables, exact closure conditions, loss/gap accounting, signed receipt requirements and terminal unavailable/refusal rules. No adapter, trace or signature was created. External blockers remain the signed G1 package, independent pins, observer deployment/key/revocation evidence, ExpectedContext issuer and OP-11 same-attempt closure receipt.
+
+### PQ-01-SIGNER-CLOSURE-SUMMARY-2026-12-27-v1 · final signer-registry closure summary
+
+`PQ-01-matrix-signoff-handoff.md` получил Appendix F. Summary разделяет reader-checkable fields (schema/version, canonical bytes/length/SHA, role/key metadata, validity, revocation response, decisions, collision tuple, rotation and refusal propagation) и external governance deliverables (six decisions, HSM custody, algorithm allowlist, trusted-clock records, revocation responses, collision/rotation approvals, frozen registry bytes). Зафиксирован строгий handoff order: owner-decisions → custody-proof → algorithm-allowlist → validity-proof → revocation-proof → collision-resolution → rotation-approval → registry-digest → separate signing operation.
+
+Status `Open / Unsigned / EvidenceUnavailable`; all eight deliverables absent, no evidence ID Passed, no signer registry closed. Keys/signatures/digest не создавались; authority/verdict/capability не активировались. Production source, WinUI, tests, restore и runtime не затрагивались. Final blockers: trusted signer/key approval, revocation source, collision/rotation decisions and exact frozen registry bytes.
+
+### PQ-17/20 · VI-01–VI-10 closure summary · редактор Root · 2026-12-27
+
+Added `docs/roadmap/QualificationTrustPlan/PQ-17-20-vi-closure-summary.md`. It gives a reader-checkable preflight assertion for each VI input, the final fail-before-execution refusal gate and an exact list of nine missing external artifact groups: canonical manifest, immutable inventory, reference closure, valid/invalid receipt pair, mutation set, trusted keys, revocation record, complete same-attempt tuple and expected refusal mapping.
+
+Status remains `Proposed`/`Blocked`; evidence `EvidenceUnavailable`; execution `NotRun`. No fixtures, signatures, verdict, writer or authority were created or activated. WinUI, tests, restore and runtime were not touched.
+
+### A1 · formal snapshot cancellable writes · редактор Root
+
+В `BoundedCombinationalFormalVerifier` source/target/candidate snapshots теперь materialize-ятся через bounded chunked `WriteBytesCancellable` с проверкой токена до каждой записи и перед flush. Ранее `File.WriteAllBytes` игнорировал cancellation во время записи до 1 MiB snapshot. File contents, paths и API не изменены. `CircuitWeave.Verification` Release `--no-restore -m:1 -p:UseSharedCompilation=false --nologo`: 0 ошибок, 460 предупреждений. Tests/runtime/smoke/restore NotRun. Cancellation, partial snapshot cleanup и exact formal artifact integrity остаются NotRun.
+
+### V1–V3 · bounded abandoned-marker root inventory · редактор Root
+
+Подтверждён production-дефект bounded cleanup: root marker enumeration не имел общего лимита и мог обрабатывать неограниченное число matching abandoned entries под commit lock. Теперь matching markers capped at `MaximumSnapshotFiles + 1`; превышение штатно отказывается до обработки.
+
+Первая Release-сборка встретила внешний transient CS0103 в Verification (`WriteBytesCancellable`), не связанную с этим изменением; повторная `--no-restore` завершена успешно: 0 ошибок, 1621 предупреждение. BuildConfirmed; tests/runtime/smoke/restore NotRun. Внешний вход: runtime marker flood/lock-duration measurement и recovery authority Core/Deployment; возобновление после bounded workload.
+
+### A1 · formal snapshot partial cleanup · редактор Root
+
+`WriteBytesCancellable` в formal verifier теперь удаляет только созданный текущим вызовом snapshot при ошибке/отмене записи. Это предотвращает stale partial `source.snapshot`, `target.snapshot` или `candidate.sv`, блокирующий retry в immutable workspace; pre-existing files не удаляются. Paths/API и snapshot bytes сохранены. Release `CircuitWeave.Verification --no-restore -m:1 -p:UseSharedCompilation=false --nologo`: 0 ошибок, 460 предупреждений. Tests/runtime/smoke/restore NotRun. Partial cleanup, retry и exact integrity остаются NotRun.
+
+### V1–V3 · bounded raw root inventory · редактор Root
+
+Подтверждён production-дефект partial scan: cap abandoned markers применялся после `Where`, поэтому миллионы нерелевантных workspace entries могли полностью перечисляться под commit lock. Recovery теперь сначала ограничивает raw root inventory `MaximumSnapshotFiles + 1`, затем фильтрует marker names; превышение немедленно отказывается.
+
+Release `CircuitWeave.Visualization.Publishing --no-restore -p:UseSharedCompilation=false -m:1`: exit 0, 0 ошибок, 114 предупреждений. BuildConfirmed; tests/runtime/smoke/restore NotRun. Внешний вход: runtime noisy-root/partial-scan workload и recovery authority Core/Deployment; возобновление после bounded workspace.
+
+### A1 · formal cleanup ownership content guard · редактор Root
+
+Formal snapshot cleanup теперь перед удалением сверяет размер и содержимое destination с bytes текущей записи; replacement/foreign content сохраняется. Это закрывает race после закрытия собственного stream и сохраняет retry/immutable workspace semantics. Paths/API и snapshot bytes не изменены. Release `CircuitWeave.Verification --no-restore -m:1 -p:UseSharedCompilation=false --nologo`: 0 ошибок, 460 предупреждений. Tests/runtime/smoke/restore NotRun. Replacement race, retry и exact integrity остаются NotRun.
+
+### V1–V3 · read-only bounded recovery recheck · редактор Root
+
+Проверены текущие raw root cap, marker filtering/order, child enumeration bounds и identity cleanup. Нового подтверждённого production-дефекта не найдено: raw root и child scans bounded, populated stages fail-closed, Linux path deletes disabled, Windows file deletion identity-guarded. Marker order недетерминирован, но не меняет safety/refusal semantics при текущем fail-closed поведении. Production-код не изменялся в этом recheck. Tests/runtime/smoke/restore NotRun; blocker остаётся runtime replacement workload и Core/Deployment recovery authority.
+
+### A1 · formal fixed-size cleanup comparison · редактор Root
+
+Formal snapshot cleanup больше не использует `ReadAllBytes` после stat. `ReadSameBytes` читает ровно ожидаемый размер через `FileStream` с `FileShare.Read` и проверяет EOF, закрывая growth race и oversized allocation при replacement. Paths/API/bytes сохранены. Release `CircuitWeave.Verification --no-restore -m:1 -p:UseSharedCompilation=false --nologo`: 0 ошибок, 460 предупреждений. Tests/runtime/smoke/restore NotRun. Replacement race, retry и exact integrity остаются NotRun.
+
+### A1 · formal cleanup readback cancellation · редактор Root
+
+`BoundedCombinationalFormalVerifier.ReadSameBytes` теперь принимает исходный `CancellationToken` и проверяет его до открытия, перед каждым чтением и перед финальной EOF/byte comparison. Это закрывает propagation-gap, когда отменённый snapshot write мог затем выполнять полный cleanup-readback до 1 MiB без реакции. Paths/API, bytes и fixed-size integrity contract не изменились. Release `CircuitWeave.Verification --no-restore -m:1 -p:UseSharedCompilation=false --nologo`: 0 ошибок, 460 предупреждений. Tests/runtime/smoke/restore NotRun. Cancellation during cleanup, retry и exact integrity остаются NotRun.
+
+### V1–V3 · bounded recovery follow-up review · редактор Root
+
+Read-only review of the next recovery slice found no confirmed production defect after raw-root capping: root inventory is bounded before filtering, child inventory is bounded, populated stages fail closed, Linux path deletes remain disabled, and Windows deletes use identity guards. The remaining V1–V3 gaps are deployment-authority recovery, full pointer inventory, FS/ACL and retention policy inputs. No production code change or new build in this pass. Tests/runtime/smoke/restore NotRun.

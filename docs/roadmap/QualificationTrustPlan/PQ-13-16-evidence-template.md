@@ -267,7 +267,169 @@ verdict_binding:
 
 The reader refuses a PQ-13–16 package when any binding above is absent, differs from the PQ-17/20 subject, or points to a different profile/attempt. PQ-09's independent expected pins, observer identity, ordered trace and gap accounting must be represented by the PQ-16 receipt; a supplier or producer report alone is not a G5 evidence reference. Standard and ExtendedLocal use separate `scope_digest` values and cannot be joined into one verdict row.
 
-## 10. Current intake record
+## 10. Handoff readiness matrix (PQ-02 → PQ-09 → PQ-17/20)
+
+| ID | PQ-02 pin handoff | PQ-09 capture linkage | Exact evidence handoff to PQ-17/20 | Ready gate / refusal |
+|---|---|---|---|---|
+| PQ-13 | Independent issuer provides `invocation`, `audience`, `expiry`, one-use `nonce/challenge`, `attempt_id` and `scope_digest`; each pin has canonical bytes, length and SHA-256 | Selected root and mapping must identify the same request/attempt; no observer claim substitutes for signed intent | Subject manifest, snapshot/BIR/HWIR/implementation/mapping and signed intent; `subject_digest`, candidate/manifest/snapshot/input digests and receipt tuple | `ReaderReady` only when all identity and intent pins match; refuse unknown audience, expired/duplicate nonce, absent signature or cross-attempt mapping |
+| PQ-14 | Issuer pins release owner/audience and expiry/revocation state separately from supplier documents | Capture records package/image/tool reads and signed package loads; producer inventory alone is insufficient | Signed release manifest, approval receipt, license/SBOM, component and installed-bytes manifests, collateral receipts; all exact length/SHA | `ReaderReady` only when every installed byte is covered; refuse unlisted component, detached collateral, unverifiable signer or missing issuer pin |
+| PQ-15 | Issuer pins runtime profile, audience, expiry/revocation, nonce and exact policy/scope digest | PQ-09 resolver/environment reads and update/remove activity must match runtime lock and flags | Runtime lock, tool/PDK/image and LEF/Liberty/SDC manifests, constraints, policy and limits digests | `ReaderReady` only when lock resolves to installed bytes and constraints; refuse changed/expired/revoked tuple, unknown flag/path or scope mismatch |
+| PQ-16 | Independent expected pins arrive separately: invocation, audience, expiry, nonce/challenge, attempt and scope; observer identity/config is pinned | PQ-09 supplies pre-start coverage, process keys, ordered trace digest, closure and loss/gap accounting | Signed independent receipt plus raw report manifest; binds attempt/invocation/claim/challenge, policy, input/limits/output, required stages, unavailable events and report pins | `ReaderReady` only with complete same-attempt receipt; refuse late observer, missing expected pin, PID/process-key gap, unordered/truncated trace, replay or provider-only report |
+
+The matrix is a handoff contract, not evidence. `Standard` and `ExtendedLocal` must use distinct `scope_digest` and independent rows in the verdict intake. A missing PQ-02 pin or PQ-09 capture item leaves the corresponding PQ ID `Blocked` or `EvidenceUnavailable`; it cannot be repaired by a local hash, build, replay or supplier assertion.
+
+## 11. Issuer-backed handoff checklist
+
+This checklist records what an issuer must hand over. Placeholder fields remain empty until the named issuer supplies signed bytes through the approved channel.
+
+### Common issuer envelope
+
+```yaml
+issuer_handoff:
+  issuer_id: "<approved issuer identity>"
+  issuer_key_id: "<trusted key reference>"
+  schema: "<version>"
+  audience: "<exact consumer audience>"
+  invocation_id: "<exact uuid>"
+  attempt_id: "<exact uuid>"
+  claim_id: "<exact uuid or null>"
+  challenge_nonce: "<one-use value>"
+  issued_at: "<RFC3339>"
+  expires_at: "<RFC3339>"
+  revocation_ref: "<record or null>"
+  profile: "<Standard|ExtendedLocal|Physical>"
+  scope_digest: "<canonical scope SHA-256>"
+  policy_digest: "<applied policy SHA-256>"
+  signed_bytes: "<file path, byte length, SHA-256>"
+  signature_bytes: "<file path, byte length, SHA-256>"
+```
+
+The reader checks issuer trust, audience, freshness, one-use nonce, profile and signature over the exact canonical bytes. Unknown issuer, audience, nonce reuse, expired/revoked envelope, missing length/SHA or scope mismatch is an immediate refusal.
+
+### Per-ID handoff fields
+
+| ID | Issuer-backed handoff must include | PQ-09 linkage | PQ-17/20 transfer gate |
+|---|---|---|---|
+| PQ-13 | Signed intent bundle; subject manifest; source snapshot/BIR/HWIR/implementation/mapping file tuples; selected root; rights/expiry; `subject_digest` | Request/attempt identity and selected root must match the capture request; no observer-generated substitute | Transfer only if subject, candidate, manifest, snapshot and input digests plus `scope_digest` match the signed receipt |
+| PQ-14 | Signed release manifest; approval receipt; license; SBOM; component/collateral and installed-bytes manifests; supplier release digest | Package/image/tool reads and signed loads in capture must match the installed manifest | Transfer only if every installed component is covered and supplier release digest equals the PQ-15 tuple |
+| PQ-15 | Runtime lock; tool/PDK/image and LEF/Liberty/SDC tuples; constraints; flags/environment; expiry/revocation; lock digest | Resolver/environment/update-remove reads must match lock, flags and constraints | Transfer only if runtime lock, policy, limits and subject digests match the evidence receipt |
+| PQ-16 | Independent observer identity/config; expected-pin receipt; ordered trace digest; raw report manifest; loss/gap log; stage completeness; receipt/signature tuples | Must cover the full PQ-09 interval from pre-start through closure, including unavailable events | Transfer only if receipt binds attempt/invocation/claim/challenge, all subject digests, policy/scope/limits and G5 evidence digest |
+
+### Transfer decision
+
+```yaml
+transfer_gate:
+  source_scope_digest: "<must equal issuer_handoff.scope_digest>"
+  destination_scope_digest: "<must equal source; never inferred>"
+  evidence_id: "<content-addressed immutable id>"
+  evidence_digest: "<exact SHA-256>"
+  receipt_id: "<signed receipt id>"
+  receipt_digest: "<exact SHA-256>"
+  pq09_trace_digest: "<exact SHA-256 or unavailable>"
+  required_pins_present: false
+  same_attempt: false
+  transfer_status: "Blocked"
+  refusal_reasons: []
+```
+
+The transfer gate is `ReaderReady` only when every required pin and exact byte/SHA tuple is present and equal. It remains `Blocked` or `EvidenceUnavailable` for any missing issuer field, PQ-09 gap, detached report, scope mismatch or absent signed receipt. It never creates an issuer, supplier, observer or verdict record.
+
+## 12. Issuer envelope correction appendix
+
+The following ownership and naming rules reconcile this envelope with PQ-02, PQ-09 and PQ-17/20:
+
+| Field | Issuing/owning party | Reader correction |
+|---|---|---|
+| `issuer_id`, `issuer_key_id`, signature | Approved pin issuer / authority | Producer, supplier or observer may not self-issue expected pins. Unknown key or untrusted role is refusal. |
+| `audience` | Pin issuer; consumer identity is fixed before issuance | Must equal the receiving consumer exactly; a producer audience or wildcard is refused. |
+| `invocation_id`, `attempt_id`, `claim_id` | Issuer/Host authority; observer copies, never invents | PQ-17/20 transfer requires equality across subject, receipt and evidence. A missing `claim_id` is allowed only before transfer and forces `Blocked` at transfer. |
+| `challenge_nonce` / `challenge` | Issuer creates one-use nonce; PQ-09 observer records it | Use the same canonical field value and bytes. Reuse, substitution or post-hoc generation is refusal. |
+| `issued_at`, `expires_at`, `revocation_ref` | Issuer and revocation authority | Reader checks validity at capture start, throughout the interval and at transfer. Unknown revocation state is not success. |
+| `scope_digest` | Issuer over canonical profile/target/operation scope | Never derive it from a report or filename. Standard, ExtendedLocal and Physical require distinct values. |
+| `policy_digest`, `limits_digest` | Policy owner / approved capture configuration | PQ-09 records the applied values; PQ-17/20 requires exact equality before opening reports. |
+| observer receipt and trace digest | Independent observer | Observer signs observations and gaps, not issuer authority. Provider-only receipts cannot satisfy PQ-16. |
+
+Correction rules: `challenge_nonce` is the canonical envelope field and maps to the PQ-09/PQ-17 `challenge`; `claim_id` may be nullable in a pre-admission draft only, never in a PQ-17/20 evidence reference; expiry/revocation is checked at start, end and transfer; and `scope_digest` is an issuer-pinned canonical digest, not a local recomputation from partial fields. Any disagreement leaves the ID `Blocked` or `EvidenceUnavailable` and prevents transfer.
+
+### Transfer-time fail-closed audit
+
+Immediately before PQ-17/20 admission, the reader rechecks the immutable signed envelope and receipt against current authority state. The checks are ordered and all must pass:
+
+1. verify canonical bytes, signature, trusted issuer key and audience;
+2. verify `issued_at <= transfer_time < expires_at` and query revocation; unknown or unavailable revocation is refusal;
+3. verify the one-use `challenge_nonce` has not been consumed by another attempt and equals the PQ-09/PQ-17 `challenge` bytes;
+4. require non-null `claim_id` and exact equality of invocation, attempt, claim, subject, policy, limits and `scope_digest` across envelope, evidence and receipt;
+5. verify source and destination scope are byte-identical and belong to the same declared profile; Standard, ExtendedLocal and Physical cannot be joined;
+6. verify evidence and receipt SHA-256/length against immutable stored bytes, then verify the PQ-09 trace and report completeness.
+
+The reader must not cache a prior `Passed` result across expiry, revocation, scope change or claim consumption. A transfer-time failure preserves the original bytes and returns a refusal code; it does not downgrade to CandidateOnly.
+
+### Refusal codes
+
+| Code | Trigger | Result |
+|---|---|---|
+| `IssuerUnknown` | issuer/key/role is absent or untrusted | `Blocked` |
+| `AudienceMismatch` | audience differs from the receiving consumer | `Blocked` |
+| `NonceReplay` | challenge nonce already consumed or differs from capture/verdict | `Blocked` |
+| `EnvelopeExpired` | transfer occurs at/after expiry | `Blocked` |
+| `EnvelopeRevoked` | issuer, envelope or credential is revoked | `Blocked` |
+| `ClaimRequired` | nullable pre-admission claim reaches PQ-17/20 transfer | `Blocked` |
+| `ScopeDigestMismatch` | source/destination or evidence scope differs | `Blocked` |
+| `AttemptBindingMismatch` | invocation/attempt/claim/subject/policy/limits differ | `Blocked` |
+| `ReceiptBytesMismatch` | receipt/evidence length or SHA differs from stored bytes | `EvidenceUnavailable` |
+| `CaptureGap` | PQ-09 missing, unordered, truncated or unavailable required event | `EvidenceUnavailable` |
+
+These codes are diagnostics only; they do not create an approval, supplier provenance or qualification verdict.
+
+## 13. Final transfer readiness summary
+
+| ID | Issuer envelope ready | Scope digest | PQ-09 linkage | Signed receipt | PQ-17/20 admission | Current status |
+|---|---|---|---|---|---|---|
+| PQ-13 | Required issuer identity/key, audience, invocation/attempt, one-use challenge, expiry/revocation and signed intent bytes | Must be issuer-pinned and equal across subject, evidence and receipt; separate per profile | Request/attempt and selected-root identity must match capture; observer cannot replace intent | Required for intent/subject bundle with exact length/SHA | Admit only when subject/candidate/manifest/snapshot/input tuple and `scope_digest` match | `Blocked` |
+| PQ-14 | Required issuer-backed release owner, audience, validity and signed release manifest | Must bind supplier release to the same subject and runtime profile | Package/image/tool reads and signed loads must match installed inventory | Required for release, license/SBOM, collateral and installed-bytes manifests | Admit only when every installed component is covered and receipt digest matches | `EvidenceUnavailable` |
+| PQ-15 | Required issuer-backed runtime profile, policy, nonce, expiry/revocation and lock bytes | Must bind exact runtime/constraints tuple to subject and supplier release | Resolver, environment and update/remove reads must match lock and flags | Required for runtime lock, constraints and limits manifest | Admit only when lock resolves to installed bytes and all pins equal | `Blocked` |
+| PQ-16 | Required independent observer identity/config, expected pins, audience, challenge, expiry/revocation | Must bind observer receipt to the declared profile and original attempt | Full PQ-09 interval, ordered trace, process keys, closure and gap accounting | Required signed observer receipt plus raw report manifest | Admit only when receipt, evidence digest and G5 tuple match; unavailable events remain explicit | `EvidenceUnavailable` |
+
+No row is transfer-ready in the current workspace. The summary is a readiness projection only: it does not assert issuer issuance, supplier provenance, physical reports, observer coverage or PQ-17/20 qualification. A missing envelope, digest, PQ-09 linkage or signed receipt keeps the row fail-closed.
+
+## 14. External evidence input register
+
+This register is an empty intake list for external owners. `received` remains `false` until the owner supplies immutable bytes through the approved channel; no path, filename or local hash is evidence by itself.
+
+| ID | External owner | Required artifact set | Exact byte/SHA and scope fields | PQ-09 linkage | PQ-17/20 gate | received |
+|---|---|---|---|---|---|---|
+| PQ-13 | IP owner + Architecture | Issuer envelope; signed sequential intent; subject manifest; source snapshot, BIR, HWIR, implementation and mapping; selected-root and rights records | Each file: byte length + SHA-256; `subject_digest`, `candidate_digest`, `manifest_digest`, `snapshot_digest`, `input_digest`, `scope_digest`, attempt/invocation/challenge | Request, attempt and selected root must match the capture request | Signed receipt binds the complete subject tuple and scope before G5 intake | `false` |
+| PQ-14 | EDA supplier + Release owner | Signed release manifest; approval receipt; license; SBOM; component/collateral inventory; installed-bytes manifest | Each component/file: byte length + SHA-256; release digest, supplier identity, audience, expiry/revocation and profile scope | Package/image/tool reads and signed loads must match installed inventory | Receipt binds release digest to subject, runtime profile and evidence digest | `false` |
+| PQ-15 | Release owner + EDA owner | Runtime lock; OpenROAD/Yosys/PDK/image manifests; LEF/Liberty/SDC per corner; flags/environment; constraints and limits | Each lock/input: byte length + SHA-256; runtime lock, supplier release, policy, limits, subject and `scope_digest` | Resolver/environment/update-remove reads must match lock and flags | Receipt proves exact installed tuple and complete bounded constraints | `false` |
+| PQ-16 | Independent observer + physical evaluator | Observer identity/config; independent expected-pin receipt; ordered trace; raw report manifest; loss/gap log; stage completeness; signed receipt | Each trace/report/receipt: byte length + SHA-256; attempt/invocation/claim/challenge, policy, input/limits/output, subject and `scope_digest` | Full PQ-09 interval, process keys, closure, unavailable events and ordered trace digest | G5 transfer only after same-attempt receipt and report completeness checks | `false` |
+
+Register refusal: reject an entry with missing owner, absent immutable bytes, unknown length/SHA, missing scope digest, absent PQ-09 linkage, unsigned receipt, expired/revoked envelope, or cross-attempt identity. `received=false` is not a pass and cannot be changed by a local build, replay or producer assertion.
+
+### Register completeness audit
+
+Each row must be rejected unless all six handoff classes are explicitly present:
+
+| ID | Issuer envelope | Exact bytes/SHA | Scope digest | PQ-09 linkage | Signed receipt | PQ-17/20 gate |
+|---|---|---|---|---|---|---|
+| PQ-13 | issuer/key, audience, invocation/attempt, nonce, expiry/revocation | subject and intent files with length/SHA | subject profile and target `scope_digest` | request/attempt/root identity | signed subject/intent receipt with receipt length/SHA | complete subject tuple equality before G5 |
+| PQ-14 | release issuer, audience, validity/revocation | release, license, SBOM, inventory and collateral file tuples | supplier release/profile `scope_digest` | package/image/tool read linkage | signed release/package receipt with length/SHA | installed-byte coverage and digest equality |
+| PQ-15 | runtime issuer, policy, nonce, expiry/revocation | lock, tools, PDK, image, constraints and limits tuples | runtime/profile `scope_digest` | resolver/environment/update-remove linkage | signed runtime-lock receipt with length/SHA | installed tuple and policy/limits equality |
+| PQ-16 | observer identity/config, expected pins, audience, challenge, expiry | trace, reports, gaps and output manifests with length/SHA | observer/profile `scope_digest` | full pre-start-to-closure trace linkage | signed observer receipt and raw-report receipt tuples | same-attempt G5 binding and completeness |
+
+The audit is complete only when every cell is backed by an immutable external input. A blank, `unavailable`, or locally recomputed cell yields the row's existing `Blocked` or `EvidenceUnavailable` status; no partial row may be marked `ReaderReady`.
+
+## 15. Closure summary
+
+| ID | Reader-checkable envelope fields | Reader-checkable scope/digest fields | Required external artifacts still missing | Closure status |
+|---|---|---|---|---|
+| PQ-13 | issuer/key, audience, invocation, attempt, challenge nonce, expiry/revocation, signature bytes | subject/candidate/manifest/snapshot/input SHA-256 and issuer-pinned `scope_digest` | signed sequential intent, subject manifest, BIR/HWIR/implementation/mapping and IP rights receipt | `Blocked` |
+| PQ-14 | release issuer, audience, validity/revocation and signed release bytes | release, component and installed-bytes SHA-256 plus supplier/profile `scope_digest` | supplier release manifest, approval receipt, license, SBOM, inventory and collateral | `EvidenceUnavailable` |
+| PQ-15 | runtime issuer, policy, nonce, expiry/revocation and lock signature | runtime lock, policy, limits, supplier release and subject SHA-256 plus runtime `scope_digest` | exact runtime lock, tool/PDK/image manifests, LEF/Liberty/SDC, constraints and limits receipt | `Blocked` |
+| PQ-16 | observer identity/config, expected pins, audience, challenge, expiry/revocation and receipt signature | attempt/invocation/claim, policy, input/limits/output, trace and report SHA-256 plus observer `scope_digest` | independent observer receipt, PQ-09 ordered trace, loss/gap log and complete raw report manifest | `EvidenceUnavailable` |
+
+Closure rule: an ID closes only after its envelope signature, all listed byte lengths/SHA-256, scope digest, PQ-09 linkage and signed receipt pass reader checks and the PQ-17/20 transfer gate. Current rows remain fail-closed because the external artifacts listed above are absent; no local build, replay or producer assertion can close them.
+
+## 16. Current intake record
 
 ```yaml
 current_record:

@@ -2555,3 +2555,113 @@ Abandoned project markers теперь удаляются только при с
 ### 2026-12-27 · ST09/P2 · design-index artifact length race · NotRun
 
 `CSharpHlsDesignIndexReader.ReadBoundedArtifact` теперь отказывает при изменении длины или наличии trailing bytes после bounded `ReadExactly`, до SHA/manifest admission. Тесты/smoke/runtime не запускались; добавить fault-injection на append/truncate/replace артефакта во время read. Release Integration build `--no-restore` прошёл (0 предупреждений/ошибок), DLL SHA256 `B7185E729EC1135CEFC59736178BB34A0584976B9EEF58AF3F045BFE8536497D`. Внешний blocker и условие возобновления writer activation: независимые Host receipt/observation pins, lifetime/roles и live ExpectedContext.
+
+- A1 foreign replacement cleanup guard · BuildConfirmed: cleanup deletes only when current destination bytes still equal the bytes written by this call; replaced/foreign content is preserved. Verify replacement race, retry, cancellation cleanup and SHA/readback integrity. Release build 0 errors/1640 warnings; tests/runtime/restore NotRun.
+
+### 2026-12-27 · V1–V3 Windows marker cleanup share · NotRun
+
+Abandoned marker recovery handle теперь включает `FileShare.Delete`; identity-aware conditional delete больше не блокируется собственным read handle на Windows. Release BuildConfirmed: 0 ошибок, 2672 предупреждения. Тесты/runtime/smoke/restore NotRun. Нужен Windows runtime marker cleanup и recovery authority Core/Deployment.
+
+### 2026-12-27 · ST09/P2 · attachment artifact length race · NotRun
+
+`CSharpHlsPublicationAttachmentResponseReader.ReadBounded` теперь отказывает при изменении длины или trailing bytes после bounded read, до проверки SHA attachment artifact. Добавить fault-injection на append/truncate/replace во время attachment read. Release Integration build `--no-restore` прошёл (0 предупреждений/ошибок), DLL SHA256 `6EF09AD905EBE5C330C16377335D74E8529ED9F561CF9AF2E35AC7C80976F09D`. Внешний blocker и условие возобновления writer activation: независимые Host receipt/observation pins, lifetime/roles и live ExpectedContext.
+
+- A1 bounded cleanup readback · BuildConfirmed: cleanup checks destination length before reading replacement bytes, preventing unbounded allocation on oversized foreign files. Verify oversized replacement preservation, retry and exact SHA/readback integrity. Release build 0 errors/460 warnings; tests/runtime/restore NotRun.
+
+### 2026-12-27 · V1–V3 unsupported-platform ownership · NotRun
+
+Failed rename ownership теперь восстанавливается только при наличии подтверждённого staging identity; на unsupported platform ambiguous marker остаётся consumed. Release BuildConfirmed: 0 ошибок, 114 предупреждений. Тесты/runtime/smoke/restore NotRun. Нужен runtime ambiguous rename на platform без identity и recovery authority Core/Deployment.
+
+### 2026-12-27 · ST09/P2 · downloader report length race · NotRun
+
+`ExternalDownloadReportReader` теперь отказывает при изменении длины или trailing bytes после bounded read до JSON admission. Добавить fault-injection на append/truncate/replace downloader report во время чтения. Release ToolProviders build `--no-restore` прошёл (0 предупреждений/ошибок), DLL SHA256 `54BC9CBEE5944DE6017DD688D71EBC17A62C22BB2793F17BE6A237E380503527`. Внешний blocker и условие возобновления writer activation: независимые Host receipt/observation pins, lifetime/roles и live ExpectedContext.
+
+- A1 fixed-size cleanup readback · BuildConfirmed: cleanup uses fixed-size streamed comparison with EOF check, closing stat/read TOCTOU and preventing oversized allocation on a growing replacement. Verify replacement race, retry and exact SHA/readback integrity. Release build 0 errors/460 warnings; tests/runtime/restore NotRun.
+
+### 2026-12-27 · V1–V3 witness construction cleanup · NotRun
+
+`PublicationDirectoryWitness.CreateNew` удаляет свежий пустой staging directory, если identity witness не удалось открыть; orphan marker больше не остаётся после неудачной инициализации. Release BuildConfirmed: 0 ошибок, 1161 предупреждение. Тесты/runtime/smoke/restore NotRun. Нужен runtime identity-open failure after mkdir и recovery authority Core/Deployment.
+
+### 2026-12-27 · ST09/P2 · installation report length race · NotRun
+
+`InstallationReportReader` теперь отказывает при изменении длины или trailing bytes после bounded read до JSON admission. Добавить fault-injection на append/truncate/replace installation report во время чтения. Release ToolProviders build `--no-restore` прошёл (0 предупреждений/ошибок), DLL SHA256 `FCA876EE586722B8238DEB4108CED3F76D1D1B0C89FAF9BE64C16A2AB91FF336`. Внешний blocker и условие возобновления writer activation: независимые Host receipt/observation pins, lifetime/roles и live ExpectedContext.
+
+- A1 cancellable cleanup readback · BuildConfirmed: `ReadSameBytes` now propagates cancellation before open and per read while preserving original write/verification failure. Verify cancellation during cleanup readback, replacement preservation, retry and exact SHA. Release build 0 errors/460 warnings; tests/runtime/restore NotRun.
+
+### 2026-12-27 · V1–V3 Linux conditional unlink · NotRun
+
+Убран небезопасный Linux path-based delete после inode check в `TryRemoveProposal`; marker сохраняется до появления conditional-unlink recovery primitive. Release BuildConfirmed: 0 ошибок, 1161 предупреждение. Тесты/runtime/smoke/restore NotRun. Нужен Linux replacement race и Core/Deployment recovery authority с безопасным unlink API.
+
+### 2026-12-27 · ST09/P2 · Intel8080 runtime lock length race · NotRun
+
+`Intel8080BridgeRuntimeLock` теперь отказывает при изменении длины или trailing bytes после bounded lock read до SHA/schema admission. Добавить fault-injection на append/truncate/replace runtime lock во время чтения. Release ToolProviders build `--no-restore` прошёл (0 предупреждений/ошибок), DLL SHA256 `304DB9C06255A771BCFD8848D9F19E8EFFD342D898A60AE65F838BC68F90BD0B`. Внешний blocker и условие возобновления writer activation: независимые Host receipt/observation pins, lifetime/roles и live ExpectedContext.
+
+- A1 final cleanup cancellation boundary · BuildConfirmed: `ReadSameBytes` checks cancellation after EOF/readback and before exact comparison. Verify end-boundary cancellation, replacement preservation, retry and exact SHA integrity. Release build 0 errors/460 warnings; tests/runtime/restore NotRun.
+
+### 2026-12-27 · V1–V3 Linux staging cleanup · NotRun
+
+Отключён небезопасный Linux path-based `Directory.Delete` для retained staging после identity check; stage сохраняется до conditional-unlink primitive. Release BuildConfirmed: 0 ошибок, 574 предупреждения. Тесты/runtime/smoke/restore NotRun. Нужен Linux directory replacement race и безопасный conditional-unlink API/recovery authority Core/Deployment.
+
+### 2026-12-27 · ST09/P2 · Intel8080 runtime entry length race · NotRun
+
+Pinned runtime entries теперь повторно проверяют `input.Length` после `SHA256.HashDataAsync` перед SHA admission. Добавить fault-injection на append/truncate/replace runtime entry во время хеширования. Release ToolProviders build `--no-restore` прошёл (0 предупреждений/ошибок), DLL SHA256 `86BF103DCA9CE167D04719CF2EFDF3EE7F6DC7511E60F46A9CC93F767E49F074`. Внешний blocker и условие возобновления writer activation: независимые Host receipt/observation pins, lifetime/roles и live ExpectedContext.
+
+- A1 stable cleanup readback sharing · BuildConfirmed: cleanup readback uses `FileShare.Read`, preventing concurrent write/delete during exact comparison. Verify concurrent replacement refusal, retry and exact SHA integrity. Release build 0 errors/460 warnings; tests/runtime/restore NotRun.
+
+### 2026-12-27 · V1–V3 abandoned child identity · NotRun
+
+Попulated abandoned staging больше не удаляет children по имени после directory-only проверки; stage остаётся fail-closed до conditional child-unlink primitive. Release BuildConfirmed: 0 ошибок, 114 предупреждений. Тесты/runtime/smoke/restore NotRun. Нужен runtime child replacement race и Core/Deployment recovery authority.
+
+### 2026-12-27 · ST09/P2 · capture runtime file post-hash race · NotRun
+
+`CSharpHlsCaptureRuntimeSnapshot.FileMatchesAsync` теперь повторно проверяет размер после SHA-256 хеширования runtime file. Добавить fault-injection на append/truncate/replace во время hash. Release ToolProviders build `--no-restore` прошёл (0 предупреждений/ошибок), DLL SHA256 `D6294A47ABC9C013C4B9F63BE722EEECA6AB0931F0B535E467457BFB2F854991`. Внешний blocker и условие возобновления writer activation: независимые Host receipt/observation pins, lifetime/roles и live ExpectedContext.
+
+### 2026-12-27 · V1–V3 Linux empty marker cleanup · NotRun
+
+Пустые abandoned staging directories больше не удаляются path-based на Linux после identity check; marker сохраняется до conditional directory-unlink primitive. Release BuildConfirmed: 0 ошибок, 114 предупреждений. Тесты/runtime/smoke/restore NotRun. Нужен runtime empty-directory replacement race и Core/Deployment recovery authority.
+
+### 2026-12-27 · ST09/P2 · constraints artifact post-hash race · NotRun
+
+Constraints artifact validation в `CSharpHlsProducerHost` теперь повторно проверяет размер после SHA-256 перед receipt admission. Добавить fault-injection на append/truncate/replace во время хеширования constraints artifact. Release ToolProviders build `--no-restore` прошёл (0 предупреждений/ошибок), DLL SHA256 `933DED11100B87FD33C6C66640A252CEC0E43F4974E2A90F0E2D055F88954E8D`. Внешний blocker и условие возобновления writer activation: независимые Host receipt/observation pins, lifetime/roles и live ExpectedContext.
+
+### 2026-12-27 · ST09/P2 · atomic receipt artifact post-hash race · NotRun
+
+Atomic receipt artifact validation в `CSharpHlsProducerHost` теперь повторно проверяет размер после SHA-256 перед pointer admission. Добавить fault-injection на append/truncate/replace во время хеширования atomic receipt. Release ToolProviders build `--no-restore` прошёл (0 предупреждений/ошибок), DLL SHA256 `9065C3C3F7647E1C540343DC306A352EFB271C78974DF3A5AEE4A07AD21EEF23`. Внешний blocker и условие возобновления writer activation: независимые Host receipt/observation pins, lifetime/roles и live ExpectedContext.
+
+- A1 formal snapshot cancellable writes · BuildConfirmed: formal source/target/candidate snapshots use chunked token-aware writes instead of `File.WriteAllBytes`; file bytes and paths unchanged. Verify cancellation during snapshot materialization, partial cleanup and exact artifact integrity. Release build 0 errors/460 warnings; tests/runtime/restore NotRun.
+
+### 2026-12-27 · V1–V3 bounded marker root inventory · NotRun
+
+Abandoned marker scan ограничен `MaximumSnapshotFiles + 1`; marker flood больше не делает recovery unbounded под commit lock. Первый build встретил внешний CS0103 в Verification, повторный Release BuildConfirmed: 0 ошибок, 1621 предупреждение. Тесты/runtime/smoke/restore NotRun. Нужен runtime marker flood и Core/Deployment recovery authority.
+
+- A1 formal snapshot partial cleanup · BuildConfirmed: cancellable snapshot writes now ownership-gated cleanup their own partial file on failure/cancel, preserving pre-existing files and retry behavior. Verify cancellation cleanup, retry and exact artifact integrity. Release build 0 errors/460 warnings; tests/runtime/restore NotRun.
+
+### 2026-12-27 · V1–V3 bounded raw root scan · NotRun
+
+Recovery сначала ограничивает raw root inventory до `MaximumSnapshotFiles + 1`, устраняя unbounded enumeration до marker-фильтрации. Release BuildConfirmed: 0 ошибок, 114 предупреждений. Тесты/runtime/smoke/restore NotRun. Нужен runtime noisy-root/partial-scan workload и Core/Deployment recovery authority.
+
+### 2026-12-27 · ST09/P2 · producer/firtool runtime entry post-hash race · NotRun
+
+Core producer runtime и firtool closure entries в `CSharpHlsProducerHost` теперь повторно проверяют размер после SHA-256 хеширования. Добавить fault-injection на append/truncate/replace runtime entries во время hash. Release ToolProviders build `--no-restore` прошёл (0 предупреждений/ошибок), DLL SHA256 `36D27C407F82E0B2E316C5014D173B31A66E0E458FF43886C83FD7A5E0CB0644`. Внешний blocker и условие возобновления writer activation: независимые Host receipt/observation pins, lifetime/roles и live ExpectedContext.
+
+- A1 formal cleanup content guard · BuildConfirmed: cleanup deletes only when destination size and bytes still match this call; replacement/foreign files are preserved. Verify race, retry and exact artifact integrity. Release build 0 errors/460 warnings; tests/runtime/restore NotRun.
+
+### 2026-12-27 · ST09/P2 · staged project post-hash race · NotRun
+
+`CSharpHlsProjectCaptureHost.VerifyProjectFileAsync` теперь повторно проверяет размер staged project file после SHA-256 перед capture approval. Добавить fault-injection на append/truncate/replace после staging и во время hash. Release ToolProviders build `--no-restore` прошёл (0 предупреждений/ошибок), DLL SHA256 `84D0AA30EA8EE892099428038554A7B0015F6ACE0BA1E52FA42428527768086A`. Внешний blocker и условие возобновления writer activation: независимые Host receipt/observation pins, lifetime/roles и live ExpectedContext.
+
+### 2026-12-27 · V1–V3 bounded recovery read-only recheck · NotRun
+
+Проверены raw root cap, marker filtering/order, child bounds и identity cleanup; нового подтверждённого production-дефекта не найдено. Marker order недетерминирован, но текущая fail-closed логика сохраняет safety/refusal semantics. Production-код не изменялся. Runtime/tests/smoke/restore NotRun; требуется runtime replacement workload и Core/Deployment recovery authority.
+
+- A1 formal fixed-size cleanup comparison · BuildConfirmed: cleanup uses fixed-size `ReadSameBytes` with `FileShare.Read` and EOF check instead of unbounded `ReadAllBytes`. Verify growth replacement, retry and exact artifact integrity. Release build 0 errors/460 warnings; tests/runtime/restore NotRun.
+
+### 2026-12-27 · ST09/P2 · capture runtime staging length race · NotRun
+
+`CSharpHlsCaptureRuntimeSnapshot.CopyAndVerifyFileAsync` теперь отказывает, если source runtime file изменил длину после staging read, до SHA admission. Добавить fault-injection на append/truncate/replace во время copy. Release ToolProviders build `--no-restore` прошёл (0 предупреждений/ошибок), DLL SHA256 `887A9997C6A8E6BB8356498207067633B65BA73E50C7AB897E4A1D94745927EB`. Внешний blocker и условие возобновления writer activation: независимые Host receipt/observation pins, lifetime/roles и live ExpectedContext.
+
+- A1 formal cleanup readback cancellation · BuildConfirmed: `ReadSameBytes` propagates the original token before open, per read and before final comparison. Verify cancellation during cleanup, retry and exact artifact integrity. Release build 0 errors/460 warnings; tests/runtime/restore NotRun.
+
+### 2026-12-27 · V1–V3 bounded recovery follow-up · NotRun
+
+Read-only review found no new confirmed production defect after raw-root capping. Remaining blockers are deployment-authority recovery, full pointer inventory, FS/ACL and retention policy inputs. No production code change or new build; tests/runtime/smoke/restore NotRun.

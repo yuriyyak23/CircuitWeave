@@ -129,10 +129,10 @@ public sealed class BoundedCombinationalFormalVerifier(
             if (Directory.Exists(work))
                 throw new FormalRefusal("HWF0712", "Proof artifact is immutable; use a new isolated workspace.");
             Directory.CreateDirectory(work);
-            File.WriteAllBytes(Path.Combine(work, "source.snapshot"), sourceBytes);
-            File.WriteAllBytes(Path.Combine(work, "target.snapshot"), targetBytes);
+            WriteBytesCancellable(Path.Combine(work, "source.snapshot"), sourceBytes, cancellationToken);
+            WriteBytesCancellable(Path.Combine(work, "target.snapshot"), targetBytes, cancellationToken);
             File.WriteAllText(Path.Combine(work, "property-set.json"), propertySet, new UTF8Encoding(false));
-            File.WriteAllBytes(Path.Combine(work, "candidate.sv"), rtlBytes);
+            WriteBytesCancellable(Path.Combine(work, "candidate.sv"), rtlBytes, cancellationToken);
             File.WriteAllText(Path.Combine(work, "reference.sv"), ReferenceVerilog(module),
                 new UTF8Encoding(false));
 
@@ -337,6 +337,60 @@ public sealed class BoundedCombinationalFormalVerifier(
 
     private static string HashFile(string directory, string name, long limit) =>
         Sha(SnapshotBytes(directory, name, limit));
+
+    private static void WriteBytesCancellable(string path, byte[] bytes, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        bool created = false;
+        try
+        {
+            using FileStream stream = new(path, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                64 * 1024, FileOptions.WriteThrough);
+            created = true;
+            for (int offset = 0; offset < bytes.Length;)
+            {
+                token.ThrowIfCancellationRequested();
+                int count = Math.Min(64 * 1024, bytes.Length - offset);
+                stream.Write(bytes, offset, count);
+                offset += count;
+            }
+            token.ThrowIfCancellationRequested();
+            stream.Flush(flushToDisk: true);
+        }
+        catch
+        {
+            if (created)
+            {
+                try
+                {
+                    FileInfo info = new(path);
+                    if (info.Length == bytes.Length &&
+                        ReadSameBytes(path, bytes, token))
+                        File.Delete(path);
+                }
+                catch { /* Preserve the original cancellation or write failure. */ }
+            }
+            throw;
+        }
+    }
+
+    private static bool ReadSameBytes(string path, byte[] expected, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        using FileStream stream = new(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+            64 * 1024, FileOptions.SequentialScan);
+        byte[] actual = GC.AllocateUninitializedArray<byte>(expected.Length);
+        int offset = 0;
+        while (offset < actual.Length)
+        {
+            token.ThrowIfCancellationRequested();
+            int read = stream.Read(actual, offset, actual.Length - offset);
+            if (read == 0) return false;
+            offset += read;
+        }
+        token.ThrowIfCancellationRequested();
+        return stream.ReadByte() == -1 && actual.AsSpan().SequenceEqual(expected);
+    }
 
     private static byte[] SnapshotBytes(string directory, string name, long limit)
     {

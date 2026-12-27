@@ -28,6 +28,20 @@ Reader validation/refusal gates:
 
 Перед передачей в PQ-17/20 применяются cross-scope bindings из раздела 9 шаблона: evidence/receipt, attempt, invocation, claim, challenge, subject/candidate/manifest/snapshot/input, policy, scope и limits должны совпадать побайтно по SHA-256. Standard и ExtendedLocal не объединяются в одну verdict row.
 
+Handoff readiness matrix PQ-02 → PQ-09 → PQ-17/20 находится в разделе 10 шаблона. Она не является evidence: отсутствие issuer pins, capture trace или signed receipt сохраняет соответствующий ID в `Blocked`/`EvidenceUnavailable`.
+
+Issuer-backed handoff checklist и transfer gate находятся в разделе 11 шаблона. До получения подписанных issuer bytes переход к PQ-17/20 запрещён; supplier/physical данные не выводятся из локальных hashes или build.
+
+Correction appendix раздела 12 шаблона закрепляет владельца каждого issuer field, каноническое соответствие `challenge_nonce`/`challenge`, проверки expiry/revocation и запрет cross-scope transfer при несовпадении `scope_digest`.
+
+Transfer-time audit и refusal codes из того же appendix обязательны непосредственно перед PQ-17/20 admission; nullable `claim_id` после pre-admission границы запрещён.
+
+Final transfer readiness summary по каждому ID находится в разделе 13 шаблона. В текущем workspace ни один ID не достиг transfer-ready: внешние issuer, supplier и observer inputs отсутствуют.
+
+External evidence input register находится в разделе 14 шаблона и остаётся пустым intake: ни один внешний набор не отмечен `received`.
+
+Closure summary по каждому ID находится в разделе 15 шаблона; все четыре строки сохраняют fail-closed статусы из-за отсутствующих внешних artifacts.
+
 ## Последовательность изменений в коде
 
 1. После [A3](../RepairPlan/07-architecture.md) передавать independent intent pin вне sidecar. Сопоставлять raw SHA, доменный HWIR SHA, implementation ID и mapping. Независимый IP owner подтверждает version, ports, latency, reset, protocol, provenance и права на конкретный IP. Отклонить перенос подписи между экземплярами.

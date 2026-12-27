@@ -3028,3 +3028,47 @@ Studio Integration `CSharpHlsCaptureBindingReceiptReaderV1.cs` исправля�
 ### 2026-12-27 · ST09/P2 design-index artifact EOF guard · BuildConfirmed
 
 В разрешённом Integration `CSharpHlsDesignIndexReader.ReadBoundedArtifact` добавлена post-read проверка исходной длины и EOF. До исправления artifact reader делал `ReadExactly` и SHA-сверку, но не фиксировал изменение размера после loader admission до использования receipt/manifest identity. Схема и bounds не изменены. Studio `5f5e585` + локальная правка, Integration DLL SHA256 `B7185E729EC1135CEFC59736178BB34A0584976B9EEF58AF3F045BFE8536497D`. Release build `--no-restore` — 0 warnings, 0 errors. WinUI не читался и не затрагивался; tests/smoke/runtime/restore NotRun. Blocker остаётся: Host raw receipt/observation pins, lifetime/roles и live ExpectedContext; writer activation возобновляется после этих входов и fault-injection проверки.
+
+### 2026-12-27 · ST09/P2 attachment artifact EOF guard · BuildConfirmed
+
+В разрешённом Integration `CSharpHlsPublicationAttachmentResponseReader.ReadBounded` добавлена post-read проверка исходной длины и EOF. До исправления attachment artifact читался через `ReadExactly` и затем сразу SHA-сверялся, без отказа при изменении длины после initial check. Схема и bounds не изменены. Integration DLL SHA256 `6EF09AD905EBE5C330C16377335D74E8529ED9F561CF9AF2E35AC7C80976F09D`; Release `--no-restore` build — 0 warnings, 0 errors. WinUI не читался и не затрагивался; tests/smoke/runtime/restore NotRun. Blocker остаётся: Host raw receipt/observation pins, lifetime/roles и live ExpectedContext; writer activation возобновляется после этих входов и fault-injection проверки.
+
+### 2026-12-27 · ST09/P2 downloader report EOF guard · BuildConfirmed
+
+В разрешённом ToolProviders `ExternalDownloadReportReader` добавлена post-read проверка исходной длины и EOF. До исправления downloader report проверял trailing byte, но не изменение `stream.Length` после bounded read, оставляя race перед JSON admission. Схема и bounds не изменены. ToolProviders DLL SHA256 `54BC9CBEE5944DE6017DD688D71EBC17A62C22BB2793F17BE6A237E380503527`; Release `--no-restore` build — 0 warnings, 0 errors. WinUI не читался и не затрагивался; tests/smoke/runtime/restore NotRun. Blocker остаётся: Host raw receipt/observation pins, lifetime/roles и live ExpectedContext; writer activation возобновляется после поставки входов и fault-injection проверки.
+
+### 2026-12-27 · ST09/P2 installation report EOF guard · BuildConfirmed
+
+В разрешённом ToolProviders `InstallationReportReader` добавлена post-read проверка исходной длины и EOF. До исправления installation report проверял trailing byte, но не изменение `stream.Length` после bounded read. Схема и bounds не изменены. ToolProviders DLL SHA256 `FCA876EE586722B8238DEB4108CED3F76D1D1B0C89FAF9BE64C16A2AB91FF336`; Release `--no-restore` build — 0 warnings, 0 errors. WinUI не читался и не затрагивался; tests/smoke/runtime/restore NotRun. Blocker остаётся: Host raw receipt/observation pins, lifetime/roles и live ExpectedContext; writer activation возобновляется после этих входов и fault-injection проверки.
+
+### 2026-12-27 · ST09/P2 Intel8080 runtime-lock EOF guard · BuildConfirmed
+
+В разрешённом ToolProviders `Intel8080BridgeRuntimeLock` добавлена post-read проверка исходной длины и EOF для bounded runtime lock. До исправления lock SHA проверялся после `ReadExactlyAsync`, но изменение длины после initial check не гарантировало отказ до lock admission. Схема и bounds не изменены. ToolProviders DLL SHA256 `304DB9C06255A771BCFD8848D9F19E8EFFD342D898A60AE65F838BC68F90BD0B`; Release `--no-restore` build — 0 warnings, 0 errors. WinUI не читался и не затрагивался; tests/smoke/runtime/restore NotRun. Blocker остаётся: Host raw receipt/observation pins, lifetime/roles и live ExpectedContext; writer activation возобновляется после этих входов и fault-injection проверки.
+
+### 2026-12-27 · ST09/P2 Intel8080 runtime entry recheck · BuildConfirmed
+
+В `Intel8080BridgeRuntimeLock` исправлена следующая lifetime/SHA дыра для pinned runtime entries: длина файла проверялась только до `SHA256.HashDataAsync`, поэтому изменение размера во время хеширования могло не быть отражено в отказе. Теперь digest вычисляется отдельно и длина повторно сверяется после чтения перед fixed-time SHA comparison. ToolProviders DLL SHA256 `86BF103DCA9CE167D04719CF2EFDF3EE7F6DC7511E60F46A9CC93F767E49F074`; Release `--no-restore` build — 0 warnings, 0 errors. WinUI не читался и не затрагивался; tests/smoke/runtime/restore NotRun. Blocker остаётся: Host raw receipt/observation pins, lifetime/roles и live ExpectedContext; writer activation возобновляется после этих входов и fault-injection проверки.
+
+### 2026-12-27 · ST09/P2 capture runtime post-hash length · BuildConfirmed
+
+В разрешённом ToolProviders `CSharpHlsCaptureRuntimeSnapshot.FileMatchesAsync` добавлена повторная проверка `stream.Length` после `SHA256.HashDataAsync`. До исправления expected length проверялась только до хеша, поэтому concurrent append/truncate/replace могло не вернуть отказ перед runtime pin admission. ToolProviders DLL SHA256 `D6294A47ABC9C013C4B9F63BE722EEECA6AB0931F0B535E467457BFB2F854991`; Release `--no-restore` build — 0 warnings, 0 errors. WinUI не читался и не затрагивался; tests/smoke/runtime/restore NotRun. Blocker остаётся: Host raw receipt/observation pins, lifetime/roles и live ExpectedContext; writer activation возобновляется после этих входов и fault-injection проверки.
+
+### 2026-12-27 · ST09/P2 constraints artifact post-hash length · BuildConfirmed
+
+В `CSharpHlsProducerHost` добавлена повторная проверка длины constraints artifact после `SHA256.HashDataAsync`. До исправления размер сверялся только до хеша, поэтому concurrent append/truncate/replace могло пройти до receipt digest admission. ToolProviders DLL SHA256 `933DED11100B87FD33C6C66640A252CEC0E43F4974E2A90F0E2D055F88954E8D`; Release `--no-restore` build — 0 warnings, 0 errors. WinUI не читался и не затрагивался; tests/smoke/runtime/restore NotRun. Blocker остаётся: Host raw receipt/observation pins, lifetime/roles и live ExpectedContext; writer activation возобновляется после этих входов и fault-injection проверки.
+
+### 2026-12-27 · ST09/P2 atomic receipt post-hash length · BuildConfirmed
+
+В `CSharpHlsProducerHost` добавлена повторная проверка длины atomic receipt artifact после `SHA256.HashDataAsync`. До исправления fixed byte bound проверялся только до хеша, оставляя race при append/truncate/replace перед pointer SHA admission. ToolProviders DLL SHA256 `9065C3C3F7647E1C540343DC306A352EFB271C78974DF3A5AEE4A07AD21EEF23`; Release `--no-restore` build — 0 warnings, 0 errors. WinUI не читался и не затрагивался; tests/smoke/runtime/restore NotRun. Blocker остаётся: Host raw receipt/observation pins, lifetime/roles и live ExpectedContext; writer activation возобновляется после этих входов и fault-injection проверки.
+
+### 2026-12-27 · ST09/P2 producer/firtool runtime post-hash length · BuildConfirmed
+
+В `CSharpHlsProducerHost` исправлены два симметричных runtime-lock gap: Core producer runtime и firtool closure теперь повторно проверяют `stream.Length` после `SHA256.HashDataAsync`, до SHA admission. До исправления длина сверялась только до хеша. ToolProviders DLL SHA256 `36D27C407F82E0B2E316C5014D173B31A66E0E458FF43886C83FD7A5E0CB0644`; Release `--no-restore` build — 0 warnings, 0 errors. WinUI не читался и не затрагивался; tests/smoke/runtime/restore NotRun. Blocker остаётся: Host raw receipt/observation pins, lifetime/roles и live ExpectedContext; writer activation возобновляется после этих входов и fault-injection проверки.
+
+### 2026-12-27 · ST09/P2 staged project post-hash length · BuildConfirmed
+
+В `CSharpHlsProjectCaptureHost.VerifyProjectFileAsync` добавлена повторная проверка `stream.Length` после SHA-256 staged project file. До исправления expected size проверялась только до хеша, оставляя race при append/truncate/replace после capture approval. ToolProviders DLL SHA256 `84D0AA30EA8EE892099428038554A7B0015F6ACE0BA1E52FA42428527768086A`; Release `--no-restore` build — 0 warnings, 0 errors. WinUI не читался и не затрагивался; tests/smoke/runtime/restore NotRun. Blocker остаётся: Host raw receipt/observation pins, lifetime/roles и live ExpectedContext; writer activation возобновляется после этих входов и fault-injection проверки.
+
+### 2026-12-27 · ST09/P2 capture runtime staging length · BuildConfirmed
+
+В `CSharpHlsCaptureRuntimeSnapshot.CopyAndVerifyFileAsync` добавлена post-copy проверка `input.Length` перед приемом staged runtime file. До исправления locked size проверялся до копирования и через `copied`, но изменение длины после чтения могло не отражаться в отказе до SHA admission. ToolProviders DLL SHA256 `887A9997C6A8E6BB8356498207067633B65BA73E50C7AB897E4A1D94745927EB`; Release `--no-restore` build — 0 warnings, 0 errors. WinUI не читался и не затрагивался; tests/smoke/runtime/restore NotRun. Blocker остаётся: Host raw receipt/observation pins, lifetime/roles и live ExpectedContext; writer activation возобновляется после этих входов и fault-injection проверки.

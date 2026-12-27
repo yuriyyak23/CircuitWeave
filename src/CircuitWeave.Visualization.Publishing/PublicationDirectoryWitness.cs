@@ -29,7 +29,19 @@ public sealed class PublicationDirectoryWitness : IDisposable
             : CreateUnix(staging, 0x1c0) == 0; // 0700
         if (!created) throw new IOException("Cannot exclusively create publication staging.",
             new System.ComponentModel.Win32Exception(Marshal.GetLastPInvokeError()));
-        return new PublicationDirectoryWitness(staging) { _ownedPath = staging };
+        try
+        {
+            return new PublicationDirectoryWitness(staging) { _ownedPath = staging };
+        }
+        catch
+        {
+            // Creation succeeded but identity acquisition failed. Do not leave
+            // an empty orphan marker behind; never recurse because this method
+            // has not handed the directory to a writer yet.
+            try { Directory.Delete(staging, recursive: false); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+            throw;
+        }
     }
 
     /// <summary>Recheck the source on platforms supporting recovery.</summary>
@@ -60,6 +72,8 @@ public sealed class PublicationDirectoryWitness : IDisposable
             // an ambiguous rename remains consumed and is left to recovery.
             try
             {
+                if (_source is null)
+                    throw new InvalidDataException("Publication staging identity is unavailable.");
                 RequireSource(path);
                 if (Interlocked.CompareExchange(ref _ownedPath, path, null) is null)
                     MoveAttempted = false;
@@ -80,6 +94,8 @@ public sealed class PublicationDirectoryWitness : IDisposable
             // the identity witness before Directory.Delete leaves a replacement
             // window on platforms that can hold the directory open.
             using IDisposable? held = HoldInstalled(path);
+            if (OperatingSystem.IsLinux())
+                return; // no conditional directory unlink primitive is available here
             // Never recursively delete a retained staging directory. A file or
             // subdirectory can appear after the identity check; recursive delete
             // would then remove content that this attempt did not create. Leave

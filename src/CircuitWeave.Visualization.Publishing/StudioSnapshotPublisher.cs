@@ -895,8 +895,11 @@ public sealed class StudioSnapshotPublisher(
 
     private static void CleanupAbandonedStaging(string root, CancellationToken token)
     {
-        foreach (string path in Directory.EnumerateFileSystemEntries(root)
-            .Where(p =>
+        string[] rootEntries = Directory.EnumerateFileSystemEntries(root)
+            .Take(MaximumSnapshotFiles + 1).ToArray();
+        if (rootEntries.Length > MaximumSnapshotFiles)
+            throw Refuse("Publisher workspace inventory exceeds the bounded recovery limit.");
+        string[] abandoned = rootEntries.Where(p =>
             {
                 token.ThrowIfCancellationRequested();
                 string name = Path.GetFileName(p);
@@ -908,7 +911,10 @@ public sealed class StudioSnapshotPublisher(
                     id = name[".studio-project-".Length..^".tmp".Length];
                 return id is { Length: 32 } &&
                     id.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
-            }))
+            }).ToArray();
+        if (abandoned.Length > MaximumSnapshotFiles)
+            throw Refuse("Abandoned publisher staging exceeds the root marker limit.");
+        foreach (string path in abandoned)
         {
             FileAttributes attributes = File.GetAttributes(path);
             bool directory = Path.GetFileName(path).StartsWith(".studio-staging-", StringComparison.Ordinal);
@@ -924,8 +930,13 @@ public sealed class StudioSnapshotPublisher(
                 // appeared after the bounded directory scan.
                 try
                 {
+                    // Recovery must permit the conditional delete helper to
+                    // open the same marker with DELETE access on Windows.
+                    // WriterShare is intentionally stricter for live proposals;
+                    // this read-only abandoned-marker handle is a separate path.
+                    FileShare recoveryShare = PublicationFileIdentity.WriterShare | FileShare.Delete;
                     using FileStream writer = new(path, FileMode.Open, FileAccess.Read,
-                        PublicationFileIdentity.WriterShare);
+                        recoveryShare);
                     PublicationFileIdentity.TryRemoveProposal(writer, null, path);
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException or
@@ -948,13 +959,16 @@ public sealed class StudioSnapshotPublisher(
                     info.Length > MaxArtifact || (total += info.Length) > MaxTotal)
                     throw Refuse("Unexpected abandoned publisher staging content.");
             }
-            foreach (string file in files)
-            {
-                token.ThrowIfCancellationRequested();
-                witness.RequireSource(path);
-                File.Delete(file);
-            }
+            token.ThrowIfCancellationRequested();
+            // Child paths have no retained file identity. A replacement
+            // between enumeration and delete could remove another file;
+            // leave populated stages for a recovery owner with a
+            // conditional child-unlink primitive.
             witness.RequireSource(path);
+            if (files.Length != 0)
+                continue;
+            if (OperatingSystem.IsLinux())
+                continue;
             Directory.Delete(path, recursive: false);
         }
     }
