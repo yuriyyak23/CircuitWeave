@@ -3673,3 +3673,22 @@ Studio parser revision `637fb6a4fb1ed15844798d2d9a8b71174d68e5f3` was still modi
 Added vectors for unknown fields, duplicate keys, five-level nesting beyond MaxDepth 4, 65,537-byte input, invalid UTF-8, BOM, alias order, uppercase hash, malformed occurrence and pre-cancelled token. All returned expected refusal or cancellation. A valid four-row map with repeated SourceEffectId remained accepted. This remains syntax-only and does not establish semantic BIR joins, Host custody, approved codec identity or ReaderReady. No WinUI access and no restore.
 
 Next owner is Studio Integration with Core Semantic and Host. Needed input is a stable committed parser and approved schema/codec plus independently held same-attempt context. Nearest result is semantic join testing for source path, spans, backing, SSA and memory versions.
+
+### FG-02 semantic reader contract · fg02-semantic-reader-contract-20261228-01 · Proposed / NotRun
+
+Reader input is one admitted ProcessOp boundary at Core 3a4a072abf2baed3135304d4b4c4a7eeff52d0a5: executor success/refusal, frozen 65,536-byte image SHA-256, exact four ordered effects (opcode fetch, low read, high read, accumulator store), selected-region identities mem_v0 → mem_v1, 0x32 guard operands, and null retirement on refusal. Reader must bind every effect to the same boundary/image and reject missing, extra, guarded or held effects, wrong versions, altered order, PC/index mismatch, or any refusal carrying a success payload. This is a contract intake request, not a test execution; owner is Core Semantic/FG-04 with Studio reader and Host same-attempt pins.
+
+Typed reader input shape: Success carries FrozenImageSha256, Effects[4] in order, MemoryVersions(mem_v0, mem_v1), OpcodeGuard(0x32, FetchValueId, ConstantValueId), and Retirement only on success; Refusal carries one bounded diagnostic and null Retirement, with no success payload. All fields are joined to one boundary identity and one image SHA.
+
+FG-01 `fg01-sta-reader-identity-20261229-01` · Proposed / NotRun. After a reader seam exists, use the existing pinned STA source and one-BIR boundary to verify exact Cpu receiver, read-only field-backed Registers, disjoint accumulator/PC storage, same Memory identity for reads/writes, source spans, SSA IDs and ordered memory versions. Mutate each identity (computed/settable/ref-return getter, value copy, alternate Memory, overlapping layout, missing span/version) and require refusal with no accepted reader output. Pair remains out of scope and separately blocked.
+
+FG04-EFFECT-MAP-BYTES-20261228-01 typed result addendum: review StudioCoreEffectMapDraftReadResult.ReadSyntaxOnly for MissingArtifact, InvalidOrNonCanonicalSyntax, Cancelled and CandidateOnly semantic-admission refusal. No capability/publication claim; NotRun.
+
+### Reader continuation · `repairplan-reader-continuation-20261229-02` · Pass/NotRun
+
+Core HEAD `3a4a072abf2baed3135304d4b4c4a7eeff52d0a5`; SDK 11.0.101/net11.0, `--no-restore`, RID unset, bridge flags unset, WinUI excluded.
+
+* `dotnet run --project tests/CircuitWeave.CscFileIoObservationReaderV2.Tests/CircuitWeave.CscFileIoObservationReaderV2.Tests.csproj -c Release --no-restore -p:TargetFramework=net11.0` — **Pass**, 28 diagnostic-reader checks. Outputs stayed DiagnosticOnly/NotAdmitted and no request integration was claimed.
+* `CircuitWeave.CscAnalyzerLoadOutputJoin.Tests` — **NotRun**. The reader requires an exact externally supplied 8080 run directory containing manifest, Csc inputs, launch/load observations and output receipt. No approved same-attempt directory was present. Owner Host/Csc capture. Resume when that pinned directory and Deployment tuple are supplied.
+
+No production edits, restore, Host authority substitution or runtime F09/F14/F03 path was used.

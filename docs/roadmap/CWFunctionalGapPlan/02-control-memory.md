@@ -147,3 +147,11 @@ FG-04 addendum 17: Studio parser now permits empty generic strings per Core sche
 FG-04 addendum 18 records the semantic reader gate after syntax alignment: nonempty/NUL-free identity/path, four occurrence joins, schema-3 origin verification, source span and independent Host/Deployment pins. Tuple absent; reader Blocked, writer off; queue NotRun.
 
 FG-03 `fg03-step-acceptance-pins-20261229-02`: updated exact acceptance pins at Core 2f14f53. FFFF/0000/0001 reads, deferred 0000=5A, unchanged caller image and null retirement on refusal/cancel are required. PC=0002 remains conditional on unchecked overflow; post-check cancellation race remains explicit. No production edit/build/test/restore.
+
+FG-03 `fg03-step-reader-projection-20261229-03`: `StepRetirement` already carries NextPc/Cycles, immutable image, ordered reads, single write and MemoryEffects from the same boundary. Normal PC=0100 candidate is PC+3/13T; FFFF wrap remains unchecked-dependent. No schema/source change, build/test/restore.
+
+FG-04 HB fg04-target-profile-reader-boundary-20261229-02: existing timing contracts contain only local values; no optional target profile DTO exists. Adding one would change shared schema without owner approval, so Target/Memory input and reader consumption remain Blocked.
+
+FG-04 addendum 19: syntax/negative parser Pass is parse-only. Core reader facade remains blocked because approved endpoint/closure, typed artifact envelope and Host same-attempt custody/budget are absent; no StepMemoryBirProjection change justified, writer off.
+
+FG-03 `fg03-first-reader-projection-recheck-20261229-04`: `StepRetirement` remains API-compatible for first reader: PC/cycles, immutable image, ordered reads/write, and MemoryEffects are already present. Normal candidate PC=0103/13T; FFFF wrap remains unchecked-dependent. No source/schema change, build/test/restore.

@@ -128,3 +128,11 @@ FG-05/06 addendum 17: syntax vectors Pass does not close schema-3/FU semantic jo
 FG-05/06 addendum 18: parser positive/negative Pass remains syntax-only; schema-3/FU semantic joins, independent artifact domains and Host pins remain open. Proposed/Blocked.
 
 FG-05/06 addendum 18: reconstruction order and refusal profile fixed after syntax and negative passes; semantic join remains Proposed/Blocked pending codec, Host and target inputs.
+
+FG-05/06 addendum 19: problem/certificate/calendar consumer remains gated until semantic effect-map join, approved codec/context and target timing exist; fail-closed order recorded. Proposed/Blocked.
+
+FG-05 reader adapter review: producer mapping APIs remain internal and candidate intent is self-derived; no safe FU-only public adapter exists without cross-project facade approval. Exact semantic input contract recorded in handoff. Proposed/Blocked.
+
+Studio parse-only typed result added for effect-map draft; wrapper compile and semantic admission remain NotRun. CandidateOnly/capability false preserved.
+
+FG-05/06 addendum 20: existing typed scheduling APIs are producer-side; consumer method remains gated until approved semantic reader result/refusal envelope exists. Proposed/Blocked.

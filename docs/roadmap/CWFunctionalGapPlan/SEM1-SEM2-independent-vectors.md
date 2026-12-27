@@ -782,6 +782,31 @@ CPU/sample approval. This is a source/acceptance pin update, not execution
 evidence or an oracle verdict. The existing image hashes and receipt pin list
 remain the required approval package.
 
+### First semantic-reader acceptance input · STA `2010h`
+
+The first reader comparison uses the source-derived normal vector: a complete
+zero-filled 65,536-byte image with `0100:32`, `0101:10`, `0102:20`, PC=`0100`,
+A=`5A`, interrupts disabled, halted false, empty pending queue and delay zero.
+Its input image SHA-256 is
+`A9C979DED871CDDF30D17DC39A0408638B32CA52A0782945D46521F80FC079F3`; the
+proposed output image SHA-256 after `2010:5A` is
+`ABCD26EF4937EC5EB5AE0196BA42412E55E2BE844A5C90E91C3B1D4D7EF28636`.
+Expected ordered effects are fetch `0100:32`, operand reads `0101:10` and
+`0102:20`, store `2010:5A`, final PC=`0103`, A unchanged and 13 T-states.
+
+Reader admission must bind the same attempt and exact source/worktree pins for
+Step, ProcessOp, STA and Memory; the complete source inventory and image
+length/SHA; boundary codec ID/version/length/raw SHA; mapping artifact ID,
+length/raw SHA and digest; source and target effect IDs; backing/region identity;
+and the expected-context lease and custody. The local synthetic SEM1/SEM2 pass
+and source review provide candidate evidence only. They do not provide
+independent BIR/mapping bytes, Host expected context, target timing, or
+same-attempt C#/BIR/HWIR/RTL equivalence. Missing joins, stale pins, altered
+image, wrong opcode/order, unsupported alias or cancellation before retirement
+must refuse with no published retirement. The semantic-reader comparison and
+CPU oracle therefore remain NotRun/Proposed until those pins and an independent
+qualifier verdict arrive.
+
 ### Documentation syntax status
 
 The current working-tree document passes `git diff --check`; Git reports only

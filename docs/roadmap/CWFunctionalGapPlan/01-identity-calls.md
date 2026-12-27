@@ -73,3 +73,7 @@ FG-01 identity recheck at Core `5ed4a84d06cde459eebcbb71c4ab2f02ca0ae3ef`: same-
 Source review identifies an explicit `AnalyzePackedState` rejection for any referenced non-selected class formal: `An additional object input requires a proven unused formal.` For Pair this branch is conditional on earlier pinned source and layout admission; actual earliest diagnostic remains NotRun under `fg01-multi-root-refusal-20261228-02`.
 
 At Core `5fe38c9219f98670bd257fe7de56176127dfaca8`, the exact штатный frontend entry is `PinnedPackedStateAnalysis.AnalyzePackedState(PackedStateSelectionV1)`. It validates one selected state parameter and scans class-formal references. Pair is expected to reach the conditional `An additional object input requires a proven unused formal.` branch only after earlier source/layout/pin checks pass; no observed diagnostic is claimed. Identity remains MayAlias for distinct same-type formals, with no proof of separate Registers backing.
+
+### FG-01 single-root one-BIR reader join
+
+For the current STA path, the reader contract requires exact selected Cpu root identity, field-backed Registers identity, ProvenDisjoint accumulator/PC storage, exact shared Memory backing for read/write, and preserved source spans plus ordered BIR memory versions. Names, SourceEffectId or inferred formals cannot substitute for these facts; MayAlias/Unknown refuses before output. This is separate from blocked Pair/m0→m1→m2 work.
