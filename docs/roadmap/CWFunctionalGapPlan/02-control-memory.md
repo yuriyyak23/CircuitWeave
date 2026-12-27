@@ -143,3 +143,7 @@ FG-04 HB fg04-target-memory-input-request-20261229-01: confirmed evidence covers
 FG-03 `fg03-step-retirement-recheck-20261229-01`: current HEAD 5fe38c9 source review confirms frozen reads, deferred immutable write, null retirement on refusal and final cancellation check. FFFF vector and PC=0002 unchecked caveat remain queued; post-check cancellation race remains explicit. No production edit/build/test/restore.
 
 FG-04 addendum 17: Studio parser now permits empty generic strings per Core schema; semantic admission still rejects empty/NUL identity/path fields. Parser remains syntax-only and NotRun in queue; source helper limited Pass; reader Proposed/Blocked, writer off.
+
+FG-04 addendum 18 records the semantic reader gate after syntax alignment: nonempty/NUL-free identity/path, four occurrence joins, schema-3 origin verification, source span and independent Host/Deployment pins. Tuple absent; reader Blocked, writer off; queue NotRun.
+
+FG-03 `fg03-step-acceptance-pins-20261229-02`: updated exact acceptance pins at Core 2f14f53. FFFF/0000/0001 reads, deferred 0000=5A, unchanged caller image and null retirement on refusal/cancel are required. PC=0002 remains conditional on unchecked overflow; post-check cancellation race remains explicit. No production edit/build/test/restore.

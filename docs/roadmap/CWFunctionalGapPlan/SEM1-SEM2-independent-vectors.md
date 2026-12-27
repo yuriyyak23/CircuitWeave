@@ -769,3 +769,23 @@ is active, and the owner/qualifier verdict bound to that receipt. The historical
 response SHA and `/checked-` token alone satisfy none of the same-attempt or
 consumption joins. These requirements are inputs for approval; they do not
 raise the vector above Proposed.
+
+### Core acceptance-pin update
+
+The latest Core acceptance record is `2f14f53e0091f0810e4180ce6d63246ee453ff4d`.
+It repeats the FFFF candidate inputs: PC=`FFFF`, A=`5A`, interrupts disabled,
+halted false and delay zero; reads `FFFF:32`, `0000:00`, `0001:00`; deferred
+write `0000:5A`; unchanged caller image; and null retirement on refusal or
+cancellation before assignment. The record reports no `PinnedStep.cs` defect,
+but keeps PC=`0002` conditional on unchecked overflow and requires independent
+CPU/sample approval. This is a source/acceptance pin update, not execution
+evidence or an oracle verdict. The existing image hashes and receipt pin list
+remain the required approval package.
+
+### Documentation syntax status
+
+The current working-tree document passes `git diff --check`; Git reports only
+its normal LF-to-CRLF working-copy warning. This checks documentation syntax
+only and does not validate CPU behavior, compiler mode, image semantics,
+same-attempt provenance or independent oracle approval. The hashes and receipt
+requirements remain unchanged and the oracle remains Proposed.

@@ -122,3 +122,9 @@ FG-05/06 addendum 16: owner-aligned empty-string syntax and semantic NUL/identit
 FG-05 final reader alignment: parser vectors pass syntax only; schema-3, source identities, seven SSA IDs and separate digest domains still require semantic joins and Host pins. Proposed/Blocked.
 
 FG-05/06 addendum 17: syntax vectors passed parse-only on Studio 637fb6a; semantic BIR/Host/codec/target join remains Proposed/Blocked, writer off.
+
+FG-05/06 addendum 17: syntax vectors Pass does not close schema-3/FU semantic joins. Backing/source identities, seven SSA IDs, canonical boundary SHA and raw/logical domains still require independent reader validation and Host pins. Proposed/Blocked.
+
+FG-05/06 addendum 18: parser positive/negative Pass remains syntax-only; schema-3/FU semantic joins, independent artifact domains and Host pins remain open. Proposed/Blocked.
+
+FG-05/06 addendum 18: reconstruction order and refusal profile fixed after syntax and negative passes; semantic join remains Proposed/Blocked pending codec, Host and target inputs.
