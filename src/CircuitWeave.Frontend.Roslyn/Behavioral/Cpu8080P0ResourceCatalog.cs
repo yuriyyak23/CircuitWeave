@@ -24,9 +24,8 @@ internal static class Cpu8080P0ResourceCatalog
 
     private static BehavioralScheduleFunctionalUnitSpec Unit(string id, string family,
         IReadOnlyList<string> signatures) =>
-        new(id, family, [], signatures, ResultLatencyCycles: 1,
-            OccupancyCycles: 1, IssueIntervalCycles: 1, Capacity: 1);
+        new(id, family, [], signatures, null, null, null, null);
 
     private static string Sig(string operation, string result, params string[] operands) =>
-        operation + ":" + result + "(" + string.Join(",", operands) + ")";
+        BehavioralScheduleOperationSignature.Create(operation, result, operands);
 }

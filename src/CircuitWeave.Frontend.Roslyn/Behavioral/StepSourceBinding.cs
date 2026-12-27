@@ -1,101 +1,88 @@
-using System.Security.Cryptography;
-using System.Text;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
 
 namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 
-/// <summary>
-/// Binds the exact Cpu.Step caller and its ProcessOp edge without lowering any opcode.
-/// The interrupt and halt paths remain explicit refusals for this bounded slice.
-/// </summary>
 internal static class StepSourceBinding
 {
-    internal static PinnedStep Bind(Compilation compilation, IMethodSymbol method,
-        IReadOnlyDictionary<string, string> pins, CancellationToken token)
+    // Match the complete caller so an extra assignment, early return or repeated
+    // dispatch cannot introduce another effect between evaluation and retirement.
+    private const string StepText = """
+        public int Step(Memory memory)
+        {
+            if (Bus.InterruptEnabled && _interrupts.TryDequeue(out byte opcode))
+            {
+                IsHalted = false;
+                DisableInterrupts();
+                return Ops.RestartAt(memory, this, (opcode >> 3) & 7, Registers.ProgramCounter);
+            }
+            if (IsHalted) return 4;
+            int cycles = ProcessOp(memory, Registers.ProgramCounter);
+            if (interruptEnableDelay > 0 && --interruptEnableDelay == 0)
+                Bus.Interrupt(true);
+            return cycles;
+        }
+        """;
+
+    internal static void Bind(Compilation compilation, IMethodSymbol method, IMethodSymbol process,
+        IMethodSymbol sta, CancellationToken token)
     {
-        ArgumentNullException.ThrowIfNull(compilation);
-        ArgumentNullException.ThrowIfNull(method);
-        ArgumentNullException.ThrowIfNull(pins);
         token.ThrowIfCancellationRequested();
-
-        if (method.GetDocumentationCommentId() != PinnedStep.StepDocumentationId ||
-            method.IsStatic || method.IsGenericMethod || method.IsVararg || method.IsExtern ||
+        if (method.GetDocumentationCommentId() != "M:emu8080.Core.Cpu.Step(emu8080.Core.Memory)" ||
             method.ReturnType.SpecialType != SpecialType.System_Int32 ||
-            method.Parameters is not [{ RefKind: RefKind.None } parameter] ||
-            parameter.Type.ToDisplayString() != "emu8080.Core.Memory" ||
-            method.DeclaringSyntaxReferences is not [var declaration])
-            throw Invalid("Expected the pinned Cpu.Step(Memory) method body.");
+            method.DeclaringSyntaxReferences is not [var site] ||
+            site.GetSyntax(token) is not MethodDeclarationSyntax syntax ||
+            !SyntaxFactory.AreEquivalent(syntax, SyntaxFactory.ParseMemberDeclaration(StepText)))
+            throw new InvalidDataException("Expected the pinned Cpu.Step guards, dispatch and retirement.");
 
-        if (declaration.GetSyntax(token) is not Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax syntax ||
-            compilation.GetSemanticModel(syntax.SyntaxTree).GetOperation(syntax, token)
-                is not IMethodBodyOperation body)
-            throw Invalid("Expected the pinned Cpu.Step(Memory) method body.");
+        var model = compilation.GetSemanticModel(syntax.SyntaxTree);
+        if (syntax.Body?.Statements is not [_, _, LocalDeclarationStatementSyntax declaration, _, ReturnStatementSyntax result] ||
+            model.GetOperation(declaration, token) is not IVariableDeclarationGroupOperation
+            {
+                Declarations: [{ Declarators: [var variable] }]
+            } ||
+            variable.Initializer?.Value is not IInvocationOperation call ||
+            !SymbolEqualityComparer.Default.Equals(call.TargetMethod, process) ||
+            call.Instance is not IInstanceReferenceOperation ||
+            call.Arguments is not [
+                { Value: IParameterReferenceOperation memory },
+                { Value: IFieldReferenceOperation { Field.Name: "ProgramCounter", Type.SpecialType: SpecialType.System_UInt16,
+                    Instance: IPropertyReferenceOperation { Property.Name: "Registers", Instance: IInstanceReferenceOperation } } }] ||
+            !SymbolEqualityComparer.Default.Equals(memory.Parameter, method.Parameters[0]) ||
+            model.GetOperation(result, token) is not IReturnOperation { ReturnedValue: ILocalReferenceOperation returned } ||
+            !SymbolEqualityComparer.Default.Equals(variable.Symbol, returned.Local))
+            throw new InvalidDataException("Step must return the unchanged result of ProcessOp(memory, Registers.ProgramCounter).");
 
-        string stepPath = Normalize(declaration.SyntaxTree.FilePath);
-        string stepPin = RequirePin(pins, stepPath, "Cpu.Step source pin");
-        IInvocationOperation[] invocations = body.DescendantsAndSelf()
-            .OfType<IInvocationOperation>().ToArray();
-        IInvocationOperation[] processCalls = invocations.Where(call =>
-            call.TargetMethod.Name == PinnedStep.ProcessOpName &&
-            call.TargetMethod.GetDocumentationCommentId() is { } id &&
-            id.StartsWith("M:emu8080.Core.Cpu.ProcessOp(", StringComparison.Ordinal)).ToArray();
-        if (processCalls is not [var processCall])
-            throw Invalid("Cpu.Step must contain exactly one normal ProcessOp call.");
-
-        IMethodSymbol process = processCall.TargetMethod;
-        if (process.IsStatic || process.IsGenericMethod || process.ReturnType.SpecialType != SpecialType.System_Int32 ||
-            process.DeclaredAccessibility != Accessibility.Private ||
-            process.Parameters is not [{ RefKind: RefKind.None } memory, { RefKind: RefKind.None } location] ||
-            memory.Type.ToDisplayString() != "emu8080.Core.Memory" ||
-            location.Type.SpecialType != SpecialType.System_UInt16 ||
-            process.DeclaringSyntaxReferences is not [var processDeclaration])
-            throw Invalid("ProcessOp is not the exact private bounded dispatch helper.");
-
-        if (processCall.Arguments is not [
-                { Value: IParameterReferenceOperation { Parameter.Ordinal: 0 } },
-                { Value: IPropertyReferenceOperation { Property.Name: "ProgramCounter",
-                    Instance: IPropertyReferenceOperation { Property.Name: "Registers",
-                        Instance: IInstanceReferenceOperation } } }])
-            throw Invalid("ProcessOp must receive Memory and Cpu.Registers.ProgramCounter.");
-
-        // Keep the normal retirement boundary structural. The existing bounded
-        // ProcessOp binder verifies the accepted 0x32 -> STA edge, while opcode
-        // execution and state publication remain owned by the evaluator.
         ProcessOpSourceBinding.Bind(compilation, process, token);
+        if (process.DeclaredAccessibility != Accessibility.Private ||
+            process.Parameters is not [var image, var location] ||
+            location.Type.SpecialType != SpecialType.System_UInt16 ||
+            process.DeclaringSyntaxReferences is not [var dispatch] ||
+            dispatch.GetSyntax(token) is not MethodDeclarationSyntax { ExpressionBody.Expression: var expression } ||
+            compilation.GetSemanticModel(expression.SyntaxTree).GetOperation(expression, token) is not ISwitchExpressionOperation
+            {
+                Value: IPropertyReferenceOperation { Property.IsIndexer: true, Instance: IParameterReferenceOperation receiver,
+                    Arguments: [{ Value: IConversionOperation { Operand: IParameterReferenceOperation address } }] }
+            } selection ||
+            !SymbolEqualityComparer.Default.Equals(receiver.Parameter, image) ||
+            !SymbolEqualityComparer.Default.Equals(address.Parameter, location) ||
+            sta.GetDocumentationCommentId() != "M:emu8080.Core.Ops.STA(emu8080.Core.Memory,emu8080.Core.Cpu)")
+            throw new InvalidDataException("Expected the pinned ProcessOp memory dispatch.");
 
-        IReturnOperation[] returns = body.DescendantsAndSelf().OfType<IReturnOperation>().ToArray();
-        IReturnOperation normalReturn = returns.SingleOrDefault(item =>
-            item.ReturnedValue is ILocalReferenceOperation local && local.Local.Name == "cycles")
-            ?? throw Invalid("Cpu.Step must commit the ProcessOp result through local cycles.");
-
-        bool hasInterruptQueue = invocations.Any(call => call.TargetMethod.Name == "TryDequeue");
-        bool hasHaltGuard = body.DescendantsAndSelf().OfType<IReturnOperation>().Any(item =>
-            item.ReturnedValue?.ConstantValue is { HasValue: true, Value: 4 });
-        string processPath = Normalize(processDeclaration.SyntaxTree.FilePath);
-        string processPin = RequirePin(pins, processPath, "Cpu.ProcessOp source pin");
-        string digest = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(
-            string.Join("|", stepPin, processPin).ToLowerInvariant())));
-
-        return new PinnedStep(method, process, processCall, normalReturn, stepPath, stepPin,
-            processPath, processPin, digest,
-            hasInterruptQueue
-                ? "Cpu.Step interrupt delivery is outside the bounded ProcessOp retirement contract."
-                : "Cpu.Step interrupt state is not present in the pinned source.",
-            hasHaltGuard
-                ? "Cpu.Step halted-state return is outside the bounded ProcessOp retirement contract."
-                : "Cpu.Step halted-state guard is not present in the pinned source.");
+        foreach (var arm in selection.Arms)
+        {
+            if (arm.Guard != null || arm.Pattern is not IConstantPatternOperation pattern)
+                throw new InvalidDataException("Expected constant opcode arms before STA.");
+            if (Convert.ToInt32(pattern.Value.ConstantValue.Value) != 0x32) continue;
+            if (arm.Value is IInvocationOperation { Arguments: [
+                    { Value: IParameterReferenceOperation argument }, { Value: IInstanceReferenceOperation }] } invocation &&
+                SymbolEqualityComparer.Default.Equals(argument.Parameter, image) &&
+                SymbolEqualityComparer.Default.Equals(invocation.TargetMethod, sta))
+                return;
+            break;
+        }
+        throw new InvalidDataException("Opcode 0x32 must invoke the selected STA(memory, this).");
     }
-
-    private static InvalidDataException Invalid(string message) => new(message);
-
-    private static string RequirePin(IReadOnlyDictionary<string, string> pins, string path, string label)
-    {
-        if (!pins.TryGetValue(path, out string? pin) ||
-            pin is not { Length: 64 } || !pin.All(Uri.IsHexDigit))
-            throw Invalid($"{label} is absent or not a SHA-256 digest.");
-        return pin.ToLowerInvariant();
-    }
-
-    private static string Normalize(string path) => path.Replace('\\', '/');
 }

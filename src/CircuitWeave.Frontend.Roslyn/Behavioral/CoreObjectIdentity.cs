@@ -48,6 +48,17 @@ internal sealed record CoreObjectIdentityAnalysis(
     IReadOnlyList<CoreIdentityRefusal> Refusals)
 {
     internal bool Accepted => Refusals.Count == 0 && Objects.Count != 0;
+
+    internal CoreAliasRelation Compare(string left, string right)
+    {
+        if (!Accepted) return CoreAliasRelation.Unknown;
+        if (left == right)
+            return Objects.Any(item => item.Id == left) || Storage.Any(item => item.Id == left)
+                ? CoreAliasRelation.MustAlias : CoreAliasRelation.Unknown;
+        return AliasProofs.FirstOrDefault(pair =>
+            pair.LeftId == left && pair.RightId == right ||
+            pair.LeftId == right && pair.RightId == left)?.Relation ?? CoreAliasRelation.Unknown;
+    }
 }
 
 /// <summary>
@@ -62,7 +73,84 @@ internal static class CoreObjectIdentityAnalyzer
     private const int MaxDepth = 8;
 
     internal static CoreObjectIdentityAnalysis Analyze(Compilation compilation, IMethodSymbol root,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        Analyze(compilation, root, null, cancellationToken);
+
+    // Transport the caller's identities by exact symbol substitution. The caller
+    // and callee use different formal symbols even when the object is shared.
+    internal static void RequireStepEdge(IMethodSymbol step, IInvocationOperation call)
+    {
+        var process = call.TargetMethod;
+        if (step.IsStatic || process.IsStatic || call.IsVirtual ||
+            step.ContainingType.TypeKind != TypeKind.Class ||
+            !SymbolEqualityComparer.Default.Equals(step.ContainingType, process.ContainingType) ||
+            !IsThis(call.Instance, step) || !SameMemory(step, call) ||
+            call.Arguments is not [_, { Value: IFieldReferenceOperation
+                { Instance: IPropertyReferenceOperation registers } pc }] ||
+            !IsThis(registers.Instance, step) || registers.Property.IsVirtual ||
+            registers.Property.IsOverride || registers.Property.SetMethod is not null ||
+            registers.Type?.TypeKind != TypeKind.Class ||
+            PackedStateLocation.PropertyStorage(registers.Property) is not { IsReadOnly: true } ||
+            !SymbolEqualityComparer.Default.Equals(registers.Type, pc.Field.ContainingType) ||
+            pc.Field.IsStatic || pc.Field.RefKind != RefKind.None)
+            throw new InvalidDataException($"CWID024 at {call.Syntax.Span}: unresolved Step receiver, PC or memory identity.");
+    }
+
+    internal static void RequireProcessEdge(IMethodSymbol process, IInvocationOperation call)
+    {
+        if (process.IsStatic || process.ContainingType.TypeKind != TypeKind.Class ||
+            !call.TargetMethod.IsStatic || !SameMemory(process, call) ||
+            call.Arguments is not [_, { Parameter: { Ordinal: 1, RefKind: RefKind.None } cpu, Value: var value }] ||
+            !IsThis(value, process) || !SymbolEqualityComparer.Default.Equals(cpu.Type, process.ContainingType))
+            throw new InvalidDataException($"CWID025 at {call.Syntax.Span}: unresolved STA CPU or memory identity.");
+    }
+
+    private static bool IsThis(IOperation? value, IMethodSymbol caller) =>
+        value is IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance } &&
+        SymbolEqualityComparer.Default.Equals(value.Type, caller.ContainingType);
+
+    private static bool SameMemory(IMethodSymbol caller, IInvocationOperation call) =>
+        caller.Parameters.Length > 0 && caller.Parameters[0] is { RefKind: RefKind.None, Type.TypeKind: TypeKind.Class } memory &&
+        call.Arguments.Length > 0 && call.Arguments[0] is
+            { Parameter: { Ordinal: 0, RefKind: RefKind.None } formal, Value: IParameterReferenceOperation actual } &&
+        SymbolEqualityComparer.Default.Equals(actual.Parameter, memory) &&
+        SymbolEqualityComparer.Default.Equals(formal.Type, memory.Type);
+
+    // The STA binder has already pinned the exact body and get-only auto-property.
+    // Only that getter can supply a stable nested receiver in this profile.
+    internal static void RequireStaIdentity(Compilation compilation, IMethodSymbol method,
+        IPropertySymbol registers, IFieldReferenceOperation accumulator, IFieldReferenceOperation pc,
+        IParameterReferenceOperation readMemory, IOperation? writeMemory, CancellationToken token)
+    {
+        var facts = Analyze(compilation, method, registers, token);
+        if (facts.Refusals.FirstOrDefault() is { } refusal)
+            throw new InvalidDataException($"{refusal.Code} at {refusal.SpanStart}+{refusal.SpanLength}: {refusal.Reason}");
+
+        var memory = facts.Objects.SingleOrDefault(item => item.Kind == CoreObjectKind.Memory);
+        var receiver = facts.Objects.SingleOrDefault(item => item.Kind == CoreObjectKind.Registers);
+        var a = facts.Storage.SingleOrDefault(item => item.FieldPath == accumulator.Field.Name);
+        var counter = facts.Storage.SingleOrDefault(item => item.FieldPath == pc.Field.Name);
+        if (memory is null || receiver is null || a is null || counter is null ||
+            !UsesPinnedRegisters(accumulator) || !UsesPinnedRegisters(pc) ||
+            writeMemory is not IParameterReferenceOperation target ||
+            !SymbolEqualityComparer.Default.Equals(readMemory.Parameter, target.Parameter) ||
+            !SymbolEqualityComparer.Default.Equals(readMemory.Parameter, method.Parameters[0]) ||
+            facts.Compare(a.ObjectId, receiver.Id) != CoreAliasRelation.MustAlias ||
+            facts.Compare(counter.ObjectId, receiver.Id) != CoreAliasRelation.MustAlias ||
+            facts.Compare(a.Id, counter.Id) != CoreAliasRelation.ProvenDisjoint ||
+            facts.AliasProofs.Any(pair => pair.Relation is CoreAliasRelation.MayAlias or CoreAliasRelation.Unknown))
+            throw new InvalidDataException($"CWID022 at {pc.Syntax.Span}: unresolved STA receiver or storage alias.");
+
+        bool UsesPinnedRegisters(IFieldReferenceOperation field) =>
+            field.Field.RefKind == RefKind.None &&
+            field.Instance is IPropertyReferenceOperation
+                { Instance: IParameterReferenceOperation cpu } property &&
+            SymbolEqualityComparer.Default.Equals(property.Property, registers) &&
+            SymbolEqualityComparer.Default.Equals(cpu.Parameter, method.Parameters[1]);
+    }
+
+    private static CoreObjectIdentityAnalysis Analyze(Compilation compilation, IMethodSymbol root,
+        IPropertySymbol? pinnedRegisters, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(compilation);
         ArgumentNullException.ThrowIfNull(root);
@@ -72,6 +160,8 @@ internal static class CoreObjectIdentityAnalyzer
         List<CoreAliasProof> proofs = new();
         List<CoreIdentityRefusal> refusals = new();
         Dictionary<ISymbol, CoreObjectIdentity> bindings = new(SymbolEqualityComparer.Default);
+        Dictionary<string, ITypeSymbol> types = new();
+        Dictionary<string, CoreObjectIdentity> registerReceivers = new();
         Dictionary<IObjectCreationOperation, CoreObjectIdentity> allocations =
             new(ReferenceEqualityComparer.Instance);
         int nextOrdinal = 0;
@@ -106,6 +196,7 @@ internal static class CoreObjectIdentityAnalyzer
             CoreObjectIdentity identity = new($"core.obj.{nextOrdinal:x4}", kind,
                 type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), provenance, nextOrdinal++);
             objects.Add(identity);
+            types.Add(identity.Id, type);
             return identity;
         }
 
@@ -144,33 +235,53 @@ internal static class CoreObjectIdentityAnalyzer
         if (objects.Count == 0)
             refusals.Add(new("CWID004", "No finite Cpu, Registers, Memory, or Bus identity was found.", syntax.Span.Start, syntax.Span.Length));
 
+        HashSet<(string, string)> disjointOwners = new();
         foreach ((CoreObjectIdentity left, int leftIndex) in objects.Select((value, index) => (value, index)))
             foreach (CoreObjectIdentity right in objects.Skip(leftIndex + 1))
             {
-                CoreAliasRelation relation = left.Provenance.StartsWith("allocation:", StringComparison.Ordinal) &&
+                CoreAliasRelation relation = SeparateClasses(types[left.Id], types[right.Id]) ||
+                    left.Provenance.StartsWith("allocation:", StringComparison.Ordinal) &&
                     right.Provenance.StartsWith("allocation:", StringComparison.Ordinal)
                     ? CoreAliasRelation.ProvenDisjoint : CoreAliasRelation.MayAlias;
+                if (relation == CoreAliasRelation.ProvenDisjoint)
+                {
+                    disjointOwners.Add((left.Id, right.Id));
+                    disjointOwners.Add((right.Id, left.Id));
+                }
                 proofs.Add(new(left.Id, right.Id, relation,
                     relation == CoreAliasRelation.ProvenDisjoint
-                        ? "Distinct bounded allocation sites cannot denote the same object."
+                        ? "Incompatible classes or distinct bounded allocations."
                         : "Distinct formals or paths lack a proof of disjointness.", 0, 0));
             }
+        bool independentFields = pinnedRegisters is not null &&
+            !pinnedRegisters.Type.GetAttributes().Any(attribute => attribute.AttributeClass?.ToDisplayString() ==
+                "System.Runtime.InteropServices.StructLayoutAttribute");
         foreach ((CoreStorageIdentity left, int leftIndex) in storage.Select((value, index) => (value, index)))
             foreach (CoreStorageIdentity right in storage.Skip(leftIndex + 1))
             {
-                CoreAliasRelation relation = left.ObjectId == right.ObjectId && left.FieldPath == right.FieldPath
-                    ? CoreAliasRelation.MustAlias
-                    : objects.FirstOrDefault(item => item.Id == left.ObjectId)?.Provenance.StartsWith("allocation:", StringComparison.Ordinal) == true &&
-                      objects.FirstOrDefault(item => item.Id == right.ObjectId)?.Provenance.StartsWith("allocation:", StringComparison.Ordinal) == true
-                        ? CoreAliasRelation.ProvenDisjoint : CoreAliasRelation.MayAlias;
+                // Storage IDs are canonical. Repeated accesses are compared by Compare.
+                bool separate = left.ObjectId == right.ObjectId
+                    ? independentFields && types.TryGetValue(left.ObjectId, out var ownerType) &&
+                      SymbolEqualityComparer.Default.Equals(ownerType, pinnedRegisters?.Type)
+                    : disjointOwners.Contains((left.ObjectId, right.ObjectId));
+                CoreAliasRelation relation = separate ? CoreAliasRelation.ProvenDisjoint : CoreAliasRelation.MayAlias;
                 proofs.Add(new(left.Id, right.Id, relation,
-                    relation == CoreAliasRelation.MustAlias
-                        ? "The same object and field path are referenced."
-                        : relation == CoreAliasRelation.ProvenDisjoint
-                            ? "Storage belongs to distinct bounded allocation sites."
-                            : "Storage paths lack a proof of disjointness.", 0, 0));
+                    separate ? "Distinct owners or non-overlapping register fields."
+                        : "Storage paths lack a proof of disjointness.", 0, 0));
             }
         return new(objects.AsReadOnly(), storage.AsReadOnly(), proofs.AsReadOnly(), refusals.AsReadOnly());
+
+        static bool SeparateClasses(ITypeSymbol left, ITypeSymbol right)
+        {
+            if (left.TypeKind != TypeKind.Class || right.TypeKind != TypeKind.Class) return false;
+            static bool DerivesFrom(ITypeSymbol type, ITypeSymbol candidate)
+            {
+                for (ITypeSymbol? current = type; current != null; current = current.BaseType)
+                    if (SymbolEqualityComparer.Default.Equals(current, candidate)) return true;
+                return false;
+            }
+            return !DerivesFrom(left, right) && !DerivesFrom(right, left);
+        }
 
         void AddStorage(CoreObjectIdentity owner, IFieldSymbol field, string path, IOperation reference)
         {
@@ -199,10 +310,29 @@ internal static class CoreObjectIdentityAnalyzer
                 IParameterReferenceOperation parameter => bindings.GetValueOrDefault(parameter.Parameter),
                 IInstanceReferenceOperation => bindings.Values.FirstOrDefault(item => item.Provenance == "receiver:this"),
                 IObjectCreationOperation creation => allocations.GetValueOrDefault(creation),
-                IFieldReferenceOperation field when Resolve(field.Instance, depth + 1) is { } owner =>
-                    bindings.TryGetValue(field.Field, out CoreObjectIdentity? bound) ? bound : owner,
+                IPropertyReferenceOperation property when pinnedRegisters is not null &&
+                    SymbolEqualityComparer.Default.Equals(property.Property, pinnedRegisters) &&
+                    property.Instance is IParameterReferenceOperation parameter &&
+                    bindings.TryGetValue(parameter.Parameter, out var cpu) && cpu.Kind == CoreObjectKind.Cpu =>
+                    RegistersOf(cpu, property),
                 _ => null
             };
+        }
+
+        CoreObjectIdentity? RegistersOf(CoreObjectIdentity cpu, IPropertyReferenceOperation property)
+        {
+            if (property.Type is not { TypeKind: TypeKind.Class } type || property.Property.ReturnsByRef ||
+                property.Property.ReturnsByRefReadonly || property.Property.IsVirtual || property.Property.IsOverride)
+            {
+                Refuse("CWID023", "A register copy or unpinned getter cannot supply persistent storage.", property);
+                return null;
+            }
+            if (!registerReceivers.TryGetValue(cpu.Id, out var registers))
+            {
+                registers = Add($"{cpu.Id}.Registers", type, CoreObjectKind.Registers, property);
+                registerReceivers.Add(cpu.Id, registers);
+            }
+            return registers;
         }
 
         void RecordStorage(IFieldReferenceOperation field)

@@ -1,0 +1,80 @@
+using System.Collections.Immutable;
+using System.Security.Cryptography;
+using CircuitWeave.Bindings;
+using CircuitWeave.Contracts;
+using CircuitWeave.Frontend.Roslyn.Behavioral;
+using Microsoft.CodeAnalysis;
+
+namespace CircuitWeave.Frontend.Roslyn;
+
+/// <summary>Local STA effect with source span and memory SSA versions.</summary>
+public sealed record Cpu8080P0StaEffect(string OperationId, string BlockId, int EffectOrder,
+    string IndexValueId, string DataValueId, string InputVersion, string? OutputVersion,
+    string SourcePath, int SourceStart, int SourceLength, string SourceSha256);
+
+/// <summary>STA diagnostic graph keyed by local SSA values, with memory events in the same order domain.</summary>
+public sealed record Cpu8080P0StaScheduleInput(string SemanticDigest, string ImageSha256,
+    ImmutableArray<(int Order, BehavioralScheduleOperationV1 Operation)> Operations,
+    ImmutableArray<Cpu8080P0StaEffect> Effects, string NextPc, string Cycles,
+    BehavioralScheduleCatalogBindingResult Resources);
+
+public sealed partial class BoundedRoslynHardwareFrontend
+{
+    /// <summary>Inspect the pinned STA body before opcode fetch composition.</summary>
+    public Cpu8080P0StaScheduleInput InspectStaScheduleInput(HardwareBindingSource source,
+        ReadOnlyMemory<byte> memory, string variant, ImmutableDictionary<string, Cpu8080P0ResourceTiming> target,
+        CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        if (memory.Length != 65_536)
+            throw new InvalidDataException("STA requires a 65536-byte image.");
+        byte[] image = memory.ToArray();
+        var owner = inputs.CompileSourceNodes(token).SingleOrDefault(node =>
+            node.Compilation.AssemblyName == source.Assembly && node.PinnedTrees.ContainsKey(source.Path));
+        if (owner is null || owner.Compilation.GetDiagnostics(token).Any(d => d.Severity == DiagnosticSeverity.Error))
+            throw new InvalidDataException("STA requires a single compilable pinned owner.");
+        var method = new RoslynHardwareSymbolResolver().ResolveExactMethod(owner.Compilation, source);
+        var boundary = BuildSta(owner.Compilation, method, inputs.SourcePins(),
+            image.Select(value => (ulong)value).ToImmutableArray(), token);
+        var block = boundary.Body.Blocks.Single();
+        var types = block.Instructions.ToDictionary(i => i.Result, i => i.Type, StringComparer.Ordinal);
+        var effects = ImmutableArray.CreateBuilder<Cpu8080P0StaEffect>();
+        foreach (var effect in boundary.MemoryOperations)
+        {
+            var origin = effect.Origin ?? throw new InvalidDataException("Missing STA memory origin.");
+            var data = effect switch
+            {
+                BehavioralMemoryReadOperation read => read.ResultValueId,
+                BehavioralMemoryWriteOperation write => write.ValueId,
+                _ => throw new InvalidDataException("Unexpected STA memory effect.")
+            };
+            if (effect is BehavioralMemoryReadOperation)
+                types.Add(data, boundary.MemoryTargets.Single().ElementType);
+            string Version(int version) => boundary.MemoryVersionIdentities.Single(row =>
+                row.TargetId == effect.TargetId && row.Version == version).SourceVersionId;
+            string operationId = data switch
+            {
+                "read_lo" => "sta.read-low",
+                "read_hi" => "sta.read-high",
+                "sta.a" => "sta.write-accumulator",
+                _ => throw new InvalidDataException("Unknown STA memory value.")
+            };
+            effects.Add(new(operationId, effect.BlockId, effect.Order, effect.IndexValueId, data,
+                Version(effect.InputVersion), effect is BehavioralMemoryWriteOperation store ? Version(store.OutputVersion) : null,
+                origin.Path, origin.Start, origin.Length, origin.SourceSha256));
+        }
+
+        var operations = block.Instructions
+            .Where(i => i.Opcode is not (BehavioralOpcode.Argument or BehavioralOpcode.Constant))
+            .Select(i => (Order: i.EffectOrder ?? throw new InvalidDataException("Missing STA operation order."),
+                Operation: new BehavioralScheduleOperationV1(i.Result,
+                    BehavioralScheduleOperationSignature.Create(i, types), i.Result, [.. i.Operands])))
+            .ToImmutableArray();
+        var resources = Cpu8080P0FunctionalUnitCatalog.BindTarget(
+            operations.Select(row => row.Operation).ToArray(), variant, target);
+        if (!resources.Accepted)
+            throw new InvalidDataException(resources.Refusal);
+        return new(boundary.SemanticTextSha256, Convert.ToHexStringLower(SHA256.HashData(image)),
+            operations, effects.ToImmutable(), block.ReturnValues[1], block.ReturnValues[0], resources);
+    }
+}

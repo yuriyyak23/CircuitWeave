@@ -100,6 +100,9 @@ internal static class P06P02ReceiptMappingV1
     {
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(evidence);
+        if (rawOutputPayload.IsEmpty || rawOutputPayload.Length > 16_777_216 ||
+            evidence.RawOutputPayload is null || evidence.RawOutputPayload.Length != rawOutputPayload.Length)
+            throw new InvalidOperationException("Raw P06 output bytes are absent, oversized, or do not match the retained evidence.");
         if (evidence.Disposition != VerificationDisposition.Passed ||
             evidence.Stage is VerificationStage.SourceIdentity or VerificationStage.HardwareAdmission or VerificationStage.CanonicalHwir ||
             evidence.ArtifactDigest is null ||
@@ -112,8 +115,6 @@ internal static class P06P02ReceiptMappingV1
             Sha256Cancellable(authorityEvidencePayload, cancellationToken) != evidence.AuthorityEvidenceSha256)
             throw new InvalidOperationException("Only passed P06 stages with output artifacts and authority references can be mapped.");
 
-        if (rawOutputPayload.IsEmpty || rawOutputPayload.Length > 16_777_216)
-            throw new InvalidOperationException("Raw P06 output bytes are absent, oversized, or do not match the retained evidence.");
         string rawOutputSha256 = Sha256Cancellable(rawOutputPayload, cancellationToken);
         if (
             !SequenceEqualCancellable(rawOutputPayload, evidence.RawOutputPayload, cancellationToken) ||

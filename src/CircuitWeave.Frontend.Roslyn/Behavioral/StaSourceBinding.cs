@@ -38,6 +38,8 @@ internal static class StaSourceBinding
             call.TargetMethod.GetDocumentationCommentId() == immediateId) ??
             throw Invalid("STA must call exact Registers.ReadImmediate(Memory).");
         IMethodSymbol immediate = immediateCall.TargetMethod;
+        if (immediateCall.IsVirtual)
+            throw Invalid($"CWID031 at {immediateCall.Syntax.Span}: virtual STA receiver dispatch is unresolved.");
         if (!SymbolEqualityComparer.Default.Equals(immediate.ContainingAssembly, compilation.Assembly) ||
             immediate.IsStatic || immediate.DeclaringSyntaxReferences.Length != 1 ||
             immediateCall.Arguments is not [{ Value: IParameterReferenceOperation memoryArg }] ||
@@ -108,6 +110,8 @@ internal static class StaSourceBinding
         IReturnOperation result = body.DescendantsAndSelf().OfType<IReturnOperation>()
             .SingleOrDefault(item => item.ReturnedValue?.ConstantValue is { HasValue: true, Value: 13 }) ??
             throw Invalid("STA must return the exact 13 T-state constant.");
+        CoreObjectIdentityAnalyzer.RequireStaIdentity(compilation, method, registers, accumulator, pc,
+            memoryArg, index.Instance, token);
         string digest = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(
             string.Join("|", new[] { pin, registersPin, memoryPin, cpuPin }.Select(value => value.ToLowerInvariant())))));
 

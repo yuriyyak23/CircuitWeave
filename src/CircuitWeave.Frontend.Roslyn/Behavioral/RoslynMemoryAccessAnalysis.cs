@@ -101,20 +101,27 @@ public sealed partial class BoundedRoslynHardwareFrontend
     {
         offset = 0;
         length = 0;
+        // Array indices and int helper arguments can widen the wrapped address.
+        // Strip only the built-in widening so the inner checked flag stays visible.
+        if (operation is IConversionOperation
+            {
+                IsImplicit: true, OperatorMethod: null, Conversion.IsNumeric: true,
+                Type.SpecialType: SpecialType.System_Int32,
+                Operand.Type.SpecialType: SpecialType.System_UInt16
+            } widening)
+            operation = widening.Operand;
         if (extent != ushort.MaxValue + 1UL || operation is not IConversionOperation
             {
                 IsChecked: false,
-                Conversion: { IsUserDefined: false },
-                Type.SpecialType: SpecialType.System_UInt16,
-                Operand: { } operand
+                Conversion: { IsNumeric: true, IsUserDefined: false },
+                Type.SpecialType: SpecialType.System_UInt16
             }) return false;
-        if (operand.ConstantValue is { HasValue: true, Value: int constant })
+        if (operation.ConstantValue is { HasValue: true, Value: ushort constant })
         {
-            offset = unchecked((ushort)constant);
+            offset = constant;
             length = 1;
             return true;
         }
-        offset = 0;
         length = extent;
         return true;
     }

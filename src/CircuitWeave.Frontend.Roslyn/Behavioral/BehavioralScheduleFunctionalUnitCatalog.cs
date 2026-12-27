@@ -10,11 +10,13 @@ public sealed record BehavioralScheduleFunctionalUnitSpec(
     string Family,
     IReadOnlyList<string> OperationIdPrefixes,
     IReadOnlyList<string> Signatures,
-    int ResultLatencyCycles,
-    int OccupancyCycles,
-    int IssueIntervalCycles,
-    int Capacity)
+    int? ResultLatencyCycles,
+    int? OccupancyCycles,
+    int? IssueIntervalCycles,
+    int? Capacity)
 {
+    public long? CombinationalDelayPicoseconds { get; init; }
+
     public bool Matches(BehavioralScheduleOperationV1 operation)
     {
         ArgumentNullException.ThrowIfNull(operation);
@@ -24,10 +26,12 @@ public sealed record BehavioralScheduleFunctionalUnitSpec(
     }
 
     public ScheduleOperationTimingBinding Timing(BehavioralScheduleOperationV1 operation) =>
-        new(operation.Signature, ResultLatencyCycles, null, true, ResourceId, OccupancyCycles);
+        new(operation.Signature, ResultLatencyCycles, CombinationalDelayPicoseconds, true, ResourceId,
+            OccupancyCycles ?? throw new InvalidOperationException("Missing FU occupancy."));
 
     public ScheduleResourceCapacity CapacityRow() =>
-        new(ResourceId, Capacity, IssueIntervalCycles);
+        new(ResourceId, Capacity ?? throw new InvalidOperationException("Missing FU capacity."),
+            IssueIntervalCycles ?? throw new InvalidOperationException("Missing FU issue interval."));
 }
 
 /// <summary>
@@ -41,28 +45,36 @@ public sealed record BehavioralScheduleFunctionalUnitCatalog(
 {
     public BehavioralScheduleCatalogBindingResult Bind(BehavioralScheduleProjectionV1? projection)
     {
-        if (projection is null)
+        return BindOperations(projection?.Operations);
+    }
+
+    internal BehavioralScheduleCatalogBindingResult BindOperations(IReadOnlyList<BehavioralScheduleOperationV1>? operations)
+    {
+        if (operations is not { Count: >= 1 and <= 128 })
             return BehavioralScheduleCatalogBindingResult.Reject("FU catalog binding requires an admitted BIR projection.");
         if (Units.IsDefaultOrEmpty)
             return BehavioralScheduleCatalogBindingResult.Reject("FU catalog has no target resource rows.");
 
         Dictionary<string, ScheduleOperationTimingBinding> timing = new(StringComparer.Ordinal);
         Dictionary<string, ScheduleResourceCapacity> resources = new(StringComparer.Ordinal);
-        foreach (BehavioralScheduleOperationV1? operation in projection.Operations)
+        foreach (BehavioralScheduleOperationV1? operation in operations)
         {
-            if (operation is null)
-                return BehavioralScheduleCatalogBindingResult.Reject("FU catalog cannot bind a null BIR operation.");
+            if (operation is null || string.IsNullOrWhiteSpace(operation.OperationId) ||
+                string.IsNullOrWhiteSpace(operation.Signature))
+                return BehavioralScheduleCatalogBindingResult.Reject("FU binding requires an operation ID and signature.");
             BehavioralScheduleFunctionalUnitSpec[] matches = Units.Where(unit => unit.Matches(operation)).ToArray();
             if (matches.Length != 1)
                 return BehavioralScheduleCatalogBindingResult.Reject(
                     $"FU catalog has no unique binding for '{operation.Signature}' ({operation.OperationId}).");
 
             BehavioralScheduleFunctionalUnitSpec unit = matches[0];
+            if (unit.ResultLatencyCycles is null or < 0 || unit.CombinationalDelayPicoseconds is null or < 0 ||
+                unit.OccupancyCycles is null or < 1 or > 32 || unit.IssueIntervalCycles is null or < 1 or > 32 ||
+                unit.Capacity is null or < 1)
+                return BehavioralScheduleCatalogBindingResult.Reject(
+                    $"Missing or invalid target timing or capacity for '{unit.ResourceId}'.");
             ScheduleOperationTimingBinding row = unit.Timing(operation);
-            if (timing.TryGetValue(row.Signature, out ScheduleOperationTimingBinding? existing) &&
-                (existing.RequiredResourceId != row.RequiredResourceId ||
-                 existing.ResultLatencyCycles != row.ResultLatencyCycles ||
-                 existing.ResourceOccupancyCycles != row.ResourceOccupancyCycles))
+            if (timing.TryGetValue(row.Signature, out ScheduleOperationTimingBinding? existing) && existing != row)
                 return BehavioralScheduleCatalogBindingResult.Reject(
                     $"BIR signature '{row.Signature}' requires conflicting FU rows.");
             timing[row.Signature] = row;

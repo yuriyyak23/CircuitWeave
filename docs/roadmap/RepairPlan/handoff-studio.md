@@ -3515,3 +3515,140 @@ ID `studio-f12-u1-u2-publication-lifecycle-review-20261227-02`, editor Root; own
 ID `studio-f12-u1-u2-publication-lifecycle-review-20261227-02`, editor Root; Studio HEAD `c9c5777534fb3bba6b8239f8d1759901ca399175`. Independent reviewer `/root/f12_u1_review` found no confirmed lifecycle defect and no source edits. `PublicationSession` prevents delayed older failures from displacing newer unresolved approval through approval ordering, disposes retired stages, checks approval nonce and rechecks pending identity after async manifest reads. The adapter validates manifest/document pins and revalidates Host state around the commit callback. Candidate readers remain CandidateOnly and do not create authority.
 
 The permitted files cannot prove a durable UI assignment ticket/session/generation receipt or the Host same-attempt root/manifest/lease authority and callback lifetime. Host owns the immutable tuple and active lease; Studio UI owns assignment receipt/ticket and last-good commit evidence; Deployment owns approved caller/API/SDK binary pins. Resume reader-first with those inputs, then separately verify stale, cancellation, expiry and commit-boundary behavior. WriterReady/Integrated remain unconfirmed. Selective build was not dispatched in this pass; existing tests, smoke and restore remain NotRun; UIv2/WinUI excluded.
+
+### F18/ST07 · binary-safe DEF framing recheck ownership · Proposed
+
+ID `studio-f18-st07-def-recheck-20261227-02`, editor Root; owner Studio ToolProviders. Studio HEAD `c9c5777534fb3bba6b8239f8d1759901ca399175`, tracked worktree has an existing `handoff-studio.md` modification; preserve it. Review and possible edit scope only `src/CircuitWeave.Studio.ToolProviders/External/OpenRoadWslPhysicalRun.cs` and read-only direct capture runner. Inspect exact bytes/length/SHA, framing, bounds, cancellation/refusal; no shared DTO change or production edit without confirmed defect and independent review. Host/physical owns receipt/transport agreement. Tests/smoke/restore and WinUI excluded.
+
+### F18/ST07 · binary-safe DEF framing recheck · CandidateOnly/Blocked
+
+ID `studio-f18-st07-def-recheck-20261227-02`, editor Root; Studio HEAD `c9c5777534fb3bba6b8239f8d1759901ca399175`. Independent read-only reviewer `/root/f18_recheck` found no confirmed new local defect; no source edits. Guest binary read uses cap+1 and emits one DEF base64 frame after metrics; reader requires unique ordered canonical framing, refuses invalid/empty/oversize and hashes decoded raw bytes before strict UTF-8 processing. This local hash/length is observed, not an independently issued receipt. DEF cap remains 512 KiB; the aggregate 1 MiB stdout cap may refuse a set whose individual artifacts satisfy their caps. Historical 5,120,232-byte DEF exceeds both limits. No approved ordered chunk transport or independent tamper verification is established.
+
+Host/physical must agree a versioned transport/descriptor with artifact ID, ordered chunks or equivalent framing, independent raw length/SHA and descriptor pin, per-artifact/aggregate memory/disk/concurrency limits, custody/cleanup/lifetime and original invocation/attempt/deadline/lease; physical owner supplies same-attempt RTL/target/constraints/recipe/tool pins and receipt. Deployment supplies approved tool/runtime binaries and rights. Resume reader-first when these inputs are agreed and issued; separately authorize byte-identity and refusal runtime verification. No WriterReady/Integrated claim.
+
+Preflight from Studio root: SDK 11.0.101, net11.0, RID and bridge opt-in environment variables unset; recursive direct ProjectReference graph contained eight projects, eight assets, no UIv2 or WinUI edge. Commands below both exited 0 with 0 warnings/errors:
+
+```powershell
+dotnet build src/CircuitWeave.Studio.Integration/CircuitWeave.Studio.Integration.csproj -c Release --no-restore -p:TargetFramework=net11.0 -p:UseSharedCompilation=false -p:EnableSourceLink=false -m:1 --nologo -clp:ErrorsOnly
+dotnet build src/CircuitWeave.Studio.ToolProviders/CircuitWeave.Studio.ToolProviders.csproj -c Release --no-restore -p:TargetFramework=net11.0 -p:UseSharedCompilation=false -p:EnableSourceLink=false -m:1 --nologo -clp:ErrorsOnly
+```
+
+Tests, smoke, restore and physical runtime NotRun; WinUI was not read or included.
+
+### F16/P2 · ExpectedContext and receipt source recheck ownership · Proposed
+
+ID `studio-f16-p2-context-receipt-20261227-03`, editor Root; owner Studio Integration reader/adapters and ToolProviders conditional caller. Studio HEAD `c9c5777534fb3bba6b8239f8d1759901ca399175`; preserve pre-existing changes in `StudioCoreBirStaArtifactV1Reader.cs`, `StudioCoreBirStaDiagnosticProjection.cs` and Studio handoff. Review-owned scope: Integration `CSharpHlsAppliedRunV2Reader.cs`, `CSharpHlsFrozenRunContext.cs`, `StudioTrustedPublicationAdapter.cs`, `CSharpHlsAppliedRunPublication.cs`; ToolProviders `External/CSharpHlsProducerHost.LocalPublication.cs`, `External/CSharpHlsBridgeWorkspace.cs`. Audit independent Host ExpectedContext, receipt source/lifetime, exact raw length/SHA and original attempt; no DTO or writer change without confirmed defect and independent review. Tests/smoke/restore and WinUI excluded.
+
+### F16/P2 · ExpectedContext and receipt source recheck · Blocked/NotRun
+
+ID `studio-f16-p2-context-receipt-20261227-03`, editor Root; Studio HEAD `c9c5777534fb3bba6b8239f8d1759901ca399175`. Independent read-only reviewer `/root/f16_p2_recheck` found no confirmed local defect; no source/DTO edits. Conditional caller takes ExpectedContext from `confirmed.Expected`, authorization from `confirmed.Authorization` and commit bytes from `confirmed.Commit`; it matches admission and original claim, and confines delivery and live revalidation to the callback lifetime. Applied-run reader checks six externally supplied document IDs/lengths/SHA and attempt/request/snapshot/deadline/manifest/ledger/generation; adapter checks deadline and revalidates Host around commit. Generic public adapter can also be constructed without Host revalidation and is trust-by-caller, not proof of issuer authority. Actual receipt issuer/lifetime and UI assignment are not established by this source audit.
+
+Host/HB must provide immutable same-attempt invocation/attempt/claim, request/snapshot/selected root, deadline, six document IDs/raw lengths/SHA, manifest/predecessor, ledger/generation, authority/commit receipt, live lease and revalidation through commit. Deployment must supply approved BridgeCaptureAssembly path, length, independent SHA, API version, SDK/runtime/RID and feature flags. Studio UI owns ticket/session/generation assignment evidence. Resume reader-first with that joined tuple and approved binaries, then separately authorize conditional build and same-attempt expiry/mismatch/commit-boundary acceptance. WriterReady/Integrated unconfirmed.
+
+Preflight: SDK 11.0.101, net11.0, RID and bridge opt-in environment variables unset; recursive graph 8 projects/8 assets, no WinUI/UIv2 edge. From Studio root, both commands exited 0, 0 warnings/errors; conditional bridge caller not compiled:
+
+```powershell
+dotnet build src/CircuitWeave.Studio.Integration/CircuitWeave.Studio.Integration.csproj -c Release --no-restore -p:TargetFramework=net11.0 -p:UseSharedCompilation=false -p:EnableSourceLink=false -m:1 --nologo -clp:ErrorsOnly
+dotnet build src/CircuitWeave.Studio.ToolProviders/CircuitWeave.Studio.ToolProviders.csproj -c Release --no-restore -p:TargetFramework=net11.0 -p:UseSharedCompilation=false -p:EnableSourceLink=false -m:1 --nologo -clp:ErrorsOnly
+```
+
+Tests, smoke, restore and runtime NotRun; WinUI was not read or included.
+
+### F17/ST05-ST06 · immutable manifest/verdict recheck ownership · Proposed
+
+ID `studio-f17-st05-st06-verdict-recheck-20261227-02`, editor Root; owner Studio Integration evidence readers and ToolProviders simulation caller. Studio HEAD `c9c5777534fb3bba6b8239f8d1759901ca399175`; preserve existing changes in `StudioCoreBirStaArtifactV1Reader.cs`, `StudioCoreBirStaDiagnosticProjection.cs` and Studio handoff. Review-owned scope: Integration `FormalRunCandidateReader.cs`, `CSharpHlsProducerReceiptReader.cs`, `CSharpHlsPublicationEvidenceReader.cs`, `CSharpHlsPublicationAttachmentResponseReader.cs`, `CSharpHlsAppliedRunV2Reader.cs`; ToolProviders `External/IcarusWslSimulationRun.cs`, `External/CSharpHlsProducerHost.cs`. Audit original request/selection/invocation/attempt/deadline, raw length/SHA, distinct producer/verifier roles and mismatch refusal. No source/DTO edits without confirmed defect and independent review. Tests/smoke/restore and WinUI excluded.
+
+### F17/ST05-ST06 · immutable manifest/verdict recheck · Blocked/NotRun
+
+ID `studio-f17-st05-st06-verdict-recheck-20261227-02`, editor Root; Studio HEAD `c9c5777534fb3bba6b8239f8d1759901ca399175`. Independent read-only reviewer `/root/f17_st05_review` found no confirmed local defect; no source or DTO edits. Formal candidate reader checks bounded receipt/report/witness manifest membership, raw length and SHA, but labels producer tool/status/proof unqualified and Formal NotRun. Existing simulation path remains sample-only and CompletedUnqualified; no distinct immutable same-attempt ST05/ST06 issuer or verdict is established. Applied-run admission is not a verifier receipt. Mismatch/refusal of these local candidates cannot prove replay/timeout behavior for a missing Host-backed verifier contract.
+
+Core publishing/simulation producer owns a versioned immutable ST05 manifest receipt binding original request/selection/invocation/attempt/deadline, project/symbol/snapshot, RTL/reference/model/ROM/stimulus, tool/runtime/config, raw output/trace/report lengths and SHA, outcome and timeout/refusal offset. Independent Verifier owns a separate ST06 verdict receipt for the same tuple and ST05 digest, independently pinned expected/reference and candidate inputs/assumptions, tool/runtime, evidence length/SHA and mismatch/replay/timeout disposition. Host owns original ExpectedContext, independent receipt pins, delivery/custody and live lease/revalidation; Deployment owns approved binaries/runtime and flags. Resume reader-first after schemas, issuers and one same-attempt tuple are agreed and supplied; no receipt or writer authority is fabricated.
+
+Preflight: SDK 11.0.101, net11.0, RID and bridge opt-in environment variables unset; recursive graph 8 projects/8 assets, no WinUI/UIv2 edge. From Studio root, both commands exited 0 with 0 warnings/errors:
+
+```powershell
+dotnet build src/CircuitWeave.Studio.Integration/CircuitWeave.Studio.Integration.csproj -c Release --no-restore -p:TargetFramework=net11.0 -p:UseSharedCompilation=false -p:EnableSourceLink=false -m:1 --nologo -clp:ErrorsOnly
+dotnet build src/CircuitWeave.Studio.ToolProviders/CircuitWeave.Studio.ToolProviders.csproj -c Release --no-restore -p:TargetFramework=net11.0 -p:UseSharedCompilation=false -p:EnableSourceLink=false -m:1 --nologo -clp:ErrorsOnly
+```
+
+Tests, smoke, restore and runtime NotRun; WinUI was not read or included.
+
+### F27/ST03 · authoritative root resolver current recheck · Proposed
+
+ID `studio-f27-st03-root-current-20261227-02`, editor Root; owner Studio Integration root/receipt/mapping readers and ToolProviders Host-backed caller. Studio HEAD `c9c5777534fb3bba6b8239f8d1759901ca399175`; preserve existing changes in `StudioCoreBirStaArtifactV1Reader.cs`, `StudioCoreBirStaDiagnosticProjection.cs` and Studio handoff. Review-owned scope: Integration `CSharpHlsIncomingContextReaderV1.cs`, `CSharpHlsProducerReceiptReader.cs`, `CSharpHlsPublicationEvidenceReader.cs`, `CSharpHlsDesignIndexReader.cs`, `CSharpHlsAppliedRunV2Reader.cs`, `StudioTrustedPublicationAdapter.cs`, `WorkspaceReload/StudioWorkspaceLoader.cs`, `WorkspaceReload/StudioPublicationFiles.cs`; ToolProviders `External/CSharpHlsProducerHost.LocalPublication.cs`. Audit original snapshot root, six independent ID/length/SHA pins and same-attempt receipt without inferring intent from RTL. No source/DTO edits without confirmed defect and independent review. Tests/smoke/restore and WinUI excluded.
+
+### F27/ST03 · authoritative root resolver current recheck · Blocked/NotRun
+
+ID `studio-f27-st03-root-current-20261227-02`, editor Root; Studio HEAD `c9c5777534fb3bba6b8239f8d1759901ca399175`. Independent reviewer `/root/f27_current_review` found no confirmed local defect; no source/DTO edits. Design index checks canonical root inventory, snapshot, published root HWIR and candidate RTL artifact identity; applied-run reader checks six externally supplied document pins and attempt/claim/deadline/commit generation; caller receives `confirmed.Expected` and `confirmed.Authorization`. These checks establish local consistency, not an independently issued selected-root mapping or same-attempt UI assignment. No source intent is inferred from RTL.
+
+Host must supply immutable original input snapshot and `rootNamespace/selectedRootId → moduleId/specialization/candidate`, invocation/attempt/claim/deadline/live lease, independent six artifact IDs/raw lengths/SHA including `cw-int09-hwir`, output snapshot/manifest/revision and same-commit receipt, ledger/generation and custody. Core publishing owns authoritative root-to-artifact mapping and source/BIR/HWIR/RTL lineage; Deployment owns approved codec/bridge/SDK/runtime paths, lengths, SHA and flags. Studio UI owns ticket/session/generation assignment evidence. Resume reader-first after those owners agree and deliver the joined tuple; WriterReady/Integrated remain unconfirmed.
+
+Preflight: SDK 11.0.101, net11.0, RID and bridge opt-in environment variables unset; recursive graph 8 projects/8 assets, no WinUI/UIv2 edge. From Studio root, both commands exited 0 with 0 warnings/errors; conditional bridge caller not compiled:
+
+```powershell
+dotnet build src/CircuitWeave.Studio.Integration/CircuitWeave.Studio.Integration.csproj -c Release --no-restore -p:TargetFramework=net11.0 -p:UseSharedCompilation=false -p:EnableSourceLink=false -m:1 --nologo -clp:ErrorsOnly
+dotnet build src/CircuitWeave.Studio.ToolProviders/CircuitWeave.Studio.ToolProviders.csproj -c Release --no-restore -p:TargetFramework=net11.0 -p:UseSharedCompilation=false -p:EnableSourceLink=false -m:1 --nologo -clp:ErrorsOnly
+```
+
+Tests, smoke, restore and runtime NotRun; WinUI was not read or included.
+
+### F19/ST09-ST10 · diagnostic sink current recheck ownership · Proposed
+
+ID `studio-f19-st09-st10-current-20261227-02`, editor Root; owner Studio Integration/ToolProviders. Studio HEAD `c9c5777534fb3bba6b8239f8d1759901ca399175`; preserve existing `StudioCoreBirStaArtifactV1Reader.cs`, `StudioCoreBirStaDiagnosticProjection.cs` and Studio handoff changes. Review-owned scope: Integration `CSharpHlsBackendFailureReader.cs`; ToolProviders `BoundedProcessRunner.cs`, `External/WslCgroupProcessRunner.cs`, `External/CSharpHlsGeneratorRouteHost.cs`, `External/CSharpHlsProducerHost.cs`, `External/Intel8080BridgeOutputEnvelope.cs`. Audit bounded diagnostic sink, original attempt/deadline, cancellation, listener faults and late side effects without inventing accepted receipt. Host/HB owns receiver/authority, Deployment owns pins. No edits without confirmed defect and independent review; tests/smoke/restore and WinUI excluded.
+
+### F19/ST09-ST10 · diagnostic sink current recheck · Blocked/NotRun
+
+ID `studio-f19-st09-st10-current-20261227-02`, editor Root; Studio HEAD `c9c5777534fb3bba6b8239f8d1759901ca399175`. Independent reviewer `/root/f19_current_review` found no confirmed local defect; no source or DTO edits. The backend-failure reader bounds payload to 128 KiB and 256 diagnostic summaries, checks request SHA, optional snapshot and failure/NotRun status, and cannot issue an accepted receipt; its invocation is only checked nonempty and is not independently joined to original Host attempt/deadline. BoundedProcessRunner drains under per-stream quotas and attempts process-tree cleanup; unconfirmed root/pipe cleanup refuses. WSL has separate cgroup cleanup. These checks do not prove containment of arbitrary detached descendants or a listener's exception and late-side-effect policy. The Host-backed adapter revalidates the live lease around commit, but no agreed diagnostic receiver contract or actual same-attempt receiver evidence was supplied.
+
+Host/HB owns a versioned receiver/envelope with original invocation/attempt/claim, request/snapshot, deadline and live authority; exact per-record and aggregate byte caps, raw-byte semantics, custody and completion lifetime, cancellation/timeout, listener fault and oversize/truncation policies, and enforceable late-side-effect refusal/cleanup semantics. Deployment owns approved receiver/SDK/runtime paths, byte lengths, independent SHA, API version and flags. Studio owns reader-first binding and refusal. Resume after contract and pins are agreed and one original live attempt is available; separately authorized runtime acceptance must cover stale identity, oversize, cancellation, listener faults and late effects. Do not promote diagnostic text to an accepted publication receipt.
+
+Preflight: SDK 11.0.101, net11.0, RID and bridge opt-in environment variables unset; recursive direct ProjectReference graph contained 8 projects/8 assets and no WinUI/UIv2 edge. From Studio root, both commands exited 0 with 0 warnings/errors; conditional receiver path not established:
+
+```powershell
+dotnet build src/CircuitWeave.Studio.Integration/CircuitWeave.Studio.Integration.csproj -c Release --no-restore -p:TargetFramework=net11.0 -p:UseSharedCompilation=false -p:EnableSourceLink=false -m:1 --nologo -clp:ErrorsOnly
+dotnet build src/CircuitWeave.Studio.ToolProviders/CircuitWeave.Studio.ToolProviders.csproj -c Release --no-restore -p:TargetFramework=net11.0 -p:UseSharedCompilation=false -p:EnableSourceLink=false -m:1 --nologo -clp:ErrorsOnly
+```
+
+Tests, smoke, restore and runtime NotRun; WinUI was not read or included.
+
+### F18/ST07 · transport contract current recheck ownership · Proposed
+
+ID `studio-f18-st07-transport-current-20261227-03`, editor Root; owner Studio ToolProviders artifact capture and Integration downstream reader. Studio HEAD `c9c5777534fb3bba6b8239f8d1759901ca399175`; preserve pre-existing changes in `StudioCoreBirStaArtifactV1Reader.cs`, `StudioCoreBirStaDiagnosticProjection.cs` and Studio handoff. Review-owned scope: ToolProviders `External/OpenRoadWslPhysicalRun.cs`, `BoundedProcessRunner.cs`, `External/WslCgroupProcessRunner.cs`; Integration `CSharpHlsPublicationEvidenceReader.cs`, `WorkspaceReload/StudioPublicationFiles.cs`. Audit byte-safe artifact transport, descriptor length/SHA, chunk order, aggregate budgets and missing/oversize/tamper refusal. No source/DTO edits without confirmed defect and independent review; Host/physical owns receipt/transport agreement. Tests/smoke/restore and WinUI excluded.
+
+### F18/ST07 · transport contract current recheck · CandidateOnly/Blocked
+
+ID `studio-f18-st07-transport-current-20261227-03`, editor Root; Studio HEAD `c9c5777534fb3bba6b8239f8d1759901ca399175`. Independent reviewer `/root/f18_current_transport` found no confirmed local defect; no source/DTO edits. `placed.def` is read in binary mode with cap+1, sent in one uniquely ordered base64 frame and hashed over decoded raw bytes; reader rejects missing/ambiguous framing, noncanonical encoding, empty/oversize and invalid UTF-8. A valid but altered payload cannot be authenticated by the locally computed SHA alone. No independent descriptor/length/SHA or same-attempt Host receipt exists; no chunk protocol or approved aggregate memory/disk/concurrency budget exists. The 512 KiB DEF and 1 MiB stdout caps remain, so aggregate output may refuse despite each artifact being under its own cap. Historical 5,120,232-byte DEF is outside these limits.
+
+Physical/producer and Host own the versioned artifact descriptor, independent raw length/SHA and descriptor pin, ordered chunk indices/offsets/length/SHA plus final digest (or agreed bounded whole-artifact framing), per-artifact and aggregate memory/disk/concurrency budgets, custody/cleanup/lifetime and original invocation/attempt/deadline/live authority. Physical supplies same-attempt selected RTL/target/constraints/recipe/tool pins; Deployment supplies approved tool/runtime binaries, hashes and rights. Studio owns reader-first admission. Resume after those inputs are agreed and issued, then separately authorize missing/oversize/tamper/order/expiry and exact-byte runtime evidence. Integrated remains unconfirmed.
+
+Preflight: SDK 11.0.101, net11.0, RID and bridge opt-in environment variables unset; recursive graph 8 projects/8 assets, no WinUI/UIv2 edge. From Studio root, both commands exited 0 with 0 warnings/errors:
+
+```powershell
+dotnet build src/CircuitWeave.Studio.Integration/CircuitWeave.Studio.Integration.csproj -c Release --no-restore -p:TargetFramework=net11.0 -p:UseSharedCompilation=false -p:EnableSourceLink=false -m:1 --nologo -clp:ErrorsOnly
+dotnet build src/CircuitWeave.Studio.ToolProviders/CircuitWeave.Studio.ToolProviders.csproj -c Release --no-restore -p:TargetFramework=net11.0 -p:UseSharedCompilation=false -p:EnableSourceLink=false -m:1 --nologo -clp:ErrorsOnly
+```
+
+Tests, smoke, restore and runtime NotRun; WinUI was not read or included.
+
+### F12/U1-U2 · current publication lifecycle ownership · Proposed
+
+ID `studio-f12-u1-u2-lifecycle-current-20261227-03`, editor Root; owner Studio Integration publication readers and ToolProviders caller/lifecycle. Studio HEAD `c9c5777534fb3bba6b8239f8d1759901ca399175`; preserve existing changes in `StudioCoreBirStaArtifactV1Reader.cs`, `StudioCoreBirStaDiagnosticProjection.cs` and Studio handoff. Review-owned scope: Integration `CSharpHlsCandidatePublicationReaderV1.cs`, `CSharpHlsPublicationEvidenceReader.cs`, `CSharpHlsPublicationAttachmentResponseReader.cs`, `StudioTrustedPublicationAdapter.cs`, `WorkspaceReload/StudioPublicationFiles.cs`, `WorkspaceReload/StudioWorkspaceLoader.cs`, `StudioWorkspaceSession.cs`; ToolProviders `External/CSharpHlsPublicationSession.cs`, `External/CSharpHlsProducerHost.LocalPublication.cs`. Audit staging, root/ticket/generation/artifact/manifest and same-attempt commit, last-good and stale suppression. Host owns receipt/authority, Studio UI owns ticket/assignment. No source edit before confirmed defect and independent review. Tests/smoke/restore and WinUI excluded.
+
+### F12/U1-U2 · current publication lifecycle review · Blocked/NotRun
+
+ID `studio-f12-u1-u2-lifecycle-current-20261227-03`, editor Root; Studio HEAD `c9c5777534fb3bba6b8239f8d1759901ca399175`. Independent reviewer `/root/f12_current_lifecycle` found no confirmed local defect; no source/DTO edits. PublicationSession uses approval order to prevent delayed older attempts displacing newer pending approval, disposes retired stages, checks nonce and rechecks pending identity after async manifest read. Candidate reader remains CandidateOnly; loader/held files check artifact and manifest pins; adapter validates document/manifest identity and revalidates Host around commit callback. Source does not prove selected-root authority, active UI ticket assignment, last-good display or absence of late side effects in the external callback.
+
+Host owns immutable original invocation/attempt/claim/request/snapshot/selected root, six document IDs/raw lengths/SHA, output manifest/predecessor, ledger/generation, deadline and same-attempt commit receipt with live lease/revalidation. Studio UI owns durable assignment receipt bound to current ticket/session/generation, root and manifest, including last-good/stale outcome. Deployment owns approved BridgeCaptureAssembly path/length/independent SHA, API/SDK/runtime/RID and flags. Resume reader-first with these joined inputs; separately authorize stale, expiry, cancellation and commit-boundary acceptance. WriterReady/Integrated unconfirmed.
+
+Preflight: SDK 11.0.101, net11.0, RID and bridge opt-in environment variables unset; recursive graph 8 projects/8 assets, no WinUI/UIv2 edge. From Studio root, both commands exited 0 with 0 warnings/errors; conditional bridge caller not compiled:
+
+```powershell
+dotnet build src/CircuitWeave.Studio.Integration/CircuitWeave.Studio.Integration.csproj -c Release --no-restore -p:TargetFramework=net11.0 -p:UseSharedCompilation=false -p:EnableSourceLink=false -m:1 --nologo -clp:ErrorsOnly
+dotnet build src/CircuitWeave.Studio.ToolProviders/CircuitWeave.Studio.ToolProviders.csproj -c Release --no-restore -p:TargetFramework=net11.0 -p:UseSharedCompilation=false -p:EnableSourceLink=false -m:1 --nologo -clp:ErrorsOnly
+```
+
+Tests, smoke, restore and runtime NotRun; WinUI was not read or included.
+
+### F04/H3 · packed v3 current reader recheck ownership · Proposed
+
+ID `studio-f04-h3-packed-v3-current-20261227-02`, editor Root; owner Studio Integration packed/EditorConfig readers and ToolProviders caller. Studio HEAD `c9c5777534fb3bba6b8239f8d1759901ca399175`; preserve existing changes in `StudioCoreBirStaArtifactV1Reader.cs`, `StudioCoreBirStaDiagnosticProjection.cs` and Studio handoff. Review-owned scope: Integration `StudioPackedTransitionCandidateV1Reader.cs`, `CSharpHlsPrototypeProjectBundleReaderV2.cs`, `ExternalEditorConfigCaptureV1Reader.cs`, `ExternalEditorConfigCscInputProjectionV1Reader.cs`, `ExternalEditorConfigRawClosureV1.cs`, `ExternalEditorConfigCompilerProjectionV1.cs`; ToolProviders `External/CSharpHlsProducerHost.PackedCandidate.cs`. Audit SourceLink, EditorConfig, embedded files, quoted paths, raw length/SHA and mismatch refusal. No source/DTO edits without confirmed defect and independent review. Tests/smoke/restore and WinUI excluded.
