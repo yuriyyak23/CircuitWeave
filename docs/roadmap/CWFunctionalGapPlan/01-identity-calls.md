@@ -49,3 +49,11 @@ FG-01 производит typed identity/alias facts; FG-02 читает их �
 
 **Вход:** закреплённые Roslyn inputs/CFG, конечные symbols и Core oracle. Этот этап дал только scalar-result helper slice в существующем packed-state BIR. **Выход следующего этапа:** выбранный `Cpu.Step` subset lowerable в межпроцедурный BIR или получает объяснимую диагностику. Runtime и qualification остаются NotRun.
 
+
+### FG-01 · проверка CWID025 · 2026-12-28
+
+`fg01-cwid025-isolated-20261228-01` — Pass на Core `66026e17ac1e0ed0f491feb54207eff62711ebeb` с зафиксированной параллельной правкой `PinnedProcessOp.cs`. Test owner проверил typed Roslyn operations через существующий friend assembly: допустимые `this` и Memory приняты, подмены CPU/Memory, ref-параметры, struct receiver и static caller отклонены с CWID025 и span. Публичная мутация receiver отдельно отклонена до identity analyzer. Это локальная проверка выбранных случаев; независимый CPU oracle, полная матрица shared-boundary mutations и HWIR/RTL equivalence остаются NotRun. Команда и результат приведены в очереди `fg01-cwid025-isolated-20261228-01`.
+
+FG-01 follow-up `fg01-sta-alias-value-copy-20261228-02` is queued for getter, receiver, explicit layout and value-copy refusal through normal Step and candidate. The two-CPU/shared-Memory scenario requires a finite multi-instance entry and independent expected trace. Status NotRun. Current source review found no confirmed identity defect; isolated CWID025 pass remains limited to its recorded synthetic vectors.
+
+Multi-instance proposal `fg01-multi-instance-contract-20261228-01` defines a static two-Cpu, one-Memory sequential root with distinct CPU/Register identities, shared backing, pinned source and independent ordered trace. The current single-snapshot Step entry and one-root packed selection do not establish this graph. Core Semantic/BIR owns the finite root and alias contract; CPU/sample owns expected state and trace. Test status Blocked for that graph; independent single-instance refusal cases remain queued.

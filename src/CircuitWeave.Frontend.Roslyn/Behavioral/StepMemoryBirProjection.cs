@@ -123,7 +123,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 instruction.Operands.SequenceEqual(new[] { fetch.ResultValueId, "step.sta" })))
             throw new InvalidDataException("The ProcessOp opcode guard is absent from the memory boundary.");
         var versions = boundary.MemoryVersionIdentities.ToDictionary(row => (row.TargetId, row.Version), row => row.SourceVersionId);
-        if (!versions.TryGetValue((region.Id, region.CurrentVersion), out string? initialVersion) ||
+        if (boundary.MemoryVersionIdentities.Count(row => row.TargetId == region.Id) != 2 ||
+            !versions.TryGetValue((region.Id, region.CurrentVersion), out string? initialVersion) ||
             initialVersion != "mem_v0" ||
             !versions.TryGetValue((region.Id, write.OutputVersion), out string? writtenVersion) ||
             writtenVersion != "mem_v1")

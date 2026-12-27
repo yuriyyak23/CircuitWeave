@@ -412,3 +412,201 @@ CPU/sample and independent qualifier own oracle approval. Target/Memory and
 Architecture own approved latency, ports and aggregate FU behavior. The nearest
 checkable result is the queued v24 test-owner comparison with exact input,
 source, attempt, mapping and intent pins once those inputs are joined. [Queue](../../TEST_TODO.md)
+
+## Intermediate test-owner update and v25 · 28 December
+
+The active test chat reported an intermediate targeted pass at Core HEAD
+`3ad85bd6e527bfedd4b82b40ed6efbb0786c2c24` using its then-current local test
+and candidate edits. Its commentary reports projection/retirement parity,
+SSA address-chain checks, refusal for a modified shift constant, changed
+digests for changed attempt/A/image/PC, and invalid-opcode refusal. A wrong STA
+receiver was refused by `ProcessOpSourceBinding` before CWID025, so isolated
+CWID025 coverage remains open. This is a preliminary test-owner report from an
+active run. Exact final source and fixture hashes, commands, inputs, coverage
+and status must be taken from its completed queue/handoff entry. The current
+`FG-05/06 v25` queue item still says NotRun. Do not assign the intermediate
+pass to all v25 mutations or target acceptance.
+
+The source-derived proposal above remains fetch `0100:32`, operand reads
+`0101:10`, `0102:20`, store `2010:5A`, PC `0103h`, unchanged A and 13
+T-states. Its described raw input and output image SHA-256 values remain
+`A9C979DED871CDDF30D17DC39A0408638B32CA52A0782945D46521F80FC079F3`
+and `ABCD26EF4937EC5EB5AE0196BA42412E55E2BE844A5C90E91C3B1D4D7EF28636`.
+These are proposed expected values from the pinned local Actual8080 sample,
+not an approved independent oracle. CPU/sample owner and independent semantic
+qualifier must approve source provenance, initial image/state and retirement.
+The conditional HB L=1/II=3 timing needs separate Target/Memory approval.
+
+The v25 handoff reports same-boundary effect-alias checks and an attempt digest
+v2 binding canonical BIR bytes and a serialized mapping hash. Its calendar check
+receives the producer's own intent. Independent Host expected context and a
+versioned reader-first schema remain external inputs; source-effect identity
+and region are not explicitly included in that mapping hash. Source review and
+an intermediate synthetic pass do not establish C#/BIR/HWIR/RTL equivalence.
+
+Next open pool is P0 SEM1/SEM2 retirement integration. Core Semantic/FG-04 and
+Scheduling own a versioned same-attempt boundary/effect mapping and independent
+expected-intent join. CPU/sample and independent qualifier own the approved
+retirement reference; Host owns original context/custody and Target/Memory and
+Architecture own timing, port and FU approval. Nearest checkable result is the
+test owner's completed, pinned targeted report and v25 comparison against an
+independently held context. [Queue](../../TEST_TODO.md)
+
+## Final targeted replay and oracle approval input · 28 December
+
+The test owner completed `test-sem1-sem2-66026e1-20261228-01` at Core
+`66026e17ac1e0ed0f491feb54207eff62711ebeb`. The reported focused fixture passed
+with local candidate behavior for the normal 32h trace, wrap and non-STA
+refusal, CWID024 settable-Registers refusal, local FU bindings and SSA mapping,
+changed-shift refusal, candidate/direct effect equality, and synthetic serial
+issues 0/3/6/9 with retirement cycle 11. Changed intent, attempt, A, image,
+PC, capacity, wait and opcode were refused or changed a digest as asserted.
+The report says CWID025 was not reached directly, independent BIR/intent and
+CPU/target approvals were absent, and HB transfer execution was NotRun. The
+full command, inputs and graph limits are recorded in [the test queue](../../TEST_TODO.md).
+This supersedes the earlier intermediate report for the stated fixture scope.
+
+The following approval package is proposed for CPU/sample owner and independent
+semantic qualifier. Each must independently review the raw source and image
+bytes, attach identity and provenance of its decision, and explicitly approve
+or reject the listed scope. A local candidate fixture or producer-generated
+digest does not supply that approval.
+
+| Item | Exact proposed input or expected observation |
+|---|---|
+| Source | Actual8080 Cpu.cs, Ops.cs, Registers.cs, Memory.cs and Utils.cs with the raw SHA-256 values in the source pin table above, selected `Cpu.Step(Memory)` and its `ProcessOp` and `STA` call path |
+| Initial state | PC `0100h`, A `5Ah`, IsHalted false, interrupts disabled, empty interrupt queue and interrupt-enable delay zero. Freeze all remaining CPU/flag/bus state and record its exact values |
+| Image v0 | 65536 bytes, zero except `0100=32`, `0101=10`, `0102=20`; raw SHA-256 `A9C979DED871CDDF30D17DC39A0408638B32CA52A0782945D46521F80FC079F3` |
+| Expected trace | Ordered read `(0100,32)`, read `(0101,10)`, read `(0102,20)`, write `(2010,5A)` on the same backing, with the write advancing memory version 0 to 1 |
+| Retirement | PC `0103h`, A and other state unchanged for the stated normal path, one retirement and returned 13 T-states. Output differs from v0 only at `2010h`; raw SHA-256 `ABCD26EF4937EC5EB5AE0196BA42412E55E2BE844A5C90E91C3B1D4D7EF28636` |
+| Correlation | Original invocation/attempt and independent request, source inventory, image length/SHA, semantic profile and toolchain pins, held by Host. Record source spans and selected symbols with the expected observations |
+| Scope and decisions | Owner-approved reset/interrupt/halt assumptions and refusal observations for this attempt. Separate wrap and self-overwrite inputs and expected image/trace pins are required before approving those scenarios |
+
+The L=1, II=3 schedule and edge sequence remain a conditional memory profile.
+Target/Memory and Architecture must approve target, port, latency, ready/wait,
+reset/cancel and FU assumptions independently. Core Semantic/FG-04 and
+Scheduling must supply and join canonical same-attempt BIR, mapping and an
+independently held expected intent. No C#/BIR/HWIR/RTL equivalence or external
+reader acceptance follows from the targeted replay.
+
+Next open pool is P0 SEM1/SEM2 retirement integration. The nearest checkable
+result is the CPU/sample owner's and independent qualifier's explicit decision
+on the package above, followed by a test-owner comparison against the same
+pinned attempt and separately approved target inputs.
+
+FG-02 admission recheck `fg02-admission-recheck-20261228-02` remains IntegrationPending. The executor and scheduling reader reject extra version identities for the selected region; FG-04 projector policy requires owner agreement. The targeted local candidate Pass at Core 66026e17 predates the ProcessOp version-count edit. Independent oracle and target pins remain outstanding.
+
+## Proposed wrap and self-overwrite vectors
+
+These values are derived from the pinned Actual8080 source and the stated
+initial bytes. They are proposals for the CPU/sample owner and independent
+semantic qualifier to approve. The SHA-256 values cover the complete raw
+65536-byte image in ascending address order. Every unlisted byte is zero.
+Both cases use A=`5Ah`, a non-halted CPU, disabled interrupts, an empty queue
+and interrupt-enable delay zero. Freeze the other register, flag and bus inputs.
+
+| Case | PC | Input nonzero bytes | Input SHA-256 | Expected output SHA-256 |
+|---|---|---|---|---|
+| Wrap | `FFFEh` | `FFFE:32 FFFF:10 0000:20` | `9E93C711F9B019741ECCDABD29D3D26340FED1C4CB303B62B05A1B5E8C3F63D5` | `1C16344ACBDA0230A3F7EB12E0C8748FA909046AC564CBA627EBBB4422369C82` |
+| Self-overwrite | `0100h` | `0100:32 0101:01 0102:01` | `C78C49340143C702E0227AD6955C3A534E2B36E884FDB66E2AAA5EB07F0AFC6E` | `F33C058552859075E832C3640A9E8BE37E10AD9B068829F368AB0B16015A2AD4` |
+
+For wrap, expect fetch `(FFFE,32)`, low read `(FFFF,10)`, high read
+`(0000,20)`, store `(2010,5A)`, PC=`0001h`, A unchanged and return 13
+T-states. `ReadImmediate` wraps the UInt16 operand address and the unchecked
+PC update wraps after adding three.
+
+For self-overwrite, expect fetch `(0100,32)`, low read `(0101,01)`, high read
+`(0102,01)`, then store `(0101,5A)`, PC=`0103h`, A unchanged and return 13
+T-states. Both reads observe v0 before the write advances to v1. The input image
+is independently retained for comparison. Each output differs only at its store
+address. These ordered observations remain expected values, and the reported
+synthetic wrap check does not constitute owner approval or a same-attempt
+C#/BIR/HWIR/RTL verdict. Existing wrap and self-overwrite requests remain in
+[TEST_TODO.md](../../TEST_TODO.md).
+
+FG-02 `fg02-version-final-20261228-01`: executor, FG-04 projector and mapper now statically agree on exactly two version identities for the selected memory region. Isolated CWID025 and local candidate fixture passed at Core 66026e17 per test-owner handoff. Full mutation matrix, independent oracle and target qualification remain NotRun.
+
+### Approval package status for wrap and self-overwrite
+
+The four full-image hashes above were recomputed at Core HEAD
+`66026e17ac1e0ed0f491feb54207eff62711ebeb` and match the listed values.
+The local sample's `Registers.ReadImmediate`, `Memory.ReadAddress` and
+`Ops.STA` bodies support the proposed byte order, address wrapping and store
+after both reads. The PC increment expectation is conditional on the pinned
+compilation using unchecked overflow semantics. The approvers must confirm that
+compiler setting and the five raw source pins in the source table.
+
+For each vector, the CPU/sample owner should approve the exact 65536-byte input,
+initial PC/A and interrupt/halt/delay state, complete remaining state snapshot,
+ordered read/write trace, final PC and memory image digest, plus the 13 T-state
+return. The independent semantic qualifier should separately review those
+bytes and expected effects, identify its reference and sign or otherwise record
+its scoped decision under the applicable evidence policy. Host must bind the
+approved material to the original attempt and source/image pins. No approval
+or same-attempt C#/BIR/HWIR/RTL equivalence is present in the reviewed records.
+
+Test-owner `test-sem1-sem2-66026e1-20261228-01` reports a synthetic wrap
+assertion at its recorded inputs and candidate revision. It does not record
+approval of these exact two proposed image hashes. The later isolated CWID025
+fixture passed within its own source/fixture scope. The current wrap,
+self-overwrite, cancellation and three-reader mutation requests remain open
+in the queue; preserve their individual statuses and do not infer coverage from
+another fixture. Target/Memory must separately decide reset/cancel and timing.
+
+Next open pool remains P0 SEM1/SEM2 retirement integration. Core Semantic,
+FG-04 and Scheduling own the same-attempt boundary and mapping. CPU/sample and
+independent qualifier own the approval above. The nearest checkable result is
+an explicit approval or correction of these exact images and traces, followed by
+a test-owner comparison under the pinned compiler settings. [Queue](../../TEST_TODO.md)
+
+FG-02 `fg02-admission-matrix-20261228-03`: current three-reader version and conditional/hold checks are aligned for the selected region. Isolated CWID025/local candidate Pass remains scoped to the test-owner fixture. Full negative matrix and independent oracle remain NotRun.
+
+### Overflow source and captured compiler input
+
+The sample explicitly uses `unchecked((ushort)(ProgramCounter + 1))` in
+`Registers.ReadImmediate` and `unchecked((ushort)(startLoc + 1))` for the
+second byte in `Memory.ReadAddress`. `Ops.STA` uses the compound assignment
+`ProgramCounter += 3` without a local `unchecked` expression. Its wrap from
+`FFFEh` to `0001h` therefore requires an unchecked arithmetic compilation
+context; the explicit operand-address casts alone do not pin that context.
+
+The local sample project `source/emu8080.Core/emu8080.Core.csproj`, raw SHA-256
+`88CA3E5AC5D4B53B55305E3D1A368E32B5A0F55A0AA42BE834419351470B31E6`,
+does not itself set `CheckForOverflowUnderflow`. One existing local compiler
+response at `samples/Actual8080/CW-Local8080/04f280bbca9545a8b97113f1e59d339a/temp/cw-c421d8153ad7405490eb4d9a57ced6a7.rsp`
+has 23592 bytes, raw SHA-256
+`7A4580AF2E82FD1B7CF5B3607A35259EF1D67848862CEEA92538D0B1A5AE0723`,
+and contains one `/checked-` token. This is an available historical compiler
+input observation, with no established join to the target attempt, final Csc
+consumption, source inventory or approved compiler. It does not independently
+pin the overflow mode of a future comparison. No value is inferred for an
+unmatched attempt.
+
+For approval of the two proposed images and traces, CPU/sample owner and
+independent qualifier must bind the exact raw source/project bytes, ordered
+compiler response or equivalent compilation options including overflow mode,
+compiler/toolchain pins and original attempt. Approve the listed wrap result
+only for an unchecked STA PC update. If the bound compilation is checked,
+request an independently observed exception/effect trace and specify the
+failure boundary before making a retirement claim. The output image and PC
+for a successful unchecked call remain as recorded above. The existing synthetic
+wrap pass does not prove which compiler response a separate production attempt
+consumed. Host/capture owns the same-attempt compiler-input binding.
+
+FG-02 `fg02-admission-refresh-20261228-04`: executor and FG-04 source checks align on selected-region versions and unguarded/hold-free effects. The mutation pass was interrupted by a limit and has no result. Runtime equivalence against an independent oracle remains NotRun.
+
+Overflow input recheck at Core `66026e17ac1e0ed0f491feb54207eff62711ebeb`
+confirmed the historical response length, raw SHA and single `/checked-` token,
+and the project raw SHA above. This is a byte-level recheck of the same files;
+no additional attempt correlation or compiler-consumption evidence was found.
+The wrap and self-overwrite inputs and expected output hashes remain proposed
+for CPU/sample and independent qualifier approval. Self-overwrite starts at
+`0100h`, so its `PC+3` does not overflow in either arithmetic context. The
+explicit `unchecked` operand casts apply in both cases.
+
+Next open pool remains P0 SEM1/SEM2 retirement integration. Host/capture owns
+the original same-attempt response/options and source/toolchain binding;
+CPU/sample and independent qualifier own approval of both complete images and
+traces. The closest checkable result is an independently pinned compiler input
+for that attempt plus explicit approval or correction of the expected trace.
+The targeted synthetic wrap pass remains scoped to its recorded fixture.

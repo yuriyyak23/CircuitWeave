@@ -74,3 +74,15 @@ Green tests do not promote `BuildConfirmed`, `Integrated` or `CandidateOnly` to 
 | Test owner + Core/HB/Deployment (COST1) | Implemented D1–D7 contract, resolver/cache consumer and owner-approved fixture set. | Test type/version/scope/attempt joins, replay/expiry/revocation invalidation and nonprojection to PQ/G1–G5/COST2. |
 
 `docs/roadmap/QualificationTrustPlan/PQ-six-chat-test-intake.md` contains the owner queue and request links. Requests remain sequential; new requests or implementation edits require a fresh exact snapshot before their dependent tests.
+
+## Follow-up snapshot and Host reader recheck
+
+A follow-up pass found Core HEAD `66026e17ac1e0ed0f491feb54207eff62711ebeb`, Studio `6ceb6e049b3174a174a54e1d95e06f241b94bcb7`, and HybridCPU `c603dabee94d6968bdd13f5d2a788d882c6e8bcf`. New local edits, including `PQ-07-08-current-host-reader-recheck.md` and `tests/CircuitWeave.CWINT06.PublicFrontend.Tests/Fg01ProcessEdgeChecks.cs`, were preserved. The recheck identifies `tools/linux/csharp-hls-guest-peer.py::studio_tls_provisioner` as a static Host helper. It validates a supplied SHA-256 pin, TLS 1.3, ALPN, peer certificate equality, deadline and one-use delivery. It does not establish pin authority, deployment custody, a deployed caller, or an approved receipt mapping. PQ-07/08 remains Blocked/EvidenceUnavailable.
+
+The existing `tests/CircuitWeave.CWR3.V4Transport.Tests` project had assets and a static project closure with no WinUI reference. Command
+
+`dotnet run --no-restore -c Release --project tests/CircuitWeave.CWR3.V4Transport.Tests/CircuitWeave.CWR3.V4Transport.Tests.csproj`
+
+passed with 15 synthetic transport and refusal checks. It covered candidate resolver byte freezing, stale pin and changed source refusals, complete and partial V4 pin groups, changed output and witness pins, generated-source ordering, no session or stage receipt publication, and CandidateOnly/NotAdmitted outcomes. The real current-Core probe reported `SKIP` because pinned local evidence files were absent. This is adjacent synthetic transport regression evidence. It does not establish PQ-07/08 credentials, independent pin custody, protected host evidence, or qualification.
+
+The follow-up selected projects used SDK `11.0.101` from the checked-in `global.json`, `net11.0`, existing `project.assets.json`, no RID and no restore. Optional HardwareBridge project references remained disabled by default. No WinUI project or graph was accessed.

@@ -10,6 +10,8 @@ internal static class Fg05_06SemCurrentChecks
 
     public static Task Run()
     {
+        Fg01ProcessEdgeChecks.Run();
+        Fg02BoundaryMutationChecks.Run();
         string sample = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,
             "../../../../../../CircuitWeave-Studio-main/samples/Actual8080/source/emu8080.Core"));
         if (!Directory.Exists(sample))

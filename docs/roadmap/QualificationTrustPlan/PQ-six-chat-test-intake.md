@@ -43,3 +43,9 @@ The safe implementation scan found no PQ-02 role/custody verifier, PQ-10 observe
 
 A later status check found additional concurrent owner-form edits and `src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedStepSchedule.cs`; all were preserved. Three selected Core suites were rerun with a stable source fingerprint before and after: SHA-256 `0af457de0a2dbde8ca46117096fcf453df5f338e36d98c8fb2a6044506f53e38` over 715 `src/**/*.cs` files. Detailed outcomes and all exact commands are in [PQ-six-chat-test-results.md](PQ-six-chat-test-results.md).
 
+
+## Follow-up update
+
+The current Host helper review identifies `tools/linux/csharp-hls-guest-peer.py::studio_tls_provisioner`. It is static reader coverage only. It requires deployment-supplied certificate SHA-256, hostname and TLS context, then checks TLS 1.3, ALPN and peer DER pin before one-use delivery. Authority, custody, deployed caller and receipt mapping remain open.
+
+A safe existing synthetic suite, `CircuitWeave.CWR3.V4Transport.Tests`, was run in Release with `--no-restore`. It passed 15 transport/refusal checks and kept CandidateOnly/NotAdmitted. The real pinned evidence probe was skipped because local pinned evidence files are absent. This adds regression evidence for adjacent transport behavior while PQ-07/08 stays Blocked/EvidenceUnavailable.

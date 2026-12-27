@@ -71,3 +71,27 @@ The new [`StepSourceBinding.cs`](/C:/Users/Yuriy/Desktop/CircuitWeave-main/src/C
 ### FG-03 final source review
 
 The bounded normal path now has a compile-confirmed structural contract from `Cpu.Step` through `ProcessOp` to the accepted `0x32 -> STA` dispatch. Source pins, digest identity, normal `cycles` commit, and interrupt/halt refusals are retained. The final Core Roslyn Release `--no-restore` build passed with 0 warnings and 0 errors. Runtime, tests and qualification remain `NotRun`.
+
+FG-03 current review fg03-step-current-review-20261228-04: same-boundary Step publication is source-reviewed at Core 66026e17 with concurrent ProcessOp edits. Local test-owner report covers its recorded vector and refusals, while current guard/hold/cancellation requests remain NotRun. Independent BIR/intent mapping, oracle and approved target inputs remain open.
+
+FG-04 HB reset/cancel остаётся Blocked до versioned решения Target/Memory по приоритету, committed-write receipt, drain/flush и epoch. Текущая модель имеет только request/response handshake; независимая edge trace остаётся в очереди fg04-hb-edge-stall-20261228-03. Подробные границы и владельцы — в handoff Core/HB.
+
+FG-04 fg04-version-exact-20261228-01: projector now refuses extra same-region memory version identities, aligning ProcessOp and MapSharedAddress. Reader schema decision remains Proposed; see Core/HB handoff for occurrence key and missing owner approvals. Roslyn Release --no-restore 0 errors, 1038 warnings. Test request fg02-version-count-20261228-01 and runtime remain NotRun.
+
+FG-03 fg03-step-cwid025-v25-review-20261228-01: isolated CWID025 and local v24/v25 fixture checks passed at Core 66026e17 with concurrent ProcessOp edits. Current FG-04 exact version-count admission is source-reviewed; guard/hold/version mutation and cancellation coverage remain queued. Independent oracle, approved target and same-attempt mapping remain open.
+
+FG-04 HB timing остаётся условным профилем: точные L/stall и отказные границы зафиксированы в handoff fg04-hb-l-stall-refusal-20261228-01. Независимая edge trace и подтверждение Target/Memory ожидаются; reset/cancel Blocked.
+
+FG-04 effect-map v1-draft byte grammar and proposed profile limits are recorded in Core/HB handoff under fg-s01-s08-v23-export-context-20261228-01 draft 1/addendum 5 response. Scheduler, Studio and Host reviews remain open; capability remains off. Source review only, runtime and tests NotRun.
+
+FG-04 effect-map v1-draft owner decision is recorded in Core/HB handoff under fg-s01-s08-v23-export-context-20261228-01 draft 1/addendum 6 response. It remains Proposed pending Scheduling/Studio byte-level reader review and Host context/custody/budget approval. Test request FG04-EFFECT-MAP-BYTES-20261228-01 is NotRun.
+
+FG-03 fg03-step-fg04-final-20261228-01: FG-04 selected-region version-count admission and Step atomic publication are source-reviewed at Core 66026e17 with concurrent FG-04/ProcessOp edits. Test-owner isolated CWID025 and local v24/v25 checks pass for their recorded inputs; version, hold and cancellation mutations remain queued.
+
+FG-04 HB independent trace остаётся Blocked/NotRun по недоступным HWIR assets у test owner. Ожидаемые фронты и решения Target/Memory A–E записаны в handoff fg04-hb-independent-trace-20261228-01; target approval не установлено.
+
+FG-03 fg03-step-fg04-recheck-20261228-02: Step and FG-04 admission source-reviewed at Core 66026e17 with concurrent FG-04/ProcessOp edits. One boundary feeds projection and execution, and publication follows the cancellation check. Guard, version and cancellation mutations remain queued; independent oracle and target approval remain open.
+
+FG-04 HB production HWIR assets на локальном пути BuildCache обнаружены; полный test-owner graph/assets требует отдельной сверки. Edge trace NotRun, reset/cancel и target approval Blocked. Подробности fg04-hb-assets-recheck-20261228-01 в handoff Core/HB.
+
+FG-04 effect-map draft addendum 7 response specifies ordinal scalar equality, Unicode byte vectors, strict source text/span policy and boundary codec pin requirements. Status Proposed/Blocked pending Studio/Scheduling review and Host custody/budget approval. No reader or writer activation.

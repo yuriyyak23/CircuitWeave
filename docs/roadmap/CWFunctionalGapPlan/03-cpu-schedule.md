@@ -72,3 +72,11 @@ The FU catalog now includes the exact conversion signatures emitted by `Immediat
 ### FG-05 opcode fetch and retirement review
 
 Catalog metadata covers pure STA/Step operations. Opcode fetch, memory reads and write, memory versioning and 13-cycle retirement remain FG-06 effect and timing inputs. Scheduling requires the exact admitted ProcessOp/Step BIR with operation identities, effect order and retirement selector.
+
+FG-05 version reconciliation at Core 66026e17: MapSharedAddress and ProcessOp require only mem_v0 and mem_v1 for the selected region and reject conditional/hold effects. The v25 path invokes both and the FG-04 projection on one boundary. Independent expected effect context and target timing remain open. See handoff fg05-version-review-20261228-08.
+
+FG-05 version alignment at Core 66026e17: FG-04 projection, ProcessOp and MapSharedAddress now each require exactly mem_v0 and mem_v1 for the selected region. The same-boundary v25 candidate remains dependent on independent effect context and target timing. See handoff fg05-version-review-20261228-09.
+
+FG-05 effect-map draft cross-review at Core 66026e17: the mapper hashes canonical boundary bytes and returns address SSA IDs; the proposed four-effect artifact and its independent raw pin remain separate inputs. See handoff fg-s01-s08-v23-export-context-20261228-01 draft 1 FU response.
+
+FG-05 v1-draft recheck at Core 66026e17 confirms v25 pins canonical BIR and address SSA mapping in its local intent, while the proposed separate effect-map raw bytes have no current pin. See handoff fg-s01-s08-v23-export-context-20261228-01 draft 1.

@@ -162,6 +162,13 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             state.Write.Incoming.Single().EffectOrder <= store.Order)
             throw new InvalidDataException("Invalid ordered ProcessOp memory boundary.");
 
+        if (function.MemoryVersionIdentities.Count(identity =>
+                identity.TargetId == region.Id && identity.Version == 0 && identity.SourceVersionId == "mem_v0") != 1 ||
+            function.MemoryVersionIdentities.Count(identity =>
+                identity.TargetId == region.Id && identity.Version == 1 && identity.SourceVersionId == "mem_v1") != 1 ||
+            function.MemoryVersionIdentities.Count(identity => identity.TargetId == region.Id) != 2)
+            throw new InvalidDataException("ProcessOp requires unique mem_v0 and mem_v1 identities.");
+
         if (block.Instructions.SingleOrDefault(i => i.Result == "step.sta") is not
                 { Opcode: BehavioralOpcode.Constant, ConstantBits: var expected, Type.Width: 8, Type.IsSigned: false } ||
             expected != 0x32 ||
