@@ -64,7 +64,7 @@ public sealed class ToolBridgeVerificationAdapter :
             string.IsNullOrWhiteSpace(pin.Version) ||
             !ImmutableVerificationEvidence.IsSha256(pin.Sha256) ||
             pin.ExactCommandLine != ImmutableVerificationEvidence.CanonicalCommand(pin) ||
-            ImmutableVerificationEvidence.ReadPinnedFile(pin.ExecutablePath) != pin.Sha256)
+            ImmutableVerificationEvidence.ReadPinnedFile(pin.ExecutablePath, cancellationToken: ct) != pin.Sha256)
             throw new VerificationRefusal("HWV1102", "Executable, version or exact argv pin is stale.");
 
         // This bridge protocol is intentionally an explicit flat scalar filelist.
@@ -72,7 +72,7 @@ public sealed class ToolBridgeVerificationAdapter :
         if (material.RtlFiles is null || material.RtlFiles.Count != 1 ||
             !pin.Arguments.Contains(material.RtlFiles[0].RelativePath, StringComparer.Ordinal))
             throw new VerificationRefusal("HWV1103", "Exact scalar RTL filelist is not named in argv.");
-        string rtlBefore = ImmutableVerificationEvidence.HashFiles(rtlDirectory, material.RtlFiles);
+        string rtlBefore = ImmutableVerificationEvidence.HashFiles(rtlDirectory, material.RtlFiles, cancellationToken: ct);
 
         string? vectorSha = null;
         if (stage == VerificationStage.RtlSimulation)
@@ -188,21 +188,21 @@ public sealed class ToolBridgeVerificationAdapter :
             throw new VerificationRefusal("HWV1108", "Tool stdout is not strict UTF-8.");
         }
         if (payload.Length is 0 or > 1_048_576 ||
-            ImmutableVerificationEvidence.HashFiles(rtlDirectory, material.RtlFiles) != rtlBefore ||
-            ImmutableVerificationEvidence.ReadPinnedFile(pin.ExecutablePath) != pin.Sha256)
+            ImmutableVerificationEvidence.HashFiles(rtlDirectory, material.RtlFiles, cancellationToken: ct) != rtlBefore ||
+            ImmutableVerificationEvidence.ReadPinnedFile(pin.ExecutablePath, cancellationToken: ct) != pin.Sha256)
             throw new VerificationRefusal("HWV1109", "RTL/tool changed or output size exceeded.");
         if (vectorSha is not null)
         {
             string file = ImmutableVerificationEvidence.ResolveConfined(rtlDirectory,
                 material.VectorFileRelativePath!);
-            if (ImmutableVerificationEvidence.ReadPinnedFile(file) != vectorSha)
+            if (ImmutableVerificationEvidence.ReadPinnedFile(file, cancellationToken: ct) != vectorSha)
                 throw new VerificationRefusal("HWV1109", "Vector fixture mutated during execution.");
         }
 
         VerificationRtlFile[] retained = outputs.Select(relative =>
         {
             string file = ImmutableVerificationEvidence.ResolveConfined(rtlDirectory, relative);
-            return new VerificationRtlFile(relative, ImmutableVerificationEvidence.ReadPinnedFile(file));
+            return new VerificationRtlFile(relative, ImmutableVerificationEvidence.ReadPinnedFile(file, cancellationToken: ct));
         }).ToArray();
         return new VerificationToolRun(pin.Sha256, pin.Version, pin.ExactCommandLine,
             result.ExitCode, payload, ImmutableVerificationEvidence.Sha256(payload),

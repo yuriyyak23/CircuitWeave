@@ -104,15 +104,15 @@ public sealed class SignedIndependentVerificationGates :
                 !ImmutableVerificationEvidence.IsSha256(document.OracleAssemblyDigest) ||
                 document.OracleAssemblyDigest != ImmutableVerificationEvidence.Sha256(
                     FileSystemBindingEvidenceArtifactReader.ReadPinnedBytes(
-                        assemblyPath, 256 * 1024 * 1024)) ||
+                        assemblyPath, 256 * 1024 * 1024, cancellationToken)) ||
                 document.OracleRuntimeType != runtimeType ||
                 document.ToolDigest != "" || document.ToolVersion != "" ||
                 document.ExactCommandLine != "" ||
                 document.BindingId != binding.BindingId ||
-                document.SourceDigest != ImmutableVerificationEvidence.ReadPinnedFile(material.SourceFile) ||
+                document.SourceDigest != ImmutableVerificationEvidence.ReadPinnedFile(material.SourceFile, cancellationToken: cancellationToken) ||
                 document.SourceSymbolDigest != binding.Source.SymbolDigest ||
                 document.OracleSourceDigest !=
-                    ImmutableVerificationEvidence.ReadPinnedFile(material.OracleSourceFile) ||
+                    ImmutableVerificationEvidence.ReadPinnedFile(material.OracleSourceFile, cancellationToken: cancellationToken) ||
                 document.Scope != "exact-golden-method" ||
                 document.Bound is not null ||
                 !SnapshotMatches(document, material, cancellationToken))
@@ -150,10 +150,12 @@ public sealed class SignedIndependentVerificationGates :
                 document.ToolDigest != pin.Sha256 ||
                 document.ToolVersion != pin.Version ||
                 document.ExactCommandLine != pin.ExactCommandLine ||
+                pin.Arguments is null || pin.Arguments.Count > 128 ||
+                pin.Arguments.Any(a => a is null || a.Length > 8192) ||
                 document.ExactCommandLine != ImmutableVerificationEvidence.CanonicalCommand(pin) ||
                 document.ToolDigest != ImmutableVerificationEvidence.Sha256(
                     FileSystemBindingEvidenceArtifactReader.ReadPinnedBytes(
-                        pin.ExecutablePath, 16 * 1024 * 1024)) ||
+                        pin.ExecutablePath, 16 * 1024 * 1024, cancellationToken)) ||
                 document.ToolOutputDigest != ImmutableVerificationEvidence.Sha256(run.OutputPayload) ||
                 document.ToolOutputDigest != run.OutputSha256 ||
                 document.OracleAssemblyDigest != "" ||
@@ -161,16 +163,16 @@ public sealed class SignedIndependentVerificationGates :
                 run.ExitCode != 0 || run.ToolVersion != pin.Version ||
                 run.ExactCommandLine != pin.ExactCommandLine ||
                 document.Scope is null or "" ||
-                !OutputArtifactsMatch(run, material, artifactDigest) ||
+                !OutputArtifactsMatch(run, material, artifactDigest, cancellationToken) ||
                 !SnapshotMatches(document, material, cancellationToken))
                 return Task.FromResult<QualifiedStageAttestation?>(null);
             cancellationToken.ThrowIfCancellationRequested();
-            if (!OutputArtifactsMatch(run, material, artifactDigest) ||
+            if (!OutputArtifactsMatch(run, material, artifactDigest, cancellationToken) ||
                 !SnapshotMatches(document, material, cancellationToken) ||
                 document.ToolOutputDigest != ImmutableVerificationEvidence.Sha256(run.OutputPayload) ||
                 document.ToolDigest != ImmutableVerificationEvidence.Sha256(
                     FileSystemBindingEvidenceArtifactReader.ReadPinnedBytes(
-                        pin.ExecutablePath, 16 * 1024 * 1024)))
+                        pin.ExecutablePath, 16 * 1024 * 1024, cancellationToken)))
                 return Task.FromResult<QualifiedStageAttestation?>(null);
             return Task.FromResult<QualifiedStageAttestation?>(new QualifiedStageAttestation(
                 stage, authorityId, signed!.ReceiptSha256,
@@ -212,19 +214,19 @@ public sealed class SignedIndependentVerificationGates :
         // P06 already owns the bounded read/ordinal path and symlink verifier.
         // Do not certify a caller-provided list without re-reading on-disk RTL.
         string currentRtlSet = ImmutableVerificationEvidence.HashFiles(
-            rtlWorkspaceRoot, material.RtlFiles);
+            rtlWorkspaceRoot, material.RtlFiles, cancellationToken: cancellationToken);
         string lockJson = ImmutableVerificationEvidence.ReadBoundedUtf8Text(material.LockFile, cancellationToken: cancellationToken);
         HardwareBindingsLock bindingLock = HardwareBindingLockCodec.Parse(lockJson);
         if (lockJson != HardwareBindingLockCodec.CanonicalJson(bindingLock))
             return false;
         HardwareBindingLockCodec.RequireCurrent(bindingLock,
             material.Manifest, material.Resolutions, material.Target);
-        string lockDigest = ImmutableVerificationEvidence.ReadPinnedFile(material.LockFile);
-        return claim.SourceDigest == ImmutableVerificationEvidence.ReadPinnedFile(material.SourceFile) &&
+        string lockDigest = ImmutableVerificationEvidence.ReadPinnedFile(material.LockFile, cancellationToken: cancellationToken);
+        return claim.SourceDigest == ImmutableVerificationEvidence.ReadPinnedFile(material.SourceFile, cancellationToken: cancellationToken) &&
             claim.LockDigest == lockDigest &&
             claim.OracleSourceDigest ==
-                ImmutableVerificationEvidence.ReadPinnedFile(material.OracleSourceFile) &&
-            claim.HwirDigest == ImmutableVerificationEvidence.ReadPinnedFile(material.HwirFile) &&
+                ImmutableVerificationEvidence.ReadPinnedFile(material.OracleSourceFile, cancellationToken: cancellationToken) &&
+            claim.HwirDigest == ImmutableVerificationEvidence.ReadPinnedFile(material.HwirFile, cancellationToken: cancellationToken) &&
             claim.RtlDigest == currentRtlSet &&
             claim.TargetDigest == BindingResolutionDigests.Target(material.Target) &&
             claim.TargetDigest == bindingLock.TargetDigest &&
@@ -233,7 +235,7 @@ public sealed class SignedIndependentVerificationGates :
     }
 
     private bool OutputArtifactsMatch(VerificationToolRun run,
-        VerificationMaterial material, string artifactDigest)
+        VerificationMaterial material, string artifactDigest, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(rtlWorkspaceRoot) ||
             material.RtlFiles is null || run.OutputArtifacts is null || run.OutputArtifacts.Count is 0 or > 128 ||
@@ -244,7 +246,7 @@ public sealed class SignedIndependentVerificationGates :
             return false;
         // Re-hash every independent output from the trusted owned workspace,
         // not the asserted SHA in an untrusted VerificationToolRun.
-        return ImmutableVerificationEvidence.HashFiles(rtlWorkspaceRoot, run.OutputArtifacts)
+        return ImmutableVerificationEvidence.HashFiles(rtlWorkspaceRoot, run.OutputArtifacts, cancellationToken: cancellationToken)
             == artifactDigest;
     }
 
@@ -258,7 +260,7 @@ public sealed class SignedIndependentVerificationGates :
         if (!files.TryGetValue(key, out VerificationAuthorityFilePair? paths))
             return null;
         byte[] receipt = FileSystemBindingEvidenceArtifactReader.ReadPinnedBytes(
-            paths.ReceiptFile, 64 * 1024);
+            paths.ReceiptFile, 64 * 1024, cancellationToken);
         SignedVerificationAuthorityDocument? claim = SignedVerificationAuthorityDocument.ParseCanonical(receipt);
         if (claim is null || claim.SchemaVersion != SignedVerificationAuthorityDocument.Schema ||
             claim.AuthorityId != authorityId || claim.Stage != key ||
@@ -267,7 +269,7 @@ public sealed class SignedIndependentVerificationGates :
             !ImmutableVerificationEvidence.IsSha256(claim.RtlDigest))
             return null;
         byte[] proof = FileSystemBindingEvidenceArtifactReader.ReadPinnedBytes(
-            paths.ProofFile, 16 * 1024 * 1024);
+            paths.ProofFile, 16 * 1024 * 1024, cancellationToken);
         if (ImmutableVerificationEvidence.Sha256(proof) != claim.ProofDigest ||
             proof.AsSpan().SequenceEqual("PASS"u8) ||
             proof.AsSpan().SequenceEqual("{\"result\":\"PASS\"}"u8))

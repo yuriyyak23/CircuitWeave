@@ -151,11 +151,13 @@ public sealed class StudioCompilationPublicationService(
                     return new(candidate, null,
                         "CWSP0905: Pass journal has no retained canonical input snapshot or complete stage set.");
                 byte[] passBytes = HardwarePassJournalCodec.Serialize(passJournal);
+                cancellationToken.ThrowIfCancellationRequested();
                 if (!passBytes.AsSpan().SequenceEqual(inputSnapshot.CopyJournalBytes()))
                     return new(candidate, null,
                         "CWSP0905: Journal differs from the retained producer snapshot.");
                 HardwarePassExecutionJournal frozenPass =
-                    HardwarePassJournalCodec.Deserialize(passBytes);
+                    HardwarePassJournalCodec.Deserialize(passBytes, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
                 byte[] originalCanonicalBytes = inputSnapshot.CopyCanonicalBytes();
                 byte[] postCanonicalBytes = inputSnapshot.CopyPostCanonicalBytes();
                 string normalizedDigest = codec.ComputeSha256(design.Design with { Evidence = [] });
@@ -168,7 +170,9 @@ public sealed class StudioCompilationPublicationService(
                     return new(candidate, null,
                         "CWSP0905: Candidate HWIR differs from the retained producer snapshot.");
                 HardwarePassJournalCodec.RequireOriginal(frozenPass, originalCanonicalBytes);
+                cancellationToken.ThrowIfCancellationRequested();
                 HardwarePassJournalCodec.RequireCandidate(frozenPass, design.Design);
+                cancellationToken.ThrowIfCancellationRequested();
                 CompilationStageRecord passStage =
                     stages[(int)CompilationStage.HardwareIrValidation];
                 if (passStage.Stage != CompilationStage.HardwareIrValidation ||

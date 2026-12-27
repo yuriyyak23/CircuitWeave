@@ -240,6 +240,7 @@ public sealed class IndependentVerificationRunner(
                 Put(VerificationStage.CanonicalHwir, VerificationDisposition.Passed,
                     artifact: hwir);
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
                 Put(VerificationStage.CanonicalHwir, VerificationDisposition.Blocked,
@@ -252,9 +253,10 @@ public sealed class IndependentVerificationRunner(
         {
             try
             {
-                rtl = ImmutableVerificationEvidence.HashFiles(rtlRoot, material.RtlFiles);
+                rtl = ImmutableVerificationEvidence.HashFiles(rtlRoot, material.RtlFiles, cancellationToken: ct);
                 rtlOk = true;
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
                 Put(VerificationStage.RtlSimulation, VerificationDisposition.Blocked,
@@ -271,11 +273,6 @@ public sealed class IndependentVerificationRunner(
                 if (oracleDigest != material.OracleSourceSha256 || oracle is null ||
                     material.Vectors.Count is 0 or > 4096)
                     throw new VerificationRefusal("HWV0607", "Pinned independent Golden oracle/vectors unavailable.");
-                if (material.ExpectedVectorPayloadSha256 is not null &&
-                    ImmutableVerificationEvidence.HashText(JsonSerializer.Serialize(material.Vectors)) !=
-                        material.ExpectedVectorPayloadSha256)
-                    throw new VerificationRefusal("HWV1012",
-                        "Frozen vector list was reordered, shortened or mutated.");
                 if (oracleProvenanceGate is null)
                     throw new VerificationRefusal("HWV0620",
                         "No independent authority tying the injected oracle to Golden source.");
@@ -298,20 +295,28 @@ public sealed class IndependentVerificationRunner(
                     .ToDictionary(x => x.Name, x => x.Type, StringComparer.Ordinal);
                 HashSet<string> inputs = inputPorts.Keys.ToHashSet(StringComparer.Ordinal);
                 HashSet<string> outputs = outputPorts.Keys.ToHashSet(StringComparer.Ordinal);
+                int maxInputNameLength = inputs.Count == 0 ? 0 : inputs.Max(name => name.Length);
+                int maxOutputNameLength = outputs.Count == 0 ? 0 : outputs.Max(name => name.Length);
                 if (inputs.Count == 0 || outputs.Count == 0 ||
-                    material.Vectors.Any(v => v is null || v.Inputs is null ||
+                    material.Vectors.Any(v => v is null || v.Inputs is null || v.Inputs.Count != inputs.Count ||
+                        v.Inputs.Keys.Any(key => key is null || key.Length > maxInputNameLength) ||
                         !v.Inputs.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(inputs) ||
                         v.Inputs.Any(item => !CanonicalHex(item.Value, inputPorts[item.Key]))))
                     throw new VerificationRefusal("HWV0607", "Golden vector input ports/values invalid.");
                 // Preserve vector order and exact encoding (including signedness).
                 string vectorJson = JsonSerializer.Serialize(material.Vectors);
                 inputDigest = ImmutableVerificationEvidence.HashText(vectorJson);
+                if (material.ExpectedVectorPayloadSha256 is not null &&
+                    inputDigest != material.ExpectedVectorPayloadSha256)
+                    throw new VerificationRefusal("HWV1012",
+                        "Frozen vector list was reordered, shortened or mutated.");
                 expected = new List<GoldenOutputVector>(material.Vectors.Count);
                 foreach (GoldenInputVector vector in material.Vectors)
                 {
                     ct.ThrowIfCancellationRequested();
                     GoldenOutputVector? output = await oracle.EvaluateAsync(binding, vector, ct).ConfigureAwait(false);
-                    if (output is null || output.Outputs is null ||
+                    if (output is null || output.Outputs is null || output.Outputs.Count != outputs.Count ||
+                        output.Outputs.Keys.Any(key => key is null || key.Length > maxOutputNameLength) ||
                         !output.Outputs.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(outputs) ||
                         output.Outputs.Any(item => !CanonicalHex(item.Value,
                             outputPorts[item.Key])))
@@ -343,13 +348,13 @@ public sealed class IndependentVerificationRunner(
                 try
                 {
                     VerificationToolPin pin = material.SimulatorTool;
-                    ValidateToolPin(pin);
+                    ValidateToolPin(pin, ct);
                     if (pin.Sha256 == oracleDigest)
                         throw new VerificationRefusal("HWV0608",
                             "Oracle and simulator must have distinct provenances.");
                     VerificationToolRun run = await simulator.RunAsync(material, rtlRoot, ct)
                         .ConfigureAwait(false);
-                    string digest = CheckToolRun(run, pin, rtlRoot, material.RtlFiles);
+                    string digest = CheckToolRun(run, pin, rtlRoot, material.RtlFiles, ct);
                     List<VerificationVectorPair>? pairs = JsonSerializer.Deserialize<List<VerificationVectorPair>>(run.OutputPayload);
                     if (pairs is null || pairs.Count != expected.Count)
                         throw new VerificationRefusal("HWV0610", "Simulation lacks complete paired vectors.");
@@ -395,10 +400,10 @@ public sealed class IndependentVerificationRunner(
                 continue;
             try
             {
-                ValidateToolPin(pin);
+                ValidateToolPin(pin, ct);
                 VerificationToolRun run = await tools.RunAsync(stage, material, rtlRoot, ct)
                     .ConfigureAwait(false);
-                string digest = CheckToolRun(run, pin, rtlRoot, material.RtlFiles);
+                string digest = CheckToolRun(run, pin, rtlRoot, material.RtlFiles, ct);
                 VerificationToolClaim? proof = JsonSerializer.Deserialize<VerificationToolClaim>(run.OutputPayload);
                 string requiredVerdict = stage is VerificationStage.BoundedFormal or
                     VerificationStage.RtlEquivalence ? "proven" : "completed";
@@ -482,7 +487,7 @@ public sealed class IndependentVerificationRunner(
                 receipt.Disposition != VerificationDisposition.Passed) continue;
             try
             {
-                string actual = ImmutableVerificationEvidence.HashFiles(rtlRoot, output.Value);
+                string actual = ImmutableVerificationEvidence.HashFiles(rtlRoot, output.Value, cancellationToken: ct);
                 if (actual != receipt.ArtifactDigest)
                 {
                     replayFailures.Add("Tool output manifest changed: " + output.Key);
@@ -490,6 +495,7 @@ public sealed class IndependentVerificationRunner(
                         "Previously pinned tool output changed after its stage completed.");
                 }
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
                 replayFailures.Add("Tool output replay refused: " + output.Key +
@@ -510,6 +516,7 @@ public sealed class IndependentVerificationRunner(
                         "HWV0618", "Source or canonical binding lock changed during verification.");
                 }
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
                 replayFailures.Add("Source/lock replay refused: " + ex.Message);
@@ -528,6 +535,7 @@ public sealed class IndependentVerificationRunner(
                         "HWV0618", "Canonical HWIR changed during verification.");
                 }
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
                 replayFailures.Add("HWIR replay refused: " + ex.Message);
@@ -539,13 +547,14 @@ public sealed class IndependentVerificationRunner(
         {
             try
             {
-                if (ImmutableVerificationEvidence.HashFiles(rtlRoot, material.RtlFiles) != rtl)
+                if (ImmutableVerificationEvidence.HashFiles(rtlRoot, material.RtlFiles, cancellationToken: ct) != rtl)
                 {
                     replayFailures.Add("Pinned RTL changed.");
                     Put(VerificationStage.RtlSimulation, VerificationDisposition.Blocked,
                         "HWV0618", "RTL input changed during tool execution.");
                 }
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
                 replayFailures.Add("RTL replay refused: " + ex.Message);
@@ -564,6 +573,7 @@ public sealed class IndependentVerificationRunner(
                         "HWV0618", "Golden oracle source changed during run.");
                 }
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
                 replayFailures.Add("Oracle source replay refused: " + ex.Message);
@@ -804,20 +814,20 @@ public sealed class IndependentVerificationRunner(
         throw new VerificationRefusal("HWV0600", $"Unknown mandatory stage '{label}'.");
     }
 
-    private static void ValidateToolPin(VerificationToolPin pin)
+    private static void ValidateToolPin(VerificationToolPin pin, CancellationToken ct)
     {
         if (pin is null || !ImmutableVerificationEvidence.IsSha256(pin.Sha256) ||
             string.IsNullOrWhiteSpace(pin.Version) ||
             string.IsNullOrWhiteSpace(pin.ExactCommandLine) ||
-            pin.ExactCommandLine != ImmutableVerificationEvidence.CanonicalCommand(pin) ||
             pin.Arguments is null || pin.Arguments.Count > 128 ||
             pin.Arguments.Any(a => a is null || a.Length > 8192) ||
-            ImmutableVerificationEvidence.ReadPinnedFile(pin.ExecutablePath) != pin.Sha256)
+            pin.ExactCommandLine != ImmutableVerificationEvidence.CanonicalCommand(pin) ||
+            ImmutableVerificationEvidence.ReadPinnedFile(pin.ExecutablePath, cancellationToken: ct) != pin.Sha256)
             throw new VerificationRefusal("HWV0608", "Tool executable/command/version SHA pin invalid.");
     }
 
     private static string CheckToolRun(VerificationToolRun run, VerificationToolPin pin,
-        string rtlDirectory, IReadOnlyList<VerificationRtlFile> inputRtl)
+        string rtlDirectory, IReadOnlyList<VerificationRtlFile> inputRtl, CancellationToken ct)
     {
         if (run?.OutputArtifacts is null || inputRtl is null ||
             run.OutputArtifacts.Any(output => output is null ||
@@ -830,8 +840,8 @@ public sealed class IndependentVerificationRunner(
             run.ExactCommandLine != pin.ExactCommandLine ||
             run.OutputPayload is null || run.OutputPayload.Length is 0 or > 16_777_216 ||
             run.OutputSha256 != ImmutableVerificationEvidence.Sha256(run.OutputPayload) ||
-            ImmutableVerificationEvidence.ReadPinnedFile(pin.ExecutablePath) != pin.Sha256)
+            ImmutableVerificationEvidence.ReadPinnedFile(pin.ExecutablePath, cancellationToken: ct) != pin.Sha256)
             throw new VerificationRefusal("HWV0608", "Tool invocation/status/payload hash mismatch.");
-        return ImmutableVerificationEvidence.HashFiles(rtlDirectory, run.OutputArtifacts);
+        return ImmutableVerificationEvidence.HashFiles(rtlDirectory, run.OutputArtifacts, cancellationToken: ct);
     }
 }

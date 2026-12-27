@@ -2489,3 +2489,9 @@ Core f90cf480b9fb8763def171ef6c4dac4bd6a73f92, HB 7ad54033173b6ed54ea01b9980ee51
 - H2. Проверить /embed до и после source, дубликат source, чужой staged path при совпадающем SHA и quoted comma на обоих концах.
 
 - 2026-12-26 Repair26Live H2 · Studio/HB. Проверить quoted /embed с запятой до и после соответствующего quoted source, отказ для некавыченного /embed, чужих pins и смешанных кавычек. Отдельно проверить расхождение для source без кавычек с запятой. Runtime NotRun.
+
+- A1 journal streaming preflight: verify canonical v1 byte compatibility, escaped names, duplicates, 16384/16385 entries, 128/129 children and malformed nesting, plus allocation behavior. NotRun under current test/runtime prohibition. Core 5d5f592 with local A1 diff.
+
+- A1 schema preflight/cancellation: verify canonical v1 bytes and SHA, all 14 fields, escaped and duplicate names, unknown nested fields, boundary counts and cancellation before/during/after scan. NotRun under current prohibition. Core 5d5f592 with local A1 diff.
+
+- A1 raw scalar preflight: verify canonical v1 byte/SHA compatibility for UTF-8, surrogate pairs and escaped strings at existing 128/256/16384 limits, plus overlong names/options and cancellation. NotRun under current prohibition. Core 5d5f592 with local A1 diff.

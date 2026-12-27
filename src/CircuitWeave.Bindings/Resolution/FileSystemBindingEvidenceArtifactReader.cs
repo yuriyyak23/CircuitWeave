@@ -193,8 +193,10 @@ public sealed class FileSystemBindingEvidenceArtifactReader : IBindingEvidenceAr
     /// and rechecks the same file after reading to catch ordinary concurrent drift.
     /// An OS-level immutable/open-by-handle snapshot requires CW-INT-14 isolation.
     /// </summary>
-    public static byte[] ReadPinnedBytes(string path, int maxBytes)
+    public static byte[] ReadPinnedBytes(string path, int maxBytes,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path))
             throw new IOException("Evidence file path must be absolute and explicitly pinned.");
         string full = Path.GetFullPath(path);
@@ -214,6 +216,7 @@ public sealed class FileSystemBindingEvidenceArtifactReader : IBindingEvidenceAr
             byte[] buffer = new byte[8192];
             while (true)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 int count = stream.Read(buffer, 0, buffer.Length);
                 if (count == 0) break;
                 if (data.Length + count > maxBytes)
@@ -227,6 +230,7 @@ public sealed class FileSystemBindingEvidenceArtifactReader : IBindingEvidenceAr
 
         byte[] first = ReadOnce();
         byte[] second = ReadOnce();
+        cancellationToken.ThrowIfCancellationRequested();
         if (!first.AsSpan().SequenceEqual(second))
             throw new IOException("Evidence file bytes changed during read.");
         return first;

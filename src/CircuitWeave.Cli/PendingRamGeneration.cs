@@ -54,7 +54,8 @@ internal sealed class PendingRamGeneration : IDisposable
     {
         if (ownership is not { } lease) return;
         ownership = null;
-        lease.Dispose();
+        try { lease.Dispose(); }
+        catch (IOException) { }
     }
 
     public void Dispose()

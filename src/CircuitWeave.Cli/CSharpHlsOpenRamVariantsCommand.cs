@@ -11,6 +11,74 @@ namespace CircuitWeave.Cli;
 
 internal static class CSharpHlsOpenRamVariantsCommand
 {
+    internal static int RunMulti(string[] args)
+    {
+        if (args.Length < 6 || (args.Length - 2) % 4 != 0 || (args.Length - 2) / 4 > 32)
+        {
+            Console.Error.WriteLine("Usage: csharp-hls inventory-ram-generations-multi --manifest <path> --manifest-sha256 <sha256> [repeated up to 32 times]");
+            return 2;
+        }
+        using var cancellation = new CancellationTokenSource();
+        void Cancel(object? sender, ConsoleCancelEventArgs e) { e.Cancel = true; cancellation.Cancel(); }
+        Console.CancelKeyPress += Cancel;
+        try
+        {
+            CancellationToken token = cancellation.Token;
+            string? workspace = null;
+            var paths = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+            var references = new HashSet<string>(StringComparer.Ordinal);
+            var manifests = new List<object>();
+            for (int i = 2; i < args.Length; i += 4)
+            {
+                token.ThrowIfCancellationRequested();
+                if (args[i] != "--manifest" || args[i + 2] != "--manifest-sha256" || !Digest(args[i + 3]))
+                    throw new InvalidDataException("Invalid manifest argument.");
+                string path = Path.GetFullPath(args[i + 1]);
+                string directory = Path.GetDirectoryName(path)!;
+                workspace ??= directory;
+                if (!(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal).Equals(workspace, directory) || !paths.Add(path))
+                    throw new InvalidDataException("Manifests must be distinct and share one workspace.");
+                using JsonDocument document = Parse(ReadPinned(path, args[i + 3], 8 * 1024 * 1024, token));
+                Validate(workspace, document.RootElement, false, token);
+                references.Add($"ram-set-{document.RootElement.GetProperty("invocation").GetGuid():N}");
+                manifests.Add(new { path, sha256 = args[i + 3] });
+            }
+            for (string? ancestor = workspace; ancestor is not null; ancestor = Path.GetDirectoryName(ancestor))
+                Require((File.GetAttributes(ancestor) & FileAttributes.ReparsePoint) == 0);
+            var entries = new List<(string Name, string Kind)>();
+            foreach (string entry in Directory.EnumerateFileSystemEntries(workspace!, "ram-set-*"))
+            {
+                token.ThrowIfCancellationRequested();
+                if (entries.Count == 4096) throw new InvalidDataException("RAM generation inventory exceeds its limit.");
+                FileAttributes attributes = File.GetAttributes(entry);
+                string kind = (attributes & FileAttributes.ReparsePoint) != 0 ? "ReparsePoint" :
+                    (attributes & FileAttributes.Directory) != 0 ? "Directory" : "File";
+                entries.Add((Path.GetFileName(entry), kind));
+            }
+            string output = JsonSerializer.Serialize(new
+            {
+                schema = "circuitweave.ram-generation-multi-inventory/v1", snapshotConsistency = "NonAtomic",
+                coverage = "SuppliedManifestsOnly", manifests,
+                entries = entries.OrderBy(item => item.Name, StringComparer.Ordinal)
+                    .Select(item => new { name = item.Name, kind = item.Kind,
+                        status = item.Kind == "Directory" && references.Contains(item.Name) ? "ReferencedByPinnedManifest" : "Unknown" }).ToArray()
+            });
+            token.ThrowIfCancellationRequested();
+            for (string? ancestor = workspace; ancestor is not null; ancestor = Path.GetDirectoryName(ancestor))
+                Require((File.GetAttributes(ancestor) & FileAttributes.ReparsePoint) == 0);
+            Console.WriteLine(output);
+            return 0;
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { return 130; }
+        catch (Exception error) when (error is InvalidDataException or IOException or UnauthorizedAccessException or JsonException or
+            OverflowException or ArgumentException or KeyNotFoundException or InvalidOperationException or FormatException)
+        {
+            Console.Error.WriteLine(JsonSerializer.Serialize(new { status = "Refused", message = error.Message }));
+            return 1;
+        }
+        finally { Console.CancelKeyPress -= Cancel; }
+    }
+
     internal static int Run(string[] args, bool compare = false, bool inventory = false)
     {
         if (args is not [_, _, "--manifest", var path, "--manifest-sha256", var pin, .. var tail] ||

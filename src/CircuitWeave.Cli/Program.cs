@@ -555,6 +555,8 @@ public static class Program
             return CSharpHlsOpenRamVariantsCommand.Run(args, compare: true);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "inventory-ram-generations")
             return CSharpHlsOpenRamVariantsCommand.Run(args, inventory: true);
+        if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "inventory-ram-generations-multi")
+            return CSharpHlsOpenRamVariantsCommand.RunMulti(args);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "produce")
             return await CSharpHlsProduceCommand.RunAsync(args).ConfigureAwait(false);
         if (args.Length >= 2 && args[0] == "csharp-hls" && args[1] == "attach-rtl-lineage")

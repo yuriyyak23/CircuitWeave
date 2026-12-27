@@ -170,6 +170,8 @@ internal static class CSharpHlsLocalRequestFactory
                 var usage = ReadDiagnosticCscUsage(executionPath, manifest.ExecutionSha256);
                 Console.WriteLine(JsonSerializer.Serialize(new { status = "DiagnosticSnapshotCreated", requestSha256 = requestSha,
                     snapshotSha256 = snapshotSha, symbolSha256 = request.SymbolSha256, output = path,
+                    invocationId = manifest.InvocationId, attemptId = manifest.AttemptId,
+                    executionSha256 = manifest.ExecutionSha256,
                     diagnosticSchema = "circuitweave.local-snapshot-diagnostics/v1", cscJobUsage = usage }));
             }
             else

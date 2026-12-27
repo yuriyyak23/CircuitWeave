@@ -95,15 +95,22 @@ public static class HardwarePassJournalCodec
     /// Strict bounded reader: rejects unknown/duplicate fields, noncanonical
     /// byte order, stale options, altered children and forged SHA-256.
     /// </summary>
-    public static HardwarePassExecutionJournal Deserialize(ReadOnlySpan<byte> payload)
+    public static HardwarePassExecutionJournal Deserialize(ReadOnlySpan<byte> payload) =>
+        Deserialize(payload, CancellationToken.None);
+
+    public static HardwarePassExecutionJournal Deserialize(ReadOnlySpan<byte> payload, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (payload.Length is < 16 or > MaxJournalBytes)
             throw Refuse("Journal payload is empty or exceeds the 16 MiB bound.");
         try
         {
+            PreflightCollections(payload, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             using JsonDocument doc = JsonDocument.Parse(payload.ToArray(),
                 new JsonDocumentOptions { AllowTrailingCommas = false,
                     CommentHandling = JsonCommentHandling.Disallow, MaxDepth = 32 });
+            cancellationToken.ThrowIfCancellationRequested();
             JsonElement root = doc.RootElement;
             RequireFields(root, "schemaVersion", "originalDesignCanonicalDigest",
                 "postDesignCanonicalDigest", "entries");
@@ -118,9 +125,11 @@ public static class HardwarePassJournalCodec
             HardwareModulePassExecutionRecord[]? entries =
                 JsonSerializer.Deserialize<HardwareModulePassExecutionRecord[]>(
                     list.GetRawText(), Reader);
+            cancellationToken.ThrowIfCancellationRequested();
             if (entries is null)
                 throw Refuse("Journal entries could not be decoded.");
             HardwarePassExecutionJournal decoded = Seal(original, post, entries);
+            cancellationToken.ThrowIfCancellationRequested();
             if (schema != Schema || !payload.SequenceEqual(BodyBytes(decoded)))
                 throw Refuse("Journal bytes are not the exact canonical v1 encoding.");
             return decoded;
@@ -130,6 +139,94 @@ public static class HardwarePassJournalCodec
             InvalidOperationException or NotSupportedException or FormatException)
         {
             throw Refuse("Malformed journal (" + ex.GetType().Name + ").");
+        }
+    }
+
+    // Apply the existing collection limits before the DOM and typed records
+    // are allocated. The full parser still owns schema and duplicate checks.
+    private static void PreflightCollections(ReadOnlySpan<byte> payload, CancellationToken cancellationToken)
+    {
+        Utf8JsonReader reader = new(payload, new JsonReaderOptions
+        {
+            AllowTrailingCommas = false,
+            CommentHandling = JsonCommentHandling.Disallow,
+            MaxDepth = 32
+        });
+        bool entriesProperty = false;
+        bool childProperty = false;
+        bool inEntries = false;
+        bool inChildren = false;
+        int entries = 0;
+        int children = 0;
+        int rootProperties = 0;
+        int entryProperties = 0;
+        while (reader.Read())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            // A JSON escape uses at most six bytes per UTF-16 code unit.
+            // Every accepted property name is at most 256 units, and every
+            // accepted string value is bounded by the 16 KiB options limit.
+            if (reader.TokenType == JsonTokenType.PropertyName &&
+                reader.ValueSpan.Length > 6 * 256)
+                throw Refuse("Journal property name exceeds the allowed bound.");
+            if (reader.TokenType == JsonTokenType.String &&
+                reader.ValueSpan.Length > 6 * MaxExactOptionsBytes)
+                throw Refuse("Journal string exceeds the allowed bound.");
+            if (reader.TokenType == JsonTokenType.PropertyName)
+            {
+                if (reader.CurrentDepth == 1 &&
+                    (++rootProperties > 4 || !(reader.ValueTextEquals("schemaVersion") ||
+                        reader.ValueTextEquals("originalDesignCanonicalDigest") ||
+                        reader.ValueTextEquals("postDesignCanonicalDigest") ||
+                        reader.ValueTextEquals("entries"))))
+                    throw Refuse("Unknown or excessive journal root property.");
+                if (inEntries && reader.CurrentDepth == 3 &&
+                    (++entryProperties > 14 || !(reader.ValueTextEquals("PassId") ||
+                        reader.ValueTextEquals("Wave") || reader.ValueTextEquals("ModuleId") ||
+                        reader.ValueTextEquals("CacheHit") || reader.ValueTextEquals("PlanOrdinal") ||
+                        reader.ValueTextEquals("Mode") || reader.ValueTextEquals("Effects") ||
+                        reader.ValueTextEquals("PassVersion") || reader.ValueTextEquals("ProfileId") ||
+                        reader.ValueTextEquals("ExactOptions") || reader.ValueTextEquals("OptionsSha256") ||
+                        reader.ValueTextEquals("OriginalCanonicalDigest") ||
+                        reader.ValueTextEquals("PostCanonicalDigest") ||
+                        reader.ValueTextEquals("ChildCanonicalDigests"))))
+                    throw Refuse("Unknown or excessive journal entry property.");
+                if (inChildren && reader.CurrentDepth == 4 && ++children > 128)
+                    throw Refuse("Child canonical digests exceed the allowed bound.");
+                entriesProperty = reader.CurrentDepth == 1 && reader.ValueTextEquals("entries");
+                childProperty = inEntries && reader.CurrentDepth == 3 &&
+                    reader.ValueTextEquals("ChildCanonicalDigests");
+                continue;
+            }
+            if (reader.TokenType == JsonTokenType.StartObject &&
+                !(reader.CurrentDepth == 0 || inEntries && reader.CurrentDepth == 2 ||
+                  childProperty && reader.CurrentDepth == 3))
+                throw Refuse("Unexpected journal object.");
+            if (reader.TokenType == JsonTokenType.StartArray &&
+                !(entriesProperty && reader.CurrentDepth == 1))
+                throw Refuse("Unexpected journal array.");
+            if (inEntries && reader.CurrentDepth == 2 && reader.TokenType == JsonTokenType.StartObject)
+                entryProperties = 0;
+            if (entriesProperty)
+            {
+                inEntries = reader.TokenType == JsonTokenType.StartArray;
+                entries = 0;
+                entriesProperty = false;
+            }
+            if (childProperty)
+            {
+                inChildren = reader.TokenType == JsonTokenType.StartObject;
+                children = 0;
+                childProperty = false;
+            }
+            if (inEntries && reader.CurrentDepth == 2 &&
+                reader.TokenType is not (JsonTokenType.EndArray or JsonTokenType.EndObject) &&
+                ++entries > MaxEntries)
+                throw Refuse("Journal entry count exceeds the allowed bound.");
+            if (inChildren && reader.TokenType == JsonTokenType.EndObject && reader.CurrentDepth == 3)
+                inChildren = false;
+            if (inEntries && reader.TokenType == JsonTokenType.EndArray && reader.CurrentDepth == 1)
+                inEntries = false;
         }
     }
 
@@ -326,7 +423,7 @@ public static class HardwarePassJournalCodec
 
     private static bool ExactOptionsMatch(string options, string? sha)
     {
-        if (!Sha(sha)) return false;
+        if (options.Length > MaxExactOptionsBytes || !Sha(sha)) return false;
         try
         {
             byte[] exact = StrictUtf8.GetBytes(options);

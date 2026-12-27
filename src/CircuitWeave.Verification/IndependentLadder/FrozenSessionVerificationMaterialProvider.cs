@@ -238,7 +238,9 @@ public sealed class FrozenSessionVerificationMaterialProvider(VerificationSessio
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (pin is null) return;
-            if (pin.ExactCommandLine != ImmutableVerificationEvidence.CanonicalCommand(pin) ||
+            if (pin.Arguments is null || pin.Arguments.Count > 128 ||
+                pin.Arguments.Any(a => a is null || a.Length > 8192) ||
+                pin.ExactCommandLine != ImmutableVerificationEvidence.CanonicalCommand(pin) ||
                 string.IsNullOrWhiteSpace(pin.Version) ||
                 ReadChecked(pin.ExecutablePath, cancellationToken) != pin.Sha256)
                 throw new VerificationRefusal("HWV1010", "Invalid pinned tool version/command/hash.");

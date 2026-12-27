@@ -337,7 +337,7 @@ public static class ImmutableVerificationEvidence
     }
 
     internal static string HashFiles(string root, IReadOnlyList<VerificationRtlFile> files,
-        int maxFiles = 128)
+        int maxFiles = 128, CancellationToken cancellationToken = default)
     {
         if (files is null || files.Count is 0 || files.Count > maxFiles ||
             files.Any(f => f is null || !IsSha256(f.Sha256)) ||
@@ -346,8 +346,9 @@ public static class ImmutableVerificationEvidence
         StringBuilder canonical = new StringBuilder();
         foreach (VerificationRtlFile? pin in files.OrderBy(x => x.RelativePath, StringComparer.Ordinal))
         {
+            cancellationToken.ThrowIfCancellationRequested();
             string path = ResolveConfined(root, pin.RelativePath);
-            if (ReadPinnedFile(path) != pin.Sha256)
+            if (ReadPinnedFile(path, cancellationToken: cancellationToken) != pin.Sha256)
                 throw new VerificationRefusal("HWV0602", "RTL/output artifact SHA-256 stale.");
             canonical.Append(pin.RelativePath).Append('\0').Append(pin.Sha256).Append('\n');
         }

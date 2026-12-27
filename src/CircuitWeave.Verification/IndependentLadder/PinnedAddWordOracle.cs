@@ -155,10 +155,15 @@ public sealed class PinnedAddWordOracleProvenanceGate(
                 resolution.ResolvedSource.SymbolDigest != binding.Source.SymbolDigest)
                 return Task.FromResult<QualifiedOracleAttestation?>(null);
             byte[] header = Encoding.ASCII.GetBytes("blob " + bytes.Length + "\0");
-            byte[] blob = new byte[header.Length + bytes.Length];
-            header.CopyTo(blob, 0);
-            bytes.CopyTo(blob, header.Length);
-            string gitBlob = Convert.ToHexString(SHA1.HashData(blob)).ToLowerInvariant();
+            using IncrementalHash blobHash = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
+            blobHash.AppendData(header);
+            for (int offset = 0; offset < bytes.Length; offset += 8192)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                blobHash.AppendData(bytes, offset, Math.Min(8192, bytes.Length - offset));
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            string gitBlob = Convert.ToHexString(blobHash.GetHashAndReset()).ToLowerInvariant();
             if (gitBlob != PinnedAddWordOracle.GoldenBlobSha1)
                 return Task.FromResult<QualifiedOracleAttestation?>(null);
             HardwareBindingsLock boundLock = HardwareBindingLockCodec.Parse(

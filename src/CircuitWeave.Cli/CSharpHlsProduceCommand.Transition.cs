@@ -145,7 +145,7 @@ public sealed partial class CSharpHlsCompileService
         string proposed = Sha(manifest);
         Guid attemptId = Guid.NewGuid();
         string temporary = path + "." + attemptId.ToString("N") + ".tmp";
-        using var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.ReadWrite,
+        var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.ReadWrite,
             PublicationFileIdentity.WriterShare);
         FileStream? witness = null;
         bool owned = true;
@@ -154,6 +154,8 @@ public sealed partial class CSharpHlsCompileService
             stream.Write(manifest);
             stream.Flush(flushToDisk: true);
             witness = PublicationFileIdentity.RetainForMove(stream);
+            if (witness is null)
+                throw new PlatformNotSupportedException("RAM set publication requires a retained file identity.");
             token.ThrowIfCancellationRequested();
             if (previousSet is not null)
                 _ = CSharpHlsOpenRamVariantsCommand.ReadPinned(path, previousSet, 8 * 1024 * 1024, token);
@@ -166,10 +168,15 @@ public sealed partial class CSharpHlsCompileService
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
+                // Preserve the proposal while installation remains ambiguous.
+                owned = false;
                 if (!await ConfirmVariantSetInstallationAsync(path, temporary, manifest, proposed, previousSet, attemptId,
                     error, witness, started, token).ConfigureAwait(false))
+                {
+                    // Reconciliation proved the original proposal is still private.
+                    owned = true;
                     throw;
-                owned = false;
+                }
                 return;
             }
             if (witness is not null)
@@ -179,7 +186,15 @@ public sealed partial class CSharpHlsCompileService
         finally
         {
             try { if (owned) PublicationFileIdentity.TryRemoveProposal(stream, witness, temporary); }
-            finally { witness?.Dispose(); }
+            finally
+            {
+                try { witness?.Dispose(); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+                try { stream.Dispose(); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
         }
     }
 
@@ -271,9 +286,11 @@ public sealed partial class CSharpHlsCompileService
             {
                 return RefuseIfProposalStillPrivate(token);
             }
-            bool alreadyObserved = observed is not null;
+            string? priorObservation = observed;
             observed = Sha(current);
-            if (alreadyObserved && !current.AsSpan().SequenceEqual(manifest))
+            bool samePredecessor = !moveAcknowledged && !claiming && previous is not null &&
+                priorObservation == previous && observed == previous;
+            if (priorObservation is not null && !current.AsSpan().SequenceEqual(manifest) && !samePredecessor)
                 throw new InvalidDataException("RAM set pointer changed during recovery.");
             if (current.AsSpan().SequenceEqual(manifest))
             {
