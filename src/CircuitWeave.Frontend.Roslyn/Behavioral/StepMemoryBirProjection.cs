@@ -136,6 +136,18 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 effect.InputVersion != region.CurrentVersion))
             throw new InvalidDataException("Expected two operand reads and a store consuming the same memory version.");
 
+        var (immediateBoundary, immediateEvidence) = ImmediateReadProjection.BuildWithEvidence(
+            compilation, staBinding.Immediate, pins, token,
+            image.Select(value => (ulong)value).ToImmutableArray(), staBinding.Backing, staBinding.Identity);
+        if (!ReferenceEquals(immediateEvidence.Compilation, compilation) ||
+            immediateEvidence.MemoryId != staBinding.Identity.MemoryId ||
+            !SymbolEqualityComparer.Default.Equals(immediateEvidence.BackingField, staBinding.Backing) ||
+            immediateEvidence.Reads.Length != 2 || immediateBoundary.MemoryOperations.Count != 2 ||
+            immediateBoundary.MemoryTargets.Single().Id != region.Id ||
+            low.Origin != immediateBoundary.MemoryOperations[0].Origin ||
+            high.Origin != immediateBoundary.MemoryOperations[1].Origin)
+            throw new InvalidDataException("FG04-SOURCE-SEMANTICS: immediate evidence differs from the STA boundary.");
+
         var origin = new BehavioralMemoryOrigin(path, fetch.Syntax.SpanStart, fetch.Syntax.Span.Length, pin);
         boundary = ComposeProcessOp(boundary, process, origin);
         return new(boundary, ProjectStepMemoryBir(boundary, sourceRegion, programCounter, image), staBinding.Identity,

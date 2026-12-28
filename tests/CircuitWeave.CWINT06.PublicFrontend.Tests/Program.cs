@@ -1,5 +1,11 @@
 using CircuitWeave.CWINT06.BehavioralMultiResultPrototype;
 
+if (args is ["--fg04-source-syntax-pins"])
+{
+    Fg04SourceSyntaxPinChecks.Run();
+    return;
+}
+
 if (args is ["--fg05-06-sem-current"])
 {
     await Fg05_06SemCurrentChecks.Run();
