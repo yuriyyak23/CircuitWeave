@@ -83,6 +83,8 @@ public sealed class HardwareIrStructuralPreflight
                 Error("HWI0103", $"Module '{m.Id}' exceeds the aggregate 4096-word ROM budget.");
             foreach (HwNode node in m.Nodes)
             {
+                if (node is HwBankedRam1R1WNode)
+                    Error("HWI0107", $"Module '{m.Id}' contains a banked RAM unsupported by the v0.1 structural profile.");
                 if (node is HwOperationNode op &&
                     (op.Operands is null || op.Operands.Count > 128 ||
                      op.Operands.Any(string.IsNullOrWhiteSpace)))
