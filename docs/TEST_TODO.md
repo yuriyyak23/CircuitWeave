@@ -11,7 +11,7 @@ Last cleanup: 2026-12-29. Historical queue and superseded entries are archived u
 
 ## Current verified baseline
 
-- Core HEAD `a1f17d62c2f26227b9a79a20341f02dbf953eef2`
+- Repository HEAD `ef42f6d81635301e411a8a00da7bec7e38c02070`
 - SDK `11.0.101`
 - CWINT06 graph uses existing assets, no WinUI edge, RID unset
 - Latest CWINT06 DLL `DFA7F2EDA24A06F2122127D446BFA6170758C3CC473A24F25FDD846A9D83A265`
@@ -49,8 +49,26 @@ Last cleanup: 2026-12-29. Historical queue and superseded entries are archived u
 Do not mark an open item complete from synthetic or source-only evidence.
 ## Latest baseline rerun
 
-At Core HEAD `a1f17d62c2f26227b9a79a20341f02dbf953eef2`, CWINT06 Release --no-restore build passed with 0 warnings and 0 errors. --fg05-06-sem-current exited 0. DLL SHA DFA7F2EDA24A06F2122127D446BFA6170758C3CC473A24F25FDD846A9D83A265. Local SEM1/SEM2 candidate behavior passed. Independent approval, runtime BIR, Host custody and qualification remain NotRun.
+At source-linked Core revision `a1f17d62c2f26227b9a79a20341f02dbf953eef2`, CWINT06 Release --no-restore build passed with 0 warnings and 0 errors. --fg05-06-sem-current exited 0. DLL SHA DFA7F2EDA24A06F2122127D446BFA6170758C3CC473A24F25FDD846A9D83A265. Local SEM1/SEM2 candidate behavior passed. Independent approval, runtime BIR, Host custody and qualification remain NotRun.
 
 ## FG06 HWIR smoke latest rerun
 
-At Core HEAD `a1f17d62c2f26227b9a79a20341f02dbf953eef2`, HWIR Smoke Release `--no-restore` build passed with 38 warnings and 0 errors. Runner exited 0. `BankedRamDesignCodecV2.cs` SHA `F0CCC5A9A79550D8EFCC498E8BD510172A180DCC7561D95C1969A4C7252EF159`; DLL SHA `E6AB2D9FB36C6781538D08A6BCC8D415174B74A03475EBEDE2D26AD6BEC5447F`. Image reader, v0.2 digest/refusal, codec syntax and structural smoke passed. Semantic admission, synthesis, equivalence and qualification remain NotRun.
+At source-linked Core revision `a1f17d62c2f26227b9a79a20341f02dbf953eef2`, HWIR Smoke Release `--no-restore` build passed with 38 warnings and 0 errors. Runner exited 0. `BankedRamDesignCodecV2.cs` SHA `F0CCC5A9A79550D8EFCC498E8BD510172A180DCC7561D95C1969A4C7252EF159`; DLL SHA `E6AB2D9FB36C6781538D08A6BCC8D415174B74A03475EBEDE2D26AD6BEC5447F`. Image reader, v0.2 digest/refusal, codec syntax and structural smoke passed. Semantic admission, synthesis, equivalence and qualification remain NotRun.
+
+## NOP production caller source review
+
+At source-linked Core revision `a1f17d62c2f26227b9a79a20341f02dbf953eef2`, source search found `TryReadAndAdmitNopFetchOnly` and `NopStepReaderRequestV1` only in `PinnedStep.cs` and focused test fixtures. No Core, Frontend or CLI production caller supplies NOP source pins, canonical bytes and one AttemptId. Caller integration, runtime, retirement and scheduling remain NotRun.
+
+#### FG-03/04 ReaderReady caller audit · `fg03-readerready-caller-audit-current` · NotRun
+
+No production caller was found for `TryCreateNopReaderReadyFacadeV1` with approved OwnerId, CustodyId and the same AttemptId. Future verification requires that Core/CLI input set and must preserve the fetch-only capability boundary. Runtime, retirement and Host custody remain NotRun.
+
+### fg06-banked-preflight-hardening-20261229-02 · NotRun
+
+Source SHA 855D3A145EB56745508F9C0418750845B2696129A541CC9B32AE6CF26E106F56 at Core HEAD ef42f6d81635301e411a8a00da7bec7e38c02070. Review only. Build, tests and runtime remain NotRun. Acceptance still requires strict semantic profile and accepted-design digest binding.
+
+FG-03 ReaderReady facade review g03-reader-ready-facade-review-current — NotRun. SourceReviewed at Core HEAD ef42f6d81635301e411a8a00da7bec7e38c02070, PinnedStep SHA 018A6819ED2C94711548FE5E1DF2AA9F2E82F434B24F466DAACB83D616BDE0AC. Next input is a real Core reader consumer caller and execution AttemptId.
+
+#### FG-03/04 ReaderReady facade re-audit · `fg03-readerready-facade-reaudit-current` · NotRun
+
+Only `PinnedStep.cs` creates `NopReaderReadyFacadeV1`. No Core, Frontend or CLI caller supplies approved OwnerId, CustodyId, one Compilation and the same AttemptId. Future verification requires that caller and preserves typed refusals and the fetch-only capability flags. Runtime, retirement and Host custody remain NotRun.

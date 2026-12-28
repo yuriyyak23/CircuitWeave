@@ -30,3 +30,13 @@ Core HEAD a1f17d62c2f26227b9a79a20341f02dbf953eef2. CWINT06 build --no-restore p
 
 ## FG06 HWIR smoke latest rerun
 Core HEAD `a1f17d62c2f26227b9a79a20341f02dbf953eef2`. HWIR Smoke no-restore build passed with 38 warnings/0 errors and runner exited 0. Codec SHA `F0CCC5A9A79550D8EFCC498E8BD510172A180DCC7561D95C1969A4C7252EF159`; DLL `E6AB2D9FB36C6781538D08A6BCC8D415174B74A03475EBEDE2D26AD6BEC5447F`. Local refusal/syntax/structural evidence only.
+
+## NOP production caller source review
+Core HEAD 1f17d62c2f26227b9a79a20341f02dbf953eef2. Source search found no production caller for TryReadAndAdmitNopFetchOnly or NopStepReaderRequestV1; only the facade and focused tests exist. Caller integration and runtime remain NotRun.
+
+## Revision clarification
+Repository git HEAD is f42f6d81635301e411a8a00da7bec7e38c02070; focused evidence was recorded against source-linked Core revision 1f17d62c2f26227b9a79a20341f02dbf953eef2 with local changes. Clean-HEAD integration is not claimed.
+
+FG-02 reader contract verification · Core HEAD `ef42f6d81635301e411a8a00da7bec7e38c02070` · SourceReviewed / BuildNotRun / Runtime NotRun. The reviewed ProcessOp seam preserves typed refusal and one Compilation identity. The reader rejects mismatched call and immediate compilations with `FG04-PROOF-CALL`. No production change was needed in this review. A real semantic admission invocation and runtime result remain open.
+
+FG-03 Turn 2 review · SourceReviewed / BuildNotRun. Core HEAD `ef42f6d81635301e411a8a00da7bec7e38c02070`, PinnedStep SHA-256 `018A6819ED2C94711548FE5E1DF2AA9F2E82F434B24F466DAACB83D616BDE0AC`. `TryCreateNopReaderReadyFacadeV1` is an additive facade over an already admitted fetch-only result. It checks AttemptId, compilation, owner/custody strings, canonical/source bytes, source pin hashes and canonical byte equality. The facade explicitly carries `CanScheduleSta=false` and `CanMaterializeHwir=false`, so it cannot produce STA retirement or HWIR materialization. No production caller was found. Evidence is source-level only. Build, runtime and qualification remain NotRun. Next: owner of the Core reader consumer must supply one caller and execution AttemptId.

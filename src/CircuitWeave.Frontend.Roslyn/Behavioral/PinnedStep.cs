@@ -49,6 +49,13 @@ public sealed record NopFetchOnlyAdmissionV1(Guid AttemptId, NopFetchOnlyBirV1 B
     public string RefusalForEffectfulUse => "FG03-NOP-EFFECTFUL-CAPABILITY";
 }
 
+/// <summary>ReaderReady envelope over one existing pinned compilation and fetch-only admission.</summary>
+public sealed record NopReaderReadyFacadeV1(Guid AttemptId, Compilation Compilation,
+    string OwnerId, string CustodyId, NopFetchOnlyAdmissionV1 Admission,
+    ImmutableArray<StepMemorySourceFilePin> SourcePins,
+    ImmutableArray<byte> CanonicalBytes, string CanonicalSha256,
+    bool CanScheduleSta = false, bool CanMaterializeHwir = false);
+
 /// <summary>Exclusive result of a version 1 NOP reader invocation.</summary>
 public sealed class NopStepReaderResultV1
 {
@@ -91,6 +98,78 @@ public sealed record AdmittedStepAttemptResult(Guid AttemptId, StepRetirement? R
 
 public sealed partial class BoundedRoslynHardwareFrontend
 {
+    /// <summary>Runs the fetch-only reader and packages its result with caller-owned ReaderReady custody.</summary>
+    public bool TryReadAndCreateNopReaderReadyV1(NopStepReaderRequestV1? request,
+        Compilation? compilation, string? ownerId, string? custodyId,
+        out NopReaderReadyFacadeV1? facade, out NopStepReaderRefusalV1? refusal,
+        CancellationToken token = default)
+    {
+        facade = null;
+        refusal = null;
+        token.ThrowIfCancellationRequested();
+        if (request is null || request.AttemptId == Guid.Empty || compilation is null ||
+            string.IsNullOrWhiteSpace(ownerId) || string.IsNullOrWhiteSpace(custodyId))
+        {
+            refusal = new NopStepReaderRefusalV1("FG03-NOP-READERREADY-CALLER",
+                "The ReaderReady caller requires one attempt, compilation, owner and custody.");
+            return false;
+        }
+        NopStepReaderResultV1 result = ReadNopStepV1(request, token);
+        if (!TryAdmitNopFetchOnly(result, out NopFetchOnlyAdmissionV1? admission,
+                out NopStepReaderRefusalV1? readerRefusal))
+        {
+            refusal = readerRefusal;
+            return false;
+        }
+        return TryCreateNopReaderReadyFacadeV1(request, compilation, ownerId, custodyId,
+            admission, out facade, out refusal, token);
+    }
+
+    /// <summary>Builds a ReaderReady envelope from caller-owned approved inputs.</summary>
+    public bool TryCreateNopReaderReadyFacadeV1(NopStepReaderRequestV1? request,
+        Compilation? compilation, string? ownerId, string? custodyId,
+        NopFetchOnlyAdmissionV1? admission, out NopReaderReadyFacadeV1? facade,
+        out NopStepReaderRefusalV1? refusal, CancellationToken token = default)
+    {
+        facade = null;
+        refusal = null;
+        token.ThrowIfCancellationRequested();
+        if (request is null || compilation is null || admission is null ||
+            request.AttemptId == Guid.Empty || admission.AttemptId != request.AttemptId ||
+            string.IsNullOrWhiteSpace(ownerId) || string.IsNullOrWhiteSpace(custodyId) ||
+            request.CanonicalBirBytes.IsDefaultOrEmpty ||
+            request.SourceBytes.IsDefaultOrEmpty || !Matches(request.SourceBytes, request.SourceSha256) ||
+            request.StepSourceFile is null || request.ProcessOpSourceFile is null || request.NopSourceFile is null)
+        {
+            refusal = new NopStepReaderRefusalV1("FG03-NOP-READERREADY-INPUT",
+                "ReaderReady requires one admitted attempt, compilation, owner, custody and pinned source artifacts.");
+            return false;
+        }
+        StepMemorySourceFilePin[] sourcePins = [request.StepSourceFile, request.ProcessOpSourceFile, request.NopSourceFile];
+        if (sourcePins.Any(pin => pin is null || pin.Bytes.IsDefaultOrEmpty || !Matches(pin.Bytes, pin.Sha256)))
+        {
+            refusal = new NopStepReaderRefusalV1("FG03-NOP-READERREADY-SOURCE",
+                "A ReaderReady source pin is absent or its bytes do not match its SHA.");
+            return false;
+        }
+        if (!string.Equals(admission.Bir.CanonicalSha256, request.CanonicalBirSha256, StringComparison.Ordinal) ||
+            !request.CanonicalBirBytes.AsSpan().SequenceEqual(admission.Bir.CanonicalBytes.AsSpan()))
+        {
+            refusal = new NopStepReaderRefusalV1("FG03-NOP-READERREADY-PIN",
+                "The admitted fetch-only canonical bytes do not match the caller pins.");
+            return false;
+        }
+        token.ThrowIfCancellationRequested();
+        facade = new NopReaderReadyFacadeV1(request.AttemptId, compilation, ownerId.Trim(), custodyId.Trim(),
+            admission, ImmutableArray.CreateRange(sourcePins),
+            request.CanonicalBirBytes, request.CanonicalBirSha256);
+        return true;
+    }
+
+    private static bool Matches(ImmutableArray<byte> bytes, string? digest) =>
+        !bytes.IsDefaultOrEmpty && digest is { Length: 64 } &&
+        string.Equals(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes.AsSpan())), digest, StringComparison.Ordinal);
+
     /// <summary>Consumes a source-bound NOP reader result at the semantic stage boundary.</summary>
     public bool TryAdmitNopFetchOnly(NopStepReaderResultV1? result,
         out NopFetchOnlyAdmissionV1? admission, out NopStepReaderRefusalV1? refusal)

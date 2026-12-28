@@ -55,7 +55,7 @@ public sealed class HardwareIrStructuralPreflight
                             ram.WriteEnable, ram.Contract.ReadDuringWrite, ram.InitialBanks),
                             drive.OutputPort, ram.Clock, module.Ports, cancellationToken);
                     }
-                    catch (InvalidDataException)
+                    catch (Exception e) when (e is InvalidDataException or ArgumentException)
                     {
                         Error("HWI0111", "Banked RAM profile has invalid ports, identifiers, collision mode or initial banks.");
                     }
