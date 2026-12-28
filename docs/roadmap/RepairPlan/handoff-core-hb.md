@@ -6121,3 +6121,9 @@ The Release `--no-restore` build exited 1 before test execution: owner-owned `St
 Core HEAD `bfdeb4c110102c3093e50235df947bd74b9d0ea8`. The smoke graph was preflighted at 3 projects, 3/3 net11.0 assets, zero WinUI edges; SDK 11.0.101, RID unset. Restore was not run. The test harness now source-links `CanonicalHwirCodec.cs` with the internal banked node payload draft; this was a test-project-only adjustment after the first compile showed the helper could not access the internal codec through the project reference.
 
 Final Release no-restore build passed with 9 warnings/0 errors. Smoke exited 0 with banked image reader and structural preflight PASS. This is source-linked helper evidence only; full canonical HWIR v0.2 design reader/validator, v0.1 compatibility and RTL/STA integration remain NotRun. Full hashes and commands are in TEST_TODO under this ID.
+
+#### FG-02 mutation matrix current pass · `fg02-boundary-mutation-expansion-b3739-20261229-02` · Pass · editor Codex `/root`
+
+Core HEAD `b3739b19bc453a82133cdbebeacc561b18ccd963`; current `StepMemoryBirProjection.cs` SHA-256 `516E93C3DD819C07CC6B98E390990327D23DAC01B87732518C92A42B71459DFF`, `SemanticBirAdmission.cs` `CC75D82BAA7F0C36350B9B3433B7EF4F2078236ADCFC5A1E1BBDE88EA0E121FA`, mutation fixture `Fg02BoundaryMutationChecks.cs` `BE4059B3ED9D05CD1410297747FC10A6D2C75391D8082D98F973474D13E960EA`.
+
+After the owner source correction, Release no-restore build passed with 71 warnings/0 errors; focused `--fg02-processop-canonical-sha` passed all added mutation assertions at current HEAD. Fetch-address and opcode-comparison mutations are executor/projector checks only because the shared mapping relies on caller guard admission. This is a bounded refusal check, not an all-mutations scheduler/no-partial-retirement proof; approved oracle/BIR and Host custody remain NotRun/Blocked. See TEST_TODO for full scope and exact output.

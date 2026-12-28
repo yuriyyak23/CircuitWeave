@@ -4021,3 +4021,11 @@ dotnet run --project tests/CircuitWeave.HWIR.Preflight.Smoke/CircuitWeave.HWIR.P
 ```
 
 This reruns source-linked image/profile/port/node-payload helper coverage only. It does not prove complete canonical HWIR v0.2 design dispatch/decode, validated-design return, v0.1 compatibility, RTL or STA integration. Those remain NotRun.
+
+#### FG-02 mutation matrix current pass · `fg02-boundary-mutation-expansion-b3739-20261229-02` · Pass, bounded consumer refusals
+
+Core HEAD `b3739b19bc453a82133cdbebeacc561b18ccd963`. The earlier compile blocker was corrected in the concurrent Core source and the same no-restore build now passes. Current hashes: `StepMemoryBirProjection.cs` `516E93C3DD819C07CC6B98E390990327D23DAC01B87732518C92A42B71459DFF`; `SemanticBirAdmission.cs` `CC75D82BAA7F0C36350B9B3433B7EF4F2078236ADCFC5A1E1BBDE88EA0E121FA`; mutation fixture `Fg02BoundaryMutationChecks.cs` `BE4059B3ED9D05CD1410297747FC10A6D2C75391D8082D98F973474D13E960EA`; producer fixture `Fg05_06SemCurrentChecks.cs` `89FEB6ACC5EAEDECBE8EA1F485DF80B7839FF1CB0CB85F6ACD92E1063C64637B`.
+
+Release build exited 0 with 71 warnings/0 errors. Focused `--fg02-processop-canonical-sha` run exited 0 at this HEAD and printed alias facts, isolated CWID025, FG02 mutation checks and ProcessOp canonical SHA contract PASS. It exercised low/high read guard and hold, store guard, missing/wrong/duplicate mem_v0 and missing mem_v1 identities, extra version/wrong mem_v1, effect order, fetch address, comparison opcode and operand order. Executor/projector/mapping refusals were asserted where each consumer owns the condition. Fetch address and opcode comparison mutations were asserted against executor/projector only; mapping alone relies on caller guard admission. The first attempted assertions that incorrectly required mapping to reject these caller-owned inputs were narrowed accordingly.
+
+This test does not construct a scheduler candidate for every mutation and does not prove no partial retirement/publication for all cases. Independent CPU oracle, approved BIR and Host custody remain absent. Full command and preceding failure/correction details are in the adjacent blocked-attempt record and command logs; final current-HEAD no-build rerun also exited 0.

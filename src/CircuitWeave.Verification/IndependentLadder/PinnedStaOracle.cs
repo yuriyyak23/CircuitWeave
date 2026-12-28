@@ -29,6 +29,21 @@ public sealed record PinnedStaObservation(
 /// <summary>Compares a future observation with an independently calculated STA expectation.</summary>
 public static class PinnedStaObservationComparer
 {
+    /// <summary>Recomputes the expectation from pinned artifacts before comparing a caller-supplied observation.</summary>
+    public static void RequirePinnedMatch(Guid attemptId,
+        ReadOnlyMemory<byte> canonicalBir, string canonicalBirSha256,
+        ReadOnlyMemory<byte> initialMemory, string initialImageSha256,
+        ushort programCounter, byte accumulator,
+        ReadOnlyMemory<byte> source, string sourceSha256,
+        ReadOnlyMemory<byte> effectMap, string effectMapSha256,
+        PinnedStaObservation observed, CancellationToken cancellationToken = default)
+    {
+        var expected = PinnedStaOracle.Evaluate(attemptId, canonicalBir, canonicalBirSha256,
+            initialMemory, initialImageSha256, programCounter, accumulator,
+            source, sourceSha256, effectMap, effectMapSha256, cancellationToken);
+        RequireMatch(expected, observed, cancellationToken);
+    }
+
     public static void RequireMatch(PinnedStaOracleResult expected, PinnedStaObservation observed,
         CancellationToken cancellationToken = default)
     {

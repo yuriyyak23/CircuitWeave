@@ -443,6 +443,14 @@ internal sealed class CoreIdentityWalker : OperationWalker
         base.VisitFieldReference(operation);
     }
 
+    public override void VisitSimpleAssignment(ISimpleAssignmentOperation operation)
+    {
+        if (operation.Target is ILocalReferenceOperation local &&
+            kind(local.Local.Type) != CoreObjectKind.Other && local.Local.Type.IsReferenceType)
+            refuse("CWID032", "Reassignment of an identity-bearing local has no proven object binding.", operation);
+        base.VisitSimpleAssignment(operation);
+    }
+
     public override void VisitDynamicInvocation(IDynamicInvocationOperation operation)
     {
         refuse("CWID030", "Dynamic invocation has no finite object identity.", operation);

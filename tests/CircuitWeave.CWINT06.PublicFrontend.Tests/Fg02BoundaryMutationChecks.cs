@@ -95,10 +95,10 @@ internal static class Fg02BoundaryMutationChecks
             0x100, image, true, true, false, "fetch PC index mutation");
         AssertRefused(WithInstruction("step.accept", instruction => instruction with
                 { Opcode = BehavioralOpcode.NotEqual }),
-            0x100, image, true, true, true, "opcode comparison mutation");
+            0x100, image, true, true, false, "opcode comparison mutation");
         AssertRefused(WithInstruction("step.accept", instruction => instruction with
                 { Operands = [instruction.Operands[1], instruction.Operands[0]] }),
-            0x100, image, true, true, true, "opcode comparison operand order");
+            0x100, image, true, true, false, "opcode comparison operand order");
         Console.WriteLine("FG02 boundary consumer mutation checks PASS.");
     }
 
