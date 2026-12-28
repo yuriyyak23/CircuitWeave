@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using CircuitWeave.Frontend.Roslyn;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -8,14 +7,10 @@ internal static class Fg01MultiRootRefusalChecks
     public static void Run()
     {
         const string path = "Pair.cs";
-        const string source = """
-            class Memory { public byte[] _bytes = new byte[65536]; public byte Read(ushort address) => _bytes[address]; public void Write(ushort address, byte value) => _bytes[address] = value; }
-            class Registers { public ushort PC; public byte A; }
-            class Cpu { public Registers Registers = new(); public int Step(Memory memory) { byte opcode = memory.Read(Registers.PC++); if (opcode != 0x32) return 0; byte low = memory.Read(Registers.PC++); byte high = memory.Read(Registers.PC++); memory.Write((ushort)(low | (high << 8)), Registers.A); return 13; } }
-            static class Roots { public static int Pair(Cpu first, Cpu second, Memory shared) { first.Step(shared); return second.Step(shared); } }
-            """;
+        string source = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures",
+            "fg01-public-multiroot-Pair.cs.txt"));
         byte[] sourceBytes = System.Text.Encoding.UTF8.GetBytes(source);
-        string sourceSha = Convert.ToHexStringLower(SHA256.HashData(sourceBytes));
+        string sourceSha = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(sourceBytes));
         byte[] coreLibrary = File.ReadAllBytes(typeof(object).Assembly.Location);
         var inputs = new PinnedRoslynCandidateInputs(path, "MultiRoot", sourceBytes, coreLibrary);
         var frontend = new BoundedRoslynHardwareFrontend(inputs);

@@ -28,7 +28,6 @@ internal sealed record Cpu8080P0ReaderAddressMapping(
     string BackingRegionId,
     string SourceRegionId,
     string ImageSha256,
-    string SourceSha256,
     ImmutableArray<StepMemoryBirEffect> Effects,
     Cpu8080P0AddressMapping AddressMapping);
 
@@ -44,15 +43,29 @@ public sealed record Cpu8080P0StaScheduleInput(string SemanticDigest, string Ima
     /// <summary>Translate the actual PC update binding to the serial scheduler profile.</summary>
     public ScheduleOperationProfile GetSerialNextPcProfile()
     {
-        var operation = Operations.Single(row => row.Operation.ResultValueId == NextPc).Operation;
+        if (Resources is null || !Resources.Accepted || Resources.TimingBindings.IsDefault || Resources.Resources.IsDefault ||
+            Resources.TimingBindings.Any(row => row is null || string.IsNullOrWhiteSpace(row.RequiredResourceId) ||
+                Resources.Resources.Count(resource => resource is not null && resource.Id == row.RequiredResourceId) != 1 ||
+                !Resources.Resources.Any(resource => resource is not null && resource.Id == row.RequiredResourceId &&
+                    resource.Capacity > 0 && resource.IssueIntervalCycles is >= 1 and <= 32)))
+            throw new InvalidDataException("STA target FU bindings require unique valid capacity rows in the accepted catalog.");
+        var matches = Operations.Where(row => row.Operation.ResultValueId == NextPc).Take(2).ToArray();
+        if (matches.Length != 1)
+            throw new InvalidDataException("STA PC update requires exactly one matching operation.");
+        var operation = matches[0].Operation;
         if (operation.Signature != "Add:ushort(ushort,ushort)" || !Resources.Accepted)
             throw new InvalidDataException("STA PC update has no accepted ushort add binding.");
-        var binding = Resources.TimingBindings.Single(row => row.Signature == operation.Signature);
+        var bindings = Resources.TimingBindings.Where(row => row.Signature == operation.Signature).Take(2).ToArray();
+        if (bindings.Length != 1)
+            throw new InvalidDataException("STA PC update requires exactly one matching target FU binding.");
+        var binding = bindings[0];
         if (binding.ResultLatencyCycles is not (>= 1 and <= 1_000_000) ||
             binding.CombinationalDelayPicoseconds is null or < 0 ||
             !binding.ResourceModelKnown || binding.RequiredResourceId is null ||
             binding.ResourceOccupancyCycles is < 1 or > 32 ||
-            !Resources.Resources.Any(row => row.Id == binding.RequiredResourceId))
+            Resources.Resources.Count(row => row is not null && row.Id == binding.RequiredResourceId &&
+                row.Capacity > 0 && row.IssueIntervalCycles is >= 1 and <= 32) != 1 ||
+            Resources.Resources.Count(row => row is not null && row.Id == binding.RequiredResourceId) != 1)
             throw new InvalidDataException("STA PC update lacks a compatible target FU reservation.");
         return new("step.next-pc", binding.ResultLatencyCycles, binding.CombinationalDelayPicoseconds,
             true, binding.RequiredResourceId, binding.ResourceOccupancyCycles);
@@ -107,13 +120,13 @@ public sealed partial class BoundedRoslynHardwareFrontend
             projection.Effects[2].DataValueId != address.Mapping.HighRead ||
             projection.Effects[3].IndexValueId != address.Mapping.Truncation)
             throw new InvalidDataException("Reader mapping SSA IDs differ from the address mapping.");
-        string sourceSha = projection.Effects[0].SourceSha256;
-        if (sourceSha.Length != 64 || sourceSha.Any(c => c is not (>= '0' and <= '9' or >= 'a' and <= 'f')) ||
-            projection.Effects.Any(effect => effect.SourceSha256 != sourceSha ||
-                string.IsNullOrWhiteSpace(effect.SourcePath) || effect.SourcePath.Contains('\0')))
+        if (projection.Effects.Any(effect => effect.SourceSha256 is not { Length: 64 } ||
+                effect.SourceSha256.Any(c => c is not (>= '0' and <= '9' or >= 'a' and <= 'f')) ||
+                string.IsNullOrWhiteSpace(effect.SourcePath) || effect.SourcePath.Contains('\0') ||
+                effect.SourceStart < 0 || effect.SourceLength <= 0))
             throw new InvalidDataException("Reader mapping source provenance is inconsistent.");
         return new(birSha, projection.RegionId, projection.BackingRegionId,
-            projection.SourceRegionId, imageSha, sourceSha, projection.Effects, address.Mapping);
+            projection.SourceRegionId, imageSha, projection.Effects, address.Mapping);
     }
 
     // The producer must supply the very boundary used for execution and scheduling.

@@ -33,6 +33,101 @@ public sealed record StepMemorySemanticReaderResult(bool Accepted, string? Refus
 
 public sealed partial class BoundedRoslynHardwareFrontend
 {
+    private static StepMemorySemanticReaderResult RefuseAddressMapping(Exception exception)
+    {
+        string code = exception is InvalidDataException ? exception.Message switch
+        {
+            "Reader mapping source provenance is inconsistent." => "FG04-MAPPING-SOURCE",
+            "Reader mapping does not match the selected memory boundary." => "FG04-MAPPING-BOUNDARY",
+            "Reader mapping boundary digest differs from the address mapping." => "FG04-MAPPING-DIGEST",
+            "Reader mapping contains an unsupported memory operation." => "FG04-MAPPING-OPERATION",
+            "Reader mapping effect order or memory version chain is unsupported." => "FG04-MAPPING-EFFECTS",
+            "Reader mapping SSA IDs differ from the address mapping." => "FG04-MAPPING-SSA",
+            "Shared BIR must contain fetch, two reads and one store." => "FG04-MAPPING-OPERATIONS",
+            "Shared BIR memory identity, versions or ordering are unsupported." => "FG04-MAPPING-IDENTITY",
+            "Shared BIR SSA identities or memory version identities are invalid." => "FG04-MAPPING-SSA-IDENTITY",
+            "Shared BIR address computation is unsupported." => "FG04-MAPPING-COMPUTATION",
+            "Shared BIR shift constant must be eight." => "FG04-MAPPING-SHIFT",
+            "Shared BIR address computation order is unsupported." => "FG04-MAPPING-ORDER",
+            _ => "FG04-ADDRESS-MAPPING"
+        } : "FG04-ADDRESS-MAPPING";
+        return StepMemorySemanticReaderResult.Refuse(code, "The reader address mapping was refused.");
+    }
+    private sealed class ProcessOpContextRefusalException(ProcessOpBindRefusal refusal) : InvalidOperationException("ProcessOp source binding refused: " + refusal)
+    {
+        internal ProcessOpBindRefusal Refusal { get; } = refusal;
+    }
+    internal sealed record StepSourceCandidate(string StepSymbol, string ProcessSymbol, string StaSymbol,
+        string CallPath, int CallStart, int CallLength, string CallSourceSha256,
+        string MemoryId, string BackingSymbol, bool CandidateOnly,
+        ImmediateReadSourceEvidence ReadEvidence);
+
+    internal enum StepSourceCandidateRefusal { MissingOwnerCompilation, AmbiguousOwnerCompilation, InvalidSourceSnapshot, UnsupportedReadEvidence }
+    internal sealed record StepSourceCandidateResult(StepSourceCandidate? Candidate, StepSourceCandidateRefusal? Refusal,
+        ImmediateReadSourceRefusal? ReadRefusal = null);
+
+    internal StepSourceCandidateResult PrepareStepSourceCandidate(HardwareBindingSource stepSource,
+        HardwareBindingSource processSource, HardwareBindingSource staSource, CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(stepSource);
+        ArgumentNullException.ThrowIfNull(processSource);
+        ArgumentNullException.ThrowIfNull(staSource);
+        token.ThrowIfCancellationRequested();
+        string path = stepSource.Path.Replace('\\', '/');
+        var owners = inputs.CompileSourceNodes(token).Where(node =>
+            node.Compilation.AssemblyName == stepSource.Assembly && node.PinnedTrees.ContainsKey(path)).Take(2).ToArray();
+        if (owners.Length == 0) return new(null, StepSourceCandidateRefusal.MissingOwnerCompilation);
+        if (owners.Length != 1) return new(null, StepSourceCandidateRefusal.AmbiguousOwnerCompilation);
+        var owner = owners[0];
+        var sourceFiles = inputs.SourceFilePins();
+        var sourceFilesByPath = sourceFiles.ToDictionary(file => file.Path, StringComparer.Ordinal);
+        foreach (var tree in owner.Compilation.SyntaxTrees)
+        {
+            token.ThrowIfCancellationRequested();
+            string treePath = tree.FilePath.Replace('\\', '/');
+            if (!sourceFilesByPath.TryGetValue(treePath, out var file) ||
+                Convert.ToHexStringLower(SHA256.HashData(file.Bytes.AsSpan())) != file.Sha256)
+                return new(null, StepSourceCandidateRefusal.InvalidSourceSnapshot);
+            var bytes = file.Bytes.AsSpan();
+            if (bytes.Length >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf)
+                bytes = bytes[3..];
+            try
+            {
+                if (!string.Equals(new System.Text.UTF8Encoding(false, true).GetString(bytes), tree.GetText(token).ToString(), StringComparison.Ordinal))
+                    return new(null, StepSourceCandidateRefusal.InvalidSourceSnapshot);
+            }
+            catch (System.Text.DecoderFallbackException)
+            {
+                return new(null, StepSourceCandidateRefusal.InvalidSourceSnapshot);
+            }
+        }
+        if (owner.Compilation.GetDiagnostics(token).Any(d => d.Severity == DiagnosticSeverity.Error))
+            throw new InvalidDataException("FG04-CANDIDATE: source compilation contains errors.");
+        if (processSource.Assembly != stepSource.Assembly || staSource.Assembly != stepSource.Assembly ||
+            processSource.Repository != stepSource.Repository || staSource.Repository != stepSource.Repository ||
+            processSource.Commit != stepSource.Commit || staSource.Commit != stepSource.Commit ||
+            !owner.PinnedTrees.ContainsKey(processSource.Path.Replace('\\', '/')) || !owner.PinnedTrees.ContainsKey(staSource.Path.Replace('\\', '/')))
+            throw new InvalidDataException("FG04-CANDIDATE: source bindings do not share one pinned owner.");
+        var resolver = new RoslynHardwareSymbolResolver();
+        var step = resolver.ResolveWithEvidence(owner.Compilation, stepSource).Method;
+        var process = resolver.ResolveExactMethod(owner.Compilation, processSource);
+        var sta = resolver.ResolveExactMethod(owner.Compilation, staSource);
+        StepSourceBinding.Bind(owner.Compilation, step, process, sta, token);
+        var pins = sourceFiles.ToDictionary(file => file.Path, file => file.Sha256, StringComparer.Ordinal);
+        var staEvidence = StaSourceBinding.Bind(owner.Compilation, sta, pins, token);
+        var readEvidence = ImmediateReadSourceEvidence.Bind(owner.Compilation, staEvidence.Immediate,
+            pins, staEvidence.Backing, staEvidence.Identity, token);
+        if (!readEvidence.Accepted || readEvidence.Evidence is null)
+            return new(null, StepSourceCandidateRefusal.UnsupportedReadEvidence, readEvidence.Refusal);
+        var edge = ProcessOpSourceBinding.BindEvidence(owner.Compilation, process, sta, pins, token);
+        return new(new(step.GetDocumentationCommentId() ?? throw new InvalidDataException("Missing Step symbol."),
+            process.GetDocumentationCommentId() ?? throw new InvalidDataException("Missing ProcessOp symbol."),
+            sta.GetDocumentationCommentId() ?? throw new InvalidDataException("Missing STA symbol."),
+            edge.Path, edge.Start, edge.Length, edge.SourceSha256, staEvidence.Identity.MemoryId,
+            staEvidence.Backing.GetDocumentationCommentId() ?? throw new InvalidDataException("Missing memory backing symbol."), true,
+            readEvidence.Evidence), null);
+    }
+
     private sealed record IdentityBoundStepMemoryContext(
         BehavioralFunctionBoundary Boundary, StepMemoryBirProjection Projection,
         CoreIdentityAdmission Identity, string StepExactSymbol, string StepSymbolDigest, string StepSourceDigest, string StepRawSourceSha256,
@@ -112,7 +207,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
             string treePath = tree.FilePath.Replace('\\', '/');
             if (!seenTrees.Add(treePath) || !owner.PinnedTrees.TryGetValue(treePath, out var expectedSha) ||
                 !sourceByPath.TryGetValue(treePath, out var captured) ||
-                !string.Equals(captured.Sha256, expectedSha, StringComparison.OrdinalIgnoreCase))
+                !string.Equals(captured.Sha256, expectedSha, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(Convert.ToHexStringLower(SHA256.HashData(captured.Bytes.AsSpan())),
+                    captured.Sha256, StringComparison.Ordinal))
                 throw new InvalidDataException("FG04-SOURCE-TREE: source tree does not match the pinned compilation.");
             var bytes = captured.Bytes.AsSpan();
             if (bytes.Length >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf)
@@ -131,10 +228,13 @@ public sealed partial class BoundedRoslynHardwareFrontend
         string stepSymbol = step.Method.GetDocumentationCommentId()
             ?? throw new InvalidDataException("Step exact symbol is unavailable.");
         StepSourceBinding.Bind(compilation, step.Method, process, sta, token);
-        var pins = inputs.SourcePins();
+        var pins = sourceSnapshot.ToDictionary(item => item.Path, item => item.Sha256, StringComparer.Ordinal);
         if (!pins.TryGetValue(stepSource.Path.Replace('\\', '/'), out string? stepRawSha))
             throw new InvalidDataException("Step captured source pin is absent.");
         var staBinding = StaSourceBinding.Bind(compilation, sta, pins, token);
+        if (!ProcessOpSourceBinding.TryBindEvidence(compilation, process, sta, pins, token,
+                out var callEvidence, out var processRefusal) || callEvidence is null)
+            throw new ProcessOpContextRefusalException(processRefusal);
         var declaration = (MethodDeclarationSyntax)process.DeclaringSyntaxReferences.Single().GetSyntax(token);
         var dispatch = compilation.GetSemanticModel(declaration.SyntaxTree)
             .GetOperation(declaration.ExpressionBody!.Expression, token);
@@ -155,7 +255,6 @@ public sealed partial class BoundedRoslynHardwareFrontend
             store.Instance is not IParameterReferenceOperation storeMemory ||
             !SymbolEqualityComparer.Default.Equals(storeMemory.Parameter, sta.Parameters[0]))
             throw new InvalidDataException("FG04-PROOF-CALL: STA memory argument does not match the opcode fetch receiver.");
-        var callEvidence = ProcessOpSourceBinding.BindEvidence(compilation, process, sta, pins, token);
         if (!ReferenceEquals(callEvidence.Compilation, compilation) ||
             !SymbolEqualityComparer.Default.Equals(callEvidence.ProcessOp, process) ||
             !SymbolEqualityComparer.Default.Equals(callEvidence.Sta, sta) ||
@@ -377,7 +476,10 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 actual.ElementCount != projection.ElementCount || actual.ImageSha256 != projection.ImageSha256 ||
                 !actual.Effects.SequenceEqual(projection.Effects))
                 return StepMemorySemanticReaderResult.Refuse("FG04-ORIGIN-BINDING", "Effect projection does not match the admitted boundary.");
-            var mapping = MapSharedAddress(boundary, token);
+            Cpu8080P0SharedAddressMapping mapping;
+            try { mapping = MapSharedAddress(boundary, token); }
+            catch (Exception exception) when (exception is ArgumentException or InvalidDataException or InvalidOperationException or KeyNotFoundException)
+            { return RefuseAddressMapping(exception); }
             if (!string.Equals(mapping.BirSha256, pins.BoundarySha256, StringComparison.Ordinal))
                 return StepMemorySemanticReaderResult.Refuse("FG04-BOUNDARY", "Boundary digest does not match the admitted BIR.");
             var expectedAliases = new[] { "step.fetch-opcode", "sta.read-low", "sta.read-high", "sta.write-accumulator" };
@@ -400,7 +502,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 mapping.Mapping.HighRead != projection.Effects[2].DataValueId ||
                 mapping.Mapping.Truncation != projection.Effects[3].IndexValueId)
                 return StepMemorySemanticReaderResult.Refuse("FG04-SSA", "Address SSA mapping does not match the effects.");
-            if (sources is null || !StepMemorySourceSyntaxPins.Matches(sources, projection.Effects, token))
+            var originPaths = projection.Effects.Select(effect => effect.SourcePath).ToHashSet(StringComparer.Ordinal);
+            var originSources = sources?.Where(source => source is not null && originPaths.Contains(source.Path)).ToArray();
+            if (originSources is null || !StepMemorySourceSyntaxPins.Matches(originSources, projection.Effects, token))
                 return StepMemorySemanticReaderResult.Refuse("FG04-SOURCE-PROVENANCE", "Source path and unique syntax provenance are required.");
             if (context is null || sourceProof is null || !sourceProof.Matches(context, boundary, projection))
                 return StepMemorySemanticReaderResult.Refuse("FG04-SOURCE-SEMANTICS", "A same-compilation semantic source proof is required.");
@@ -555,8 +659,16 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     context, sourceProof, token);
             if (!result.Accepted || result.Projection is null)
                 return result;
-            var address = MapSharedAddress(boundary, token);
-            var joined = CreateReaderAddressMapping(boundary, result.Projection, address, token);
+            Cpu8080P0ReaderAddressMapping joined;
+            try
+            {
+                var address = MapSharedAddress(boundary, token);
+                joined = CreateReaderAddressMapping(boundary, result.Projection, address, token);
+            }
+            catch (Exception exception) when (exception is ArgumentException or InvalidDataException or InvalidOperationException or KeyNotFoundException)
+            {
+                return RefuseAddressMapping(exception);
+            }
             if (joined.Effects.Length != 4 || joined.AddressMapping.LowRead != result.Projection.Effects[1].DataValueId ||
                 joined.AddressMapping.HighRead != result.Projection.Effects[2].DataValueId ||
                 joined.AddressMapping.Truncation != result.Projection.Effects[3].IndexValueId)

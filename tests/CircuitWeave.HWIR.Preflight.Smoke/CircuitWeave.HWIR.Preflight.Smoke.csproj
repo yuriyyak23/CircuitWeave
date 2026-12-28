@@ -7,5 +7,6 @@
     <Compile Include="../../src/CircuitWeave.HWIR/BankedRamPortValidatorV1.cs" Link="BankedRamPortValidatorV1.cs" />
     <Compile Include="../../src/CircuitWeave.HWIR/CanonicalHwirCodec.cs" Link="CanonicalHwirCodec.cs" />
     <Compile Include="../../src/CircuitWeave.HWIR/BankedRamNodeCodecV2.cs" Link="BankedRamNodeCodecV2.cs" />
+    <Compile Include="../../src/CircuitWeave.HWIR/BankedRamDesignCodecV2.cs" Link="BankedRamDesignCodecV2.cs" />
   </ItemGroup>
 </Project>

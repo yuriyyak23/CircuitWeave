@@ -18,6 +18,36 @@ if (args is ["--fg02-processop-canonical-sha"])
     return;
 }
 
+if (args is ["--fg04-prepared-identity-stage"])
+{
+    await Fg05_06SemCurrentChecks.Run(stopAfterPreparedStage: true);
+    return;
+}
+
+if (args is ["--fg03-wrap-self-overwrite"])
+{
+    await Fg05_06SemCurrentChecks.Run(stopAfterWrapSelfOverwrite: true);
+    return;
+}
+
+if (args is ["--fg03-snapshot-capability"])
+{
+    await Fg05_06SemCurrentChecks.Run(stopAfterSnapshotCapability: true);
+    return;
+}
+
+if (args is ["--fg04-source-id-collision"])
+{
+    await Fg05_06SemCurrentChecks.Run(stopAfterSourceIdCollision: true);
+    return;
+}
+
+if (args is ["--fg05-scheduler-diagnostic"])
+{
+    await Fg05_06SemCurrentChecks.Run(stopAfterSchedulerDiagnostic: true);
+    return;
+}
+
 if (args is ["--fg01-public-multiroot-refusal"])
 {
     Fg01MultiRootRefusalChecks.Run();

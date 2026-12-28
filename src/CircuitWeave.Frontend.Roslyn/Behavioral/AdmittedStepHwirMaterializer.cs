@@ -27,12 +27,9 @@ internal static class AdmittedStepHwirMaterializer
             return BehavioralFunctionHwirMaterializationResult.Refuse(
                 "Admitted Step materialization requires pinned artifact and target identity inputs.");
 
-        // The scalar materializer cannot lower state commits or memory effects.
-        // Keep the accepted boundary intact until an effectful HWIR reader is available.
-        if (stage.Boundary.StateCommits.Count != 0 || stage.Boundary.MemoryOperations.Count != 0)
-            return BehavioralFunctionHwirMaterializationResult.Refuse(
-                "Effectful Step HWIR materialization requires a memory and state transition capability.");
-
-        return BehavioralFunctionHwirMaterializer.Materialize(stage.Boundary, options);
+        // A scalar result cannot preserve the admitted memory effects and artifact pins.
+        // Refuse even if a malformed boundary has empty operation collections.
+        return BehavioralFunctionHwirMaterializationResult.Refuse(
+            "Effectful Step HWIR materialization requires a memory and state transition capability.");
     }
 }

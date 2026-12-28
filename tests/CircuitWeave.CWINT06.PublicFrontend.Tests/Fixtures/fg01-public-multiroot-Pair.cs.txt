@@ -1,0 +1,4 @@
+class Memory { public byte[] _bytes = new byte[65536]; public byte Read(ushort address) => _bytes[address]; public void Write(ushort address, byte value) => _bytes[address] = value; }
+class Registers { public ushort PC; public byte A; }
+class Cpu { public Registers Registers = new(); public int Step(Memory memory) { byte opcode = memory.Read(Registers.PC++); if (opcode != 0x32) return 0; byte low = memory.Read(Registers.PC++); byte high = memory.Read(Registers.PC++); memory.Write((ushort)(low | (high << 8)), Registers.A); return 13; } }
+static class Roots { public static int Pair(Cpu first, Cpu second, Memory shared) { first.Step(shared); return second.Step(shared); } }

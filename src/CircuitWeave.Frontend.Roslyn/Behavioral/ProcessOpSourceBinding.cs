@@ -57,11 +57,74 @@ internal sealed class ProcessOpCallEdgeEvidence
 
 }
 
+internal enum ProcessOpBindRefusal
+{
+    None, InvalidInput, UnsupportedBody, MissingSwitch, MissingOpcode32Branch, AmbiguousOpcode32Branch,
+    WrongTarget, UnsupportedArgumentsOrReceiver, MissingOrInvalidSourcePin, MissingSourcePin, InvalidSourcePin, SemanticValidationFailed,
+    AmbiguousSourcePath
+}
+
 internal static class ProcessOpSourceBinding
 {
+    internal static bool TryBindEvidence(Compilation compilation, IMethodSymbol method,
+        IMethodSymbol expectedSta, IReadOnlyDictionary<string, string> pins, CancellationToken token,
+        out ProcessOpCallEdgeEvidence? evidence, out ProcessOpBindRefusal refusal)
+    {
+        evidence = null;
+        refusal = ProcessOpBindRefusal.InvalidInput;
+        token.ThrowIfCancellationRequested();
+        if (compilation is null || method is null || expectedSta is null || pins is null) return false;
+        try
+        {
+            if (method.DeclaringSyntaxReferences is not [var site] || !compilation.SyntaxTrees.Contains(site.SyntaxTree))
+                return false;
+            if (site.GetSyntax(token) is not MethodDeclarationSyntax { ExpressionBody.Expression: var expression })
+            { refusal = ProcessOpBindRefusal.UnsupportedBody; return false; }
+            if (compilation.GetSemanticModel(site.SyntaxTree).GetOperation(expression, token) is not ISwitchExpressionOperation selection)
+            { refusal = ProcessOpBindRefusal.MissingSwitch; return false; }
+            var arms = selection.Arms.Where(a => a.Pattern is IConstantPatternOperation p &&
+                p.Value.ConstantValue is { HasValue: true, Value: 0x32 or (byte)0x32 }).ToArray();
+            if (arms.Length == 0) { refusal = ProcessOpBindRefusal.MissingOpcode32Branch; return false; }
+            if (arms.Length != 1) { refusal = ProcessOpBindRefusal.AmbiguousOpcode32Branch; return false; }
+            if (arms[0].Value is not IInvocationOperation call)
+            { refusal = ProcessOpBindRefusal.UnsupportedArgumentsOrReceiver; return false; }
+            if (!SymbolEqualityComparer.Default.Equals(call.TargetMethod, expectedSta))
+            { refusal = ProcessOpBindRefusal.WrongTarget; return false; }
+            if (arms[0].Guard is not null || call.Instance is not null ||
+                method.Parameters.Length != 2 || expectedSta.Parameters.Length != 2 ||
+                call.Arguments is not [
+                    { Parameter.Ordinal: 0, Value: IParameterReferenceOperation argument },
+                    { Parameter.Ordinal: 1, Value: IInstanceReferenceOperation
+                        { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance } }
+                ] ||
+                !SymbolEqualityComparer.Default.Equals(argument.Parameter, method.Parameters[0]) ||
+                !SymbolEqualityComparer.Default.Equals(call.Arguments[0].Parameter, expectedSta.Parameters[0]) ||
+                !SymbolEqualityComparer.Default.Equals(call.Arguments[1].Parameter, expectedSta.Parameters[1]) ||
+                call.Arguments.Any(a => a.Parameter?.RefKind != RefKind.None))
+            { refusal = ProcessOpBindRefusal.UnsupportedArgumentsOrReceiver; return false; }
+            string path = site.SyntaxTree.FilePath.Replace('\\', '/');
+            if (string.IsNullOrWhiteSpace(path) || !pins.TryGetValue(path, out var pin))
+            { refusal = ProcessOpBindRefusal.MissingSourcePin; return false; }
+            if (compilation.SyntaxTrees.Count(tree => string.Equals(tree.FilePath.Replace('\\', '/'), path, StringComparison.Ordinal)) != 1)
+            { refusal = ProcessOpBindRefusal.AmbiguousSourcePath; return false; }
+            if (pin is not { Length: 64 } || !pin.All(Uri.IsHexDigit))
+            { refusal = ProcessOpBindRefusal.InvalidSourcePin; return false; }
+            refusal = ProcessOpBindRefusal.SemanticValidationFailed;
+            evidence = ProcessOpCallEdgeEvidence.Create(compilation, method, expectedSta, pins, token);
+            refusal = ProcessOpBindRefusal.None;
+            return true;
+        }
+        catch (Exception e) when (e is InvalidDataException or ArgumentException or InvalidOperationException)
+        { return false; }
+    }
+
     internal static ProcessOpCallEdgeEvidence BindEvidence(Compilation compilation, IMethodSymbol method,
         IMethodSymbol expectedSta, IReadOnlyDictionary<string, string> pins, CancellationToken token)
-        => ProcessOpCallEdgeEvidence.Create(compilation, method, expectedSta, pins, token);
+    {
+        if (TryBindEvidence(compilation, method, expectedSta, pins, token, out var evidence, out var refusal))
+            return evidence!;
+        throw new InvalidDataException($"FG-02 ProcessOp call edge refused: {refusal}.");
+    }
 
     internal static IMethodSymbol Bind(Compilation compilation, IMethodSymbol method, CancellationToken token)
     {

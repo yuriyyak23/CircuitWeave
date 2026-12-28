@@ -22,8 +22,15 @@ public sealed record ProcessOpReaderSuccess(string BoundaryIdentity, string? Can
     public ImmutableArray<ProcessOpSourceEffect> SourceEffects { get; init; }
 }
 
+public enum ProcessOpReaderRefusalCode
+{
+    Unspecified, MissingCanonicalBir, CanonicalDigestMismatch, IncompleteEnvelope,
+    ImageMismatch, InvalidEffects, InvalidSourceOrigin, EvaluationRefused
+}
+
 public sealed record ProcessOpReaderRefusal(string Diagnostic)
 {
+    public ProcessOpReaderRefusalCode Code { get; init; } = ProcessOpReaderRefusalCode.Unspecified;
     public ProcessOpReaderSuccess? Success => null;
 }
 
@@ -57,7 +64,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
         refusal = null;
         if (canonicalBirBytes.IsEmpty)
         {
-            refusal = new ProcessOpReaderRefusal("ProcessOp reader requires approved canonical BIR bytes.");
+            refusal = new ProcessOpReaderRefusal("ProcessOp reader requires approved canonical BIR bytes.") { Code = ProcessOpReaderRefusalCode.MissingCanonicalBir };
             return false;
         }
         if (!TryEvaluateProcessOp(processOpSource, staSource, programCounter, accumulator, memory,
@@ -65,7 +72,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 out ImmutableArray<(ushort Address, byte Value)> reads,
                 out (ushort Address, byte Value)? write, out string? diagnostic, token))
         {
-            refusal = new ProcessOpReaderRefusal(diagnostic ?? "ProcessOp evaluation refused.");
+            refusal = new ProcessOpReaderRefusal(diagnostic ?? "ProcessOp evaluation refused.") { Code = ProcessOpReaderRefusalCode.EvaluationRefused };
             return false;
         }
 
@@ -84,21 +91,26 @@ public sealed partial class BoundedRoslynHardwareFrontend
         token.ThrowIfCancellationRequested();
         if (canonicalBirBytes.IsEmpty)
         {
-            refusal = new ProcessOpReaderRefusal("ProcessOp reader requires approved canonical BIR bytes.");
+            refusal = new ProcessOpReaderRefusal("ProcessOp reader requires approved canonical BIR bytes.") { Code = ProcessOpReaderRefusalCode.MissingCanonicalBir };
             return false;
         }
+        var failureCode = ProcessOpReaderRefusalCode.EvaluationRefused;
         try
         {
             ArgumentNullException.ThrowIfNull(boundary);
+            failureCode = ProcessOpReaderRefusalCode.ImageMismatch;
             if (memory.Length != 65_536 || boundary.MemoryTargets.Count != 1 ||
                 !boundary.MemoryTargets.Single().InitialElements.SequenceEqual(memory.ToArray().Select(value => (ulong)value)))
                 throw new InvalidDataException("ProcessOp boundary image differs from the supplied image.");
+            failureCode = ProcessOpReaderRefusalCode.EvaluationRefused;
             var result = BehavioralStateSnapshotTransitionInterpreter.EvaluateProcessOp(boundary, programCounter, accumulator);
             token.ThrowIfCancellationRequested();
+            failureCode = ProcessOpReaderRefusalCode.InvalidEffects;
             var operations = boundary.MemoryOperations;
             if (operations is not [BehavioralMemoryReadOperation, BehavioralMemoryReadOperation,
                     BehavioralMemoryReadOperation, BehavioralMemoryWriteOperation])
                 throw new InvalidDataException("ProcessOp source evidence requires three reads and one write.");
+            failureCode = ProcessOpReaderRefusalCode.InvalidSourceOrigin;
             string[] ids = ["step.fetch-opcode", "sta.read-low", "sta.read-high", "sta.write-accumulator"];
             string[] roles = ["fetch", "read-low", "read-high", "write-accumulator"];
             var origins = ImmutableArray.CreateBuilder<ProcessOpSourceEffect>(4);
@@ -116,6 +128,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     throw new InvalidDataException("ProcessOp source effect origin is missing, invalid or duplicated.");
                 origins.Add(new(ids[i], op.Order, origin.Path, origin.Start, origin.Length, origin.SourceSha256, roles[i]));
             }
+            failureCode = ProcessOpReaderRefusalCode.EvaluationRefused;
             if (!CreateProcessOpReaderResult(programCounter, memory, canonicalBirBytes,
                     expectedCanonicalBirSha256, result.NextPc, result.Cycles, result.NextMemory,
                     result.Reads, result.Write, out success, out refusal))
@@ -126,7 +139,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
         catch (Exception error) when (error is InvalidDataException or ArgumentException
             or InvalidOperationException or OverflowException or KeyNotFoundException)
         {
-            refusal = new ProcessOpReaderRefusal("FG-06 ProcessOp: " + error.Message);
+            refusal = new ProcessOpReaderRefusal("FG-06 ProcessOp: " + error.Message) { Code = failureCode };
             return false;
         }
     }
@@ -141,7 +154,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
         refusal = null;
         if (write is not { } store || reads.Length != 3 || nextMemory.Length != 65_536)
         {
-            refusal = new ProcessOpReaderRefusal("ProcessOp reader envelope is incomplete.");
+            refusal = new ProcessOpReaderRefusal("ProcessOp reader envelope is incomplete.") { Code = ProcessOpReaderRefusalCode.IncompleteEnvelope };
             return false;
         }
 
@@ -158,7 +171,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
         if (expectedCanonicalBirSha256 is not null &&
             !string.Equals(canonicalBirSha, expectedCanonicalBirSha256, StringComparison.Ordinal))
         {
-            refusal = new ProcessOpReaderRefusal("ProcessOp canonical BIR SHA does not match the approved digest.");
+            refusal = new ProcessOpReaderRefusal("ProcessOp canonical BIR SHA does not match the approved digest.") { Code = ProcessOpReaderRefusalCode.CanonicalDigestMismatch };
             return false;
         }
         success = new ProcessOpReaderSuccess(boundaryIdentity, canonicalBirSha, imageSha, effects, 0x32, "step.opcode", "step.sta",

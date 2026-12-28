@@ -24,6 +24,12 @@ public sealed class HardwareIrStructuralPreflight
         void Error(string code, string detail) =>
             failures.Add(new HwDiagnostic(code, HwDiagnosticSeverity.Error, detail));
 
+        if (design.SchemaVersion == "hwir/v0.2")
+        {
+            Error("HWI0110", "HWIR v0.2 strict admission is unavailable pending a banked RAM semantic contract for registered read-data initialization, disabled read enable and edge/collision ordering, including NoChange, and a v0.2 canonical digest/serializer-consumer contract.");
+            return new(false, failures);
+        }
+
         if (design.SchemaVersion != "hwir/v0.1" ||
             string.IsNullOrWhiteSpace(design.TopModule) ||
             design.Modules is null || design.Modules.Count == 0 ||

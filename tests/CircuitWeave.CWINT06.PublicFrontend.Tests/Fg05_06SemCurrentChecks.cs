@@ -11,7 +11,9 @@ internal static class Fg05_06SemCurrentChecks
 {
     private static string Sha(ReadOnlySpan<byte> bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 
-    public static Task Run(bool stopAfterProcessOp = false)
+    public static Task Run(bool stopAfterProcessOp = false, bool stopAfterPreparedStage = false,
+        bool stopAfterWrapSelfOverwrite = false, bool stopAfterSnapshotCapability = false,
+        bool stopAfterSourceIdCollision = false, bool stopAfterSchedulerDiagnostic = false)
     {
         Fg01ProcessEdgeChecks.Run();
         Fg02BoundaryMutationChecks.Run();
@@ -50,6 +52,174 @@ internal static class Fg05_06SemCurrentChecks
         var all = new PinnedRoslynCandidateInputs("Cpu.cs", "emu8080.Core", sourceRows, references,
             configuration: "ExplicitFilesOnly", languageVersion: "15.0", outputType: "Library");
         var frontend = new BoundedRoslynHardwareFrontend(all);
+
+        if (stopAfterSourceIdCollision)
+        {
+            byte[] collisionImage = new byte[65_536];
+            collisionImage[0x0100] = 0x32; collisionImage[0x0101] = 0x10; collisionImage[0x0102] = 0x20;
+            StepMemoryBirProjection original = frontend.InspectStepMemoryBir(step, process, sta, 0x0100, collisionImage);
+            var twinRows = sourceRows.Select(row =>
+                (name: row.name == "Memory.cs" ? "MemoryTwin.cs" : row.name, bytes: row.bytes, sha: row.Item3)).ToArray();
+            var twinInputs = new PinnedRoslynCandidateInputs("Cpu.cs", "emu8080.Core", twinRows, references,
+                configuration: "ExplicitFilesOnly", languageVersion: "15.0", outputType: "Library");
+            HardwareBindingSource TwinSource(string path, string type, string member, string[] parameters, string result) =>
+                twinInputs.DescribeSource(repo, commit, type, member, parameters, result);
+            var twinStep = TwinSource("Cpu.cs", "emu8080.Core.Cpu", "Step", ["emu8080.Core.Memory"], "System.Int32");
+            var twinProcess = TwinSource("Cpu.cs", "emu8080.Core.Cpu", "ProcessOp",
+                ["emu8080.Core.Memory", "System.UInt16"], "System.Int32");
+            var twinSta = TwinSource("Ops.cs", "emu8080.Core.Ops", "STA",
+                ["emu8080.Core.Memory", "emu8080.Core.Cpu"], "System.Int32");
+            StepMemoryBirProjection twin = new BoundedRoslynHardwareFrontend(twinInputs)
+                .InspectStepMemoryBir(twinStep, twinProcess, twinSta, 0x0100, collisionImage);
+            StepMemoryBirEffect[] originalReads = original.Effects.Where(effect => effect.OperationId is "sta.read-low" or "sta.read-high").ToArray();
+            StepMemoryBirEffect[] twinReads = twin.Effects.Where(effect => effect.OperationId is "sta.read-low" or "sta.read-high").ToArray();
+            if (originalReads.Length != 2 || twinReads.Length != 2 ||
+                original.SourceRegionId != twin.SourceRegionId ||
+                originalReads.Zip(twinReads).Any(pair => pair.First.SourceEffectId != pair.Second.SourceEffectId ||
+                    pair.First.SourcePath == pair.Second.SourcePath || pair.First.SourceSha256 != pair.Second.SourceSha256 ||
+                    pair.First.SourceStart != pair.Second.SourceStart || pair.First.SourceLength != pair.Second.SourceLength))
+                throw new InvalidOperationException("Expected identical source-effect IDs across exact-byte copies at distinct pinned paths.");
+            var originalPins = all.SourceFilePins().Where(pin => original.Effects.Any(effect => effect.SourcePath == pin.Path)).ToArray();
+            var twinPins = twinInputs.SourceFilePins().Where(pin => twin.Effects.Any(effect => effect.SourcePath == pin.Path)).ToArray();
+            if (!StepMemorySourceSyntaxPins.Matches(originalPins, original.Effects, default) ||
+                !StepMemorySourceSyntaxPins.Matches(twinPins, twin.Effects, default) ||
+                StepMemorySourceSyntaxPins.Matches(originalPins, twin.Effects, default) ||
+                StepMemorySourceSyntaxPins.Matches(twinPins, original.Effects, default))
+                throw new InvalidOperationException("Per-path syntax pins did not distinguish colliding SourceEffectId values.");
+            Console.WriteLine($"FG04 SourceEffectId cross-path collision reproduced; low={originalReads[0].SourceEffectId} " +
+                $"paths={originalReads[0].SourcePath}/{twinReads[0].SourcePath} span={originalReads[0].SourceStart}+{originalReads[0].SourceLength}; " +
+                $"high={originalReads[1].SourceEffectId} paths={originalReads[1].SourcePath}/{twinReads[1].SourcePath} " +
+                $"span={originalReads[1].SourceStart}+{originalReads[1].SourceLength}; per-path syntax pins distinguish; consumer admission not exercised.");
+            return Task.CompletedTask;
+        }
+
+        if (stopAfterSnapshotCapability)
+        {
+            var emptyAttempt = frontend.InspectCpuRuntimeSnapshotCapability(Guid.Empty, step, process, sta);
+            var noProvider = frontend.InspectCpuRuntimeSnapshotCapability(Guid.NewGuid(), step, process, sta);
+            if (emptyAttempt.Accepted || emptyAttempt.RefusalCode != "FG03-SNAPSHOT-ATTEMPT" ||
+                emptyAttempt.Projection is not null || string.IsNullOrWhiteSpace(emptyAttempt.RefusalReason) ||
+                noProvider.Accepted || noProvider.RefusalCode != "FG03-SNAPSHOT-UNAVAILABLE" ||
+                noProvider.Projection is not null || string.IsNullOrWhiteSpace(noProvider.RefusalReason))
+                throw new InvalidOperationException("CPU runtime snapshot capability must fail closed for empty attempt and absent provider.");
+            using var cancelled = new CancellationTokenSource();
+            cancelled.Cancel();
+            bool cancellationObserved = false;
+            try
+            {
+                _ = frontend.InspectCpuRuntimeSnapshotCapability(Guid.Empty, step, process, sta, cancelled.Token);
+            }
+            catch (OperationCanceledException) { cancellationObserved = true; }
+            if (!cancellationObserved)
+                throw new InvalidOperationException("Pre-cancelled CPU snapshot capability probe did not observe cancellation.");
+            byte[] admittedImage = new byte[65_536];
+            admittedImage[0x0100] = 0x32; admittedImage[0x0101] = 0x10; admittedImage[0x0102] = 0x20;
+            var emptyAttemptResult = frontend.EvaluateAdmittedStepAttempt(Guid.Empty, step, process, sta,
+                0x0100, 0x5a, admittedImage, false, false, false, 0);
+            Guid currentAttempt = Guid.NewGuid();
+            var currentAttemptResult = frontend.EvaluateAdmittedStepAttempt(currentAttempt, step, process, sta,
+                0x0100, 0x5a, admittedImage, false, false, false, 0);
+            var (comparisonAttempt, comparison) = frontend.EvaluateAdmittedStepAndCompare(currentAttempt,
+                step, process, sta, 0x0100, 0x5a, admittedImage, false, false, false, 0);
+            if (emptyAttemptResult.AttemptId != Guid.Empty || emptyAttemptResult.RefusalCode != "FG04-ADMISSION-ATTEMPT" ||
+                emptyAttemptResult.Retirement is not null || emptyAttemptResult.Artifacts is not null ||
+                emptyAttemptResult.InputProgramCounter is not null || emptyAttemptResult.InputAccumulator is not null ||
+                currentAttemptResult.AttemptId != currentAttempt || currentAttemptResult.RefusalCode != "FG04-SOURCE-PROVENANCE" ||
+                currentAttemptResult.Retirement is not null || currentAttemptResult.Artifacts is not null ||
+                currentAttemptResult.BoundaryCheckpointSha256 is not null || currentAttemptResult.SourceSha256 is not null ||
+                currentAttemptResult.ImageSha256 is not null || currentAttemptResult.InputProgramCounter is not null ||
+                currentAttemptResult.InputAccumulator is not null || comparisonAttempt.AttemptId != currentAttempt ||
+                comparisonAttempt.RefusalCode != "FG04-SOURCE-PROVENANCE" || comparisonAttempt.Retirement is not null ||
+                comparisonAttempt.Artifacts is not null || comparison is not null)
+                throw new InvalidOperationException("Admitted Step attempt published data on empty-attempt or source-provenance refusal.");
+            Console.WriteLine("FG03 snapshot capability, admitted-attempt refusal/pre-cancel, and compare gate PASS " +
+                "(provider unavailable; no retirement/artifacts/oracle comparison published).");
+            return Task.CompletedTask;
+        }
+
+        if (stopAfterPreparedStage)
+        {
+            byte[] preparedImage = new byte[65_536];
+            preparedImage[0x0100] = 0x32; preparedImage[0x0101] = 0x10; preparedImage[0x0102] = 0x20;
+            var sourceCandidateResult = frontend.PrepareStepSourceCandidate(step, process, sta, default);
+            var sourceCandidate = sourceCandidateResult.Candidate;
+            static string ExactSymbol(HardwareBindingSource source) =>
+                $"M:{source.Type}.{source.Member}({string.Join(',', source.ParameterTypes)})";
+            if (sourceCandidate is null || sourceCandidateResult.Refusal is not null ||
+                !sourceCandidate.CandidateOnly || sourceCandidate.StepSymbol != ExactSymbol(step) ||
+                sourceCandidate.ProcessSymbol != ExactSymbol(process) || sourceCandidate.StaSymbol != ExactSymbol(sta) ||
+                sourceCandidate.CallPath != "Cpu.cs" || sourceCandidate.CallStart < 0 || sourceCandidate.CallLength <= 0 ||
+                sourceCandidate.MemoryId.Length == 0 || !sourceCandidate.BackingSymbol.EndsWith("_bytes", StringComparison.Ordinal))
+                throw new InvalidOperationException("Prepared source candidate did not preserve the exact source symbols and backing identity: " +
+                    sourceCandidateResult.Refusal);
+            StepMemoryBirProjection preparedProjection = frontend.InspectStepMemoryBir(step, process, sta,
+                0x0100, preparedImage);
+            var sourceFiles = all.SourceFilePins();
+            var effectPaths = preparedProjection.Effects.Select(effect => effect.SourcePath)
+                .ToHashSet(StringComparer.Ordinal);
+            var effectSourceFiles = sourceFiles.Where(file => effectPaths.Contains(file.Path)).ToArray();
+            if (effectSourceFiles.Length is < 1 or > 4 ||
+                !StepMemorySourceSyntaxPins.Matches(effectSourceFiles, preparedProjection.Effects, default))
+                throw new InvalidOperationException("Pinned source files for the four prepared effects did not match their unique syntax nodes.");
+            Guid preparedAttempt = Guid.NewGuid();
+            SemanticBirAdmissionResult admission = BoundedRoslynHardwareFrontend.AdmittedStepStage.IssuePrepared(
+                frontend, preparedAttempt, step, process, sta, 0x0100, 0x5a, preparedImage,
+                out var stage, default);
+            if (!admission.Accepted)
+            {
+                if (admission.RefusalCode != "FG04-MAPPING-SOURCE" || sourceFiles.Length <= 4 ||
+                    stage is not null || admission.ReaderSuccess is not null || admission.Projection is not null)
+                    throw new InvalidOperationException("Prepared identity-bound semantic stage did not preserve the stable fail-closed address-mapping refusal with no published stage: " +
+                        admission.RefusalCode + " " + admission.RefusalReason);
+                Console.WriteLine($"FG04 source candidate PASS; semantic reader address-mapping refusal PASS (all source pins={sourceFiles.Length}; effect source pins={effectSourceFiles.Length}; unique syntax helper passes; no stage published).");
+                return Task.CompletedTask;
+            }
+            if (stage is null || stage.AttemptId != preparedAttempt ||
+                admission.ReaderSuccess is null || admission.Projection is null ||
+                admission.ReaderSuccess.CanonicalBirSha256 != stage.CanonicalBirSha256 ||
+                admission.ReaderSuccess.FrozenImageSha256 != Sha(preparedImage) ||
+                admission.ReaderSuccess.NextPc != 0x0103 || admission.ReaderSuccess.Cycles != 13 ||
+                admission.ReaderSuccess.Effects.Select(effect => effect.Kind).SequenceEqual(
+                    ["fetch", "read-low", "read-high", "write-accumulator"]) == false ||
+                admission.ReaderSuccess.Effects[3].InputVersion != "mem_v0" ||
+                admission.ReaderSuccess.Effects[3].OutputVersion != "mem_v1" ||
+                stage.Retirement.NextPc != 0x0103 || stage.Retirement.Cycles != 13 ||
+                !stage.Retirement.Reads.SequenceEqual([((ushort)0x0100, (byte)0x32),
+                    ((ushort)0x0101, (byte)0x10), ((ushort)0x0102, (byte)0x20)]) ||
+                stage.Retirement.Write != ((ushort)0x2010, (byte)0x5a) ||
+                stage.Retirement.NextMemory[0x2010] != 0x5a || preparedImage[0x2010] != 0)
+                throw new InvalidOperationException("Prepared identity-bound semantic stage did not preserve the expected local STA result: " +
+                    admission.RefusalCode + " " + admission.RefusalReason);
+            Console.WriteLine($"FG04 prepared identity-bound stage PASS (local sample; canonicalSha={stage.CanonicalBirSha256}; effects={admission.Projection.Effects.Length}; no Host custody).");
+            return Task.CompletedTask;
+        }
+
+        if (stopAfterSchedulerDiagnostic)
+        {
+            byte[] scheduleImage = new byte[65_536];
+            scheduleImage[0x0100] = 0x32; scheduleImage[0x0101] = 0x10; scheduleImage[0x0102] = 0x20;
+            bool typedRefusal = false;
+            bool candidateReturned = false;
+            string? observed = null;
+            try
+            {
+                _ = frontend.EvaluateAdmittedStepSchedule(Guid.NewGuid(), step, process, sta,
+                    0x0100, 0x5a, scheduleImage, false, false, false, 0,
+                    new ScheduleMemoryPortConstraint("memory", 1, 1, 1, 0, true), 3, 0,
+                    "8080-step", 1000, 50, new("sta.form-address", 1, 50, true, "address", 1),
+                    new("step.next-pc", 1, 50, true, "pc", 1), [new("address", 1, 1)]);
+                candidateReturned = true;
+            }
+            catch (InvalidDataException error)
+            {
+                observed = error.Message;
+                typedRefusal = error.Message == "Operation 'step.next-pc' names an unknown resource.";
+            }
+            if (!typedRefusal || candidateReturned)
+                throw new InvalidOperationException("Scheduler did not preserve the exact fail-closed missing-resource outcome with no candidate: " + observed);
+            Console.WriteLine("FG05 scheduler refused the unmapped step.next-pc resource; no candidate was returned.");
+            return Task.CompletedTask;
+        }
 
         byte[] image = new byte[65_536];
         image[0x0100] = 0x32; image[0x0101] = 0x10; image[0x0102] = 0x20;
@@ -122,6 +292,48 @@ internal static class Fg05_06SemCurrentChecks
         Require(wrapResult.NextPc == 1 && wrapResult.Reads.SequenceEqual(
             [((ushort)0xfffe, (byte)0x32), ((ushort)0xffff, (byte)0x10), ((ushort)0, (byte)0x20)]) &&
             wrapResult.Write == ((ushort)0x2010, (byte)0x5a), "ushort wrap order/result differs");
+
+        byte[] selfOverwrite = new byte[65_536];
+        selfOverwrite[0xffff] = 0x32;
+        byte[] selfOverwriteBefore = selfOverwrite.ToArray();
+        Require(frontend.TryEvaluateStep(step, process, sta, 0xffff, 0x5a, selfOverwrite,
+            false, false, false, 0, out var selfOverwriteRetirement, out refusal),
+            "self-overwrite Step refused: " + refusal);
+        StepRetirement selfOverwriteResult = selfOverwriteRetirement
+            ?? throw new InvalidOperationException("self-overwrite Step returned no retirement");
+        Require(selfOverwriteResult.Reads.SequenceEqual([
+                ((ushort)0xffff, (byte)0x32), ((ushort)0, (byte)0), ((ushort)1, (byte)0)]) &&
+            selfOverwriteResult.Write == ((ushort)0, (byte)0x5a) &&
+            selfOverwriteResult.NextPc == 2 && selfOverwriteResult.Cycles == 13 &&
+            selfOverwriteResult.NextMemory[0] == 0x5a &&
+            Enumerable.Range(0, 65_536).Count(index =>
+                selfOverwriteResult.NextMemory[index] != selfOverwriteBefore[index]) == 1 &&
+            selfOverwrite.AsSpan().SequenceEqual(selfOverwriteBefore) &&
+            Sha(selfOverwriteBefore) == "50789d4146908c029502aa3dd8b61d76d325d2791ebc8d27c577def9c9b9c07a" &&
+            Sha(selfOverwriteResult.NextMemory.AsSpan()) == "8f81a4dbaf148973a41d5ed846bf55cbf01f6f6672680539a29719d8cc933501",
+            "self-overwrite must read wrapped operands, commit only address zero and preserve caller image");
+        using (var preCancelled = new CancellationTokenSource())
+        {
+            preCancelled.Cancel();
+            StepRetirement? cancelledRetirement = null;
+            string? cancelledRefusal = null;
+            bool cancellationObserved = false;
+            try
+            {
+                _ = frontend.TryEvaluateStep(step, process, sta, 0xffff, 0x5a, selfOverwrite,
+                    false, false, false, 0, out cancelledRetirement, out cancelledRefusal,
+                    preCancelled.Token);
+            }
+            catch (OperationCanceledException) { cancellationObserved = true; }
+            Require(cancellationObserved && cancelledRetirement is null &&
+                selfOverwrite.AsSpan().SequenceEqual(selfOverwriteBefore),
+                "pre-cancelled Step must publish no retirement and preserve caller image");
+        }
+        if (stopAfterWrapSelfOverwrite)
+        {
+            Console.WriteLine("FG-03 wrapped self-overwrite and pre-cancel PASS (local sample; mid-operation cancellation seam unavailable; independent CPU oracle not supplied).");
+            return Task.CompletedTask;
+        }
 
         byte[] otherOpcode = image.ToArray(); otherOpcode[0x0100] = 0x00;
         Require(!frontend.TryEvaluateStep(step, process, sta, 0x0100, 0x5a, otherOpcode,

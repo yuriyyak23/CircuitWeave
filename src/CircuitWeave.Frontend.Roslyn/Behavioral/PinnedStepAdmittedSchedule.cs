@@ -29,7 +29,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
         var admission = AdmitStepStage(attemptId, stepSource, processOpSource, staSource,
             programCounter, accumulator, image, out var stage, token);
         if (!admission.Accepted || stage is null)
-            throw new InvalidDataException(admission.RefusalReason ?? "Step admission was refused.");
+            throw new InvalidDataException($"{admission.RefusalCode ?? "FG04-ADMISSION-STAGE"}: {admission.RefusalReason ?? "Step admission was refused."}");
 
         return EvaluateStepScheduleCandidate(stage, attemptId, programCounter, accumulator, imageSha256,
             memoryTiming, issueIntervalCycles, maximumWaitCycles, clockDomain, periodPicoseconds,
@@ -48,7 +48,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
         ImmutableArray<ScheduleResourceCapacity> units, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        if (interruptEnabled && interruptPending || isHalted || interruptEnableDelay != 0 || memory.Length != 65_536)
+        if (memoryTiming is null || address is null || nextPc is null || units.IsDefault)
+            throw new InvalidDataException("Explicit memory timing and functional unit profiles are required.");
+        if (attemptId == Guid.Empty || interruptEnabled && interruptPending || isHalted || interruptEnableDelay != 0 || memory.Length != 65_536)
             throw new InvalidDataException("A normal Step snapshot and a 65536-byte image are required.");
 
         byte[] image = memory.ToArray();
@@ -56,7 +58,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
         var admission = AdmitStepStage(attemptId, stepSource, processOpSource, staSource, programCounter,
             accumulator, image, canonicalBirBytes, sourceBytes, effectMapBytes, pins, out var stage, token);
         if (!admission.Accepted || stage is null)
-            throw new InvalidDataException(admission.RefusalReason ?? "Step admission was refused.");
+            throw new InvalidDataException($"{admission.RefusalCode ?? "FG04-ADMISSION-STAGE"}: {admission.RefusalReason ?? "Step admission was refused."}");
 
         return EvaluateStepScheduleCandidate(stage, attemptId, programCounter, accumulator, imageSha256,
             memoryTiming, issueIntervalCycles, maximumWaitCycles, clockDomain, periodPicoseconds,

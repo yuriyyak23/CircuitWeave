@@ -54,14 +54,27 @@ public sealed record BehavioralScheduleFunctionalUnitCatalog(
             return BehavioralScheduleCatalogBindingResult.Reject("FU catalog binding requires an admitted BIR projection.");
         if (Units.IsDefaultOrEmpty)
             return BehavioralScheduleCatalogBindingResult.Reject("FU catalog has no target resource rows.");
+        HashSet<string> unitIds = new(StringComparer.Ordinal);
+        foreach (BehavioralScheduleFunctionalUnitSpec? candidate in Units)
+        {
+            if (candidate is null || string.IsNullOrWhiteSpace(candidate.ResourceId) ||
+                candidate.OperationIdPrefixes is null || candidate.Signatures is null ||
+                candidate.OperationIdPrefixes.Any(string.IsNullOrWhiteSpace) ||
+                candidate.Signatures.Count == 0 || candidate.Signatures.Any(string.IsNullOrWhiteSpace) ||
+                !unitIds.Add(candidate.ResourceId))
+                return BehavioralScheduleCatalogBindingResult.Reject("FU catalog contains invalid or duplicate resource rows.");
+        }
 
         Dictionary<string, ScheduleOperationTimingBinding> timing = new(StringComparer.Ordinal);
         Dictionary<string, ScheduleResourceCapacity> resources = new(StringComparer.Ordinal);
+        HashSet<string> operationIds = new(StringComparer.Ordinal);
         foreach (BehavioralScheduleOperationV1? operation in operations)
         {
             if (operation is null || string.IsNullOrWhiteSpace(operation.OperationId) ||
                 string.IsNullOrWhiteSpace(operation.Signature))
                 return BehavioralScheduleCatalogBindingResult.Reject("FU binding requires an operation ID and signature.");
+            if (!operationIds.Add(operation.OperationId))
+                return BehavioralScheduleCatalogBindingResult.Reject($"FU binding has duplicate operation ID '{operation.OperationId}'.");
             BehavioralScheduleFunctionalUnitSpec[] matches = Units.Where(unit => unit.Matches(operation)).ToArray();
             if (matches.Length != 1)
                 return BehavioralScheduleCatalogBindingResult.Reject(

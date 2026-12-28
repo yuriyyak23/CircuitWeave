@@ -3,6 +3,7 @@ using CircuitWeave.HWIR;
 
 MemoryRegionRegressionChecks.Run();
 BankedRamImageReaderChecks.Run();
+BankedRamDesignCodecV2Checks.Run();
 
 static void Check(bool condition, string message)
 {

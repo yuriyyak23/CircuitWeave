@@ -5,6 +5,10 @@ using Microsoft.CodeAnalysis.Operations;
 
 namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 
+// Source-only candidate; source bytes and runtime state need independent admission.
+internal sealed record StepSourceCandidateEvidence(string StepSymbol, string ProcessSymbol,
+    string StaSymbol, string SourcePath, int CallStart, int CallLength);
+
 internal static class StepSourceBinding
 {
     // Match the complete caller so an extra assignment, early return or repeated
@@ -26,7 +30,7 @@ internal static class StepSourceBinding
         }
         """;
 
-    internal static void Bind(Compilation compilation, IMethodSymbol method, IMethodSymbol process,
+    internal static StepSourceCandidateEvidence Bind(Compilation compilation, IMethodSymbol method, IMethodSymbol process,
         IMethodSymbol sta, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -81,7 +85,16 @@ internal static class StepSourceBinding
                     { Value: IParameterReferenceOperation argument }, { Value: IInstanceReferenceOperation }] } invocation &&
                 SymbolEqualityComparer.Default.Equals(argument.Parameter, image) &&
                 SymbolEqualityComparer.Default.Equals(invocation.TargetMethod, sta))
-                return;
+            {
+                string path = syntax.SyntaxTree.FilePath.Replace('\\', '/');
+                string? stepId = method.GetDocumentationCommentId();
+                string? processId = process.GetDocumentationCommentId();
+                string? staId = sta.GetDocumentationCommentId();
+                if (string.IsNullOrWhiteSpace(path) || stepId is null || processId is null || staId is null ||
+                    call.Syntax.Span.Length <= 0)
+                    throw new InvalidDataException("FG-03 source candidate requires an identifiable Step call site.");
+                return new(stepId, processId, staId, path, call.Syntax.SpanStart, call.Syntax.Span.Length);
+            }
             break;
         }
         throw new InvalidDataException("Opcode 0x32 must invoke the selected STA(memory, this).");

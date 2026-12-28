@@ -4123,3 +4123,25 @@ Studio HEAD `34c61b82b0391f52883dd4a6af7d90b06a2b75b3`. Reviewed [StudioCoreEffe
 ### Studio syntax cancellation priority review · SourceReviewed / Blocked
 
 Studio HEAD `6ed40da77f2dd4c8ea3aa36b473f7b62d00c1394`. `ReadSyntaxOnly` checks cancellation before the empty-artifact branch, so an already-cancelled token yields `Cancelled`; an empty input with an active token yields `MissingArtifact`. `RequireSemanticAdmission` preserves existing typed refusal and diagnostic; a candidate yields `SemanticAdmissionUnavailable`, CandidateOnly false, and capability false. This is source review only. Tests, build and restore were not run, and WinUI was excluded. Next production pool is Studio reader acceptance, followed by the approved Core facade signature and Host independently held same-attempt context.
+
+### FG-S01 cancellation priority + refusal preservation · `fg-s01-cancel-priority-reader-6ed40da7-20261229-01` · Pass, parse-only · editor Codex `/root`
+
+Studio HEAD `6ed40da77f2dd4c8ea3aa36b473f7b62d00c1394`; Core reference `e2b5fd515e62844445aebc4d8a49bd9daffa71b4`. The ToolProviders smoke graph had 9 projects and 9/9 net11.0 assets, with zero WinUI edges; SDK 11.0.101, RID unset, no restore. Full input hashes, commands and scope are recorded in Core `docs/TEST_TODO.md` under this ID.
+
+Added the cancellation priority assertion: pre-cancelled empty input yields `Cancelled`, while empty input under an active token yields `MissingArtifact`; both preserve their typed refusal through `RequireSemanticAdmission`. Existing valid candidate, invalid syntax, cancellation, and source decoding checks remain. One run used a stale Integration DLL and failed the new assertion; that run was discarded. After individually rebuilding Integration, ToolProviders and Smoke against current source with `--no-restore`, all builds passed with zero warnings/errors and targeted smoke passed.
+
+Evidence remains parse-only; no semantic join, public Core facade or Host custody is established. WinUI was excluded.
+
+### FG-S01 parse-only source/refusal recheck · `fg-s01-parse-only-current-6ed40da7-20261229-02` · Pass, parse-only · editor Codex `/root`
+
+Studio HEAD `6ed40da77f2dd4c8ea3aa36b473f7b62d00c1394`; Core reference `e2b5fd515e62844445aebc4d8a49bd9daffa71b4`. Safe smoke graph: 9 projects, 9/9 net11.0 assets, no WinUI/UIv2 edge; SDK 11.0.101, RID unset, no restore. Integration, ToolProviders and Smoke each built no-restore with project references disabled after graph preflight; all 0 warnings/errors. Focused `--repairplan-f06-f18-reader-smoke` exited 0 with source decode/refusal checks PASS. Exact commands, source and DLL hashes are in Core `docs/TEST_TODO.md` under this ID. Evidence is parse-only: semantic Core facade, canonical joins, Host custody and publication authority remain NotRun/Blocked. WinUI excluded.
+
+### FG-S01/S03 reader facade boundary · Blocked
+
+Studio Integration owns the reader. Core Semantic owns the producer/facade. Host owns independently held same-attempt context. Current Core HEAD is `e2b5fd515e62844445aebc4d8a49bd9daffa71b4`; Studio HEAD is `6ed40da77f2dd4c8ea3aa36b473f7b62d00c1394`. Integration references Contracts, Model and Traces only. Its direct project references show no Core Frontend reference; the full transitive graph was not inspected. No Integration consumer callsite for the admitted-step APIs was found in the reviewed scope. Core now exposes `AdmittedStepAttemptResult` with AttemptId, retirement or refusal code/reason, input PC/A, immutable checkpoint/source/effect-map/image bytes and pins. `EvaluateAdmittedStepAndCompare` returns the attempt and optional comparison.
+
+Missing input is the F00 approved dependency/facade version and reader contract, plus Host independently held same-`AttemptId` context. Keep Blocked/NotRun. Do not assign ReaderReady or Integrated. Nearest verifiable result is Studio reader compilation against the agreed Core facade with typed refusal preserved. No project reference is proposed before F00 contract review. Tests, build, restore and WinUI were excluded.
+
+Next open pool: F00 Core-owned facade plus Host same-attempt context, then Studio reader before activation.
+
+FG-S01/S03 owner clarification: Core Semantic supplies the versioned F00 facade and reader contract. Host supplies independently held same-`AttemptId` context and custody. Studio consumes after ReaderReady. Current source-only review is Core `e2b5fd515e62844445aebc4d8a49bd9daffa71b4`, Studio `6ed40da77f2dd4c8ea3aa36b473f7b62d00c1394`; no runtime invocation or facade compilation evidence. Status remains Blocked/NotRun. Next pool is a compile-ready Studio reader against the approved facade with typed refusal.

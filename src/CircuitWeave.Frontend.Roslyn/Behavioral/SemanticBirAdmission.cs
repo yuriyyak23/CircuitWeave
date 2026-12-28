@@ -27,9 +27,11 @@ public sealed partial class BoundedRoslynHardwareFrontend
         internal StepMemoryBirProjection Projection { get; }
         internal Cpu8080P0SharedAddressMapping Mapping { get; }
         internal StepRetirement Retirement { get; }
-        internal string CanonicalBirSha256 { get; }
+        internal string BoundaryCheckpointSha256 => Artifacts.MemoryBoundaryCheckpointSha256;
+        internal string CanonicalBirSha256 => BoundaryCheckpointSha256;
         internal string SourceSha256 { get; }
         internal string ImageSha256 => Projection.ImageSha256;
+        internal AdmittedStepArtifactBundle Artifacts { get; }
         internal string ExactSymbol => Boundary.ExactSymbol;
         internal string StepExactSymbol { get; }
         internal string StepSymbolDigest { get; }
@@ -38,11 +40,14 @@ public sealed partial class BoundedRoslynHardwareFrontend
         private AdmittedStepStage(Guid attemptId, ushort pc, byte accumulator, CoreIdentityAdmission identity,
             BehavioralFunctionBoundary boundary, StepMemoryBirProjection projection,
             Cpu8080P0SharedAddressMapping mapping, StepRetirement retirement, string canonicalSha, string sourceSha,
-            string stepExactSymbol, string stepSymbolDigest, string stepSourceDigest)
+            string stepExactSymbol, string stepSymbolDigest, string stepSourceDigest, AdmittedStepArtifactBundle artifacts)
         {
             AttemptId = attemptId; ProgramCounter = pc; Accumulator = accumulator; Identity = identity;
             Boundary = boundary; Projection = projection; Mapping = mapping; Retirement = retirement;
-            CanonicalBirSha256 = canonicalSha; SourceSha256 = sourceSha;
+            Artifacts = artifacts;
+            if (!string.Equals(canonicalSha, BoundaryCheckpointSha256, StringComparison.Ordinal))
+                throw new InvalidDataException("The checkpoint digest differs from the admitted artifact.");
+            SourceSha256 = sourceSha;
             StepExactSymbol = stepExactSymbol; StepSymbolDigest = stepSymbolDigest; StepSourceDigest = stepSourceDigest;
         }
         internal static SemanticBirAdmissionResult IssuePrepared(BoundedRoslynHardwareFrontend frontend, Guid attemptId,
@@ -74,12 +79,15 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 var result = frontend.AdmitSemanticBirCore(processOpSource, staSource, programCounter, accumulator, image,
                     artifacts.Bir, sourceBytes, artifacts.EffectMap, context.Boundary, context.Projection, pins,
                     out var accepted, token, context);
+                token.ThrowIfCancellationRequested();
                 if (accepted is not null)
                     stage = new AdmittedStepStage(attemptId, programCounter, accumulator, context.Identity,
                         accepted.Boundary, accepted.Projection, accepted.Mapping, accepted.Retirement,
-                        accepted.CanonicalSha, accepted.SourceSha, context.StepExactSymbol, context.StepSymbolDigest, context.StepSourceDigest);
+                        accepted.CanonicalSha, accepted.SourceSha, context.StepExactSymbol, context.StepSymbolDigest, context.StepSourceDigest, accepted.Artifacts);
                 return result with { Identity = stage is null ? null : context.Identity };
             }
+            catch (ProcessOpContextRefusalException exception)
+            { return SemanticBirAdmissionResult.Refuse("FG04-ADMISSION-PROCESSOP-" + exception.Refusal, "ProcessOp source binding refused: " + exception.Refusal); }
             catch (OperationCanceledException) { throw; }
             catch (Exception exception) when (exception is InvalidDataException or ArgumentException or InvalidOperationException or OverflowException or KeyNotFoundException)
             { return SemanticBirAdmissionResult.Refuse("FG04-ADMISSION-IDENTITY", "The identity-bound Step memory context was refused."); }
@@ -106,13 +114,16 @@ public sealed partial class BoundedRoslynHardwareFrontend
             var result = frontend.AdmitSemanticBirCore(processOpSource, staSource, programCounter, accumulator, image,
                 canonicalBirBytes, sourceBytes, effectMapBytes, context.Boundary, context.Projection, pins,
                 out var accepted, token, context);
+            token.ThrowIfCancellationRequested();
             if (accepted is not null)
                 stage = new AdmittedStepStage(attemptId, programCounter, accumulator, context.Identity,
                     accepted.Boundary, accepted.Projection, accepted.Mapping, accepted.Retirement,
                     accepted.CanonicalSha, accepted.SourceSha, context.StepExactSymbol,
-                    context.StepSymbolDigest, context.StepSourceDigest);
+                    context.StepSymbolDigest, context.StepSourceDigest, accepted.Artifacts);
             return result with { Identity = stage is null ? null : context.Identity };
         }
+        catch (ProcessOpContextRefusalException exception)
+        { return SemanticBirAdmissionResult.Refuse("FG04-ADMISSION-PROCESSOP-" + exception.Refusal, "ProcessOp source binding refused: " + exception.Refusal); }
         catch (OperationCanceledException) { throw; }
         catch (Exception exception) when (exception is InvalidDataException or ArgumentException or InvalidOperationException or OverflowException or KeyNotFoundException)
         { return SemanticBirAdmissionResult.Refuse("FG04-ADMISSION-IDENTITY", "The identity-bound Step memory context was refused."); }
@@ -134,7 +145,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
             programCounter, accumulator, memory, out stage, token);
 
     private sealed record AcceptedCore(BehavioralFunctionBoundary Boundary, StepMemoryBirProjection Projection,
-        Cpu8080P0SharedAddressMapping Mapping, StepRetirement Retirement, string CanonicalSha, string SourceSha);
+        Cpu8080P0SharedAddressMapping Mapping, StepRetirement Retirement, string CanonicalSha, string SourceSha, AdmittedStepArtifactBundle Artifacts);
     /// <summary>
     /// Builds the identity-bound boundary through the existing Step/ProcessOp/STA
     /// admission path, then joins the approved artifact tuple through the reader.
@@ -159,6 +170,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 context.Projection, pins, out _, token, context);
             return result with { Identity = result.Accepted ? context.Identity : null };
         }
+        catch (ProcessOpContextRefusalException exception)
+        { return SemanticBirAdmissionResult.Refuse("FG04-ADMISSION-PROCESSOP-" + exception.Refusal, "ProcessOp source binding refused: " + exception.Refusal); }
         catch (OperationCanceledException) { throw; }
         catch (Exception exception) when (exception is InvalidDataException or ArgumentException
             or InvalidOperationException or OverflowException or KeyNotFoundException)
@@ -269,8 +282,20 @@ public sealed partial class BoundedRoslynHardwareFrontend
             if (!TryProducePreparedProcessOpReaderResult(admittedBoundary, programCounter, accumulator,
                     memory, canonicalSnapshot, canonicalSha, out ProcessOpReaderSuccess? success,
                     out ProcessOpReaderRefusal? refusal, token) || success is null)
-                return SemanticBirAdmissionResult.Refuse("FG04-ADMISSION-PRODUCER",
-                    "The typed ProcessOp producer refused the approved artifacts.");
+            {
+                return refusal?.Code switch
+                {
+                    ProcessOpReaderRefusalCode.MissingCanonicalBir => SemanticBirAdmissionResult.Refuse("FG04-PRODUCER-CANONICAL", "The ProcessOp producer requires canonical bytes."),
+                    ProcessOpReaderRefusalCode.CanonicalDigestMismatch => SemanticBirAdmissionResult.Refuse("FG04-PRODUCER-DIGEST", "The ProcessOp canonical digest does not match."),
+                    ProcessOpReaderRefusalCode.IncompleteEnvelope => SemanticBirAdmissionResult.Refuse("FG04-PRODUCER-ENVELOPE", "The ProcessOp reader envelope is incomplete."),
+                    ProcessOpReaderRefusalCode.ImageMismatch => SemanticBirAdmissionResult.Refuse("FG04-PRODUCER-IMAGE", "The ProcessOp boundary image does not match."),
+                    ProcessOpReaderRefusalCode.InvalidEffects => SemanticBirAdmissionResult.Refuse("FG04-PRODUCER-EFFECTS", "The ProcessOp source effects are incomplete."),
+                    ProcessOpReaderRefusalCode.InvalidSourceOrigin => SemanticBirAdmissionResult.Refuse("FG04-PRODUCER-ORIGIN", "The ProcessOp source origin is invalid."),
+                    ProcessOpReaderRefusalCode.EvaluationRefused => SemanticBirAdmissionResult.Refuse("FG04-PRODUCER-EVALUATION", "The ProcessOp evaluation was refused."),
+                    ProcessOpReaderRefusalCode.Unspecified => SemanticBirAdmissionResult.Refuse("FG04-ADMISSION-PRODUCER", "The typed ProcessOp producer refused the approved artifacts."),
+                    _ => SemanticBirAdmissionResult.Refuse("FG04-ADMISSION-PRODUCER", "The typed ProcessOp producer refused the approved artifacts.")
+                };
+            }
 
             StepMemorySemanticReaderResult reader = context is null
                 ? ReadSemanticStepMemory(success, admittedBoundary, admittedProjection, pins, token)
@@ -278,9 +303,14 @@ public sealed partial class BoundedRoslynHardwareFrontend
             if (!reader.Accepted || reader.Projection is null)
                 return SemanticBirAdmissionResult.Refuse(reader.RefusalCode ?? "FG04-ADMISSION-READER",
                     reader.RefusalReason ?? "The semantic reader refused the approved artifacts.");
+            token.ThrowIfCancellationRequested();
             accepted = new(admittedBoundary, reader.Projection, mapping,
                 new StepRetirement(success.NextPc, success.Cycles, success.NextMemory, success.Reads, success.Write, reader.Projection),
-                canonicalSha, sourceSha);
+                canonicalSha, sourceSha, new AdmittedStepArtifactBundle(
+                    System.Collections.Immutable.ImmutableArray.CreateRange(canonicalSnapshot), canonicalSha,
+                    System.Collections.Immutable.ImmutableArray.CreateRange(sourceSnapshot), sourceSha,
+                    System.Collections.Immutable.ImmutableArray.CreateRange(effectMapSnapshot), effectMapSha,
+                    System.Collections.Immutable.ImmutableArray.CreateRange(memory.ToArray()), imageSha));
             return new(true, null, null, success, reader.Projection);
         }
         catch (OperationCanceledException) { throw; }
