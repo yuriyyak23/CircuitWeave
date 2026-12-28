@@ -34,14 +34,39 @@ public sealed record NopStepReaderSuccessV1(Guid AttemptId, ushort InputProgramC
 /// <summary>Typed refusal from the version 1 reader capability.</summary>
 public sealed record NopStepReaderRefusalV1(string Code, string Reason);
 
+/// <summary>Versioned source-bound fetch-only semantic result. It carries no retirement or runtime observation.</summary>
+public sealed record NopFetchOnlyBirV1(Guid AttemptId, ushort InputProgramCounter, int Opcode,
+    int OpcodeFetchCount, int MemoryWriteCount, int ProgramCounterDelta, int Cycles,
+    string StepSymbol, string ProcessOpSymbol, string NopSymbol, ImmutableArray<byte> CanonicalBytes,
+    string CanonicalSha256);
+
+/// <summary>Semantic admission for the fetch-only NOP capability. It carries no retirement or hardware schedule.</summary>
+public sealed record NopFetchOnlyAdmissionV1(Guid AttemptId, NopFetchOnlyBirV1 Bir,
+    string OperationIdentity, string CapabilitySignature)
+{
+    public bool CanScheduleSta => false;
+    public bool CanMaterializeHwir => false;
+    public string RefusalForEffectfulUse => "FG03-NOP-EFFECTFUL-CAPABILITY";
+}
+
 /// <summary>Exclusive result of a version 1 NOP reader invocation.</summary>
 public sealed class NopStepReaderResultV1
 {
     public NopStepReaderSuccessV1? Success { get; }
+    public NopFetchOnlyBirV1? FetchOnlyBir { get; }
+    public NopFetchOnlyAdmissionV1? FetchOnlyAdmission { get; }
     public NopStepReaderRefusalV1? Refusal { get; }
-    private NopStepReaderResultV1(NopStepReaderSuccessV1? success, NopStepReaderRefusalV1? refusal)
-    { Success = success; Refusal = refusal; }
-    internal static NopStepReaderResultV1 Unavailable(NopStepReaderRefusalV1 refusal) => new(null, refusal);
+    private NopStepReaderResultV1(NopStepReaderSuccessV1? success, NopFetchOnlyBirV1? fetchOnlyBir,
+        NopFetchOnlyAdmissionV1? fetchOnlyAdmission, NopStepReaderRefusalV1? refusal)
+    { Success = success; FetchOnlyBir = fetchOnlyBir; FetchOnlyAdmission = fetchOnlyAdmission; Refusal = refusal; }
+    internal static NopStepReaderResultV1 Unavailable(NopStepReaderRefusalV1 refusal) => new(null, null, null, refusal);
+    internal static NopStepReaderResultV1 FetchOnly(NopFetchOnlyBirV1 result)
+    {
+        string identity = $"nop.fetch-only.v1:{result.NopSymbol}";
+        string signature = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes($"{identity}|{result.CanonicalSha256}|{result.AttemptId:D}")));
+        return new(null, result, new NopFetchOnlyAdmissionV1(result.AttemptId, result, identity, signature), null);
+    }
 }
 
 /// <summary>Immutable bytes and verified hashes from the admitted memory-boundary checkpoint and its inputs.</summary>
@@ -66,6 +91,17 @@ public sealed record AdmittedStepAttemptResult(Guid AttemptId, StepRetirement? R
 
 public sealed partial class BoundedRoslynHardwareFrontend
 {
+    /// <summary>Consumes a source-bound NOP reader result at the semantic stage boundary.</summary>
+    public bool TryAdmitNopFetchOnly(NopStepReaderResultV1? result,
+        out NopFetchOnlyAdmissionV1? admission, out NopStepReaderRefusalV1? refusal)
+    {
+        admission = result?.FetchOnlyAdmission;
+        refusal = admission is null
+            ? result?.Refusal ?? new NopStepReaderRefusalV1("FG03-NOP-ADMISSION", "The fetch-only NOP result is unavailable.")
+            : null;
+        return admission is not null;
+    }
+
     /// <summary>Invokes the version 1 NOP reader when it becomes available.</summary>
     public NopStepReaderResultV1 ReadNopStepV1(NopStepReaderRequestV1? request, CancellationToken token = default)
     {
@@ -167,6 +203,15 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 nopModel.GetOperation(returnStatement, token) is not Microsoft.CodeAnalysis.Operations.IReturnOperation
                 { ReturnedValue.ConstantValue: { HasValue: true, Value: 4 } })
                 return Refuse("FG03-NOP-BODY", "The pinned NOP body does not increment ProgramCounter and return four cycles.");
+            string stepId = step.GetDocumentationCommentId() ?? string.Empty;
+            string processId = process.GetDocumentationCommentId() ?? string.Empty;
+            string nopId = nop.GetDocumentationCommentId() ?? string.Empty;
+            byte[] canonical = System.Text.Encoding.UTF8.GetBytes($"circuitweave.fetch-only-bir/v1\nopcode=0\nfetch=1\nwrite=0\npc_delta=1\ncycles=4\nstep={stepId}\nprocess={processId}\nnop={nopId}\nsource={request.SourceSha256.ToLowerInvariant()}\n");
+            if (!request.CanonicalBirBytes.AsSpan().SequenceEqual(canonical))
+                return Refuse("FG03-NOP-BIR-PIN", "The supplied canonical fetch-only BIR does not match the pinned semantic result.");
+            return NopStepReaderResultV1.FetchOnly(new NopFetchOnlyBirV1(request.AttemptId, request.ProgramCounter, 0,
+                1, 0, 1, 4, stepId, processId, nopId, ImmutableArray.CreateRange(canonical),
+                Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(canonical))));
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception exception) when (exception is RoslynHardwareResolutionException or InvalidDataException or ArgumentException or InvalidOperationException or KeyNotFoundException)

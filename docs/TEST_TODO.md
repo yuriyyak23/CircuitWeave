@@ -4655,7 +4655,7 @@ Final build passed, 0 warnings/0 errors; runner exited 0. Positive case binds ex
 
 #### FG-NOP reader input/refusal guards · `fg-nop-reader-input-refusal-current-7fc648c0-20261229-01` · NotRun / reserved by test chat
 
-Core HEAD `7fc648c02ea5a2734fab697ee6d76716825d6609`; current owner source `PinnedStep.cs` SHA `491FF37372766E99ACFA163E455E2E85DED5C837B4C54F14E6B7D528BEC844BA`. Existing CWINT06 search has no `ReadNopStepV1`/`FG03-NOP-INPUT` vectors. Test-only scope: focused runner against the current public NOP reader capability, asserting incomplete inputs and oversized/mismatched pins refuse with exact typed codes and no Success, pre-cancellation propagates, and fully pinned synthetic inputs still return `FG03-NOP-READER-UNAVAILABLE` after source, Step→ProcessOp, and NOP body checks with no Success. This only tests input guards and current unavailable capability; no admitted NOP reader, retirement or runtime claim. Preflight graph/assets and no restore are required.
+Core HEAD `7fc648c02ea5a2734fab697ee6d76716825d6609`; current owner source `PinnedStep.cs` SHA `757D6F49824876ADD3807D0420B673F9FF859224B415F53DE7B6B80E0938D1E7`. Existing CWINT06 search has no `ReadNopStepV1`/`FG03-NOP-INPUT` vectors. Test-only scope: focused runner against the current public NOP reader capability, asserting incomplete inputs and oversized/mismatched pins refuse with exact typed codes and no Success, pre-cancellation propagates, and fully pinned synthetic inputs still return `FG03-NOP-READER-UNAVAILABLE` after source, Step→ProcessOp, and NOP body checks with no Success. This only tests input guards and current unavailable capability; no admitted NOP reader, retirement or runtime claim. Preflight graph/assets and no restore are required.
 
 #### FG-NOP reader input/refusal guards · `fg-nop-reader-input-refusal-current-7fc648c0-20261229-01` · Pass, guard and typed refusal evidence only · editor test chat
 
@@ -4708,3 +4708,47 @@ Core HEAD `7fc648c02ea5a2734fab697ee6d76716825d6609`. CWINT06 recursive graph/as
 Core HEAD `7fc648c02ea5a2734fab697ee6d76716825d6609`; current `PinnedStep.cs` SHA `2034699972DEEBF0E7354D9DEAE8F03C4585336EC44130734C7D63847CB41FD9`. CWINT06 Release build with `--no-restore` passed with 1129 warnings and 0 errors. Focused `--fg03-snapshot-capability` runner exited 0 on DLL `3B03AEFD693FCFBF0314B9F07A4A2A0A7739F87D94E57F7B8B92F07474B212F2`.
 
 The runner passed formal multi-root alias facts, isolated CWID025 receiver/memory checks, FG02 boundary mutation checks, empty-attempt refusal and local same-attempt artifact bridge. Snapshot provider remains unavailable. The bridge output is not an independent CPU oracle and does not establish Host custody, runtime BIR, RTL or qualification.
+
+- FG-02-PROCESSOP-REFUSAL-PRESERVATION-20261229: verify Create failure preserves SemanticValidationFailed and STA 0x32 guards remain intact. Status: NotRun. SourceReviewed only, no build/runtime claim. Core HEAD 7fc648c02ea5a2734fab697ee6d76716825d6609, source SHA 06AED3DC1EF6EE78283F11792F601406CB4FF5415EA55853399E7064A0278BC6.
+
+#### FG04 null admission pins refresh · existing ID `fg04-admission-null-pins-current-7fc648c0-20261228-01` · Pass, typed fail-closed gate
+
+Core HEAD `7fc648c02ea5a2734fab697ee6d76716825d6609`; `SemanticBirAdmission.cs` SHA `A54724074F62EE13FFD1736FBCE691C371818C2A5CBC0A4CE76C72AB6805A490`; CWINT06 DLL SHA `E65421F5C9D308DA9EEBA02F88CB73EE2D6389DF8EE6AD44BE48420AEDFE658B`. Release no-restore build passed with 4271 warnings and 0 errors. Existing `--fg04-admission-null-pins` runner exited 0. All six null admission digest/text pins returned `FG04-ADMISSION-PIN` with no reader result or projection. This is fail-closed input evidence only. Positive semantic admission, runtime BIR, Host custody, independent oracle and qualification remain NotRun.
+
+#### FG05 scheduler diagnostic refresh · existing ID `fg05-scheduler-diagnostic-current-7fc648c0-20261229-01` · Pass, typed refusal only
+
+Core HEAD `7fc648c02ea5a2734fab697ee6d76716825d6609`; `Cpu8080P0StaScheduleInput.cs` SHA `B2C950630B6D272759626B8F7A725B36DFA91C21E748EE355783EBCEDE86D05F`; CWINT06 DLL SHA `E65421F5C9D308DA9EEBA02F88CB73EE2D6389DF8EE6AD44BE48420AEDFE658B`. Release no-restore build passed with 0 warnings and 0 errors. Existing `--fg05-scheduler-diagnostic` runner exited 0. Scheduler refused the unmapped `step.next-pc` resource and returned no candidate. This is fail-closed diagnostic evidence only. Full scheduler integration remains Blocked until caller supplies approved resource ID/capacity rows. No target timing, runtime or qualification claim.
+
+#### FG04 SourceEffectId collision refresh · existing ID `fg04-source-id-collision-current-7fc648c0-20261229-01` · Pass, producer evidence only
+
+Core HEAD `7fc648c02ea5a2734fab697ee6d76716825d6609`; `StepMemoryBirProjection.cs` SHA `E427806FA59CC6B3F966209FA981D476BE2F4E7FBDF066C6576AFEA8D869FEA5`; CWINT06 DLL SHA `E65421F5C9D308DA9EEBA02F88CB73EE2D6389DF8EE6AD44BE48420AEDFE658B`. Release no-restore build passed with 0 warnings and 0 errors. Existing `--fg04-source-id-collision` runner exited 0. The fixture reproduced a SourceEffectId collision across `Memory.cs` and `MemoryTwin.cs`; per-path syntax pins distinguished the low and high reads. Consumer admission was not exercised. This is producer/source evidence only and does not establish semantic admission, runtime BIR, Host custody or qualification.
+
+#### FG04 prepared identity stage refresh · existing ID `fg04-prepared-identity-stage-current-7fc648c0-20261229-01` · Pass, local source-bound stage
+
+Core HEAD `7fc648c02ea5a2734fab697ee6d76716825d6609`; `StepMemoryBirProjection.cs` SHA `E427806FA59CC6B3F966209FA981D476BE2F4E7FBDF066C6576AFEA8D869FEA5`; CWINT06 DLL SHA `BD84A024616FBDD7162115EA64D9337E264A9077E622E86C16FCAC5D43C8605C`. Release no-restore build passed with 0 warnings and 0 errors. Existing `--fg04-prepared-identity-stage` runner exited 0 with four effects and canonical SHA `d94d15592ef76f456d93837c6146c0c0ba71fe563362fb2f053b4f1955e96511`. This is local source-bound stage evidence only. Host custody, runtime BIR, independent oracle and qualification remain NotRun.
+
+- FG-02-PROCESSOP-SNAPSHOT-SEAM-20261229: verify duplicate normalized syntax-tree paths refuse in both ProcessOp evidence paths and preserve SemanticValidationFailed. Status: NotRun. Core HEAD a1f17d62c2f26227b9a79a20341f02dbf953eef2, source SHA B081C5F0C876ABF8E2C8A75DEC623A84B45A3DAFBDFB66EA9F133D8309DAB418.
+
+#### FG03 wrap/self-overwrite refresh · existing ID `fg03-wrap-self-overwrite-current-7fc648c0-20261229-01` · Pass, local sample evidence
+
+Core HEAD `7fc648c02ea5a2734fab697ee6d76716825d6609`; `PinnedStep.cs` SHA `757D6F49824876ADD3807D0420B673F9FF859224B415F53DE7B6B80E0938D1E7`; CWINT06 DLL SHA `BD84A024616FBDD7162115EA64D9337E264A9077E622E86C16FCAC5D43C8605C`. Release no-restore build passed with 0 warnings and 0 errors. Existing `--fg03-wrap-self-overwrite` runner exited 0. Wrapped self-overwrite and pre-cancel passed on the local sample. Mid-operation cancellation has no deterministic seam, and no independent CPU oracle was supplied. No runtime or qualification claim.
+
+#### FG-02 fetch-only BIR result wiring · g02-fetch-only-bir-v1-current-757d6f49 · NotRun
+
+SourceReviewed result NopFetchOnlyBirV1 carries AttemptId, PC, opcode 0, one fetch, zero writes, PC delta 1, cycles 4 and deterministic v1 bytes. Acceptance scenarios remain open for caller byte mismatch, symbol mismatch, cancellation, and wiring to one admitted stage. No runtime, retirement or STA extension is claimed.
+
+#### FG02 ProcessOp canonical SHA refresh · existing ID `fg02-processop-canonical-sha-current-7fc648c0-20261229-01` · Pass, local checkpoint only
+
+Core HEAD `7fc648c02ea5a2734fab697ee6d76716825d6609`; `ProcessOpSourceBinding.cs` SHA `B081C5F0C876ABF8E2C8A75DEC623A84B45A3DAFBDFB66EA9F133D8309DAB418`; CWINT06 DLL SHA `BD84A024616FBDD7162115EA64D9337E264A9077E622E86C16FCAC5D43C8605C`. Release no-restore build passed with 0 warnings and 0 errors. Existing `--fg02-processop-canonical-sha` runner exited 0. The local checkpoint contract matched 1,254,114 bytes and SHA `d94d15592ef76f456d93837c6146c0c0ba71fe563362fb2f053b4f1955e96511`. Approval and independent provenance are not established.
+
+#### FG03 supplied-expectation bridge refusal refresh · existing ID `fg03-oracle-bridge-refusal-current-7fc648c0-20261228-01` · Pass, local typed bridge only
+
+Core HEAD `7fc648c02ea5a2734fab697ee6d76716825d6609`; `AdmittedStepOracleBridge.cs` SHA `D8F6CBE13D00A5563AAC38C0745D8A737D64F04E04A56C6A78AE0FC034B617C5`; CWINT06 DLL SHA `BD84A024616FBDD7162115EA64D9337E264A9077E622E86C16FCAC5D43C8605C`. Release no-restore build passed with 0 warnings and 0 errors. Existing `--fg03-oracle-bridge-refusal` runner exited 0. Supplied-expectation match, missing-pin, attempt, artifact, retirement and cancellation refusal vectors passed. The expectation came from the local oracle implementation, so independent CPU/sample approval and Host custody remain NotRun.
+
+#### FG05/06 SEM1/SEM2 current full runner refresh · existing ID `fg05-06-sem-current-7fc648c0-20261229-01` · Pass, local candidate behavior
+
+Core HEAD `7fc648c02ea5a2734fab697ee6d76716825d6609`; `SemanticBirAdmission.cs` SHA `A54724074F62EE13FFD1736FBCE691C371818C2A5CBC0A4CE76C72AB6805A490`; `StepMemoryBirProjection.cs` SHA `E427806FA59CC6B3F966209FA981D476BE2F4E7FBDF066C6576AFEA8D869FEA5`; CWINT06 DLL SHA `BD84A024616FBDD7162115EA64D9337E264A9077E622E86C16FCAC5D43C8605C`. Release no-restore build passed with 0 warnings and 0 errors. Existing `--fg05-06-sem-current` runner exited 0. Multi-root alias facts, isolated CWID025 receiver/memory, FG02 boundary mutation checks and SEM1/SEM2 current checks passed. Output explicitly remains local candidate behavior with no independent approval or receipt. Runtime BIR, Host custody, target qualification and independent oracle remain NotRun.
+
+#### FG04 per-path source syntax pins refresh · existing ID `fg04-source-syntax-pins-current-7fc648c0-20261229-01` · Pass, syntax evidence only
+
+Core HEAD `7fc648c02ea5a2734fab697ee6d76716825d6609`; `StepMemoryBirProjection.cs` SHA `E427806FA59CC6B3F966209FA981D476BE2F4E7FBDF066C6576AFEA8D869FEA5`; CWINT06 DLL SHA `BD84A024616FBDD7162115EA64D9337E264A9077E622E86C16FCAC5D43C8605C`. Release no-restore build passed with 0 warnings and 0 errors. Existing `--fg04-source-syntax-pins` runner exited 0. Per-path source syntax pins passed. This is syntax evidence only, without semantic consumer admission, runtime BIR, Host custody or qualification.

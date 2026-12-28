@@ -48,9 +48,11 @@ internal sealed class ProcessOpCallEdgeEvidence
             throw new InvalidDataException("FG-02 ProcessOp 0x32 call edge is ambiguous or unsupported.");
         CoreObjectIdentityAnalyzer.RequireProcessEdge(method, call);
         string path = site.SyntaxTree.FilePath.Replace('\\', '/');
-        if (string.IsNullOrWhiteSpace(path) || !pins.TryGetValue(path, out var pin) ||
+        if (string.IsNullOrWhiteSpace(path) || compilation.SyntaxTrees.Count(tree =>
+                string.Equals(tree.FilePath.Replace('\\', '/'), path, StringComparison.Ordinal)) != 1 ||
+            !pins.TryGetValue(path, out var pin) ||
             pin is not { Length: 64 } || !pin.All(Uri.IsHexDigit) || call.Syntax.Span.Length <= 0)
-            throw new InvalidDataException("FG-02 ProcessOp call edge source pin is missing or invalid.");
+            throw new InvalidDataException("FG-02 ProcessOp call edge source pin is missing, invalid or ambiguous.");
         return new(compilation, method, target, argument.Parameter, parameter, call, path,
             call.Syntax.SpanStart, call.Syntax.Span.Length, pin.ToLowerInvariant());
     }
