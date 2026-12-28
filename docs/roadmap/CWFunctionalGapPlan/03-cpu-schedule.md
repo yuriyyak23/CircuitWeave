@@ -276,3 +276,51 @@ Studio revision 34c61b82b0391f52883dd4a6af7d90b06a2b75b3 aligns source decoding 
 This analytical hop ran no tests, build or restore. Core build evidence remains unconfirmed under concurrent lock/edit state. The external versioned facade, codec closure and Host custody/pins/budget remain open.
 
 Next pool: P0-SEM1/SEM2-RETIREMENT-INTEGRATION.
+
+### FG-03 second-hop scheduler gate review · `fg03-step-scheduler-gates-20261229-28` · SourceReviewed / BuildConfirmed / Proposed
+
+Editor Codex `/root`. Core HEAD `044f639308f7739088d0f5381fd4d5601baa1a18`. Reviewed `C:\Users\Yuriy\Desktop\CircuitWeave-main\src\CircuitWeave.Frontend.Roslyn\Behavioral\PinnedStep.cs` and `C:\Users\Yuriy\Desktop\CircuitWeave-main\src\CircuitWeave.Frontend.Roslyn\Behavioral\PinnedStepSchedule.cs`. Admission and source digest gates fail closed before reader execution, ProcessOp evaluation, schedule certificate/calendar and retirement/candidate publication. Normal retirement retains `PC=0103`, `13T`, ordered effects, three reads, one write and immutable memory.
+
+No production files changed in this cycle. Supplied Core Release `--no-restore` evidence is `0 errors / 3075 warnings` on this HEAD; no new build was run. Remaining external input is the same-`AttemptId` accepted tuple for canonical BIR, boundary, source, effect-map and image pins, Host custody/lease/budget, Deployment codec closure and `TargetMemoryProfileV1`. Acceptance remains NotRun; WinUI and restore remain excluded. Nearest result is tuple verification followed by an uncontended consumer build.
+
+FG-05/06 addendum 42: current revision `17eb9964f97a3107f9c44ea5a0f1ed4a77e09397` and caller inputs recorded. Explicit envelope and all pre execution gates remain source verified. Proposed/Blocked, acceptance NotRun.
+
+FG-05 FU second-hop source provenance record `fg05-fu-source-provenance-20261229-25`: Count guard, four effect source SHA equality, exact source byte hashing and separate digest domains were reviewed. No production change was needed. Build evidence remains unconfirmed under concurrent lock/edit history. Next owners are Core Semantic/FG-04 for source pins, Host for custody and Target/Memory for `TargetMemoryProfileV1`. No TEST_TODO entry added. Proposed/Blocked.
+### FG-S01…S08 · source helper alignment · 2026-12-29
+
+Studio 34c61b82b0391f52883dd4a6af7d90b06a2b75b3 matches Core 044f639308f7739088d0f5381fd4d5601baa1a18 for source digest and decoding rules. HardwareBridge remains c603dabee94d6968bdd13f5d2a788d882c6e8bcf. The boundary stays parse-only and capability false. No tests, build or restore ran; WinUI remains excluded. External facade, codec closure and Host custody/pins/budget are open.
+
+Next pool: P0-SEM1/SEM2-RETIREMENT-INTEGRATION.
+
+### FG-03 second-hop retirement gate review · `fg03-step-retirement-gates-20261229-29` · SourceReviewed / BuildConfirmed / Proposed
+
+Editor Codex `/root`. Core HEAD `17eb9964f97a3107f9c44ea5a0f1ed4a77e09397`. Reviewed `C:\Users\Yuriy\Desktop\CircuitWeave-main\src\CircuitWeave.Frontend.Roslyn\Behavioral\PinnedStep.cs` and `C:\Users\Yuriy\Desktop\CircuitWeave-main\src\CircuitWeave.Frontend.Roslyn\Behavioral\PinnedStepSchedule.cs`. Optional admission and source digest gates fail closed before reader execution, ProcessOp evaluation, schedule certification and retirement publication. Normal retirement retains `PC=0103`, `13T`, ordered effects, three reads, one write and immutable memory.
+
+No production files changed in this cycle. Supplied Core Release `--no-restore` evidence is `0 errors / 3075 warnings` on this HEAD. Remaining external input is the same-`AttemptId` accepted tuple for canonical BIR, boundary, source, effect-map and image pins, Host custody/lease/budget, Deployment codec closure and `TargetMemoryProfileV1`. Acceptance remains NotRun, WinUI and restore remain excluded. Nearest result is tuple verification followed by an uncontended consumer build.
+### FG-S01…S08 · current source boundary review · 2026-12-29
+
+Core 17eb9964f97a3107f9c44ea5a0f1ed4a77e09397, Studio 34c61b82b0391f52883dd4a6af7d90b06a2b75b3 and HardwareBridge c603dabee94d6968bdd13f5d2a788d882c6e8bcf remain aligned for source digest and decoding policy. Studio stays parse-only with capability false. The external facade, codec closure and Host custody/pins/budget remain open. No tests, build or restore ran in this documentation hop.
+
+Next pool: P0-SEM1/SEM2-RETIREMENT-INTEGRATION.
+
+FG-05/06 addendum 43: pre execution refusal sequence and next caller inputs recorded at Core HEAD `17eb9964f97a3107f9c44ea5a0f1ed4a77e09397`. Acceptance remains NotRun and build evidence is not promoted without a build at this revision.
+
+FG-05 FU Count and digest review `fg05-fu-count-digest-review-20261229-26`: reviewed the four-operation Count guard, source provenance and independent canonical, boundary, image, source and effect-map domains. Preceding owner reports Core Release `--no-restore` with 0 errors and 0 warnings on HEAD `17eb9964f97a3107f9c44ea5a0f1ed4a77e09397`. This hop ran no build or tests and leaves status Proposed/Blocked. Next owners are Core Semantic/FG-04, Host, Deployment and Target/Memory.
+
+FG-AUD-29 scheduler stage proposal rechecked at Core HEAD `17eb9964f97a3107f9c44ea5a0f1ed4a77e09397`. Current public `EvaluateStepScheduleCandidate` still rebuilds/executes through its existing path and has no opaque stage-handle overload. Proposed future internal consumer takes `AdmittedStepStage` plus schedule timing/profile inputs, placed after local admission context checks and before interpreter/certificate. The stage must bind AttemptId, PC, A and image digest and carry admitted boundary, projection, identity evidence and retirement. FG-04 owns the type. Consumer is not implemented or ready until that type is delivered. Proposed/Blocked.
+
+FG-AUD-29 stage consumer implemented at Core HEAD `17eb9964f97a3107f9c44ea5a0f1ed4a77e09397`. `PinnedStepSchedule.cs` preserves the public legacy signature and adds an internal `AdmittedStepStage` overload. Both converge on `CreateScheduledStep` for schedule intent, serial candidate and calendar checks. Stage path checks expected AttemptId, PC, A and image SHA, then uses stage boundary, mapping, retirement and Step digest inputs without frontend recompilation or interpreter invocation. No production caller is present and no runtime result is claimed. Prior Core Release build reported 0 errors and 1085 warnings. Tests and restore were not run.
+
+Next open pool: FG-AUD-29/33 caller integration. Scheduling needs an internal caller to issue and consume the same stage in one attempt. Proposed/Blocked.
+
+FG-AUD-33 Step caller note, `PinnedStepAdmittedSchedule.cs`, Core HEAD `17eb9964f97a3107f9c44ea5a0f1ed4a77e09397`. The internal `EvaluateAdmittedStepSchedule` calls `AdmitStepStage(...)` and then `EvaluateStepScheduleCandidate(AdmittedStepStage, expectedAttemptId, expectedPC, expectedA, expectedImageSha256, ...)`. It pins one copied 65536-byte image and bounds normal interrupt/halt state. Source review confirms these call signatures and the fail-closed null-stage path. This file has no confirmed build result. Runtime and wiring to `HardwareCompiler.CompileAsync` or a Host caller are not established. Next input is a production CompilePipeline/Host call site with approved artifact bytes and pins, followed by allowed build/runtime evidence.
+
+FG-03 second-hop digest-domain reconciliation · `fg03-stage-source-digest-reconcile-20261229-30` · SourceReviewed / Proposed / Blocked
+
+Editor Codex `/root`. Core HEAD `17eb9964f97a3107f9c44ea5a0f1ed4a77e09397`. Rechecked the current working tree in `SemanticBirAdmission.cs`, `PinnedStepSchedule.cs` and `PinnedStepAdmittedSchedule.cs`. On the stage path, `AdmittedStepStage.Issue` compares `pins.SourceSha256` to `context.StepRawSourceSha256` (raw captured-byte pin); separately, `context.StepSourceDigest` is carried into `stage.StepSourceDigest` and passed to `CreateScheduledStep` for schedule intent. These domains are not required to equal. The internal stage consumer also checks expected AttemptId, PC, A and image SHA before common schedule/certificate/calendar construction.
+
+The public legacy overload remains unchanged and still checks `semanticPins.SourceSha256 == step.SourceDigest`; this is legacy behavior, not evidence that the new raw pin equals the resolved digest. No compatibility decision or authorized legacy change was supplied. Older notes in this file describing a raw-pin-to-resolved-digest comparison for the stage path are superseded by this scoped correction. No production code changed in this hop.
+
+Build evidence was not rerun: the scoped stage record reports the prior Release `--no-restore` build as 0 errors / 1085 warnings; the FG-04 record independently reports 0 errors / 0 warnings for its local slice. This documentation hop does not reconcile those reports into a new build claim or runtime/integration evidence. Tests and restore were not run; WinUI remains excluded.
+
+Next open pool: FG-AUD-29/33 caller integration. Owner: Scheduling for a production caller that issues and consumes this stage; FG-04/Core Semantic for the admitted tuple and digest contract; Host for same-attempt custody/lease/budget. Missing input: approved same-attempt raw capture and resolved Step digest inputs with live caller custody, followed by one uncontended consumer build. Nearest verifiable result: a caller review proving the same stage and expected AttemptId/PC/A/image reach the internal consumer before candidate publication.

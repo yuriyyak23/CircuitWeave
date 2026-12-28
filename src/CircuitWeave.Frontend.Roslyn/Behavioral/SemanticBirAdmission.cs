@@ -9,12 +9,85 @@ public sealed record SemanticBirAdmissionResult(bool Accepted, string? RefusalCo
     string? RefusalReason, ProcessOpReaderSuccess? ReaderSuccess,
     StepMemoryBirProjection? Projection)
 {
+    internal CoreIdentityAdmission? Identity { get; init; }
+
     public static SemanticBirAdmissionResult Refuse(string code, string reason) =>
         new(false, code, reason, null, null);
 }
 
 public sealed partial class BoundedRoslynHardwareFrontend
 {
+    internal sealed class AdmittedStepStage
+    {
+        internal Guid AttemptId { get; }
+        internal ushort ProgramCounter { get; }
+        internal byte Accumulator { get; }
+        internal CoreIdentityAdmission Identity { get; }
+        internal BehavioralFunctionBoundary Boundary { get; }
+        internal StepMemoryBirProjection Projection { get; }
+        internal Cpu8080P0SharedAddressMapping Mapping { get; }
+        internal StepRetirement Retirement { get; }
+        internal string CanonicalBirSha256 { get; }
+        internal string SourceSha256 { get; }
+        internal string ImageSha256 => Projection.ImageSha256;
+        internal string ExactSymbol => Boundary.ExactSymbol;
+        internal string StepExactSymbol { get; }
+        internal string StepSymbolDigest { get; }
+        internal string StepSourceDigest { get; }
+
+        private AdmittedStepStage(Guid attemptId, ushort pc, byte accumulator, CoreIdentityAdmission identity,
+            BehavioralFunctionBoundary boundary, StepMemoryBirProjection projection,
+            Cpu8080P0SharedAddressMapping mapping, StepRetirement retirement, string canonicalSha, string sourceSha,
+            string stepExactSymbol, string stepSymbolDigest, string stepSourceDigest)
+        {
+            AttemptId = attemptId; ProgramCounter = pc; Accumulator = accumulator; Identity = identity;
+            Boundary = boundary; Projection = projection; Mapping = mapping; Retirement = retirement;
+            CanonicalBirSha256 = canonicalSha; SourceSha256 = sourceSha;
+            StepExactSymbol = stepExactSymbol; StepSymbolDigest = stepSymbolDigest; StepSourceDigest = stepSourceDigest;
+        }
+        internal static SemanticBirAdmissionResult Issue(BoundedRoslynHardwareFrontend frontend, Guid attemptId, HardwareBindingSource stepSource,
+        HardwareBindingSource processOpSource, HardwareBindingSource staSource, ushort programCounter,
+        byte accumulator, ReadOnlyMemory<byte> memory, ReadOnlyMemory<byte> canonicalBirBytes,
+        ReadOnlyMemory<byte> sourceBytes, ReadOnlyMemory<byte> effectMapBytes, StepMemorySemanticReaderPins pins,
+        out AdmittedStepStage? stage, CancellationToken token = default)
+    {
+        stage = null;
+        if (attemptId == Guid.Empty)
+            return SemanticBirAdmissionResult.Refuse("FG04-ADMISSION-ATTEMPT", "The attempt identity is empty.");
+        try
+        {
+            if (memory.Length != 65_536)
+                return SemanticBirAdmissionResult.Refuse("FG04-ADMISSION-IMAGE", "The admitted image shape is invalid.");
+            byte[] image = memory.ToArray();
+            var context = frontend.BuildIdentityBoundStepMemoryContext(stepSource, processOpSource, staSource, programCounter, image, token);
+            if (!string.Equals(pins.SourceSha256, context.StepRawSourceSha256, StringComparison.Ordinal))
+                return SemanticBirAdmissionResult.Refuse("FG04-ADMISSION-STEP-SOURCE", "Step captured source digest differs from the raw source pin.");
+            var result = frontend.AdmitSemanticBirCore(processOpSource, staSource, programCounter, accumulator, image,
+                canonicalBirBytes, sourceBytes, effectMapBytes, context.Boundary, context.Projection, pins,
+                out var accepted, token);
+            if (accepted is not null)
+                stage = new AdmittedStepStage(attemptId, programCounter, accumulator, context.Identity,
+                    accepted.Boundary, accepted.Projection, accepted.Mapping, accepted.Retirement,
+                    accepted.CanonicalSha, accepted.SourceSha, context.StepExactSymbol,
+                    context.StepSymbolDigest, context.StepSourceDigest);
+            return result with { Identity = stage is null ? null : context.Identity };
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception exception) when (exception is InvalidDataException or ArgumentException or InvalidOperationException or OverflowException or KeyNotFoundException)
+        { return SemanticBirAdmissionResult.Refuse("FG04-ADMISSION-IDENTITY", "The identity-bound Step memory context was refused."); }
+        }
+    }
+
+    internal SemanticBirAdmissionResult AdmitStepStage(Guid attemptId, HardwareBindingSource stepSource,
+        HardwareBindingSource processOpSource, HardwareBindingSource staSource, ushort programCounter,
+        byte accumulator, ReadOnlyMemory<byte> memory, ReadOnlyMemory<byte> canonicalBirBytes,
+        ReadOnlyMemory<byte> sourceBytes, ReadOnlyMemory<byte> effectMapBytes, StepMemorySemanticReaderPins pins,
+        out AdmittedStepStage? stage, CancellationToken token = default)
+        => AdmittedStepStage.Issue(this, attemptId, stepSource, processOpSource, staSource, programCounter,
+            accumulator, memory, canonicalBirBytes, sourceBytes, effectMapBytes, pins, out stage, token);
+
+    private sealed record AcceptedCore(BehavioralFunctionBoundary Boundary, StepMemoryBirProjection Projection,
+        Cpu8080P0SharedAddressMapping Mapping, StepRetirement Retirement, string CanonicalSha, string SourceSha);
     /// <summary>
     /// Builds the identity-bound boundary through the existing Step/ProcessOp/STA
     /// admission path, then joins the approved artifact tuple through the reader.
@@ -31,9 +104,10 @@ public sealed partial class BoundedRoslynHardwareFrontend
             token.ThrowIfCancellationRequested();
             IdentityBoundStepMemoryContext context = BuildIdentityBoundStepMemoryContext(
                 stepSource, processOpSource, staSource, programCounter, memory, token);
-            return AdmitSemanticBir(processOpSource, staSource, programCounter, accumulator,
+            SemanticBirAdmissionResult result = AdmitSemanticBir(processOpSource, staSource, programCounter, accumulator,
                 memory, canonicalBirBytes, sourceBytes, effectMapBytes, context.Boundary,
                 context.Projection, pins, token);
+            return result with { Identity = result.Accepted ? context.Identity : null };
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception exception) when (exception is InvalidDataException or ArgumentException
@@ -56,7 +130,18 @@ public sealed partial class BoundedRoslynHardwareFrontend
         ReadOnlyMemory<byte> effectMapBytes, BehavioralFunctionBoundary boundary,
         StepMemoryBirProjection projection, StepMemorySemanticReaderPins pins,
         CancellationToken token = default)
+        => AdmitSemanticBirCore(processOpSource, staSource, programCounter, accumulator, memory, canonicalBirBytes,
+            sourceBytes, effectMapBytes, boundary, projection, pins, out _, token);
+
+    private SemanticBirAdmissionResult AdmitSemanticBirCore(
+        HardwareBindingSource processOpSource, HardwareBindingSource staSource,
+        ushort programCounter, byte accumulator, ReadOnlyMemory<byte> memory,
+        ReadOnlyMemory<byte> canonicalBirBytes, ReadOnlyMemory<byte> sourceBytes,
+        ReadOnlyMemory<byte> effectMapBytes, BehavioralFunctionBoundary boundary,
+        StepMemoryBirProjection projection, StepMemorySemanticReaderPins pins,
+        out AcceptedCore? accepted, CancellationToken token)
     {
+        accepted = null;
         try
         {
             token.ThrowIfCancellationRequested();
@@ -88,26 +173,57 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 return SemanticBirAdmissionResult.Refuse(
                     "FG04-ADMISSION-BYTES", "Approved artifact bytes do not match the reader pins.");
 
-            string canonicalSha = Convert.ToHexStringLower(SHA256.HashData(canonicalBirBytes.Span));
+            if (canonicalBirBytes.Length > 16 * 1024 * 1024)
+                return SemanticBirAdmissionResult.Refuse("FG04-ADMISSION-BYTES", "The canonical boundary exceeds the codec limit.");
+            byte[] canonicalSnapshot = canonicalBirBytes.ToArray();
+            byte[] effectMapSnapshot = effectMapBytes.ToArray();
+            if (!effectMapSnapshot.AsSpan().SequenceEqual(pins.EffectMapBytes.Span))
+                return SemanticBirAdmissionResult.Refuse("FG04-ADMISSION-BYTES", "Effect map bytes differ from the reader pins.");
+            pins = pins with { EffectMapBytes = effectMapSnapshot };
+            string canonicalSha = Convert.ToHexStringLower(SHA256.HashData(canonicalSnapshot));
             string sourceSha = Convert.ToHexStringLower(SHA256.HashData(sourceBytes.Span));
-            string effectMapSha = Convert.ToHexStringLower(SHA256.HashData(effectMapBytes.Span));
+            string effectMapSha = Convert.ToHexStringLower(SHA256.HashData(effectMapSnapshot));
             if (!string.Equals(canonicalSha, pins.CanonicalBirSha256, StringComparison.Ordinal) ||
                 !string.Equals(sourceSha, pins.SourceSha256, StringComparison.Ordinal) ||
                 !string.Equals(effectMapSha, pins.EffectMapSha256, StringComparison.Ordinal))
                 return SemanticBirAdmissionResult.Refuse(
                     "FG04-ADMISSION-DIGEST", "Approved artifact bytes do not match their digest pins.");
 
-            if (!TryProduceProcessOpReaderResult(processOpSource, staSource, programCounter, accumulator,
-                    memory, canonicalBirBytes, canonicalSha, out ProcessOpReaderSuccess? success,
+            BehavioralFunctionBoundary admittedBoundary;
+            try
+            {
+                admittedBoundary = MemoryBoundaryCheckpointCodec.Decode(canonicalSnapshot, token,
+                    boundary.ExactSymbol, boundary.SemanticTextSha256);
+                if (!canonicalSnapshot.AsSpan().SequenceEqual(MemoryBoundaryCheckpointCodec.Encode(boundary, token)))
+                    return SemanticBirAdmissionResult.Refuse("FG04-ADMISSION-BOUNDARY", "The canonical boundary differs from the identity-bound context.");
+            }
+            catch (InvalidDataException)
+            {
+                return SemanticBirAdmissionResult.Refuse("FG04-ADMISSION-BOUNDARY", "The canonical boundary was refused.");
+            }
+
+            var mapping = MapSharedAddress(admittedBoundary, token);
+            if (!string.Equals(mapping.BirSha256, pins.BoundarySha256, StringComparison.Ordinal))
+                return SemanticBirAdmissionResult.Refuse("FG04-ADMISSION-BOUNDARY", "The boundary digest differs from its pin.");
+            StepMemoryBirProjection admittedProjection = ProjectStepMemoryBir(admittedBoundary,
+                projection.SourceRegionId, programCounter, memory);
+            if (!StepEffectMapDraftJoin.Matches(effectMapSnapshot, admittedProjection, mapping.BirSha256, token))
+                return SemanticBirAdmissionResult.Refuse("FG04-ADMISSION-EFFECT-MAP", "The effect map differs from the admitted boundary.");
+
+            if (!TryProducePreparedProcessOpReaderResult(admittedBoundary, programCounter, accumulator,
+                    memory, canonicalSnapshot, canonicalSha, out ProcessOpReaderSuccess? success,
                     out ProcessOpReaderRefusal? refusal, token) || success is null)
                 return SemanticBirAdmissionResult.Refuse("FG04-ADMISSION-PRODUCER",
                     "The typed ProcessOp producer refused the approved artifacts.");
 
             StepMemorySemanticReaderResult reader = ReadSemanticStepMemory(
-                success, boundary, projection, pins, token);
+                success, admittedBoundary, admittedProjection, pins, token);
             if (!reader.Accepted || reader.Projection is null)
                 return SemanticBirAdmissionResult.Refuse(reader.RefusalCode ?? "FG04-ADMISSION-READER",
                     reader.RefusalReason ?? "The semantic reader refused the approved artifacts.");
+            accepted = new(admittedBoundary, reader.Projection, mapping,
+                new StepRetirement(success.NextPc, success.Cycles, success.NextMemory, success.Reads, success.Write, reader.Projection),
+                canonicalSha, sourceSha);
             return new(true, null, null, success, reader.Projection);
         }
         catch (OperationCanceledException) { throw; }

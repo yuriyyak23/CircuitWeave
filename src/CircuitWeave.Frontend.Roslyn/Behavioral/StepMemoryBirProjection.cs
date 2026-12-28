@@ -31,7 +31,7 @@ public sealed record StepMemorySemanticReaderResult(bool Accepted, string? Refus
 
 internal sealed record IdentityBoundStepMemoryContext(
     BehavioralFunctionBoundary Boundary, StepMemoryBirProjection Projection,
-    CoreIdentityAdmission Identity);
+    CoreIdentityAdmission Identity, string StepExactSymbol, string StepSymbolDigest, string StepSourceDigest, string StepRawSourceSha256);
 
 public sealed partial class BoundedRoslynHardwareFrontend
 {
@@ -74,8 +74,13 @@ public sealed partial class BoundedRoslynHardwareFrontend
         Compilation compilation = owner.Compilation;
         IMethodSymbol process = Resolve(processOpSource);
         IMethodSymbol sta = Resolve(staSource);
-        StepSourceBinding.Bind(compilation, Resolve(stepSource), process, sta, token);
+        var step = resolver.ResolveWithEvidence(compilation, stepSource);
+        string stepSymbol = step.Method.GetDocumentationCommentId()
+            ?? throw new InvalidDataException("Step exact symbol is unavailable.");
+        StepSourceBinding.Bind(compilation, step.Method, process, sta, token);
         var pins = inputs.SourcePins();
+        if (!pins.TryGetValue(stepSource.Path.Replace('\\', '/'), out string? stepRawSha))
+            throw new InvalidDataException("Step captured source pin is absent.");
         var staBinding = StaSourceBinding.Bind(compilation, sta, pins, token);
         var declaration = (MethodDeclarationSyntax)process.DeclaringSyntaxReferences.Single().GetSyntax(token);
         var dispatch = compilation.GetSemanticModel(declaration.SyntaxTree)
@@ -109,7 +114,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
 
         var origin = new BehavioralMemoryOrigin(path, fetch.Syntax.SpanStart, fetch.Syntax.Span.Length, pin);
         boundary = ComposeProcessOp(boundary, process, origin);
-        return new(boundary, ProjectStepMemoryBir(boundary, sourceRegion, programCounter, image), staBinding.Identity);
+        return new(boundary, ProjectStepMemoryBir(boundary, sourceRegion, programCounter, image), staBinding.Identity,
+            stepSymbol, step.SymbolDigest, step.SourceDigest, stepRawSha);
     }
 
     // The caller must pass the same admitted boundary to the interpreter and this reader.

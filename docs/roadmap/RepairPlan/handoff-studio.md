@@ -4083,3 +4083,17 @@ Editor /root. Current revisions are Core 044f639308f7739088d0f5381fd4d5601baa1a1
 Reviewed files: StudioCoreSourceTextDraft.cs, StudioCoreEffectMapDraftReadResult.cs, Core SemanticBirAdmission.cs and CircuitWeave.Studio.Integration.csproj. Core admission remains internal; Studio has no direct Core or WinUI reference. No tests, build or restore ran in this documentation hop. Core build evidence remains subject to concurrent edits and lock contention, so BuildConfirmed is not assigned. Missing inputs remain the public versioned facade, Deployment codec closure and Host same-attempt custody/pins/budget.
 
 Next pool: P0-SEM1/SEM2-RETIREMENT-INTEGRATION.
+### FG-S01…S08 · source helper alignment review · SourceReviewed / Proposed / Blocked
+
+Editor /root. Revisions: Core 044f639308f7739088d0f5381fd4d5601baa1a18, Studio 34c61b82b0391f52883dd4a6af7d90b06a2b75b3, HardwareBridge c603dabee94d6968bdd13f5d2a788d882c6e8bcf. StudioCoreSourceTextDraft aligns with Core raw-byte source policy: lowercase SHA pins, non-empty SourceText, one initial BOM removal, strict UTF-8, ordinal text equality and UTF-16 span checks. Parse-only and CapabilityAvailable=false remain. Core SemanticBirAdmission remains internal; Studio has no direct Core or WinUI reference.
+
+No tests, build or restore ran in this analytical hop. Core build evidence is recorded separately and is not promoted here to BuildConfirmed. Missing inputs remain the public versioned facade, Deployment codec closure and Host same-attempt custody/pins/budget.
+
+Next pool: P0-SEM1/SEM2-RETIREMENT-INTEGRATION.
+### FG-S01…S08 · current source boundary review · SourceReviewed / Proposed / Blocked
+
+Editor /root. Current revisions are Core 17eb9964f97a3107f9c44ea5a0f1ed4a77e09397, Studio 34c61b82b0391f52883dd4a6af7d90b06a2b75b3 and HardwareBridge c603dabee94d6968bdd13f5d2a788d882c6e8bcf. StudioCoreSourceTextDraft matches Core raw source admission rules for exact bytes, lowercase SHA pins, one initial BOM removal, strict UTF-8, ordinal text equality and UTF-16 spans. Parse-only behavior and CapabilityAvailable=false remain. SemanticBirAdmission is internal and Studio has no direct Core or WinUI reference.
+
+No production mismatch was found and no source file changed in this review. Tests, build and restore were not run. Build evidence remains recorded by the owning Core work and is not promoted here. Missing inputs remain the public versioned Core facade, Deployment codec closure and Host same-attempt custody/pins/budget.
+
+Next pool: P0-SEM1/SEM2-RETIREMENT-INTEGRATION.

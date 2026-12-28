@@ -136,6 +136,41 @@ public sealed partial class BoundedRoslynHardwareFrontend
         if (execution.Cycles != StepStaScheduleV1.ExpectedRetirementCycle)
             throw new InvalidDataException("The executed BIR must retire the STA instruction.");
 
+        var retirement = new StepRetirement(execution.NextPc, execution.Cycles, execution.NextMemory,
+            execution.Reads, execution.Write, effects);
+        return CreateScheduledStep(attemptId, programCounter, accumulator, boundary, mapping, retirement,
+            step.Method.GetDocumentationCommentId()!, step.SymbolDigest, step.SourceDigest, memoryTiming,
+            issueIntervalCycles, maximumWaitCycles, clockDomain, periodPicoseconds, memoryDelayPicoseconds,
+            address, nextPc, units, token);
+    }
+
+    internal ScheduledStepCandidate EvaluateStepScheduleCandidate(AdmittedStepStage stage,
+        Guid expectedAttemptId, ushort expectedProgramCounter, byte expectedAccumulator, string expectedImageSha256,
+        ScheduleMemoryPortConstraint memoryTiming, int issueIntervalCycles, int maximumWaitCycles,
+        string clockDomain, long periodPicoseconds, long memoryDelayPicoseconds,
+        ScheduleOperationProfile address, ScheduleOperationProfile nextPc,
+        ImmutableArray<ScheduleResourceCapacity> units, CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(stage);
+        token.ThrowIfCancellationRequested();
+        if (expectedAttemptId == Guid.Empty || stage.AttemptId != expectedAttemptId ||
+            stage.ProgramCounter != expectedProgramCounter || stage.Accumulator != expectedAccumulator ||
+            string.IsNullOrEmpty(expectedImageSha256) ||
+            !string.Equals(stage.ImageSha256, expectedImageSha256, StringComparison.Ordinal))
+            throw new InvalidDataException("The admitted stage differs from the expected attempt inputs.");
+        return CreateScheduledStep(stage.AttemptId, stage.ProgramCounter, stage.Accumulator,
+            stage.Boundary, stage.Mapping, stage.Retirement, stage.StepExactSymbol, stage.StepSymbolDigest,
+            stage.StepSourceDigest, memoryTiming, issueIntervalCycles, maximumWaitCycles, clockDomain,
+            periodPicoseconds, memoryDelayPicoseconds, address, nextPc, units, token);
+    }
+
+    private static ScheduledStepCandidate CreateScheduledStep(Guid attemptId, ushort programCounter, byte accumulator,
+        BehavioralFunctionBoundary boundary, Cpu8080P0SharedAddressMapping mapping, StepRetirement retirement,
+        string exactSymbol, string symbolDigest, string sourceDigest, ScheduleMemoryPortConstraint memoryTiming,
+        int issueIntervalCycles, int maximumWaitCycles, string clockDomain, long periodPicoseconds,
+        long memoryDelayPicoseconds, ScheduleOperationProfile address, ScheduleOperationProfile nextPc,
+        ImmutableArray<ScheduleResourceCapacity> units, CancellationToken token)
+    {
         byte[] bir = MemoryBoundaryCheckpointCodec.Encode(boundary, token);
         string birSha = Convert.ToHexStringLower(SHA256.HashData(bir));
         if (!string.Equals(birSha, mapping.BirSha256, StringComparison.Ordinal))
@@ -148,11 +183,11 @@ public sealed partial class BoundedRoslynHardwareFrontend
         using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         digest.AppendData("cw.step-schedule-attempt/v2"u8);
         digest.AppendData(attemptInputs);
-        digest.AppendData(Convert.FromHexString(step.SourceDigest));
+        digest.AppendData(Convert.FromHexString(sourceDigest));
         digest.AppendData(bir);
         digest.AppendData(SHA256.HashData(mappingBytes));
-        var intent = new ScheduleBirIntent(step.Method.GetDocumentationCommentId()!, step.SymbolDigest,
-            birSha, Convert.ToHexStringLower(digest.GetHashAndReset()));
+        var intent = new ScheduleBirIntent(exactSymbol, symbolDigest, birSha,
+            Convert.ToHexStringLower(digest.GetHashAndReset()));
         var schedule = StepStaScheduleV1.CreateSerial(intent, memoryTiming, issueIntervalCycles, maximumWaitCycles,
             clockDomain, periodPicoseconds, memoryDelayPicoseconds, address, nextPc, units);
         ScheduleCertificateCheck calendarCheck = schedule.CheckMemoryCalendar(intent, memoryTiming,
@@ -160,7 +195,6 @@ public sealed partial class BoundedRoslynHardwareFrontend
         if (!calendarCheck.Feasible)
             throw new InvalidDataException(calendarCheck.Refusal ?? "The serial memory calendar was refused.");
         token.ThrowIfCancellationRequested();
-        return new(attemptId, new(execution.NextPc, execution.Cycles, execution.NextMemory, execution.Reads,
-            execution.Write, effects), schedule);
+        return new(attemptId, retirement, schedule);
     }
 }

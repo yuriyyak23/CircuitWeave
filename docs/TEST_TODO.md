@@ -2973,6 +2973,7 @@ ID `studio-f27-st03-a3-root-source-rtl-20261227-01`, Studio HEAD `76ffca4459ac41
 | FG-01/02 · refusals | Core Roslyn, тот же вход с неразрешимым alias, readonly struct и мутирующим методом, virtual target, вложенным результатом в арифметике, расширяющим преобразованием либо записью прямо в поле. | Нет принятого перехода. Для неподдерживаемого назначения результата проверить HWI0304 с symbol и позицией вызова, для readonly receiver исключить запись в исходное хранилище. | NotRun |
 | FG-03 | Core CFG, вложенные runtime loops, выходы, switch, reset/stall, граница watchdog | Phi по фактическому ребру, состояние удерживается при stall, завершение выдаётся один раз; timeout виден на согласованном такте. | NotRun |
 | FG-04 | Core Memory SSA, общие/раздельные views, overlap copy, 16-битный адрес и wait states | Сверить адреса 0 и 65535, wrap по семантике CPU, read-after-write, число и порядок транзакций, write mask, отсутствие повторной записи на stall. Незаданный layout или collision policy получает отказ. | NotRun |
+| FG-AUD-27/28/29/33 · identity-bound admission | Core Semantic/FG-04, один decoded BIR и один same-attempt tuple: canonical BIR bytes, boundary, source/effect-map bytes, image, lowercase SHA pins и identity `(PC, A, AttemptId)`. Повторить с корректным SHA постороннего payload, несовпадающим effect-map occurrence и stale PC/A/AttemptId. | Один и тот же decoded BIR должен быть связан с pinned canonical bytes и effect-map occurrence; правильный digest посторонних bytes не принимается как canonical pin. Любое occurrence или identity расхождение даёт deterministic refusal до scheduler/execution и не публикует projection/identity proof. | NotRun |
 | FG-02/04 · ReadImmediate | Core Semantic/Memory и CPU owner, исходные Registers.ReadImmediate и Memory.ReadAddress, PC=0100h, байты 10h и 20h. Повторить с PC=FFFEh. | По одному чтению младшего и старшего байтов из той же памяти по 0101h и 0102h, при переносе по FFFFh и 0000h. При тех же байтах результат 2010h, без записи или изменения PC. | NotRun |
 | FG-02/04 · TryEvaluateReadImmediate | Core Roslyn, изменить порядок аргументов GetValue, индекс второго чтения, pin исходника или длину образа. Отдельно подать другие байты при PC=FFFFh. | Неподдерживаемые входы дают отказ и пустую трассу. При корректном образе прочитать 0000h и 0001h, сравнить результат с независимой моделью. Обычный RAM-профиль сохраняет лимит 4096. | NotRun |
 | FG-02/04 · TryEvaluateSta | Core Semantic и CPU owner, исходный Ops.STA, PC=0100h, A=5Ah, память 0101h/0102h содержит 10h/20h. Сравнить с C# без выборки opcode. | Два чтения версии 0, одна запись 5Ah по 2010h в версии 1, PC=0103h, 13 T-states. Остальная память и входной снимок неизменны. | NotRun |
@@ -3854,3 +3855,25 @@ FG-04 pin-gate review g04-pin-gate-review-20261229-20 · NotRun. Recheck separa
 - FG-S01 source policy reconciliation fg-s01-source-policy-20261229-03 — NotRun. Recheck lowercase digest, non-empty source text, BOM handling and UTF-16 spans against the owner-approved Core facade. Owner: Core Semantic/FG-04 with Studio Integration. Required input: public versioned facade and Host custody/pins.
 
 - FG-04/HB fg04-host-source-observation-target-recheck-20261229-17 — NotRun. Recheck real HB transfer trace versus synthetic L=0/1/multi model; require owner-approved TargetMemoryProfileV1 (descriptor, latency, ready/valid, reset/cancel, drain/flush, receipt, epoch/races) and Host AttemptId-bound source observation/custody tuple. Owner: Target/Memory and Host/Deployment with Core Semantic/FG-04. No tests run in this functional pass.
+
+- $id · NotRun. Verify canonical byte hashing, expected digest refusal and separate BoundaryIdentity after mapping correction. Owner: ProcessOp/Scheduler integration. Required input: mapping owner result and same-attempt accepted admission tuple with canonical/source/effect-map pins.
+
+- [NotRun] FG-03 scheduler gates review g03-step-scheduler-gates-20261229-28: verify source/admission refusal order, PC=0103/13T retirement and same-AttemptId tuple.
+
+- `fg01-proof-carrying-identity-20261229-07` — NotRun. Verify source-aware single-BIR ordering and `CoreIdentityAdmission` propagation through `StaSourceBinding.Bind` and `IdentityBoundStepMemoryContext`, with CWID026 before CWID022 and projection. Owner: Core Semantic/FG-04 with Host pins/custody and CPU/sample oracle. Build evidence: Core Release `--no-restore`, 0 errors, 3075 warnings.
+
+- FG-04/HB fg04-target-profile-ram-preflight-recheck-20261229-18 — NotRun. Review structural RAM preflight against required TargetMemoryProfileV1 and Host source observation fields. Owner: Target/Memory and Host/Deployment with Core Semantic/FG-04. No test execution in this pass.
+- FG-S01 source helper alignment fg-s01-source-helper-20261229-04 — NotRun. Recheck source digest, BOM, strict UTF-8 and span semantics after the owner-approved public Core facade is available. Owner: Core Semantic/FG-04 with Studio Integration. Required input: public facade and Host custody/pins.
+
+FG-04 admission budget review g04-admission-budget-review-20261229-21 · NotRun. Recheck pin, source/effect-map size, image and independent digest refusal paths at Core HEAD 17eb9964f97a3107f9c44ea5a0f1ed4a77e09397. No test execution in this functional pass.
+
+- $id · NotRun. Verify bounded refusal and exact canonical SHA publication after mapping correction. Owner: ProcessOp/Scheduler integration. Required input: accepted same-attempt admission tuple with canonical/source/effect-map pins.
+
+- [NotRun] FG-03 retirement gate review g03-step-retirement-gates-20261229-29: verify PC=0103/13T, ordered effects and same-AttemptId admission tuple.
+
+- g01-proof-carrying-identity-20261229-08 — NotRun. Verify CWID026/CWID022 ordering and CoreIdentityAdmission propagation through StaSourceBinding.Bind and IdentityBoundStepMemoryContext. Owner Core Semantic/FG-04 with Host pins/custody and CPU/sample oracle. Core build evidence 0 errors, 3075 warnings.
+- FG-S01 current source boundary review fg-s01-source-boundary-20261229-05 — NotRun. Recheck source policy through the owner-approved public Core facade with Host custody and pins. Owner: Core Semantic/FG-04 with Studio Integration.
+
+- FG-04/HB fg04-target-memory-host-artifact-recheck-20261229-19 — NotRun. Recheck TargetMemoryProfileV1 and AttemptId-bound Host custody/source observation inputs. Owner: Target/Memory and Host/Deployment with Core Semantic/FG-04.
+
+FG-04 canonical size contract review g04-canonical-size-contract-20261229-22 · NotRun. Recheck canonical BIR nonempty and SHA admission at Core HEAD 17eb9964f97a3107f9c44ea5a0f1ed4a77e09397. Any byte limit requires schema-owner approval.

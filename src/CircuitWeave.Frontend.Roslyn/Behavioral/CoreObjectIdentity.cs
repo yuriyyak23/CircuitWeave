@@ -142,6 +142,11 @@ internal static class CoreObjectIdentityAnalyzer
         var a = facts.Storage.SingleOrDefault(item => item.FieldPath == accumulator.Field.Name);
         var counter = facts.Storage.SingleOrDefault(item => item.FieldPath == pc.Field.Name);
         RequireSingleRootIdentityJoin(facts, memory, receiver, a, counter, accumulator, pc, readMemory, writeMemory);
+        var cpus = facts.Objects.Where(item => item.Kind == CoreObjectKind.Cpu &&
+            item.Provenance == $"parameter:{method.Parameters[1].Ordinal}:{method.Parameters[1].Name}" &&
+            receiver is not null && receiver.Provenance == $"{item.Id}.Registers").ToArray();
+        if (cpus.Length != 1 || facts.Objects.Count(item => item.Kind == CoreObjectKind.Cpu) != 1)
+            throw new InvalidDataException($"CWID026 at {pc.Syntax.Span}: unresolved single-root identity join.");
         if (memory is null || receiver is null || a is null || counter is null ||
             !UsesPinnedRegisters(accumulator) || !UsesPinnedRegisters(pc) ||
             writeMemory is not IParameterReferenceOperation target ||
@@ -160,7 +165,7 @@ internal static class CoreObjectIdentityAnalyzer
             SymbolEqualityComparer.Default.Equals(property.Property, registers) &&
             SymbolEqualityComparer.Default.Equals(cpu.Parameter, method.Parameters[1]);
 
-        return new CoreIdentityAdmission(facts, method.ContainingType.GetDocumentationCommentId() ?? method.ContainingType.Name,
+        return new CoreIdentityAdmission(facts, cpus[0].Id,
             receiver.Id, memory.Id, a.Id, counter.Id, pc.Syntax.SpanStart, pc.Syntax.Span.Length);
     }
 

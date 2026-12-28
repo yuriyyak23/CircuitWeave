@@ -63,6 +63,52 @@ public sealed partial class BoundedRoslynHardwareFrontend
             return false;
         }
 
+        return CreateProcessOpReaderResult(programCounter, memory, canonicalBirBytes,
+            expectedCanonicalBirSha256, nextPc, cycles, nextMemory, reads, write, out success, out refusal);
+    }
+
+    internal static bool TryProducePreparedProcessOpReaderResult(
+        BehavioralFunctionBoundary boundary, ushort programCounter, byte accumulator,
+        ReadOnlyMemory<byte> memory, ReadOnlyMemory<byte> canonicalBirBytes,
+        string? expectedCanonicalBirSha256, out ProcessOpReaderSuccess? success,
+        out ProcessOpReaderRefusal? refusal, CancellationToken token = default)
+    {
+        success = null;
+        refusal = null;
+        token.ThrowIfCancellationRequested();
+        if (canonicalBirBytes.IsEmpty)
+        {
+            refusal = new ProcessOpReaderRefusal("ProcessOp reader requires approved canonical BIR bytes.");
+            return false;
+        }
+        try
+        {
+            ArgumentNullException.ThrowIfNull(boundary);
+            if (memory.Length != 65_536 || boundary.MemoryTargets.Count != 1 ||
+                !boundary.MemoryTargets.Single().InitialElements.SequenceEqual(memory.ToArray().Select(value => (ulong)value)))
+                throw new InvalidDataException("ProcessOp boundary image differs from the supplied image.");
+            var result = BehavioralStateSnapshotTransitionInterpreter.EvaluateProcessOp(boundary, programCounter, accumulator);
+            token.ThrowIfCancellationRequested();
+            return CreateProcessOpReaderResult(programCounter, memory, canonicalBirBytes,
+                expectedCanonicalBirSha256, result.NextPc, result.Cycles, result.NextMemory,
+                result.Reads, result.Write, out success, out refusal);
+        }
+        catch (Exception error) when (error is InvalidDataException or ArgumentException
+            or InvalidOperationException or OverflowException or KeyNotFoundException)
+        {
+            refusal = new ProcessOpReaderRefusal("FG-06 ProcessOp: " + error.Message);
+            return false;
+        }
+    }
+
+    private static bool CreateProcessOpReaderResult(ushort programCounter, ReadOnlyMemory<byte> memory,
+        ReadOnlyMemory<byte> canonicalBirBytes, string? expectedCanonicalBirSha256,
+        ushort nextPc, int cycles, ImmutableArray<byte> nextMemory,
+        ImmutableArray<(ushort Address, byte Value)> reads, (ushort Address, byte Value)? write,
+        out ProcessOpReaderSuccess? success, out ProcessOpReaderRefusal? refusal)
+    {
+        success = null;
+        refusal = null;
         if (write is not { } store || reads.Length != 3 || nextMemory.Length != 65_536)
         {
             refusal = new ProcessOpReaderRefusal("ProcessOp reader envelope is incomplete.");
