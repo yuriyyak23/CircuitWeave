@@ -3845,3 +3845,12 @@ FG-04/HB fg04-target-profile-final-recheck-20261229-16 · NotRun. Current source
 
 FG-04 pin-gate review g04-pin-gate-review-20261229-20 · NotRun. Recheck separate SHA pin, image, source/effect-map byte and boundary mapping refusals against Core HEAD dfbeb2e783fdfe3780fd845c8cc6a7b689e9995a. No test execution in this functional pass.
 - FG-S01 boundary reconciliation fg-s01-boundary-reconcile-20261229-02 — NotRun. Recheck Studio parse-only refusal against the first owner-approved public Core facade, preserving separate canonical, boundary and source digest domains. Owner: Core Semantic/FG-04 with Studio Integration. Required input: versioned facade, Deployment codec closure and Host same-attempt custody/pins.
+
+- $id · NotRun. Verify source digest consistency and pre-execution refusal after mapping correction. Owner: mapping owner, then ProcessOp/Scheduler integration. Required input: corrected mapping source and one same-attempt accepted admission tuple with canonical/source/effect-map pins.
+
+- [NotRun] FG-03 source mismatch refusal review g03-step-source-mismatch-20261229-27: verify source digest refusal before reader/execution/publication and same-AttemptId tuple.
+
+- `fg01-proof-carrying-identity-20261229-06` — NotRun. Verify source-aware single-BIR identity ordering and proof propagation through `StaSourceBinding.Bind` and `IdentityBoundStepMemoryContext`. Owner: Core Semantic/FG-04 with Host pins/custody and CPU/sample oracle. Build evidence: Core Release `--no-restore`, 0 errors, 0 warnings.
+- FG-S01 source policy reconciliation fg-s01-source-policy-20261229-03 — NotRun. Recheck lowercase digest, non-empty source text, BOM handling and UTF-16 spans against the owner-approved Core facade. Owner: Core Semantic/FG-04 with Studio Integration. Required input: public versioned facade and Host custody/pins.
+
+- FG-04/HB fg04-host-source-observation-target-recheck-20261229-17 — NotRun. Recheck real HB transfer trace versus synthetic L=0/1/multi model; require owner-approved TargetMemoryProfileV1 (descriptor, latency, ready/valid, reset/cancel, drain/flush, receipt, epoch/races) and Host AttemptId-bound source observation/custody tuple. Owner: Target/Memory and Host/Deployment with Core Semantic/FG-04. No tests run in this functional pass.

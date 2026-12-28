@@ -265,3 +265,14 @@ Studio e407da8fa3ee34dc97f8df731c7cfbe50d7226f9 remains a parse-only optional co
 Build evidence remains contradictory under concurrent edits and lock state, so this record does not assign BuildConfirmed. No tests, build or restore were run in this analytical hop. External facade versioning, codec closure, Host custody/pins/budget and TargetMemoryProfileV1 remain open inputs.
 
 Next pool: P0-SEM1/SEM2-RETIREMENT-INTEGRATION.
+
+FG-05 FU source digest second-hop record `fg05-fu-source-digest-review-20261229-24`: source SHA is propagated from effect origins, hashed from exact source bytes and checked across all four effects. No adapter defect or production edit was found. Build evidence remains mixed in concurrent handoff records, so BuildConfirmed is not assigned. Next owner Core Semantic/FG-04 supplies the accepted source digest contract and same-attempt pins. No test queue entry was added.
+
+FG-05/06 addendum 41: gate order and explicit envelope comparison rechecked at Core HEAD `044f639308f7739088d0f5381fd4d5601baa1a18`. Prior build evidence belongs to the earlier HEAD and is not promoted. Proposed/Blocked, acceptance NotRun.
+### FG-S01…S08 · source digest policy reconciliation · 2026-12-29
+
+Studio revision 34c61b82b0391f52883dd4a6af7d90b06a2b75b3 aligns source decoding with Core revision 044f639308f7739088d0f5381fd4d5601baa1a18. The helper requires lowercase digest pins and non-empty decoded source text while preserving raw-byte SHA, optional single BOM stripping, strict UTF-8 and UTF-16 span checks. The integration boundary remains parse-only and capability false. HardwareBridge revision is c603dabee94d6968bdd13f5d2a788d882c6e8bcf.
+
+This analytical hop ran no tests, build or restore. Core build evidence remains unconfirmed under concurrent lock/edit state. The external versioned facade, codec closure and Host custody/pins/budget remain open.
+
+Next pool: P0-SEM1/SEM2-RETIREMENT-INTEGRATION.

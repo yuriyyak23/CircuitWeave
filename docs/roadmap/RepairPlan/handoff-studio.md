@@ -4076,3 +4076,10 @@ Reviewed StudioCoreEffectMapDraftReadResult.cs, StudioCoreSourceTextDraft.cs, Se
 Core build evidence is not promoted to BuildConfirmed in this handoff: concurrent edits and lock/contention produced conflicting records, including a mapping compile blocker in Cpu8080P0StaScheduleInput.cs:78 and a later reported clean build. This hop ran no tests, build or restore and changed no production or test file. Missing inputs are a Core Semantic/FG-04 approved public versioned facade, Deployment codec closure, and Host same-attempt pins/custody/budget. The nearest checkable result is an uncontended owner-approved facade followed by Studio adapter review.
 
 Next pool: P0-SEM1/SEM2-RETIREMENT-INTEGRATION.
+### FG-S01…S08 · source policy reconciliation · SourceReviewed / Proposed / Blocked
+
+Editor /root. Current revisions are Core 044f639308f7739088d0f5381fd4d5601baa1a18, Studio 34c61b82b0391f52883dd4a6af7d90b06a2b75b3 and HardwareBridge c603dabee94d6968bdd13f5d2a788d882c6e8bcf. StudioCoreSourceTextDraft now matches Core source admission: lowercase SHA-256 only, non-empty SourceText, exact captured-byte hashing, one initial BOM removal for strict UTF-8 decode, ordinal text comparison and UTF-16 span boundaries. Parse-only behavior and CapabilityAvailable=false remain.
+
+Reviewed files: StudioCoreSourceTextDraft.cs, StudioCoreEffectMapDraftReadResult.cs, Core SemanticBirAdmission.cs and CircuitWeave.Studio.Integration.csproj. Core admission remains internal; Studio has no direct Core or WinUI reference. No tests, build or restore ran in this documentation hop. Core build evidence remains subject to concurrent edits and lock contention, so BuildConfirmed is not assigned. Missing inputs remain the public versioned facade, Deployment codec closure and Host same-attempt custody/pins/budget.
+
+Next pool: P0-SEM1/SEM2-RETIREMENT-INTEGRATION.

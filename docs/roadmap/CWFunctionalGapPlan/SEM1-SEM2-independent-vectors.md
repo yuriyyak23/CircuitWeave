@@ -1031,3 +1031,13 @@ The next receipt remains one accepted same-attempt admission result with canonic
 ### FG-02 pin gate review · $id · SourceReviewed / Proposed / Blocked
 
 Core HEAD dfbeb2e783fdfe3780fd845c8cc6a7b689e9995a. Reviewed [PinnedProcessOp.cs](/C:/Users/Yuriy/Desktop/CircuitWeave-main/src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedProcessOp.cs), [SemanticBirAdmission.cs](/C:/Users/Yuriy/Desktop/CircuitWeave-main/src/CircuitWeave.Frontend.Roslyn/Behavioral/SemanticBirAdmission.cs) and [PinnedStepSchedule.cs](/C:/Users/Yuriy/Desktop/CircuitWeave-main/src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedStepSchedule.cs). The canonical, source and effect-map hashes remain separate and the scheduler pin gate precedes semantic projection and execution admission. Current build evidence is the reported selective Core Release --no-restore result with 0 errors and 0 warnings, while concurrent edits remain in the worktree, so this record does not extend that result. Next input is the mapping owner correction and one same-attempt accepted admission tuple with matching pins.
+
+### FG-02 source digest consistency · $id · SourceReviewed / Proposed / Blocked
+
+Core HEAD dfbeb2e783fdfe3780fd845c8cc6a7b689e9995a. Reviewed ProcessOp, SemanticBirAdmission and scheduler source. Exact canonical BIR bytes flow through independent canonical, source and effect-map hashing, then the typed ProcessOp result and scheduler pin gate. No producer defect was found. Reported Core Release --no-restore evidence is 0 errors and 0 warnings, while concurrent worktree edits remain, so no additional BuildConfirmed claim is made. Next input is the mapping owner correction and one same-attempt accepted admission tuple.
+
+### Oracle record after admission review
+
+Current Core HEAD is `044f639308f7739088d0f5381fd4d5601baa1a18`. The production admission boundary exposes source-level accepted projection only after identity context, image shape and digest, exact artifact bytes, independent canonical/source/effect-map hashes, typed ProcessOp success and semantic reader success. Current refusal vocabulary includes `FG04-ADMISSION-IDENTITY`, `FG04-ADMISSION-PIN`, `FG04-ADMISSION-IMAGE`, `FG04-ADMISSION-BYTES`, `FG04-ADMISSION-DIGEST`, `FG04-ADMISSION-PRODUCER`, `FG04-ADMISSION-READER`, `FG04-ADMISSION-REFUSED`, plus reader codes `FG04-SOURCE-UTF8`, `FG04-SOURCE-TEXT`, `FG04-BOUNDARY`, `FG04-EFFECT`, `FG04-SOURCE`, `FG04-SSA`, `FG04-CANONICAL-BIR` and `FG04-JOIN`.
+
+The local accepted projection still represents the four ordered STA effects, `PC=0103` and 13 T-states. Runtime execution, independent CPU oracle and same-attempt Host qualification remain NotRun. Existing handoff build records refer to earlier revisions and are not reassigned to this HEAD.

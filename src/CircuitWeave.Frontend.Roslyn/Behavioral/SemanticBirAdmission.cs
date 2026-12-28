@@ -69,7 +69,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 c is >= '0' and <= '9' or >= 'a' and <= 'f');
             if (!Hash(pins.BoundarySha256) || !Hash(pins.CanonicalBirSha256 ?? string.Empty) ||
                 !Hash(pins.ImageSha256) || !Hash(pins.SourceSha256) || !Hash(pins.EffectMapSha256) ||
-                pins.SourceText.Length == 0 || pins.MaximumSourceBytes <= 0)
+                pins.SourceText.Length == 0 || pins.MaximumSourceBytes <= 0 ||
+                System.Text.Encoding.UTF8.GetByteCount(pins.SourceText) > pins.MaximumSourceBytes)
                 return SemanticBirAdmissionResult.Refuse(
                     "FG04-ADMISSION-PIN", "The semantic admission pins are malformed.");
             if (memory.Length != 65_536 || projection.ProgramCounter != programCounter)
@@ -81,6 +82,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 return SemanticBirAdmissionResult.Refuse(
                     "FG04-ADMISSION-IMAGE", "The admitted image digest differs from the context pins.");
             if (canonicalBirBytes.IsEmpty || sourceBytes.IsEmpty || effectMapBytes.IsEmpty ||
+                sourceBytes.Length > pins.MaximumSourceBytes || effectMapBytes.Length > 65_536 ||
                 !sourceBytes.Span.SequenceEqual(pins.SourceBytes.Span) ||
                 !effectMapBytes.Span.SequenceEqual(pins.EffectMapBytes.Span))
                 return SemanticBirAdmissionResult.Refuse(
