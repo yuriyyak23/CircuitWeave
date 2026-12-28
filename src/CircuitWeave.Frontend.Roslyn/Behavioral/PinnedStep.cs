@@ -9,6 +9,41 @@ namespace CircuitWeave.Frontend.Roslyn;
 public sealed record StepRetirement(ushort NextPc, int Cycles, ImmutableArray<byte> NextMemory,
     ImmutableArray<(ushort Address, byte Value)> Reads, (ushort Address, byte Value) Write, StepMemoryBirProjection MemoryEffects);
 
+/// <summary>Caller-held inputs for the version 1 fetch-only reader capability.</summary>
+public sealed record NopStepReaderRequestV1(Guid AttemptId, ushort ProgramCounter, byte Accumulator,
+    ImmutableArray<byte> InputImage, string SourceSha256, string CanonicalBirSha256, string ImageSha256)
+{
+    public ImmutableArray<byte> CanonicalBirBytes { get; init; }
+    public ImmutableArray<byte> SourceBytes { get; init; }
+    public HardwareBindingSource? StepSource { get; init; }
+    public HardwareBindingSource? ProcessOpSource { get; init; }
+    public HardwareBindingSource? NopSource { get; init; }
+    /// <summary>Caller-supplied raw source pins; their provenance and contents require reader validation.</summary>
+    public StepMemorySourceFilePin? StepSourceFile { get; init; }
+    public StepMemorySourceFilePin? ProcessOpSourceFile { get; init; }
+    public StepMemorySourceFilePin? NopSourceFile { get; init; }
+}
+
+/// <summary>Shape reserved for a validated version 1 reader result.</summary>
+public sealed record NopStepReaderSuccessV1(Guid AttemptId, ushort InputProgramCounter, byte InputAccumulator,
+    ushort NextPc, int Cycles, ImmutableArray<byte> NextMemory,
+    ImmutableArray<(ushort Address, byte Value)> Reads, ImmutableArray<ProcessOpReaderEffect> Effects,
+    (ushort Address, byte Value)? Write, string BoundaryIdentity, string SourceSha256,
+    string CanonicalBirSha256, string ImageSha256);
+
+/// <summary>Typed refusal from the version 1 reader capability.</summary>
+public sealed record NopStepReaderRefusalV1(string Code, string Reason);
+
+/// <summary>Exclusive result of a version 1 NOP reader invocation.</summary>
+public sealed class NopStepReaderResultV1
+{
+    public NopStepReaderSuccessV1? Success { get; }
+    public NopStepReaderRefusalV1? Refusal { get; }
+    private NopStepReaderResultV1(NopStepReaderSuccessV1? success, NopStepReaderRefusalV1? refusal)
+    { Success = success; Refusal = refusal; }
+    internal static NopStepReaderResultV1 Unavailable(NopStepReaderRefusalV1 refusal) => new(null, refusal);
+}
+
 /// <summary>Immutable bytes and verified hashes from the admitted memory-boundary checkpoint and its inputs.</summary>
 public sealed record AdmittedStepArtifactBundle(ImmutableArray<byte> MemoryBoundaryCheckpointBytes, string MemoryBoundaryCheckpointSha256,
     ImmutableArray<byte> SourceBytes, string SourceSha256, ImmutableArray<byte> EffectMapBytes, string EffectMapSha256,
@@ -31,6 +66,138 @@ public sealed record AdmittedStepAttemptResult(Guid AttemptId, StepRetirement? R
 
 public sealed partial class BoundedRoslynHardwareFrontend
 {
+    /// <summary>Invokes the version 1 NOP reader when it becomes available.</summary>
+    public NopStepReaderResultV1 ReadNopStepV1(NopStepReaderRequestV1? request, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        static NopStepReaderResultV1 Refuse(string code, string reason) =>
+            NopStepReaderResultV1.Unavailable(new NopStepReaderRefusalV1(code, reason));
+        static bool Matches(ImmutableArray<byte> bytes, string? digest) =>
+            !bytes.IsDefaultOrEmpty && digest is { Length: 64 } &&
+            string.Equals(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes.AsSpan())), digest, StringComparison.Ordinal);
+        if (request is null || request.AttemptId == Guid.Empty || request.InputImage.IsDefault ||
+            request.InputImage.Length != 65_536 || request.CanonicalBirBytes.IsDefaultOrEmpty ||
+            request.CanonicalBirBytes.Length > 16 * 1024 * 1024 || request.SourceBytes.IsDefaultOrEmpty ||
+            request.SourceBytes.Length > 16 * 1024 * 1024 || request.StepSource is null ||
+            request.ProcessOpSource is null || request.NopSource is null)
+            return Refuse("FG03-NOP-INPUT", "The NOP reader inputs are incomplete or exceed their limits.");
+        if (!Matches(request.InputImage, request.ImageSha256) ||
+            !Matches(request.SourceBytes, request.SourceSha256) ||
+            !Matches(request.CanonicalBirBytes, request.CanonicalBirSha256))
+            return Refuse("FG03-NOP-PIN", "The NOP reader bytes do not match their pins.");
+        var files = new[] { request.StepSourceFile, request.ProcessOpSourceFile, request.NopSourceFile };
+        var bindings = new[] { request.StepSource, request.ProcessOpSource, request.NopSource };
+        var captured = new Dictionary<string, StepMemorySourceFilePin>(StringComparer.Ordinal);
+        for (int i = 0; i < files.Length; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var file = files[i];
+            if (file is null || string.IsNullOrEmpty(file.Path) || file.Path.Contains('\\') ||
+                file.Path != bindings[i]!.Path?.Replace('\\', '/') || file.Bytes.IsDefaultOrEmpty ||
+                file.Bytes.Length > 16 * 1024 * 1024 || !Matches(file.Bytes, file.Sha256))
+                return Refuse("FG03-NOP-SOURCE-PIN", "A NOP source file or its pin is invalid.");
+            try
+            {
+                var bytes = file.Bytes.AsSpan();
+                if (bytes.Length >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf)
+                    bytes = bytes[3..];
+                _ = new System.Text.UTF8Encoding(false, true).GetString(bytes);
+            }
+            catch (System.Text.DecoderFallbackException)
+            { return Refuse("FG03-NOP-SOURCE-PIN", "A NOP source file is not strict UTF-8."); }
+            if (captured.TryGetValue(file.Path, out var previous))
+            {
+                if (previous.Sha256 != file.Sha256 || !previous.Bytes.AsSpan().SequenceEqual(file.Bytes.AsSpan()))
+                    return Refuse("FG03-NOP-SOURCE-PIN", "A source path has conflicting captured bytes.");
+            }
+            else captured.Add(file.Path, file);
+        }
+        token.ThrowIfCancellationRequested();
+        try
+        {
+            var owners = inputs.CompileSourceNodes(token).Where(node =>
+                node.Compilation.AssemblyName == request.StepSource.Assembly &&
+                bindings.All(binding => binding!.Assembly == request.StepSource.Assembly &&
+                    binding.Repository == request.StepSource.Repository && binding.Commit == request.StepSource.Commit &&
+                    node.PinnedTrees.ContainsKey(binding.Path))).Take(2).ToArray();
+            if (owners.Length != 1 || owners[0].Compilation.GetDiagnostics(token).Any(d => d.Severity == DiagnosticSeverity.Error))
+                return Refuse("FG03-NOP-COMPILATION", "The NOP sources do not have one compilable owner.");
+            var compilation = owners[0].Compilation;
+            foreach (var file in captured.Values)
+            {
+                token.ThrowIfCancellationRequested();
+                var trees = compilation.SyntaxTrees.Where(tree => tree.FilePath.Replace('\\', '/') == file.Path).Take(2).ToArray();
+                if (trees.Length != 1 || !owners[0].PinnedTrees.TryGetValue(file.Path, out var sha) ||
+                    !string.Equals(sha, file.Sha256, StringComparison.OrdinalIgnoreCase))
+                    return Refuse("FG03-NOP-SOURCE-TREE", "A NOP source pin does not match one compilation tree.");
+                var bytes = file.Bytes.AsSpan();
+                if (bytes.Length >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf) bytes = bytes[3..];
+                if (!string.Equals(new System.Text.UTF8Encoding(false, true).GetString(bytes), trees[0].GetText(token).ToString(), StringComparison.Ordinal))
+                    return Refuse("FG03-NOP-SOURCE-TREE", "A NOP source tree differs from its pinned bytes.");
+            }
+            var resolver = new RoslynHardwareSymbolResolver();
+            var step = resolver.ResolveExactMethod(compilation, request.StepSource);
+            var process = resolver.ResolveExactMethod(compilation, request.ProcessOpSource);
+            var nop = resolver.ResolveExactMethod(compilation, request.NopSource);
+            if (step.DeclaringSyntaxReferences is not [var stepSite] ||
+                stepSite.GetSyntax(token) is not Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax stepSyntax)
+                return Refuse("FG03-NOP-STEP-EDGE", "The pinned Step method has no semantic body.");
+            var stepModel = compilation.GetSemanticModel(stepSyntax.SyntaxTree);
+            var stepCalls = stepSyntax.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax>()
+                .Select(node => stepModel.GetOperation(node, token))
+                .OfType<Microsoft.CodeAnalysis.Operations.IInvocationOperation>()
+                .Where(call => SymbolEqualityComparer.Default.Equals(call.TargetMethod, process) &&
+                    call.Instance is Microsoft.CodeAnalysis.Operations.IInstanceReferenceOperation &&
+                    call.Arguments.Length == 2 &&
+                    call.Arguments[0].Value is Microsoft.CodeAnalysis.Operations.IParameterReferenceOperation memory &&
+                    SymbolEqualityComparer.Default.Equals(memory.Parameter, step.Parameters[0]))
+                .ToArray();
+            if (stepCalls.Length != 1)
+                return Refuse("FG03-NOP-STEP-EDGE", "The pinned Step to ProcessOp edge is missing or ambiguous.");
+            _ = ProcessOpSourceBinding.BindNopCandidate(compilation, process, nop,
+                captured.ToDictionary(pair => pair.Key, pair => pair.Value.Sha256, StringComparer.Ordinal), token);
+            if (nop.DeclaringSyntaxReferences is not [var nopSite] ||
+                nopSite.GetSyntax(token) is not Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax nopSyntax ||
+                nopSyntax.Body?.Statements is not [var incrementStatement, var returnStatement])
+                return Refuse("FG03-NOP-BODY", "The pinned NOP body is not the supported two-statement form.");
+            var nopModel = compilation.GetSemanticModel(nopSyntax.SyntaxTree);
+            if (nopModel.GetOperation(incrementStatement, token) is not Microsoft.CodeAnalysis.Operations.IExpressionStatementOperation
+                { Operation: Microsoft.CodeAnalysis.Operations.IIncrementOrDecrementOperation { Target: Microsoft.CodeAnalysis.Operations.IPropertyReferenceOperation property } } ||
+                property.Property.Name != "ProgramCounter" ||
+                nopModel.GetOperation(returnStatement, token) is not Microsoft.CodeAnalysis.Operations.IReturnOperation
+                { ReturnedValue.ConstantValue: { HasValue: true, Value: 4 } })
+                return Refuse("FG03-NOP-BODY", "The pinned NOP body does not increment ProgramCounter and return four cycles.");
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception exception) when (exception is RoslynHardwareResolutionException or InvalidDataException or ArgumentException or InvalidOperationException or KeyNotFoundException)
+        { return Refuse("FG03-NOP-SOURCE-BINDING", "The pinned NOP source binding was refused."); }
+        return NopStepReaderResultV1.Unavailable(InspectNopStepReaderV1(request, token));
+    }
+
+    /// <summary>Reports the availability of the version 1 fetch-only semantic reader.</summary>
+    public NopStepReaderRefusalV1 InspectNopStepReaderV1(NopStepReaderRequestV1? request,
+        CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        return new NopStepReaderRefusalV1("FG03-NOP-READER-UNAVAILABLE",
+            "The admitted fetch-only semantic reader is not available.");
+    }
+
+    /// <summary>Compare an admitted Step with a caller-supplied expectation; its provenance is the caller's responsibility.</summary>
+    public (AdmittedStepAttemptResult Attempt, AdmittedStepOracleBridgeResult? Comparison) EvaluateAdmittedStepAndCompare(
+        CircuitWeave.Verification.IndependentLadder.PinnedStaOracleResult? expected,
+        Guid attemptId, HardwareBindingSource stepSource, HardwareBindingSource processOpSource,
+        HardwareBindingSource staSource, ushort programCounter, byte accumulator, ReadOnlyMemory<byte> memory,
+        bool interruptEnabled, bool interruptPending, bool isHalted, int interruptEnableDelay,
+        CancellationToken token = default)
+    {
+        var attempt = EvaluateAdmittedStepAttempt(attemptId, stepSource, processOpSource, staSource,
+            programCounter, accumulator, memory, interruptEnabled, interruptPending, isHalted, interruptEnableDelay, token);
+        if (attempt.Retirement is null || attempt.RefusalCode is not null || attempt.RefusalReason is not null)
+            return (attempt, null);
+        return (attempt, AdmittedStepOracleBridge.Compare(expected, attempt, token));
+    }
+
     /// <summary>Admit one Step and compare its retirement with the pinned STA oracle.</summary>
     public (AdmittedStepAttemptResult Attempt, AdmittedStepOracleBridgeResult? Comparison) EvaluateAdmittedStepAndCompare(
         Guid attemptId, HardwareBindingSource stepSource, HardwareBindingSource processOpSource,
@@ -66,6 +233,41 @@ public sealed partial class BoundedRoslynHardwareFrontend
         token.ThrowIfCancellationRequested();
         var admission = AdmitStepStage(attemptId, stepSource, processOpSource, staSource,
             programCounter, accumulator, image, out var stage, token);
+        if (!admission.Accepted || stage is null)
+            return Refuse(admission.RefusalCode ?? "FG04-ADMISSION-STAGE",
+                admission.RefusalReason ?? "No admitted Step stage was produced.");
+        if (stage.AttemptId != attemptId)
+            return Refuse("FG03-ATTEMPT", "The admitted stage belongs to a different attempt.");
+        if (stage.ProgramCounter != programCounter || stage.Accumulator != accumulator)
+            return Refuse("FG03-INPUT-MISMATCH", "The admitted stage does not match the caller's PC and accumulator.");
+        token.ThrowIfCancellationRequested();
+        return new(stage.AttemptId, stage.Retirement, stage.BoundaryCheckpointSha256,
+            stage.SourceSha256, stage.ImageSha256, null, null)
+        { Artifacts = stage.Artifacts, InputProgramCounter = stage.ProgramCounter, InputAccumulator = stage.Accumulator };
+    }
+
+    /// <summary>Admit one Step against caller-supplied artifact bytes and reader pins.</summary>
+    public AdmittedStepAttemptResult EvaluateAdmittedStepAttempt(Guid attemptId,
+        HardwareBindingSource stepSource, HardwareBindingSource processOpSource, HardwareBindingSource staSource,
+        ushort programCounter, byte accumulator, ReadOnlyMemory<byte> memory,
+        bool interruptEnabled, bool interruptPending, bool isHalted, int interruptEnableDelay,
+        ReadOnlyMemory<byte> canonicalBirBytes, ReadOnlyMemory<byte> sourceBytes,
+        ReadOnlyMemory<byte> effectMapBytes, StepMemorySemanticReaderPins pins, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        AdmittedStepAttemptResult Refuse(string code, string reason) => new(attemptId, null, null, null, null, code, reason);
+        if (interruptEnabled && interruptPending)
+            return Refuse("FG03-INTERRUPT", "Interrupt delivery requires queue and restart effects.");
+        if (isHalted)
+            return Refuse("FG03-HALT", "The halted path does not retire an instruction.");
+        if (interruptEnableDelay != 0)
+            return Refuse("FG03-DELAY", "Delayed interrupt enable requires additional CPU and bus state.");
+        if (memory.Length != 65_536)
+            return Refuse("FG03-IMAGE", "Step requires a 65536-byte image.");
+        byte[] image = memory.ToArray();
+        token.ThrowIfCancellationRequested();
+        var admission = AdmitStepStage(attemptId, stepSource, processOpSource, staSource,
+            programCounter, accumulator, image, canonicalBirBytes, sourceBytes, effectMapBytes, pins, out var stage, token);
         if (!admission.Accepted || stage is null)
             return Refuse(admission.RefusalCode ?? "FG04-ADMISSION-STAGE",
                 admission.RefusalReason ?? "No admitted Step stage was produced.");

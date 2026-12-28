@@ -11,6 +11,51 @@ public sealed record AdmittedStepOracleBridgeResult(Guid AttemptId, bool Matched
 /// <summary>Fail-closed boundary for an admitted step and its oracle inputs.</summary>
 public static class AdmittedStepOracleBridge
 {
+    /// <summary>Compares a caller-supplied expectation with the attempt; this does not establish its provenance.</summary>
+    public static AdmittedStepOracleBridgeResult Compare(PinnedStaOracleResult? expected,
+        AdmittedStepAttemptResult? attempt, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (expected is null || expected.SourceSha256 is null || expected.EffectMapSha256 is null)
+            return new(expected?.AttemptId ?? Guid.Empty, false, "FG-STA-INPUT", "The independent expectation or artifact pins are missing.");
+        if (expected.AttemptId == Guid.Empty || attempt is null || attempt.AttemptId != expected.AttemptId)
+            return new(expected.AttemptId, false, "FG-STA-ATTEMPT", "The expected and supplied attempt identities are absent or differ.");
+        if (attempt.RefusalCode is not null || attempt.RefusalReason is not null)
+            return new(attempt.AttemptId, false, attempt.RefusalCode ?? "FG-STA-ADMISSION",
+                attempt.RefusalReason ?? "The step admission was refused.");
+        if (attempt.Retirement is null || attempt.Artifacts is null ||
+            attempt.BoundaryCheckpointSha256 != attempt.Artifacts.MemoryBoundaryCheckpointSha256 ||
+            attempt.SourceSha256 != attempt.Artifacts.SourceSha256 || attempt.ImageSha256 != attempt.Artifacts.InputImageSha256 ||
+            attempt.InputProgramCounter is not ushort pc || attempt.InputAccumulator is not byte ||
+            attempt.Retirement.MemoryEffects is null || attempt.Retirement.MemoryEffects.ProgramCounter != pc ||
+            attempt.Retirement.MemoryEffects.ImageSha256 != attempt.Artifacts.InputImageSha256 ||
+            attempt.Retirement.Reads.IsDefault || attempt.Retirement.NextMemory.IsDefault || attempt.Retirement.NextMemory.Length != 65_536 ||
+            attempt.Artifacts.InputImageBytes.IsDefault || attempt.Artifacts.InputImageBytes.Length != 65_536 ||
+            !Matches(attempt.Artifacts.MemoryBoundaryCheckpointBytes, attempt.Artifacts.MemoryBoundaryCheckpointSha256) ||
+            !Matches(attempt.Artifacts.SourceBytes, attempt.Artifacts.SourceSha256) ||
+            !Matches(attempt.Artifacts.EffectMapBytes, attempt.Artifacts.EffectMapSha256) ||
+            !Matches(attempt.Artifacts.InputImageBytes, attempt.Artifacts.InputImageSha256))
+            return new(attempt.AttemptId, false, "FG-STA-INPUT", "The admitted inputs or artifact digests are invalid.");
+        cancellationToken.ThrowIfCancellationRequested();
+        var artifacts = attempt!.Artifacts!;
+        var retirement = attempt.Retirement!;
+        var observed = new PinnedStaObservation(attempt.AttemptId, artifacts.MemoryBoundaryCheckpointSha256,
+            artifacts.InputImageSha256, attempt.InputProgramCounter!.Value, attempt.InputAccumulator!.Value,
+            retirement.Reads.Select(read => new StaOracleRead(read.Address, read.Value)).ToImmutableArray(),
+            ImmutableArray.Create(new StaOracleWrite(retirement.Write.Address, retirement.Write.Value)),
+            retirement.NextPc, retirement.Cycles, Convert.ToHexStringLower(SHA256.HashData(retirement.NextMemory.AsSpan())))
+        { SourceSha256 = artifacts.SourceSha256, EffectMapSha256 = artifacts.EffectMapSha256 };
+        try
+        {
+            PinnedStaObservationComparer.RequireMatch(expected, observed, cancellationToken);
+            return new(attempt.AttemptId, true, null, null);
+        }
+        catch (VerificationRefusal refusal)
+        {
+            return new(attempt.AttemptId, false, refusal.Code, refusal.Message);
+        }
+    }
+
     /// <summary>Compares an attempt against an independently supplied attempt identity.</summary>
     public static AdmittedStepOracleBridgeResult Compare(Guid expectedAttemptId,
         AdmittedStepAttemptResult? attempt, CancellationToken cancellationToken = default)

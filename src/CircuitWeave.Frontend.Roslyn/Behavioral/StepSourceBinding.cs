@@ -9,6 +9,9 @@ namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 internal sealed record StepSourceCandidateEvidence(string StepSymbol, string ProcessSymbol,
     string StaSymbol, string SourcePath, int CallStart, int CallLength);
 
+internal sealed record StepProcessCallEvidence(string StepSymbol, string ProcessSymbol,
+    string SourcePath, int CallStart, int CallLength);
+
 internal static class StepSourceBinding
 {
     // Match the complete caller so an extra assignment, early return or repeated
@@ -32,6 +35,14 @@ internal static class StepSourceBinding
 
     internal static StepSourceCandidateEvidence Bind(Compilation compilation, IMethodSymbol method, IMethodSymbol process,
         IMethodSymbol sta, CancellationToken token)
+    {
+        var edge = BindProcessEdge(compilation, method, process, token);
+        ProcessOpSourceBinding.Bind(compilation, process, token);
+        return BindStaDispatch(compilation, process, sta, edge, token);
+    }
+
+    internal static StepProcessCallEvidence BindProcessEdge(Compilation compilation, IMethodSymbol method,
+        IMethodSymbol process, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (method.GetDocumentationCommentId() != "M:emu8080.Core.Cpu.Step(emu8080.Core.Memory)" ||
@@ -60,7 +71,24 @@ internal static class StepSourceBinding
             throw new InvalidDataException("Step must return the unchanged result of ProcessOp(memory, Registers.ProgramCounter).");
 
         CoreObjectIdentityAnalyzer.RequireStepEdge(method, call);
-        ProcessOpSourceBinding.Bind(compilation, process, token);
+        if (process.DeclaredAccessibility != Accessibility.Private || process.IsVirtual || process.IsOverride || process.IsAbstract ||
+            !SymbolEqualityComparer.Default.Equals(model.GetDeclaredSymbol(syntax, token), method) ||
+            process.DeclaringSyntaxReferences is not [var processSite] ||
+            !compilation.SyntaxTrees.Contains(processSite.SyntaxTree) ||
+            !SymbolEqualityComparer.Default.Equals(compilation.GetSemanticModel(processSite.SyntaxTree)
+                .GetDeclaredSymbol(processSite.GetSyntax(token), token), process))
+            throw new InvalidDataException("Step and nonvirtual ProcessOp must belong to the same compilation.");
+        string path = syntax.SyntaxTree.FilePath.Replace('\\', '/');
+        string? stepId = method.GetDocumentationCommentId();
+        string? processId = process.GetDocumentationCommentId();
+        if (string.IsNullOrWhiteSpace(path) || stepId is null || processId is null || call.Syntax.Span.Length <= 0)
+            throw new InvalidDataException("FG-03 source candidate requires an identifiable Step call site.");
+        return new(stepId, processId, path, call.Syntax.SpanStart, call.Syntax.Span.Length);
+    }
+
+    private static StepSourceCandidateEvidence BindStaDispatch(Compilation compilation, IMethodSymbol process,
+        IMethodSymbol sta, StepProcessCallEvidence edge, CancellationToken token)
+    {
         if (process.DeclaredAccessibility != Accessibility.Private ||
             process.Parameters is not [var image, var location] ||
             location.Type.SpecialType != SpecialType.System_UInt16 ||
@@ -86,14 +114,10 @@ internal static class StepSourceBinding
                 SymbolEqualityComparer.Default.Equals(argument.Parameter, image) &&
                 SymbolEqualityComparer.Default.Equals(invocation.TargetMethod, sta))
             {
-                string path = syntax.SyntaxTree.FilePath.Replace('\\', '/');
-                string? stepId = method.GetDocumentationCommentId();
-                string? processId = process.GetDocumentationCommentId();
                 string? staId = sta.GetDocumentationCommentId();
-                if (string.IsNullOrWhiteSpace(path) || stepId is null || processId is null || staId is null ||
-                    call.Syntax.Span.Length <= 0)
+                if (staId is null)
                     throw new InvalidDataException("FG-03 source candidate requires an identifiable Step call site.");
-                return new(stepId, processId, staId, path, call.Syntax.SpanStart, call.Syntax.Span.Length);
+                return new(edge.StepSymbol, edge.ProcessSymbol, staId, edge.SourcePath, edge.CallStart, edge.CallLength);
             }
             break;
         }

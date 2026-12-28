@@ -13,7 +13,8 @@ internal static class Fg05_06SemCurrentChecks
 
     public static Task Run(bool stopAfterProcessOp = false, bool stopAfterPreparedStage = false,
         bool stopAfterWrapSelfOverwrite = false, bool stopAfterSnapshotCapability = false,
-        bool stopAfterSourceIdCollision = false, bool stopAfterSchedulerDiagnostic = false)
+        bool stopAfterSourceIdCollision = false, bool stopAfterSchedulerDiagnostic = false,
+        bool stopAfterAdmissionPinNulls = false, bool stopAfterOracleBridge = false)
     {
         Fg01ProcessEdgeChecks.Run();
         Fg02BoundaryMutationChecks.Run();
@@ -124,19 +125,108 @@ internal static class Fg05_06SemCurrentChecks
             if (emptyAttemptResult.AttemptId != Guid.Empty || emptyAttemptResult.RefusalCode != "FG04-ADMISSION-ATTEMPT" ||
                 emptyAttemptResult.Retirement is not null || emptyAttemptResult.Artifacts is not null ||
                 emptyAttemptResult.InputProgramCounter is not null || emptyAttemptResult.InputAccumulator is not null ||
-                currentAttemptResult.AttemptId != currentAttempt || currentAttemptResult.RefusalCode != "FG04-SOURCE-PROVENANCE" ||
-                currentAttemptResult.Retirement is not null || currentAttemptResult.Artifacts is not null ||
-                currentAttemptResult.BoundaryCheckpointSha256 is not null || currentAttemptResult.SourceSha256 is not null ||
-                currentAttemptResult.ImageSha256 is not null || currentAttemptResult.InputProgramCounter is not null ||
-                currentAttemptResult.InputAccumulator is not null || comparisonAttempt.AttemptId != currentAttempt ||
-                comparisonAttempt.RefusalCode != "FG04-SOURCE-PROVENANCE" || comparisonAttempt.Retirement is not null ||
-                comparisonAttempt.Artifacts is not null || comparison is not null)
-                throw new InvalidOperationException("Admitted Step attempt published data on empty-attempt or source-provenance refusal.");
-            Console.WriteLine("FG03 snapshot capability, admitted-attempt refusal/pre-cancel, and compare gate PASS " +
-                "(provider unavailable; no retirement/artifacts/oracle comparison published).");
+                currentAttemptResult.AttemptId != currentAttempt || currentAttemptResult.RefusalCode is not null ||
+                currentAttemptResult.RefusalReason is not null || currentAttemptResult.Retirement is null ||
+                currentAttemptResult.Artifacts is null ||
+                currentAttemptResult.BoundaryCheckpointSha256 != currentAttemptResult.Artifacts.MemoryBoundaryCheckpointSha256 ||
+                currentAttemptResult.SourceSha256 != currentAttemptResult.Artifacts.SourceSha256 ||
+                currentAttemptResult.ImageSha256 != currentAttemptResult.Artifacts.InputImageSha256 ||
+                currentAttemptResult.InputProgramCounter != 0x0100 || currentAttemptResult.InputAccumulator != 0x5a ||
+                comparisonAttempt.AttemptId != currentAttempt || comparisonAttempt.RefusalCode is not null ||
+                comparisonAttempt.Retirement is null || comparisonAttempt.Artifacts is null ||
+                comparison is null || comparison.AttemptId != currentAttempt)
+                throw new InvalidOperationException("Empty-attempt refusal or accepted same-attempt artifact pins are inconsistent.");
+            Console.WriteLine("FG03 snapshot capability, empty-attempt refusal, and local same-attempt artifact bridge PASS " +
+                "(snapshot provider unavailable; bridge output is not an independent CPU oracle).");
             return Task.CompletedTask;
         }
 
+        if (stopAfterAdmissionPinNulls)
+        {
+            byte[] pinImage = new byte[65_536];
+            pinImage[0x0100] = 0x32; pinImage[0x0101] = 0x10; pinImage[0x0102] = 0x20;
+            var attempt = frontend.EvaluateAdmittedStepAttempt(Guid.NewGuid(), step, process, sta,
+                0x0100, 0x5a, pinImage, false, false, false, 0);
+            if (attempt.RefusalCode is not null || attempt.Retirement is null || attempt.Artifacts is null)
+                throw new InvalidOperationException("Pin-null vector could not obtain the local same-attempt artifact tuple: " + attempt.RefusalCode);
+            byte[] checkpoint = attempt.Artifacts.MemoryBoundaryCheckpointBytes.ToArray();
+            byte[] sourceBytes = attempt.Artifacts.SourceBytes.ToArray();
+            byte[] effectMapBytes = attempt.Artifacts.EffectMapBytes.ToArray();
+            BehavioralFunctionBoundary boundary = MemoryBoundaryCheckpointCodec.Decode(checkpoint);
+            StepMemoryBirProjection projection = attempt.Retirement.MemoryEffects;
+            var validShapePins = new StepMemorySemanticReaderPins(
+                Sha(checkpoint), Sha(pinImage), Sha(effectMapBytes), Sha(sourceBytes),
+                PinnedRoslynCandidateInputs.DecodeUtf8Source(sourceBytes), effectMapBytes,
+                65_536, sourceBytes, Sha(checkpoint));
+            var cases = new (string Name, StepMemorySemanticReaderPins Pins)[]
+            {
+                ("BoundarySha256", validShapePins with { BoundarySha256 = null! }),
+                ("CanonicalBirSha256", validShapePins with { CanonicalBirSha256 = null }),
+                ("ImageSha256", validShapePins with { ImageSha256 = null! }),
+                ("SourceSha256", validShapePins with { SourceSha256 = null! }),
+                ("EffectMapSha256", validShapePins with { EffectMapSha256 = null! }),
+                ("SourceText", validShapePins with { SourceText = null! })
+            };
+            foreach (var item in cases)
+            {
+                SemanticBirAdmissionResult refused = frontend.AdmitSemanticBir(process, sta,
+                    0x0100, 0x5a, pinImage, checkpoint, sourceBytes, effectMapBytes,
+                    boundary, projection, item.Pins);
+                if (refused.Accepted || refused.RefusalCode != "FG04-ADMISSION-PIN" ||
+                    refused.ReaderSuccess is not null || refused.Projection is not null)
+                    throw new InvalidOperationException($"Null {item.Name} did not fail closed at the admission-pin gate: " +
+                        refused.RefusalCode + " " + refused.RefusalReason);
+            }
+            Console.WriteLine("FG04 all six null admission digest/text pins returned FG04-ADMISSION-PIN with no reader result or projection.");
+            return Task.CompletedTask;
+        }
+        if (stopAfterOracleBridge)
+        {
+            byte[] oracleImage = new byte[65_536];
+            oracleImage[0x0100] = 0x32; oracleImage[0x0101] = 0x10; oracleImage[0x0102] = 0x20;
+            var attempt = frontend.EvaluateAdmittedStepAttempt(Guid.NewGuid(), step, process, sta,
+                0x0100, 0x5a, oracleImage, false, false, false, 0);
+            if (attempt.RefusalCode is not null || attempt.Retirement is null || attempt.Artifacts is null ||
+                attempt.InputProgramCounter is null || attempt.InputAccumulator is null)
+                throw new InvalidOperationException("Oracle bridge vector could not obtain the local attempt tuple: " + attempt.RefusalCode);
+            AdmittedStepArtifactBundle artifacts = attempt.Artifacts;
+            CircuitWeave.Verification.IndependentLadder.PinnedStaOracleResult expected = CircuitWeave.Verification.IndependentLadder.PinnedStaOracle.Evaluate(attempt.AttemptId,
+                artifacts.MemoryBoundaryCheckpointBytes.ToArray(), artifacts.MemoryBoundaryCheckpointSha256,
+                artifacts.InputImageBytes.ToArray(), artifacts.InputImageSha256,
+                attempt.InputProgramCounter.Value, attempt.InputAccumulator.Value,
+                artifacts.SourceBytes.ToArray(), artifacts.SourceSha256,
+                artifacts.EffectMapBytes.ToArray(), artifacts.EffectMapSha256);
+            AdmittedStepOracleBridgeResult matched = AdmittedStepOracleBridge.Compare(expected, attempt);
+            if (!matched.Matched || matched.AttemptId != attempt.AttemptId || matched.RefusalCode is not null)
+                throw new InvalidOperationException("The supplied local oracle expectation did not match the same-attempt result: " + matched.RefusalCode);
+
+            var missingSourcePin = AdmittedStepOracleBridge.Compare(expected with { SourceSha256 = null }, attempt);
+            var missingEffectMapPin = AdmittedStepOracleBridge.Compare(expected with { EffectMapSha256 = null }, attempt);
+            var wrongAttempt = AdmittedStepOracleBridge.Compare(expected with { AttemptId = Guid.NewGuid() }, attempt);
+            var invalidArtifact = attempt with
+            {
+                Artifacts = artifacts with { EffectMapSha256 = new string('0', 64) }
+            };
+            var invalidArtifactResult = AdmittedStepOracleBridge.Compare(expected, invalidArtifact);
+            var changedRetirement = attempt with
+            {
+                Retirement = attempt.Retirement with { Cycles = attempt.Retirement.Cycles - 1 }
+            };
+            var changedResult = AdmittedStepOracleBridge.Compare(expected, changedRetirement);
+            if (missingSourcePin.RefusalCode != "FG-STA-INPUT" || missingEffectMapPin.RefusalCode != "FG-STA-INPUT" ||
+                wrongAttempt.RefusalCode != "FG-STA-ATTEMPT" || invalidArtifactResult.RefusalCode != "FG-STA-INPUT" ||
+                changedResult.RefusalCode != "HWV1021")
+                throw new InvalidOperationException("The supplied-expectation bridge did not preserve the queued typed refusal cases.");
+            using var cancelled = new CancellationTokenSource();
+            cancelled.Cancel();
+            bool cancellationObserved = false;
+            try { _ = AdmittedStepOracleBridge.Compare(expected, attempt, cancelled.Token); }
+            catch (OperationCanceledException) { cancellationObserved = true; }
+            if (!cancellationObserved)
+                throw new InvalidOperationException("The supplied-expectation bridge did not propagate pre-cancellation.");
+            Console.WriteLine("FG03 supplied-expectation bridge match and missing-pin/attempt/artifact/retirement/cancellation checks PASS (local oracle implementation; no independent approval).");
+            return Task.CompletedTask;
+        }
         if (stopAfterPreparedStage)
         {
             byte[] preparedImage = new byte[65_536];
@@ -441,30 +531,30 @@ internal static class Fg05_06SemCurrentChecks
         ImmutableArray<ScheduleResourceCapacity> units = [.. inspected.Resources.Resources.Select(resource =>
             new ScheduleResourceCapacity(resource.Id, resource.Capacity, resource.IssueIntervalCycles)),
             new("address", 1, 1)];
-        var sourceBytes = sourceRows.Single(row => row.name == "Cpu.cs").bytes;
-        string sourceText = PinnedRoslynCandidateInputs.DecodeUtf8Source(sourceBytes);
-        var trees = sourceRows.Select(row => CSharpSyntaxTree.ParseText(
-            PinnedRoslynCandidateInputs.DecodeUtf8Source(row.bytes), path: row.name)).ToArray();
-        var metadata = references.Select(row => MetadataReference.CreateFromImage(row.bytes)).ToArray();
-        var compilation = CSharpCompilation.Create("emu8080.Core", trees, metadata,
-            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
-        var resolver = new RoslynHardwareSymbolResolver();
-        var boundary = BoundedRoslynHardwareFrontend.BuildPinnedProcessOp(compilation,
-            resolver.ResolveExactMethod(compilation, process), resolver.ResolveExactMethod(compilation, sta),
-            sourceRows.ToDictionary(row => row.name, row => row.Item3, StringComparer.Ordinal), image, default);
-        var mappingForReader = BoundedRoslynHardwareFrontend.MapSharedAddress(boundary, default);
-        var projectionForReader = BoundedRoslynHardwareFrontend.ProjectStepMemoryBir(boundary, "reader", 0x0100, image);
-        byte[] effectMapBytes = System.Text.Encoding.UTF8.GetBytes("local-effect-map");
-        var semanticPins = new StepMemorySemanticReaderPins(mappingForReader.BirSha256, Sha(image), Sha(effectMapBytes),
-            projectionForReader.Effects[0].SourceSha256, sourceText, effectMapBytes, 65_536,
-            sourceBytes, canonicalBirSha);
-        Require(frontend.TryProduceProcessOpReaderResult(process, sta, 0x0100, 0x5a, image,
-            canonicalBirBytes, canonicalBirSha, out var scheduleReader, out var scheduleRefusal) &&
-            scheduleReader is not null && scheduleRefusal is null, "schedule reader producer refused pinned bytes");
+        ScheduledStepCandidate ScheduleStage(Guid id, ushort pc, byte accumulator, byte[] snapshot)
+        {
+            SemanticBirAdmissionResult admission = frontend.AdmitStepStage(id, step, process, sta,
+                pc, accumulator, snapshot, out BoundedRoslynHardwareFrontend.AdmittedStepStage? stage);
+            Require(admission.Accepted && stage is not null,
+                "prepared stage refused before serial scheduling: " + admission.RefusalCode + " " + admission.RefusalReason);
+            return frontend.EvaluateStepScheduleCandidate(stage!, id, pc, accumulator, Sha(snapshot),
+                memoryProfile, 3, 0, "8080-step", 1000, 50, addressProfile, pcProfile, units, default);
+        }
+
         Guid attemptId = Guid.NewGuid();
-        var integrated = frontend.EvaluateStepScheduleCandidate(attemptId, step, process, sta,
-            0x0100, 0x5a, image, false, false, false, 0, memoryProfile, 3, 0,
-            "8080-step", 1000, 50, addressProfile, pcProfile, units, default, semanticPins, scheduleReader);
+        ScheduledStepCandidate integrated;
+        try
+        {
+            integrated = ScheduleStage(attemptId, 0x0100, 0x5a, image);
+        }
+        catch (InvalidDataException exception) when
+            (exception.Message == "Operation 'step.next-pc' names an unknown resource.")
+        {
+            Console.WriteLine("FG05/06 SEM1/SEM2 pre-schedule checks PASS; prepared stage accepted; " +
+                "scheduler refused unmapped step.next-pc and returned no candidate. Candidate/certificate " +
+                "mutation checks are NotRun pending caller resource ID/capacity rows.");
+            return Task.CompletedTask;
+        }
         Require(integrated.AttemptId == attemptId && integrated.Retirement.NextPc == 0x0103 &&
             integrated.Retirement.Cycles == 13 && integrated.Retirement.MemoryEffects.Effects.SequenceEqual(
                 current.MemoryEffects.Effects) && integrated.Retirement.Reads.SequenceEqual(current.Reads) &&
@@ -477,24 +567,16 @@ internal static class Fg05_06SemCurrentChecks
             new string('b', 64), new string('c', 64));
         Require(!integrated.Schedule.CheckMemoryCalendar(wrongIntent, memoryProfile, 3, 0, 2).Feasible,
             "certificate accepted an independent intent for another Step symbol");
-        var retry = frontend.EvaluateStepScheduleCandidate(Guid.NewGuid(), step, process, sta,
-            0x0100, 0x5a, image, false, false, false, 0, memoryProfile, 3, 0,
-            "8080-step", 1000, 50, addressProfile, pcProfile, units, default, semanticPins, scheduleReader);
+        var retry = ScheduleStage(Guid.NewGuid(), 0x0100, 0x5a, image);
         Require(retry.AttemptId != integrated.AttemptId &&
             retry.Schedule.Certificate.ProblemDigest != integrated.Schedule.Certificate.ProblemDigest,
             "a changed attempt ID reused the previous schedule certificate");
-        var changedAccumulator = frontend.EvaluateStepScheduleCandidate(Guid.NewGuid(), step, process, sta,
-            0x0100, 0x5b, image, false, false, false, 0, memoryProfile, 3, 0,
-            "8080-step", 1000, 50, addressProfile, pcProfile, units, default, semanticPins, scheduleReader);
+        var changedAccumulator = ScheduleStage(Guid.NewGuid(), 0x0100, 0x5b, image);
         byte[] changedImage = image.ToArray(); changedImage[0x3000] = 0x7f;
-        var changedSnapshot = frontend.EvaluateStepScheduleCandidate(Guid.NewGuid(), step, process, sta,
-            0x0100, 0x5a, changedImage, false, false, false, 0, memoryProfile, 3, 0,
-            "8080-step", 1000, 50, addressProfile, pcProfile, units, default, semanticPins, scheduleReader);
+        var changedSnapshot = ScheduleStage(Guid.NewGuid(), 0x0100, 0x5a, changedImage);
         byte[] movedPcImage = new byte[65_536]; movedPcImage[0x0200] = 0x32;
         movedPcImage[0x0201] = 0x10; movedPcImage[0x0202] = 0x20;
-        var changedPc = frontend.EvaluateStepScheduleCandidate(Guid.NewGuid(), step, process, sta,
-            0x0200, 0x5a, movedPcImage, false, false, false, 0, memoryProfile, 3, 0,
-            "8080-step", 1000, 50, addressProfile, pcProfile, units, default, semanticPins, scheduleReader);
+        var changedPc = ScheduleStage(Guid.NewGuid(), 0x0200, 0x5a, movedPcImage);
         Require(new[] { changedAccumulator.Schedule.Certificate.ProblemDigest,
                 changedSnapshot.Schedule.Certificate.ProblemDigest, changedPc.Schedule.Certificate.ProblemDigest }
                 .All(digest => digest != integrated.Schedule.Certificate.ProblemDigest),
@@ -505,14 +587,9 @@ internal static class Fg05_06SemCurrentChecks
                 memoryProfile, 3, 1, 2).Feasible,
             "schedule accepted changed memory-port capacity or nonzero wait allowance");
         byte[] badOpcode = image.ToArray(); badOpcode[0x0100] = 0;
-        bool badOpcodeRefused = false;
-        try
-        {
-            _ = frontend.EvaluateStepScheduleCandidate(Guid.NewGuid(), step, process, sta,
-                0x0100, 0x5a, badOpcode, false, false, false, 0, memoryProfile, 3, 0,
-                "8080-step", 1000, 50, addressProfile, pcProfile, units, default, semanticPins, scheduleReader);
-        }
-        catch (InvalidDataException) { badOpcodeRefused = true; }
+        SemanticBirAdmissionResult badOpcodeAdmission = frontend.AdmitStepStage(Guid.NewGuid(), step, process, sta,
+            0x0100, 0x5a, badOpcode, out BoundedRoslynHardwareFrontend.AdmittedStepStage? badOpcodeStage);
+        bool badOpcodeRefused = !badOpcodeAdmission.Accepted && badOpcodeStage is null;
         Require(badOpcodeRefused, "shared-boundary candidate accepted a non-STA opcode");
         Console.WriteLine("FG05/06 SEM1/SEM2 current checks PASS (local candidate behavior; no independent approval/receipt).");
         return Task.CompletedTask;

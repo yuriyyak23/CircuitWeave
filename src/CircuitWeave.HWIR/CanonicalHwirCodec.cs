@@ -45,6 +45,17 @@ internal static class CanonicalHwirCodec
 
     public static string ComputeSha256(HwDesign design) => Hash(Encode(design));
 
+    // Checks candidate bytes only. This does not create or imply an admitted design.
+    internal static bool MatchesCandidateDigest(string schemaVersion, ReadOnlySpan<byte> payload,
+        string expectedDigest, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!string.Equals(schemaVersion, "hwir/v0.2", StringComparison.Ordinal))
+            throw Refuse("HWI0401", "Unsupported candidate digest version.");
+        string actual = BankedRamDesignCodecV2.ReadCanonicalDigest(schemaVersion, payload, cancellationToken);
+        return string.Equals(actual, expectedDigest, StringComparison.Ordinal);
+    }
+
     public static string ComputeArtifactSha256(HwDesign design) =>
         Convert.ToHexStringLower(SHA256.HashData(Encode(design)));
 

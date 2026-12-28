@@ -26,6 +26,41 @@ public sealed class HardwareIrStructuralPreflight
 
         if (design.SchemaVersion == "hwir/v0.2")
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (design.Toolchain?.HardwareLanguageProfile == "hwp-banked-ram-1r1w-v1")
+            {
+                HwModule? module = design.Modules is { Count: 1 } ? design.Modules[0] : null;
+                if (module?.Nodes is not { Count: 2 } || module.Ports is not { Count: 7 } ||
+                    module.Instances is not { Count: 0 } || module.Id != design.TopModule ||
+                    module.Nodes.OfType<HwBankedRam1R1WNode>().ToArray() is not [var ram] ||
+                    module.Nodes.OfType<HwOutputDriveNode>().ToArray() is not [var drive] ||
+                    drive.Value != ram.Id || ram.Contract is null ||
+                    ram.Contract.ClockDomain != ram.Clock ||
+                    module.Contract is not { Kind: HwModuleKind.Memory, Reset: null } contract ||
+                    contract.Memory != ram.Contract ||
+                    contract.Timing != new HwTimingContract(1, 1, ram.Clock) ||
+                    module.ClockDomains is not [var domain] ||
+                    domain != new HwClockDomain(ram.Clock, HwClockEdge.Rising, null) ||
+                    contract.Ports is not { Count: 7 } ||
+                    contract.Ports.Any(p => p is null) || module.Ports.Any(p => p is null) ||
+                    !contract.Ports.OrderBy(p => p.Name, StringComparer.Ordinal)
+                        .SequenceEqual(module.Ports.OrderBy(p => p.Name, StringComparer.Ordinal)))
+                    Error("HWI0111", "Banked RAM profile requires one top module, one RAM and one output drive with a matching clock.");
+                else
+                {
+                    try
+                    {
+                        BankedRamPortValidatorV1.Validate(new BankedRamProfileV1(ram.Id, ram.Clock,
+                            ram.ReadAddress, ram.ReadEnable, ram.WriteAddress, ram.WriteData,
+                            ram.WriteEnable, ram.Contract.ReadDuringWrite, ram.InitialBanks),
+                            drive.OutputPort, ram.Clock, module.Ports, cancellationToken);
+                    }
+                    catch (InvalidDataException)
+                    {
+                        Error("HWI0111", "Banked RAM profile has invalid ports, identifiers, collision mode or initial banks.");
+                    }
+                }
+            }
             Error("HWI0110", "HWIR v0.2 strict admission is unavailable pending a banked RAM semantic contract for registered read-data initialization, disabled read enable and edge/collision ordering, including NoChange, and a v0.2 canonical digest/serializer-consumer contract.");
             return new(false, failures);
         }

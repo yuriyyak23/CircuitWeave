@@ -22,8 +22,8 @@ internal static class AdmittedStepHwirMaterializer
                 "Admitted Step memory effects or immutable retirement do not match the bounded STA contract.");
 
         if (stage.CanonicalBirSha256.Length != 64 || stage.SourceSha256.Length != 64 ||
-            options.ModuleId.Length == 0 || options.ModuleName.Length == 0 ||
-            options.SemanticId.Length == 0 || options.Toolchain is null || options.SourceOrigin is null)
+            string.IsNullOrWhiteSpace(options.ModuleId) || string.IsNullOrWhiteSpace(options.ModuleName) ||
+            string.IsNullOrWhiteSpace(options.SemanticId) || options.Toolchain is null || options.SourceOrigin is null)
             return BehavioralFunctionHwirMaterializationResult.Refuse(
                 "Admitted Step materialization requires pinned artifact and target identity inputs.");
 

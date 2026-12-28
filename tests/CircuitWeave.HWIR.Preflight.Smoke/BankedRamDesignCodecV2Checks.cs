@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Security.Cryptography;
 using System.Text;
 using CircuitWeave.Contracts;
 using CircuitWeave.HWIR;
@@ -36,6 +37,20 @@ internal static class BankedRamDesignCodecV2Checks
         var auxiliary = new HwModule("aux", "aux", [], [], []);
         var design = new HwDesign("hwir/v0.2", "top", [top, auxiliary],
             new HwToolchainIdentity("11.0.101", "15.0", "hwp-banked-v2", "circt"), []);
+
+        var profileRam = new HwBankedRam1R1WNode("ram0", memory, "core_clk", "rd_addr", "rd_en",
+            "wr_addr", "wr_data", "wr_en", banks);
+        var profileTop = new HwModule("top", "top", ports,
+            [profileRam, new HwOutputDriveNode("drive0", "read_data", "ram0")], [], hardware,
+            ClockDomains: [new HwClockDomain("core_clk", HwClockEdge.Rising, null)]);
+        var profileDesign = new HwDesign("hwir/v0.2", "top", [profileTop],
+            new HwToolchainIdentity("11.0.101", "15.0", "hwp-banked-ram-1r1w-v1", "circt"), []);
+        HwStructuralPreflightResult nullClockDomain = new HardwareIrStructuralPreflight().Check(
+            profileDesign with { Modules = [profileTop with { ClockDomains = [null!] }] });
+        Check(!nullClockDomain.WellFormed &&
+            nullClockDomain.Diagnostics.Count(diagnostic => diagnostic.Code == "HWI0111") == 1 &&
+            nullClockDomain.Diagnostics.Count(diagnostic => diagnostic.Code == "HWI0110") == 1,
+            "null banked RAM clock-domain element returns HWI0111 and preserves the HWI0110 semantic gate");
 
         byte[] encoded = BankedRamDesignCodecV2.Serialize(design, CancellationToken.None);
         HwDesign decoded = BankedRamDesignCodecV2.Deserialize(encoded, CancellationToken.None);
@@ -148,25 +163,54 @@ internal static class BankedRamDesignCodecV2Checks
                 "circt"), []);
 
         byte[] payload = BankedRamDesignCodecV2.Serialize(design, CancellationToken.None);
-        HwValidationResult accepted = BankedRamValidatedDesignReaderV2.Read(payload);
-        Check(accepted.Accepted && accepted.Validated is not null &&
-            accepted.Validated.Design.SchemaVersion == "hwir/v0.2" &&
-            accepted.Validated.Design.Modules.Single().Nodes.OfType<HwRam1R1WNode>().Single()
-                .InitialBytes.SequenceEqual(ram.InitialBytes) &&
-            accepted.Validated.CanonicalDigest.Length == 64,
-            "strict v0.2 reader admits a pinned bounded 1R1W RAM profile fixture: " +
-            string.Join("; ", accepted.Diagnostics.Select(d => d.Code + " " + d.Message)));
-
-        var unsupported = design with
+        string CandidateDigest(ReadOnlySpan<byte> candidatePayload)
         {
-            Toolchain = design.Toolchain with { HardwareLanguageProfile = "hwp-banked-v2" }
-        };
-        HwValidationResult refused = BankedRamValidatedDesignReaderV2.Read(
-            BankedRamDesignCodecV2.Serialize(unsupported, CancellationToken.None));
-        Check(!refused.Accepted && refused.Validated is null && refused.Diagnostics.Count > 0,
-            "strict v0.2 reader refuses a profile without bounded-RAM semantics");
-        Console.WriteLine("FG-AUD-33 v0.2 bounded 1R1W semantic reader admission/refusal PASS " +
-            "(synthetic local profile fixture; not banked-64KiB, runtime, or qualification)");
+            byte[] domain = Encoding.UTF8.GetBytes("CircuitWeave/HWIR/canonical/v2\n");
+            return Convert.ToHexStringLower(SHA256.HashData([.. domain, .. candidatePayload.ToArray()]));
+        }
+        string candidateDigest = CandidateDigest(payload);
+        HwValidationResult matchingDigest = BankedRamValidatedDesignReaderV2.Read(payload, candidateDigest);
+        Check(!matchingDigest.Accepted && matchingDigest.Validated is null &&
+            matchingDigest.Diagnostics.Count(d => d.Code == "HWI0110") == 1 &&
+            matchingDigest.Diagnostics.All(d => d.Code != "HWI0406"),
+            "matching candidate digest must reach the v0.2 semantic contract gate");
+        HwValidationResult mismatchedDigest = BankedRamValidatedDesignReaderV2.Read(payload, new string('0', 64));
+        Check(!mismatchedDigest.Accepted && mismatchedDigest.Validated is null &&
+            mismatchedDigest.Diagnostics.Count == 1 && mismatchedDigest.Diagnostics[0].Code == "HWI0406",
+            "mismatched candidate digest must be refused before semantic admission");
+        HwValidationResult missingDigest = BankedRamValidatedDesignReaderV2.Read(payload, null);
+        HwValidationResult malformedDigest = BankedRamValidatedDesignReaderV2.Read(payload, new string('A', 64));
+        Check(!missingDigest.Accepted && missingDigest.Validated is null &&
+            missingDigest.Diagnostics.Count == 1 && missingDigest.Diagnostics[0].Code == "HWI0406" &&
+            !malformedDigest.Accepted && malformedDigest.Validated is null &&
+            malformedDigest.Diagnostics.Count == 1 && malformedDigest.Diagnostics[0].Code == "HWI0406",
+            "missing and malformed candidate digests must be refused before semantic admission");
+        byte[] noncanonicalPayload = Encoding.UTF8.GetBytes(
+            Encoding.UTF8.GetString(payload).Replace("{", "{ ", StringComparison.Ordinal));
+        bool noncanonicalRefused = false;
+        try
+        {
+            _ = BankedRamValidatedDesignReaderV2.Read(noncanonicalPayload, CandidateDigest(noncanonicalPayload));
+        }
+        catch (FormatException exception) when
+            (exception.GetType().GetProperty("Code")?.GetValue(exception) as string == "HWI0403")
+        { noncanonicalRefused = true; }
+        Check(noncanonicalRefused, "candidate digest reader must refuse noncanonical payload bytes");
+        using (var preCancelledReader = new CancellationTokenSource())
+        {
+            preCancelledReader.Cancel();
+            ThrowsCancellation(() => BankedRamValidatedDesignReaderV2.Read(payload, candidateDigest,
+                preCancelledReader.Token), "pre-cancelled v0.2 candidate digest reader");
+        }
+        HwValidationResult refused = BankedRamValidatedDesignReaderV2.Read(payload);
+        Check(!refused.Accepted && refused.Validated is null &&
+            refused.Diagnostics.Count(d => d.Code == "HWI0110") == 1 &&
+            refused.Diagnostics.Single(d => d.Code == "HWI0110").Message.Contains(
+                "banked RAM semantic contract", StringComparison.Ordinal),
+            "strict v0.2 reader preserves the explicit semantic-contract refusal: " +
+            string.Join("; ", refused.Diagnostics.Select(d => d.Code + " " + d.Message)));
+        Console.WriteLine("FG-AUD-33 v0.2 candidate digest/missing/malformed/mismatch/cancellation and strict refusal PASS " +
+            "(matching digest reaches HWI0110; semantic acceptance blocked by banked-RAM transition contract)");
     }
 
     private static void Refuses(Action action, string code, string description)

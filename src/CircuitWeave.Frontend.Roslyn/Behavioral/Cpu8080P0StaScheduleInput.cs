@@ -43,6 +43,8 @@ public sealed record Cpu8080P0StaScheduleInput(string SemanticDigest, string Ima
     /// <summary>Translate the actual PC update binding to the serial scheduler profile.</summary>
     public ScheduleOperationProfile GetSerialNextPcProfile()
     {
+        if (Operations.IsDefaultOrEmpty)
+            throw new InvalidDataException("STA PC update requires an admitted operation list.");
         if (Resources is null || !Resources.Accepted || Resources.TimingBindings.IsDefault || Resources.Resources.IsDefault ||
             Resources.TimingBindings.Any(row => row is null || string.IsNullOrWhiteSpace(row.RequiredResourceId) ||
                 Resources.Resources.Count(resource => resource is not null && resource.Id == row.RequiredResourceId) != 1 ||

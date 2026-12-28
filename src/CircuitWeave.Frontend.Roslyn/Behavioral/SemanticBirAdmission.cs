@@ -216,11 +216,11 @@ public sealed partial class BoundedRoslynHardwareFrontend
             ArgumentNullException.ThrowIfNull(boundary);
             ArgumentNullException.ThrowIfNull(projection);
             ArgumentNullException.ThrowIfNull(pins);
-            static bool Hash(string value) => value.Length == 64 && value.All(c =>
+            static bool Hash(string? value) => value is { Length: 64 } && value.All(c =>
                 c is >= '0' and <= '9' or >= 'a' and <= 'f');
             if (!Hash(pins.BoundarySha256) || !Hash(pins.CanonicalBirSha256 ?? string.Empty) ||
                 !Hash(pins.ImageSha256) || !Hash(pins.SourceSha256) || !Hash(pins.EffectMapSha256) ||
-                pins.SourceText.Length == 0 || pins.MaximumSourceBytes <= 0 ||
+                string.IsNullOrEmpty(pins.SourceText) || pins.MaximumSourceBytes <= 0 ||
                 System.Text.Encoding.UTF8.GetByteCount(pins.SourceText) > pins.MaximumSourceBytes)
                 return SemanticBirAdmissionResult.Refuse(
                     "FG04-ADMISSION-PIN", "The semantic admission pins are malformed.");

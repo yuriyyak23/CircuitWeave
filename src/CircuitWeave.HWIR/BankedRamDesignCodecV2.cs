@@ -12,6 +12,22 @@ public static class BankedRamDesignCodecV2
     private const string Domain = "CircuitWeave/HWIR/canonical/v2";
     private const string Prefix = Domain + "\n";
     private const int MaxPayload = 8 * 1024 * 1024;
+
+    // Candidate identity only: canonical decoding does not grant semantic admission.
+    internal static string ReadCanonicalDigest(string schemaVersion, ReadOnlySpan<byte> payload,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!string.Equals(schemaVersion, "hwir/v0.2", StringComparison.Ordinal))
+            throw Refuse("HWI0401", "Unsupported canonical HWIR digest version.");
+        _ = Deserialize(payload, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        hash.AppendData(Encoding.UTF8.GetBytes(Prefix));
+        hash.AppendData(payload);
+        cancellationToken.ThrowIfCancellationRequested();
+        return Convert.ToHexStringLower(hash.GetHashAndReset());
+    }
     private static readonly JsonSerializerOptions Options = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,

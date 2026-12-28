@@ -66,6 +66,48 @@ internal enum ProcessOpBindRefusal
 
 internal static class ProcessOpSourceBinding
 {
+    internal sealed record NopCallEdgeCandidate(Compilation Compilation, IMethodSymbol ProcessOp,
+        IMethodSymbol Target, IInvocationOperation Invocation, string Path, string SourceSha256);
+
+    internal static NopCallEdgeCandidate BindNopCandidate(Compilation compilation, IMethodSymbol method,
+        IMethodSymbol expectedNop, IReadOnlyDictionary<string, string> pins, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var selection = RequireProcessSwitch(compilation, method, token);
+        if (expectedNop.GetDocumentationCommentId() != "M:emu8080.Core.Ops.NOP(emu8080.Core.Memory,emu8080.Core.Cpu)" ||
+            !SymbolEqualityComparer.Default.Equals(expectedNop.ContainingAssembly, compilation.Assembly) ||
+            expectedNop.DeclaringSyntaxReferences is not [var nopSite] || !compilation.SyntaxTrees.Contains(nopSite.SyntaxTree) ||
+            method.DeclaringSyntaxReferences is not [var site] || !compilation.SyntaxTrees.Contains(site.SyntaxTree))
+            throw new InvalidDataException("FG-02 NOP target or source compilation is unsupported.");
+        string nopPath = nopSite.SyntaxTree.FilePath.Replace('\\', '/');
+        if (string.IsNullOrWhiteSpace(nopPath) || compilation.SyntaxTrees.Count(t =>
+                string.Equals(t.FilePath.Replace('\\', '/'), nopPath, StringComparison.Ordinal)) != 1 ||
+            !pins.TryGetValue(nopPath, out var nopPin) || nopPin is not { Length: 64 } || !nopPin.All(Uri.IsHexDigit))
+            throw new InvalidDataException("FG-02 NOP target source pin is missing, invalid or ambiguous.");
+        if (nopSite.GetSyntax(token) is not MethodDeclarationSyntax { ExpressionBody: null, Body: { Statements.Count: 2 } body } ||
+            body.Statements[0] is not ExpressionStatementSyntax || body.Statements[1] is not ReturnStatementSyntax)
+            throw new InvalidDataException("FG-02 NOP target body is not the pinned bounded method form.");
+        var arms = selection.Arms.Where(a => a.Pattern is IConstantPatternOperation p &&
+            p.Value.ConstantValue is { HasValue: true, Value: 0 or (byte)0 }).ToArray();
+        if (arms.Length != 1 || arms[0].Guard is not null || arms[0].Value is not IInvocationOperation call ||
+            !SymbolEqualityComparer.Default.Equals(call.TargetMethod, expectedNop) || call.Instance is not null ||
+            expectedNop.Parameters.Length != 2 || call.Arguments is not [
+                { Parameter.Ordinal: 0, Value: IParameterReferenceOperation memory },
+                { Parameter.Ordinal: 1, Value: IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance } }
+            ] || !SymbolEqualityComparer.Default.Equals(memory.Parameter, method.Parameters[0]) ||
+            !SymbolEqualityComparer.Default.Equals(call.Arguments[0].Parameter, expectedNop.Parameters[0]) ||
+            !SymbolEqualityComparer.Default.Equals(call.Arguments[1].Parameter, expectedNop.Parameters[1]) ||
+            call.Arguments.Any(a => a.Parameter?.RefKind != RefKind.None))
+            throw new InvalidDataException("FG-02 NOP call edge is ambiguous or unsupported.");
+        string path = site.SyntaxTree.FilePath.Replace('\\', '/');
+        if (string.IsNullOrWhiteSpace(path) || compilation.SyntaxTrees.Count(t =>
+                string.Equals(t.FilePath.Replace('\\', '/'), path, StringComparison.Ordinal)) != 1 ||
+            !pins.TryGetValue(path, out var pin) || pin is not { Length: 64 } || !pin.All(Uri.IsHexDigit) ||
+            call.Syntax.Span.Length <= 0)
+            throw new InvalidDataException("FG-02 NOP source pin is missing, invalid or ambiguous.");
+        return new(compilation, method, expectedNop, call, path, pin.ToLowerInvariant());
+    }
+
     internal static bool TryBindEvidence(Compilation compilation, IMethodSymbol method,
         IMethodSymbol expectedSta, IReadOnlyDictionary<string, string> pins, CancellationToken token,
         out ProcessOpCallEdgeEvidence? evidence, out ProcessOpBindRefusal refusal)
@@ -115,7 +157,11 @@ internal static class ProcessOpSourceBinding
             return true;
         }
         catch (Exception e) when (e is InvalidDataException or ArgumentException or InvalidOperationException)
-        { return false; }
+        {
+            if (refusal is ProcessOpBindRefusal.None or ProcessOpBindRefusal.InvalidInput)
+                refusal = ProcessOpBindRefusal.SemanticValidationFailed;
+            return false;
+        }
     }
 
     internal static ProcessOpCallEdgeEvidence BindEvidence(Compilation compilation, IMethodSymbol method,
@@ -127,6 +173,37 @@ internal static class ProcessOpSourceBinding
     }
 
     internal static IMethodSymbol Bind(Compilation compilation, IMethodSymbol method, CancellationToken token)
+    {
+        var selection = RequireProcessSwitch(compilation, method, token);
+        var memory = method.Parameters[0];
+
+        foreach (var arm in selection.Arms)
+        {
+            if (arm.Guard is not null || arm.Pattern is not IConstantPatternOperation pattern ||
+                pattern.Value.ConstantValue is not { HasValue: true, Value: byte or int })
+                break;
+            if (pattern.Value.ConstantValue.Value is not (0x32 or (byte)0x32)) continue;
+
+            if (arm.Value is IInvocationOperation
+                {
+                    Instance: null,
+                    Arguments: [
+                        { Parameter.Ordinal: 0, Value: IParameterReferenceOperation argument },
+                        { Parameter.Ordinal: 1, Value: IInstanceReferenceOperation
+                            { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance } }
+                    ]
+                } call &&
+                call.TargetMethod.GetDocumentationCommentId() == "M:emu8080.Core.Ops.STA(emu8080.Core.Memory,emu8080.Core.Cpu)" &&
+                SymbolEqualityComparer.Default.Equals(call.TargetMethod.ContainingAssembly, compilation.Assembly) &&
+                SymbolEqualityComparer.Default.Equals(argument.Parameter, memory))
+                return call.TargetMethod;
+            break;
+        }
+
+        throw new InvalidDataException("ProcessOp 0x32 must invoke the owned Ops.STA(memory, this).");
+    }
+
+    private static ISwitchExpressionOperation RequireProcessSwitch(Compilation compilation, IMethodSymbol method, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(compilation);
         ArgumentNullException.ThrowIfNull(method);
@@ -159,29 +236,6 @@ internal static class ProcessOpSourceBinding
             !SymbolEqualityComparer.Default.Equals(address.Parameter, location))
             throw new InvalidDataException("Expected the pinned Cpu.ProcessOp memory switch.");
 
-        foreach (var arm in selection.Arms)
-        {
-            if (arm.Guard is not null || arm.Pattern is not IConstantPatternOperation pattern ||
-                pattern.Value.ConstantValue is not { HasValue: true, Value: byte or int })
-                break;
-            if (pattern.Value.ConstantValue.Value is not (0x32 or (byte)0x32)) continue;
-
-            if (arm.Value is IInvocationOperation
-                {
-                    Instance: null,
-                    Arguments: [
-                        { Parameter.Ordinal: 0, Value: IParameterReferenceOperation argument },
-                        { Parameter.Ordinal: 1, Value: IInstanceReferenceOperation
-                            { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance } }
-                    ]
-                } call &&
-                call.TargetMethod.GetDocumentationCommentId() == "M:emu8080.Core.Ops.STA(emu8080.Core.Memory,emu8080.Core.Cpu)" &&
-                SymbolEqualityComparer.Default.Equals(call.TargetMethod.ContainingAssembly, compilation.Assembly) &&
-                SymbolEqualityComparer.Default.Equals(argument.Parameter, memory))
-                return call.TargetMethod;
-            break;
-        }
-
-        throw new InvalidDataException("ProcessOp 0x32 must invoke the owned Ops.STA(memory, this).");
+        return selection;
     }
 }

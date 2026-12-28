@@ -1,5 +1,23 @@
 using CircuitWeave.CWINT06.BehavioralMultiResultPrototype;
 
+if (args is ["--fg-nop-call-edge-source-pins"])
+{
+    FgNopCallEdgeChecks.Run();
+    return;
+}
+
+if (args is ["--fg-nop-reader-input-guards"])
+{
+    FgNopReaderGuardChecks.Run();
+    return;
+}
+
+if (args is ["--fg03-step-source-edge"])
+{
+    Fg03StepSourceEdgeChecks.Run();
+    return;
+}
+
 if (args is ["--fg04-source-syntax-pins"])
 {
     Fg04SourceSyntaxPinChecks.Run();
@@ -15,6 +33,18 @@ if (args is ["--fg05-06-sem-current"])
 if (args is ["--fg02-processop-canonical-sha"])
 {
     await Fg05_06SemCurrentChecks.Run(stopAfterProcessOp: true);
+    return;
+}
+
+if (args is ["--fg04-admission-null-pins"])
+{
+    await Fg05_06SemCurrentChecks.Run(stopAfterAdmissionPinNulls: true);
+    return;
+}
+
+if (args is ["--fg03-oracle-bridge-refusal"])
+{
+    await Fg05_06SemCurrentChecks.Run(stopAfterOracleBridge: true);
     return;
 }
 
