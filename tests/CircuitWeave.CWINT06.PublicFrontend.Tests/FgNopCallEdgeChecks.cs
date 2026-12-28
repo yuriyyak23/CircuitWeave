@@ -52,6 +52,7 @@ internal static class FgNopCallEdgeChecks
             namespace emu8080.Core;
             public sealed class Cpu
             {
+                public ushort ProgramCounter { get; set; }
                 private int ProcessOp(Memory memory, ushort location) => memory[location] switch
                 {
                     0x32 => Ops.STA(memory, this),
@@ -66,6 +67,7 @@ internal static class FgNopCallEdgeChecks
             namespace emu8080.Core;
             public sealed class Cpu
             {
+                public ushort ProgramCounter { get; set; }
                 private int ProcessOp(Memory memory, ushort location) => memory[location] switch
                 {
                     0x32 => Ops.STA(memory, this),
@@ -87,6 +89,7 @@ internal static class FgNopCallEdgeChecks
             namespace emu8080.Core;
             public sealed class Cpu
             {
+                public ushort ProgramCounter { get; set; }
                 private int ProcessOp(Memory memory, ushort location) => memory[location] switch
                 {
                     0x32 => Ops.STA(memory, this),
