@@ -70,6 +70,7 @@ internal static class BankedRamImageReaderChecks
               decodedProfile.Banks.Zip(profile.Banks).All(pair => pair.First.SequenceEqual(pair.Second)),
             "profile encode then read preserves IDs, collision policy and every bank");
         CheckPortValidator(profile);
+        CheckNodeCodec(profile);
         RefusesProfileEncode(profile with { Banks = ImmutableArray<ImmutableArray<byte>>.Empty },
             "invalid bank geometry");
         RefusesProfileEncode(profile with { Id = "bad-id" }, "invalid identifier");
@@ -109,6 +110,50 @@ internal static class BankedRamImageReaderChecks
             throw new InvalidOperationException("pre-cancelled profile encode should throw OperationCanceledException");
         }
         catch (OperationCanceledException) { }
+    }
+
+    private static void CheckNodeCodec(BankedRamProfileV1 profile)
+    {
+        var contract = new HwMemoryContract(65_536, 8, 1, 1, 1, profile.Collision, "core_clk", false);
+        var node = new HwBankedRam1R1WNode(profile.Id, contract, profile.Clock, profile.ReadAddress,
+            profile.ReadEnable, profile.WriteAddress, profile.WriteData, profile.WriteEnable, profile.Banks);
+        byte[] payload = BankedRamNodeCodecV2.Encode(node, CancellationToken.None);
+        HwBankedRam1R1WNode decoded = BankedRamNodeCodecV2.Decode(payload, contract, null, CancellationToken.None);
+        Check(decoded.Id == node.Id && decoded.Contract == node.Contract && decoded.Clock == node.Clock &&
+              decoded.ReadAddress == node.ReadAddress && decoded.WriteData == node.WriteData &&
+              decoded.InitialBanks.Length == node.InitialBanks.Length &&
+              decoded.InitialBanks.Zip(node.InitialBanks).All(pair => pair.First.SequenceEqual(pair.Second)),
+            "banked node payload round-trip preserves profile and all bank bytes");
+        RefusesNodeDecode([.. payload, 0x00], contract, "trailing noncanonical payload byte");
+        RefusesNodeDecode(new byte[BankedRamNodeCodecV2.MaximumPayloadBytes + 1], contract,
+            "payload over codec bound");
+        RefusesNodeDecode(payload, contract with { ReadDuringWrite = HwReadDuringWrite.OldData },
+            "contract collision mismatch");
+
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        try
+        {
+            _ = BankedRamNodeCodecV2.Encode(node, cancelled.Token);
+            throw new InvalidOperationException("pre-cancelled node encode should throw OperationCanceledException");
+        }
+        catch (OperationCanceledException) { }
+        try
+        {
+            _ = BankedRamNodeCodecV2.Decode(payload, contract, null, cancelled.Token);
+            throw new InvalidOperationException("pre-cancelled node decode should throw OperationCanceledException");
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private static void RefusesNodeDecode(byte[] payload, HwMemoryContract contract, string description)
+    {
+        try
+        {
+            _ = BankedRamNodeCodecV2.Decode(payload, contract, null, CancellationToken.None);
+            throw new InvalidOperationException($"Node codec accepted {description}");
+        }
+        catch (InvalidDataException) { }
     }
 
     private static void CheckPortValidator(BankedRamProfileV1 profile)

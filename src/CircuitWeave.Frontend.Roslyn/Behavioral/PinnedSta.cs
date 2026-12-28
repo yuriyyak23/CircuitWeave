@@ -70,9 +70,14 @@ public sealed partial class BoundedRoslynHardwareFrontend
 
     private static BehavioralFunctionBoundary BuildSta(Compilation compilation, IMethodSymbol method,
         IReadOnlyDictionary<string, string> pins, ImmutableArray<ulong> image, CancellationToken token)
+        => BuildStaWithEvidence(compilation, method, pins, image, token).Boundary;
+
+    private static (BehavioralFunctionBoundary Boundary, ImmediateReadSemanticEvidence Evidence) BuildStaWithEvidence(
+        Compilation compilation, IMethodSymbol method, IReadOnlyDictionary<string, string> pins,
+        ImmutableArray<ulong> image, CancellationToken token)
     {
         var source = StaSourceBinding.Bind(compilation, method, pins, token);
-        var pair = ImmediateReadProjection.Build(compilation, source.Immediate, pins, token, image, source.Backing, source.Identity);
+        var (pair, evidence) = ImmediateReadProjection.BuildWithEvidence(compilation, source.Immediate, pins, token, image, source.Backing, source.Identity);
         var block = pair.Body.Blocks.Single();
         var region = pair.MemoryTargets.Single();
         var pc = new BehavioralStateTarget("cpu.Registers.ProgramCounter", pair.Parameters.Single().Type, 0);
@@ -101,7 +106,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
         code.Add(new("sta.cycles", BehavioralOpcode.Constant, [], timing, 13, Origin(source.Return)));
         var next = new BehavioralFunctionResultSelector(1, block.Id, "sta.next") { EffectOrder = order };
         var current = new BehavioralReadState(pc.Id, 0, input.Result, pc.Type, input.Origin) { EffectOrder = 0 };
-        return pair with
+        var boundary = pair with
         {
             ExactSymbol = method.GetDocumentationCommentId()!,
             SemanticTextSha256 = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(source.Digest + pair.SemanticTextSha256))),
@@ -115,5 +120,6 @@ public sealed partial class BoundedRoslynHardwareFrontend
             MemoryBlockVersions = [new(block.Id, region.Id, 0, 1)],
             MemoryVersionIdentities = [.. pair.MemoryVersionIdentities, new(region.Id, 1, "mem_v1")]
         };
+        return (boundary, evidence);
     }
 }

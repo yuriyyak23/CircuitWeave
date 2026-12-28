@@ -451,9 +451,9 @@ internal sealed class CoreIdentityWalker : OperationWalker
 
     public override void VisitInvocation(IInvocationOperation operation)
     {
-        if (operation.TargetMethod is { IsVirtual: true, IsAbstract: true } ||
+        if (operation.IsVirtual || operation.TargetMethod.IsAbstract ||
             operation.TargetMethod.ContainingType.TypeKind == TypeKind.Interface)
-            refuse("CWID031", "Abstract or interface dispatch has no pinned finite receiver identity.", operation);
+            refuse("CWID031", "Virtual, abstract or interface dispatch has no pinned finite receiver identity.", operation);
         base.VisitInvocation(operation);
     }
 }

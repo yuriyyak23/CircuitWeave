@@ -6021,3 +6021,103 @@ Reader evidence rechecked at this HEAD: `StepMemoryBirProjection.ReadSemanticSte
 
 Next owner: Core Semantic/FG-04. Missing input: closed same-Compilation source proof carrying exact tree/path/bytes/SHA, four resolved source origins, backing-field/receiver symbols and admitted MemoryId. Nearest result: positive semantic admission for one pinned STA BIR, or bounded refusal before any accepted result. After FG-04 publishes the exact reader signature, FG-01/ProcessOp reviews consumer compatibility. Existing acceptance IDs remain NotRun.
 Next Turn 1 prompt (FG-04): Recheck Core HEAD/status and preserve concurrent work. Own the source snapshot/context/semantic-reader files; do not edit the ProcessOp DTO owned by FG-02 or unrelated tests. Bind every immutable `(normalized path, exact bytes, SHA-256)` pin to exactly one `SyntaxTree` in the same `Compilation` used to create the admitted boundary; refuse duplicate paths, tree mismatch, changed bytes/digest, decode failure and cancellation. For each of the four prepared `SourceEffects`, validate `Start + Length` against the exact pinned byte extent, resolve the span in that tree with its `SemanticModel`, and prove role/operation ID/order plus the actual Memory receiver, indexer and readonly `_bytes` backing symbol join to the admitted `MemoryId`. Build a closed proof object that retains this same compilation/tree/symbol provenance and pass it through `SemanticBirAdmission` together with the existing prepared `ProcessOpReaderSuccess`; keep default/legacy SourceEffects fail-closed. Do not claim admission until the caller consumes that proof. Turn 1: production/source review only; no tests, build, restore or WinUI. Nearest result is one positive pinned STA semantic admission or deterministic refusal before an accepted result. After the reader signature is stable, FG-01/ProcessOp checks consumer compatibility; runtime/HWIR observation and qualification remain NotRun.
+
+
+### FG-01/02 → FG-04 · STA one-pass evidence · Core HEAD `bfdeb4c110102c3093e50235df947bd74b9d0ea8` · SourceReviewed / NotRun
+
+Editor: ProcessOp/STA. In `src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedSta.cs`, `BuildStaWithEvidence(Compilation, IMethodSymbol, IReadOnlyDictionary<string,string>, ImmutableArray<ulong>, CancellationToken)` performs one `StaSourceBinding.Bind` and one `ImmediateReadProjection.BuildWithEvidence`; it composes the STA boundary from that builder's boundary and returns `(BehavioralFunctionBoundary Boundary, ImmediateReadSemanticEvidence Evidence)`. Existing `BuildSta` delegates to the new method. This supplies one-pass evidence only. Positive admission remains NotRun until FG-04 consumes this tuple with exact raw path bytes and four `ProcessOpReaderSuccess.SourceEffects`, proves them through the same Compilation/SemanticModel and passes the closed proof through `SemanticBirAdmission`. No test/build/runtime evidence; no BuildConfirmed or Integrated.
+
+Next Turn 1 prompt for FG-04: own the admission/source-proof consumer files. In the actual `SemanticBirAdmission` path, obtain the tuple from `BuildStaWithEvidence`, bind each normalized path and exact pinned raw bytes/SHA to one tree of that same Compilation, validate all four SourceEffects spans and roles against those bytes, resolve each origin with SemanticModel, prove the Memory receiver, `_bytes` backing symbol and MemoryId, and pass a closed proof onward. Preserve fail-closed behavior for missing or mismatched inputs. Do not edit the producer DTO. Tests/build/restore/WinUI remain excluded; nearest result is one positive semantic admission or bounded refusal. FG-01 then checks consumer compatibility.
+
+### FG-04 per-path source syntax helper · `fg04-source-syntax-helper-current-bfdeb4-20261229-06` · Partial Pass · editor Codex `/root`
+
+Core HEAD `bfdeb4c110102c3093e50235df947bd74b9d0ea8`. The helper under test is `StepMemorySourceSyntaxPins.cs` SHA-256 `8945A5D88D04AA02A46D82E38125CCE3C1D7EAC849C4AEB9BBF02307CE044B50`; current `StepMemoryBirProjection.cs` SHA-256 `D4373E12A6AB86ED7C04836EE28107087CFA66A9F26C8790ACCBBD83E987290D`. Test source `Fg04SourceSyntaxPinChecks.cs` SHA-256 `1308BC8C28DD80242F9D434F57F5FDFCE53C18433FA66C3233CD69EA99810A95`, test `Program.cs` SHA-256 `FF17C401CF602B59840DFB48DDBDBB38356492822AA9A9DF5E231769E0A8715E`, project SHA-256 `4DBA1924B7710B292E4C37D40935891DB471129A4C0EA476206DC0EC320D31E2`. Test project graph is 12 projects, 12/12 net11.0 assets, SDK 11.0.101, RID unset, zero WinUI edges. The focused syntax runner was rerun on the latest build after the semantic-admission source update and passed again.
+
+```powershell
+dotnet build tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -m:1 --nologo -clp:ErrorsOnly
+# exit 0; 51 warnings, 0 errors
+dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --fg04-source-syntax-pins
+# exit 0; FG-04 per-path source syntax pin checks PASS (syntax evidence only)
+```
+
+Covered one initial UTF-8 BOM while hashing the full raw bytes, four read/write effect spans across four pinned paths, exact SHA checks, and refusal for duplicate/missing paths, stale pin digest, effect/source digest mismatch, uppercase SHA, shifted span, read on write LHS, write mapped to read node, malformed UTF-8, >65536-byte pin, traversal path and pre-cancellation. This is direct helper syntax evidence only. No `SemanticModel` receiver/backing proof, same-Compilation tree binding, admitted `MemoryId` join, legacy overload test or SemanticBirAdmission consumption is proven; those remain NotRun. Restore and WinUI were excluded.
+
+### FG-AUD-33 banked node payload codec · `fg-aud-33-node-codec-v2-payload-current-bfdeb4-20261229-07` · Partial Pass · editor Codex `/root`
+
+Core HEAD `bfdeb4c110102c3093e50235df947bd74b9d0ea8`. Source-linked draft `BankedRamNodeCodecV2.cs` SHA-256 `5C807D88F0E6DDF260B3647B7ECDCA9D683AAA17409652ABF4BFCB9DAD8A3650`; node type source `Nodes.cs` SHA-256 `174A8ECF3E353B8EC9A1FFAF793EF189FB55A60DE5A9B0FF7A97951CAF0F302F`; test source `BankedRamImageReaderChecks.cs` SHA-256 `4BCE8618623E8815FD97DE0DBF14E202381BA9708D60E42685345BAAA993B968`; project SHA-256 `0ABEBF267ED220B5AB3FFFED30A53FA946C41F2A5142F952F7370575084A5C55`. Graph smoke → HWIR → Contracts, all net11.0 assets, SDK 11.0.101, RID unset, zero WinUI edges.
+
+```powershell
+dotnet build tests/CircuitWeave.HWIR.Preflight.Smoke/CircuitWeave.HWIR.Preflight.Smoke.csproj -c Release --no-restore -p:TargetFramework=net11.0 -p:UseSharedCompilation=false -m:1 --nologo -clp:ErrorsOnly
+# exit 0; 0 warnings, 0 errors
+dotnet run --project tests/CircuitWeave.HWIR.Preflight.Smoke/CircuitWeave.HWIR.Preflight.Smoke.csproj -c Release --no-build --no-restore -p:TargetFramework=net11.0
+# exit 0; FG-AUD-33 reader/profile/port/payload checks and existing structural smoke PASS
+```
+
+The V2 payload round-trip preserved node/contract/ports and all 16 bank byte arrays. Trailing payload data, over-bound payload, collision contract mismatch and pre-cancelled encode/decode refused. This is a source-linked internal payload primitive; no complete canonical HWIR v0.2 codec, validated design return, timing model, RTL or STA integration is established. Core HWIR/backend owns the next full-design node/codec/validator pool.
+
+### FG-04 source-effects scheduler consumer · `fg04-source-effects-consumer-recheck-bfdeb4-20261229-08` · Build Pass / Runtime Blocked · editor Codex `/root`
+
+Core HEAD `bfdeb4c110102c3093e50235df947bd74b9d0ea8`. The focused project graph was recursively checked at 12 projects, 12/12 net11.0 assets, SDK 11.0.101, RID unset and zero WinUI edges. Current input hashes: `StepMemoryBirProjection.cs` `D4373E12A6AB86ED7C04836EE28107087CFA66A9F26C8790ACCBBD83E987290D`, `SemanticBirAdmission.cs` `CC75D82BAA7F0C36350B9B3433B7EF4F2078236ADCFC5A1E1BBDE88EA0E121FA`, `PinnedStepSchedule.cs` `B1AEF855971A7FE3842897CE92C7C9A30131E63596A4D2FED0F4E7F4DBBBEBEA`, `PinnedSta.cs` `78C6A4483676846A348996A473871C1E6078364F3B71158E20BFAF1374DB5A4A`, `StepMemorySourceSyntaxPins.cs` `8945A5D88D04AA02A46D82E38125CCE3C1D7EAC849C4AEB9BBF02307CE044B50`, `PinnedProcessOp.cs` `4EC709FEB8CD4058A2E9314F21AAA3F2A3CD6EA16C9238AEF30CEC778ED8877F`; test fixture `Fg05_06SemCurrentChecks.cs` `4B1DE90FEAC21AA0820688458FF68D9DD00859191FEC057A3E852E323B77F3A0`.
+
+```powershell
+dotnet build tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -m:1 --nologo -clp:ErrorsOnly
+# exit 0; 51 warnings, 0 errors
+dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --fg05-06-sem-current
+# exit 1 after alias facts, isolated CWID025 and FG02 boundary checks passed
+```
+
+Runtime stopped at `PinnedStepSchedule.cs:139` with `Prepared source effects are required.` No ScheduledStepCandidate or certificate was produced. This is a bounded refusal of the current unprepared consumer fixture; no semantic success is claimed. Missing input is prepared ProcessOp source-effect provenance reaching this consumer with same-Compilation per-path proof. Next owner Core Semantic/FG-04 and ProcessOp.
+
+
+### FG-02 ProcessOp call-edge evidence · Core HEAD `bfdeb4c110102c3093e50235df947bd74b9d0ea8` · SourceReviewed / NotRun
+
+`ProcessOpSourceBinding.BindEvidence(Compilation, IMethodSymbol, IMethodSymbol, IReadOnlyDictionary<string,string>, CancellationToken)` returns `ProcessOpCallEdgeEvidence` containing the exact compilation, ProcessOp and STA symbols, ProcessOp/STA Memory parameter symbols, invocation operation, normalized source path, span and SHA pin. It delegates to the existing binder, requires the resolved target to equal the selected STA symbol, admits exactly one unguarded 0x32 constant arm with a by-value Memory parameter argument, checks `RequireProcessEdge`, and requires a valid source pin and nonempty invocation span. `BuildPinnedProcessOp` obtains this evidence and confirms the later selected invocation has the same tree and span. Refusal is via bounded `InvalidDataException` caught by the existing ProcessOp refusal path. The evidence is not yet consumed by the semantic reader; no BIR admission, BuildConfirmed, Integrated or runtime result is claimed. No tests/build/restore were run in this review.
+
+Next open pool: FG-04 reader consumption. Bind this call-edge evidence with same-compilation ImmediateRead evidence, exact raw source bytes and four SourceEffects; prove the source operations and Memory receiver/backing identity through SemanticModel before passing a closed proof through SemanticBirAdmission.
+
+
+### FG-02 sealed ProcessOp call-edge producer · Core HEAD `bfdeb4c110102c3093e50235df947bd74b9d0ea8` · SourceReviewed / NotRun
+
+`ProcessOpCallEdgeEvidence` is now a sealed internal class with a private constructor. Its only internal creation route is `ProcessOpSourceBinding.BindEvidence`, which delegates to the producer factory and validates the bound ProcessOp target, the unique unguarded opcode `0x32` arm, exact STA symbol, by-value Memory argument mapped to STA parameter zero, and `CoreObjectIdentityAnalyzer.RequireProcessEdge`. It captures the same Compilation, method/parameter symbols, invocation operation, normalized path, invocation span and SHA pin. `PinnedProcessOp` checks that the subsequently selected invocation has the same syntax tree and span. The factory receives a digest pin but no captured raw bytes; `RawSourceVerified` is explicitly false. The reader/admission does not yet consume a closed source proof, so there is no positive BIR/admission result. No tests/build/runtime were performed; BuildConfirmed and Integrated are not claimed.
+
+Next owner: FG-04. Missing input is the immutable captured raw source bytes corresponding to the path, span and SHA, so the consumer can verify the exact source text and pass a closed proof into reader/admission.
+
+### FG-06 standalone banked node v2 codec · Core HEAD `bfdeb4c110102c3093e50235df947bd74b9d0ea8` · SourceReviewed / Proposed / NotRun
+
+`CanonicalBankedRamNodeV2` in `src/CircuitWeave.HWIR/BankedRamNodeCodecV2.cs` exposes Serialize/Deserialize for a single banked RAM node. The wrapper routes through bounded canonical node-envelope helpers in `CanonicalHwirCodec.cs`; the envelope is capped at 131072 bytes and the decoder checks discriminator, payload bound, cancellation and canonical re-encoding. The legacy full-design v0.1 encoder explicitly refuses the banked node with HWI0402. This does not establish a full HwDesign v0.2 codec/reader, structural or semantic validation, RTL, target timing approval, build or runtime. Chat 06 could not update this handoff/matrix because its local documentation operation failed; this record is editor `/root` after direct production-source review. Next owner Core HWIR: define/implement a bounded full-design v0.2 format and validated reader while retaining the v0.1 path, then connect a versioned design capability to validators.
+
+### FG-S01 Studio reader refusal preservation · `fg-s01-reader-refusal-preservation-d245b9c3-20261229-01` · Pass, parse-only · editor Codex `/root`
+
+Studio HEAD `d245b9c33a5f8c614ecbd0ea0f70fc64fb33f7de`; Core reference HEAD `bfdeb4c110102c3093e50235df947bd74b9d0ea8`. The smoke graph was preflighted as 9 projects with 9/9 `net11.0` assets and zero edges to the excluded WinUI project; SDK `11.0.101`, RID unset. Restore was not run. Input hashes and the complete TEST_TODO record are under the same ID.
+
+The existing Studio ToolProviders smoke fixture was changed only in test code. It now verifies that syntax success becomes `SemanticAdmissionUnavailable` with `CapabilityAvailable=false`, and that `MissingArtifact`, `InvalidOrNonCanonicalSyntax`, and `Cancelled` are preserved by `RequireSemanticAdmission()`. The source decode test helper now emits lowercase SHA-256 to match the draft reader’s lowercase pin policy; the initial uppercase test vector had caused a false negative and was corrected without production edits.
+
+Integration, ToolProviders and Smoke Release builds all passed with `--no-restore`, `BuildProjectReferences=false`, `RunAnalyzers=false`, one MSBuild node; each reported 0 warnings and 0 errors. Focused `--repairplan-f06-f18-reader-smoke` exited 0 and printed `RepairPlan F06/F18 and FG-S01 source decode checks passed.`
+
+Scope remains parse-only and helper-level. This does not establish a public Core facade, identity-bound SemanticBirAdmission, canonical BIR/source/effect-map joins, Host custody, or target acceptance. Those remain NotRun/Blocked. Next pool: P0-SEM1/SEM2 semantic reader integration; owners Core Semantic/FG-04 and Studio Integration, with Deployment codec closure and Host same-attempt custody/pins still missing. Nearest verifiable result is one approved same-attempt semantic reader fixture with identity joins, four effects, SSA/memory versions and refusal mutations.
+
+### FG-02 ProcessOp canonical digest contract · `fg02-processop-canonical-digest-recheck-bfdeb4-20261229-01` · Partial Pass · editor Codex `/root`
+
+Core HEAD `bfdeb4c110102c3093e50235df947bd74b9d0ea8`. The 12-project test graph had 12/12 `net11.0` assets and no edge to the excluded WinUI project; SDK `11.0.101`, RID unset. No restore. Exact test, production and sample input hashes plus commands are in TEST_TODO under this ID.
+
+Release no-restore build passed with 71 warnings and 0 errors. Focused `--fg02-processop-canonical-sha` run exited 0 after the existing FG01/FG02 boundary checks and the new producer checks. It verified supplied-byte SHA output, separation from BoundaryIdentity, refusal of legacy/empty-byte calls, expected digest mismatch, stale digest after byte mutation and changed opcode, each with null Success on refusal. The success vector also checked PC=0103, 13T, four ordered effects and mem_v0→mem_v1.
+
+The canonical input is synthetic `canonical-bir-fixture`; this is digest plumbing only and is not approved/decoded BIR, semantic admission, Host custody, independent oracle or target evidence. Next pool: FG-04/FG-S01 semantic reader integration after Core Semantic/FG-04 and Studio Integration publish the approved facade and Deployment/Host supply codec closure and same-attempt custody/pins.
+
+#### FG-02 digest fixture codec rerun · `fg02-processop-canonical-digest-recheck-bfdeb4-20261229-02` · Partial Pass
+
+The focused fixture now uses bytes from `MemoryBoundaryCheckpointCodec.Encode` over a locally built boundary instead of arbitrary UTF-8 bytes. The local encoded checkpoint was 1,254,114 bytes, SHA-256 `d94d15592ef76f456d93837c6146c0c0ba71fe563362fb2f053b4f1955e96511`. It exercises exact producer SHA output and the same missing/empty/mismatch/stale-digest refusal cases; Release no-restore build/run passed with 0 warnings/errors. Test fixture SHA-256 `89FEB6ACC5EAEDECBE8EA1F485DF80B7839FF1CB0CB85F6ACD92E1063C64637B`, Core HEAD `bfdeb4c110102c3093e50235df947bd74b9d0ea8`.
+
+This remains a local generated checkpoint, not externally approved BIR or Host-custodied input. Semantic admission and independent oracle remain NotRun/Blocked. See TEST_TODO for complete commands, source hashes and limits.
+
+### FG-02 remaining boundary mutation matrix · `fg02-boundary-mutation-expansion-bfdeb4-20261229-01` · Blocked / NotRun · editor Codex `/root`
+
+Test-only fixture additions cover low/high read guard and hold, store guard, missing/wrong/duplicate version identities, effect order, fetch address and opcode comparison mutations. Core HEAD `bfdeb4c110102c3093e50235df947bd74b9d0ea8`; test fixture SHA-256 `8AE7F64B0F81CD255C40C958E519C0F1E52479E67D959F38A624330D44D72926`. The 12-project net11.0 graph and assets had been preflighted for the preceding test in the unchanged project graph; no WinUI edge and no restore.
+
+The Release `--no-restore` build exited 1 before test execution: owner-owned `StepMemoryBirProjection.cs` lines 400 and 488 cannot access private `StepMemorySourceSemanticProof.Matches` and its constructor. Output: 46 warnings, 2 errors. No new mutation result is claimed. Owner Core Semantic/FG-04; nearest result is rerunning the test after the source compile issue is corrected.
+
+### FG-AUD-33 source-linked codec smoke recheck · `fg-aud-33-node-codec-v2-payload-recheck-bfdeb4-20261229-01` · Partial Pass · editor Codex `/root`
+
+Core HEAD `bfdeb4c110102c3093e50235df947bd74b9d0ea8`. The smoke graph was preflighted at 3 projects, 3/3 net11.0 assets, zero WinUI edges; SDK 11.0.101, RID unset. Restore was not run. The test harness now source-links `CanonicalHwirCodec.cs` with the internal banked node payload draft; this was a test-project-only adjustment after the first compile showed the helper could not access the internal codec through the project reference.
+
+Final Release no-restore build passed with 9 warnings/0 errors. Smoke exited 0 with banked image reader and structural preflight PASS. This is source-linked helper evidence only; full canonical HWIR v0.2 design reader/validator, v0.1 compatibility and RTL/STA integration remain NotRun. Full hashes and commands are in TEST_TODO under this ID.

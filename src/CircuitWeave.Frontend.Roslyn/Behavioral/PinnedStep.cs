@@ -61,6 +61,33 @@ public sealed partial class BoundedRoslynHardwareFrontend
             var result = BehavioralStateSnapshotTransitionInterpreter.EvaluateProcessOp(boundary, programCounter, accumulator);
             if (result.Reads.Length != 3 || result.NextMemory.Length != image.Length)
                 throw new InvalidDataException("Incomplete ProcessOp retirement.");
+            ushort lowAddress = unchecked((ushort)(programCounter + 1));
+            ushort highAddress = unchecked((ushort)(programCounter + 2));
+            if (result.NextPc != unchecked((ushort)(programCounter + 3)) || result.Cycles != 13 ||
+                result.Reads[0] != (programCounter, image[programCounter]) || image[programCounter] != 0x32 ||
+                result.Reads[1] != (lowAddress, image[lowAddress]) ||
+                result.Reads[2] != (highAddress, image[highAddress]))
+                throw new InvalidDataException("ProcessOp retirement has an unexpected PC, cycle count, or read trace.");
+            ushort target = (ushort)(result.Reads[1].Value | (result.Reads[2].Value << 8));
+            if (result.Write != (target, accumulator))
+                throw new InvalidDataException("ProcessOp retirement has an unexpected write.");
+            for (int i = 0; i < image.Length; i++)
+            {
+                if ((i & 4095) == 0) token.ThrowIfCancellationRequested();
+                if (result.NextMemory[i] != (i == target ? accumulator : image[i]))
+                    throw new InvalidDataException("ProcessOp retirement has an unexpected memory image.");
+            }
+            string[] operations = ["step.fetch-opcode", "sta.read-low", "sta.read-high", "sta.write-accumulator"];
+            if (effects.Effects.IsDefault || effects.Effects.Length != operations.Length)
+                throw new InvalidDataException("ProcessOp retirement has incomplete memory effects.");
+            for (int i = 0; i < operations.Length; i++)
+            {
+                var effect = effects.Effects[i];
+                if (effect.OperationId != operations[i] || effect.InputVersion != "mem_v0" ||
+                    (i == 3 ? effect.OutputVersion != "mem_v1" : effect.OutputVersion is not null) ||
+                    (i > 0 && effect.EffectOrder <= effects.Effects[i - 1].EffectOrder))
+                    throw new InvalidDataException("ProcessOp retirement has unexpected memory effect ordering or versions.");
+            }
             token.ThrowIfCancellationRequested();
             retirement = new(result.NextPc, result.Cycles, result.NextMemory, result.Reads, result.Write, effects);
             refusal = null;

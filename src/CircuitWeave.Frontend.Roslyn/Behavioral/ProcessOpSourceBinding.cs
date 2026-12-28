@@ -4,9 +4,65 @@ using Microsoft.CodeAnalysis.Operations;
 
 namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 
-/// <summary>Checks that the selected ProcessOp body contains the pinned STA dispatch arm.</summary>
+internal sealed class ProcessOpCallEdgeEvidence
+{
+    public Compilation Compilation { get; }
+    public IMethodSymbol ProcessOp { get; }
+    public IMethodSymbol Sta { get; }
+    public IParameterSymbol MemoryParameter { get; }
+    public IParameterSymbol StaMemoryParameter { get; }
+    public IInvocationOperation Invocation { get; }
+    public string Path { get; }
+    public int Start { get; }
+    public int Length { get; }
+    public string SourceSha256 { get; }
+    // Raw bytes must be checked against this pin by the source snapshot consumer.
+    public bool RawSourceVerified => false;
+
+    private ProcessOpCallEdgeEvidence(Compilation compilation, IMethodSymbol processOp, IMethodSymbol sta,
+        IParameterSymbol memoryParameter, IParameterSymbol staMemoryParameter, IInvocationOperation invocation,
+        string path, int start, int length, string sourceSha256)
+    {
+        Compilation = compilation; ProcessOp = processOp; Sta = sta; MemoryParameter = memoryParameter;
+        StaMemoryParameter = staMemoryParameter; Invocation = invocation; Path = path; Start = start;
+        Length = length; SourceSha256 = sourceSha256;
+    }
+
+    internal static ProcessOpCallEdgeEvidence Create(Compilation compilation, IMethodSymbol method,
+        IMethodSymbol expectedSta, IReadOnlyDictionary<string, string> pins, CancellationToken token)
+    {
+        var target = ProcessOpSourceBinding.Bind(compilation, method, token);
+        if (!SymbolEqualityComparer.Default.Equals(target, expectedSta))
+            throw new InvalidDataException("FG-02 ProcessOp call edge target mismatch.");
+        var site = method.DeclaringSyntaxReferences.Single();
+        var syntax = (MethodDeclarationSyntax)site.GetSyntax(token);
+        var selection = (ISwitchExpressionOperation)(compilation.GetSemanticModel(site.SyntaxTree)
+            .GetOperation(syntax.ExpressionBody!.Expression, token) ?? throw new InvalidDataException("FG-02 missing dispatch."));
+        var calls = selection.Arms.Where(a => a.Pattern is IConstantPatternOperation p &&
+            p.Value.ConstantValue is { HasValue: true, Value: 0x32 or (byte)0x32 }).ToArray();
+        if (calls.Length != 1 || calls[0].Value is not IInvocationOperation call ||
+            call.Arguments.Length != 2 || call.Arguments[0].Parameter is not { RefKind: RefKind.None } parameter ||
+            !SymbolEqualityComparer.Default.Equals(parameter, target.Parameters[0]) ||
+            call.Arguments[0].Value is not IParameterReferenceOperation argument ||
+            !SymbolEqualityComparer.Default.Equals(argument.Parameter, method.Parameters[0]))
+            throw new InvalidDataException("FG-02 ProcessOp 0x32 call edge is ambiguous or unsupported.");
+        CoreObjectIdentityAnalyzer.RequireProcessEdge(method, call);
+        string path = site.SyntaxTree.FilePath.Replace('\\', '/');
+        if (string.IsNullOrWhiteSpace(path) || !pins.TryGetValue(path, out var pin) ||
+            pin is not { Length: 64 } || !pin.All(Uri.IsHexDigit) || call.Syntax.Span.Length <= 0)
+            throw new InvalidDataException("FG-02 ProcessOp call edge source pin is missing or invalid.");
+        return new(compilation, method, target, argument.Parameter, parameter, call, path,
+            call.Syntax.SpanStart, call.Syntax.Span.Length, pin.ToLowerInvariant());
+    }
+
+}
+
 internal static class ProcessOpSourceBinding
 {
+    internal static ProcessOpCallEdgeEvidence BindEvidence(Compilation compilation, IMethodSymbol method,
+        IMethodSymbol expectedSta, IReadOnlyDictionary<string, string> pins, CancellationToken token)
+        => ProcessOpCallEdgeEvidence.Create(compilation, method, expectedSta, pins, token);
+
     internal static IMethodSymbol Bind(Compilation compilation, IMethodSymbol method, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(compilation);

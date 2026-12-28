@@ -64,7 +64,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 return SemanticBirAdmissionResult.Refuse("FG04-ADMISSION-STEP-SOURCE", "Step captured source digest differs from the raw source pin.");
             var result = frontend.AdmitSemanticBirCore(processOpSource, staSource, programCounter, accumulator, image,
                 canonicalBirBytes, sourceBytes, effectMapBytes, context.Boundary, context.Projection, pins,
-                out var accepted, token);
+                out var accepted, token, context);
             if (accepted is not null)
                 stage = new AdmittedStepStage(attemptId, programCounter, accumulator, context.Identity,
                     accepted.Boundary, accepted.Projection, accepted.Mapping, accepted.Retirement,
@@ -107,9 +107,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
             byte[] imageSnapshot = memory.ToArray();
             IdentityBoundStepMemoryContext context = BuildIdentityBoundStepMemoryContext(
                 stepSource, processOpSource, staSource, programCounter, imageSnapshot, token);
-            SemanticBirAdmissionResult result = AdmitSemanticBir(processOpSource, staSource, programCounter, accumulator,
+            SemanticBirAdmissionResult result = AdmitSemanticBirCore(processOpSource, staSource, programCounter, accumulator,
                 imageSnapshot, canonicalBirBytes, sourceBytes, effectMapBytes, context.Boundary,
-                context.Projection, pins, token);
+                context.Projection, pins, out _, token, context);
             return result with { Identity = result.Accepted ? context.Identity : null };
         }
         catch (OperationCanceledException) { throw; }
@@ -142,7 +142,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
         ReadOnlyMemory<byte> canonicalBirBytes, ReadOnlyMemory<byte> sourceBytes,
         ReadOnlyMemory<byte> effectMapBytes, BehavioralFunctionBoundary boundary,
         StepMemoryBirProjection projection, StepMemorySemanticReaderPins pins,
-        out AcceptedCore? accepted, CancellationToken token)
+        out AcceptedCore? accepted, CancellationToken token, IdentityBoundStepMemoryContext? context = null)
     {
         accepted = null;
         try
@@ -222,8 +222,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 return SemanticBirAdmissionResult.Refuse("FG04-ADMISSION-PRODUCER",
                     "The typed ProcessOp producer refused the approved artifacts.");
 
-            StepMemorySemanticReaderResult reader = ReadSemanticStepMemory(
-                success, admittedBoundary, admittedProjection, pins, token);
+            StepMemorySemanticReaderResult reader = context is null
+                ? ReadSemanticStepMemory(success, admittedBoundary, admittedProjection, pins, token)
+                : ReadSemanticStepMemory(success, admittedBoundary, admittedProjection, pins, context, token);
             if (!reader.Accepted || reader.Projection is null)
                 return SemanticBirAdmissionResult.Refuse(reader.RefusalCode ?? "FG04-ADMISSION-READER",
                     reader.RefusalReason ?? "The semantic reader refused the approved artifacts.");

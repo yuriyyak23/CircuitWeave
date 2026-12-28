@@ -32,12 +32,29 @@ internal static class Fg04SourceSyntaxPinChecks
         Check(!StepMemorySourceSyntaxPins.Matches(pins,
             [effects[0] with { SourceSha256 = new string('0', 64) }, .. effects[1..]], CancellationToken.None),
             "effect/source digest mismatch refuses");
+        StepMemorySourceFilePin changedBytesPin = cpu.Pin with
+        {
+            Bytes = cpu.Pin.Bytes.SetItem(cpu.Pin.Bytes.Length - 1, (byte)'x')
+        };
+        Check(!StepMemorySourceSyntaxPins.Matches([changedBytesPin], [], CancellationToken.None),
+            "changed bytes with a stale raw SHA refuse");
+        StepMemorySourceFilePin uppercaseShaPin = cpu.Pin with { Sha256 = cpu.Pin.Sha256.ToUpperInvariant() };
+        Check(!StepMemorySourceSyntaxPins.Matches([uppercaseShaPin], [], CancellationToken.None),
+            "noncanonical uppercase SHA refuses");
         Check(!StepMemorySourceSyntaxPins.Matches(pins,
             [effects[0] with { SourceStart = effects[0].SourceStart + 1 }, .. effects[1..]], CancellationToken.None),
             "span not bound to an exact syntax node refuses");
         Check(!StepMemorySourceSyntaxPins.Matches(pins,
             [Effect(ops, "memory[0x2010]", 0, "read-from-write-lhs"), effects[1], effects[2], effects[3]],
             CancellationToken.None), "read mapped to a write LHS refuses");
+        Check(!StepMemorySourceSyntaxPins.Matches(pins,
+            [effects[0], effects[1], effects[2], effects[3] with
+            {
+                SourcePath = cpu.Path,
+                SourceStart = cpu.Text.IndexOf("memory[0x100]", StringComparison.Ordinal),
+                SourceLength = "memory[0x100]".Length,
+                SourceSha256 = cpu.Pin.Sha256
+            }], CancellationToken.None), "write effect mapped to a read node refuses");
 
         byte[] invalidUtf8 = [0xFF, 0xFE];
         var invalidPin = new StepMemorySourceFilePin("src/Invalid.cs", ImmutableArray.CreateRange(invalidUtf8), Sha(invalidUtf8));

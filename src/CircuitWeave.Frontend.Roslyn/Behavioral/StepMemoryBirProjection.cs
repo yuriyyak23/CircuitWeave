@@ -31,12 +31,36 @@ public sealed record StepMemorySemanticReaderResult(bool Accepted, string? Refus
         new(false, code, reason, null);
 }
 
-internal sealed record IdentityBoundStepMemoryContext(
-    BehavioralFunctionBoundary Boundary, StepMemoryBirProjection Projection,
-    CoreIdentityAdmission Identity, string StepExactSymbol, string StepSymbolDigest, string StepSourceDigest, string StepRawSourceSha256);
-
 public sealed partial class BoundedRoslynHardwareFrontend
 {
+    private sealed record IdentityBoundStepMemoryContext(
+        BehavioralFunctionBoundary Boundary, StepMemoryBirProjection Projection,
+        CoreIdentityAdmission Identity, string StepExactSymbol, string StepSymbolDigest, string StepSourceDigest, string StepRawSourceSha256,
+        ImmediateReadSemanticEvidence ImmediateEvidence, ImmutableArray<StepMemorySourceFilePin> SourceFiles,
+        ProcessOpCallEdgeEvidence CallEvidence);
+
+    private sealed class StepMemorySourceSemanticProof
+    {
+        internal StepMemorySourceSemanticProof(IdentityBoundStepMemoryContext context,
+            ProcessOpCallEdgeEvidence callEvidence, Compilation compilation,
+            ImmutableArray<StepMemoryBirEffect> effects)
+        {
+            Context = context;
+            CallEvidence = callEvidence;
+            Compilation = compilation;
+            Effects = effects;
+        }
+
+        internal IdentityBoundStepMemoryContext Context { get; }
+        internal ProcessOpCallEdgeEvidence CallEvidence { get; }
+        internal Compilation Compilation { get; }
+        internal ImmutableArray<StepMemoryBirEffect> Effects { get; }
+
+        internal bool Matches(IdentityBoundStepMemoryContext context, StepMemoryBirProjection projection) =>
+            ReferenceEquals(Context, context) && ReferenceEquals(CallEvidence, context.CallEvidence) &&
+            ReferenceEquals(Compilation, context.ImmediateEvidence.Compilation) &&
+            !Effects.IsDefault && Effects.SequenceEqual(projection.Effects);
+    }
     /// <summary>Inspect the memory BIR of the normal, non-interrupting Step path for opcode 0x32.</summary>
     public StepMemoryBirProjection InspectStepMemoryBir(HardwareBindingSource stepSource,
         HardwareBindingSource processOpSource, HardwareBindingSource staSource, ushort programCounter,
@@ -45,7 +69,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
             programCounter, memory, token).Projection;
 
     /// <summary>Builds the identity-bound boundary and projection used by Core readers.</summary>
-    internal IdentityBoundStepMemoryContext BuildIdentityBoundStepMemoryContext(
+    private IdentityBoundStepMemoryContext BuildIdentityBoundStepMemoryContext(
         HardwareBindingSource stepSource, HardwareBindingSource processOpSource,
         HardwareBindingSource staSource, ushort programCounter, ReadOnlyMemory<byte> memory,
         CancellationToken token = default)
@@ -113,6 +137,59 @@ public sealed partial class BoundedRoslynHardwareFrontend
             staBinding.Store is not ISimpleAssignmentOperation { Target: IPropertyReferenceOperation store } ||
             !SymbolEqualityComparer.Default.Equals(fetch.Property, store.Property))
             throw new InvalidDataException("Opcode fetch and STA store must use the same pinned Memory indexer.");
+        var selection = (ISwitchExpressionOperation)dispatch;
+        var staArms = selection.Arms.Where(arm => arm.Guard is null &&
+            arm.Pattern is IConstantPatternOperation pattern &&
+            pattern.Value.ConstantValue.HasValue && Convert.ToInt32(pattern.Value.ConstantValue.Value) == 0x32).ToArray();
+        if (staArms.Length != 1 || staArms[0].Value is not IInvocationOperation invocation ||
+            !SymbolEqualityComparer.Default.Equals(invocation.TargetMethod, sta) ||
+            invocation.Arguments.Length != 2 || fetch.Instance is not IParameterReferenceOperation fetchMemory ||
+            invocation.Arguments[0].Value is not IParameterReferenceOperation forwarded ||
+            !SymbolEqualityComparer.Default.Equals(forwarded.Parameter, fetchMemory.Parameter) ||
+            !SymbolEqualityComparer.Default.Equals(invocation.Arguments[0].Parameter, sta.Parameters[0]) ||
+            store.Instance is not IParameterReferenceOperation storeMemory ||
+            !SymbolEqualityComparer.Default.Equals(storeMemory.Parameter, sta.Parameters[0]))
+            throw new InvalidDataException("FG04-PROOF-CALL: STA memory argument does not match the opcode fetch receiver.");
+        var callEvidence = ProcessOpSourceBinding.BindEvidence(compilation, process, sta, pins, token);
+        if (!ReferenceEquals(callEvidence.Compilation, compilation) ||
+            !SymbolEqualityComparer.Default.Equals(callEvidence.ProcessOp, process) ||
+            !SymbolEqualityComparer.Default.Equals(callEvidence.Sta, sta) ||
+            !SymbolEqualityComparer.Default.Equals(callEvidence.MemoryParameter, fetchMemory.Parameter) ||
+            !SymbolEqualityComparer.Default.Equals(callEvidence.StaMemoryParameter, storeMemory.Parameter) ||
+            callEvidence.Invocation.Syntax.SyntaxTree != invocation.Syntax.SyntaxTree ||
+            callEvidence.Invocation.Syntax.Span != invocation.Syntax.Span ||
+            !sourceByPath.TryGetValue(callEvidence.Path, out var callSource) ||
+            !string.Equals(callEvidence.SourceSha256, callSource.Sha256, StringComparison.OrdinalIgnoreCase) ||
+            callEvidence.Start != invocation.Syntax.SpanStart || callEvidence.Length != invocation.Syntax.Span.Length)
+            throw new InvalidDataException("FG04-PROOF-CALL: producer call-edge evidence differs from the pinned dispatch.");
+        var callTrees = compilation.SyntaxTrees.Where(tree => tree.FilePath.Replace('\\', '/') == callEvidence.Path).ToArray();
+        if (callTrees.Length != 1 || !ReferenceEquals(callTrees[0], invocation.Syntax.SyntaxTree) ||
+            !string.Equals(Convert.ToHexStringLower(SHA256.HashData(callSource.Bytes.AsSpan())), callEvidence.SourceSha256, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("FG04-PROOF-CALL: call source tree or raw digest differs from its pin.");
+        var callBytes = callSource.Bytes.AsSpan();
+        if (callBytes.Length >= 3 && callBytes[0] == 0xef && callBytes[1] == 0xbb && callBytes[2] == 0xbf)
+            callBytes = callBytes[3..];
+        string callText;
+        try { callText = new System.Text.UTF8Encoding(false, true).GetString(callBytes); }
+        catch (System.Text.DecoderFallbackException)
+        { throw new InvalidDataException("FG04-PROOF-CALL: call source is not strict UTF-8."); }
+        var callTreeText = callTrees[0].GetText(token);
+        if (!string.Equals(callText, callTreeText.ToString(), StringComparison.Ordinal) ||
+            callEvidence.Start < 0 || callEvidence.Length <= 0 || callEvidence.Length > callTreeText.Length ||
+            callEvidence.Start > callTreeText.Length - callEvidence.Length)
+            throw new InvalidDataException("FG04-PROOF-CALL: call source text or UTF-16 span differs.");
+        var callNodes = callTrees[0].GetRoot(token).DescendantNodesAndSelf()
+            .OfType<InvocationExpressionSyntax>()
+            .Where(node => node.SpanStart == callEvidence.Start && node.Span.Length == callEvidence.Length)
+            .ToArray();
+        if (callNodes.Length != 1 ||
+            compilation.GetSemanticModel(callTrees[0]).GetOperation(callNodes[0], token) is not IInvocationOperation pinnedCall ||
+            !SymbolEqualityComparer.Default.Equals(pinnedCall.TargetMethod, sta) ||
+            pinnedCall.Arguments.Length != 2 ||
+            pinnedCall.Arguments[0].Value is not IParameterReferenceOperation pinnedMemory ||
+            !SymbolEqualityComparer.Default.Equals(pinnedMemory.Parameter, fetchMemory.Parameter) ||
+            !SymbolEqualityComparer.Default.Equals(pinnedCall.Arguments[0].Parameter, sta.Parameters[0]))
+            throw new InvalidDataException("FG04-PROOF-CALL: pinned invocation does not resolve to the selected memory call.");
         // STA admission already checks the complete getter and setter declaration.
         var field = store.Property.ContainingType.GetMembers("_bytes").OfType<IFieldSymbol>().Single();
         var fieldSite = field.DeclaringSyntaxReferences.Single();
@@ -124,7 +201,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
         if (!pins.TryGetValue(path, out string? pin))
             throw new InvalidDataException("Opcode fetch source pin is absent.");
 
-        BehavioralFunctionBoundary boundary = BuildSta(compilation, sta, pins,
+        var (boundary, immediateEvidence) = BuildStaWithEvidence(compilation, sta, pins,
             image.Select(value => (ulong)value).ToImmutableArray(), token);
         var region = boundary.MemoryTargets.Single();
         var block = boundary.Body.Blocks.Single();
@@ -136,22 +213,33 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 effect.InputVersion != region.CurrentVersion))
             throw new InvalidDataException("Expected two operand reads and a store consuming the same memory version.");
 
-        var (immediateBoundary, immediateEvidence) = ImmediateReadProjection.BuildWithEvidence(
-            compilation, staBinding.Immediate, pins, token,
-            image.Select(value => (ulong)value).ToImmutableArray(), staBinding.Backing, staBinding.Identity);
         if (!ReferenceEquals(immediateEvidence.Compilation, compilation) ||
             immediateEvidence.MemoryId != staBinding.Identity.MemoryId ||
             !SymbolEqualityComparer.Default.Equals(immediateEvidence.BackingField, staBinding.Backing) ||
-            immediateEvidence.Reads.Length != 2 || immediateBoundary.MemoryOperations.Count != 2 ||
-            immediateBoundary.MemoryTargets.Single().Id != region.Id ||
-            low.Origin != immediateBoundary.MemoryOperations[0].Origin ||
-            high.Origin != immediateBoundary.MemoryOperations[1].Origin)
+            immediateEvidence.Reads.Length != 2)
             throw new InvalidDataException("FG04-SOURCE-SEMANTICS: immediate evidence differs from the STA boundary.");
+        var immediateOrigins = new[] { low.Origin, high.Origin };
+        for (int i = 0; i < immediateOrigins.Length; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var read = immediateEvidence.Reads[i];
+            var source = immediateOrigins[i];
+            if (source is null || source.Path != read.Syntax.SyntaxTree.FilePath.Replace('\\', '/') ||
+                source.Start != read.Syntax.SpanStart || source.Length != read.Syntax.Span.Length ||
+                !sourceByPath.TryGetValue(source.Path, out var file) || file.Sha256 != source.SourceSha256 ||
+                source.Start < 0 || source.Length <= 0 ||
+                source.Start > read.Syntax.SyntaxTree.GetText(token).Length - source.Length ||
+                compilation.GetSemanticModel(read.Syntax.SyntaxTree).GetOperation(read.Syntax, token)
+                    is not IArrayElementReferenceOperation resolved ||
+                resolved.ArrayReference is not IFieldReferenceOperation fieldRead ||
+                !SymbolEqualityComparer.Default.Equals(fieldRead.Field, immediateEvidence.BackingField))
+                throw new InvalidDataException("FG04-SOURCE-SEMANTICS: immediate read origin is not bound to the proven backing.");
+        }
 
         var origin = new BehavioralMemoryOrigin(path, fetch.Syntax.SpanStart, fetch.Syntax.Span.Length, pin);
         boundary = ComposeProcessOp(boundary, process, origin);
         return new(boundary, ProjectStepMemoryBir(boundary, sourceRegion, programCounter, image), staBinding.Identity,
-            stepSymbol, step.SymbolDigest, step.SourceDigest, stepRawSha);
+            stepSymbol, step.SymbolDigest, step.SourceDigest, stepRawSha, immediateEvidence, sourceSnapshot, callEvidence);
     }
 
     // The caller must pass the same admitted boundary to the interpreter and this reader.
@@ -221,17 +309,19 @@ public sealed partial class BoundedRoslynHardwareFrontend
     internal static StepMemorySemanticReaderResult ReadSemanticStepMemory(
         BehavioralFunctionBoundary boundary, StepMemoryBirProjection projection,
         StepMemorySemanticReaderPins pins, CancellationToken token = default)
-        => ReadSemanticStepMemoryCore(boundary, projection, pins, null, token);
+        => ReadSemanticStepMemoryCore(boundary, projection, pins, null, null, null, token);
 
     internal static StepMemorySemanticReaderResult ReadSemanticStepMemory(
         BehavioralFunctionBoundary boundary, StepMemoryBirProjection projection,
         StepMemorySemanticReaderPins pins, IReadOnlyList<StepMemorySourceFilePin> sources,
         CancellationToken token = default)
-        => ReadSemanticStepMemoryCore(boundary, projection, pins, sources, token);
+        => ReadSemanticStepMemoryCore(boundary, projection, pins, sources, null, null, token);
 
     private static StepMemorySemanticReaderResult ReadSemanticStepMemoryCore(
         BehavioralFunctionBoundary boundary, StepMemoryBirProjection projection,
-        StepMemorySemanticReaderPins pins, IReadOnlyList<StepMemorySourceFilePin>? sources, CancellationToken token)
+        StepMemorySemanticReaderPins pins, IReadOnlyList<StepMemorySourceFilePin>? sources,
+        IdentityBoundStepMemoryContext? context, StepMemorySourceSemanticProof? sourceProof,
+        CancellationToken token)
     {
         try
         {
@@ -307,9 +397,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 return StepMemorySemanticReaderResult.Refuse("FG04-SSA", "Address SSA mapping does not match the effects.");
             if (sources is null || !StepMemorySourceSyntaxPins.Matches(sources, projection.Effects, token))
                 return StepMemorySemanticReaderResult.Refuse("FG04-SOURCE-PROVENANCE", "Source path and unique syntax provenance are required.");
-            // Syntax pins do not carry the compilation or the independently bound
-            // backing symbol needed to establish semantic identity.
-            return StepMemorySemanticReaderResult.Refuse("FG04-SOURCE-SEMANTICS", "Pinned compilation and backing symbol evidence are required.");
+            if (context is null || sourceProof is null || !sourceProof.Matches(context, projection))
+                return StepMemorySemanticReaderResult.Refuse("FG04-SOURCE-SEMANTICS", "A same-compilation semantic source proof is required.");
+            return new StepMemorySemanticReaderResult(true, null, null, projection);
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception exception) when (exception is InvalidDataException or ArgumentException or KeyNotFoundException or InvalidOperationException)
@@ -318,10 +408,106 @@ public sealed partial class BoundedRoslynHardwareFrontend
         }
     }
 
+    private static StepMemorySemanticReaderResult ReadSemanticStepMemory(
+        ProcessOpReaderSuccess success, BehavioralFunctionBoundary boundary,
+        StepMemoryBirProjection projection, StepMemorySemanticReaderPins pins,
+        IdentityBoundStepMemoryContext context, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        if (context is null || projection is null || projection.Effects.IsDefault || projection.Effects.Length != 4 ||
+            context.SourceFiles.IsDefault || context.ImmediateEvidence.Reads.Length != 2)
+            return StepMemorySemanticReaderResult.Refuse("FG04-SOURCE-SEMANTICS", "Source evidence is incomplete.");
+        var seen = new HashSet<(string, int, int)>();
+        IPropertySymbol? indexer = null;
+        if (context.Identity.MemoryId != context.ImmediateEvidence.MemoryId)
+            return StepMemorySemanticReaderResult.Refuse("FG04-PROOF-IDENTITY", "Memory identity differs from the read evidence.");
+        if (context.CallEvidence is null || !ReferenceEquals(context.CallEvidence.Compilation, context.ImmediateEvidence.Compilation))
+            return StepMemorySemanticReaderResult.Refuse("FG04-PROOF-CALL", "Call evidence does not belong to the source compilation.");
+        int ordinal = 0;
+        foreach (var effect in projection.Effects)
+        {
+            token.ThrowIfCancellationRequested();
+            if (effect is null || effect.SourceStart < 0 || effect.SourceLength <= 0 ||
+                !seen.Add((effect.SourcePath, effect.SourceStart, effect.SourceLength)))
+                return StepMemorySemanticReaderResult.Refuse("FG04-SOURCE-SPAN", "Source span is invalid or duplicated.");
+            var matches = context.SourceFiles.Where(file => file.Path == effect.SourcePath).ToArray();
+            var trees = context.ImmediateEvidence.Compilation.SyntaxTrees
+                .Where(tree => tree.FilePath.Replace('\\', '/') == effect.SourcePath).ToArray();
+            if (matches.Length != 1 || trees.Length != 1 || matches[0].Sha256 != effect.SourceSha256 ||
+                Convert.ToHexStringLower(SHA256.HashData(matches[0].Bytes.AsSpan())) != matches[0].Sha256)
+                return StepMemorySemanticReaderResult.Refuse("FG04-SOURCE-SPAN", "Source pin or span does not match.");
+            var bytes = matches[0].Bytes.AsSpan();
+            if (bytes.Length >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf)
+                bytes = bytes[3..];
+            string decoded;
+            try { decoded = new System.Text.UTF8Encoding(false, true).GetString(bytes); }
+            catch (System.Text.DecoderFallbackException)
+            { return StepMemorySemanticReaderResult.Refuse("FG04-SOURCE-UTF8", "Source bytes are not strict UTF-8."); }
+            var text = trees[0].GetText(token);
+            if (!string.Equals(decoded, text.ToString(), StringComparison.Ordinal) ||
+                effect.SourceLength > text.Length || effect.SourceStart > text.Length - effect.SourceLength)
+                return StepMemorySemanticReaderResult.Refuse("FG04-SOURCE-SPAN", "Source text or UTF-16 span does not match.");
+            if (ordinal is 1 or 2)
+            {
+                var expectedRead = context.ImmediateEvidence.Reads[ordinal - 1];
+                if (!ReferenceEquals(expectedRead.Syntax.SyntaxTree, trees[0]) ||
+                    expectedRead.Syntax.SpanStart != effect.SourceStart || expectedRead.Syntax.Span.Length != effect.SourceLength ||
+                    context.ImmediateEvidence.Compilation.GetSemanticModel(trees[0]).GetOperation(expectedRead.Syntax, token)
+                        is not IArrayElementReferenceOperation actualRead ||
+                    actualRead.ArrayReference is not IFieldReferenceOperation backing ||
+                    !SymbolEqualityComparer.Default.Equals(backing.Field, context.ImmediateEvidence.BackingField))
+                    return StepMemorySemanticReaderResult.Refuse("FG04-SOURCE-READ", "Operand read does not match ordered backing evidence.");
+            }
+            if (ordinal == 0 || ordinal == 3)
+            {
+                var nodes = trees[0].GetRoot(token).DescendantNodesAndSelf()
+                    .Where(node => node.SpanStart == effect.SourceStart && node.Span.Length == effect.SourceLength)
+                    .ToArray();
+                if (nodes.Length != 1)
+                    return StepMemorySemanticReaderResult.Refuse("FG04-SOURCE-NODE", "Source operation is absent or ambiguous.");
+                var operation = context.ImmediateEvidence.Compilation.GetSemanticModel(trees[0]).GetOperation(nodes[0], token);
+                if (ordinal == 0 && operation is not IPropertyReferenceOperation ||
+                    ordinal == 3 && operation is not ISimpleAssignmentOperation { Target: IPropertyReferenceOperation })
+                    return StepMemorySemanticReaderResult.Refuse("FG04-SOURCE-OPERATION", "Fetch or store operation has an unsupported shape.");
+                var property = ordinal == 0 ? ((IPropertyReferenceOperation)operation!).Property
+                    : ((IPropertyReferenceOperation)((ISimpleAssignmentOperation)operation!).Target).Property;
+                var receiver = ordinal == 0 ? ((IPropertyReferenceOperation)operation!).Instance
+                    : ((IPropertyReferenceOperation)((ISimpleAssignmentOperation)operation!).Target).Instance;
+                var expectedParameter = ordinal == 0 ? context.CallEvidence.MemoryParameter : context.CallEvidence.StaMemoryParameter;
+                if (receiver is not IParameterReferenceOperation parameter ||
+                    !SymbolEqualityComparer.Default.Equals(parameter.Parameter, expectedParameter))
+                    return StepMemorySemanticReaderResult.Refuse("FG04-PROOF-CALL", "Memory receiver differs from the call edge.");
+                if (!property.IsIndexer || property.GetMethod is null || property.SetMethod is null ||
+                    !SymbolEqualityComparer.Default.Equals(property.ContainingType, context.ImmediateEvidence.BackingField.ContainingType) ||
+                    (ordinal == 3 && !SymbolEqualityComparer.Default.Equals(indexer, property)))
+                    return StepMemorySemanticReaderResult.Refuse("FG04-PROOF-IDENTITY", "Indexer or backing type differs from the read evidence.");
+                if (ordinal == 0) indexer = property;
+            }
+            ordinal++;
+        }
+        var sourceProof = new StepMemorySourceSemanticProof(context, context.CallEvidence,
+            context.ImmediateEvidence.Compilation, projection.Effects);
+        return ReadSemanticStepMemoryWithProof(success, boundary, projection, pins, context, sourceProof, token);
+    }
+
     internal static StepMemorySemanticReaderResult ReadSemanticStepMemory(
         ProcessOpReaderSuccess success, BehavioralFunctionBoundary boundary,
         StepMemoryBirProjection projection, StepMemorySemanticReaderPins pins,
         CancellationToken token = default)
+        => ReadSemanticStepMemoryProcessCore(success, boundary, projection, pins, null, null, token);
+
+    private static StepMemorySemanticReaderResult ReadSemanticStepMemoryWithProof(
+        ProcessOpReaderSuccess success, BehavioralFunctionBoundary boundary,
+        StepMemoryBirProjection projection, StepMemorySemanticReaderPins pins,
+        IdentityBoundStepMemoryContext context, StepMemorySourceSemanticProof sourceProof,
+        CancellationToken token)
+        => ReadSemanticStepMemoryProcessCore(success, boundary, projection, pins, context, sourceProof, token);
+
+    private static StepMemorySemanticReaderResult ReadSemanticStepMemoryProcessCore(
+        ProcessOpReaderSuccess success, BehavioralFunctionBoundary boundary,
+        StepMemoryBirProjection projection, StepMemorySemanticReaderPins pins,
+        IdentityBoundStepMemoryContext? context, StepMemorySourceSemanticProof? sourceProof,
+        CancellationToken token)
     {
         try
         {
@@ -356,7 +542,12 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     source.Length != effect.SourceLength || source.SourceSha256 != effect.SourceSha256)
                     return StepMemorySemanticReaderResult.Refuse("FG04-SOURCE-PROVENANCE", "Prepared source effects do not match the boundary projection.");
             }
-            var result = ReadSemanticStepMemory(boundary, projection, pins, token);
+            StepMemorySemanticReaderResult result;
+            if (context is null || sourceProof is null)
+                result = ReadSemanticStepMemory(boundary, projection, pins, token);
+            else
+                result = ReadSemanticStepMemoryCore(boundary, projection, pins, context.SourceFiles,
+                    context, sourceProof, token);
             if (!result.Accepted || result.Projection is null)
                 return result;
             var address = MapSharedAddress(boundary, token);

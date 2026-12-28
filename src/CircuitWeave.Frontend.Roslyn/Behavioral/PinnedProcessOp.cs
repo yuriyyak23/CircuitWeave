@@ -235,6 +235,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
         IMethodSymbol processOp, IMethodSymbol sta, IReadOnlyDictionary<string, string> pins,
         ReadOnlyMemory<byte> memory, CancellationToken token)
     {
+            var edge = ProcessOpSourceBinding.BindEvidence(compilation, processOp, sta, pins, token);
             var image = memory.Span.ToArray().Select(value => (ulong)value).ToImmutableArray();
             var boundary = BuildSta(compilation, sta, pins, image, token);
             var declaration = (Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax)
@@ -246,7 +247,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
             var staCall = dispatch.Arms.Select(arm => arm.Value)
                 .OfType<Microsoft.CodeAnalysis.Operations.IInvocationOperation>()
                 .Single(call => SymbolEqualityComparer.Default.Equals(call.TargetMethod, sta));
-            CoreObjectIdentityAnalyzer.RequireProcessEdge(processOp, staCall);
+            if (!ReferenceEquals(staCall.Syntax.SyntaxTree, edge.Invocation.Syntax.SyntaxTree) ||
+                staCall.Syntax.Span != edge.Invocation.Syntax.Span)
+                throw new InvalidDataException("FG-02 ProcessOp dispatch invocation differs from its call edge.");
             var fetch = ((Microsoft.CodeAnalysis.CSharp.Syntax.SwitchExpressionSyntax)
                 declaration.ExpressionBody!.Expression).GoverningExpression;
             string path = fetch.SyntaxTree.FilePath.Replace('\\', '/');

@@ -178,6 +178,77 @@ internal static class CanonicalHwirCodec
     }
 
     private static void WriteTyped<T>(Utf8JsonWriter w, T value) => JsonSerializer.Serialize(w, value, Options);
+
+    // V2 node envelope includes both fields that the compact bank payload omits.
+    // The full design codec must invoke this only for its v0.2 discriminator.
+    internal static byte[] EncodeBankedNodeV2(HwBankedRam1R1WNode node, CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(node);
+        token.ThrowIfCancellationRequested();
+        using MemoryStream stream = new();
+        using (Utf8JsonWriter writer = new(stream))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("domain", "CircuitWeave/HWIR/banked-node/v2");
+            writer.WritePropertyName("node");
+            WriteBankedNodeV2(writer, node, token);
+            writer.WriteEndObject();
+        }
+        token.ThrowIfCancellationRequested();
+        if (stream.Length > 131072) throw Refuse("HWI0400", "Banked node envelope exceeds its bound.");
+        return stream.ToArray();
+    }
+
+    internal static HwBankedRam1R1WNode DecodeBankedNodeV2(ReadOnlySpan<byte> payload, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (payload.IsEmpty || payload.Length > 131072)
+            throw Refuse("HWI0400", "Missing or oversized banked node envelope.");
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(payload.ToArray(),
+                new JsonDocumentOptions { MaxDepth = 48 });
+            var root = document.RootElement;
+            CheckProperties(root, "domain", "node");
+            if (Read<string>(root, "domain") != "CircuitWeave/HWIR/banked-node/v2")
+                throw Refuse("HWI0401", "Unsupported banked node envelope version.");
+            var node = ReadBankedNodeV2(ReadElement(root, "node"), token);
+            if (!payload.SequenceEqual(EncodeBankedNodeV2(node, token)))
+                throw Refuse("HWI0403", "Noncanonical banked node envelope.");
+            return node;
+        }
+        catch (HwCanonicalException) { throw; }
+        catch (Exception e) when (e is JsonException or FormatException or InvalidOperationException or ArgumentException or InvalidDataException)
+        {
+            throw Refuse("HWI0400", "Malformed banked node envelope: " + e.Message);
+        }
+    }
+
+    private static void WriteBankedNodeV2(Utf8JsonWriter w, HwBankedRam1R1WNode node,
+        CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        w.WriteStartObject();
+        w.WriteString("kind", "bankedRam1r1w");
+        WriteTypedProperty(w, "contract", node.Contract);
+        WriteTypedProperty(w, "origin", node.Origin);
+        w.WriteBase64String("payload", BankedRamNodeCodecV2.Encode(node, token));
+        w.WriteEndObject();
+    }
+
+    private static HwBankedRam1R1WNode ReadBankedNodeV2(JsonElement e, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        CheckProperties(e, "kind", "contract", "origin", "payload");
+        if (Read<string>(e, "kind") != "bankedRam1r1w")
+            throw Refuse("HWI0402", "Unsupported banked RAM discriminator.");
+        JsonElement encoded = ReadElement(e, "payload");
+        if (encoded.ValueKind != JsonValueKind.String ||
+            encoded.GetRawText().Length > ((BankedRamNodeCodecV2.MaximumPayloadBytes + 2) / 3) * 4 + 2)
+            throw Refuse("HWI0400", "Banked RAM payload exceeds its bound.");
+        return BankedRamNodeCodecV2.Decode(encoded.GetBytesFromBase64(),
+            Read<HwMemoryContract>(e, "contract"), Optional<HwSourceOrigin>(e, "origin"), token);
+    }
     private static void WriteTypedProperty<T>(Utf8JsonWriter w, string property, T? value)
     {
         w.WritePropertyName(property);
@@ -197,6 +268,9 @@ internal static class CanonicalHwirCodec
     }
     private static void WriteNode(Utf8JsonWriter w, HwNode node, bool instanceCollection)
     {
+        // V0.1 cannot encode the versioned banked-node envelope.
+        if (node is HwBankedRam1R1WNode)
+            throw Refuse("HWI0402", "Banked RAM requires a versioned design codec.");
         if (string.IsNullOrWhiteSpace(node.Id))
             throw Refuse("HWI0400", "Empty HWIR node ID.");
         if (instanceCollection != (node is HwInstanceNode))

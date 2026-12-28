@@ -12,6 +12,12 @@ if (args is ["--fg05-06-sem-current"])
     return;
 }
 
+if (args is ["--fg02-processop-canonical-sha"])
+{
+    await Fg05_06SemCurrentChecks.Run(stopAfterProcessOp: true);
+    return;
+}
+
 if (args is ["--sem2-historical"])
 {
     HistoricalRamBirChecks.Run();

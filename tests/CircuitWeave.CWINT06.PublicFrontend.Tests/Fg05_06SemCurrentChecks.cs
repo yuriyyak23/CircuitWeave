@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Security.Cryptography;
 using CircuitWeave.Bindings;
 using CircuitWeave.Frontend.Roslyn;
+using CircuitWeave.Frontend.Roslyn.Behavioral;
 using CircuitWeave.Verification.Scheduling;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -10,7 +11,7 @@ internal static class Fg05_06SemCurrentChecks
 {
     private static string Sha(ReadOnlySpan<byte> bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 
-    public static Task Run()
+    public static Task Run(bool stopAfterProcessOp = false)
     {
         Fg01ProcessEdgeChecks.Run();
         Fg02BoundaryMutationChecks.Run();
@@ -52,21 +53,54 @@ internal static class Fg05_06SemCurrentChecks
 
         byte[] image = new byte[65_536];
         image[0x0100] = 0x32; image[0x0101] = 0x10; image[0x0102] = 0x20;
-        byte[] canonicalBirBytes = System.Text.Encoding.UTF8.GetBytes("canonical-bir-fixture");
+        var canonicalTrees = sourceRows.Select(row => CSharpSyntaxTree.ParseText(
+            PinnedRoslynCandidateInputs.DecodeUtf8Source(row.bytes), path: row.name)).ToArray();
+        var canonicalMetadata = references.Select(row => MetadataReference.CreateFromImage(row.bytes)).ToArray();
+        var canonicalCompilation = CSharpCompilation.Create("emu8080.Core", canonicalTrees, canonicalMetadata,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        var canonicalResolver = new RoslynHardwareSymbolResolver();
+        var canonicalBoundary = BoundedRoslynHardwareFrontend.BuildPinnedProcessOp(canonicalCompilation,
+            canonicalResolver.ResolveExactMethod(canonicalCompilation, process),
+            canonicalResolver.ResolveExactMethod(canonicalCompilation, sta),
+            sourceRows.ToDictionary(row => row.name, row => row.Item3, StringComparer.Ordinal), image, default);
+        byte[] canonicalBirBytes = MemoryBoundaryCheckpointCodec.Encode(canonicalBoundary);
         string canonicalBirSha = Sha(canonicalBirBytes);
         Require(frontend.TryProduceProcessOpReaderResult(process, sta, 0x0100, 0x5a, image,
             canonicalBirBytes, canonicalBirSha,
             out var readerSuccess, out var readerRefusal) && readerSuccess is not null && readerRefusal is null &&
+            readerSuccess.CanonicalBirSha256 == canonicalBirSha &&
+            readerSuccess.BoundaryIdentity != readerSuccess.CanonicalBirSha256 &&
             readerSuccess.NextPc == 0x0103 && readerSuccess.Cycles == 13 &&
             readerSuccess.Effects.Select(effect => effect.Kind).SequenceEqual(
                 ["fetch", "read-low", "read-high", "write-accumulator"]) &&
             readerSuccess.Effects[3].InputVersion == "mem_v0" && readerSuccess.Effects[3].OutputVersion == "mem_v1",
             "typed ProcessOp reader producer did not emit the expected four effects");
+        Require(!frontend.TryProduceProcessOpReaderResult(process, sta, 0x0100, 0x5a, image,
+                out var legacySuccess, out var legacyRefusal) && legacySuccess is null && legacyRefusal is not null,
+            "legacy ProcessOp reader overload accepted absent canonical BIR bytes");
+        Require(!frontend.TryProduceProcessOpReaderResult(process, sta, 0x0100, 0x5a, image,
+                ReadOnlyMemory<byte>.Empty, out var emptySuccess, out var emptyRefusal) &&
+            emptySuccess is null && emptyRefusal is not null,
+            "typed ProcessOp reader accepted empty canonical BIR bytes");
+        Require(!frontend.TryProduceProcessOpReaderResult(process, sta, 0x0100, 0x5a, image,
+                canonicalBirBytes, new string('0', 64), out var mismatchedSuccess, out var mismatchedRefusal) &&
+            mismatchedSuccess is null && mismatchedRefusal is not null,
+            "typed ProcessOp reader accepted an independently pinned canonical SHA mismatch");
+        byte[] changedCanonicalBirBytes = [.. canonicalBirBytes, 0x00];
+        Require(!frontend.TryProduceProcessOpReaderResult(process, sta, 0x0100, 0x5a, image,
+                changedCanonicalBirBytes, canonicalBirSha, out var changedBytesSuccess, out var changedBytesRefusal) &&
+            changedBytesSuccess is null && changedBytesRefusal is not null,
+            "typed ProcessOp reader accepted changed canonical bytes under a stale digest");
         var changedReaderImage = image.ToArray(); changedReaderImage[0x0100] = 0;
         Require(!frontend.TryProduceProcessOpReaderResult(process, sta, 0x0100, 0x5a, changedReaderImage,
             canonicalBirBytes, canonicalBirSha,
             out var refusedSuccess, out var refusedReader) && refusedSuccess is null && refusedReader is not null,
             "typed ProcessOp reader accepted changed opcode");
+        if (stopAfterProcessOp)
+        {
+            Console.WriteLine($"FG-02 ProcessOp canonical SHA contract checks PASS (local checkpoint; bytes={canonicalBirBytes.Length}; sha256={canonicalBirSha}; approval not established).");
+            return Task.CompletedTask;
+        }
         Require(Sha(image) == "a9c979ded871cd df30d17dc39a0408638b32ca52a0782945d46521f80fc079f3".Replace(" ", ""),
             "independent v0 image digest differs");
         Require(frontend.TryEvaluateStep(step, process, sta, 0x0100, 0x5a, image,
