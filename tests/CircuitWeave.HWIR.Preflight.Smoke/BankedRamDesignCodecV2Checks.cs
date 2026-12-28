@@ -7,6 +7,8 @@ internal static class BankedRamDesignCodecV2Checks
 {
     internal static void Run()
     {
+        ValidateBoundedRamV2Reader();
+
         var memory = new HwMemoryContract(65_536, 8, 1, 1, 1,
             HwReadDuringWrite.NewData, "core_clk", false);
         ImmutableArray<ImmutableArray<byte>> banks = Enumerable.Range(0, 16)
@@ -114,6 +116,57 @@ internal static class BankedRamDesignCodecV2Checks
 
         Console.WriteLine($"FG-AUD-33 full v0.2 design codec syntax round-trip/refusal checks PASS " +
             $"(malformed UTF-8 surfaced as {malformedUtf8Refusal}; not semantic validation)");
+    }
+
+    private static void ValidateBoundedRamV2Reader()
+    {
+        var memory = new HwMemoryContract(16, 8, 1, 1, 1,
+            HwReadDuringWrite.NewData, "clk", false);
+        var origin = new HwSourceOrigin("https://example.invalid/repo", new string('a', 40),
+            "samples/BoundedRam.cs", "TestAssembly", "BoundedRam", "Run",
+            new string('b', 64), HwSourceRole.Primary, 1, 1);
+        HwPortContract[] ports =
+        [
+            new("clk", HwPortDirection.Input, new HwBitVectorType(1), HwSignalKind.Clock, "clk"),
+            new("read_address", HwPortDirection.Input, new HwBitVectorType(4)),
+            new("read_enable", HwPortDirection.Input, new HwBitVectorType(1)),
+            new("write_address", HwPortDirection.Input, new HwBitVectorType(4)),
+            new("write_data", HwPortDirection.Input, new HwBitVectorType(8)),
+            new("write_enable", HwPortDirection.Input, new HwBitVectorType(1)),
+            new("read_data", HwPortDirection.Output, new HwBitVectorType(8))
+        ];
+        var ram = new HwRam1R1WNode("ram", memory, "clk", "read_address", "read_enable",
+            "write_address", "write_data", "write_enable",
+            ImmutableArray.CreateRange(Enumerable.Range(0, memory.Depth).Select(i => (byte)i)), origin);
+        var moduleContract = new HwHardwareContract("bounded-ram-reader-test-v1", HwModuleKind.Memory,
+            ports, new HwTimingContract(1, 1, "clk"), Memory: memory);
+        var module = new HwModule("top", "top", ports,
+            [ram, new HwOutputDriveNode("drive", "read_data", "ram", origin)], [],
+            moduleContract, origin, ClockDomains: [new HwClockDomain("clk", HwClockEdge.Rising, null)]);
+        var design = new HwDesign("hwir/v0.2", "top", [module],
+            new HwToolchainIdentity("11.0.101", "15.0", HwClockedProfiles.BoundedRam1R1W,
+                "circt"), []);
+
+        byte[] payload = BankedRamDesignCodecV2.Serialize(design, CancellationToken.None);
+        HwValidationResult accepted = BankedRamValidatedDesignReaderV2.Read(payload);
+        Check(accepted.Accepted && accepted.Validated is not null &&
+            accepted.Validated.Design.SchemaVersion == "hwir/v0.2" &&
+            accepted.Validated.Design.Modules.Single().Nodes.OfType<HwRam1R1WNode>().Single()
+                .InitialBytes.SequenceEqual(ram.InitialBytes) &&
+            accepted.Validated.CanonicalDigest.Length == 64,
+            "strict v0.2 reader admits a pinned bounded 1R1W RAM profile fixture: " +
+            string.Join("; ", accepted.Diagnostics.Select(d => d.Code + " " + d.Message)));
+
+        var unsupported = design with
+        {
+            Toolchain = design.Toolchain with { HardwareLanguageProfile = "hwp-banked-v2" }
+        };
+        HwValidationResult refused = BankedRamValidatedDesignReaderV2.Read(
+            BankedRamDesignCodecV2.Serialize(unsupported, CancellationToken.None));
+        Check(!refused.Accepted && refused.Validated is null && refused.Diagnostics.Count > 0,
+            "strict v0.2 reader refuses a profile without bounded-RAM semantics");
+        Console.WriteLine("FG-AUD-33 v0.2 bounded 1R1W semantic reader admission/refusal PASS " +
+            "(synthetic local profile fixture; not banked-64KiB, runtime, or qualification)");
     }
 
     private static void Refuses(Action action, string code, string description)
