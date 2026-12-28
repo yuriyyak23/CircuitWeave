@@ -19,6 +19,12 @@ static void Write(string path, string content) => File.WriteAllText(path, conten
 static VerificationEvidence Stage(VerificationLadderResult r, VerificationStage stage) =>
     r.Evidence.Single(x => x.Stage == stage);
 
+if (args.Contains("--fg-aud-sta-oracle", StringComparer.Ordinal))
+{
+    PinnedStaOracleChecks.Run();
+    return;
+}
+
 var root = Path.Combine(Path.GetTempPath(), "cw-p06-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(root);
 try

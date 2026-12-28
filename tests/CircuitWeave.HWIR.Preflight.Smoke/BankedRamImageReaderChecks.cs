@@ -61,9 +61,29 @@ internal static class BankedRamImageReaderChecks
         Check(profile.Collision == HwReadDuringWrite.NewData, "profile preserves collision mode");
         Check(profile.Banks.Length == 16 && profile.Banks[15][4095] == 15,
             "profile includes the complete ordered image");
+        byte[] encodedProfile = BankedRamProfileReaderV1.Encode(profile, CancellationToken.None);
+        Check(encodedProfile.AsSpan().SequenceEqual(valid),
+            "profile canonical encode/read round-trip is byte stable");
+        BankedRamProfileV1 decodedProfile = BankedRamProfileReaderV1.Read(encodedProfile, CancellationToken.None);
+        Check(decodedProfile.Id == profile.Id && decodedProfile.Clock == profile.Clock &&
+              decodedProfile.Collision == profile.Collision && decodedProfile.Banks.Length == profile.Banks.Length &&
+              decodedProfile.Banks.Zip(profile.Banks).All(pair => pair.First.SequenceEqual(pair.Second)),
+            "profile encode then read preserves IDs, collision policy and every bank");
+        CheckPortValidator(profile);
+        RefusesProfileEncode(profile with { Banks = ImmutableArray<ImmutableArray<byte>>.Empty },
+            "invalid bank geometry");
+        RefusesProfileEncode(profile with { Id = "bad-id" }, "invalid identifier");
+        RefusesProfileEncode(profile with { Id = "always" }, "reserved identifier");
+        RefusesProfileEncode(profile with { Id = "module" }, "reserved module identifier on encode");
 
         string[] duplicateIds = ["same", "same", "rd_addr", "rd_en", "wr_addr", "wr_data", "wr_en"];
         RefusesProfile(Profile(duplicateIds, 1, image), "duplicate profile identifier");
+        string[] moduleId = ["module", "clk", "rd_addr", "rd_en", "wr_addr", "wr_data", "wr_en"];
+        RefusesProfile(Profile(moduleId, 1, image), "reserved module identifier");
+        string[] alwaysId = ["ram0", "always", "rd_addr", "rd_en", "wr_addr", "wr_data", "wr_en"];
+        RefusesProfile(Profile(alwaysId, 1, image), "reserved always identifier");
+        string[] classId = ["ram0", "class", "rd_addr", "rd_en", "wr_addr", "wr_data", "wr_en"];
+        RefusesProfile(Profile(classId, 1, image), "reserved class identifier");
         RefusesProfile(Profile(ids, 3, image), "unknown collision mode");
         RefusesProfile(Profile(ids, 0, image)[..^1], "truncated image payload");
         int profileHeaderLength = Encoding.ASCII.GetByteCount("CW-BANKED-RAM-V1\n");
@@ -80,6 +100,63 @@ internal static class BankedRamImageReaderChecks
             throw new InvalidOperationException("pre-cancelled profile read should throw OperationCanceledException");
         }
         catch (OperationCanceledException) { }
+
+        using var encodeCancelled = new CancellationTokenSource();
+        encodeCancelled.Cancel();
+        try
+        {
+            _ = BankedRamProfileReaderV1.Encode(profile, encodeCancelled.Token);
+            throw new InvalidOperationException("pre-cancelled profile encode should throw OperationCanceledException");
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private static void CheckPortValidator(BankedRamProfileV1 profile)
+    {
+        const string clockDomain = "core_clk";
+        const string output = "read_data";
+        HwPortContract[] ports =
+        [
+            new(profile.Clock, HwPortDirection.Input, new HwBitVectorType(1), HwSignalKind.Clock, clockDomain),
+            new(profile.ReadAddress, HwPortDirection.Input, new HwBitVectorType(16), ClockDomain: clockDomain),
+            new(profile.ReadEnable, HwPortDirection.Input, new HwBitVectorType(1), ClockDomain: clockDomain),
+            new(profile.WriteAddress, HwPortDirection.Input, new HwBitVectorType(16), ClockDomain: clockDomain),
+            new(profile.WriteData, HwPortDirection.Input, new HwBitVectorType(8), ClockDomain: clockDomain),
+            new(profile.WriteEnable, HwPortDirection.Input, new HwBitVectorType(1), ClockDomain: clockDomain),
+            new(output, HwPortDirection.Output, new HwBitVectorType(8), ClockDomain: clockDomain)
+        ];
+        BankedRamPortValidatorV1.Validate(profile, output, clockDomain, ports, CancellationToken.None);
+        RefusesPorts(profile, output, clockDomain, [.. ports[..6], ports[6] with { Type = new HwBitVectorType(16) }],
+            "wrong output width");
+        RefusesPorts(profile, output, clockDomain, [.. ports[..6], ports[6] with { Direction = HwPortDirection.Input }],
+            "wrong output direction");
+        RefusesPorts(profile, output, clockDomain, [.. ports[..6], ports[6] with { ClockDomain = "other" }],
+            "wrong output clock domain");
+        RefusesPorts(profile, output, clockDomain, [ports[0] with { Kind = HwSignalKind.Data }, .. ports[1..]],
+            "wrong clock signal kind");
+        RefusesPorts(profile, output, clockDomain, [.. ports[..6], ports[6] with { Name = profile.ReadEnable }],
+            "duplicate port identifier");
+        RefusesPorts(profile, output, clockDomain, ports[..6], "missing port");
+
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        try
+        {
+            BankedRamPortValidatorV1.Validate(profile, output, clockDomain, ports, cancelled.Token);
+            throw new InvalidOperationException("pre-cancelled port validation should throw OperationCanceledException");
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private static void RefusesPorts(BankedRamProfileV1 profile, string output, string clockDomain,
+        IReadOnlyList<HwPortContract> ports, string description)
+    {
+        try
+        {
+            BankedRamPortValidatorV1.Validate(profile, output, clockDomain, ports, CancellationToken.None);
+            throw new InvalidOperationException($"Port validator accepted {description}");
+        }
+        catch (InvalidDataException) { }
     }
 
     private static byte[] Profile(string[] ids, byte collision, byte[] image)
@@ -104,6 +181,16 @@ internal static class BankedRamImageReaderChecks
         {
             _ = BankedRamProfileReaderV1.Read(input, CancellationToken.None);
             throw new InvalidOperationException($"Profile reader accepted {description}");
+        }
+        catch (InvalidDataException) { }
+    }
+
+    private static void RefusesProfileEncode(BankedRamProfileV1 profile, string description)
+    {
+        try
+        {
+            _ = BankedRamProfileReaderV1.Encode(profile, CancellationToken.None);
+            throw new InvalidOperationException($"Profile encoder accepted {description}");
         }
         catch (InvalidDataException) { }
     }

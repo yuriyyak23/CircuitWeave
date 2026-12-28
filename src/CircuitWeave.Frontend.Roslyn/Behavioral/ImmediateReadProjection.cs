@@ -9,6 +9,13 @@ using Microsoft.CodeAnalysis.Operations;
 
 namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 
+internal sealed record ImmediateReadSemanticEvidence(
+    Compilation Compilation, IMethodSymbol ReadImmediate, IMethodSymbol ReadAddress,
+    IParameterSymbol MemoryParameter, IFieldSymbol BackingField,
+    ImmutableArray<IArrayElementReferenceOperation> Reads,
+    string ImmediatePath, string ImmediateSha256, string ReadAddressPath, string ReadAddressSha256,
+    string MemoryId);
+
 /// <summary>Projects the exact pinned 8080 immediate-word helper into ordered byte-memory BIR.</summary>
 internal static class ImmediateReadProjection
 {
@@ -17,7 +24,24 @@ internal static class ImmediateReadProjection
     private static readonly BehavioralScalarType Byte = new("byte", 8, false, false);
 
     internal static BehavioralFunctionBoundary Build(Compilation compilation, IMethodSymbol method,
-        IReadOnlyDictionary<string, string> pins, CancellationToken token, ImmutableArray<ulong> image)
+        IReadOnlyDictionary<string, string> pins, CancellationToken token, ImmutableArray<ulong> image,
+        IFieldSymbol? expectedBacking = null, CoreIdentityAdmission? identity = null)
+        => BuildCore(compilation, method, pins, token, image, expectedBacking, identity, false).Boundary;
+
+    internal static (BehavioralFunctionBoundary Boundary, ImmediateReadSemanticEvidence Evidence) BuildWithEvidence(
+        Compilation compilation, IMethodSymbol method, IReadOnlyDictionary<string, string> pins,
+        CancellationToken token, ImmutableArray<ulong> image, IFieldSymbol expectedBacking, CoreIdentityAdmission identity)
+    {
+        ArgumentNullException.ThrowIfNull(expectedBacking);
+        ArgumentNullException.ThrowIfNull(identity);
+        var result = BuildCore(compilation, method, pins, token, image, expectedBacking, identity, true);
+        return (result.Boundary, result.Evidence!);
+    }
+
+    private static (BehavioralFunctionBoundary Boundary, ImmediateReadSemanticEvidence? Evidence) BuildCore(
+        Compilation compilation, IMethodSymbol method, IReadOnlyDictionary<string, string> pins,
+        CancellationToken token, ImmutableArray<ulong> image, IFieldSymbol? expectedBacking,
+        CoreIdentityAdmission? identity, bool requireEvidence)
     {
         ArgumentNullException.ThrowIfNull(compilation);
         ArgumentNullException.ThrowIfNull(method);
@@ -43,7 +67,7 @@ internal static class ImmediateReadProjection
             return (body, Normalize(site.SyntaxTree.FilePath), pin);
         }
 
-        var (body, _, rootPin) = Bind(method, "M:emu8080.Core.Registers.ReadImmediate(emu8080.Core.Memory)",
+        var (body, rootPath, rootPin) = Bind(method, "M:emu8080.Core.Registers.ReadImmediate(emu8080.Core.Memory)",
             "public ushort ReadImmediate(Memory memory) => memory.ReadAddress(unchecked((ushort)(this.ProgramCounter + 1)));");
         var call = body.DescendantsAndSelf().OfType<IInvocationOperation>().Single();
         if (call.Instance is not IParameterReferenceOperation { Parameter.Ordinal: 0 } ||
@@ -60,6 +84,14 @@ internal static class ImmediateReadProjection
                   Type: IArrayTypeSymbol { Rank: 1, ElementType.SpecialType: SpecialType.System_Byte } } field } ||
                 !SymbolEqualityComparer.Default.Equals(field.ContainingType, call.TargetMethod.ContainingType)))
             throw new InvalidDataException("ReadAddress requires the same readonly Memory._bytes backing.");
+        var firstBacking = ((IFieldReferenceOperation)reads[0].ArrayReference).Field;
+        var secondBacking = ((IFieldReferenceOperation)reads[1].ArrayReference).Field;
+        if (!SymbolEqualityComparer.Default.Equals(firstBacking, secondBacking) ||
+            (expectedBacking is not null && !SymbolEqualityComparer.Default.Equals(firstBacking, expectedBacking)) ||
+            ((expectedBacking is null) != (identity is null)))
+            throw new InvalidDataException("ReadAddress and STA require the same proven Memory backing field.");
+        string regionId = identity is null ? "memory" : identity.MemoryId + "/" +
+            (firstBacking.GetDocumentationCommentId() ?? throw new InvalidDataException("Memory backing field identity is unavailable."));
         var combine = memoryBody.DescendantsAndSelf().OfType<IInvocationOperation>().Single();
         var (combineBody, _, combinePin) = Bind(combine.TargetMethod, "M:emu8080.Core.Utils.GetValue(System.Byte,System.Byte)",
             "public static ushort GetValue(byte hi, byte lo) { return (ushort)((hi << 8) | lo); }");
@@ -85,7 +117,7 @@ internal static class ImmediateReadProjection
         List<BehavioralMemoryOperation> memoryOperations = [];
         string Read(string index, string result, IArrayElementReferenceOperation element)
         {
-            memoryOperations.Add(new BehavioralMemoryReadOperation(order++, "entry", "memory", index, 0, result)
+            memoryOperations.Add(new BehavioralMemoryReadOperation(order++, "entry", regionId, index, 0, result)
             {
                 Origin = new(memoryPath, element.Syntax.SpanStart, element.Syntax.Span.Length, memoryPin.ToLowerInvariant())
             });
@@ -109,13 +141,29 @@ internal static class ImmediateReadProjection
             new("entry", [new("entry", instructions.AsReadOnly(), BehavioralTerminatorKind.Return, null, null, null, [result])],
                 [], BehavioralFunctionEffectStatus.ExplicitStateTransition))
         {
-            MemoryTargets = [new("memory", "memory", Byte, 65_536, 0, 0) { InitialElements = image }],
+            MemoryTargets = [new(regionId, regionId, Byte, 65_536, 0, 0) { InitialElements = image }],
             MemoryOperations = memoryOperations.AsReadOnly(),
-            MemoryBlockVersions = [new("entry", "memory", 0, 0)],
-            MemoryVersionIdentities = [new("memory", 0, "mem_v0")]
+            MemoryBlockVersions = [new("entry", regionId, 0, 0)],
+            MemoryVersionIdentities = [new(regionId, 0, "mem_v0")]
         };
 
-        return boundary;
+        ImmediateReadSemanticEvidence? evidence = null;
+        if (requireEvidence)
+        {
+            if (identity is null || string.IsNullOrWhiteSpace(identity.MemoryId) || expectedBacking is null ||
+                call.Instance is not IParameterReferenceOperation memoryReceiver ||
+                !SymbolEqualityComparer.Default.Equals(memoryReceiver.Parameter, method.Parameters[0]) ||
+                !compilation.SyntaxTrees.Contains(body.Syntax.SyntaxTree) ||
+                !compilation.SyntaxTrees.Contains(memoryBody.Syntax.SyntaxTree) ||
+                reads.Any(read => read.Syntax.SyntaxTree != memoryBody.Syntax.SyntaxTree || read.Syntax.Span.Length <= 0) ||
+                reads[0].Syntax.Span.End > reads[1].Syntax.Span.Start ||
+                string.IsNullOrWhiteSpace(rootPath) || string.IsNullOrWhiteSpace(memoryPath))
+                throw new InvalidDataException("Immediate-read semantic evidence is incomplete or unordered.");
+            evidence = new(compilation, method, call.TargetMethod, memoryReceiver.Parameter, firstBacking,
+                ImmutableArray.Create(reads[0], reads[1]), rootPath, rootPin.ToLowerInvariant(),
+                memoryPath, memoryPin.ToLowerInvariant(), identity.MemoryId);
+        }
+        return (boundary, evidence);
     }
 
     private static string Normalize(string path) => path.Replace('\\', '/');

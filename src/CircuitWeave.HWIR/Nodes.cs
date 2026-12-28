@@ -38,6 +38,50 @@ public sealed record HwRam1R1WNode(string Id, HwMemoryContract Contract, string 
     string WriteEnable, ImmutableArray<byte> InitialBytes, HwSourceOrigin? Origin = null)
     : HwNode(Id, Origin);
 
+/// <summary>64 KiB byte RAM: address bits 15..12 select a bank, bits 11..0 a byte.</summary>
+public sealed record HwBankedRam1R1WNode : HwNode
+{
+    public const int BankCount = 16;
+    public const int BankSize = 4096;
+    public HwMemoryContract Contract { get; }
+    public string Clock { get; }
+    public string ReadAddress { get; }
+    public string ReadEnable { get; }
+    public string WriteAddress { get; }
+    public string WriteData { get; }
+    public string WriteEnable { get; }
+    public ImmutableArray<ImmutableArray<byte>> InitialBanks { get; }
+
+    public HwBankedRam1R1WNode(string id, HwMemoryContract contract, string clock,
+        string readAddress, string readEnable, string writeAddress, string writeData,
+        string writeEnable, ImmutableArray<ImmutableArray<byte>> initialBanks,
+        HwSourceOrigin? origin = null) : base(id, origin)
+    {
+        ArgumentNullException.ThrowIfNull(contract);
+        if (contract.Depth != BankCount * BankSize || contract.WordWidth != 8 ||
+            contract.ReadPorts != 1 || contract.WritePorts != 1 || contract.ReadLatency != 1 ||
+            string.IsNullOrWhiteSpace(contract.ClockDomain) || contract.ByteEnable)
+            throw new ArgumentException("Unsupported banked RAM contract.", nameof(contract));
+        if (initialBanks.IsDefault || initialBanks.Length != BankCount)
+            throw new ArgumentException("Expected 16 initialized banks.", nameof(initialBanks));
+        var copy = ImmutableArray.CreateBuilder<ImmutableArray<byte>>(BankCount);
+        foreach (var bank in initialBanks)
+        {
+            if (bank.IsDefault || bank.Length != BankSize)
+                throw new ArgumentException("Each bank must contain 4096 bytes.", nameof(initialBanks));
+            copy.Add(ImmutableArray.CreateRange(bank.ToArray()));
+        }
+        Contract = contract;
+        Clock = clock;
+        ReadAddress = readAddress;
+        ReadEnable = readEnable;
+        WriteAddress = writeAddress;
+        WriteData = writeData;
+        WriteEnable = writeEnable;
+        InitialBanks = copy.MoveToImmutable();
+    }
+}
+
 public sealed record HwChannelNode(string Id, HwBitVectorType PayloadType,
     string Valid, string Ready, string ClockDomain,
     HwSourceOrigin? Origin = null) : HwNode(Id, Origin);

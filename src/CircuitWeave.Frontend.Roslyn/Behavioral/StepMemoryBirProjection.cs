@@ -22,6 +22,8 @@ public sealed record StepMemorySemanticReaderPins(string BoundarySha256, string 
     int MaximumSourceBytes = 65_536, ReadOnlyMemory<byte> SourceBytes = default,
     string? CanonicalBirSha256 = null);
 
+public sealed record StepMemorySourceFilePin(string Path, ImmutableArray<byte> Bytes, string Sha256);
+
 public sealed record StepMemorySemanticReaderResult(bool Accepted, string? RefusalCode,
     string? RefusalReason, StepMemoryBirProjection? Projection)
 {
@@ -72,6 +74,28 @@ public sealed partial class BoundedRoslynHardwareFrontend
         }
 
         Compilation compilation = owner.Compilation;
+        var sourceSnapshot = inputs.SourceFilePins();
+        var sourceByPath = sourceSnapshot.ToDictionary(item => item.Path, StringComparer.Ordinal);
+        var seenTrees = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var tree in compilation.SyntaxTrees)
+        {
+            token.ThrowIfCancellationRequested();
+            string treePath = tree.FilePath.Replace('\\', '/');
+            if (!seenTrees.Add(treePath) || !owner.PinnedTrees.TryGetValue(treePath, out var expectedSha) ||
+                !sourceByPath.TryGetValue(treePath, out var captured) ||
+                !string.Equals(captured.Sha256, expectedSha, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("FG04-SOURCE-TREE: source tree does not match the pinned compilation.");
+            var bytes = captured.Bytes.AsSpan();
+            if (bytes.Length >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf)
+                bytes = bytes[3..];
+            string decoded;
+            try { decoded = new System.Text.UTF8Encoding(false, true).GetString(bytes); }
+            catch (System.Text.DecoderFallbackException) { throw new InvalidDataException("FG04-SOURCE-TREE: invalid UTF-8 source."); }
+            if (!string.Equals(decoded, tree.GetText(token).ToString(), StringComparison.Ordinal))
+                throw new InvalidDataException("FG04-SOURCE-TREE: source tree text differs from the pinned bytes.");
+        }
+        if (seenTrees.Count != owner.PinnedTrees.Count)
+            throw new InvalidDataException("FG04-SOURCE-TREE: pinned source tree is missing.");
         IMethodSymbol process = Resolve(processOpSource);
         IMethodSymbol sta = Resolve(staSource);
         var step = resolver.ResolveWithEvidence(compilation, stepSource);
@@ -185,6 +209,17 @@ public sealed partial class BoundedRoslynHardwareFrontend
     internal static StepMemorySemanticReaderResult ReadSemanticStepMemory(
         BehavioralFunctionBoundary boundary, StepMemoryBirProjection projection,
         StepMemorySemanticReaderPins pins, CancellationToken token = default)
+        => ReadSemanticStepMemoryCore(boundary, projection, pins, null, token);
+
+    internal static StepMemorySemanticReaderResult ReadSemanticStepMemory(
+        BehavioralFunctionBoundary boundary, StepMemoryBirProjection projection,
+        StepMemorySemanticReaderPins pins, IReadOnlyList<StepMemorySourceFilePin> sources,
+        CancellationToken token = default)
+        => ReadSemanticStepMemoryCore(boundary, projection, pins, sources, token);
+
+    private static StepMemorySemanticReaderResult ReadSemanticStepMemoryCore(
+        BehavioralFunctionBoundary boundary, StepMemoryBirProjection projection,
+        StepMemorySemanticReaderPins pins, IReadOnlyList<StepMemorySourceFilePin>? sources, CancellationToken token)
     {
         try
         {
@@ -246,12 +281,11 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 if (effect is null || !Identity(effect.SourcePath) || !Identity(effect.SourceEffectId) ||
                     !Identity(effect.BlockId) || !Identity(effect.IndexValueId) || !Identity(effect.DataValueId) ||
                     effect.SourcePath.Contains('\0') || effect.SourceStart < 0 || effect.SourceLength <= 0 ||
-                    effect.SourceStart > pins.SourceText.Length - effect.SourceLength || effect.EffectOrder <= previousOrder ||
+                    effect.EffectOrder <= previousOrder ||
                     effect.InputVersion != "mem_v0" || (ordinal == 3 ? effect.OutputVersion != "mem_v1" : effect.OutputVersion is not null) ||
-                    effect.OperationId != expectedAliases[ordinal] || !Hash(effect.SourceSha256) ||
-                    effect.SourceStart + effect.SourceLength > pins.SourceText.Length)
+                    effect.OperationId != expectedAliases[ordinal] || !Hash(effect.SourceSha256))
                     return StepMemorySemanticReaderResult.Refuse("FG04-EFFECT", "Effect occurrence or provenance is invalid.");
-                if (effect.SourceSha256 != pins.SourceSha256)
+                if (sources is null && (effect.SourceStart > pins.SourceText.Length - effect.SourceLength || effect.SourceSha256 != pins.SourceSha256))
                     return StepMemorySemanticReaderResult.Refuse("FG04-SOURCE", "Effect source digest is not pinned to the source artifact.");
                 previousOrder = effect.EffectOrder;
             }
@@ -259,7 +293,11 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 mapping.Mapping.HighRead != projection.Effects[2].DataValueId ||
                 mapping.Mapping.Truncation != projection.Effects[3].IndexValueId)
                 return StepMemorySemanticReaderResult.Refuse("FG04-SSA", "Address SSA mapping does not match the effects.");
-            return new(true, null, null, projection);
+            if (sources is null || !StepMemorySourceSyntaxPins.Matches(sources, projection.Effects, token))
+                return StepMemorySemanticReaderResult.Refuse("FG04-SOURCE-PROVENANCE", "Source path and unique syntax provenance are required.");
+            // Syntax pins do not carry the compilation or the independently bound
+            // backing symbol needed to establish semantic identity.
+            return StepMemorySemanticReaderResult.Refuse("FG04-SOURCE-SEMANTICS", "Pinned compilation and backing symbol evidence are required.");
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception exception) when (exception is InvalidDataException or ArgumentException or KeyNotFoundException or InvalidOperationException)
@@ -291,6 +329,21 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 !string.Equals(success.CanonicalBirSha256, pins.CanonicalBirSha256, StringComparison.Ordinal) ||
                 !string.Equals(success.FrozenImageSha256, pins.ImageSha256, StringComparison.Ordinal))
                 return StepMemorySemanticReaderResult.Refuse("FG04-CANONICAL-BIR", "Approved canonical BIR SHA or image pin is absent or mismatched.");
+            if (projection is null || projection.Effects.IsDefault || projection.Effects.Length != 4 ||
+                success.SourceEffects.IsDefault || success.SourceEffects.Length != 4)
+                return StepMemorySemanticReaderResult.Refuse("FG04-SOURCE-PROVENANCE", "Prepared source effects are required.");
+            string[] roles = ["fetch", "read-low", "read-high", "write-accumulator"];
+            for (int i = 0; i < 4; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                var source = success.SourceEffects[i];
+                var effect = projection.Effects[i];
+                if (source is null || effect is null || source.Role != roles[i] ||
+                    source.OperationId != effect.OperationId || source.Order != effect.EffectOrder ||
+                    source.Path != effect.SourcePath || source.Start != effect.SourceStart ||
+                    source.Length != effect.SourceLength || source.SourceSha256 != effect.SourceSha256)
+                    return StepMemorySemanticReaderResult.Refuse("FG04-SOURCE-PROVENANCE", "Prepared source effects do not match the boundary projection.");
+            }
             var result = ReadSemanticStepMemory(boundary, projection, pins, token);
             if (!result.Accepted || result.Projection is null)
                 return result;

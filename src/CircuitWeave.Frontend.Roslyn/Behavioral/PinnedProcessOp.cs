@@ -9,12 +9,18 @@ namespace CircuitWeave.Frontend.Roslyn
 public sealed record ProcessOpReaderEffect(int Order, string Kind, ushort Address, byte Value,
     string InputVersion, string? OutputVersion);
 
+public sealed record ProcessOpSourceEffect(string OperationId, int Order, string Path, int Start, int Length, string SourceSha256, string Role);
+
 public sealed record ProcessOpReaderSuccess(string BoundaryIdentity, string? CanonicalBirSha256,
     string FrozenImageSha256,
     ImmutableArray<ProcessOpReaderEffect> Effects, byte Opcode,
     string FetchValueId, string OpcodeConstantValueId, string InputMemoryVersion,
     string OutputMemoryVersion, ushort NextPc, int Cycles, ImmutableArray<byte> NextMemory,
-    ImmutableArray<(ushort Address, byte Value)> Reads, (ushort Address, byte Value) Write);
+    ImmutableArray<(ushort Address, byte Value)> Reads, (ushort Address, byte Value) Write)
+{
+    // Default means source evidence was not supplied by an admitted boundary.
+    public ImmutableArray<ProcessOpSourceEffect> SourceEffects { get; init; }
+}
 
 public sealed record ProcessOpReaderRefusal(string Diagnostic)
 {
@@ -89,9 +95,33 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 throw new InvalidDataException("ProcessOp boundary image differs from the supplied image.");
             var result = BehavioralStateSnapshotTransitionInterpreter.EvaluateProcessOp(boundary, programCounter, accumulator);
             token.ThrowIfCancellationRequested();
-            return CreateProcessOpReaderResult(programCounter, memory, canonicalBirBytes,
-                expectedCanonicalBirSha256, result.NextPc, result.Cycles, result.NextMemory,
-                result.Reads, result.Write, out success, out refusal);
+            var operations = boundary.MemoryOperations;
+            if (operations is not [BehavioralMemoryReadOperation, BehavioralMemoryReadOperation,
+                    BehavioralMemoryReadOperation, BehavioralMemoryWriteOperation])
+                throw new InvalidDataException("ProcessOp source evidence requires three reads and one write.");
+            string[] ids = ["step.fetch-opcode", "sta.read-low", "sta.read-high", "sta.write-accumulator"];
+            string[] roles = ["fetch", "read-low", "read-high", "write-accumulator"];
+            var origins = ImmutableArray.CreateBuilder<ProcessOpSourceEffect>(4);
+            var seen = new HashSet<(string Path, int Start, int Length)>();
+            for (int i = 0; i < operations.Count; i++)
+            {
+                var op = operations[i];
+                var origin = op.Origin;
+                if (origin is null || string.IsNullOrWhiteSpace(origin.Path) || origin.Path.Contains('\\') ||
+                    origin.Start < 0 || origin.Length <= 0 || origin.Start > int.MaxValue - origin.Length ||
+                    origin.SourceSha256 is not { Length: 64 } ||
+                    !origin.SourceSha256.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f') ||
+                    (i > 0 && op.Order <= operations[i - 1].Order) ||
+                    !seen.Add((origin.Path, origin.Start, origin.Length)))
+                    throw new InvalidDataException("ProcessOp source effect origin is missing, invalid or duplicated.");
+                origins.Add(new(ids[i], op.Order, origin.Path, origin.Start, origin.Length, origin.SourceSha256, roles[i]));
+            }
+            if (!CreateProcessOpReaderResult(programCounter, memory, canonicalBirBytes,
+                    expectedCanonicalBirSha256, result.NextPc, result.Cycles, result.NextMemory,
+                    result.Reads, result.Write, out success, out refusal))
+                return false;
+            success = success! with { SourceEffects = origins.MoveToImmutable() };
+            return true;
         }
         catch (Exception error) when (error is InvalidDataException or ArgumentException
             or InvalidOperationException or OverflowException or KeyNotFoundException)

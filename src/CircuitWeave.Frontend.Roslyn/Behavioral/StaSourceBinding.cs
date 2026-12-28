@@ -10,7 +10,7 @@ namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 internal static class StaSourceBinding
 {
     internal static (IMethodSymbol Immediate, IOperation Store, IOperation Update,
-        IOperation Return, string Digest, CoreIdentityAdmission Identity) Bind(Compilation compilation, IMethodSymbol method,
+        IOperation Return, string Digest, CoreIdentityAdmission Identity, IFieldSymbol Backing) Bind(Compilation compilation, IMethodSymbol method,
         IReadOnlyDictionary<string, string> pins, CancellationToken token)
     {
         static InvalidDataException Invalid(string message) => new(message);
@@ -115,7 +115,7 @@ internal static class StaSourceBinding
         string digest = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(
             string.Join("|", new[] { pin, registersPin, memoryPin, cpuPin }.Select(value => value.ToLowerInvariant())))));
 
-        return (immediate, store, update, result, digest, identity);
+        return (immediate, store, update, result, digest, identity, backing);
     }
 
     private static string Normalize(string path) => path.Replace('\\', '/');

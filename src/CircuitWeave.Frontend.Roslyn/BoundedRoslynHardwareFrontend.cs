@@ -553,6 +553,43 @@ public sealed class PinnedRoslynCandidateInputs
         return pins;
     }
 
+    internal System.Collections.Immutable.ImmutableArray<StepMemorySourceFilePin> SourceFilePins()
+    {
+        var result = System.Collections.Immutable.ImmutableArray.CreateBuilder<StepMemorySourceFilePin>();
+        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        long total = 0;
+        void Add(string path, ReadOnlySpan<byte> bytes, string expected)
+        {
+            if (string.IsNullOrEmpty(path) || path.Contains('\\') || path.Contains('\0') ||
+                path.Split('/').Any(part => part is "" or "." or "..") || !paths.Add(path) ||
+                bytes.Length > 4 * 1024 * 1024 || ++total > 2048)
+                throw new InvalidDataException("Invalid or duplicate source snapshot path or count.");
+            string hash = Convert.ToHexStringLower(SHA256.HashData(bytes));
+            if (!string.Equals(hash, expected, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Source snapshot digest mismatch.");
+            result.Add(new(path, System.Collections.Immutable.ImmutableArray.CreateRange(bytes.ToArray()), hash));
+        }
+        var root = _profiledCapture?.Sources ?? _explicitSources;
+        if (root is null) Add(SourcePath, _source, SourceByteSha256);
+        else foreach (var source in root) Add(source.RelativePath, source.Bytes.Span, Convert.ToHexStringLower(SHA256.HashData(source.Bytes.Span)));
+        void Visit(IReadOnlyList<PinnedRoslynProjectNodeV1> nodes)
+        {
+            foreach (var node in nodes)
+            {
+                foreach (var source in node.FrozenSources) Add("project/" + node.ProjectId + "/" + source.Path, source.Bytes, source.Sha256);
+                Visit(node.ProjectReferences);
+            }
+        }
+        Visit(_projectReferences);
+        if (result.Sum(item => (long)item.Bytes.Length) > 16 * 1024 * 1024)
+            throw new InvalidDataException("Source snapshot exceeds the byte limit.");
+        var expectedPins = SourcePins();
+        if (result.Count != expectedPins.Count || result.Any(item => !expectedPins.TryGetValue(item.Path, out var sha) ||
+                !string.Equals(sha, item.Sha256, StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidDataException("Source snapshot does not match source pins.");
+        return result.ToImmutable();
+    }
+
     internal Dictionary<string, string> SourceAssemblyPins()
     {
         Dictionary<string, string> assemblies = (_profiledCapture?.Sources ?? _explicitSources)?.ToDictionary(f => f.RelativePath,

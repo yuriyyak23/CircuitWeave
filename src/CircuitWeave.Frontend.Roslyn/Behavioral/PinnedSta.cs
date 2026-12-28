@@ -72,7 +72,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
         IReadOnlyDictionary<string, string> pins, ImmutableArray<ulong> image, CancellationToken token)
     {
         var source = StaSourceBinding.Bind(compilation, method, pins, token);
-        var pair = ImmediateReadProjection.Build(compilation, source.Immediate, pins, token, image);
+        var pair = ImmediateReadProjection.Build(compilation, source.Immediate, pins, token, image, source.Backing, source.Identity);
         var block = pair.Body.Blocks.Single();
         var region = pair.MemoryTargets.Single();
         var pc = new BehavioralStateTarget("cpu.Registers.ProgramCounter", pair.Parameters.Single().Type, 0);
