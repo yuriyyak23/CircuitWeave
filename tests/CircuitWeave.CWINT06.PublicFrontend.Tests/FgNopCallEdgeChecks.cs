@@ -82,7 +82,7 @@ internal static class FgNopCallEdgeChecks
     private static Fixture CreateFixture(string? cpuSource = null)
     {
         const string memorySource = "namespace emu8080.Core; public sealed class Memory { public byte this[int address] => 0; }";
-        const string opsSource = "namespace emu8080.Core; public static class Ops { public static int STA(Memory memory, Cpu cpu) => 0; public static int NOP(Memory memory, Cpu cpu) => 0; }";
+        const string opsSource = "namespace emu8080.Core; public static class Ops { public static int STA(Memory memory, Cpu cpu) => 0; public static int NOP(Memory memory, Cpu cpu) { cpu.ProgramCounter++; return 4; } }";
         cpuSource ??= """
             namespace emu8080.Core;
             public sealed class Cpu
