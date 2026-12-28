@@ -6490,3 +6490,9 @@ Fresh CWINT06 no-restore build passed with 0 warnings/0 errors. `--fg05-06-sem-c
 
 #### FG04 per-path source syntax pins refresh · editor test chat
 Fresh CWINT06 no-restore build passed with 0 warnings/0 errors. `--fg04-source-syntax-pins` exited 0 on DLL `BD84A024616FBDD7162115EA64D9337E264A9077E622E86C16FCAC5D43C8605C`; `StepMemoryBirProjection.cs` SHA `E427806FA59CC6B3F966209FA981D476BE2F4E7FBDF066C6576AFEA8D869FEA5`. Per-path syntax pin checks passed. Consumer admission remains untested.
+
+#### Current Core HEAD refresh · FG05/06 SEM1/SEM2 and scheduler diagnostic · editor test chat
+At Core HEAD `a1f17d62c2f26227b9a79a20341f02dbf953eef2`, fresh CWINT06 Release no-restore build passed with 0 warnings/0 errors. `PinnedStep.cs` SHA `1714FF38F05CF4C9F33400EEB7AC8ABC6AB9FFC1F289221597732FA10916849D`; `ProcessOpSourceBinding.cs` SHA `B081C5F0C876ABF8E2C8A75DEC623A84B45A3DAFBDFB66EA9F133D8309DAB418`; DLL `BD84A024616FBDD7162115EA64D9337E264A9077E622E86C16FCAC5D43C8605C`. SEM1/SEM2 local checks passed. Scheduler diagnostic refused unmapped `step.next-pc` and returned no candidate. Integration remains blocked on caller-approved resource/capacity inputs.
+
+#### FG-NOP reader guard current HEAD refresh · editor test chat
+At Core HEAD `a1f17d62c2f26227b9a79a20341f02dbf953eef2`, current `PinnedStep.cs` SHA `EE7B969B7312FC0B9A57F5B0F56076417EE800DB2741E89FC6D0080B26620E7B`; focused fixture `40FBA8FFB28A964FCAE0EFD2225F2989B948AC85E502B356DEA8D2D1F6D998A5`; DLL `9EB6E1FE1E969FB5263E2CC7A38A85D4C6134AE0C814DE180377CD0042B0E089`. Existing guard runner initially exposed stale expectation because the real sample now reached typed `FG03-NOP-BODY`; after updating only that focused assertion, build passed 0 warnings/0 errors and runner exited 0. No success was issued. This is source validation/refusal evidence only.

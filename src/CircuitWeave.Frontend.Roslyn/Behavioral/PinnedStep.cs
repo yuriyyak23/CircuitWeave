@@ -102,6 +102,16 @@ public sealed partial class BoundedRoslynHardwareFrontend
         return admission is not null;
     }
 
+    /// <summary>Reads and admits one source-bound fetch-only NOP through the frontend entrypoint.</summary>
+    public bool TryReadAndAdmitNopFetchOnly(NopStepReaderRequestV1? request,
+        out NopFetchOnlyAdmissionV1? admission, out NopStepReaderRefusalV1? refusal,
+        CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        NopStepReaderResultV1 result = ReadNopStepV1(request, token);
+        return TryAdmitNopFetchOnly(result, out admission, out refusal);
+    }
+
     /// <summary>Invokes the version 1 NOP reader when it becomes available.</summary>
     public NopStepReaderResultV1 ReadNopStepV1(NopStepReaderRequestV1? request, CancellationToken token = default)
     {

@@ -40,8 +40,8 @@ internal static class FgNopReaderGuardChecks
         NopStepReaderRequestV1 actual = CreateActualRequest(out BoundedRoslynHardwareFrontend actualFrontend);
         NopStepReaderResultV1 actualResult = actualFrontend.ReadNopStepV1(actual);
         if (actualResult.Success is not null || actualResult.Refusal is not
-            { Code: "FG03-NOP-READER-UNAVAILABLE", Reason.Length: > 0 })
-            throw new InvalidOperationException($"Compilable sample did not reach unavailable-reader refusal. Actual={actualResult.Refusal?.Code} {actualResult.Refusal?.Reason}");
+            { Code: "FG03-NOP-BODY", Reason.Length: > 0 })
+            throw new InvalidOperationException($"Compilable sample did not reach the current typed NOP-body refusal. Actual={actualResult.Refusal?.Code} {actualResult.Refusal?.Reason}");
 
         using var cancelled = new CancellationTokenSource();
         cancelled.Cancel();

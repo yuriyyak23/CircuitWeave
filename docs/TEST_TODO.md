@@ -4735,7 +4735,7 @@ Core HEAD `7fc648c02ea5a2734fab697ee6d76716825d6609`; `PinnedStep.cs` SHA `757D6
 
 #### FG-02 fetch-only BIR result wiring · g02-fetch-only-bir-v1-current-757d6f49 · NotRun
 
-SourceReviewed result NopFetchOnlyBirV1 carries AttemptId, PC, opcode 0, one fetch, zero writes, PC delta 1, cycles 4 and deterministic v1 bytes. Acceptance scenarios remain open for caller byte mismatch, symbol mismatch, cancellation, and wiring to one admitted stage. No runtime, retirement or STA extension is claimed.
+SourceReviewed result NopFetchOnlyBirV1 and NopFetchOnlyAdmissionV1 carry AttemptId, PC, opcode 0, one fetch, zero writes, PC delta 1, cycles 4, deterministic v1 bytes, operation identity and capability signature. Acceptance scenarios remain open for caller byte mismatch, symbol mismatch, cancellation, and wiring to one admitted stage. No runtime, retirement or STA extension is claimed.
 
 #### FG02 ProcessOp canonical SHA refresh · existing ID `fg02-processop-canonical-sha-current-7fc648c0-20261229-01` · Pass, local checkpoint only
 
@@ -4752,3 +4752,17 @@ Core HEAD `7fc648c02ea5a2734fab697ee6d76716825d6609`; `SemanticBirAdmission.cs` 
 #### FG04 per-path source syntax pins refresh · existing ID `fg04-source-syntax-pins-current-7fc648c0-20261229-01` · Pass, syntax evidence only
 
 Core HEAD `7fc648c02ea5a2734fab697ee6d76716825d6609`; `StepMemoryBirProjection.cs` SHA `E427806FA59CC6B3F966209FA981D476BE2F4E7FBDF066C6576AFEA8D869FEA5`; CWINT06 DLL SHA `BD84A024616FBDD7162115EA64D9337E264A9077E622E86C16FCAC5D43C8605C`. Release no-restore build passed with 0 warnings and 0 errors. Existing `--fg04-source-syntax-pins` runner exited 0. Per-path source syntax pins passed. This is syntax evidence only, without semantic consumer admission, runtime BIR, Host custody or qualification.
+
+#### Current Core HEAD refresh · FG05/06 SEM1/SEM2 and scheduler diagnostic · Pass, local candidate/refusal evidence
+
+Core HEAD `a1f17d62c2f26227b9a79a20341f02dbf953eef2`. Current hashes `PinnedStep.cs` `1714FF38F05CF4C9F33400EEB7AC8ABC6AB9FFC1F289221597732FA10916849D` and `ProcessOpSourceBinding.cs` `B081C5F0C876ABF8E2C8A75DEC623A84B45A3DAFBDFB66EA9F133D8309DAB418`. CWINT06 Release `--no-restore` build passed with 0 warnings and 0 errors. DLL SHA `BD84A024616FBDD7162115EA64D9337E264A9077E622E86C16FCAC5D43C8605C`.
+
+`--fg05-06-sem-current` exited 0 with local candidate behavior and no independent approval/receipt. `--fg05-scheduler-diagnostic` exited 0, refusing unmapped `step.next-pc` with no candidate. Full scheduler integration remains blocked on approved resource and capacity rows. No runtime BIR, Host custody, target qualification or independent oracle claim.
+
+#### FG-NOP reader guard current HEAD refresh · same ID `fg-nop-reader-input-refusal-current-7fc648c0-20261229-01` · Pass, typed fail-closed refusal
+
+Core HEAD `a1f17d62c2f26227b9a79a20341f02dbf953eef2`; `PinnedStep.cs` SHA `EE7B969B7312FC0B9A57F5B0F56076417EE800DB2741E89FC6D0080B26620E7B`; focused fixture SHA `40FBA8FFB28A964FCAE0EFD2225F2989B948AC85E502B356DEA8D2D1F6D998A5`; CWINT06 DLL SHA `9EB6E1FE1E969FB5263E2CC7A38A85D4C6134AE0C814DE180377CD0042B0E089`.
+
+The first run on current production reached `FG03-NOP-BODY` for the real compilable sample, so the prior test expectation of `FG03-NOP-READER-UNAVAILABLE` was stale. Updated only this focused test assertion to the observed typed body refusal. Fresh Release no-restore build passed with 0 warnings and 0 errors. `--fg-nop-reader-input-guards` exited 0. Null/incomplete/oversized/mismatched pin vectors, synthetic compilation refusal, actual-source typed NOP-body refusal and pre-cancellation passed, with no Success result. This remains fail-closed source validation only. No NOP semantic admission, retirement, runtime, Host custody, oracle approval or qualification claim.
+
+FG-03 Step pipeline seam review g03-step-nop-seam-review-current — NotRun. SourceReviewed at Core HEAD a38c60859274edb8cab643281dfc66c01ece01dc with PinnedStep SHA EE7B969B7312FC0B9A57F5B0F56076417EE800DB2741E89FC6D0080B26620E7B. Runtime caller and execution AttemptId remain missing.
