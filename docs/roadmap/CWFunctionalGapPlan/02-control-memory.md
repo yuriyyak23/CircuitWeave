@@ -155,3 +155,75 @@ FG-04 HB fg04-target-profile-reader-boundary-20261229-02: existing timing contra
 FG-04 addendum 19: syntax/negative parser Pass is parse-only. Core reader facade remains blocked because approved endpoint/closure, typed artifact envelope and Host same-attempt custody/budget are absent; no StepMemoryBirProjection change justified, writer off.
 
 FG-03 `fg03-first-reader-projection-recheck-20261229-04`: `StepRetirement` remains API-compatible for first reader: PC/cycles, immutable image, ordered reads/write, and MemoryEffects are already present. Normal candidate PC=0103/13T; FFFF wrap remains unchecked-dependent. No source/schema change, build/test/restore.
+
+FG-03 `fg03-first-reader-sta-join-20261229-05`: at Core HEAD 4fa8915, existing StepRetirement is API-compatible for first STA reader. Normal candidate PC=0103/13T, immutable next image, ordered reads/write and MemoryEffects are already exposed. Refusal remains null retirement. FFFF wrap remains unchecked-dependent. No source/schema change, build/test/restore.
+
+FG-04 HB fg04-target-profile-reader-boundary-20261229-03: recheck at Core 4fa89154dca9f78d023a32f659d4f21845808c21 confirms no existing Target profile API or optional reader adapter. No schema change. Target/Memory profile remains Blocked.
+
+FG-04 addendum 20: typed in-process semantic facade added in StepMemoryBirProjection.cs. It validates bounded artifact/source/image/boundary pins, identity, occurrence/order, mem versions, spans and SSA, with typed refusals. Roslyn Release --no-restore passed with 0 errors/1080 warnings. External integration remains Blocked, writer off, FG04-EFFECT-MAP-BYTES-20261228-01 NotRun.
+
+FG-03 `fg03-step-fg04-reader-join-boundary-20261229-06`: FG-04 `ReadSemanticStepMemory` exists as an internal typed gate, while `PinnedStep` has no reader-pin/custody inputs. The existing StepRetirement projection is the compatible join until the approved invocation contract is supplied. Normal PC=0103/13T and null refusal remain unchanged. No source/schema change, build/test/restore.
+
+FG-04 addendum 21: ReadSemanticStepMemory now has a callable ProcessOpReaderSuccess overload with typed fail-closed checks for opcode, four effects, versions and image before boundary semantic validation. Roslyn Release --no-restore passed with 0 errors/1081 warnings. External integration remains Blocked, writer off, tests NotRun.
+
+FG-04 addendum 22: callable ProcessOp reader now joins BoundaryIdentity, semantic projection and CreateReaderAddressMapping seven SSA adapter. Roslyn Release --no-restore passed with 0 errors/1082 warnings. External integration remains Blocked, writer off, tests NotRun.
+
+FG-03 `fg03-step-reader-join-current-20261229-07`: current StepSchedule already invokes FG-04 semantic reader and returns the existing StepRetirement fields without DTO or PinnedStep changes. Normal candidate PC=0103/13T, immutable image, ordered reads/write and null refusal remain. Synthetic reader fixture currently refuses on source digest pin, so external integration is blocked. Next result requires approved source digest rule and same-attempt pins/custody.
+
+FG-04 addendum 23: SourceSha256 now means captured raw source-byte SHA. Reader strictly decodes SourceBytes with one optional BOM, matches pinned SourceText and validates all origins/spans. Roslyn Release --no-restore passed with 0 errors/1083 warnings. Tests NotRun, external integration Blocked, writer off.
+
+FG-03 `fg03-step-semantic-join-order-20261229-08`: schedule path now source-reviewed at Core 4fa8915. Semantic reader and projection checks precede interpreter, certificate and calendar. Reader mismatch throws bounded refusal and produces no ScheduledStepCandidate. Success preserves StepRetirement reads/write/immutable image, normal PC=0103 and 13T. No PinnedStep or DTO edit. Acceptance remains NotRun pending approved pins and oracle.
+
+FG-04 HB fg04-target-profile-reader-boundary-20261229-04: owned HWIR exposes local MemoryHandshakeTiming only. No approved Target profile API or optional reader pin exists. Target/Memory profile remains Blocked pending versioned artifact and schema-owner approval.
+
+FG-04 addendum 24: source digest join rechecked and canonical BIR SHA gate closed. Reader requires raw SourceBytes/SourceSha256, strict BOM/UTF-8 decode, SourceText equality and non-null CanonicalBirSha256 equal to BoundarySha256. Build passed 0 errors/1083 warnings with --no-restore. Tests NotRun, external integration Blocked, writer off.
+
+FG-03 `fg03-step-retirement-scheduler-join-20261229-09`: Step and Scheduler source review at Core 4fa8915 found no normal/refusal mismatch. Four effects, semantic reader and address mapping are checked before execution, certificate and calendar. Refusal prevents ScheduledStepCandidate creation. Success preserves immutable memory, ordered reads, one write, PC=0103 and 13T. No production edit/build/test/restore.
+
+FG-04 HB fg04-target-profile-artifact-audit-20261229-05: existing logical-event, handshake and receipt artifacts do not satisfy TargetMemoryProfileV1. Target/Memory owner must provide versioned descriptor/timing/reset/receipt/epoch artifact. Status Blocked.
+
+FG-04 addendum 25: reviewed one-call pin contract and fixed reader fallback diagnostics for deterministic typed refusals. Core Release --no-restore passed with 0 errors/1083 warnings. Tests NotRun, external integration Blocked, writer off.
+
+FG-03 `fg03-step-retirement-source-review-20261229-10`: source-only review confirms four effects, three reads, one write, immutable memory, PC=0103/13T and refusal before execution/certificate/calendar. No Step or schema change. Acceptance remains NotRun pending approved pins and oracle.
+
+FG-04 HB fg04-target-profile-artifact-recheck-20261229-06: no approved TargetMemoryProfileV1 artifact found in owned HardwareBridge. Target/Memory owns the versioned profile and schema approval. Status Blocked.
+
+FG-04 addendum 26: split BoundarySha256 and CanonicalBirSha256 in reader pins. MapSharedAddress uses BoundarySha256, ProcessOp success uses CanonicalBirSha256. Schedule now requires the separate canonical pin. Core build passed 0 errors/1084 warnings with --no-restore. Tests NotRun, external integration Blocked, writer off.
+
+FG-04 HB fg04-target-profile-canonical-pin-recheck-20261229-07: CanonicalBirSha256 is separate from BoundarySha256 and does not establish target qualification. TargetMemoryProfileV1 remains absent and Target/Memory blocker remains Blocked.
+
+FG-03 `fg03-step-fg04-split-pin-callsite-review-20261229-11`: Step remains compatible with separate BoundarySha256 and CanonicalBirSha256 because it does not build reader pins. Scheduler requires both canonical pin and ProcessOpReaderSuccess. Existing CWINT06 fixture omits both and therefore should refuse before execution/certificate/calendar. This is a downstream call-site issue owned by scheduler/test pools, with no Step edit.
+
+FG-03 `fg03-step-schedule-production-helper-review-20261229-12`: no production helper caller for `EvaluateStepScheduleCandidate` exists in the current Core source. The method’s required inputs and bounded refusal gates are documented in handoff. Current caller is the test-owned CWINT06 fixture. No Step or schema change, build/test/restore.
+
+FG-04 HB fg04-host-target-dependency-review-20261229-08: helpers cannot synthesize Host custody/lease/budget or Target descriptor/timing/reset/receipt/epoch/race fields. External admission remains Blocked. No synthetic profile or schema change.
+
+FG-04 HB fg04-target-dependency-phase-review-20261229-09: current canonical pin correction remains reader-only. Host custody/lease/budget and TargetMemoryProfile are not evidenced or integrated. Phase status Proposed/Blocked.
+
+FG-03 `fg03-semantic-admission-step-compat-20261229-13`: source review confirms SemanticBirAdmission keeps separate artifact digest checks, producer/reader refusal before schedule execution, and null result fields on refusal. StepRetirement still preserves ordered reads, one write, immutable memory, PC=0103 and 13T. No source or schema change, build/test/restore.
+
+FG-04 HB fg04-target-dependency-phase-review-20261229-09: current canonical pin correction remains reader-only. Host custody/lease/budget and TargetMemoryProfile are not evidenced or integrated. Phase status Proposed/Blocked.
+
+FG-03 `fg03-semantic-admission-step-caller-contract-20261229-14`: exact caller contract recorded. Bind STA and enforce CWID026 before projection, then call SemanticBirAdmission with the same boundary/projection and separate canonical/source/effect-map bytes and pins. Admission refusal returns null reader fields before Step execution. StepRetirement remains unchanged with PC=0103/13T, ordered reads/write and immutable memory. No production edit.
+
+FG-03 `fg03-inspect-step-reusable-context-review-20261229-15`: InspectStepMemoryBir performs identity binding but returns only projection. SemanticBirAdmission needs the same boundary object and projection, so no reusable context exists for direct Step integration. Adapter work is deferred to FG-04 contract ownership. StepRetirement and refusal ordering remain unchanged.
+
+FG-04 HB fg04-context-refactor-target-assumption-review-20261229-10: semantic context refactor carries canonical/source/effect-map bytes and digest pins only. It adds no target/profile semantics. Host and Target/Memory dependencies remain Blocked.
+
+FG-04 HB fg04-context-refactor-target-assumption-recheck-20261229-11: SemanticBirAdmission.cs accepts only identity-bound BIR/source/effect-map artifacts and digest pins. It has no TargetMemoryProfile or Host custody fields. Target qualification remains Blocked.
+
+FG-04 context-builder review `fg04-context-builder-review-20261229-14`: at Core `4fa89154dca9f78d023a32f659d4f21845808c21`, `InspectStepMemoryBir` and the source-based `SemanticBirAdmission` overload share `BuildIdentityBoundStepMemoryContext` in `C:\Users\Yuriy\Desktop\CircuitWeave-main\src\CircuitWeave.Frontend.Roslyn\Behavioral\StepMemoryBirProjection.cs` and `C:\Users\Yuriy\Desktop\CircuitWeave-main\src\CircuitWeave.Frontend.Roslyn\Behavioral\SemanticBirAdmission.cs`. Build passed 0 errors/0 warnings with `--no-restore`. Integration remains Blocked pending the exact AttemptId-bound image, canonical BIR, boundary, source and effect-map bytes with lowercase SHA pins, Host custody/lease/budget receipts, Deployment codec closure and TargetMemoryProfileV1. Tests remain NotRun and writer remains off.
+
+FG-03 `fg03-step-identity-bound-context-followup-20261229-16`: current Core revision 4fa89154dca9f78d023a32f659d4f21845808c21. Absolute owned Step links are [PinnedStep.cs](/C:/Users/Yuriy/Desktop/CircuitWeave-main/src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedStep.cs) and [PinnedStepSchedule.cs](/C:/Users/Yuriy/Desktop/CircuitWeave-main/src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedStepSchedule.cs). FG-04 context builder in [StepMemoryBirProjection.cs](/C:/Users/Yuriy/Desktop/CircuitWeave-main/src/CircuitWeave.Frontend.Roslyn/Behavioral/StepMemoryBirProjection.cs) now returns boundary plus projection, and [SemanticBirAdmission.cs](/C:/Users/Yuriy/Desktop/CircuitWeave-main/src/CircuitWeave.Frontend.Roslyn/Behavioral/SemanticBirAdmission.cs) consumes them. Step retirement and refusal ordering remain unchanged. Missing caller input is the same-attempt identity/boundary/projection plus canonical/source/effect-map bytes and pins under Host custody. No production edit.
+
+FG-03 `fg03-step-admission-retirement-adapter-review-20261229-17`: current APIs do not permit a safe owned adapter. PinnedStep lacks admission bytes/result inputs, while scheduler owns the existing reader flow. Adding a second path or changing the scheduler contract would cross ownership. StepRetirement remains fail-closed with 3 reads, 1 write, PC=0103 and 13T. No production edit.
+
+FG-04 HB fg04-target-memory-profile-contract-audit-20261229-12: no versioned TargetMemoryProfileV1 or equivalent contract exists in owned HB tree. Missing external fields are recorded in Core/HB handoff. Status Blocked.
+
+FG-03 `fg03-step-optional-admission-compat-20261229-18`: scheduler optional admission arguments preserve caller source compatibility while missing pins or reader success fail closed before execution/certificate/calendar. Absolute Step links remain [PinnedStep.cs](/C:/Users/Yuriy/Desktop/CircuitWeave-main/src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedStep.cs) and [PinnedStepSchedule.cs](/C:/Users/Yuriy/Desktop/CircuitWeave-main/src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedStepSchedule.cs). Normal retirement remains PC=0103/13T, three reads, one write, immutable memory and four effects.
+
+FG-04 HB fg04-target-memory-profile-two-hop-recheck-20261229-13: first work turn produced no TargetMemoryProfileV1. Absolute source links, current revisions, hashes, owners and missing fields are recorded in Core/HB handoff. Status Blocked/NotRun.
+
+FG-04 image hardening second-pass review `fg04-image-hardening-review-20261229-16`: Core `4fa89154dca9f78d023a32f659d4f21845808c21` reviewed [SemanticBirAdmission.cs](/C:/Users/Yuriy/Desktop/CircuitWeave-main/src/CircuitWeave.Frontend.Roslyn/Behavioral/SemanticBirAdmission.cs), [StepMemoryBirProjection.cs](/C:/Users/Yuriy/Desktop/CircuitWeave-main/src/CircuitWeave.Frontend.Roslyn/Behavioral/StepMemoryBirProjection.cs) and [PinnedStepSchedule.cs](/C:/Users/Yuriy/Desktop/CircuitWeave-main/src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedStepSchedule.cs). Image length, PC and SHA are checked before producer evaluation. The source overload reuses the identity-bound context builder. Last Core Release `--no-restore` build passed with 0 errors/1085 warnings. Tests and restore remain NotRun. Integration remains Blocked pending the full AttemptId-bound artifact tuple, Host custody, Deployment codec closure, TargetMemoryProfileV1 and an owner-approved scheduler call-site ordering decision.
+
+FG-03 `fg03-step-optional-admission-order-review-20261229-19`: source review confirms optional admission mismatch refuses before reader execution, interpreter, certificate/calendar and candidate publication. Valid path preserves StepRetirement PC=0103/13T, three reads, one write, immutable memory and four effects. No Step production edit.

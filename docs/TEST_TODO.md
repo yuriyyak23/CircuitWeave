@@ -3702,3 +3702,108 @@ Core HEAD `8359249980223bdd4a68d2c87eefbef0e51f8ad6`; SDK 11.0.101/net11.0, `--n
 * `CircuitWeave.CscCandidateReplayRunner.Tests` — **Blocked/NotRun**. `project.assets.json` is absent and restore is not authorized. Owner Deployment/Build must provide the approved restored assets or separate restore authorization.
 
 No production edits, Host authority substitution or WinUI access.
+
+FG-02 typed reader producer follow-up `fg02-semantic-reader-contract-20261228-01`: additive `TryProduceProcessOpReaderResult` now exposes typed Success or bounded Refusal. Reader owner must verify frozen image SHA, four ordered effects, mem_v0→mem_v1 and null Success on refusal against same-attempt pins. No test execution in this pass.
+
+### FG-S01 typed parse result · `fg-s01-typed-result-637fb6a4-20261229-01` · Pass, parse-only
+
+Studio parser and typed result were tested on Studio HEAD `637fb6a4fb1ed15844798d2d9a8b71174d68e5f3`, with owner modifications still uncommitted. Existing Smoke graph had 9 projects, 16 references, 9/9 assets, SDK 11.0.101, net11.0, RID unset and no WinUI edge. Command used Release build and focused run with `--no-restore`, BuildProjectReferences=false, analyzers disabled and one node. Both passed with 0 warnings/errors. The focused run printed `RepairPlan F06/F18 and FG-S01 source decode checks passed.`
+
+`StudioCoreEffectMapDraftReadResult.ReadSyntaxOnly` was checked for valid CandidateOnly acceptance with CapabilityAvailable=false, MissingArtifact, InvalidOrNonCanonicalSyntax and Cancelled. The valid fixture contained four ordered effects, repeated SourceEffectId, source path/span fields, boundary/image hashes and mem_v0→mem_v1 output. SemanticAdmissionUnavailable is represented by the result type but no semantic join API exists in this revision, so source/image/boundary/mapping identity joins, PC=0103, 13T and BIR equivalence remain NotRun. Host custody and independent oracle remain absent.
+
+Next owner is Studio Integration/Core Semantic. Required input is a stable committed reader plus an approved semantic join contract and independently held same-attempt pins. Nearest result is a semantic fixture that checks exact boundary, mapping, source, backing, SSA and version joins and refuses each altered pin.
+
+FG-01 `fg01-sta-reader-identity-20261229-01` implementation follow-up · NotRun. On the exact current source and existing friend seam, exercise the normal STA binding through the new `RequireSingleRootIdentityJoin` path. Verify valid Cpu/Registers/Memory identity passes and each MayAlias/Unknown, changed Memory formal, value-copy/ref-return/computed Registers, overlapping accumulator/PC storage or empty source span refuses with CWID026 or the earlier owning code. Record exact revision and diagnostic. SSA/version and reader artifact joins remain separate.
+
+Reader follow-up for `fg02-semantic-reader-contract-20261228-01`: verify `BoundaryIdentity` recomputes from frozen image SHA and the four canonical effect rows before accepting Success. Refusal must retain null Success. No test execution in this producer turn.
+
+FG-02 reader gate: require non-null approved `CanonicalBirSha256` before accepting `ProcessOpReaderSuccess`. The current producer intentionally returns null for that field, so the semantic reader must return bounded refusal until an approved encoder and same-attempt BIR bytes are supplied.
+
+### FG-02 typed producer and semantic schedule gate · `fg02-semantic-reader-contract-4fa89154-20261229-01` · Partial / Blocked
+
+Core HEAD `4fa89154dca9f78d023a32f659d4f21845808c21`; concurrent production edits in Core were preserved. The focused no-restore command reached the new typed producer checks. `TryProduceProcessOpReaderResult` emitted four ordered effects, `PC=0103`, 13 T-states, mem_v0 inputs and mem_v1 store. Changed opcode returned typed refusal with null success. Existing CWID025 and FG02 mutation checks passed.
+
+The scheduled semantic reader gate was then exercised with a locally built boundary, mapping SHA, image SHA, source text and effect-map bytes. Candidate admission refused with `Effect source digest is not pinned to the source artifact.` This is recorded as a blocker in the fixture. The attempted pins were synthetic and did not establish Host custody or independent oracle. Build emitted existing warnings and the run did not complete the legacy schedule assertions. No restore and no WinUI access.
+
+Next owner is Core Semantic with Studio Integration. Missing input is a stable agreed source digest rule joining the boundary origin SHA to the independently decoded source bytes, plus approved same-attempt context. Nearest result is rerunning this fixture after that pin contract is supplied, then mutating boundary/image/mapping/source pins and verifying typed refusals.
+
+FG-01/FG-04 `fg01-sta-reader-identity-20261229-01` ordering clarification · NotRun. Use the same `InspectStepMemoryBir` → `StaSourceBinding.Bind` → `RequireSingleRootIdentityJoin` → `StepMemoryBirProjection` → `ReadSemanticStepMemory` path. Confirm CWID026 leaves no projection or reader result, while a valid identity reaches reader checks for source spans, ordered effects, SSA IDs and mem_v0→mem_v1. Use exact source/image/pin revisions and record whether any output was produced. Pair remains excluded.
+
+FG-02 reader acceptance input update: provide exact approved canonical BIR bytes to the new typed producer overload. Verify `CanonicalBirSha256` equals SHA-256 of those bytes and refuse the legacy empty-byte path with no Success payload. This is a contract check and remains NotRun.
+
+FG-03 `fg03-step-semantic-join-order-20261229-08` · NotRun. On exact pinned Step/ProcessOp/STA sources and image, verify source digest and semantic reader mismatch refusal occurs before interpreter/certificate/calendar, with no ScheduledStepCandidate or success payload. For accepted pins verify normal PC=0103, cycles=13, three ordered reads, one write and immutable next image. Record exact Core revision, source pins, image SHA and reader refusal/success fields. Test owner only.
+
+FG-04/HB g04-target-profile-reader-boundary-20261229-04 · NotRun. Acceptance request only. Target/Memory owner must supply the versioned profile artifact and pins listed in handoff. Test owner then records the reader-side pin join and any explicit HB transfer edges. No test is authorized in this functional pass.
+
+FG-02 digest verification follow-up: provide approved canonical BIR bytes and expected lowercase SHA to the producer overload. Verify exact SHA success, missing-byte refusal and mismatched expected-SHA refusal with null Success. FG-04 reader remains responsible for boundary/image/effect joins. Status NotRun.
+
+FG-05/06 scheduler canonical-success gate · NotRun. After approved canonical BIR bytes and same-attempt pins exist, verify missing/empty/mismatched CanonicalBirSha256, source digest mismatch, ProcessOp reader refusal, four-effect/address SSA mismatch all refuse before interpreter/certificate/calendar. Verify valid path preserves PC/retirement and 13T. Test owner records exact revisions and pins.
+
+FG-S01-SOURCE-DIGEST-RAW-20261229-01 · NotRun
+Test owner should exercise StudioCoreSourceTextDraft.CheckCapturedSpan with exact captured raw bytes, one initial BOM, strict invalid UTF-8, raw SHA mismatch, decoded SourceText mismatch and surrogate split spans. This aligns Core addendum 23 where SourceSha256 covers raw captured bytes. No semantic admission or Host custody claim.
+
+FG-02 contract recheck at Core `4fa89154dca9f78d023a32f659d4f21845808c21`: verify exact-byte SHA success, legacy empty-byte refusal, expected-SHA mismatch refusal and FG-04 reader comparison to BoundarySha256. `BoundaryIdentity` remains separate from CanonicalBirSha256. Status NotRun. No production edit in this recheck.
+
+FG-03 `fg03-step-retirement-scheduler-join-20261229-09` · NotRun. With exact Step/ProcessOp/STA pins, approved canonical BIR bytes/SHA, raw source bytes/SHA and semantic pins, verify four ordered effects and reader/address mapping pass before execution/certificate/calendar. Mutate canonical/source/image/mapping pins and verify bounded refusal with no ScheduledStepCandidate or success payload. On valid input record immutable next image, three reads, one write, PC=0103 and 13T. Test owner only.
+
+FG-04/HB fg04-target-profile-artifact-audit-20261229-05 · NotRun. Acceptance request remains queued. Existing HWIR logical-event and receipt artifacts do not provide TargetMemoryProfileV1. Target/Memory owner must supply the versioned profile artifact and raw SHA before reader-side pin join can be recorded.
+
+FG-02 evidence recheck at Core `4fa89154dca9f78d023a32f659d4f21845808c21`: verify exact-byte canonical SHA, independent expected-SHA comparison and separate BoundaryIdentity recomputation. No production change in this recheck. Status NotRun.
+
+FG-03 `fg03-step-retirement-source-review-20261229-10` · NotRun. Verify the pinned normal STA vector preserves four ordered effects, three reads, one write, immutable next memory, PC=0103 and 13T. Mutate semantic, canonical or source pins and verify refusal before execution/certificate/calendar with no candidate. Test owner records exact revision and pins.
+
+FG-04/HB fg04-target-profile-artifact-recheck-20261229-06 · NotRun. Acceptance remains queued until Target/Memory supplies TargetMemoryProfileV1 with raw SHA and stable reader pins. Existing local handshake evidence remains insufficient for target admission.
+
+FG-02 recheck after FG-04 pin split at Core `4fa89154dca9f78d023a32f659d4f21845808c21`: verify producer CanonicalBirSha256 against StepMemorySemanticReaderPins.CanonicalBirSha256, while BoundarySha256 remains a separate envelope digest. Check missing bytes and mismatch refusal with null Success. Status NotRun. No production edit.
+
+FG-04/HB fg04-target-profile-canonical-pin-recheck-20261229-07 · NotRun. CanonicalBirSha256 domain split is reader evidence only. Target timing, reset/cancel and memory receipt still require TargetMemoryProfileV1 from Target/Memory.
+
+FG-03 `fg03-step-fg04-split-pin-callsite-review-20261229-11` · NotRun. After scheduler/test owner supplies approved canonical BIR bytes/SHA, `StepMemorySemanticReaderPins.CanonicalBirSha256`, and matching `ProcessOpReaderSuccess`, verify valid normal retirement preserves PC=0103, 13T, three reads, one write and immutable image. Verify omitted or mismatched canonical pin/success refuses before execution/certificate/calendar. Current fixture omission is recorded as a call-site blocker. Test owner only.
+
+FG-02 minimal producer bundle `fg02-semantic-reader-contract-20261228-01`: test owner records pinned ProcessOp/STA sources, frozen 65,536-byte image and SHA, same-revision admitted boundary, exact `MemoryBoundaryCheckpointCodec.Encode` bytes and SHA, PC/accumulator, then checks producer success and bounded refusal on absent or mismatched canonical bytes. Status NotRun.
+
+FG-03 `fg03-step-schedule-production-helper-review-20261229-12` · NotRun. Record a production helper call once owned by Scheduler. It must provide attempt/source/image pins, CPU state, memory timing and port limits, operation profiles, resource capacities, separate BoundarySha256 and CanonicalBirSha256, ProcessOpReaderSuccess and source pins. Verify missing or mismatched inputs refuse before execution/certificate/calendar and valid normal STA returns PC=0103, 13T with three reads, one write and immutable image. Test owner only.
+
+FG-04/HB fg04-host-target-dependency-review-20261229-08 · NotRun. Acceptance remains blocked on Host same-attempt custody/lease/budget and Target/Memory versioned profile pins. Existing local model and canonical BIR pin checks are supporting evidence only.
+
+FG-02 two-hop semantic admission review at Core `4fa89154dca9f78d023a32f659d4f21845808c21`: verify independent canonical/source/effect-map byte hashes, producer expected-SHA gate, and reader refusal with no accepted result on missing or mismatched digest. Confirm BoundaryIdentity is not used as CanonicalBirSha256. Status NotRun. No production edit in this review.
+
+FG-04/HB fg04-target-dependency-phase-review-20261229-09 · NotRun. Acceptance waits for Host same-attempt custody/lease/budget and TargetMemoryProfile. CanonicalBirSha256 separation does not qualify target timing.
+
+FG-03 `fg03-semantic-admission-step-compat-20261229-13` · NotRun. With approved canonical/source/effect-map bytes and pins, verify admission refusal returns null ReaderSuccess/Projection before schedule execution and valid admission reaches the existing StepRetirement path with PC=0103, 13T, three reads, one write and immutable image. Test owner only.
+
+FG-01/FG-04 `fg01-semantic-bir-admission-identity-order-20261229-02` · NotRun. Exercise the caller chain that supplies `SemanticBirAdmission`. Confirm `StaSourceBinding.Bind` and CWID026 occur before projection creation, then pass the valid boundary/projection into `SemanticBirAdmission` and verify canonical/source/effect reader gates. Also pass a boundary/projection that did not come from the identity bind and record the bounded refusal or caller precondition result. Do not treat SemanticBirAdmission alone as identity admission. Record exact source, image, canonical bytes and pins.
+
+FG-02 call-contract evidence at Core `4fa89154dca9f78d023a32f659d4f21845808c21`: verify one canonical byte span and one computed SHA flow from SemanticBirAdmission to ProcessOp producer, with refusal on missing or mismatched digest and no accepted reader result. Status NotRun. No production edit.
+
+FG-04/HB fg04-target-dependency-phase-review-20261229-09 · NotRun. Acceptance waits for Host same-attempt custody/lease/budget and TargetMemoryProfile. CanonicalBirSha256 separation does not qualify target timing.
+
+FG-03 `fg03-semantic-admission-step-caller-contract-20261229-14` · NotRun. Verify caller order identity bind → projection → SemanticBirAdmission → Step schedule. Verify wrong identity or any missing/mismatched artifact pin produces null admission fields before execution, certificate and calendar. Verify valid inputs preserve StepRetirement PC=0103, 13T, three reads, one write and immutable image. Test owner only.
+
+FG-02 context refactor review at Core `4fa89154dca9f78d023a32f659d4f21845808c21`: verify canonical byte span identity is preserved from admission through producer, expected SHA is independent, and legacy callers remain compatible. Missing/null/mismatch inputs must refuse without Success. Status NotRun. No production edit.
+
+FG-03 `fg03-inspect-step-reusable-context-review-20261229-15` · NotRun. After FG-04 publishes an approved context/facade, verify one identity-bound boundary/projection feeds SemanticBirAdmission and Step schedule without rebuilding or changing the boundary. Verify refusal leaves null admission output before execution and valid path preserves PC=0103, 13T, three reads, one write and immutable image. Test owner only.
+
+FG-04/HB fg04-context-refactor-target-assumption-review-20261229-10 · NotRun. Acceptance remains pending TargetMemoryProfile and Host same-attempt custody/lease/budget. Context refactor does not qualify target timing.
+
+FG-04/HB fg04-context-refactor-target-assumption-recheck-20261229-11 · NotRun. Record only after TargetMemoryProfile and Host same-attempt custody/lease/budget are supplied. Existing SemanticBirAdmission remains reader artifact binding evidence.
+
+FG-02 next-hop input contract `fg02-processop-context-contract-20261229-01` · NotRun. Use the absolute producer, admission and reader files recorded in the phase document. Verify one same-attempt tuple through identity admission, independent canonical/source/effect-map SHA checks, ProcessOp typed Success and FG-04 reader. Record refusal for missing bytes, null pins, digest mismatch and failed identity admission. No test execution in this documentation turn.
+
+FG-03 `fg03-step-identity-bound-context-followup-20261229-16` · NotRun. Using the current identity-bound context builder, verify the caller passes one boundary/projection to SemanticBirAdmission and StepSchedule. Verify separate canonical/boundary/source/effect-map pin mismatch refuses before execution, certificate and calendar. On valid pins verify [PinnedStep.cs](/C:/Users/Yuriy/Desktop/CircuitWeave-main/src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedStep.cs) preserves PC=0103, 13T, three reads, one write and immutable image. Required input is a Host-custodied same-attempt artifact tuple. Test owner only.
+
+FG-02 first-hop ProcessOp review at Core `4fa89154dca9f78d023a32f659d4f21845808c21`: verify identity-bound admission preserves the original canonical byte span and expected SHA through both overloads, with refusal for empty/mismatched bytes and no Success payload. Status NotRun. No production edit.
+
+FG-03 `fg03-step-admission-retirement-adapter-review-20261229-17` · NotRun. After FG-04/Scheduling publishes an approved caller contract, verify admission success is consumed before StepRetirement publication and refusal leaves no retirement. Current PinnedStep API lacks admission result, artifact bytes and pins, so no adapter was added. Valid result must preserve PC=0103, 13T, three reads, one write and immutable image. Test owner only.
+
+FG-04/HB fg04-target-memory-profile-contract-audit-20261229-12 · NotRun. Acceptance waits for Target/Memory owner artifact with version, descriptor/raw SHA, timing, ready/valid, reset/cancel, drain/flush, receipt, epoch/races and same-attempt pins.
+
+FG-03 `fg03-step-optional-admission-compat-20261229-18` · NotRun. Verify a legacy call with omitted optional admission arguments refuses before execution and a fully pinned call succeeds with four effects, PC=0103, 13T, three reads, one write and immutable image. Verify each missing or mismatched canonical, boundary, source, effect-map or image pin refuses before certificate/calendar. Required external tuple is AttemptId-bound and Host-custodied.
+
+FG-02 scheduler consumer input `fg02-scheduler-reader-consumer-20261229-02` · NotRun. Provide one accepted SemanticBirAdmissionResult and verify PinnedStepSchedule refuses absent or mismatched reader Success, CanonicalBirSha256, source/image/effect-map/boundary pins before interpreter, certificate and calendar. Record exact Core revision and all same-attempt artifact SHAs.
+
+FG-04/HB fg04-target-memory-profile-two-hop-recheck-20261229-13 · NotRun. Acceptance waits for TargetMemoryProfileV1 raw descriptor/SHA and Host same-attempt custody, lease, budget and artifact pins. Nearest artifact is the local MemoryHandshakeLatencyContracts.cs model.
+
+FG-02 scheduler optional-consumer review at Core `4fa89154dca9f78d023a32f659d4f21845808c21`: verify semanticAdmission Success/Projection adoption preserves CanonicalBirSha256, refuses missing or mismatched pins before interpreter/certificate/calendar and leaves legacy readerSuccess callers compatible. Status NotRun. No production edit.
+
+FG-03 `fg03-step-optional-admission-order-review-20261229-19` · NotRun. Verify refused or null SemanticBirAdmissionResult produces no ScheduledStepCandidate and no retirement before reader/execution/certificate/calendar. Verify accepted result preserves PC=0103, 13T, four effects, three reads, one write and immutable image. Test owner only.

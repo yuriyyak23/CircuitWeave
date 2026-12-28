@@ -3,6 +3,8 @@ using System.Security.Cryptography;
 using CircuitWeave.Bindings;
 using CircuitWeave.Frontend.Roslyn;
 using CircuitWeave.Verification.Scheduling;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 
 internal static class Fg05_06SemCurrentChecks
 {
@@ -50,6 +52,21 @@ internal static class Fg05_06SemCurrentChecks
 
         byte[] image = new byte[65_536];
         image[0x0100] = 0x32; image[0x0101] = 0x10; image[0x0102] = 0x20;
+        byte[] canonicalBirBytes = System.Text.Encoding.UTF8.GetBytes("canonical-bir-fixture");
+        string canonicalBirSha = Sha(canonicalBirBytes);
+        Require(frontend.TryProduceProcessOpReaderResult(process, sta, 0x0100, 0x5a, image,
+            canonicalBirBytes, canonicalBirSha,
+            out var readerSuccess, out var readerRefusal) && readerSuccess is not null && readerRefusal is null &&
+            readerSuccess.NextPc == 0x0103 && readerSuccess.Cycles == 13 &&
+            readerSuccess.Effects.Select(effect => effect.Kind).SequenceEqual(
+                ["fetch", "read-low", "read-high", "write-accumulator"]) &&
+            readerSuccess.Effects[3].InputVersion == "mem_v0" && readerSuccess.Effects[3].OutputVersion == "mem_v1",
+            "typed ProcessOp reader producer did not emit the expected four effects");
+        var changedReaderImage = image.ToArray(); changedReaderImage[0x0100] = 0;
+        Require(!frontend.TryProduceProcessOpReaderResult(process, sta, 0x0100, 0x5a, changedReaderImage,
+            canonicalBirBytes, canonicalBirSha,
+            out var refusedSuccess, out var refusedReader) && refusedSuccess is null && refusedReader is not null,
+            "typed ProcessOp reader accepted changed opcode");
         Require(Sha(image) == "a9c979ded871cd df30d17dc39a0408638b32ca52a0782945d46521f80fc079f3".Replace(" ", ""),
             "independent v0 image digest differs");
         Require(frontend.TryEvaluateStep(step, process, sta, 0x0100, 0x5a, image,
@@ -178,10 +195,30 @@ internal static class Fg05_06SemCurrentChecks
         ImmutableArray<ScheduleResourceCapacity> units = [.. inspected.Resources.Resources.Select(resource =>
             new ScheduleResourceCapacity(resource.Id, resource.Capacity, resource.IssueIntervalCycles)),
             new("address", 1, 1)];
+        var sourceBytes = sourceRows.Single(row => row.name == "Cpu.cs").bytes;
+        string sourceText = PinnedRoslynCandidateInputs.DecodeUtf8Source(sourceBytes);
+        var trees = sourceRows.Select(row => CSharpSyntaxTree.ParseText(
+            PinnedRoslynCandidateInputs.DecodeUtf8Source(row.bytes), path: row.name)).ToArray();
+        var metadata = references.Select(row => MetadataReference.CreateFromImage(row.bytes)).ToArray();
+        var compilation = CSharpCompilation.Create("emu8080.Core", trees, metadata,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        var resolver = new RoslynHardwareSymbolResolver();
+        var boundary = BoundedRoslynHardwareFrontend.BuildPinnedProcessOp(compilation,
+            resolver.ResolveExactMethod(compilation, process), resolver.ResolveExactMethod(compilation, sta),
+            sourceRows.ToDictionary(row => row.name, row => row.Item3, StringComparer.Ordinal), image, default);
+        var mappingForReader = BoundedRoslynHardwareFrontend.MapSharedAddress(boundary, default);
+        var projectionForReader = BoundedRoslynHardwareFrontend.ProjectStepMemoryBir(boundary, "reader", 0x0100, image);
+        byte[] effectMapBytes = System.Text.Encoding.UTF8.GetBytes("local-effect-map");
+        var semanticPins = new StepMemorySemanticReaderPins(mappingForReader.BirSha256, Sha(image), Sha(effectMapBytes),
+            projectionForReader.Effects[0].SourceSha256, sourceText, effectMapBytes, 65_536,
+            sourceBytes, canonicalBirSha);
+        Require(frontend.TryProduceProcessOpReaderResult(process, sta, 0x0100, 0x5a, image,
+            canonicalBirBytes, canonicalBirSha, out var scheduleReader, out var scheduleRefusal) &&
+            scheduleReader is not null && scheduleRefusal is null, "schedule reader producer refused pinned bytes");
         Guid attemptId = Guid.NewGuid();
         var integrated = frontend.EvaluateStepScheduleCandidate(attemptId, step, process, sta,
             0x0100, 0x5a, image, false, false, false, 0, memoryProfile, 3, 0,
-            "8080-step", 1000, 50, addressProfile, pcProfile, units);
+            "8080-step", 1000, 50, addressProfile, pcProfile, units, default, semanticPins, scheduleReader);
         Require(integrated.AttemptId == attemptId && integrated.Retirement.NextPc == 0x0103 &&
             integrated.Retirement.Cycles == 13 && integrated.Retirement.MemoryEffects.Effects.SequenceEqual(
                 current.MemoryEffects.Effects) && integrated.Retirement.Reads.SequenceEqual(current.Reads) &&
@@ -196,22 +233,22 @@ internal static class Fg05_06SemCurrentChecks
             "certificate accepted an independent intent for another Step symbol");
         var retry = frontend.EvaluateStepScheduleCandidate(Guid.NewGuid(), step, process, sta,
             0x0100, 0x5a, image, false, false, false, 0, memoryProfile, 3, 0,
-            "8080-step", 1000, 50, addressProfile, pcProfile, units);
+            "8080-step", 1000, 50, addressProfile, pcProfile, units, default, semanticPins, scheduleReader);
         Require(retry.AttemptId != integrated.AttemptId &&
             retry.Schedule.Certificate.ProblemDigest != integrated.Schedule.Certificate.ProblemDigest,
             "a changed attempt ID reused the previous schedule certificate");
         var changedAccumulator = frontend.EvaluateStepScheduleCandidate(Guid.NewGuid(), step, process, sta,
             0x0100, 0x5b, image, false, false, false, 0, memoryProfile, 3, 0,
-            "8080-step", 1000, 50, addressProfile, pcProfile, units);
+            "8080-step", 1000, 50, addressProfile, pcProfile, units, default, semanticPins, scheduleReader);
         byte[] changedImage = image.ToArray(); changedImage[0x3000] = 0x7f;
         var changedSnapshot = frontend.EvaluateStepScheduleCandidate(Guid.NewGuid(), step, process, sta,
             0x0100, 0x5a, changedImage, false, false, false, 0, memoryProfile, 3, 0,
-            "8080-step", 1000, 50, addressProfile, pcProfile, units);
+            "8080-step", 1000, 50, addressProfile, pcProfile, units, default, semanticPins, scheduleReader);
         byte[] movedPcImage = new byte[65_536]; movedPcImage[0x0200] = 0x32;
         movedPcImage[0x0201] = 0x10; movedPcImage[0x0202] = 0x20;
         var changedPc = frontend.EvaluateStepScheduleCandidate(Guid.NewGuid(), step, process, sta,
             0x0200, 0x5a, movedPcImage, false, false, false, 0, memoryProfile, 3, 0,
-            "8080-step", 1000, 50, addressProfile, pcProfile, units);
+            "8080-step", 1000, 50, addressProfile, pcProfile, units, default, semanticPins, scheduleReader);
         Require(new[] { changedAccumulator.Schedule.Certificate.ProblemDigest,
                 changedSnapshot.Schedule.Certificate.ProblemDigest, changedPc.Schedule.Certificate.ProblemDigest }
                 .All(digest => digest != integrated.Schedule.Certificate.ProblemDigest),
@@ -227,7 +264,7 @@ internal static class Fg05_06SemCurrentChecks
         {
             _ = frontend.EvaluateStepScheduleCandidate(Guid.NewGuid(), step, process, sta,
                 0x0100, 0x5a, badOpcode, false, false, false, 0, memoryProfile, 3, 0,
-                "8080-step", 1000, 50, addressProfile, pcProfile, units);
+                "8080-step", 1000, 50, addressProfile, pcProfile, units, default, semanticPins, scheduleReader);
         }
         catch (InvalidDataException) { badOpcodeRefused = true; }
         Require(badOpcodeRefused, "shared-boundary candidate accepted a non-STA opcode");
@@ -240,3 +277,4 @@ internal static class Fg05_06SemCurrentChecks
         if (!condition) throw new InvalidOperationException(message);
     }
 }
+

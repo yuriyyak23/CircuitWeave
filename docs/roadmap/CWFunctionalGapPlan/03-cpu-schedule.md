@@ -136,3 +136,97 @@ FG-05 reader adapter review: producer mapping APIs remain internal and candidate
 Studio parse-only typed result added for effect-map draft; wrapper compile and semantic admission remain NotRun. CandidateOnly/capability false preserved.
 
 FG-05/06 addendum 20: existing typed scheduling APIs are producer-side; consumer method remains gated until approved semantic reader result/refusal envelope exists. Proposed/Blocked.
+
+FG-05 adapter gate recheck: existing producer types do not define an approved reader-facing adapter version. No FU-only adapter added. Required shape and ownership recorded in Core/HB handoff. Proposed/Blocked.
+
+FG-05/06 addendum 21: semantic consumer remains gated because success/refusal shape is illustrative and no typed production reader boundary exists. Proposed/Blocked, writer off.
+
+Studio typed CandidateOnly effect-map wrapper compile confirmed on Studio HEAD 7db0809660f295630d98ba781503c8a8c74ac412. Integration Release --no-restore passed with zero warnings/errors after no-WinUI preflight. Semantic Core facade and Host custody remain unavailable. No tests or runtime run.
+
+Core typed in-process semantic facade is source-ready for review, but external Studio transport remains blocked. Studio keeps parse-only typed CandidateOnly wrapper and capability false until a public versioned facade and Host tuple are published.
+
+FG-05 adapter implementation: internal Cpu8080P0ReaderAddressMapping/CreateReaderAddressMapping now fail-closed joins boundary SHA, region/backing/source identities, four effects, mem_v0→mem_v1 and seven SSA mapping IDs. Public facade/version and Host pins remain blocked. Proposed/Blocked.
+
+FG-05/06 addendum 22: EvaluateStepScheduleCandidate now requires typed StepMemorySemanticReaderPins and rejects reader refusal/mismatch before execution and certificate/calendar. Proposed/Blocked; writer off.
+
+FG-05 adapter reconciliation: internal reader adapter aligns with FG-04 StepMemorySemanticReaderPins and strengthens boundary/order/SSA/version checks. It remains unwired across ownership boundary pending approved facade/version and Host pins. Proposed/Blocked.
+
+FG-05/06 addendum 23: candidate consumes CreateReaderAddressMapping after semantic reader success and rejects SSA mismatch before execution/certificate/calendar. Proposed/Blocked, writer off.
+
+FG-05/06 addendum 24: scheduler now rejects semantic SourceSha256 mismatch against Step.SourceDigest before reader/execution/certificate/calendar. Proposed/Blocked, writer off.
+
+Studio source digest review confirms raw and semantic hash domains remain separate. Typed semantic admission now has an explicit CandidateOnly refusal bridge. Integration Release --no-restore passed with zero warnings/errors. Approved external facade and Host tuple remain open.
+
+FG-05 source provenance alignment: reader adapter now returns and validates one shared lowercase source SHA across all effect origins and rejects empty/NUL paths. FG-04 still verifies it against independent decoded source bytes. Proposed/Blocked.
+
+FG-05 adapter single-BIR join completion: internal result now includes and validates ImageSha256 from boundary initial elements, in addition to boundary/source/region/backing/SSA/version joins. Approved canonical BIR and Host pins remain missing. Proposed/Blocked.
+
+FG-05/06 addendum 25: scheduler requires ProcessOpReaderSuccess with CanonicalBirSha256 matching boundary pin, then uses success-aware semantic reader before execution/certificate/calendar. Proposed/Blocked, writer off.
+
+Studio source digest alignment now includes a capture-based helper using raw captured-byte SHA and exact decoded SourceText. Release Integration build passed with zero warnings/errors. Raw digest vectors are queued NotRun, semantic admission remains blocked.
+
+FG-05 image/source/BIR domain check: adapter keeps ImageSha256, SourceSha256 and BirSha256 independent and joins all four effects to one boundary. Missing approved canonical bytes and raw source/effect-map pins remain bounded refusal inputs. Proposed/Blocked.
+
+FG-05/06 addendum 26: source evidence confirms canonical/source/reader/mapping gates precede interpreter, certificate and calendar with no retirement or memory mutation on refusal. Proposed/Blocked.
+
+Studio checkpoint confirms raw-byte SourceSha256 and strict decoded SourceText alignment. Typed semantic admission refuses with CandidateOnly=false until external Core facade and Host context are issued. Integration Release --no-restore passed with zero warnings/errors. Tests remain NotRun.
+
+FG-05 digest-domain verification: BirSha256, ImageSha256 and SourceSha256 remain independent and are joined through one boundary fixture. Canonical BIR pin and same-attempt raw source/effect-map pins remain required. Proposed/Blocked.
+
+Studio hash-domain review confirms source SHA, canonical BIR SHA and boundary SHA remain separate. Integration Release --no-restore passed with zero warnings/errors. Semantic admission remains refused until the external facade and Host context exist.
+
+FG-05/06 addendum 27: canonical BIR SHA and boundary SHA are currently compared through one pin in scheduler/reader. Required owner change is separate CanonicalBirSha256 and BoundarySha256 pins. No shared DTO change made.
+
+FG-05/06 addendum 28: FG-04 split-pin update reconciled. Scheduler canonical comparisons use CanonicalBirSha256, boundary checks use BoundarySha256. Proposed/Blocked.
+
+Studio recheck confirms parse-only API does not require or synthesize CanonicalBirSha256. Boundary, canonical BIR and source hash domains remain distinct. Integration Release --no-restore passed with zero warnings/errors.
+
+FG-05/06 addendum 28: adapter BirSha256 is typed boundary digest, while reader CanonicalBirSha256 is separate approved artifact pin. Image and source hashes remain independent. Missing canonical bytes and dual Host pins remain Proposed/Blocked.
+
+FG-05 helper pass review: CreateReaderAddressMapping consumes boundary/projection/mapping only. Canonical BIR bytes remain in ProcessOpReaderSuccess and CanonicalBirSha256 pins. No conflation or FU fix required. Proposed/Blocked.
+
+Studio actual graph review confirms Core semantic reader is internal and unavailable for direct consumption. Parse-only result remains the boundary with capability false. Integration Release --no-restore passed with zero warnings/errors.
+
+FG-05/06 addendum 29: source-level call-graph review confirms the success-aware semantic reader already owns the `CreateReaderAddressMapping` join. `PinnedStepSchedule` repeats that pure check after reader success and before interpreter, serial certificate and calendar. The duplicate is fail-closed and side-effect-free, but removal requires an owner-approved typed result carrying the joined mapping. No scheduler or shared-contract change made. Studio syntax vectors remain parse-only. Proposed/Blocked, writer off.
+
+FG-05 analytical helper review: BirSha256/BoundarySha256, CanonicalBirSha256, ImageSha256 and SourceSha256 remain distinct. Mapping is source-level admission evidence and has no runtime/equivalence claim. Proposed/Blocked.
+
+FG-05/06 addendum 30: analytical diff review confirms scheduler refusal gates precede interpreter, serial schedule construction, certificate/calendar and candidate publication. The semantic admission helper also stops before scheduling. No production edit, tests or acceptance status change. Proposed/Blocked, writer off.
+
+Studio boundary analytical recheck at HEAD 7db0809660f295630d98ba781503c8a8c74ac412 confirms parse-only behavior and capability false. Core semantic reader remains internal and unavailable through Studio Integration references. No tests or production source changed.
+
+FG-05 helper review: AdmitSemanticBir hashes canonical BIR, raw source and effect-map independently, then reuses CreateReaderAddressMapping through the semantic reader. No FU adapter change needed. Proposed/Blocked.
+
+Studio reviewed the Core SemanticBirAdmissionResult boundary. It remains internal and lacks a public versioned contract, so Studio keeps parse-only consumption and typed refusal with capability false. No production source or tests changed.
+
+FG-05/06 addendum 31: `SemanticBirAdmission` was reviewed for scheduler integration. It cannot be wired from the current scheduler signature because canonical/source/effect-map bytes are absent, and it invokes the ProcessOp producer during admission. No code change was justified without an owner-approved ordering and purity contract. Existing fail-closed scheduler gate and retirement semantics remain unchanged. Proposed/Blocked.
+
+FG-05 context-refactor review: SemanticBirAdmission reuses CreateReaderAddressMapping through the typed reader without digest conflation. No FU adapter fix needed. Proposed/Blocked.
+
+Studio owner recheck confirms Core semantic admission remains internal and no Studio or WinUI coupling was introduced. Parse-only CandidateOnly behavior and capability false remain unchanged. No production or test files changed.
+
+FG-05/06 addendum 32: no context-producing admission overload exists. `SemanticBirAdmission` performs ProcessOp producer evaluation before returning reader context, so scheduler integration would alter execution ordering. No scheduler-owned change made. Proposed/Blocked.
+
+FG-05/06 addendum 33: handoff now records absolute scheduler/helper/phase/queue links, Core/Studio/HB revisions, and the inputs required before execution, certificate or calendar. Context-producing facade remains an external dependency. Proposed/Blocked, writer off.
+
+Two-hop Studio checkpoint at Core `4fa89154dca9f78d023a32f659d4f21845808c21`, Studio `7db0809660f295630d98ba781503c8a8c74ac412`, HB `c603dabee94d6968bdd13f5d2a788d882c6e8bcf`. Studio links remain parse-only with capability false. Core admission remains internal. See absolute file links in handoff-studio. No tests, build or restore in this analytical hop.
+
+FG-05 FU second-hop phase record `fg05-fu-context-mapping-review-20261229-17`: Core `4fa89154dca9f78d023a32f659d4f21845808c21`. Reviewed owned adapter `C:\Users\Yuriy\Desktop\CircuitWeave-main\src\CircuitWeave.Frontend.Roslyn\Behavioral\Cpu8080P0StaScheduleInput.cs`, context `C:\Users\Yuriy\Desktop\CircuitWeave-main\src\CircuitWeave.Frontend.Roslyn\Behavioral\SemanticBirAdmission.cs`, reader `C:\Users\Yuriy\Desktop\CircuitWeave-main\src\CircuitWeave.Frontend.Roslyn\Behavioral\StepMemoryBirProjection.cs`, producer `C:\Users\Yuriy\Desktop\CircuitWeave-main\src\CircuitWeave.Frontend.Roslyn\Behavioral\PinnedProcessOp.cs` and scheduler `C:\Users\Yuriy\Desktop\CircuitWeave-main\src\CircuitWeave.Frontend.Roslyn\Behavioral\PinnedStepSchedule.cs`. Adapter checks boundary/backing/source/image identity, four ordered aliases, SSA/order, memory versions and one source SHA. Canonical BIR, boundary, image, source and effect-map hashes remain separate. `SemanticBirAdmission` already supplies the context path and reuses the adapter through the reader, so no further FU adapter code is justified. No production edit, test, build or restore occurred in this hop. Status Proposed/Blocked. Next first-turn input is the same-attempt canonical/raw artifact tuple plus Host custody and TargetMemoryProfileV1.
+
+Studio Contract review found no existing versioned SemanticBirAdmission envelope. Creating one would require Core owner approval, so Studio production remains parse-only with capability false. Next work depends on the owner-approved external contract.
+
+FG-05/06 addendum 34: scheduler now accepts an optional `SemanticBirAdmissionResult` consumer input. It validates accepted status and projection equality before the existing reader and mapping gates. No writer, shared schema or retirement behavior changed. Proposed/Blocked.
+
+FG-05 FU first-hop production boundary review `fg05-fu-canonical-boundary-join-20261229-18`: no owned adapter code change was justified. `CreateReaderAddressMapping` joins boundary codec bytes to `BirSha256`/`BoundarySha256`, while `SemanticBirAdmission` and the success-aware reader independently join canonical BIR bytes to `CanonicalBirSha256`. `BirSha256` remains the boundary mapping domain. Adding a duplicate canonical field to the adapter would have no approved consumer. Missing input remains the same-attempt canonical/raw artifact tuple, Host custody/lease/budget and `TargetMemoryProfileV1`. No tests, build or restore ran. Proposed/Blocked.
+
+FG-05/06 addendum 35: audited the optional `SemanticBirAdmissionResult` consumer. Admission status, ReaderSuccess, Projection equality, canonical/source pins, semantic reader and address/SSA checks all precede execution, serial certificate construction and calendar. Absolute source links and required inputs are recorded in handoff-core-hb. Proposed/Blocked, writer off.
+
+FG-05 FU second-hop scheduler consumer record `fg05-fu-optional-consumer-review-20261229-19`: reviewed `PinnedStepSchedule.cs` optional `SemanticBirAdmissionResult?` input and its projection equality gate. Existing call shape remains compatible because the parameter is optional. The scheduler still requires semantic pins and ProcessOp reader success, then performs the existing adapter and boundary checks. Digest domains and mapping checks remain independent. No production code, tests, build or restore changed in this analytical hop. Next first-turn input is an approved same-attempt admission result plus canonical/raw artifact pins, Host custody and `TargetMemoryProfileV1`. Proposed/Blocked.
+
+Second-hop Studio package recorded at Core 4fa89154dca9f78d023a32f659d4f21845808c21, Studio 7db0809660f295630d98ba781503c8a8c74ac412, and HB c603dabee94d6968bdd13f5d2a788d882c6e8bcf. Links and ownership are in handoff-studio. Core optional consumer remains internal, Studio remains parse-only with capability false, and no WinUI coupling exists. Tests, build and restore remain NotRun for this analytical hop.
+
+Studio owner review found no supported Core consumer contract and no Studio-owned integration defect. Parse-only behavior and capability false remain unchanged. External facade, Host custody and TargetMemoryProfileV1 remain open.
+
+FG-05/06 addendum 36: scheduler now rejects conflicting explicit `readerSuccess` and `SemanticBirAdmissionResult.ReaderSuccess` inputs before semantic reader or execution. Proposed/Blocked, writer off.
+
+FG-05 FU first-hop adapter fix `fg05-fu-optional-consumer-adapter-20261229-20`: `CreateReaderAddressMapping` now rejects a boundary with any operation count other than four before indexing its ordered effects. Optional `SemanticBirAdmissionResult` scheduler input remains source-compatible and preserves separate canonical and boundary digest checks. No tests, build or restore ran. Next input is the accepted same-attempt artifact tuple, Host custody and `TargetMemoryProfileV1`. WriterReady / Proposed.

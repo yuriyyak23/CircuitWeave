@@ -814,3 +814,190 @@ its normal LF-to-CRLF working-copy warning. This checks documentation syntax
 only and does not validate CPU behavior, compiler mode, image semantics,
 same-attempt provenance or independent oracle approval. The hashes and receipt
 requirements remain unchanged and the oracle remains Proposed.
+
+The latest first-reader projection review is Core
+`3a4a072abf2baed3135304d4b9c4a7eeff52d0a5`. It confirms that `StepRetirement`
+already exposes `NextPc`, `Cycles`, immutable `NextMemory`, ordered reads, one
+write and memory effects from one boundary. The normal candidate remains
+`PC=0103` with 13 T-states, while refusal has no retirement. This is
+SourceReviewed / NotRun API evidence. It does not add independent BIR or
+effect-map bytes, Host attempt custody, target memory timing or CPU oracle
+approval. The STA images, four effects and required pins above remain the
+acceptance tuple.
+
+The current producer and facade contract is recorded at Core
+`4fa89154dca9f78d023a32f659d4f21845808c21` and the first-reader review at
+`3a4a072abf2baed3135304d4b9c4a7eeff52d0a5`. `TryProduceProcessOpReaderResult`
+returns typed success or bounded refusal. Success carries the frozen image SHA,
+four ordered effects, the `0x32` guard identifiers, `mem_v0` and `mem_v1`, next
+state and retirement data. The typed in-process semantic facade validates image,
+boundary, region/backing, source and effect-map hashes, four aliases and order,
+source spans, and mapped SSA IDs. It returns the admitted projection without
+changing memory or enabling writer behavior. These are source-level contract
+pins. Tests and runtime qualification remain NotRun. Host custody, lease
+revalidation, Deployment closure and external codec transport remain absent,
+so the independent oracle stays Proposed.
+
+The facade type names are `StepMemorySemanticReaderPins`,
+`StepMemorySemanticReaderResult` and `ReadSemanticStepMemory`. Their presence
+records the typed in-process contract only. Runtime execution and independent
+CPU qualification remain NotRun.
+
+The current fixture gives the first concrete semantic-reader refusal. It
+returns `Effect source digest is not pinned to the source artifact.` The typed
+producer also returns bounded refusal with null success for a changed opcode.
+The reader must refuse a missing `CanonicalBirSha256` because the producer has
+no approved canonical BIR encoder input. `BoundaryIdentity` covers the frozen
+image and effect envelope, while the source digest, raw effect-map digest and
+canonical BIR digest remain separate domains. These refusal observations come
+from synthetic fixture inputs. They do not establish an independent CPU oracle
+or Host same-attempt custody.
+
+### Digest domains and current acceptance boundary
+
+The current Core rule defines `SourceSha256` as SHA-256 over the exact captured
+source bytes. The only permitted preprocessing removes one initial UTF-8 BOM
+before strict UTF-8 decoding. `SourceText` must equal the resulting decoded
+text, and effect origins use the same raw source SHA. `BoundaryIdentity` remains
+the image and canonical effect envelope identity. Raw effect-map SHA covers the
+bounded effect-map bytes. `CanonicalBirSha256` covers only explicitly supplied
+approved canonical BIR bytes. The reader must refuse success when canonical BIR
+bytes or their approved SHA are absent. These domains must remain distinct.
+
+The current typed producer accepts the normal STA candidate with four effects,
+`PC=0103` and 13 T-states. A changed opcode returns bounded refusal with null
+success. A synthetic reader attempt with an unpinned source digest returned
+`Effect source digest is not pinned to the source artifact.` These are the
+current acceptance and refusal boundaries. Runtime qualification and the
+independent CPU oracle remain NotRun.
+
+The next oracle input is one pinned STA receipt containing the complete
+`0100:32 0101:10 0102:20` image, A=`5A`, input and output image SHA-256, the
+four ordered effects, `PC=0103`, 13 T-states, exact source bytes and BOM policy,
+raw effect-map bytes and SHA, approved canonical BIR bytes and SHA, and the
+same-attempt Host lease and custody fields. The qualifier must compare those
+values with the independent CPU trace before any acceptance status changes.
+
+The current records contain no independent same-attempt bundle for this tuple.
+The required receipt must include attempt and invocation IDs, exact captured
+source bytes and BOM policy, complete image and image SHA, four ordered effects,
+boundary and mapping bytes with hashes, raw effect-map bytes with hash, approved
+canonical BIR bytes with hash, compiler and source pins, and Host lease, custody
+and revalidation fields. Missing or mismatched source, image, effect-map or BIR
+pins produce bounded refusal with null success. CPU oracle status remains
+NotRun.
+
+The latest Core gate adds an explicit relation between two domains. The reader
+refuses when `CanonicalBirSha256` is absent or differs from the independently
+pinned `BoundarySha256`. `BoundaryIdentity` and the frozen image SHA remain
+required inputs. `BoundarySha256` identifies the approved boundary bytes,
+`CanonicalBirSha256` identifies explicitly supplied canonical BIR bytes,
+`SourceSha256` identifies exact captured source bytes, and `EffectMapSha256`
+identifies raw effect-map bytes. None of these hashes substitutes for another.
+The legacy producer path with empty canonical BIR bytes remains a bounded
+refusal with null success. This is a contract boundary and remains NotRun for
+runtime and independent CPU qualification.
+
+The current Core pin record carries `CanonicalBirSha256` as a separate field
+beside `BoundarySha256`. The reader rejects missing or malformed canonical pins,
+producer success with an absent or different canonical BIR SHA, and a mapping
+whose boundary SHA differs from the pinned boundary. These paths return bounded
+refusal with no success payload. The STA effects and image hashes remain
+source-derived expectations. Runtime success and independent CPU qualification
+remain unestablished.
+
+### One-BIR helper evidence boundary
+
+Source review of the current helper shows which fields the local contract can
+produce when its inputs are supplied. It constructs four ordered effects for
+fetch, low-byte read, high-byte read and accumulator store. It carries the
+frozen image SHA, boundary identity, memory versions `mem_v0` and `mem_v1`,
+next PC, cycle count and the canonical BIR SHA computed from explicitly passed
+bytes. The overload without canonical BIR bytes returns bounded refusal.
+
+These source-level fields do not prove an independent CPU result, compiler
+consumption, Host custody, lease revalidation, target timing or a same-attempt
+BIR receipt. Those items remain NotRun. The next checkable oracle input is the
+normal pinned STA receipt already listed above, with approved canonical BIR
+bytes and all raw digest domains joined to one attempt.
+
+The current queue adds a split-pin call-site review. Producer
+`CanonicalBirSha256` must equal `StepMemorySemanticReaderPins.CanonicalBirSha256`,
+while `BoundarySha256` remains the separate envelope digest. Missing canonical
+bytes or a mismatch must leave `Success` null. The normal checks for `PC=0103`,
+13 T-states, three reads, one write and immutable next memory remain queued as
+NotRun. This source-level refusal contract does not establish runtime success
+or an independent CPU oracle.
+
+The new `SemanticBirAdmission` helper provides a source-level accepted
+projection boundary. It requires canonical BIR, captured source and raw
+effect-map bytes, rehashes each independently, compares each SHA with its own
+pin, invokes the typed ProcessOp producer and then the success-aware semantic
+reader. Any non-cancellation failure returns bounded refusal. The helper does
+not perform STA identity admission, writer activation, scheduling or runtime
+retirement. Its accepted projection therefore remains source evidence only.
+
+### FG-02 ProcessOp context input contract · `fg02-processop-context-contract-20261229-01`
+
+Core HEAD `4fa89154dca9f78d023a32f659d4f21845808c21`. The next producer/reader turn must use these files and owners.
+
+- [PinnedProcessOp.cs](/C:/Users/Yuriy/Desktop/CircuitWeave-main/src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedProcessOp.cs) owns `TryProduceProcessOpReaderResult`. Exact `canonicalBirBytes` are hashed into `CanonicalBirSha256`. `expectedCanonicalBirSha256` is checked independently. `BoundaryIdentity` is the frozen-image/effect envelope hash. Empty bytes and mismatches return bounded refusal with no Success.
+- [SemanticBirAdmission.cs](/C:/Users/Yuriy/Desktop/CircuitWeave-main/src/CircuitWeave.Frontend.Roslyn/Behavioral/SemanticBirAdmission.cs) computes canonical, source and effect-map hashes independently and passes the same canonical bytes and computed SHA to ProcessOp.
+- [StepMemoryBirProjection.cs](/C:/Users/Yuriy/Desktop/CircuitWeave-main/src/CircuitWeave.Frontend.Roslyn/Behavioral/StepMemoryBirProjection.cs) owns reader pins. `CanonicalBirSha256`, `BoundarySha256`, `ImageSha256`, `SourceSha256` and `EffectMapSha256` are separate fields and refusal occurs for absent or mismatched values.
+
+Required input is a same-attempt tuple containing pinned ProcessOp/STA sources, frozen image bytes and SHA, admitted boundary bytes and SHA, canonical BIR bytes and SHA, source bytes and SHA, effect-map bytes and SHA, PC/accumulator, identity admission context and Host custody. The nearest checkable result is one valid typed Success plus refusal for missing bytes, null pins, mismatched digest and failed identity admission. Status remains Proposed/NotRun. No production edit, tests or restore in this documentation turn.
+
+For the next oracle turn, use this vector with the Core/HB transfer journal at
+[handoff-core-hb.md](../RepairPlan/handoff-core-hb.md). The external receipt
+must include attempt ID, invocation ID, request and snapshot hashes, exact
+source bytes with BOM policy and `SourceSha256`, complete input and output
+images with hashes, canonical BIR bytes with `CanonicalBirSha256`, boundary
+bytes with `BoundarySha256`, raw effect-map bytes with `EffectMapSha256`, the
+four ordered effects, compiler and source pins, and Host lease, custody and
+revalidation fields. The local accepted projection ends at typed source data.
+Runtime qualification and independent CPU oracle remain NotRun.
+
+### Handoff package for the next oracle turn
+
+Current Core revision is `4fa89154dca9f78d023a32f659d4f21845808c21`. The
+relevant production diff is in
+`C:\Users\Yuriy\Desktop\CircuitWeave-main\src\CircuitWeave.Frontend.Roslyn\Behavioral\SemanticBirAdmission.cs`,
+`PinnedProcessOp.cs`, `StepMemoryBirProjection.cs` and `StaSourceBinding.cs`.
+The oracle record is this file at
+`C:\Users\Yuriy\Desktop\CircuitWeave-main\docs\roadmap\CWFunctionalGapPlan\SEM1-SEM2-independent-vectors.md`.
+Transfer ownership and blockers are recorded in
+`C:\Users\Yuriy\Desktop\CircuitWeave-main\docs\roadmap\RepairPlan\handoff-core-hb.md`,
+with Studio reader context in
+`C:\Users\Yuriy\Desktop\CircuitWeave-main\docs\roadmap\RepairPlan\handoff-studio.md`.
+
+The next receipt must bind the same attempt and invocation, exact Step,
+ProcessOp, STA and Memory sources, identity admission result, PC/A and full
+image, boundary bytes/SHA, canonical BIR bytes/SHA, source bytes/BOM policy/SHA,
+raw effect-map bytes/SHA, four ordered effects, `mem_v0` to `mem_v1`, final PC,
+cycles, refusal code where applicable, compiler and toolchain pins, and Host
+lease, custody and revalidation. The accepted projection remains source-level
+evidence. Runtime execution and independent CPU oracle remain NotRun.
+
+The current helper also has an identity-bound overload. It accepts pinned
+Step, ProcessOp and STA sources with PC, memory, canonical BIR, source and
+effect-map artifacts. It builds the identity-bound context before artifact
+admission and refuses identity or boundary construction failures with
+`FG04-ADMISSION-IDENTITY`. The accepted projection remains a typed source-level
+result. Host custody, lease and budget, Deployment closure, runtime execution
+and independent CPU oracle remain NotRun.
+
+### FG-02 scheduler optional consumer handoff · `fg02-scheduler-reader-consumer-20261229-02`
+
+Core HEAD `4fa89154dca9f78d023a32f659d4f21845808c21`. The scheduler consumer is [PinnedStepSchedule.cs](/C:/Users/Yuriy/Desktop/CircuitWeave-main/src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedStepSchedule.cs). It accepts optional `StepMemorySemanticReaderPins`, `ProcessOpReaderSuccess` and `SemanticBirAdmissionResult`, then refuses missing or mismatched canonical SHA before schedule, interpreter or certificate admission. [SemanticBirAdmission.cs](/C:/Users/Yuriy/Desktop/CircuitWeave-main/src/CircuitWeave.Frontend.Roslyn/Behavioral/SemanticBirAdmission.cs) computes canonical, source and effect-map hashes independently and calls [PinnedProcessOp.cs](/C:/Users/Yuriy/Desktop/CircuitWeave-main/src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedProcessOp.cs) with unchanged canonical bytes and expected SHA. [StepMemoryBirProjection.cs](/C:/Users/Yuriy/Desktop/CircuitWeave-main/src/CircuitWeave.Frontend.Roslyn/Behavioral/StepMemoryBirProjection.cs) keeps `CanonicalBirSha256`, `BoundarySha256`, `ImageSha256`, `SourceSha256` and `EffectMapSha256` as separate fields.
+
+Next caller input is one same-attempt `SemanticBirAdmissionResult` with accepted Success and Projection, matching scheduler effects, canonical/source/effect-map pins, boundary pin, frozen image, source bytes, effect-map bytes, identity admission context and Host custody. Missing or mismatched inputs must refuse before interpreter, certificate and calendar. Status Proposed/NotRun.
+
+The current source diff adds an optional `SemanticBirAdmissionResult` input to
+the scheduler consumer. When supplied, the scheduler requires `Accepted`, a
+non-null projection and equality with the scheduled projection before its
+existing canonical reader and address-mapping gates. Omitted input keeps
+existing caller compatibility. This is a source-level fail-closed join and it
+does not change timing, retirement, certificate or shared schema behavior.
+The next receipt must show both omitted and supplied admission paths, with
+independent canonical and boundary mismatch refusals. Runtime and independent
+CPU qualification remain NotRun.

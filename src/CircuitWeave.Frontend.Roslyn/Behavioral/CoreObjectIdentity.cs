@@ -61,6 +61,17 @@ internal sealed record CoreObjectIdentityAnalysis(
     }
 }
 
+/// <summary>Identity proof retained by a caller while it constructs one admitted BIR boundary.</summary>
+internal sealed record CoreIdentityAdmission(
+    CoreObjectIdentityAnalysis Facts,
+    string CpuId,
+    string RegistersId,
+    string MemoryId,
+    string AccumulatorStorageId,
+    string ProgramCounterStorageId,
+    int SourceSpanStart,
+    int SourceSpanLength);
+
 /// <summary>
 /// Builds the bounded identity facts consumed by Core semantic lowering. The analyzer
 /// deliberately does not infer general CLR heap semantics. A parameter is a possible
@@ -118,7 +129,7 @@ internal static class CoreObjectIdentityAnalyzer
 
     // The STA binder has already pinned the exact body and get-only auto-property.
     // Only that getter can supply a stable nested receiver in this profile.
-    internal static void RequireStaIdentity(Compilation compilation, IMethodSymbol method,
+    internal static CoreIdentityAdmission RequireStaIdentity(Compilation compilation, IMethodSymbol method,
         IPropertySymbol registers, IFieldReferenceOperation accumulator, IFieldReferenceOperation pc,
         IParameterReferenceOperation readMemory, IOperation? writeMemory, CancellationToken token)
     {
@@ -130,6 +141,7 @@ internal static class CoreObjectIdentityAnalyzer
         var receiver = facts.Objects.SingleOrDefault(item => item.Kind == CoreObjectKind.Registers);
         var a = facts.Storage.SingleOrDefault(item => item.FieldPath == accumulator.Field.Name);
         var counter = facts.Storage.SingleOrDefault(item => item.FieldPath == pc.Field.Name);
+        RequireSingleRootIdentityJoin(facts, memory, receiver, a, counter, accumulator, pc, readMemory, writeMemory);
         if (memory is null || receiver is null || a is null || counter is null ||
             !UsesPinnedRegisters(accumulator) || !UsesPinnedRegisters(pc) ||
             writeMemory is not IParameterReferenceOperation target ||
@@ -147,6 +159,9 @@ internal static class CoreObjectIdentityAnalyzer
                 { Instance: IParameterReferenceOperation cpu } property &&
             SymbolEqualityComparer.Default.Equals(property.Property, registers) &&
             SymbolEqualityComparer.Default.Equals(cpu.Parameter, method.Parameters[1]);
+
+        return new CoreIdentityAdmission(facts, method.ContainingType.GetDocumentationCommentId() ?? method.ContainingType.Name,
+            receiver.Id, memory.Id, a.Id, counter.Id, pc.Syntax.SpanStart, pc.Syntax.Span.Length);
     }
 
     private static CoreObjectIdentityAnalysis Analyze(Compilation compilation, IMethodSymbol root,
@@ -346,6 +361,28 @@ internal static class CoreObjectIdentityAnalyzer
             AddStorage(owner, field.Field, field.Field.Name, field);
         }
 
+    }
+
+    // This is the single-root reader seam. It consumes the finite identity analysis
+    // before any boundary is exposed to a reader or scheduler.
+    private static void RequireSingleRootIdentityJoin(CoreObjectIdentityAnalysis facts,
+        CoreObjectIdentity? memory, CoreObjectIdentity? registers, CoreStorageIdentity? accumulator,
+        CoreStorageIdentity? programCounter, IFieldReferenceOperation accumulatorReference,
+        IFieldReferenceOperation programCounterReference, IParameterReferenceOperation readMemory,
+        IOperation? writeMemory)
+    {
+        if (!facts.Accepted || memory is null || memory.Kind != CoreObjectKind.Memory ||
+            registers is null || registers.Kind != CoreObjectKind.Registers ||
+            accumulator is null || programCounter is null ||
+            facts.Compare(accumulator.ObjectId, registers.Id) != CoreAliasRelation.MustAlias ||
+            facts.Compare(programCounter.ObjectId, registers.Id) != CoreAliasRelation.MustAlias ||
+            facts.Compare(accumulator.Id, programCounter.Id) != CoreAliasRelation.ProvenDisjoint ||
+            writeMemory is not IParameterReferenceOperation target ||
+            !SymbolEqualityComparer.Default.Equals(readMemory.Parameter, target.Parameter) ||
+            accumulatorReference.Syntax.Span.Length <= 0 || programCounterReference.Syntax.Span.Length <= 0 ||
+            readMemory.Syntax.Span.Length <= 0 || writeMemory.Syntax.Span.Length <= 0 ||
+            facts.AliasProofs.Any(pair => pair.Relation is CoreAliasRelation.MayAlias or CoreAliasRelation.Unknown))
+            throw new InvalidDataException($"CWID026 at {programCounterReference.Syntax.Span}: unresolved single-root identity join.");
     }
 }
 

@@ -21,7 +21,10 @@ public sealed partial class BoundedRoslynHardwareFrontend
         ScheduleMemoryPortConstraint memoryTiming, int issueIntervalCycles, int maximumWaitCycles,
         string clockDomain, long periodPicoseconds, long memoryDelayPicoseconds,
         ScheduleOperationProfile address, ScheduleOperationProfile nextPc,
-        ImmutableArray<ScheduleResourceCapacity> units, CancellationToken token = default)
+        ImmutableArray<ScheduleResourceCapacity> units, CancellationToken token = default,
+        StepMemorySemanticReaderPins? semanticPins = null,
+        ProcessOpReaderSuccess? readerSuccess = null,
+        SemanticBirAdmissionResult? semanticAdmission = null)
     {
         ArgumentNullException.ThrowIfNull(stepSource);
         ArgumentNullException.ThrowIfNull(processOpSource);
@@ -77,6 +80,44 @@ public sealed partial class BoundedRoslynHardwareFrontend
             effects.ProgramCounter != programCounter ||
             !string.Equals(effects.ImageSha256, Convert.ToHexStringLower(SHA256.HashData(image)), StringComparison.Ordinal))
             throw new InvalidDataException("Memory projection differs from the executed BIR mapping or input image.");
+        if (semanticPins is null)
+            throw new InvalidDataException("An independently pinned semantic memory reader result is required before scheduling.");
+        if (semanticAdmission is not null)
+        {
+            if (!semanticAdmission.Accepted || semanticAdmission.ReaderSuccess is null ||
+                semanticAdmission.Projection is null)
+                throw new InvalidDataException(semanticAdmission.RefusalReason ??
+                    "The semantic admission result was refused before scheduling.");
+            if (!semanticAdmission.Projection.Effects.SequenceEqual(effects.Effects) ||
+                semanticAdmission.Projection.ImageSha256 != effects.ImageSha256 ||
+                semanticAdmission.Projection.ProgramCounter != effects.ProgramCounter)
+                throw new InvalidDataException("The semantic admission projection differs from the scheduled BIR projection.");
+            if (readerSuccess is not null && !readerSuccess.Equals(semanticAdmission.ReaderSuccess))
+                throw new InvalidDataException("The supplied reader success differs from the semantic admission result.");
+            readerSuccess = semanticAdmission.ReaderSuccess;
+        }
+        if (readerSuccess is null || string.IsNullOrEmpty(readerSuccess.CanonicalBirSha256))
+            throw new InvalidDataException("An approved canonical BIR digest is required before scheduling.");
+        if (string.IsNullOrEmpty(semanticPins.CanonicalBirSha256) ||
+            !string.Equals(readerSuccess.CanonicalBirSha256, semanticPins.CanonicalBirSha256, StringComparison.Ordinal))
+            throw new InvalidDataException("The ProcessOp canonical BIR digest differs from the pinned canonical BIR digest.");
+        if (!string.Equals(semanticPins.SourceSha256, step.SourceDigest, StringComparison.Ordinal))
+            throw new InvalidDataException("The semantic source digest differs from the pinned Step source digest.");
+        StepMemorySemanticReaderResult semanticResult =
+            ReadSemanticStepMemory(readerSuccess, boundary, effects, semanticPins, token);
+        if (!semanticResult.Accepted || semanticResult.Projection is null)
+            throw new InvalidDataException(semanticResult.RefusalReason ?? "The semantic memory reader refused the BIR boundary.");
+        if (!semanticResult.Projection.Effects.SequenceEqual(effects.Effects) ||
+            semanticResult.Projection.ImageSha256 != effects.ImageSha256 ||
+            semanticResult.Projection.ProgramCounter != effects.ProgramCounter)
+            throw new InvalidDataException("The semantic reader result differs from the scheduled BIR projection.");
+        Cpu8080P0ReaderAddressMapping readerMapping =
+            CreateReaderAddressMapping(boundary, semanticResult.Projection, mapping, token);
+        if (readerMapping.Effects.Length != 4 ||
+            readerMapping.Effects[1].DataValueId != mapping.Mapping.LowRead ||
+            readerMapping.Effects[2].DataValueId != mapping.Mapping.HighRead ||
+            readerMapping.Effects[3].IndexValueId != mapping.Mapping.Truncation)
+            throw new InvalidDataException("The reader address mapping differs from the scheduled BIR mapping.");
         var execution = BehavioralStateSnapshotTransitionInterpreter.EvaluateProcessOp(boundary, programCounter, accumulator);
         if (execution.Cycles != StepStaScheduleV1.ExpectedRetirementCycle)
             throw new InvalidDataException("The executed BIR must retire the STA instruction.");

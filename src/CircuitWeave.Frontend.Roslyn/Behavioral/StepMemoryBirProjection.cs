@@ -17,12 +17,36 @@ public sealed record StepMemoryBirEffect(string OperationId, string SourceEffect
 public sealed record StepMemoryBirProjection(string RegionId, string BackingRegionId, string SourceRegionId, int ElementCount,
     string ImageSha256, ushort ProgramCounter, ImmutableArray<StepMemoryBirEffect> Effects);
 
+public sealed record StepMemorySemanticReaderPins(string BoundarySha256, string ImageSha256,
+    string EffectMapSha256, string SourceSha256, string SourceText, ReadOnlyMemory<byte> EffectMapBytes,
+    int MaximumSourceBytes = 65_536, ReadOnlyMemory<byte> SourceBytes = default,
+    string? CanonicalBirSha256 = null);
+
+public sealed record StepMemorySemanticReaderResult(bool Accepted, string? RefusalCode,
+    string? RefusalReason, StepMemoryBirProjection? Projection)
+{
+    public static StepMemorySemanticReaderResult Refuse(string code, string reason) =>
+        new(false, code, reason, null);
+}
+
+internal sealed record IdentityBoundStepMemoryContext(
+    BehavioralFunctionBoundary Boundary, StepMemoryBirProjection Projection,
+    CoreIdentityAdmission Identity);
+
 public sealed partial class BoundedRoslynHardwareFrontend
 {
     /// <summary>Inspect the memory BIR of the normal, non-interrupting Step path for opcode 0x32.</summary>
     public StepMemoryBirProjection InspectStepMemoryBir(HardwareBindingSource stepSource,
         HardwareBindingSource processOpSource, HardwareBindingSource staSource, ushort programCounter,
         ReadOnlyMemory<byte> memory, CancellationToken token = default)
+        => BuildIdentityBoundStepMemoryContext(stepSource, processOpSource, staSource,
+            programCounter, memory, token).Projection;
+
+    /// <summary>Builds the identity-bound boundary and projection used by Core readers.</summary>
+    internal IdentityBoundStepMemoryContext BuildIdentityBoundStepMemoryContext(
+        HardwareBindingSource stepSource, HardwareBindingSource processOpSource,
+        HardwareBindingSource staSource, ushort programCounter, ReadOnlyMemory<byte> memory,
+        CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(stepSource);
         ArgumentNullException.ThrowIfNull(processOpSource);
@@ -85,7 +109,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
 
         var origin = new BehavioralMemoryOrigin(path, fetch.Syntax.SpanStart, fetch.Syntax.Span.Length, pin);
         boundary = ComposeProcessOp(boundary, process, origin);
-        return ProjectStepMemoryBir(boundary, sourceRegion, programCounter, image);
+        return new(boundary, ProjectStepMemoryBir(boundary, sourceRegion, programCounter, image), staBinding.Identity);
     }
 
     // The caller must pass the same admitted boundary to the interpreter and this reader.
@@ -150,5 +174,122 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 Project("sta.read-high", boundary.MemoryOperations[2]),
                 Project("sta.write-accumulator", boundary.MemoryOperations[3])
             ]);
+    }
+
+    internal static StepMemorySemanticReaderResult ReadSemanticStepMemory(
+        BehavioralFunctionBoundary boundary, StepMemoryBirProjection projection,
+        StepMemorySemanticReaderPins pins, CancellationToken token = default)
+    {
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            ArgumentNullException.ThrowIfNull(boundary);
+            ArgumentNullException.ThrowIfNull(projection);
+            ArgumentNullException.ThrowIfNull(pins);
+            static bool Hash(string value) => value.Length == 64 && value.All(c =>
+                c is >= '0' and <= '9' or >= 'a' and <= 'f');
+            static bool Identity(string value) => !string.IsNullOrEmpty(value) && !value.Contains('\0');
+            if (!Hash(pins.BoundarySha256) || !Hash(pins.CanonicalBirSha256 ?? string.Empty) ||
+                !Hash(pins.ImageSha256) || !Hash(pins.EffectMapSha256) ||
+                !Hash(pins.SourceSha256) || pins.SourceText.Length == 0 || pins.MaximumSourceBytes <= 0 ||
+                System.Text.Encoding.UTF8.GetByteCount(pins.SourceText) > pins.MaximumSourceBytes ||
+                pins.SourceBytes.IsEmpty || pins.SourceBytes.Length > pins.MaximumSourceBytes ||
+                pins.EffectMapBytes.IsEmpty || pins.EffectMapBytes.Length > 65_536 ||
+                Convert.ToHexStringLower(SHA256.HashData(pins.EffectMapBytes.Span)) != pins.EffectMapSha256 ||
+                Convert.ToHexStringLower(SHA256.HashData(pins.SourceBytes.Span)) != pins.SourceSha256)
+                return StepMemorySemanticReaderResult.Refuse("FG04-PIN", "Artifact or source pins are invalid.");
+            string decodedSource;
+            try
+            {
+                ReadOnlySpan<byte> sourceBytes = pins.SourceBytes.Span;
+                if (sourceBytes.Length >= 3 && sourceBytes[..3].SequenceEqual(new byte[] { 0xef, 0xbb, 0xbf }))
+                    sourceBytes = sourceBytes[3..];
+                decodedSource = new System.Text.UTF8Encoding(false, true).GetString(sourceBytes);
+            }
+            catch (System.Text.DecoderFallbackException)
+            {
+                return StepMemorySemanticReaderResult.Refuse("FG04-SOURCE-UTF8", "Source bytes are not strict UTF-8.");
+            }
+            if (!string.Equals(decodedSource, pins.SourceText, StringComparison.Ordinal))
+                return StepMemorySemanticReaderResult.Refuse("FG04-SOURCE-TEXT", "Decoded source text differs from the pinned source text.");
+            if (projection.Effects.Length != 4 || !Identity(projection.RegionId) ||
+                !Identity(projection.BackingRegionId) || !Identity(projection.SourceRegionId) ||
+                projection.RegionId != projection.BackingRegionId)
+                return StepMemorySemanticReaderResult.Refuse("FG04-IDENTITY", "Memory region identity is invalid.");
+            string computedImage = Convert.ToHexStringLower(SHA256.HashData(
+                boundary.MemoryTargets.Single().InitialElements.Select(value => (byte)value).ToArray()));
+            if (!string.Equals(computedImage, pins.ImageSha256, StringComparison.Ordinal) ||
+                !string.Equals(projection.ImageSha256, pins.ImageSha256, StringComparison.Ordinal))
+                return StepMemorySemanticReaderResult.Refuse("FG04-IMAGE", "Image digest does not match the admitted boundary.");
+            var mapping = MapSharedAddress(boundary, token);
+            if (!string.Equals(mapping.BirSha256, pins.BoundarySha256, StringComparison.Ordinal))
+                return StepMemorySemanticReaderResult.Refuse("FG04-BOUNDARY", "Boundary digest does not match the admitted BIR.");
+            var expectedAliases = new[] { "step.fetch-opcode", "sta.read-low", "sta.read-high", "sta.write-accumulator" };
+            int previousOrder = int.MinValue;
+            foreach (var (effect, ordinal) in projection.Effects.Select((value, index) => (value, index)))
+            {
+                token.ThrowIfCancellationRequested();
+                if (!Identity(effect.SourcePath) || !Identity(effect.SourceEffectId) ||
+                    !Identity(effect.BlockId) || !Identity(effect.IndexValueId) || !Identity(effect.DataValueId) ||
+                    effect.SourcePath.Contains('\0') || effect.SourceStart < 0 || effect.SourceLength <= 0 ||
+                    effect.SourceStart > pins.SourceText.Length - effect.SourceLength || effect.EffectOrder <= previousOrder ||
+                    effect.InputVersion != "mem_v0" || (ordinal == 3 ? effect.OutputVersion != "mem_v1" : effect.OutputVersion is not null) ||
+                    effect.OperationId != expectedAliases[ordinal] || !Hash(effect.SourceSha256) ||
+                    effect.SourceStart + effect.SourceLength > pins.SourceText.Length)
+                    return StepMemorySemanticReaderResult.Refuse("FG04-EFFECT", "Effect occurrence or provenance is invalid.");
+                if (effect.SourceSha256 != pins.SourceSha256)
+                    return StepMemorySemanticReaderResult.Refuse("FG04-SOURCE", "Effect source digest is not pinned to the source artifact.");
+                previousOrder = effect.EffectOrder;
+            }
+            if (mapping.Mapping.LowRead != projection.Effects[1].DataValueId ||
+                mapping.Mapping.HighRead != projection.Effects[2].DataValueId ||
+                mapping.Mapping.Truncation != projection.Effects[3].IndexValueId)
+                return StepMemorySemanticReaderResult.Refuse("FG04-SSA", "Address SSA mapping does not match the effects.");
+            return new(true, null, null, projection);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception exception) when (exception is InvalidDataException or ArgumentException or KeyNotFoundException)
+        {
+            return StepMemorySemanticReaderResult.Refuse("FG04-REFUSED", "The typed semantic boundary was refused.");
+        }
+    }
+
+    internal static StepMemorySemanticReaderResult ReadSemanticStepMemory(
+        ProcessOpReaderSuccess success, BehavioralFunctionBoundary boundary,
+        StepMemoryBirProjection projection, StepMemorySemanticReaderPins pins,
+        CancellationToken token = default)
+    {
+        try
+        {
+            ArgumentNullException.ThrowIfNull(success);
+            token.ThrowIfCancellationRequested();
+            if (success.Opcode != 0x32 || success.InputMemoryVersion != "mem_v0" ||
+                success.OutputMemoryVersion != "mem_v1" || success.Effects.Length != 4 ||
+                success.Effects[0].Kind != "fetch" || success.Effects[1].Kind != "read-low" ||
+                success.Effects[2].Kind != "read-high" || success.Effects[3].Kind != "write-accumulator" ||
+                success.Effects.Select((effect, index) => (effect, index)).Any(row => row.effect.InputVersion != "mem_v0" ||
+                    (row.index == 3 ? row.effect.OutputVersion != "mem_v1" : row.effect.OutputVersion is not null)))
+                return StepMemorySemanticReaderResult.Refuse("FG04-PROCESSOP", "ProcessOp reader success does not match the admitted memory contract.");
+            if (string.IsNullOrEmpty(success.BoundaryIdentity) ||
+                success.CanonicalBirSha256 is null ||
+                !string.Equals(success.CanonicalBirSha256, pins.CanonicalBirSha256, StringComparison.Ordinal) ||
+                !string.Equals(success.FrozenImageSha256, pins.ImageSha256, StringComparison.Ordinal))
+                return StepMemorySemanticReaderResult.Refuse("FG04-CANONICAL-BIR", "Approved canonical BIR SHA or image pin is absent or mismatched.");
+            var result = ReadSemanticStepMemory(boundary, projection, pins, token);
+            if (!result.Accepted || result.Projection is null)
+                return result;
+            var address = MapSharedAddress(boundary, token);
+            var joined = CreateReaderAddressMapping(boundary, result.Projection, address, token);
+            if (joined.Effects.Length != 4 || joined.AddressMapping.LowRead != result.Projection.Effects[1].DataValueId ||
+                joined.AddressMapping.HighRead != result.Projection.Effects[2].DataValueId ||
+                joined.AddressMapping.Truncation != result.Projection.Effects[3].IndexValueId)
+                return StepMemorySemanticReaderResult.Refuse("FG04-JOIN", "Reader address mapping does not match the semantic projection.");
+            return result;
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (ArgumentNullException)
+        {
+            return StepMemorySemanticReaderResult.Refuse("FG04-PROCESSOP-REFUSED", "The ProcessOp reader envelope was refused.");
+        }
     }
 }

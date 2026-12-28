@@ -10,7 +10,7 @@ namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 internal static class StaSourceBinding
 {
     internal static (IMethodSymbol Immediate, IOperation Store, IOperation Update,
-        IOperation Return, string Digest) Bind(Compilation compilation, IMethodSymbol method,
+        IOperation Return, string Digest, CoreIdentityAdmission Identity) Bind(Compilation compilation, IMethodSymbol method,
         IReadOnlyDictionary<string, string> pins, CancellationToken token)
     {
         static InvalidDataException Invalid(string message) => new(message);
@@ -110,12 +110,12 @@ internal static class StaSourceBinding
         IReturnOperation result = body.DescendantsAndSelf().OfType<IReturnOperation>()
             .SingleOrDefault(item => item.ReturnedValue?.ConstantValue is { HasValue: true, Value: 13 }) ??
             throw Invalid("STA must return the exact 13 T-state constant.");
-        CoreObjectIdentityAnalyzer.RequireStaIdentity(compilation, method, registers, accumulator, pc,
+        CoreIdentityAdmission identity = CoreObjectIdentityAnalyzer.RequireStaIdentity(compilation, method, registers, accumulator, pc,
             memoryArg, index.Instance, token);
         string digest = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(
             string.Join("|", new[] { pin, registersPin, memoryPin, cpuPin }.Select(value => value.ToLowerInvariant())))));
 
-        return (immediate, store, update, result, digest);
+        return (immediate, store, update, result, digest, identity);
     }
 
     private static string Normalize(string path) => path.Replace('\\', '/');

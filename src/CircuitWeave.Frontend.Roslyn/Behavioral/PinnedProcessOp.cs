@@ -6,8 +6,90 @@ using Microsoft.CodeAnalysis;
 namespace CircuitWeave.Frontend.Roslyn
 {
 
+public sealed record ProcessOpReaderEffect(int Order, string Kind, ushort Address, byte Value,
+    string InputVersion, string? OutputVersion);
+
+public sealed record ProcessOpReaderSuccess(string BoundaryIdentity, string? CanonicalBirSha256,
+    string FrozenImageSha256,
+    ImmutableArray<ProcessOpReaderEffect> Effects, byte Opcode,
+    string FetchValueId, string OpcodeConstantValueId, string InputMemoryVersion,
+    string OutputMemoryVersion, ushort NextPc, int Cycles, ImmutableArray<byte> NextMemory,
+    ImmutableArray<(ushort Address, byte Value)> Reads, (ushort Address, byte Value) Write);
+
+public sealed record ProcessOpReaderRefusal(string Diagnostic)
+{
+    public ProcessOpReaderSuccess? Success => null;
+}
+
 public sealed partial class BoundedRoslynHardwareFrontend
 {
+    /// <summary>Produces the typed ProcessOp envelope consumed by a semantic reader.</summary>
+    public bool TryProduceProcessOpReaderResult(HardwareBindingSource processOpSource,
+        HardwareBindingSource staSource, ushort programCounter, byte accumulator,
+        ReadOnlyMemory<byte> memory, out ProcessOpReaderSuccess? success,
+        out ProcessOpReaderRefusal? refusal, CancellationToken token = default)
+        => TryProduceProcessOpReaderResult(processOpSource, staSource, programCounter, accumulator,
+            memory, ReadOnlyMemory<byte>.Empty, out success, out refusal, token);
+
+    /// <summary>Produces a reader result after the caller supplies approved canonical BIR bytes.</summary>
+    public bool TryProduceProcessOpReaderResult(HardwareBindingSource processOpSource,
+        HardwareBindingSource staSource, ushort programCounter, byte accumulator,
+        ReadOnlyMemory<byte> memory, ReadOnlyMemory<byte> canonicalBirBytes,
+        out ProcessOpReaderSuccess? success, out ProcessOpReaderRefusal? refusal,
+        CancellationToken token = default)
+        => TryProduceProcessOpReaderResult(processOpSource, staSource, programCounter, accumulator,
+            memory, canonicalBirBytes, null, out success, out refusal, token);
+
+    /// <summary>Produces a reader result and verifies an independently pinned canonical BIR SHA.</summary>
+    public bool TryProduceProcessOpReaderResult(HardwareBindingSource processOpSource,
+        HardwareBindingSource staSource, ushort programCounter, byte accumulator,
+        ReadOnlyMemory<byte> memory, ReadOnlyMemory<byte> canonicalBirBytes,
+        string? expectedCanonicalBirSha256, out ProcessOpReaderSuccess? success,
+        out ProcessOpReaderRefusal? refusal, CancellationToken token = default)
+    {
+        success = null;
+        refusal = null;
+        if (canonicalBirBytes.IsEmpty)
+        {
+            refusal = new ProcessOpReaderRefusal("ProcessOp reader requires approved canonical BIR bytes.");
+            return false;
+        }
+        if (!TryEvaluateProcessOp(processOpSource, staSource, programCounter, accumulator, memory,
+                out ushort nextPc, out int cycles, out ImmutableArray<byte> nextMemory,
+                out ImmutableArray<(ushort Address, byte Value)> reads,
+                out (ushort Address, byte Value)? write, out string? diagnostic, token))
+        {
+            refusal = new ProcessOpReaderRefusal(diagnostic ?? "ProcessOp evaluation refused.");
+            return false;
+        }
+
+        if (write is not { } store || reads.Length != 3 || nextMemory.Length != 65_536)
+        {
+            refusal = new ProcessOpReaderRefusal("ProcessOp reader envelope is incomplete.");
+            return false;
+        }
+
+        string imageSha = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(memory.Span));
+        var effects = ImmutableArray.Create(
+            new ProcessOpReaderEffect(1, "fetch", programCounter, memory.Span[programCounter], "mem_v0", null),
+            new ProcessOpReaderEffect(3, "read-low", reads[1].Address, reads[1].Value, "mem_v0", null),
+            new ProcessOpReaderEffect(4, "read-high", reads[2].Address, reads[2].Value, "mem_v0", null),
+            new ProcessOpReaderEffect(5, "write-accumulator", store.Address, store.Value, "mem_v0", "mem_v1"));
+        string boundaryIdentity = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(string.Join("|", new[] { imageSha }
+                .Concat(effects.Select(effect => $"{effect.Order}:{effect.Kind}:{effect.Address:X4}:{effect.Value:X2}:{effect.InputVersion}:{effect.OutputVersion ?? "-"}"))))));
+        string canonicalBirSha = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(canonicalBirBytes.Span));
+        if (expectedCanonicalBirSha256 is not null &&
+            !string.Equals(canonicalBirSha, expectedCanonicalBirSha256, StringComparison.Ordinal))
+        {
+            refusal = new ProcessOpReaderRefusal("ProcessOp canonical BIR SHA does not match the approved digest.");
+            return false;
+        }
+        success = new ProcessOpReaderSuccess(boundaryIdentity, canonicalBirSha, imageSha, effects, 0x32, "step.opcode", "step.sta",
+            "mem_v0", "mem_v1", nextPc, cycles, nextMemory, reads, store);
+        return true;
+    }
+
     /// <summary>
     /// Fetches one opcode from the pinned ProcessOp memory image and evaluates the
     /// existing STA BIR only for the 0x32 dispatch arm.

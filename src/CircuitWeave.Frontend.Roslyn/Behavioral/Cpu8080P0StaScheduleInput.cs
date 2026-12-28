@@ -19,6 +19,19 @@ public sealed record Cpu8080P0AddressMapping(string LowRead, string HighRead,
 
 internal sealed record Cpu8080P0SharedAddressMapping(string BirSha256, Cpu8080P0AddressMapping Mapping);
 
+/// <summary>Internal, fail-closed join consumed by the approved reader facade.</summary>
+internal sealed record Cpu8080P0ReaderAddressMapping(
+    // This digest is the typed boundary digest used by MapSharedAddress.
+    // CanonicalBirSha256 is supplied separately through reader pins.
+    string BirSha256,
+    string RegionId,
+    string BackingRegionId,
+    string SourceRegionId,
+    string ImageSha256,
+    string SourceSha256,
+    ImmutableArray<StepMemoryBirEffect> Effects,
+    Cpu8080P0AddressMapping AddressMapping);
+
 /// <summary>STA diagnostic graph keyed by local SSA values, with memory events in the same order domain.</summary>
 public sealed record Cpu8080P0StaScheduleInput(string SemanticDigest, string ImageSha256,
     ImmutableArray<(int Order, BehavioralScheduleOperationV1 Operation)> Operations,
@@ -48,6 +61,60 @@ public sealed record Cpu8080P0StaScheduleInput(string SemanticDigest, string Ima
 
 public sealed partial class BoundedRoslynHardwareFrontend
 {
+    internal static Cpu8080P0ReaderAddressMapping CreateReaderAddressMapping(
+        BehavioralFunctionBoundary boundary,
+        StepMemoryBirProjection projection,
+        Cpu8080P0SharedAddressMapping address,
+        CancellationToken token)
+    {
+        ArgumentNullException.ThrowIfNull(boundary);
+        token.ThrowIfCancellationRequested();
+        ArgumentNullException.ThrowIfNull(projection);
+        ArgumentNullException.ThrowIfNull(address);
+        var region = boundary.MemoryTargets.Single();
+        string imageSha = Convert.ToHexStringLower(SHA256.HashData(
+            region.InitialElements.Select(value => (byte)value).ToArray()));
+        if (projection.RegionId != region.Id || projection.BackingRegionId != region.BackingRegionId ||
+            projection.Effects.Length != 4 || boundary.MemoryOperations.Length != 4 ||
+            string.IsNullOrWhiteSpace(projection.SourceRegionId) ||
+            projection.ImageSha256 != imageSha)
+            throw new InvalidDataException("Reader mapping does not match the selected memory boundary.");
+        byte[] boundaryBytes = MemoryBoundaryCheckpointCodec.Encode(boundary, token);
+        string birSha = Convert.ToHexStringLower(SHA256.HashData(boundaryBytes));
+        if (!string.Equals(birSha, address.BirSha256, StringComparison.Ordinal))
+            throw new InvalidDataException("Reader mapping boundary digest differs from the address mapping.");
+        string[] aliases = ["step.fetch-opcode", "sta.read-low", "sta.read-high", "sta.write-accumulator"];
+        for (int i = 0; i < aliases.Length; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            StepMemoryBirEffect effect = projection.Effects[i];
+            var birEffect = boundary.MemoryOperations[i];
+            string expectedData = birEffect switch
+            {
+                BehavioralMemoryReadOperation read => read.ResultValueId,
+                BehavioralMemoryWriteOperation write => write.ValueId,
+                _ => throw new InvalidDataException("Reader mapping contains an unsupported memory operation.")
+            };
+            if (effect.OperationId != aliases[i] || effect.BlockId != boundary.Body.EntryBlock ||
+                effect.EffectOrder != birEffect.Order || effect.IndexValueId != birEffect.IndexValueId ||
+                effect.DataValueId != expectedData ||
+                effect.InputVersion != "mem_v0" ||
+                (i == 3 ? effect.OutputVersion != "mem_v1" : effect.OutputVersion is not null))
+                throw new InvalidDataException("Reader mapping effect order or memory version chain is unsupported.");
+        }
+        if (projection.Effects[1].DataValueId != address.Mapping.LowRead ||
+            projection.Effects[2].DataValueId != address.Mapping.HighRead ||
+            projection.Effects[3].IndexValueId != address.Mapping.Truncation)
+            throw new InvalidDataException("Reader mapping SSA IDs differ from the address mapping.");
+        string sourceSha = projection.Effects[0].SourceSha256;
+        if (sourceSha.Length != 64 || sourceSha.Any(c => c is not (>= '0' and <= '9' or >= 'a' and <= 'f')) ||
+            projection.Effects.Any(effect => effect.SourceSha256 != sourceSha ||
+                string.IsNullOrWhiteSpace(effect.SourcePath) || effect.SourcePath.Contains('\0')))
+            throw new InvalidDataException("Reader mapping source provenance is inconsistent.");
+        return new(birSha, projection.RegionId, projection.BackingRegionId,
+            projection.SourceRegionId, imageSha, sourceSha, projection.Effects, address.Mapping);
+    }
+
     // The producer must supply the very boundary used for execution and scheduling.
     internal static Cpu8080P0SharedAddressMapping MapSharedAddress(
         BehavioralFunctionBoundary boundary, CancellationToken token)
