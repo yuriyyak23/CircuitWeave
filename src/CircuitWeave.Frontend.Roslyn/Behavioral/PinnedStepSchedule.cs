@@ -173,7 +173,6 @@ public sealed partial class BoundedRoslynHardwareFrontend
             stage.ProgramCounter != expectedProgramCounter || stage.Accumulator != expectedAccumulator ||
             string.IsNullOrEmpty(expectedImageSha256) ||
             !string.Equals(stage.ImageSha256, expectedImageSha256, StringComparison.Ordinal) ||
-            stage.Retirement.NextPc != 0x0103 ||
             stage.Retirement.Cycles != StepStaScheduleV1.ExpectedRetirementCycle ||
             stage.Retirement.Reads.Length != 3 ||
             stage.Projection.Effects.Length != 4 ||
@@ -215,8 +214,6 @@ public sealed partial class BoundedRoslynHardwareFrontend
             issueIntervalCycles, maximumWaitCycles, checked(memoryTiming.ReadLatencyCycles + 1));
         if (!calendarCheck.Feasible)
             throw new InvalidDataException(calendarCheck.Refusal ?? "The serial memory calendar was refused.");
-        if (schedule.RetirementCycle != StepStaScheduleV1.ExpectedRetirementCycle)
-            throw new InvalidDataException("The supplied timing profile cannot guarantee the STA retirement boundary.");
         token.ThrowIfCancellationRequested();
         return new(attemptId, retirement, schedule);
     }

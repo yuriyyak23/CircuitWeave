@@ -2,5 +2,7 @@
   <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/CircuitWeave.HWIR/CircuitWeave.HWIR.csproj" />
+    <Compile Include="../../src/CircuitWeave.HWIR/BankedRamImageReaderV1.cs" Link="BankedRamImageReaderV1.cs" />
+    <Compile Include="../../src/CircuitWeave.HWIR/BankedRamProfileReaderV1.cs" Link="BankedRamProfileReaderV1.cs" />
   </ItemGroup>
 </Project>

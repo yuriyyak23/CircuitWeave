@@ -192,12 +192,12 @@ public sealed partial class BoundedRoslynHardwareFrontend
             ArgumentNullException.ThrowIfNull(boundary);
             ArgumentNullException.ThrowIfNull(projection);
             ArgumentNullException.ThrowIfNull(pins);
-            static bool Hash(string value) => value.Length == 64 && value.All(c =>
+            static bool Hash(string? value) => value is { Length: 64 } && value.All(c =>
                 c is >= '0' and <= '9' or >= 'a' and <= 'f');
-            static bool Identity(string value) => !string.IsNullOrEmpty(value) && !value.Contains('\0');
+            static bool Identity(string? value) => !string.IsNullOrEmpty(value) && !value.Contains('\0');
             if (!Hash(pins.BoundarySha256) || !Hash(pins.CanonicalBirSha256 ?? string.Empty) ||
                 !Hash(pins.ImageSha256) || !Hash(pins.EffectMapSha256) ||
-                !Hash(pins.SourceSha256) || pins.SourceText.Length == 0 || pins.MaximumSourceBytes <= 0 ||
+                !Hash(pins.SourceSha256) || string.IsNullOrEmpty(pins.SourceText) || pins.MaximumSourceBytes <= 0 ||
                 System.Text.Encoding.UTF8.GetByteCount(pins.SourceText) > pins.MaximumSourceBytes ||
                 pins.SourceBytes.IsEmpty || pins.SourceBytes.Length > pins.MaximumSourceBytes ||
                 pins.EffectMapBytes.IsEmpty || pins.EffectMapBytes.Length > 65_536 ||
@@ -218,7 +218,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
             }
             if (!string.Equals(decodedSource, pins.SourceText, StringComparison.Ordinal))
                 return StepMemorySemanticReaderResult.Refuse("FG04-SOURCE-TEXT", "Decoded source text differs from the pinned source text.");
-            if (projection.Effects.Length != 4 || !Identity(projection.RegionId) ||
+            if (projection.Effects.IsDefault || projection.Effects.Length != 4 || !Identity(projection.RegionId) ||
                 !Identity(projection.BackingRegionId) || !Identity(projection.SourceRegionId) ||
                 projection.RegionId != projection.BackingRegionId)
                 return StepMemorySemanticReaderResult.Refuse("FG04-IDENTITY", "Memory region identity is invalid.");
@@ -227,6 +227,14 @@ public sealed partial class BoundedRoslynHardwareFrontend
             if (!string.Equals(computedImage, pins.ImageSha256, StringComparison.Ordinal) ||
                 !string.Equals(projection.ImageSha256, pins.ImageSha256, StringComparison.Ordinal))
                 return StepMemorySemanticReaderResult.Refuse("FG04-IMAGE", "Image digest does not match the admitted boundary.");
+            // Reconstruct from the actual boundary, rather than trusting a caller-supplied
+            // projection or matching source identifiers alone.
+            var actual = ProjectStepMemoryBir(boundary, projection.SourceRegionId, projection.ProgramCounter,
+                boundary.MemoryTargets.Single().InitialElements.Select(value => (byte)value).ToArray());
+            if (actual.RegionId != projection.RegionId || actual.BackingRegionId != projection.BackingRegionId ||
+                actual.ElementCount != projection.ElementCount || actual.ImageSha256 != projection.ImageSha256 ||
+                !actual.Effects.SequenceEqual(projection.Effects))
+                return StepMemorySemanticReaderResult.Refuse("FG04-ORIGIN-BINDING", "Effect projection does not match the admitted boundary.");
             var mapping = MapSharedAddress(boundary, token);
             if (!string.Equals(mapping.BirSha256, pins.BoundarySha256, StringComparison.Ordinal))
                 return StepMemorySemanticReaderResult.Refuse("FG04-BOUNDARY", "Boundary digest does not match the admitted BIR.");
@@ -235,7 +243,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
             foreach (var (effect, ordinal) in projection.Effects.Select((value, index) => (value, index)))
             {
                 token.ThrowIfCancellationRequested();
-                if (!Identity(effect.SourcePath) || !Identity(effect.SourceEffectId) ||
+                if (effect is null || !Identity(effect.SourcePath) || !Identity(effect.SourceEffectId) ||
                     !Identity(effect.BlockId) || !Identity(effect.IndexValueId) || !Identity(effect.DataValueId) ||
                     effect.SourcePath.Contains('\0') || effect.SourceStart < 0 || effect.SourceLength <= 0 ||
                     effect.SourceStart > pins.SourceText.Length - effect.SourceLength || effect.EffectOrder <= previousOrder ||
@@ -254,7 +262,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
             return new(true, null, null, projection);
         }
         catch (OperationCanceledException) { throw; }
-        catch (Exception exception) when (exception is InvalidDataException or ArgumentException or KeyNotFoundException)
+        catch (Exception exception) when (exception is InvalidDataException or ArgumentException or KeyNotFoundException or InvalidOperationException)
         {
             return StepMemorySemanticReaderResult.Refuse("FG04-REFUSED", "The typed semantic boundary was refused.");
         }
@@ -269,8 +277,10 @@ public sealed partial class BoundedRoslynHardwareFrontend
         {
             ArgumentNullException.ThrowIfNull(success);
             token.ThrowIfCancellationRequested();
+            ArgumentNullException.ThrowIfNull(pins);
             if (success.Opcode != 0x32 || success.InputMemoryVersion != "mem_v0" ||
-                success.OutputMemoryVersion != "mem_v1" || success.Effects.Length != 4 ||
+                success.OutputMemoryVersion != "mem_v1" || success.Effects.IsDefault || success.Effects.Length != 4 ||
+                success.Effects.Any(effect => effect is null) ||
                 success.Effects[0].Kind != "fetch" || success.Effects[1].Kind != "read-low" ||
                 success.Effects[2].Kind != "read-high" || success.Effects[3].Kind != "write-accumulator" ||
                 success.Effects.Select((effect, index) => (effect, index)).Any(row => row.effect.InputVersion != "mem_v0" ||
@@ -293,7 +303,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
             return result;
         }
         catch (OperationCanceledException) { throw; }
-        catch (ArgumentNullException)
+        catch (Exception exception) when (exception is ArgumentException or InvalidDataException or InvalidOperationException or KeyNotFoundException)
         {
             return StepMemorySemanticReaderResult.Refuse("FG04-PROCESSOP-REFUSED", "The ProcessOp reader envelope was refused.");
         }

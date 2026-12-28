@@ -2,6 +2,7 @@ using CircuitWeave.Contracts;
 using CircuitWeave.HWIR;
 
 MemoryRegionRegressionChecks.Run();
+BankedRamImageReaderChecks.Run();
 
 static void Check(bool condition, string message)
 {
@@ -28,6 +29,12 @@ var multiOriginDesign = new HwDesign("hwir/v0.1", "multi", [multiOriginModule],
 var multiOriginValidation = new FailClosedHardwareIrValidator().Validate(multiOriginDesign);
 Check(multiOriginValidation.Validated is not null,
     "valid node-level provenance can differ from module primary provenance: " + string.Join("; ", multiOriginValidation.Diagnostics.Select(d => d.Code + " " + d.Message)));
+var canonicalSerializer = new CanonicalHwirSerializer();
+byte[] canonicalV01 = canonicalSerializer.Serialize(multiOriginValidation.Validated!);
+var canonicalRoundTrip = new FailClosedHardwareIrValidator().Validate(canonicalSerializer.Deserialize(canonicalV01));
+Check(canonicalRoundTrip.Validated is not null &&
+      canonicalSerializer.Serialize(canonicalRoundTrip.Validated).AsSpan().SequenceEqual(canonicalV01),
+    "canonical hwir/v0.1 serialize/deserialize round-trip remains stable");
 var maxPortModule = module with { Ports = Enumerable.Range(0, 1024).Select(i => port with { Name = "p" + i }).ToArray(), Nodes = [] };
 var maxPortDesign = design with { Modules = [maxPortModule] };
 Check(check.Check(maxPortDesign).WellFormed, "1024 ports are structurally admitted");

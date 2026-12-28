@@ -8,6 +8,7 @@ internal static class Fg01ProcessEdgeChecks
 {
     public static void Run()
     {
+        CheckMultiRootAliasFacts();
         const string source = """
             class Memory {}
             class Cpu
@@ -78,5 +79,25 @@ internal static class Fg01ProcessEdgeChecks
             throw new InvalidOperationException("Invalid variant accepted.");
         }
         Console.WriteLine("Isolated CWID025 receiver and memory checks PASS.");
+    }
+
+    private static void CheckMultiRootAliasFacts()
+    {
+        const string source = "class Cpu {} class Memory {} static class Roots { static void Pair(Cpu first, Cpu second, Memory shared) {} }";
+        var tree = CSharpSyntaxTree.ParseText(source);
+        var compilation = CSharpCompilation.Create("MultiRootIdentityFixture", [tree],
+            [MetadataReference.CreateFromFile(typeof(object).Assembly.Location)],
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        if (compilation.GetDiagnostics().Any(d => d.Severity == DiagnosticSeverity.Error))
+            throw new InvalidOperationException("Multi-root identity fixture did not compile.");
+        var pair = compilation.GetTypeByMetadataName("Roots")!.GetMembers("Pair").OfType<IMethodSymbol>().Single();
+        var facts = CoreObjectIdentityAnalyzer.Analyze(compilation, pair);
+        var cpus = facts.Objects.Where(item => item.Kind == CoreObjectKind.Cpu).ToArray();
+        var memories = facts.Objects.Where(item => item.Kind == CoreObjectKind.Memory).ToArray();
+        if (!facts.Accepted || cpus.Length != 2 || memories.Length != 1 ||
+            facts.Compare(cpus[0].Id, cpus[1].Id) != CoreAliasRelation.MayAlias ||
+            facts.Compare(memories[0].Id, memories[0].Id) != CoreAliasRelation.MustAlias)
+            throw new InvalidOperationException("Multi-root alias facts differ from conservative formal identity rules.");
+        Console.WriteLine("FG01 multi-root alias facts PASS (formal identities only).");
     }
 }

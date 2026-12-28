@@ -96,7 +96,7 @@ internal static class CoreObjectIdentityAnalyzer
             step.ContainingType.TypeKind != TypeKind.Class ||
             !SymbolEqualityComparer.Default.Equals(step.ContainingType, process.ContainingType) ||
             !IsThis(call.Instance, step) || !SameMemory(step, call) ||
-            call.Arguments is not [_, { Value: IFieldReferenceOperation
+            call.Arguments is not [_, { Parameter: { Ordinal: 1, RefKind: RefKind.None }, Value: IFieldReferenceOperation
                 { Instance: IPropertyReferenceOperation registers } pc }] ||
             !IsThis(registers.Instance, step) || registers.Property.IsVirtual ||
             registers.Property.IsOverride || registers.Property.SetMethod is not null ||

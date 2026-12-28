@@ -4097,3 +4097,25 @@ Editor /root. Current revisions are Core 17eb9964f97a3107f9c44ea5a0f1ed4a77e0939
 No production mismatch was found and no source file changed in this review. Tests, build and restore were not run. Build evidence remains recorded by the owning Core work and is not promoted here. Missing inputs remain the public versioned Core facade, Deployment codec closure and Host same-attempt custody/pins/budget.
 
 Next pool: P0-SEM1/SEM2-RETIREMENT-INTEGRATION.
+
+### F16/P2 · current expected context ownership · Proposed
+
+ID `studio-f16-p2-current-20261229-01`, editor Root; owner Studio Integration publication reader and ToolProviders Host caller. Studio HEAD `34c61b82b0391f52883dd4a6af7d90b06a2b75b3`; tracked worktree clean. Scope: Integration `CSharpHlsAppliedRunV2Reader.cs`, `StudioTrustedPublicationAdapter.cs`, `CSharpHlsFrozenRunContext.cs`; ToolProviders `External/CSharpHlsProducerHost.LocalPublication.cs`. No shared DTO edit without reader-first agreement; no source edit without confirmed defect and independent review. Tests/smoke/restore and WinUI excluded.
+
+### F16/P2 · current expected context review · Blocked/NotRun
+
+ID `studio-f16-p2-current-20261229-01`, editor Root; Studio HEAD `34c61b82b0391f52883dd4a6af7d90b06a2b75b3`. Independent reviewer `/root/f16_current_p2` found no confirmed local defect; no source/DTO edits. Reader hashes copied raw bytes and checks six expected SHA, length bounds 2..65536, invocation/attempt/claim, request/snapshot, deadline, ledger/generation, authority and commit. Conditional caller uses `confirmed.Expected`, authorization and commit and scopes live revalidation through delivery. Generic public adapter is trust-by-caller and does not itself authenticate Host. Six SHA pins do not provide independent exact document IDs or lengths. No actual current Host receipt/lease or UI assignment is established.
+
+Host/HB must provide immutable original invocation/attempt/claim/request/snapshot/deadline, independent context and same-attempt commit receipt, live lease/custody and revalidation; Core/Host must agree independent artifact IDs/raw lengths/SHA and selected root; Deployment must supply approved Bridge DLL path/length/independent SHA, API/SDK/runtime/RID and flags; Studio UI owns ticket/session/generation assignment evidence. Resume reader-first on the agreed tuple; no WriterReady/Integrated claim.
+
+Preflight: SDK 11.0.101, net11.0, RID and bridge opt-in environment variables unset; recursive direct ProjectReference graph 8 projects/8 assets, no WinUI/UIv2 edge. From Studio root, both commands exited 0 with 0 warnings/errors; conditional bridge caller not compiled:
+
+```powershell
+dotnet build src/CircuitWeave.Studio.Integration/CircuitWeave.Studio.Integration.csproj -c Release --no-restore -p:TargetFramework=net11.0 -p:UseSharedCompilation=false -p:EnableSourceLink=false -m:1 --nologo -clp:ErrorsOnly
+dotnet build src/CircuitWeave.Studio.ToolProviders/CircuitWeave.Studio.ToolProviders.csproj -c Release --no-restore -p:TargetFramework=net11.0 -p:UseSharedCompilation=false -p:EnableSourceLink=false -m:1 --nologo -clp:ErrorsOnly
+```
+
+Tests, smoke, restore and runtime NotRun; WinUI was not read or included.
+### Studio reader refusal preservation · SourceReviewed / Proposed
+
+Studio HEAD `34c61b82b0391f52883dd4a6af7d90b06a2b75b3`. Reviewed [StudioCoreEffectMapDraftReadResult.cs](/C:/Users/Yuriy/Desktop/CircuitWeave-Studio-main/src/CircuitWeave.Studio.Integration/StudioCoreEffectMapDraftReadResult.cs). The current diff makes `RequireSemanticAdmission()` return an existing refusal unchanged, preserving MissingArtifact, InvalidOrNonCanonicalSyntax and Cancelled codes and diagnostics. A syntax candidate still yields SemanticAdmissionUnavailable with CandidateOnly false; CapabilityAvailable remains false. No test, build or restore ran. WinUI was excluded. Next open pool: FG-S01 acceptance of refusal preservation, then external versioned Core facade integration after contract approval.
