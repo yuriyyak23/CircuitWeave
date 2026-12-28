@@ -75,7 +75,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
         string imageSha = Convert.ToHexStringLower(SHA256.HashData(
             region.InitialElements.Select(value => (byte)value).ToArray()));
         if (projection.RegionId != region.Id || projection.BackingRegionId != region.BackingRegionId ||
-            projection.Effects.Length != 4 || boundary.MemoryOperations.Length != 4 ||
+            projection.Effects.Length != 4 || boundary.MemoryOperations.Count != 4 ||
             string.IsNullOrWhiteSpace(projection.SourceRegionId) ||
             projection.ImageSha256 != imageSha)
             throw new InvalidDataException("Reader mapping does not match the selected memory boundary.");

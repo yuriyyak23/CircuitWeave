@@ -3807,3 +3807,41 @@ FG-04/HB fg04-target-memory-profile-two-hop-recheck-20261229-13 · NotRun. Accep
 FG-02 scheduler optional-consumer review at Core `4fa89154dca9f78d023a32f659d4f21845808c21`: verify semanticAdmission Success/Projection adoption preserves CanonicalBirSha256, refuses missing or mismatched pins before interpreter/certificate/calendar and leaves legacy readerSuccess callers compatible. Status NotRun. No production edit.
 
 FG-03 `fg03-step-optional-admission-order-review-20261229-19` · NotRun. Verify refused or null SemanticBirAdmissionResult produces no ScheduledStepCandidate and no retirement before reader/execution/certificate/calendar. Verify accepted result preserves PC=0103, 13T, four effects, three reads, one write and immutable image. Test owner only.
+
+FG-04/HB fg04-target-memory-profile-two-hop-recheck-20261229-14 · NotRun. Target/Memory owner must provide TargetMemoryProfileV1 fields listed in handoff. Host owns custody, lease, budget and raw pins. Nearest artifact remains the local MemoryHandshakeLatencyContracts.cs model.
+
+- [NotRun] FG-03 optional admission compatibility review g03-step-optional-admission-compat-20261229-22: verify same-AttemptId accepted tuple and refusal before retirement publication; owner Core Semantic/Host.
+
+- [NotRun] FG-03 scheduler mapping boundary review g03-step-scheduler-mapping-boundary-20261229-24: owner fix for IReadOnlyList count API, then same-AttemptId admission join and bounded refusal.
+
+- `fg02-processop-mapping-blocker-recheck-20261229-24` · NotRun. Source review confirms ProcessOp canonical SHA compatibility and identifies the mapping owner blocker at Cpu8080P0StaScheduleInput.cs:78 (`IReadOnlyList` uses `.Count`, not `.Length`). Build evidence is contradictory under concurrent lock, so no BuildConfirmed status. Owner: mapping file owner, then ProcessOp/Scheduler integration. Required input: corrected mapping source and one same-attempt accepted SemanticBirAdmissionResult with matching pins.
+
+- [NotRun] FG-03 second-hop optional admission review g03-step-optional-admission-second-hop-20261229-25: verify same-AttemptId tuple and fail-closed refusal after mapping owner stabilizes; build evidence remains blocked by concurrent lock.
+
+FG-04/HB fg04-target-profile-build-evidence-recheck-20261229-15 · NotRun. Build evidence is contradictory and no build was rerun. Acceptance waits for TargetMemoryProfileV1 and Host same-attempt custody/lease/budget/raw pins.
+
+- `fg01-proof-carrying-identity-20261229-04` — NotRun. Validate one source-aware single-BIR admission fixture: CWID026 before projection, CWID022 after identity join, `CoreIdentityAdmission` carried through `StaSourceBinding.Bind` and `IdentityBoundStepMemoryContext`. Owner: Core Semantic/FG-04 with Host pins/custody and CPU/sample oracle. Run only after the concurrent Core adapter compile lock is resolved.
+
+FG-S01 current revision evidence · NotRun
+Do not infer Studio integration acceptance from Core compile reports. Current Core revision `dfbeb2e783fdfe3780fd845c8cc6a7b689e9995a` has a confirmed mapping compile blocker at `src/CircuitWeave.Frontend.Roslyn/Behavioral/Cpu8080P0StaScheduleInput.cs:78` under concurrent edits. Studio parse-only evidence remains separate. Resume only after the owner correction and a stable same-attempt tuple. No test requested in this entry.
+
+FG-04 build evidence recheck g04-build-evidence-recheck-20261229-19 · NotRun. Re-run the permitted Core Release --no-restore build at HEAD dfbeb2e783fdfe3780fd845c8cc6a7b689e9995a after the Cpu8080P0StaScheduleInput .Count correction. Do not treat earlier 0-error builds from other revisions as evidence for this HEAD.
+
+### FG-04 current build and semantic join recheck · `fg04-build-semantic-20261229-20` · Build Pass / Runtime Blocked
+
+Core HEAD `dfbeb2e783fdfe3780fd845c8cc6a7b689e9995a`. Release build `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -m:1 -p:UseSharedCompilation=false --nologo -clp:ErrorsOnly` passed with 0 warnings and 0 errors. Focused test command `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj --no-restore -p:NoWarn=1591 -p:UseSharedCompilation=false -- --fg05-06-sem-current` reached CWID025 and FG02 mutation passes, then refused the scheduler semantic join with `Effect source digest is not pinned to the source artifact.`
+
+The fixture supplied separate canonical BIR bytes/SHA, boundary mapping SHA, image SHA, raw source bytes/text/SHA and ProcessOpReaderSuccess. The refusal is in the semantic reader effect provenance check. No ScheduledStepCandidate or certificate was produced. Existing compiler warnings were absent from the production build and present in the wider test build. Restore was not run and WinUI was excluded.
+
+This confirms the current source compiles after the `.Count` correction and confirms fail-closed refusal at the source digest join. A semantic success cannot be claimed until the boundary origin SHA and raw source SHA contract is reconciled. Host custody, lease and independent CPU oracle remain unavailable. Next owner Core Semantic/FG-04 must provide the accepted source digest rule and same-attempt pins. Nearest result is rerunning this exact command after that contract, then checking separate canonical, boundary, source, image and effect-map mismatch refusals.
+
+- [NotRun] FG-03 scheduler gate review g03-step-retirement-gates-20261229-26: verify same-AttemptId accepted tuple, fail-closed refusal order, and uncontended Core build.
+
+- `fg01-proof-carrying-identity-20261229-05` — NotRun. Validate source-aware single-BIR admission with CWID026 before projection, CWID022 after join, and `CoreIdentityAdmission` carried through `StaSourceBinding.Bind` into `IdentityBoundStepMemoryContext`. Owner: Core Semantic/FG-04 with Host pins/custody and CPU/sample oracle. Core build evidence: Release `--no-restore`, 0 errors, 0 warnings.
+
+- $id · NotRun. Review the pin gate after mapping correction. Verify canonical/source/effect-map hashes remain independent and that scheduler refusal occurs before projection or execution for missing and mismatched pins. Owner: mapping owner then ProcessOp/Scheduler integration. Required input: corrected mapping source and one same-attempt accepted admission tuple.
+
+FG-04/HB fg04-target-profile-final-recheck-20261229-16 · NotRun. Current source build evidence is recorded, but TargetMemoryProfileV1 and Host custody/lease/budget/raw pins are absent. Scheduler join refusal remains evidence of missing source artifact pin.
+
+FG-04 pin-gate review g04-pin-gate-review-20261229-20 · NotRun. Recheck separate SHA pin, image, source/effect-map byte and boundary mapping refusals against Core HEAD dfbeb2e783fdfe3780fd845c8cc6a7b689e9995a. No test execution in this functional pass.
+- FG-S01 boundary reconciliation fg-s01-boundary-reconcile-20261229-02 — NotRun. Recheck Studio parse-only refusal against the first owner-approved public Core facade, preserving separate canonical, boundary and source digest domains. Owner: Core Semantic/FG-04 with Studio Integration. Required input: versioned facade, Deployment codec closure and Host same-attempt custody/pins.

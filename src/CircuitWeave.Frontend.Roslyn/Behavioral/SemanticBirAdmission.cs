@@ -65,6 +65,13 @@ public sealed partial class BoundedRoslynHardwareFrontend
             ArgumentNullException.ThrowIfNull(boundary);
             ArgumentNullException.ThrowIfNull(projection);
             ArgumentNullException.ThrowIfNull(pins);
+            static bool Hash(string value) => value.Length == 64 && value.All(c =>
+                c is >= '0' and <= '9' or >= 'a' and <= 'f');
+            if (!Hash(pins.BoundarySha256) || !Hash(pins.CanonicalBirSha256 ?? string.Empty) ||
+                !Hash(pins.ImageSha256) || !Hash(pins.SourceSha256) || !Hash(pins.EffectMapSha256) ||
+                pins.SourceText.Length == 0 || pins.MaximumSourceBytes <= 0)
+                return SemanticBirAdmissionResult.Refuse(
+                    "FG04-ADMISSION-PIN", "The semantic admission pins are malformed.");
             if (memory.Length != 65_536 || projection.ProgramCounter != programCounter)
                 return SemanticBirAdmissionResult.Refuse(
                     "FG04-ADMISSION-IMAGE", "The admitted image shape or program counter differs from the context.");

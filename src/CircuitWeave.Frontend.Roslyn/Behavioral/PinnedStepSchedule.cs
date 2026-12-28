@@ -92,7 +92,21 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 semanticAdmission.Projection.ImageSha256 != effects.ImageSha256 ||
                 semanticAdmission.Projection.ProgramCounter != effects.ProgramCounter)
                 throw new InvalidDataException("The semantic admission projection differs from the scheduled BIR projection.");
-            if (readerSuccess is not null && !readerSuccess.Equals(semanticAdmission.ReaderSuccess))
+            if (readerSuccess is not null &&
+                (readerSuccess.BoundaryIdentity != semanticAdmission.ReaderSuccess.BoundaryIdentity ||
+                 readerSuccess.CanonicalBirSha256 != semanticAdmission.ReaderSuccess.CanonicalBirSha256 ||
+                 readerSuccess.FrozenImageSha256 != semanticAdmission.ReaderSuccess.FrozenImageSha256 ||
+                 readerSuccess.Opcode != semanticAdmission.ReaderSuccess.Opcode ||
+                 readerSuccess.FetchValueId != semanticAdmission.ReaderSuccess.FetchValueId ||
+                 readerSuccess.OpcodeConstantValueId != semanticAdmission.ReaderSuccess.OpcodeConstantValueId ||
+                 readerSuccess.InputMemoryVersion != semanticAdmission.ReaderSuccess.InputMemoryVersion ||
+                 readerSuccess.OutputMemoryVersion != semanticAdmission.ReaderSuccess.OutputMemoryVersion ||
+                 readerSuccess.NextPc != semanticAdmission.ReaderSuccess.NextPc ||
+                 readerSuccess.Cycles != semanticAdmission.ReaderSuccess.Cycles ||
+                 !readerSuccess.NextMemory.SequenceEqual(semanticAdmission.ReaderSuccess.NextMemory) ||
+                 !readerSuccess.Reads.SequenceEqual(semanticAdmission.ReaderSuccess.Reads) ||
+                 readerSuccess.Write != semanticAdmission.ReaderSuccess.Write ||
+                 !readerSuccess.Effects.SequenceEqual(semanticAdmission.ReaderSuccess.Effects)))
                 throw new InvalidDataException("The supplied reader success differs from the semantic admission result.");
             readerSuccess = semanticAdmission.ReaderSuccess;
         }

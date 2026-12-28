@@ -1001,3 +1001,33 @@ does not change timing, retirement, certificate or shared schema behavior.
 The next receipt must show both omitted and supplied admission paths, with
 independent canonical and boundary mismatch refusals. Runtime and independent
 CPU qualification remain NotRun.
+
+For the next handoff, the owned oracle file is `C:\Users\Yuriy\Desktop\CircuitWeave-main\docs\roadmap\CWFunctionalGapPlan\SEM1-SEM2-independent-vectors.md`. The transfer journal is `C:\Users\Yuriy\Desktop\CircuitWeave-main\docs\roadmap\RepairPlan\handoff-core-hb.md`, and the queue is `C:\Users\Yuriy\Desktop\CircuitWeave-main\docs\TEST_TODO.md`. Current Core HEAD is `dfbeb2e783fdfe3780fd845c8cc6a7b689e9995a`.
+
+The next receipt owner must provide attempt and invocation IDs, selected source symbols and raw source pins, identity admission result, PC/A and full image SHA, boundary bytes and `BoundarySha256`, canonical BIR bytes and `CanonicalBirSha256`, raw effect-map bytes and `EffectMapSha256`, source bytes and `SourceSha256`, four ordered effects, memory versions, final PC and cycles, refusal code where applicable, compiler/toolchain pins, and Host lease, custody and revalidation. The accepted projection is source-level evidence. Runtime and independent CPU oracle remain NotRun.
+
+### FG-02 scheduler consumer recheck · `fg02-processop-scheduler-consumer-recheck-20261229-23` · SourceReviewed / Proposed / Blocked
+
+Editor Codex `/root`. Core HEAD is `dfbeb2e783fdfe3780fd845c8cc6a7b689e9995a`. Reviewed [PinnedProcessOp.cs](/C:/Users/Yuriy/Desktop/CircuitWeave-main/src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedProcessOp.cs), [PinnedStepSchedule.cs](/C:/Users/Yuriy/Desktop/CircuitWeave-main/src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedStepSchedule.cs), [SemanticBirAdmission.cs](/C:/Users/Yuriy/Desktop/CircuitWeave-main/src/CircuitWeave.Frontend.Roslyn/Behavioral/SemanticBirAdmission.cs) and [StepMemoryBirProjection.cs](/C:/Users/Yuriy/Desktop/CircuitWeave-main/src/CircuitWeave.Frontend.Roslyn/Behavioral/StepMemoryBirProjection.cs). The producer hashes the exact approved canonical BIR bytes and keeps `CanonicalBirSha256` separate from `BoundaryIdentity`. Admission independently verifies canonical, source and effect-map bytes, then the scheduler checks the canonical and source pins before semantic projection and before interpreter, certificate or calendar work. Legacy ProcessOp callers remain compatible. No confirmed producer or scheduler defect was found, so no production file changed.
+
+The next caller must provide one same-attempt accepted `SemanticBirAdmissionResult` carrying the matching Success and Projection, all canonical/source/effect-map and boundary pins, frozen image, identity context and Host custody. Missing custody, approved target/profile and independent CPU oracle keep this transfer Blocked. Runtime, mutation and independent oracle qualification remain NotRun.
+
+### FG-02 second-hop documentation review · `fg02-processop-mapping-blocker-recheck-20261229-24`
+
+Core HEAD `dfbeb2e783fdfe3780fd845c8cc6a7b689e9995a`. ProcessOp, SemanticBirAdmission and PinnedStepSchedule preserve the exact canonical/source/effect-map flow and separate CanonicalBirSha256 from BoundaryIdentity. The mapping blocker remains owned by Cpu8080P0StaScheduleInput.cs at line 78. Build evidence is contradictory because concurrent edits and lock state prevent an unambiguous current result, so BuildConfirmed is not assigned. Next input is the owner correction plus one same-attempt accepted admission tuple.
+
+### Current revision and build boundary
+
+Core revision is `dfbeb2e783fdfe3780fd845c8cc6a7b689e9995a`. Source review confirms image length, PC and SHA guards, fixed producer refusal text, bounded `OverflowException`, identity-bound context reuse and separate canonical, boundary, source, effect-map and image domains. The current handoff records a mapping compile blocker at `Cpu8080P0StaScheduleInput.cs:78`, where `MemoryOperations` is an `IReadOnlyList` but `.Length` is used. Earlier build evidence cannot be assigned to this revision, and the handoff marks the current state BuildBlocked. Runtime and independent CPU oracle remain NotRun.
+
+The local source-level vector still supports the normal STA candidate with four effects, `PC=0103` and 13 T-states. Refusal codes include `FG04-ADMISSION-IMAGE`, `FG04-ADMISSION-BYTES`, `FG04-ADMISSION-DIGEST`, `FG04-ADMISSION-PRODUCER`, `FG04-ADMISSION-IDENTITY` and `FG04-ADMISSION-REFUSED`. The next external receipt must bind one AttemptId across image, canonical BIR, boundary, source and effect-map bytes, exact lengths and lowercase SHA pins, decoded SourceText, PC/A, same-revision source bindings, identity-bound projection, Host custody/lease/budget, Deployment closure and TargetMemoryProfileV1.
+
+### Current evidence reconciliation
+
+Core HEAD is `dfbeb2e783fdfe3780fd845c8cc6a7b689e9995a`. Source review confirms the normal typed result fields, separate digest checks and refusal codes `FG04-ADMISSION-IMAGE`, `FG04-ADMISSION-BYTES`, `FG04-ADMISSION-DIGEST`, `FG04-ADMISSION-PRODUCER`, `FG04-ADMISSION-IDENTITY` and `FG04-ADMISSION-REFUSED`. The handoff contains conflicting build records across concurrent revisions and lock states, so this vector record assigns no BuildConfirmed status. Runtime and independent CPU oracle remain NotRun.
+
+The next receipt remains one accepted same-attempt admission result with canonical, boundary, source, effect-map and image bytes plus exact lowercase SHA pins, source symbols, identity result, Host custody/lease/budget, Deployment codec closure and TargetMemoryProfileV1. The source-level STA expectation remains four ordered effects, PC=0103 and 13 T-states.
+
+### FG-02 pin gate review · $id · SourceReviewed / Proposed / Blocked
+
+Core HEAD dfbeb2e783fdfe3780fd845c8cc6a7b689e9995a. Reviewed [PinnedProcessOp.cs](/C:/Users/Yuriy/Desktop/CircuitWeave-main/src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedProcessOp.cs), [SemanticBirAdmission.cs](/C:/Users/Yuriy/Desktop/CircuitWeave-main/src/CircuitWeave.Frontend.Roslyn/Behavioral/SemanticBirAdmission.cs) and [PinnedStepSchedule.cs](/C:/Users/Yuriy/Desktop/CircuitWeave-main/src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedStepSchedule.cs). The canonical, source and effect-map hashes remain separate and the scheduler pin gate precedes semantic projection and execution admission. Current build evidence is the reported selective Core Release --no-restore result with 0 errors and 0 warnings, while concurrent edits remain in the worktree, so this record does not extend that result. Next input is the mapping owner correction and one same-attempt accepted admission tuple with matching pins.
