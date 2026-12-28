@@ -57,7 +57,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             BehavioralStateTransitionEventProjector.ProjectCore(function, immediateReads is not null && staWrites is null, staWrites is not null) is not { Accepted: true } projection)
             return Refuse("A validated typed state boundary, snapshot, and complete non-state argument vector are required.");
 
-        if (memorySnapshot is { Count: > 0 } &&
+        if (memorySnapshot is not null &&
             (memorySnapshot.Count != function.MemoryTargets.Count ||
              function.MemoryTargets.Any(target => !memorySnapshot.ContainsKey(target.Id))))
             return Refuse("The memory snapshot must contain exactly the declared logical targets.");

@@ -5787,3 +5787,93 @@ Editor Codex `/root`. Core HEAD `17eb9964f97a3107f9c44ea5a0f1ed4a77e09397`; HB H
 A limited search of the two known `hb-sl-20261225` local-attempt and generated-output receipt documents found no canonical BIR, effect-map or initial image references. This does not establish absence elsewhere. No STA semantic admission call or transport was found in the reviewed resume route. No production files changed. Tests, build and restore were not run, and WinUI was excluded.
 
 Next open pool: FG-AUD-33/34. Owners: HB Host/CLI integration and Core Semantic/FG-04. Missing input: a same-attempt STA bundle and invocation that carries BIR, exact source, effect-map and initial image under a live lease.
+
+FG-AUD-33 Step review at Core HEAD `198c85197cdff866c204d2b894fb54ea04edba0e`. `PinnedStepAdmittedSchedule.cs` exposes one internal `EvaluateAdmittedStepSchedule` caller for admission and scheduling. `ScheduledStepCandidate` contains retirement and schedule. `HardwareFrontendStages.CompileAsync` consumes `HardwareFrontendResult.CandidateDesign` (`HwDesign?`) via validation. A conversion and production caller remain open. Frontend/materializer owns bounded Step stage to HwDesign conversion with refusal on unsupported memory or missing pins. Orchestration owns the CompileAsync path, Host supplies approved artifacts and authority. Next result is one accepted stage reaching HWIR validation or a bounded refusal. Build and runtime of the new caller remain unconfirmed.
+
+FG-AUD-33 materializer contract slice, Core HEAD `198c85197cdff866c204d2b894fb54ea04edba0e`. The missing contract must preserve four ordered memory effects (fetch, low read, high read, accumulator write), a 65536-byte initial image with its SHA, the resulting immutable retirement, and target timing inputs required by schedule validation. Reader approval must precede materializer admission, materializer must precede orchestration `HardwareFrontendStages.CompileAsync`, and Host custody plus artifact pins must precede both. Owners are Core Semantic/FG-04 for reader proof, frontend/materializer for BIR-to-HWIR mapping, orchestration for `HardwareRootCompilation`, and Host for authority. No shared DTO or production source changed in this turn.
+
+FG-AUD-20/21 scheduling profile gate · `fg-aud-20-21-retirement-profile-gate-20261229-31` · SourceReviewed / Proposed / Blocked
+
+Editor Codex `/root`. Core HEAD `17eb9964f97a3107f9c44ea5a0f1ed4a77e09397`. Scheduler-owned `PinnedStepSchedule.cs` now rejects a candidate when the constructed serial schedule does not retire at the required STA cycle 13, after the existing memory calendar check. The gate covers the calculated retirement boundary and preserves the existing ordered memory and dependency checks. It does not create or imply `TargetMemoryProfileV1`.
+
+Target/Memory still owns the missing approved profile with timing, ports, latency, handshake, outstanding request and reset/cancel semantics. Scheduling remains Proposed/Blocked. No tests, build or restore ran in this documentation turn, and WinUI remains excluded. No Integrated or runtime claim is made.
+
+Next open pool: FG-AUD-20/21 profile integration. Owner Target/Memory supplies the versioned profile, Scheduling consumes it at the schedule boundary, and Host/FG-04 supplies the same-attempt artifact tuple. Nearest verifiable result is a profile-backed schedule candidate with retirement 13 and a passing memory calendar.
+FG-AUD-27/33 prepared producer build evidence $id. Editor Codex /root; Core HEAD 198c85197cdff866c204d2b894fb54ea04edba0e. The prepared producer path is present in PinnedProcessOp.cs and is consumed by SemanticBirAdmission with the same boundary, memory image and canonical snapshot. Reported selective Frontend.Roslyn Release --no-restore build covers that project with 0 errors and 3075 warnings. Runtime and qualification remain NotRun. BuildConfirmed applies only to the named Frontend.Roslyn project evidence. The next dependency-ready input is a caller receipt from the admission owner showing one accepted prepared result and matching scheduler pins.
+
+FG-AUD-29/33 scheduler identity envelope gate · `fg-aud-29-33-boundary-identity-gate-20261229-32` · SourceReviewed / Proposed / Blocked
+
+Editor Codex `/root`. Core HEAD `198c85197cdff866c204d2b894fb54ea04edba0e`. In [PinnedStepSchedule.cs](/C:/Users/Yuriy/Desktop/CircuitWeave-main/src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedStepSchedule.cs), the reader result is rejected before semantic reader, interpreter, certificate and calendar when its `BoundaryIdentity` is empty, the four effects are not ordered fetch, low read, high read and accumulator write, memory versions are not `mem_v0` with final `mem_v1`, or the frozen image SHA differs from the scheduled projection. The identity hash itself remains defined by the ProcessOp reader contract.
+
+This documentation turn ran no tests, build or restore, and WinUI remains excluded. Status stays Proposed/Blocked. No runtime or Integrated result is claimed.
+
+Next open pool: FG-AUD-29/33 caller integration. Scheduling owns the caller, FG-04 owns the accepted reader result, and Target/Memory owns `TargetMemoryProfileV1`. Missing input is one same-attempt accepted result with a valid identity envelope and approved target profile.
+### FG-04/HB `fg04-admission-image-snapshot-lifetime-fix-20261229-20` · SourceReviewed / Proposed / Blocked
+
+Editor Codex `/root`. Current Core HEAD `198c85197cdff866c204d2b894fb54ea04edba0e`; HB HEAD `c603dabee94d6968bdd13f5d2a788d882c6e8bcf`. In [SemanticBirAdmission.cs](/C:/Users/Yuriy/Desktop/CircuitWeave-main/src/CircuitWeave.Frontend.Roslyn/Behavioral/SemanticBirAdmission.cs), the source admission path now validates the 65,536-byte image and copies one `imageSnapshot` before building identity context and invoking core admission. Both stages consume that same snapshot, preserving the invariant that identity, projection and digest checks observe one frozen image. This closes the confirmed lifetime race where the original `ReadOnlyMemory<byte>` backing storage could change between the two stages.
+
+The fix does not add TargetMemory timing, Host custody, lease, budget or transfer-trace evidence. Target/Memory profile remains Blocked and acceptance remains NotRun. No tests, build or restore were run. WinUI remains excluded.
+
+Next open pool: FG-04/HB Target/Memory profile admission. Required input remains an owner-approved profile that can populate the existing scheduler memory timing contract and an AttemptId-bound Host custody/source observation tuple.
+
+FG-05 FU · fg05-source-effect-id-guard-20261229-33 · SourceReviewed / NotRun
+
+Editor Core/FU. Core HEAD 198c85197cdff866c204d2b894fb54ea04edba0e. [CreateReaderAddressMapping](/C:/Users/Yuriy/Desktop/CircuitWeave-main/src/CircuitWeave.Frontend.Roslyn/Behavioral/Cpu8080P0StaScheduleInput.cs) now rejects blank or NUL-containing SourceEffectId locally. [Reader](/C:/Users/Yuriy/Desktop/CircuitWeave-main/src/CircuitWeave.Frontend.Roslyn/Behavioral/StepMemoryBirProjection.cs) already checks identity and source provenance. The diff does not establish canonical origin equality or runtime execution. No build, tests or restore in this review; WinUI excluded.
+
+Next open pool: P0-SEM1/SEM2-RETIREMENT-INTEGRATION. FG-04/Core Semantic and Scheduling own same-attempt accepted reader/scheduler handoff; Host owns custody and artifact pins, Target/Memory the approved profile. Missing input is the approved same-attempt tuple and target profile. Nearest result is source-reviewed admission to scheduling with mismatches refused before evaluation.
+
+FG-AUD-34 source snapshot review. Editor Core. HEAD 198c85197cdff866c204d2b894fb54ea04edba0e. Source length is bounded before copying. The snapshot is compared with the pin, hashed and passed to the reader. Existing image snapshot remains. Raw SHA includes BOM, strict decoding permits removal of one leading BOM. Core Release `--no-restore` passed with SDK 11.0.101, net11.0, host RID win-x64, 0 errors and 1085 warnings, with WinUI absent from the graph. Runtime mutation, BOM, normal STA and Host custody remain NotRun. Next pool FG-AUD-29/33 production caller with same-attempt pins.
+
+FG-AUD-29/33 caller gap review, Core HEAD `198c85197cdff866c204d2b894fb54ea04edba0e`. Existing Core components are `SemanticBirAdmission.AdmitStepStage`, `PinnedStepAdmittedSchedule.EvaluateAdmittedStepSchedule`, `AdmittedStepHwirMaterializer.Materialize`, and `HardwareFrontendStages.CompileAsync` consuming `HardwareFrontendResult.CandidateDesign`. No production caller currently supplies the full same-attempt tuple from Host. Missing inputs are Host custody and live lease values, approved canonical/boundary/source/effect-map/image pins, and TargetMemoryProfile/timing inputs. Core Semantic/FG-04 owns reader admission, frontend/materializer owns BIR-to-HWIR mapping, orchestration owns `HardwareRootCompilation`, and Host owns authority and custody. Status remains Proposed/Blocked. The next verifiable result is one accepted stage reaching HWIR validation through an explicit caller with bounded refusal on missing inputs.
+
+### FG-AUD-33/34 `fg-aud-33-34-host-custody-facade-review-20261229-22` · SourceReviewed / Blocked / NotRun
+
+Editor Codex `/root`. HB HEAD `c603dabee94d6968bdd13f5d2a788d882c6e8bcf`. Existing Host custody uses `ReadPreflightPredecessorBirAndLease`, `PredecessorReadLease`, `LeaseId`, `LeaseDeadlineUtcTicks`, `CaptureSha256`, `AttemptId`, `RequestSha256` and `SnapshotSha256`. `LocalCompilerHost.ImagePin` retains a path with its SHA and is already used for BIR, source snapshots, receipts and compiler outputs.
+
+No existing writer exposes a complete STA bundle containing canonical BIR, exact source, effect-map, initial image and `TargetMemoryProfileV1` under one live lease. No production change was made because adding a facade would require an unowned cross-project reader contract. The missing writer is owned by HB Host/CLI integration with Core Semantic/FG-04 as reader owner. Acceptance remains `NotRun`.
+
+The next input is one owner-approved bundle carrying `AttemptId`, request and snapshot pins, `LeaseId` and deadline, raw artifact paths and SHA pins for BIR/source/effect-map/image, plus `TargetMemoryProfileV1`. The nearest verifiable result is a fail-closed reader call that rehashes each artifact while the lease is live.
+
+Next open pool: FG-AUD-33/34.
+
+FG-AUD-30 identity ambiguity gate · `fg-aud-30-20261229-01` · SourceReviewed / NotRun
+
+Editor Codex /root. Core HEAD `198c85197cdff866c204d2b894fb54ea04edba0e`. In [CoreObjectIdentity.cs](C:\Users\Yuriy\Desktop\CircuitWeave-main\src\CircuitWeave.Frontend.Roslyn\Behavioral\CoreObjectIdentity.cs), `RequireStaIdentity` now requires exactly one Memory object, one Registers object, one accumulator storage identity and one ProgramCounter storage identity before continuing. It also requires exactly one Cpu object whose provenance names the actual CPU parameter and whose Registers provenance matches that CPU ID. Any ambiguity returns CWID026 before CWID022 and before projection. The single-root accepted path retains the existing identity IDs and alias checks.
+
+This review changed only CoreObjectIdentity.cs. Build, tests, restore and runtime qualification remain NotRun. Pair remains outside this scope. Next open pool: FG-AUD-30 build and bounded single-root acceptance/refusal verification, owned by FG-04.
+
+FG-AUD-30 build evidence · `fg-aud-30-20261229-02` · BuildConfirmed / Runtime NotRun
+
+Editor Codex /root. Core HEAD `198c85197cdff866c204d2b894fb54ea04edba0e`. The permitted Frontend.Roslyn Release build with `--no-restore` completed with 0 errors and 1085 warnings. This evidence covers compilation of the Core production slice containing the finite CPU, Registers and Memory ambiguity gate in [CoreObjectIdentity.cs](C:\Users\Yuriy\Desktop\CircuitWeave-main\src\CircuitWeave.Frontend.Roslyn\Behavioral\CoreObjectIdentity.cs). Runtime acceptance, focused ambiguity refusal and valid single-root execution remain NotRun. Pair remains blocked.
+
+Next open pool: FG-AUD-30 runtime and acceptance verification, owned by FG-04, requiring bounded single-root success and ambiguous identity refusal inputs.
+
+FG-03/29 scheduler guard review, Core HEAD `198c85197cdff866c204d2b894fb54ea04edba0e`. `PinnedStepSchedule.cs` now refuses a reader envelope unless it has boundary identity, four effects in fetch/read-low/read-high/write-accumulator order, mem_v0 inputs, mem_v1 output, and frozen image SHA matching the scheduled image. The admitted stage gate also requires `NextPc=0x0103`, 13 cycles, three reads, four projection effects and a 65536-byte next image. The final schedule gate checks the expected retirement cycle after calendar validation. Runtime qualification remains NotRun.
+
+FG-10-base scalar contract review · fg10-base-scalar-contract-20261229-34 · SourceReviewed / NotRun
+
+Editor Core/FU. Core HEAD `198c85197cdff866c204d2b894fb54ea04edba0e`. Existing `BehavioralScalarOperationRules` and `BehavioralFunctionHwirMaterializer` provide typed validation through `HwBitVectorType`, `HwOverflowMode` and `HwFaultSemantics`. The scalar caller currently supplies local timing `(0,1)`, `Wrap` and `None`, which are defaults rather than approved target semantics. No production code changed. Tests, build and restore were not run and WinUI remains excluded.
+
+Next open pool: FG-10-base target scalar contract integration. Owner Core/Target contract. Missing input is a versioned timing, overflow and fault profile for one scalar operation. Nearest result is one profile-backed scalar materialization with matching scheduler semantics.
+
+FG-11 banking review · fg11-banking-identity-order-20261229-35 · SourceReviewed / NotRun
+
+Editor Core/FU. Core HEAD `198c85197cdff866c204d2b894fb54ea04edba0e`. `TransactionMemoryVersions.Check` rejects duplicate or unknown targets and requires `TargetId == BackingRegionId` with exact version keys. `BankLayouts` derives ordinals only after validation and preserves global source effect order while tracking per-bank dependencies. No production code changed. Tests, build and restore were not run and WinUI remains excluded.
+
+Next open pool: FG-11 target banking profile integration. Owner Target/Memory with Core allocation/scheduling. Missing input is a versioned bank topology and timing profile covering physical bank count, read/write ports, latency, conflict and address transform policy. Runtime and qualification remain NotRun.
+
+FG-11 source review · fg11-banking-identity-order-20261229-35 · SourceReviewed / NotRun
+
+Core review confirms `TransactionMemoryVersions.Check` requires each target ID to equal its `BackingRegionId` and rejects duplicate or unknown target/version keys. `BankLayouts` derives bank ordinals from that validated target list and preserves global effect order while tracking per-bank dependencies. This closes the reviewed alias/order path for the current transaction subset. Physical bank topology, port count and latency remain owner inputs.
+
+FG-15 bounded snapshot refusal · `fg15-empty-memory-snapshot-20261229-01` · SourceReviewed / NotRun
+
+Editor Codex /root. Core HEAD `198c85197cdff866c204d2b894fb54ea04edba0e`. [BehavioralStateSnapshotTransitionInterpreter.cs](C:\Users\Yuriy\Desktop\CircuitWeave-main\src\CircuitWeave.Frontend.Roslyn\Behavioral\BehavioralStateSnapshotTransitionInterpreter.cs) now rejects any supplied memory snapshot whose entry count differs from the declared memory target count or omits a declared target. An empty supplied dictionary therefore refuses a boundary with memory targets. A null snapshot continues to use the boundary initial image. This closes the fallback path that could silently replace an explicitly supplied empty snapshot.
+
+Build, tests, restore and runtime qualification remain NotRun. Pair remains outside this scope. Next open pool: FG-15 bounded runtime acceptance for null, empty, incomplete and complete memory snapshots.
+
+FG-09 channel/FIFO contract review · `fg09-channel-fifo-contract-review-20261229-33` · SourceReviewed / Proposed / Blocked
+
+Editor Codex `/root`. Core source review found existing fail-closed checks for ready/valid signal identity, clock domains, channel bindings, alias cycles and global stall conflicts. No approved versioned channel or FIFO writer exists for queue depth, token ordering, payload stability under stall, reset/cancel, drain, epoch or bounded liveness. No production change was justified in owned Core files.
+
+The next owner is Core concurrent behavior and channel contract. The missing input is a versioned channel profile carrying producer/consumer identities, width, depth, ordering, blocking mode, backpressure bounds, clock/reset IDs, arbitration and pinned target/library semantics. Tests, build and restore were not run. WinUI remains excluded. Status stays Proposed/Blocked and acceptance remains NotRun.

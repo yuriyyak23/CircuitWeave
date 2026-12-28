@@ -147,7 +147,7 @@ FG-04 имеет частичный in-process Core slice для точного 
 | GAP-01 | General object identity, instances, aliasing | Пакет аудита | Частично: receiver identity внутри выбранного packed-state helper | FG-01 | [Ф01](01-identity-calls.md) | Core Semantic | Partial · BuildConfirmed |
 | GAP-02 | Межпроцедурный BIR, instance calls, ordered effects | Пакет аудита | Частично: scalar return в local и ordered helper state writes | FG-02 | [Ф01](01-identity-calls.md) | Core BIR | Partial · BuildConfirmed |
 | GAP-03 | General control flow и автоматический sequencer | Пакет аудита | Расширение по критериям фазовой задачи | FG-03 | [Ф02](02-control-memory.md) | Core CFG/FSM | Proposed |
-| GAP-04 | General arrays, memory regions, RAM, external memory | Пакет аудита | Partial: private-core admission returns an internal stage only after successful source-aware admission; `PinnedStepAdmittedSchedule.cs` compiles against the stage. Core Release `--no-restore`, SDK 11.0.101, net11.0, host RID win-x64, 0 errors/1085 warnings; external caller, runtime and qualification NotRun | FG-04 | [Ф02](02-control-memory.md) | Core Memory SSA | Partial · BuildConfirmed |
+| GAP-04 | General arrays, memory regions, RAM, external memory | Пакет аудита | Partial: source snapshot is shared by hash and reader after size check. Core Release `--no-restore`, SDK 11.0.101, net11.0, host RID win-x64, 0 errors/1085 warnings. Mutation, BOM, normal STA, Host and external caller remain NotRun | FG-04 | [Ф02](02-control-memory.md) | Core Memory SSA | Partial · BuildConfirmed |
 | GAP-05 | Multi-opcode FU и универсальный resource sharing | Пакет аудита | Расширение по критериям фазовой задачи | FG-05 | [Ф03](03-cpu-schedule.md) | Core Allocation | Proposed |
 | GAP-06 | Автоматический memory/FU scheduling | Пакет аудита | Расширение по критериям фазовой задачи | FG-06 | [Ф03](03-cpu-schedule.md) | Core Scheduling | Proposed |
 | GAP-07 | Циклический scheduling, modulo FPGA/ASIC pipelines | Пакет аудита | Расширение по критериям фазовой задачи | FG-07 | [Ф04](04-loop-banking.md) | Core Scheduling | Proposed |
@@ -169,3 +169,15 @@ FG-04 имеет частичный in-process Core slice для точного 
 | S07 | Verification | Требование Studio | Проверка семантики объектов, aliasing, memory ordering, scheduler и resource sharing | FG-S07 | [Ф00](00-capture-studio.md) | Studio Integration/UIv2 | Proposed |
 | S08 | Physical Design | Требование Studio | Измеренный PPA сравнительных вариантов, автоматизированный выбор архитектуры | FG-S08 | [Ф00](00-capture-studio.md) | Studio Integration/UIv2 | Proposed |
 
+
+FG-05 · fg05-source-effect-id-guard-20261229-33 · SourceReviewed / NotRun. Local FU adapter rejects blank/NUL SourceEffectId in addition to existing reader checks. See [phase](03-cpu-schedule.md). No runtime or integration claim.
+
+FG-AUD-30 g-aud-30-20261229-01 is SourceReviewed / NotRun on Core 198c85197cdff866c204d2b894fb54ea04edba0e. CoreObjectIdentity requires one Memory, Registers, accumulator storage, ProgramCounter storage, and one CPU tied to the actual parameter with matching Registers provenance. Ambiguity returns CWID026 before CWID022 and projection. Build, tests, restore and runtime remain NotRun. Next open pool is FG-AUD-30 build and bounded single-root verification.
+
+FG-03/29 scheduler guard review, Core HEAD `198c85197cdff866c204d2b894fb54ea04edba0e`. `PinnedStepSchedule.cs` now refuses a reader envelope unless it has boundary identity, four effects in fetch/read-low/read-high/write-accumulator order, mem_v0 inputs, mem_v1 output, and frozen image SHA matching the scheduled image. The admitted stage gate also requires `NextPc=0x0103`, 13 cycles, three reads, four projection effects and a 65536-byte next image. The final schedule gate checks the expected retirement cycle after calendar validation. Runtime qualification remains NotRun.
+
+FG-10-base · fg10-base-scalar-contract-20261229-34 · SourceReviewed / NotRun. Existing typed scalar contract and fail-closed validation were confirmed. Local defaults `(0,1)`, `Wrap`, `None` remain unapproved target inputs. Owner: Core/Target contract. Required input: versioned timing, overflow and fault profile.
+
+FG-11 · fg11-banking-identity-order-20261229-35 · SourceReviewed / NotRun. Transaction banking review confirms canonical target/backing identity, unique target/version keys and global effect order before bank layout. Owner input remains versioned bank topology, ports and timing.
+
+FG-15 g15-empty-memory-snapshot-20261229-01 is SourceReviewed / NotRun on Core 198c85197cdff866c204d2b894fb54ea04edba0e. Supplied empty or incomplete memory snapshots refuse when memory targets are declared. Null snapshot may use the boundary initial image. Acceptance for null, empty, incomplete and complete snapshots remains NotRun.

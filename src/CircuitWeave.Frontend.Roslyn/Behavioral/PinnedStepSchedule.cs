@@ -112,6 +112,22 @@ public sealed partial class BoundedRoslynHardwareFrontend
         }
         if (readerSuccess is null || string.IsNullOrEmpty(readerSuccess.CanonicalBirSha256))
             throw new InvalidDataException("An approved canonical BIR digest is required before scheduling.");
+        if (string.IsNullOrEmpty(readerSuccess.BoundaryIdentity) ||
+            readerSuccess.Effects.Length != 4 ||
+            readerSuccess.Effects[0].Kind != "fetch" ||
+            readerSuccess.Effects[1].Kind != "read-low" ||
+            readerSuccess.Effects[2].Kind != "read-high" ||
+            readerSuccess.Effects[3].Kind != "write-accumulator" ||
+            readerSuccess.Effects[0].InputVersion != "mem_v0" ||
+            readerSuccess.Effects[1].InputVersion != "mem_v0" ||
+            readerSuccess.Effects[2].InputVersion != "mem_v0" ||
+            readerSuccess.Effects[3].InputVersion != "mem_v0" ||
+            readerSuccess.Effects[3].OutputVersion != "mem_v1" ||
+            readerSuccess.Effects[0].OutputVersion is not null ||
+            readerSuccess.Effects[1].OutputVersion is not null ||
+            readerSuccess.Effects[2].OutputVersion is not null ||
+            !string.Equals(readerSuccess.FrozenImageSha256, effects.ImageSha256, StringComparison.Ordinal))
+            throw new InvalidDataException("The ProcessOp boundary identity envelope differs from the scheduled BIR boundary.");
         if (string.IsNullOrEmpty(semanticPins.CanonicalBirSha256) ||
             !string.Equals(readerSuccess.CanonicalBirSha256, semanticPins.CanonicalBirSha256, StringComparison.Ordinal))
             throw new InvalidDataException("The ProcessOp canonical BIR digest differs from the pinned canonical BIR digest.");
@@ -156,7 +172,12 @@ public sealed partial class BoundedRoslynHardwareFrontend
         if (expectedAttemptId == Guid.Empty || stage.AttemptId != expectedAttemptId ||
             stage.ProgramCounter != expectedProgramCounter || stage.Accumulator != expectedAccumulator ||
             string.IsNullOrEmpty(expectedImageSha256) ||
-            !string.Equals(stage.ImageSha256, expectedImageSha256, StringComparison.Ordinal))
+            !string.Equals(stage.ImageSha256, expectedImageSha256, StringComparison.Ordinal) ||
+            stage.Retirement.NextPc != 0x0103 ||
+            stage.Retirement.Cycles != StepStaScheduleV1.ExpectedRetirementCycle ||
+            stage.Retirement.Reads.Length != 3 ||
+            stage.Projection.Effects.Length != 4 ||
+            stage.Retirement.NextMemory.Length != 65_536)
             throw new InvalidDataException("The admitted stage differs from the expected attempt inputs.");
         return CreateScheduledStep(stage.AttemptId, stage.ProgramCounter, stage.Accumulator,
             stage.Boundary, stage.Mapping, stage.Retirement, stage.StepExactSymbol, stage.StepSymbolDigest,
@@ -194,6 +215,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
             issueIntervalCycles, maximumWaitCycles, checked(memoryTiming.ReadLatencyCycles + 1));
         if (!calendarCheck.Feasible)
             throw new InvalidDataException(calendarCheck.Refusal ?? "The serial memory calendar was refused.");
+        if (schedule.RetirementCycle != StepStaScheduleV1.ExpectedRetirementCycle)
+            throw new InvalidDataException("The supplied timing profile cannot guarantee the STA retirement boundary.");
         token.ThrowIfCancellationRequested();
         return new(attemptId, retirement, schedule);
     }

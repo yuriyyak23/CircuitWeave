@@ -34,3 +34,7 @@
 - **Проверки:** сценарии будущей приёмки записать в `docs/TEST_TODO.md` со статусом NotRun. В этом плановом проходе tests, builds и runtime не выполнялись.
 
 
+
+FG-11 source review · fg11-banking-identity-order-20261229-35 · SourceReviewed / NotRun
+
+Core review confirms `TransactionMemoryVersions.Check` requires each target ID to equal its `BackingRegionId` and rejects duplicate or unknown target/version keys. `BankLayouts` derives bank ordinals from that validated target list and preserves global effect order while tracking per-bank dependencies. This closes the reviewed alias/order path for the current transaction subset. Physical bank topology, port count and latency remain owner inputs.

@@ -2962,6 +2962,8 @@ ID `studio-f27-st03-a3-root-source-rtl-20261227-01`, Studio HEAD `76ffca4459ac41
 <a id="cw-functional-gap-acceptance"></a>
 ## CWFunctionalGapPlan · очередь функциональной приёмки
 
+FG-AUD-34 source snapshot mutation · NotRun. Core Semantic owner. Mutate caller source and pin backing buffers between admission and reader, including raw UTF-8 BOM, malformed UTF-8 and stale digest. Verify accepted hash and decoded text refer to the same snapshot or bounded refusal occurs. Preserve normal STA image snapshot and check unchanged retirement. Build evidence at Core HEAD 198c85197cdff866c204d2b894fb54ea04edba0e is Release `--no-restore`, SDK 11.0.101, 0 errors/1085 warnings.
+
 Постановка на Core `64eca38a`, Studio `76ffca44`, HB `9b71dd85` с локальными изменениями, перечисленными в [плане](roadmap/CWFunctionalGapPlan/README.md). Для исполнения сохранить исходный symbol, attempt, source/request/snapshot, точные input/output pins, профиль, target и diff. В объём строки входят перечисленные здесь сценарии и все положительные, граничные и отказные случаи приёмки одноимённой задачи в [матрице со ссылками на фазы](roadmap/CWFunctionalGapPlan/matrix.md). Их начальный статус — NotRun.
 
 | Запрос | Исполнитель и вход | Ожидаемое наблюдение либо отказ | Статус |
@@ -3877,3 +3879,5 @@ FG-04 admission budget review g04-admission-budget-review-20261229-21 · NotRun
 - FG-04/HB fg04-target-memory-host-artifact-recheck-20261229-19 — NotRun. Recheck TargetMemoryProfileV1 and AttemptId-bound Host custody/source observation inputs. Owner: Target/Memory and Host/Deployment with Core Semantic/FG-04.
 
 FG-04 canonical size contract review g04-canonical-size-contract-20261229-22 · NotRun. Recheck canonical BIR nonempty and SHA admission at Core HEAD 17eb9964f97a3107f9c44ea5a0f1ed4a77e09397. Any byte limit requires schema-owner approval.
+
+- g15-empty-memory-snapshot-20261229-01 — NotRun. Verify null snapshot initial-image fallback, empty snapshot refusal, incomplete snapshot refusal and complete snapshot acceptance in bounded runtime. Owner FG-15/Core runtime.

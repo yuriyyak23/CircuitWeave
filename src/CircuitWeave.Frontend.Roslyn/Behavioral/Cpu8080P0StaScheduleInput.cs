@@ -95,7 +95,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 BehavioralMemoryWriteOperation write => write.ValueId,
                 _ => throw new InvalidDataException("Reader mapping contains an unsupported memory operation.")
             };
-            if (effect.OperationId != aliases[i] || effect.BlockId != boundary.Body.EntryBlock ||
+            if (string.IsNullOrWhiteSpace(effect.SourceEffectId) || effect.SourceEffectId.Contains('\0') ||
+                effect.OperationId != aliases[i] || effect.BlockId != boundary.Body.EntryBlock ||
                 effect.EffectOrder != birEffect.Order || effect.IndexValueId != birEffect.IndexValueId ||
                 effect.DataValueId != expectedData ||
                 effect.InputVersion != "mem_v0" ||

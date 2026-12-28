@@ -1063,3 +1063,7 @@ Core HEAD 17eb9964f97a3107f9c44ea5a0f1ed4a77e09397. ProcessOp initializes Succes
 ### Identity admission result exposure · 2026-12-29 · SourceReviewed / Runtime NotRun
 
 At Core HEAD `17eb9964f97a3107f9c44ea5a0f1ed4a77e09397`, the current local diff adds nullable `SemanticBirAdmissionResult.Identity` of type `CoreIdentityAdmission`. The identity-bound admission overload copies `context.Identity` into the result only when semantic admission succeeds, and returns null identity on refusal. Source-level identity facts remain the bounded object/storage analysis, alias proofs, CPU/registers/memory IDs, accumulator and PC storage IDs, and source span. This exposes the identity proof already built before digest admission. It does not establish a runtime-accepted STA vector. Existing PC=0100/FFFF candidates, image hashes and prior reported build are unchanged; runtime execution and independent CPU/sample approval remain `NotRun`.
+
+### FG-AUD-27/33 prepared producer build evidence · $id · SourceReviewed / BuildConfirmed / Proposed
+
+Core HEAD 198c85197cdff866c204d2b894fb54ea04edba0e. The prepared boundary path in PinnedProcessOp.cs is connected from SemanticBirAdmission with a shared canonical snapshot and memory image. The reported Frontend.Roslyn Release --no-restore build completed with 0 errors and 3075 warnings. This BuildConfirmed status covers the named project only. Runtime, mutation and qualification remain NotRun. Next input is the accepted prepared result and matching scheduler pins.

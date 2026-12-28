@@ -52,3 +52,9 @@ QualificationTrustPlan PQ-02 определяет независимые рол�
 
 
 
+
+FG-15 bounded snapshot refusal · `fg15-empty-memory-snapshot-20261229-01` · SourceReviewed / NotRun
+
+Editor Codex /root. Core HEAD `198c85197cdff866c204d2b894fb54ea04edba0e`. [BehavioralStateSnapshotTransitionInterpreter.cs](C:\Users\Yuriy\Desktop\CircuitWeave-main\src\CircuitWeave.Frontend.Roslyn\Behavioral\BehavioralStateSnapshotTransitionInterpreter.cs) now rejects any supplied memory snapshot whose entry count differs from the declared memory target count or omits a declared target. An empty supplied dictionary therefore refuses a boundary with memory targets. A null snapshot continues to use the boundary initial image. This closes the fallback path that could silently replace an explicitly supplied empty snapshot.
+
+Build, tests, restore and runtime qualification remain NotRun. Pair remains outside this scope. Next open pool: FG-15 bounded runtime acceptance for null, empty, incomplete and complete memory snapshots.

@@ -23,3 +23,7 @@
 - **Проверки:** сценарий приёмки добавить в `docs/TEST_TODO.md` со статусом NotRun. В этом плановом проходе сборки и runtime не выполнялись.
 
 
+
+FG-10-base contract review · fg10-base-scalar-contract-20261229-34 · SourceReviewed / NotRun
+
+Core already provides a typed local contract through `BehavioralFunctionHwirMaterializationOptions`, `HwBitVectorType`, `HwOverflowMode` and `HwFaultSemantics`. `BehavioralScalarOperationRules` rejects unsupported effects, faults, operand counts and type signatures before materialization. The current scalar caller supplies timing `(0,1)`, `Wrap` overflow and `None` faults locally. Those values are implementation defaults and do not establish an owner-approved target profile. Required owner input remains versioned scalar timing, overflow and fault semantics for the selected operation. Runtime and qualification remain NotRun.

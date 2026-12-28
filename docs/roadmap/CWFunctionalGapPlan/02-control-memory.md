@@ -1,5 +1,7 @@
 # P0 · Управление Cpu.Step и память процессора
 
+FG-AUD-34, Core HEAD 198c85197cdff866c204d2b894fb54ea04edba0e. Source length is bounded before copying. The snapshot is compared with the pin, hashed and passed to the reader. Raw SHA includes BOM, strict decoding permits removal of one leading BOM. Existing image snapshot is retained. Core Release `--no-restore` passed with SDK 11.0.101, net11.0, host RID win-x64, 0 errors and 1085 warnings. WinUI is absent from the graph. Runtime mutation, BOM, normal STA and Host custody remain NotRun.
+
 **Пакет:** FG-03 / GAP-03 и FG-04 / GAP-04. **Статус:** FG-04 имеет локальные срезы Core `ReadImmediate` и `Ops.STA` в BIR; BuildConfirmed только для Core Roslyn Release --no-restore, SDK 11.0.101, net11.0, 0 ошибок и 1024 предупреждения. Runtime и qualification NotRun.  
 **Источник:** `docs/roadmap/CW_FunctionalGAP.md`, аудит Core `64eca38a541f6b1f2e9ea0c30eacc3da583309a4`; проверено по этому Core HEAD на 2026-12-27. GAP ID относятся к аудиту, не к RepairPlan.
 

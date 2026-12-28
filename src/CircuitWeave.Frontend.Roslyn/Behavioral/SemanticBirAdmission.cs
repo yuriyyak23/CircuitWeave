@@ -102,10 +102,13 @@ public sealed partial class BoundedRoslynHardwareFrontend
         try
         {
             token.ThrowIfCancellationRequested();
+            if (memory.Length != 65_536)
+                return SemanticBirAdmissionResult.Refuse("FG04-ADMISSION-IMAGE", "The admitted image shape is invalid.");
+            byte[] imageSnapshot = memory.ToArray();
             IdentityBoundStepMemoryContext context = BuildIdentityBoundStepMemoryContext(
-                stepSource, processOpSource, staSource, programCounter, memory, token);
+                stepSource, processOpSource, staSource, programCounter, imageSnapshot, token);
             SemanticBirAdmissionResult result = AdmitSemanticBir(processOpSource, staSource, programCounter, accumulator,
-                memory, canonicalBirBytes, sourceBytes, effectMapBytes, context.Boundary,
+                imageSnapshot, canonicalBirBytes, sourceBytes, effectMapBytes, context.Boundary,
                 context.Projection, pins, token);
             return result with { Identity = result.Accepted ? context.Identity : null };
         }
@@ -176,12 +179,15 @@ public sealed partial class BoundedRoslynHardwareFrontend
             if (canonicalBirBytes.Length > 16 * 1024 * 1024)
                 return SemanticBirAdmissionResult.Refuse("FG04-ADMISSION-BYTES", "The canonical boundary exceeds the codec limit.");
             byte[] canonicalSnapshot = canonicalBirBytes.ToArray();
+            byte[] sourceSnapshot = sourceBytes.ToArray();
             byte[] effectMapSnapshot = effectMapBytes.ToArray();
+            if (!sourceSnapshot.AsSpan().SequenceEqual(pins.SourceBytes.Span))
+                return SemanticBirAdmissionResult.Refuse("FG04-ADMISSION-BYTES", "Approved artifact bytes do not match the reader pins.");
             if (!effectMapSnapshot.AsSpan().SequenceEqual(pins.EffectMapBytes.Span))
                 return SemanticBirAdmissionResult.Refuse("FG04-ADMISSION-BYTES", "Effect map bytes differ from the reader pins.");
-            pins = pins with { EffectMapBytes = effectMapSnapshot };
+            pins = pins with { SourceBytes = sourceSnapshot, EffectMapBytes = effectMapSnapshot };
             string canonicalSha = Convert.ToHexStringLower(SHA256.HashData(canonicalSnapshot));
-            string sourceSha = Convert.ToHexStringLower(SHA256.HashData(sourceBytes.Span));
+            string sourceSha = Convert.ToHexStringLower(SHA256.HashData(sourceSnapshot));
             string effectMapSha = Convert.ToHexStringLower(SHA256.HashData(effectMapSnapshot));
             if (!string.Equals(canonicalSha, pins.CanonicalBirSha256, StringComparison.Ordinal) ||
                 !string.Equals(sourceSha, pins.SourceSha256, StringComparison.Ordinal) ||

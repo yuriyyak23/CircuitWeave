@@ -34,3 +34,9 @@
 - **Qualification/блокеры:** Standard/ExtendedLocal допускает локальный bounded feature. StrictIndependent требует применимых G1–G5, независимых expected pins, original-attempt correlation, signed receipts и scoped verdict. Protected/remote и physical CDC evidence принадлежат внешним owners; COST требует paired pinned cohort. Текущие automatic lowering, CDC output и Studio reader Blocked/NotRun.
 - **Ближайший результат:** single-domain FIFO lowering плюс Studio read-only projection versioned descriptor. Future acceptance scenarios — `docs/TEST_TODO.md`, NotRun. В этом проходе тесты, builds и runtime не выполнялись.
 
+
+FG-09 source review addendum · `fg09-channel-fifo-contract-review-20261229-33` · SourceReviewed / Proposed / Blocked
+
+Core review covered `FixedPipelineElastic`, `FixedPipelineValidator`, `SequentialIntentPreflight` and channel node validation. Existing code checks structural ready/valid bindings, clock-domain identity, alias cycles, explicit channel bindings and global stall compatibility. No Core writer exposes a versioned FIFO/channel profile that binds depth, token ordering, payload hold, backpressure, reset/cancel, drain, epoch or bounded liveness to stable artifact pins. Automatic lowering and CDC therefore remain blocked. Acceptance remains NotRun.
+
+Next open pool: FG-09 channel contract owner. Missing input is a versioned channel profile with producer/consumer IDs, width, depth, ordering, blocking mode, ready/valid stall bounds, reset/cancel and drain semantics, clock domains, arbitration and target/library pins.

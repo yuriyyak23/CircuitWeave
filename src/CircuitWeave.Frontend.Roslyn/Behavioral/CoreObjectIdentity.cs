@@ -137,10 +137,16 @@ internal static class CoreObjectIdentityAnalyzer
         if (facts.Refusals.FirstOrDefault() is { } refusal)
             throw new InvalidDataException($"{refusal.Code} at {refusal.SpanStart}+{refusal.SpanLength}: {refusal.Reason}");
 
-        var memory = facts.Objects.SingleOrDefault(item => item.Kind == CoreObjectKind.Memory);
-        var receiver = facts.Objects.SingleOrDefault(item => item.Kind == CoreObjectKind.Registers);
-        var a = facts.Storage.SingleOrDefault(item => item.FieldPath == accumulator.Field.Name);
-        var counter = facts.Storage.SingleOrDefault(item => item.FieldPath == pc.Field.Name);
+        var memories = facts.Objects.Where(item => item.Kind == CoreObjectKind.Memory).ToArray();
+        var receivers = facts.Objects.Where(item => item.Kind == CoreObjectKind.Registers).ToArray();
+        var accumulators = facts.Storage.Where(item => item.FieldPath == accumulator.Field.Name).ToArray();
+        var counters = facts.Storage.Where(item => item.FieldPath == pc.Field.Name).ToArray();
+        if (memories.Length != 1 || receivers.Length != 1 || accumulators.Length != 1 || counters.Length != 1)
+            throw new InvalidDataException($"CWID026 at {pc.Syntax.Span}: unresolved single-root identity join.");
+        var memory = memories[0];
+        var receiver = receivers[0];
+        var a = accumulators[0];
+        var counter = counters[0];
         RequireSingleRootIdentityJoin(facts, memory, receiver, a, counter, accumulator, pc, readMemory, writeMemory);
         var cpus = facts.Objects.Where(item => item.Kind == CoreObjectKind.Cpu &&
             item.Provenance == $"parameter:{method.Parameters[1].Ordinal}:{method.Parameters[1].Name}" &&
