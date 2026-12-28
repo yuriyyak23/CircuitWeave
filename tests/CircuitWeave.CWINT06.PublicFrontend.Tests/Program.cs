@@ -18,6 +18,12 @@ if (args is ["--fg02-processop-canonical-sha"])
     return;
 }
 
+if (args is ["--fg01-public-multiroot-refusal"])
+{
+    Fg01MultiRootRefusalChecks.Run();
+    return;
+}
+
 if (args is ["--sem2-historical"])
 {
     HistoricalRamBirChecks.Run();

@@ -43,22 +43,27 @@ public sealed partial class BoundedRoslynHardwareFrontend
     {
         internal StepMemorySourceSemanticProof(IdentityBoundStepMemoryContext context,
             ProcessOpCallEdgeEvidence callEvidence, Compilation compilation,
-            ImmutableArray<StepMemoryBirEffect> effects)
+            BehavioralFunctionBoundary boundary, StepMemoryBirProjection projection)
         {
             Context = context;
             CallEvidence = callEvidence;
             Compilation = compilation;
-            Effects = effects;
+            Boundary = boundary;
+            Projection = projection;
+            Effects = projection.Effects;
         }
 
         internal IdentityBoundStepMemoryContext Context { get; }
         internal ProcessOpCallEdgeEvidence CallEvidence { get; }
         internal Compilation Compilation { get; }
+        internal BehavioralFunctionBoundary Boundary { get; }
+        internal StepMemoryBirProjection Projection { get; }
         internal ImmutableArray<StepMemoryBirEffect> Effects { get; }
 
-        internal bool Matches(IdentityBoundStepMemoryContext context, StepMemoryBirProjection projection) =>
+        internal bool Matches(IdentityBoundStepMemoryContext context, BehavioralFunctionBoundary boundary, StepMemoryBirProjection projection) =>
             ReferenceEquals(Context, context) && ReferenceEquals(CallEvidence, context.CallEvidence) &&
             ReferenceEquals(Compilation, context.ImmediateEvidence.Compilation) &&
+            ReferenceEquals(Boundary, boundary) && ReferenceEquals(Projection, projection) &&
             !Effects.IsDefault && Effects.SequenceEqual(projection.Effects);
     }
     /// <summary>Inspect the memory BIR of the normal, non-interrupting Step path for opcode 0x32.</summary>
@@ -397,7 +402,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 return StepMemorySemanticReaderResult.Refuse("FG04-SSA", "Address SSA mapping does not match the effects.");
             if (sources is null || !StepMemorySourceSyntaxPins.Matches(sources, projection.Effects, token))
                 return StepMemorySemanticReaderResult.Refuse("FG04-SOURCE-PROVENANCE", "Source path and unique syntax provenance are required.");
-            if (context is null || sourceProof is null || !sourceProof.Matches(context, projection))
+            if (context is null || sourceProof is null || !sourceProof.Matches(context, boundary, projection))
                 return StepMemorySemanticReaderResult.Refuse("FG04-SOURCE-SEMANTICS", "A same-compilation semantic source proof is required.");
             return new StepMemorySemanticReaderResult(true, null, null, projection);
         }
@@ -486,7 +491,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
             ordinal++;
         }
         var sourceProof = new StepMemorySourceSemanticProof(context, context.CallEvidence,
-            context.ImmediateEvidence.Compilation, projection.Effects);
+            context.ImmediateEvidence.Compilation, boundary, projection);
         return ReadSemanticStepMemoryWithProof(success, boundary, projection, pins, context, sourceProof, token);
     }
 

@@ -361,3 +361,18 @@ FG-03 pinned normal STA retirement postcondition review · Core HEAD `bfdeb4c110
 
 `PinnedStep.cs` checks interpreter output before publishing `StepRetirement`: wrapping `PC+3`, 13 T-states, reads at PC/PC+1/PC+2 matching the copied input image (opcode must be `0x32`), little-endian target from operand reads, and one write of the caller accumulator. It scans the full next image and requires all bytes unchanged except the target byte. It also checks four ordered effect IDs and `mem_v0` inputs with `mem_v1` output on the write. This is a source-level postcondition on interpreter output; independent BIR semantic admission and runtime verification remain NotRun.
 
+
+FG-03 stage canonical join review · Core HEAD `31eb4ed112b3aa4ff78320e9871795b5d60ef5b6` · SourceReviewed / Proposed / Blocked
+
+The current `PinnedStepSchedule.cs` stage consumer hashes `MemoryBoundaryCheckpointCodec.Encode(stage.Boundary, token)` and compares it with `stage.CanonicalBirSha256` before `CreateScheduledStep`. The reviewed `SemanticBirAdmission` path first hashes the exact canonical snapshot against `pins.CanonicalBirSha256`, decodes it, then requires byte-for-byte equality with `Encode(boundary)` before issuing the stage. Under this current admission contract, the scheduler comparison uses the same canonical bytes and does not reject a different accepted canonical serialization. Cancellation is passed into both codec calls and propagates before candidate return. Admission and identity failures remain bounded `InvalidDataException` refusals before scheduling.
+
+This is source review only. No tests, build or restore ran. Target profile provenance, Host custody and runtime remain NotRun. Proposed/Blocked is retained.
+
+Next open pool: FG-03 target timing integration. Target/Memory must provide an approved versioned profile with descriptor identity and raw SHA/provenance, memory width/range, clock/reset and sampling edge, ready/valid semantics, read and write latency, port/outstanding limits, issue interval, stall and payload stability bounds, write receipt, reset/cancel, drain/flush, epoch and race rules, and backend visibility. Scheduling can then join those pins to this same admitted stage and calendar.
+FG-03 Turn 2 review · `fg03-prepared-admission-overload-review-20261229-35` · SourceReviewed / Proposed / Blocked
+
+Core HEAD `31eb4ed112b3aa4ff78320e9871795b5d60ef5b6`. `PinnedStepAdmittedSchedule.cs` adds an overload that calls the prepared `AdmitStepStage(attemptId, sources, PC, A, image, out stage, token)`, snapshots one 65536-byte image, hashes it, then passes that stage and the same expected attempt inputs to the stage scheduler consumer. It requires explicit memory and FU profile objects and refuses missing/refused stages. The overload does not receive Host custody or lease inputs and does not establish target profile provenance. The existing artifact-bytes overload remains present and unchanged by this addition. `rg` found only the two declarations in the source tree, so neither overload has a production caller and штатная production reachability is unproven.
+
+This review ran no tests, build or restore. Proposed/Blocked, runtime and acceptance NotRun remain.
+
+Next Turn 1 pool: connect the prepared overload to an existing production Core caller after identifying an owner-approved caller input carrying AttemptId, PC/A/image, compiler-derived source context, memory/FU timing and target profile pins. Host custody/lease and Target/Memory profile are still missing inputs. First inspect `HardwareFrontendStages.CompileAsync` and its `HardwareFrontendResult` producer, then determine whether an additive caller can pass the same stage without a second frontend or interpreter evaluation.

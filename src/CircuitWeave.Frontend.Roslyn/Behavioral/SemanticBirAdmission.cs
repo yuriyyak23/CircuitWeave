@@ -45,6 +45,45 @@ public sealed partial class BoundedRoslynHardwareFrontend
             CanonicalBirSha256 = canonicalSha; SourceSha256 = sourceSha;
             StepExactSymbol = stepExactSymbol; StepSymbolDigest = stepSymbolDigest; StepSourceDigest = stepSourceDigest;
         }
+        internal static SemanticBirAdmissionResult IssuePrepared(BoundedRoslynHardwareFrontend frontend, Guid attemptId,
+            HardwareBindingSource stepSource, HardwareBindingSource processOpSource, HardwareBindingSource staSource,
+            ushort programCounter, byte accumulator, ReadOnlyMemory<byte> memory,
+            out AdmittedStepStage? stage, CancellationToken token)
+        {
+            stage = null;
+            if (attemptId == Guid.Empty)
+                return SemanticBirAdmissionResult.Refuse("FG04-ADMISSION-ATTEMPT", "The attempt identity is empty.");
+            try
+            {
+                token.ThrowIfCancellationRequested();
+                if (memory.Length != 65_536)
+                    return SemanticBirAdmissionResult.Refuse("FG04-ADMISSION-IMAGE", "The admitted image shape is invalid.");
+                byte[] image = memory.ToArray();
+                var context = frontend.BuildIdentityBoundStepMemoryContext(stepSource, processOpSource, staSource, programCounter, image, token);
+                var source = context.SourceFiles.Single(file => file.Path == stepSource.Path.Replace('\\', '/'));
+                if (!string.Equals(source.Sha256, context.StepRawSourceSha256, StringComparison.Ordinal))
+                    return SemanticBirAdmissionResult.Refuse("FG04-ADMISSION-STEP-SOURCE", "Step captured source digest differs from the raw source pin.");
+                byte[] sourceBytes = source.Bytes.ToArray();
+                string text = PinnedRoslynCandidateInputs.DecodeUtf8Source(sourceBytes);
+                var artifacts = ExportPreparedStepArtifacts(context, token);
+                var mapping = MapSharedAddress(context.Boundary, token);
+                var pins = new StepMemorySemanticReaderPins(mapping.BirSha256, context.Projection.ImageSha256,
+                    Convert.ToHexStringLower(SHA256.HashData(artifacts.EffectMap)), source.Sha256, text,
+                    artifacts.EffectMap, Math.Max(65_536, sourceBytes.Length), sourceBytes,
+                    Convert.ToHexStringLower(SHA256.HashData(artifacts.Bir)));
+                var result = frontend.AdmitSemanticBirCore(processOpSource, staSource, programCounter, accumulator, image,
+                    artifacts.Bir, sourceBytes, artifacts.EffectMap, context.Boundary, context.Projection, pins,
+                    out var accepted, token, context);
+                if (accepted is not null)
+                    stage = new AdmittedStepStage(attemptId, programCounter, accumulator, context.Identity,
+                        accepted.Boundary, accepted.Projection, accepted.Mapping, accepted.Retirement,
+                        accepted.CanonicalSha, accepted.SourceSha, context.StepExactSymbol, context.StepSymbolDigest, context.StepSourceDigest);
+                return result with { Identity = stage is null ? null : context.Identity };
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception exception) when (exception is InvalidDataException or ArgumentException or InvalidOperationException or OverflowException or KeyNotFoundException)
+            { return SemanticBirAdmissionResult.Refuse("FG04-ADMISSION-IDENTITY", "The identity-bound Step memory context was refused."); }
+        }
         internal static SemanticBirAdmissionResult Issue(BoundedRoslynHardwareFrontend frontend, Guid attemptId, HardwareBindingSource stepSource,
         HardwareBindingSource processOpSource, HardwareBindingSource staSource, ushort programCounter,
         byte accumulator, ReadOnlyMemory<byte> memory, ReadOnlyMemory<byte> canonicalBirBytes,
@@ -54,6 +93,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
         stage = null;
         if (attemptId == Guid.Empty)
             return SemanticBirAdmissionResult.Refuse("FG04-ADMISSION-ATTEMPT", "The attempt identity is empty.");
+        if (pins is null)
+            return SemanticBirAdmissionResult.Refuse("FG04-PIN", "Artifact or source pins are invalid.");
         try
         {
             if (memory.Length != 65_536)
@@ -85,6 +126,12 @@ public sealed partial class BoundedRoslynHardwareFrontend
         out AdmittedStepStage? stage, CancellationToken token = default)
         => AdmittedStepStage.Issue(this, attemptId, stepSource, processOpSource, staSource, programCounter,
             accumulator, memory, canonicalBirBytes, sourceBytes, effectMapBytes, pins, out stage, token);
+
+    internal SemanticBirAdmissionResult AdmitStepStage(Guid attemptId, HardwareBindingSource stepSource,
+        HardwareBindingSource processOpSource, HardwareBindingSource staSource, ushort programCounter,
+        byte accumulator, ReadOnlyMemory<byte> memory, out AdmittedStepStage? stage, CancellationToken token = default)
+        => AdmittedStepStage.IssuePrepared(this, attemptId, stepSource, processOpSource, staSource,
+            programCounter, accumulator, memory, out stage, token);
 
     private sealed record AcceptedCore(BehavioralFunctionBoundary Boundary, StepMemoryBirProjection Projection,
         Cpu8080P0SharedAddressMapping Mapping, StepRetirement Retirement, string CanonicalSha, string SourceSha);
@@ -148,6 +195,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
         try
         {
             token.ThrowIfCancellationRequested();
+            if (context is not null &&
+                (!ReferenceEquals(boundary, context.Boundary) || !ReferenceEquals(projection, context.Projection)))
+                return SemanticBirAdmissionResult.Refuse("FG04-ADMISSION-CONTEXT", "The boundary or projection does not belong to the captured context.");
             ArgumentNullException.ThrowIfNull(processOpSource);
             ArgumentNullException.ThrowIfNull(staSource);
             ArgumentNullException.ThrowIfNull(boundary);

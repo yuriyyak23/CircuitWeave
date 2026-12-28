@@ -6127,3 +6127,11 @@ Final Release no-restore build passed with 9 warnings/0 errors. Smoke exited 0 w
 Core HEAD `b3739b19bc453a82133cdbebeacc561b18ccd963`; current `StepMemoryBirProjection.cs` SHA-256 `516E93C3DD819C07CC6B98E390990327D23DAC01B87732518C92A42B71459DFF`, `SemanticBirAdmission.cs` `CC75D82BAA7F0C36350B9B3433B7EF4F2078236ADCFC5A1E1BBDE88EA0E121FA`, mutation fixture `Fg02BoundaryMutationChecks.cs` `BE4059B3ED9D05CD1410297747FC10A6D2C75391D8082D98F973474D13E960EA`.
 
 After the owner source correction, Release no-restore build passed with 71 warnings/0 errors; focused `--fg02-processop-canonical-sha` passed all added mutation assertions at current HEAD. Fetch-address and opcode-comparison mutations are executor/projector checks only because the shared mapping relies on caller guard admission. This is a bounded refusal check, not an all-mutations scheduler/no-partial-retirement proof; approved oracle/BIR and Host custody remain NotRun/Blocked. See TEST_TODO for full scope and exact output.
+
+### FG-01 public multi-root Pair refusal · `fg01-public-multiroot-refusal-31eb4ed1-20261229-01` · Pass, candidate-only · editor Codex `/root`
+
+Core HEAD `31eb4ed112b3aa4ff78320e9871795b5d60ef5b6`; test fixture SHA-256 `7533734392E6F393A2DB5B03D1003321CFFB6953673C012B6E1345E6586F8308`, Program SHA-256 `BE65892B564F3E016F4714441F228402E547AD294DA4E7CE84BAB5AAC301C60D`. Test graph: 12 projects, 12/12 net11.0 assets, zero WinUI edges; SDK 11.0.101, RID unset. No restore.
+
+The pinned static Pair fixture was sent through public `AnalyzePackedState`. It returned `Accepted=false`, `StateSsa=null`, zero accesses, with the observed refusal `An additional object input requires a proven unused formal.` Focused build passed with 5 warnings/0 errors and the targeted run exited 0. No BIR/HWIR/retirement was produced. This is measured candidate-only refusal evidence; it does not establish a two-CPU runtime trace, shared backing execution, multi-call graph or m0→m1→m2. Independent CPU/sample trace remains missing.
+
+Next pool remains semantic reader/retirement integration with Core Semantic/FG-04, Scheduling, Studio Integration, Host and Deployment owners; required public facade, same-attempt custody/pins and codec closure remain outstanding. Full result is in TEST_TODO.

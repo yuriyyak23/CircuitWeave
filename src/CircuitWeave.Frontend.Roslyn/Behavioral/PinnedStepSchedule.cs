@@ -178,6 +178,10 @@ public sealed partial class BoundedRoslynHardwareFrontend
             stage.Projection.Effects.Length != 4 ||
             stage.Retirement.NextMemory.Length != 65_536)
             throw new InvalidDataException("The admitted stage differs from the expected attempt inputs.");
+        string admittedBoundarySha = Convert.ToHexStringLower(SHA256.HashData(
+            MemoryBoundaryCheckpointCodec.Encode(stage.Boundary, token)));
+        if (!string.Equals(admittedBoundarySha, stage.CanonicalBirSha256, StringComparison.Ordinal))
+            throw new InvalidDataException("The admitted canonical BIR differs from the boundary used for scheduling.");
         return CreateScheduledStep(stage.AttemptId, stage.ProgramCounter, stage.Accumulator,
             stage.Boundary, stage.Mapping, stage.Retirement, stage.StepExactSymbol, stage.StepSymbolDigest,
             stage.StepSourceDigest, memoryTiming, issueIntervalCycles, maximumWaitCycles, clockDomain,
