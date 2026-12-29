@@ -222,6 +222,12 @@ dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeav
 
 Boundary: local source-derived memory behavior vectors. This failure needs owner review of the test expectation and current behavior; no production fix or test modification was made. It does not by itself establish the separate validator-owned banked-RAM v0.2 transition contract, synthesis or equivalence.
 
+### Existing replay and invalid-checkpoint JSON runners · HEAD `8fa4030203ef03c515332b12c3cf5b0514732f6f` · mixed results
+
+`--ram-bir-replay` exited 0 with `--no-build --no-restore`, reporting SEM2 RAM BIR snapshot replay and R1 retained ownership vectors. `RamVariantPipelineChecks.cs` SHA-256 `C76BF62F8409172D2544B4DA9014EA4E3C90E22ACC5E861B06ABA6717DFC57C3`; runner DLL SHA-256 `B530F05D5ED1E451E2BB32E8D95500B1F24BF40490952669B5BAB6372C89FA79`. Boundary: local replay/retained ownership and mutation refusal; no external Host custody or independent pins.
+
+`--checkpoint-invalid-json` failed before JSON assertions with `System.Reflection.TargetParameterCountException` at `CheckpointInvalidJsonChecks.cs:19`, on reflection invocation of internal `MemoryBoundaryCheckpointCodec.Decode`. The runner expects the reflected signature to take `(byte[], CancellationToken)`, but the current method arity differs. Test source SHA-256 `6446557ECBEC5AF0168BC75410BA0E3430B90BC7A788C06251EC18A2AD774E6E`. This is a runner/API-shape mismatch; no invalid-JSON evidence was obtained. Test-owner follow-up is required; no test or production change was made.
+
 Editor Codex. Core HEAD `9e18755ebe27a765fc617e70087c390db0d43884`. Worktree already contains user changes in this queue, RepairPlan documents and Core production sources; preserve them. No test/build/restore was run for this inventory. The following file hashes identify the present Core scalar/route source slice and apply to C3–C6 entries below:
 
 ```text
