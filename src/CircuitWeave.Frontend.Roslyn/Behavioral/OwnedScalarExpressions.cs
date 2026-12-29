@@ -221,6 +221,28 @@ internal static class OwnedScalarExpressions
         for (int i = 0; i < statements.Count; i++)
         {
             IOperation statement = statements[i];
+            if (statement is IBlockOperation block)
+            {
+                var prefix = PlanPartialStatements(pending, owner, scope, ref remaining, ref guardsLeft, currentDepth);
+                if (prefix is null || (!allowReturns && prefix.Exits.Count != 0)) return null;
+                currentDepth += prefix.GuardCount;
+                // Bound lexical recursion without charging a guard to the continuing path.
+                if (currentDepth + 1 > RoslynScalarOperationFacts.MaxDirectIfReturnDepth || --remaining < 0)
+                    return null;
+                var body = PlanSectionBranch(block, selection, owner, scope, ref remaining, ref guardsLeft,
+                    ref breaksLeft, currentDepth + 1, allowReturns);
+                if (body is null) return null;
+                points.Add(new ScopedSectionPoint(prefix, block, body));
+                pending.Clear();
+                if (!body.CanContinue)
+                {
+                    if (i != statements.Count - 1 || endsInBreak || returnedValue is not null) return null;
+                    return new(points, new([], [], 0));
+                }
+                currentDepth += body.Depth;
+                if (currentDepth > RoslynScalarOperationFacts.MaxDirectIfReturnDepth) return null;
+                continue;
+            }
             if (statement is not IConditionalOperation guard ||
                 (!ContainsSectionBreak(statement, selection) && !EndsInSectionReturn(statement)))
             {
