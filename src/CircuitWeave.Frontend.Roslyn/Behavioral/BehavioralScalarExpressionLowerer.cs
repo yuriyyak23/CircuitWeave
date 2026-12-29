@@ -64,6 +64,8 @@ internal sealed class BehavioralScalarExpressionLowerer(
         if (effectExpression?.Invoke(operation) is { } composed) return composed;
         switch (operation)
         {
+            case IPropertyReferenceOperation length when OwnedConstantLookup.TryBindLength(length, constantTables, out int size):
+                return emit(BehavioralOpcode.Constant, [], type, length, size, null, null);
             case IArrayElementReferenceOperation element when loadMemory is not null:
                 return loadMemory(element);
             case IParenthesizedOperation parenthesized:
@@ -1298,7 +1300,8 @@ internal sealed class BehavioralScalarExpressionLowerer(
 
     private string LowerConstantLookup(IArrayElementReferenceOperation read, BehavioralScalarType type)
     {
-        if (!OwnedConstantLookup.TryBind(read, constantTables, out IOperation? index, out IReadOnlyList<IOperation>? entries, out int maximumIndex,
+        if (!OwnedConstantLookup.TryBind(read, constantTables, out IOperation? index, out IReadOnlyList<IOperation>? entries,
+                out int minimumIndex, out int maximumIndex,
                 cancellationToken) ||
             RoslynBehavioralScalarBuilder.ScalarType(index.Type) is not { } addressType)
             throw new BehavioralExpressionRefusalException(
@@ -1307,11 +1310,19 @@ internal sealed class BehavioralScalarExpressionLowerer(
         string Constant(IOperation entry) => emit(BehavioralOpcode.Constant, [], type, entry,
             ConstantBits(entry.ConstantValue.Value!, type), null, null);
 
+        // A missing initializer represents an array of default scalar values.
+        // Still lower a dynamic index once so its evaluation and effects remain.
+        if (entries.Count == 0)
+        {
+            if (!OwnedConstantLookup.IntegerConstant(index, out _)) Lower(index);
+            return emit(BehavioralOpcode.Constant, [], type, read, BigInteger.Zero, null, null);
+        }
         if (OwnedConstantLookup.IntegerConstant(index, out BigInteger fixedIndex))
             return Constant(entries[(int)fixedIndex]);
 
         // Lower the address once. A balanced tree keeps the lookup depth logarithmic.
         string address = Lower(index);
+        if (minimumIndex == maximumIndex) return Constant(entries[minimumIndex]);
         if (emitRom is not null)
             return emitRom(address, type, read, entries.Take(maximumIndex + 1).Select(entry =>
                 ConstantBits(entry.ConstantValue.Value!, type)).ToImmutableArray());
@@ -1327,7 +1338,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
             return emit(BehavioralOpcode.Select, [condition, Build(first, split - 1), Build(split, last)],
                 type, read, null, null, null);
         }
-        return Build(0, maximumIndex);
+        return Build(minimumIndex, maximumIndex);
     }
 
     private string LowerOwnedPureHelper(IInvocationOperation invocation)

@@ -46,9 +46,9 @@ internal static class TransactionBoundaryProjector
             BehavioralOpcode.BitwiseAnd or BehavioralOpcode.BitwiseOr or BehavioralOpcode.BitwiseXor
             ? opcode : null;
     internal static BehavioralFunctionBoundary Build(TransactionFsmBir bir, IMethodSymbol method,
-        CancellationToken ct, IReadOnlyDictionary<IMethodSymbol, IOperation> helpers, TransactionLocalReceivers receivers,
+        Compilation compilation, CancellationToken ct, IReadOnlyDictionary<IMethodSymbol, IOperation> helpers, TransactionLocalReceivers receivers,
         SortedDictionary<string, string> pinnedSources, IMethodSymbol selectedRoot, IInvocationOperation? forwardedCall,
-        IOperation? continuationStart)
+        IOperation? continuationStart, IReadOnlyDictionary<IInvocationOperation, int> copyBounds)
     {
         string BlockId(int ordinal) => ordinal == bir.Entry ? "entry" : $"b{ordinal.ToString(CultureInfo.InvariantCulture)}";
         Dictionary<int, SortedSet<int>> predecessors = bir.Blocks.ToDictionary(b => b.Ordinal, _ => new SortedSet<int>());
@@ -237,6 +237,65 @@ internal static class TransactionBoundaryProjector
                     case IInvocationOperation call when receivers.IsUpdate(call):
                         _ = composer.Call(call, Lower, composer.RootStorage);
                         break;
+                    case IInvocationOperation call when TransactionArrayCopy.TryBind(call, compilation, out var copy):
+                    {
+                        if (!copyBounds.TryGetValue(call, out int maximum) || maximum is < 0 or > 16 ||
+                            copy.Count >= 0 && copy.Count != maximum)
+                            throw new InvalidDataException("Array.Copy lacks a matching source count proof.");
+                        IParameterSymbol sourceBank = receivers.Backing(copy.Source);
+                        IParameterSymbol destinationBank = receivers.Backing(copy.Destination);
+                        BehavioralScalarType indexType = Scalar(compilation.GetSpecialType(SpecialType.System_Int32));
+                        string? sourceIndex = null, destinationIndex = null, count = null;
+                        foreach ((int ordinal, IOperation expression) in copy.ScalarArguments(call))
+                        {
+                            string value = Lower(expression);
+                            switch (ordinal)
+                            {
+                                case 1: sourceIndex = value; break;
+                                case 3: destinationIndex = value; break;
+                                case 4: count = value; break;
+                                default: throw new InvalidDataException("Unexpected Array.Copy scalar argument.");
+                            }
+                        }
+                        if ((count is null) != (copy.CountExpression is null))
+                            throw new InvalidDataException("Array.Copy count was not evaluated.");
+                        string ConstantIndex(int index) => Emit(BehavioralOpcode.Constant, [], indexType, call, index, null, null);
+                        (string Index, int? Exact) Lane(IOperation? expression, string? captured, int lane)
+                        {
+                            if (TransactionArrayCopy.TryConstantIndex(expression, out int offset))
+                                return (ConstantIndex(offset + lane), offset + lane);
+                            if (captured is null) throw new InvalidDataException("Array.Copy index was not evaluated.");
+                            return (lane == 0 ? captured : Emit(BehavioralOpcode.Add, [captured, ConstantIndex(lane)],
+                                indexType, call, null, null, null), null);
+                        }
+                        string[] snapshot = new string[maximum];
+                        string?[]? guards = count is null ? null : new string?[maximum];
+                        string? hold = guards is not null && snapshot.Length != 0
+                            ? Emit(BehavioralOpcode.Constant, [], Scalar(compilation.GetSpecialType(SpecialType.System_Byte)),
+                                call, BigInteger.Zero, null, null)
+                            : null;
+                        BehavioralScalarType predicateType = Scalar(compilation.GetSpecialType(SpecialType.System_Boolean));
+                        // Snapshot every source byte before emitting any destination write.
+                        for (int i = 0; i < snapshot.Length; i++)
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            var (index, exact) = Lane(copy.SourceIndex, sourceIndex, i);
+                            if (guards is not null)
+                                guards[i] = Emit(BehavioralOpcode.LessThan, [ConstantIndex(i), count!],
+                                    predicateType, call, null, null, null);
+                            snapshot[i] = Fresh();
+                            memory.Read(call, index, snapshot[i], order++, sourceBank, guard: guards?[i],
+                                hold: hold, exactOffset: exact, copyLane: i);
+                        }
+                        for (int i = 0; i < snapshot.Length; i++)
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            var (index, exact) = Lane(copy.DestinationIndex, destinationIndex, i);
+                            memory.Write(call, index, snapshot[i], order++, destinationBank, guard: guards?[i],
+                                exactOffset: exact, copyLane: i);
+                        }
+                        break;
+                    }
                     case ICompoundAssignmentOperation division
                         when BehavioralScalarExpressionLowerer.SupportsUnsignedPowerOfTwoCompoundDivision(division):
                         lowerer!.LowerLocalUnsignedPowerOfTwoCompoundDivision(division);

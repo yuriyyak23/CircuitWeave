@@ -15,6 +15,7 @@ internal static class OwnedConstantLookup
         return operand.Parent switch
         {
             IArrayElementReferenceOperation read => ReferenceEquals(read.ArrayReference, operand),
+            IPropertyReferenceOperation property => IsLengthReceiver(property, operand),
             ISimpleAssignmentOperation { Target: ILocalReferenceOperation { IsDeclaration: true } } assignment =>
                 ReferenceEquals(assignment.Value, operand),
             _ => false
@@ -27,28 +28,49 @@ internal static class OwnedConstantLookup
         return value;
     }
 
+    internal static bool IsLengthReceiver(IPropertyReferenceOperation property, IOperation receiver) =>
+        ReferenceEquals(property.Instance, receiver) && property.Arguments.IsEmpty &&
+        property.Property is { Name: "Length", IsStatic: false, Type.SpecialType: SpecialType.System_Int32,
+            ContainingType.SpecialType: SpecialType.System_Array } &&
+        receiver.Type is IArrayTypeSymbol { Rank: 1, IsSZArray: true };
+
+    internal static bool TryBindLength(IPropertyReferenceOperation property,
+        IReadOnlyDictionary<ILocalSymbol, IArrayCreationOperation>? tables, out int length)
+    {
+        length = 0;
+        if (property.Instance is not { } receiver || !IsLengthReceiver(property, receiver)) return false;
+        IOperation source = Unwrap(receiver);
+        IArrayCreationOperation? creation = source as IArrayCreationOperation;
+        if (source is ILocalReferenceOperation local && tables is not null)
+            tables.TryGetValue(local.Local, out creation);
+        return TryReadTable(creation, out _, out length, out _);
+    }
+
     internal static bool TryBind(IArrayElementReferenceOperation read,
         IReadOnlyDictionary<ILocalSymbol, IArrayCreationOperation>? tables,
-        out IOperation index, out IReadOnlyList<IOperation> elements, out int maximumIndex,
+        out IOperation index, out IReadOnlyList<IOperation> elements, out int minimumIndex, out int maximumIndex,
         CancellationToken cancellationToken)
     {
         index = null!;
         elements = [];
-        maximumIndex = -1;
+        minimumIndex = maximumIndex = -1;
         IOperation source = Unwrap(read.ArrayReference);
         IArrayCreationOperation? creation = source as IArrayCreationOperation;
         if (source is ILocalReferenceOperation local && tables is not null)
             tables.TryGetValue(local.Local, out creation);
         if (source is IFieldReferenceOperation field)
             creation = ReadPrivateTable(field, cancellationToken);
-        if (!TryReadTable(creation, out IArrayTypeSymbol? array, out IReadOnlyList<IOperation>? values) ||
+        int budget = 2048;
+        if (!TryReadTable(creation, out IArrayTypeSymbol? array, out int length, out IReadOnlyList<IOperation>? values) ||
             read.Indices is not [var address] ||
             !SymbolEqualityComparer.Default.Equals(read.Type, array.ElementType) ||
-            !TryUpperBound(address, out BigInteger bound) || bound >= values.Count)
+            !TryIndexRange(address, tables, ref budget, cancellationToken, out var range) ||
+            range.Min < 0 || range.Max >= length)
             return false;
         index = address;
         elements = values;
-        maximumIndex = (int)bound;
+        minimumIndex = (int)range.Min;
+        maximumIndex = (int)range.Max;
         return true;
     }
 
@@ -72,7 +94,7 @@ internal static class OwnedConstantLookup
             field.GetAttributes().Any(attribute => attribute.AttributeClass?.ToDisplayString() ==
                 "CircuitWeave.Contracts.HwIgnoreAttribute") ||
             model.GetOperation(initializer, cancellationToken) is not IFieldInitializerOperation
-                { Value: IArrayCreationOperation creation } || !TryReadTable(creation, out _, out _))
+                { Value: IArrayCreationOperation creation } || !TryReadTable(creation, out _, out _, out _))
             return null;
 
         int remaining = 65536;
@@ -104,60 +126,145 @@ internal static class OwnedConstantLookup
     }
 
     internal static bool TryReadTable(IArrayCreationOperation? creation,
-        out IArrayTypeSymbol array, out IReadOnlyList<IOperation> entries)
+        out IArrayTypeSymbol array, out int length, out IReadOnlyList<IOperation> entries)
     {
         array = null!;
+        length = 0;
         entries = [];
         if (creation is not { Type: IArrayTypeSymbol { Rank: 1, IsSZArray: true } type,
-                DimensionSizes: [var length], Initializer.ElementValues: { Length: >= 1 and <= 256 } values } ||
+                DimensionSizes: [var dimension] } ||
             RoslynBehavioralScalarBuilder.ScalarType(type.ElementType) is null ||
-            !IntegerConstant(length, out BigInteger size) || size != values.Length ||
-            values.Any(value => !value.ConstantValue.HasValue || value.ConstantValue.Value is null ||
-                !SymbolEqualityComparer.Default.Equals(value.Type, type.ElementType)))
+            !IntegerConstant(dimension, out BigInteger size) || size < 1 || size > 256)
             return false;
+        if (creation.Initializer is { ElementValues: var values })
+        {
+            if (size != values.Length ||
+                values.Any(value => !value.ConstantValue.HasValue || value.ConstantValue.Value is null ||
+                    !SymbolEqualityComparer.Default.Equals(value.Type, type.ElementType)))
+                return false;
+            entries = values;
+        }
         array = type;
-        entries = values;
+        length = (int)size;
         return true;
     }
 
     internal static bool IntegerConstant(IOperation operation, out BigInteger value)
     {
-        value = operation.ConstantValue.Value switch
+        return TryIntegerLiteral(operation, out value) && value.Sign >= 0;
+    }
+
+    private static bool TryIntegerLiteral(IOperation operation, out BigInteger value)
+    {
+        BigInteger? constant = operation.ConstantValue.Value switch
         {
             byte x => x, sbyte x => x, ushort x => x, short x => x, char x => (int)x,
             uint x => x, int x => x, ulong x => x, long x => x,
-            _ => -1
+            _ => null
         };
-        return value.Sign >= 0;
+        value = constant.GetValueOrDefault();
+        return constant.HasValue;
     }
 
-    private static bool TryUpperBound(IOperation operation, out BigInteger bound, int depth = 0)
+    private static bool TryIndexRange(IOperation operation,
+        IReadOnlyDictionary<ILocalSymbol, IArrayCreationOperation>? tables, ref int budget,
+        CancellationToken token, out (BigInteger Min, BigInteger Max) range, int depth = 0)
     {
-        bound = 0;
-        if (depth >= 32 || RoslynBehavioralScalarBuilder.ScalarType(operation.Type) is not { IsBoolean: false } type)
+        token.ThrowIfCancellationRequested();
+        range = default;
+        if (depth >= 32 || --budget < 0 ||
+            RoslynBehavioralScalarBuilder.ScalarType(operation.Type) is not { IsBoolean: false } type)
             return false;
+        BigInteger limit = BigInteger.One << (type.Width - (type.IsSigned ? 1 : 0));
+        BigInteger typeMin = type.IsSigned ? -limit : BigInteger.Zero;
         if (operation.ConstantValue.HasValue)
-            return IntegerConstant(operation, out bound);
+        {
+            if (!TryIntegerLiteral(operation, out BigInteger value)) return false;
+            range = (value, value);
+            return true;
+        }
         if (operation is IParenthesizedOperation parentheses)
-            return TryUpperBound(parentheses.Operand, out bound, depth + 1);
+            return TryIndexRange(parentheses.Operand, tables, ref budget, token, out range, depth + 1);
+        if (operation is IPropertyReferenceOperation property && TryBindLength(property, tables, out int length))
+        {
+            range = (length, length);
+            return true;
+        }
         if (operation is IBinaryOperation { OperatorKind: BinaryOperatorKind.And,
-                OperatorMethod: null, IsLifted: false } mask &&
-            (IntegerConstant(mask.RightOperand, out bound) || IntegerConstant(mask.LeftOperand, out bound)))
-            return bound < (BigInteger.One << (type.Width - (type.IsSigned ? 1 : 0)));
+                OperatorMethod: null, IsLifted: false } mask)
+        {
+            bool rightFits = TryIndexRange(mask.RightOperand, tables, ref budget, token, out var rightMask, depth + 1) &&
+                rightMask.Min >= 0 && rightMask.Max < limit;
+            bool leftFits = TryIndexRange(mask.LeftOperand, tables, ref budget, token, out var leftMask, depth + 1) &&
+                leftMask.Min >= 0 && leftMask.Max < limit;
+            if (rightFits || leftFits)
+            {
+                BigInteger maximum = rightFits && leftFits ? BigInteger.Min(rightMask.Max, leftMask.Max) :
+                    rightFits ? rightMask.Max : leftMask.Max;
+                range = (0, maximum);
+                return true;
+            }
+        }
+        if (operation is IBinaryOperation { OperatorMethod: null, IsLifted: false, IsChecked: false,
+                OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply } arithmetic &&
+            TryIndexRange(arithmetic.LeftOperand, tables, ref budget, token, out var left, depth + 1) &&
+            TryIndexRange(arithmetic.RightOperand, tables, ref budget, token, out var right, depth + 1))
+        {
+            var candidate = arithmetic.OperatorKind switch
+            {
+                BinaryOperatorKind.Add => (left.Min + right.Min, left.Max + right.Max),
+                BinaryOperatorKind.Subtract => (left.Min - right.Max, left.Max - right.Min),
+                _ => ProductRange(left, right)
+            };
+            if (candidate.Item1 >= typeMin && candidate.Item2 < limit)
+            {
+                range = candidate;
+                return true;
+            }
+        }
         if (operation is IConversionOperation { OperatorMethod: null } conversion &&
             (conversion.Conversion.IsIdentity ||
              BehavioralScalarOperationRules.TryGetBuiltInConversion(conversion, out _, out _, out _)) &&
-            TryUpperBound(conversion.Operand, out BigInteger inner, depth + 1) &&
-            inner < (BigInteger.One << (type.Width - (type.IsSigned ? 1 : 0))))
+            TryIndexRange(conversion.Operand, tables, ref budget, token, out var inner, depth + 1) &&
+            inner.Min >= typeMin && inner.Max < limit)
         {
-            bound = inner;
+            range = inner;
             return true;
+        }
+        if (operation is IBinaryOperation { OperatorKind: BinaryOperatorKind.RightShift or
+                BinaryOperatorKind.UnsignedRightShift } shift &&
+            BehavioralScalarExpressionLowerer.SupportsShiftExpression(shift) &&
+            shift.RightOperand.ConstantValue is { HasValue: true, Value: int shiftCount })
+        {
+            int count = shiftCount & (type.Width - 1);
+            if (TryIndexRange(shift.LeftOperand, tables, ref budget, token, out var input, depth + 1) &&
+                (input.Min >= 0 || shift.OperatorKind == BinaryOperatorKind.RightShift || count == 0))
+            {
+                range = (input.Min >> count, input.Max >> count);
+                return true;
+            }
+            if (shift.OperatorKind == BinaryOperatorKind.UnsignedRightShift && count != 0)
+            {
+                // At least one zero enters at the sign bit, so even a signed
+                // result is nonnegative after the bit reinterpretation.
+                range = (0, (BigInteger.One << (type.Width - count)) - 1);
+                return true;
+            }
         }
         if (!type.IsSigned)
         {
-            bound = (BigInteger.One << type.Width) - 1;
+            range = (0, limit - 1);
             return true;
         }
         return false;
+    }
+
+    private static (BigInteger Min, BigInteger Max) ProductRange(
+        (BigInteger Min, BigInteger Max) left, (BigInteger Min, BigInteger Max) right)
+    {
+        BigInteger a = left.Min * right.Min, b = left.Min * right.Max;
+        BigInteger c = left.Max * right.Min, d = left.Max * right.Max;
+        return (BigInteger.Min(BigInteger.Min(a, b), BigInteger.Min(c, d)),
+            BigInteger.Max(BigInteger.Max(a, b), BigInteger.Max(c, d)));
     }
 }

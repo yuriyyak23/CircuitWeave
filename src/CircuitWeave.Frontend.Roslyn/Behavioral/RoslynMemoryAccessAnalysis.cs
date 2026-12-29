@@ -282,11 +282,10 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 counter = op.LeftOperand;
                 steps[count++] = (1, op.OperatorKind == BinaryOperatorKind.Add ? right : -(long)right);
             }
-            else if (op.OperatorKind == BinaryOperatorKind.Add &&
-                     op.LeftOperand.ConstantValue is { HasValue: true, Value: int left })
+            else if (op.LeftOperand.ConstantValue is { HasValue: true, Value: int left })
             {
                 counter = op.RightOperand;
-                steps[count++] = (1, left);
+                steps[count++] = (op.OperatorKind == BinaryOperatorKind.Subtract ? -1 : 1, left);
             }
             else return false;
         }
@@ -331,7 +330,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
         CancellationToken cancellationToken, out ControlFlowGraph? analyzedGraph,
         IReadOnlySet<IParameterSymbol>? admittedMemoryParameters, ControlFlowGraph? sharedGraph = null,
         IReadOnlyDictionary<IMethodSymbol, IOperation>? helpers = null,
-        Behavioral.TransactionLocalReceivers? receivers = null, IInvocationOperation? forwardedCall = null)
+        Behavioral.TransactionLocalReceivers? receivers = null, IInvocationOperation? forwardedCall = null,
+        Dictionary<IInvocationOperation, int>? copyBounds = null)
     {
         analyzedGraph = null;
         static SourceMemorySsaReportV1 Refuse(string message) => RefuseMemory(message);
@@ -415,7 +415,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
             if (sourceBlocks.Length + (explicitEntry ? 1 : 0) + (explicitExit ? 1 : 0) > 64)
                 return Refuse("The explicit memory CFG exceeds its block budget.");
             if (explicitEntry) blocks.Add(new("entry", [], [ids[first]], []));
-            Dictionary<IOperation, uint> localMasks = LocalIndexMasks(sourceBlocks, first, successors, cancellationToken);
+            Dictionary<IOperation, uint> localMasks = LocalIndexMasks(sourceBlocks, first, successors,
+                cancellationToken, compilation, out var localUpperBounds);
             int budget = 8192;
             foreach (BasicBlock block in sourceBlocks)
             {
@@ -530,6 +531,103 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         { IsPossibleRange = length > 1 });
                     return true;
                 }
+                bool ArrayCopy(IInvocationOperation call, TransactionArrayCopy copy)
+                {
+                    // This lowering is deliberately limited to transaction receiver
+                    // storage. Bind the framework overload and prove the count and
+                    // each offset at their original evaluation sites.
+                    if (receivers is null || activeHelpers.Count != 0 ||
+                        RootArray(copy.Source) is not { } source ||
+                        RootArray(copy.Destination) is not { } destination)
+                        throw new InvalidDataException("Array.Copy requires two resolved byte-array backings in the bounded transaction root.");
+                    int? countUpperBound = null;
+                    if (copy.CountExpression is { } expression)
+                    {
+                        if (localUpperBounds.TryGetValue(expression, out int upper))
+                            countUpperBound = upper;
+                        if (localMasks.TryGetValue(expression, out uint mask) && mask <= int.MaxValue)
+                            countUpperBound = Math.Min(countUpperBound ?? int.MaxValue, (int)mask);
+                    }
+                    if (!copy.TryResolveCount(countUpperBound, out int count))
+                        throw new InvalidDataException("Array.Copy count is not proven within the bounded transaction profile.");
+                    if (copyBounds is not null)
+                    {
+                        if (copyBounds.TryGetValue(call, out int priorCount) && priorCount != count)
+                            throw new InvalidDataException("Array.Copy count proof disagrees across memory-bank analyses.");
+                        copyBounds[call] = count;
+                    }
+                    TransactionStorageIdentity.Relation sourceRelation =
+                        Behavioral.TransactionStorageIdentity.Compare(source, memory, admittedMemoryParameters);
+                    TransactionStorageIdentity.Relation destinationRelation =
+                        Behavioral.TransactionStorageIdentity.Compare(destination, memory, admittedMemoryParameters);
+                    if (sourceRelation == Behavioral.TransactionStorageIdentity.Relation.MayAlias ||
+                        destinationRelation == Behavioral.TransactionStorageIdentity.Relation.MayAlias)
+                        throw new InvalidDataException("Array.Copy backing identity is ambiguous.");
+                    bool readsHere = sourceRelation == Behavioral.TransactionStorageIdentity.Relation.MustAlias;
+                    bool writesHere = destinationRelation == Behavioral.TransactionStorageIdentity.Relation.MustAlias;
+                    if (accesses.Count + (readsHere ? count : 0L) + (writesHere ? count : 0L) > 512)
+                        throw new InvalidDataException("Array.Copy exceeds the per-block memory effect limit.");
+                    static bool TryNonnegativeMask(IOperation operand, out uint mask)
+                    {
+                        if (operand.ConstantValue is { HasValue: true, Value: int value } && value >= 0)
+                        {
+                            mask = (uint)value;
+                            return true;
+                        }
+                        mask = 0;
+                        return false;
+                    }
+                    bool OffsetRange(IOperation? index, out ulong low, out ulong high)
+                    {
+                        low = high = 0;
+                        if (TransactionArrayCopy.TryConstantIndex(index, out int constant))
+                        {
+                            if (constant < 0) return false;
+                            low = high = (ulong)constant;
+                            return true;
+                        }
+                        if (index is not null && localMasks.TryGetValue(index, out uint possible) && possible <= int.MaxValue)
+                        {
+                            high = possible;
+                            return true;
+                        }
+                        // Visit has checked the operand effects in argument order.
+                        // A built-in AND with a nonnegative literal bounds even
+                        // an operand whose value depends on a memory read.
+                        if (index is not null && OwnedConstantLookup.Unwrap(index) is IBinaryOperation
+                                { OperatorKind: BinaryOperatorKind.And, OperatorMethod: null, IsLifted: false,
+                                    Type.SpecialType: SpecialType.System_Int32 } bitwise &&
+                            (TryNonnegativeMask(bitwise.RightOperand, out uint mask) ||
+                             TryNonnegativeMask(bitwise.LeftOperand, out mask)))
+                        {
+                            high = mask;
+                            return true;
+                        }
+                        return false;
+                    }
+                    ulong sourceLow = 0, sourceHigh = 0, destinationLow = 0, destinationHigh = 0;
+                    if (readsHere && (!OffsetRange(copy.SourceIndex, out sourceLow, out sourceHigh) ||
+                            sourceHigh + (ulong)count > view.Extent) ||
+                        writesHere && (!OffsetRange(copy.DestinationIndex, out destinationLow, out destinationHigh) ||
+                            destinationHigh + (ulong)count > view.Extent))
+                        throw new InvalidDataException("Array.Copy offset is not proven nonnegative within the declared backing extent.");
+                    if (!readsHere && !writesHere) return true;
+
+                    bool dynamicCount = copy.CountExpression is not null && count != 0;
+                    void Add(ulong low, ulong high, int lane, HwMemoryAccessKind kind)
+                    {
+                        string id = invocation.AccessId(exact.SymbolDigest!, ids[block], accesses.Count, call);
+                        accesses.Add(new(id, view.Id, low + (ulong)lane, high - low + 1, accesses.Count, kind)
+                            { IsPossibleRange = high != low || dynamicCount });
+                    }
+                    // Array.Copy has snapshot semantics for overlapping ranges.
+                    // Keep the report's effect order identical to the projector.
+                    if (readsHere)
+                        for (int i = 0; i < count; i++) Add(sourceLow, sourceHigh, i, HwMemoryAccessKind.Read);
+                    if (writesHere)
+                        for (int i = 0; i < count; i++) Add(destinationLow, destinationHigh, i, HwMemoryAccessKind.Write);
+                    return true;
+                }
                 bool Visit(IOperation operation, int depth)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
@@ -582,6 +680,12 @@ public sealed partial class BoundedRoslynHardwareFrontend
                             return true;
                         case IInvocationOperation call when receivers?.Updates.ContainsKey(call.TargetMethod) == true:
                             return VisitHelper(call, depth + 1);
+                        case IInvocationOperation call when TransactionArrayCopy.IsFrameworkCopy(call, compilation):
+                            if (!TransactionArrayCopy.TryBind(call, compilation, out var copy))
+                                throw new InvalidDataException("Array.Copy requires an Int32 overload, byte-array backings and a count proven within 0 to 16.");
+                            foreach (var (_, expression) in copy.ScalarArguments(call))
+                                if (!Visit(expression, depth + 1)) return false;
+                            return ArrayCopy(call, copy);
                         case IInvocationOperation call when call.Instance is null && helpers?.ContainsKey(call.TargetMethod) == true:
                             return Behavioral.TransactionHelperFlow.Actuals(call).All(a =>
                                 a.ArgumentKind == ArgumentKind.Explicit && a.Parameter?.RefKind == RefKind.None &&

@@ -94,12 +94,12 @@ internal sealed class RamInductionAddress
                 if (count == transforms.Length || definition.ScalarOperands.Length != 2) return false;
                 string left = definition.ScalarOperands[0], right = definition.ScalarOperands[1];
                 if (definition.Opcode is not ("Add" or "Subtract" or "Multiply")) return false;
-                if (TryReadConstant(phase, right, before, out long constant))
+                bool constantOnRight = TryReadConstant(phase, right, before, out long constant);
+                if (constantOnRight)
                 {
                     value = left;
                 }
-                else if (definition.Opcode != "Subtract" &&
-                         TryReadConstant(phase, left, before, out constant))
+                else if (TryReadConstant(phase, left, before, out constant))
                 {
                     value = right;
                 }
@@ -108,7 +108,7 @@ internal sealed class RamInductionAddress
                 transforms[count++] = definition.Opcode switch
                 {
                     "Multiply" => (constant, 0),
-                    "Subtract" => (1, -constant),
+                    "Subtract" => constantOnRight ? (1, -constant) : (-1, constant),
                     _ => (1, constant)
                 };
             }

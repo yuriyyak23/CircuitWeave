@@ -43,17 +43,19 @@ internal sealed class TransactionBoundaryMemoryProjection
     }
 
     internal void Read(IOperation element, string index, string result, int order, IParameterSymbol? backing = null,
-        string? guard = null, string? hold = null)
+        string? guard = null, string? hold = null, int? exactOffset = null, int? copyLane = null)
     {
-        (Region? region, HwMemorySsaAccessV1? row) = Consume(element, HwMemoryAccessKind.Read, backing);
+        (Region? region, HwMemorySsaAccessV1? row) = Consume(element, HwMemoryAccessKind.Read, backing, exactOffset,
+            copyLane, conditionalCopyAccess: copyLane.HasValue && guard is not null);
         operations.Add(new BehavioralMemoryReadOperation(order, blockId!, region.Id, index,
             region.Numbers[row.VersionBefore], result) { GuardValueId = guard, HoldValueId = hold, Origin = SourceOrigin(element) });
     }
 
     internal void Write(IOperation element, string index, string value, int order,
-        IParameterSymbol? backing = null, string? guard = null)
+        IParameterSymbol? backing = null, string? guard = null, int? exactOffset = null, int? copyLane = null)
     {
-        (Region? region, HwMemorySsaAccessV1? row) = Consume(element, HwMemoryAccessKind.Write, backing);
+        (Region? region, HwMemorySsaAccessV1? row) = Consume(element, HwMemoryAccessKind.Write, backing, exactOffset,
+            copyLane, conditionalCopyAccess: copyLane.HasValue && guard is not null);
         operations.Add(new BehavioralMemoryWriteOperation(order, blockId!, region.Id, index,
             region.Numbers[row.VersionBefore], region.Numbers[row.VersionAfter], value) { GuardValueId = guard, Origin = SourceOrigin(element) });
     }
@@ -70,7 +72,8 @@ internal sealed class TransactionBoundaryMemoryProjection
         return new BehavioralMemoryOrigin(path, syntax.SpanStart, syntax.Span.Length, digest);
     }
 
-    private (Region Region, HwMemorySsaAccessV1 Row) Consume(IOperation element, HwMemoryAccessKind kind, IParameterSymbol? backing)
+    private (Region Region, HwMemorySsaAccessV1 Row) Consume(IOperation element, HwMemoryAccessKind kind,
+        IParameterSymbol? backing, int? exactOffset, int? copyLane, bool conditionalCopyAccess)
     {
         backing ??= ((element as IArrayElementReferenceOperation)?.ArrayReference as IParameterReferenceOperation)?.Parameter;
         if (blockId is null || backing is null ||
@@ -79,8 +82,20 @@ internal sealed class TransactionBoundaryMemoryProjection
             throw new InvalidDataException("Memory operation lacks an exact source binding.");
         int sequence = region.Cursor++;
         HwMemoryAccessV1 access = block.Accesses[sequence];
+        if (copyLane is int lane && exactOffset is null)
+        {
+            if (lane < 0 || lane > sequence) throw new InvalidDataException("Invalid Array.Copy lane.");
+            HwMemoryAccessV1 first = block.Accesses[sequence - lane];
+            if (first.Id != Invocation.AccessId(region.Source.Report.SymbolDigest!, blockId, sequence - lane, element) ||
+                first.Kind != kind || first.ViewId != access.ViewId || access.Length == 0 ||
+                access.Length != first.Length || access.Offset < first.Offset ||
+                access.Offset - first.Offset != (ulong)lane)
+                throw new InvalidDataException("Array.Copy lane differs from its source memory range.");
+        }
         string expected = Invocation.AccessId(region.Source.Report.SymbolDigest!, blockId, sequence, element);
         if (access.Kind != kind || access.SequenceOrder != sequence || access.Id != expected ||
+            conditionalCopyAccess && !access.IsPossibleRange ||
+            exactOffset is int offset && (offset < 0 || access.Offset != (ulong)offset || access.Length != 1) ||
             !region.Rows.TryGetValue(access.Id, out HwMemorySsaAccessV1? row) || row.BlockId != blockId ||
             row.VersionBefore != region.Version || (kind == HwMemoryAccessKind.Read
                 ? row.ObservedVersion != region.Version || row.VersionAfter != region.Version

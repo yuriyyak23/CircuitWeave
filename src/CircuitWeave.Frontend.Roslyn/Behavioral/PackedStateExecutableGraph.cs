@@ -354,7 +354,7 @@ internal static class PackedStateExecutableGraph
                 {
                     if (!tableLocal.IsDeclaration || tableLocal.Local.RefKind != RefKind.None ||
                         Behavioral.OwnedConstantLookup.Unwrap(tableAssignment.Value) is not IArrayCreationOperation creation ||
-                        !Behavioral.OwnedConstantLookup.TryReadTable(creation, out _, out _) ||
+                        !Behavioral.OwnedConstantLookup.TryReadTable(creation, out _, out _, out _) ||
                         !tables.TryAdd(tableLocal.Local, creation))
                         throw new InvalidOperationException("A local lookup table needs one immutable constant initializer.");
                     continue;
@@ -586,8 +586,11 @@ internal static class PackedStateExecutableGraph
                 {
                     IOperation operand = array;
                     while (operand.Parent is IParenthesizedOperation) operand = operand.Parent;
-                    if (operand.Parent is not IArrayElementReferenceOperation read ||
-                        !ReferenceEquals(read.ArrayReference, operand))
+                    bool readsElement = operand.Parent is IArrayElementReferenceOperation read &&
+                        ReferenceEquals(read.ArrayReference, operand);
+                    bool readsLength = operand.Parent is IPropertyReferenceOperation property &&
+                        Behavioral.OwnedConstantLookup.IsLengthReceiver(property, operand);
+                    if (!readsElement && !readsLength)
                         throw new InvalidOperationException("A local lookup table cannot escape or be used as an alias.");
                 }
                 if (operation is IFieldReferenceOperation { Field.IsConst: false } access &&

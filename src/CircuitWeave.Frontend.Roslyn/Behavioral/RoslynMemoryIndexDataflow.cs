@@ -108,9 +108,11 @@ public sealed partial class BoundedRoslynHardwareFrontend
     // Resolve the value reaching a local index, not the first assignment to its name.
     // Each bit in a fact may be one. OR joins all incoming paths, including the latch.
     private static Dictionary<IOperation, uint> LocalIndexMasks(BasicBlock[] blocks, BasicBlock entry,
-        Dictionary<BasicBlock, HashSet<BasicBlock>> successors, CancellationToken token)
+        Dictionary<BasicBlock, HashSet<BasicBlock>> successors, CancellationToken token, Compilation compilation,
+        out Dictionary<IOperation, int> upperBounds)
     {
         Dictionary<IOperation, uint> uses = new Dictionary<IOperation, uint>(ReferenceEqualityComparer.Instance);
+        upperBounds = new Dictionary<IOperation, int>(ReferenceEqualityComparer.Instance);
         Dictionary<BasicBlock, List<(ILocalSymbol? Local, IOperation? Value, bool Read)>> transfers = new Dictionary<BasicBlock, List<(ILocalSymbol? Local, IOperation? Value, bool Read)>>();
         Dictionary<CaptureId, List<(BasicBlock Block, ControlFlowRegion Region, IOperation Value, int SpanStart)>> captureDefinitions = new();
         Dictionary<BasicBlock, List<int>> captureAliasWriteStarts = new();
@@ -233,6 +235,16 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         Value: ILocalReferenceOperation argument }:
                         actions.Add((argument.Local, null, false));
                         break;
+                    case IInvocationOperation copyCall when Behavioral.TransactionArrayCopy.TryBind(copyCall, compilation, out var copy):
+                        foreach (var (_, index) in copy.ScalarArguments(copyCall))
+                        {
+                            Scan(index, depth + 1);
+                            // Count controls which lanes execute but is not an address.
+                            // Snapshot its reaching local mask at this exact argument
+                            // position, after earlier actuals and before later actuals.
+                            if (PureIndexValue(index)) actions.Add((null, index, true));
+                        }
+                        break;
                     case IInvocationOperation invocation:
                         foreach (IOperation child in invocation.ChildOperations) Scan(child, depth + 1);
                         // A later argument may assign the local before the call writes through its alias.
@@ -278,6 +290,10 @@ public sealed partial class BoundedRoslynHardwareFrontend
         {
             [entry] = new(SymbolEqualityComparer.Default)
         };
+        Dictionary<BasicBlock, Dictionary<ILocalSymbol, int>> upperInputs = new Dictionary<BasicBlock, Dictionary<ILocalSymbol, int>>
+        {
+            [entry] = new(SymbolEqualityComparer.Default)
+        };
         Queue<BasicBlock> pending = new Queue<BasicBlock>();
         HashSet<BasicBlock> queued = new HashSet<BasicBlock> { entry };
         pending.Enqueue(entry);
@@ -287,6 +303,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
             token.ThrowIfCancellationRequested();
             queued.Remove(block);
             Dictionary<ILocalSymbol, uint> facts = new Dictionary<ILocalSymbol, uint>(inputs[block], SymbolEqualityComparer.Default);
+            Dictionary<ILocalSymbol, int> numericFacts = new Dictionary<ILocalSymbol, int>(upperInputs[block], SymbolEqualityComparer.Default);
             uint Mask(IOperation? value) =>
                 value is not ICompoundAssignmentOperation && !PureIndexValue(value) ? uint.MaxValue : value switch
             {
@@ -446,6 +463,34 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         narrowTarget.Type),
                 _ => uint.MaxValue
             };
+            int? UpperBound(IOperation? value)
+            {
+                if (value is null || !PureIndexValue(value)) return null;
+                if (value is IOperation constant && TryConstantMask(constant, out _))
+                {
+                    int? exact = constant.ConstantValue.Value switch
+                    {
+                        sbyte n when n >= 0 => n,
+                        byte n => n,
+                        short n when n >= 0 => n,
+                        ushort n => n,
+                        char n => n,
+                        int n when n >= 0 => n,
+                        uint n when n <= 16 => (int)n,
+                        _ => null
+                    };
+                    if (exact is { } exactValue && exactValue <= 16) return exactValue;
+                    return null;
+                }
+                if (value is ILocalReferenceOperation { Local.RefKind: RefKind.None } local &&
+                    numericFacts.TryGetValue(local.Local, out int localUpper))
+                    return localUpper;
+                if (value is IParenthesizedOperation group) return UpperBound(group.Operand);
+                // MayBits is a conservative envelope. A clear sign bit proves every
+                // represented signed value nonnegative; the mask itself bounds its maximum.
+                uint possible = Mask(value);
+                return (possible & 0x80000000u) == 0 && possible <= 16 ? (int)possible : null;
+            }
             uint ShiftMask(IOperation left, IOperation right, BinaryOperatorKind kind)
             {
                 uint value = Mask(left), count = Mask(right);
@@ -577,12 +622,21 @@ public sealed partial class BoundedRoslynHardwareFrontend
             if (remaining < 0) throw new InvalidOperationException("Memory index dataflow budget exhausted.");
             foreach ((ILocalSymbol? local, IOperation? value, bool read) in transfers[block])
             {
-                if (read) uses[value!] = Mask(value);
+                if (read)
+                {
+                    uses[value!] = Mask(value);
+                    if (UpperBound(value) is { } upper) upperBounds[value!] = upper;
+                    else upperBounds.Remove(value!);
+                }
                 else if (local is { RefKind: RefKind.None } && TryIntegralShape(local.Type, out _, out _))
                 {
                     uint bits = value is null ? uint.MaxValue : NormalizeIntegralMask(Mask(value), local.Type);
                     if (bits == uint.MaxValue) facts.Remove(local);
                     else facts[local] = bits;
+                    int? upper = value is not null && SymbolEqualityComparer.Default.Equals(local.Type, value.Type)
+                        ? UpperBound(value) : null;
+                    if (upper is { } knownUpper && knownUpper <= 16) numericFacts[local] = knownUpper;
+                    else numericFacts.Remove(local);
                 }
             }
             foreach (BasicBlock next in successors[block])
@@ -591,6 +645,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 if (!inputs.TryGetValue(next, out Dictionary<ILocalSymbol, uint>? merged))
                 {
                     inputs.Add(next, new(facts, SymbolEqualityComparer.Default));
+                    upperInputs.Add(next, new(numericFacts, SymbolEqualityComparer.Default));
                     changed = true;
                 }
                 else
@@ -601,6 +656,23 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         if (union == prior) continue;
                         if (union == uint.MaxValue) merged.Remove(local);
                         else merged[local] = union;
+                        changed = true;
+                    }
+                    Dictionary<ILocalSymbol, int> numericMerged = upperInputs[next];
+                    // A numeric upper bound is a must fact: all incoming paths must
+                    // carry one. Join surviving bounds with Max, and never resurrect
+                    // a key after an unknown predecessor removed it.
+                    foreach ((ILocalSymbol? local, int prior) in numericMerged.ToArray())
+                    {
+                        if (!numericFacts.TryGetValue(local, out int incoming))
+                        {
+                            numericMerged.Remove(local);
+                            changed = true;
+                            continue;
+                        }
+                        int maximum = Math.Max(prior, incoming);
+                        if (maximum == prior) continue;
+                        numericMerged[local] = maximum;
                         changed = true;
                     }
                 }

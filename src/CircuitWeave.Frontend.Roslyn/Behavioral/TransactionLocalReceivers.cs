@@ -167,6 +167,13 @@ internal sealed partial class TransactionLocalReceivers
             while (view.Parent is IConversionOperation wrapper &&
                 TransactionStorageIdentity.StripIdentity(wrapper) == use)
                 view = wrapper;
+            IOperation copyOperand = view;
+            while (copyOperand.Parent is IParenthesizedOperation or IConversionOperation)
+                copyOperand = copyOperand.Parent;
+            if (copyOperand.Parent is IArgumentOperation { Parent: IInvocationOperation copyCall } &&
+                TransactionArrayCopy.TryBind(copyCall, compilation, out var copy) &&
+                (ReferenceEquals(copy.Source, use) || ReferenceEquals(copy.Destination, use)))
+                continue;
             if (view.Parent is IArrayElementReferenceOperation element && element.ArrayReference == view ||
                 view.Parent is IVariableInitializerOperation { Parent: IVariableDeclaratorOperation next } &&
                     result.IsView(next.Symbol) ||

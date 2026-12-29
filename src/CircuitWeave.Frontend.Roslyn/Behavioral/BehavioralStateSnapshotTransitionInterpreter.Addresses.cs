@@ -11,6 +11,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
         Dictionary<string, (uint Must, uint May)> masks = new(StringComparer.Ordinal);
         Dictionary<string, List<string>> dependents = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         Dictionary<string, (BehavioralOpcode? Op, string[] Inputs, int Shift)> equations = new(StringComparer.Ordinal);
+        Dictionary<string, (string Source, uint Lane)> nonnegativeAdds = new(StringComparer.Ordinal);
         Queue<string> pending = new Queue<string>();
         HashSet<string> queued = new HashSet<string>(StringComparer.Ordinal);
         void Schedule(string id)
@@ -28,6 +29,26 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             }
             Schedule(id);
         }
+        bool TryGetNonnegativeAdd(string first, string second, out string source, out uint lane)
+        {
+            source = null!;
+            lane = 0;
+            if (constants.TryGetValue(second, out ulong secondBits) && secondBits <= int.MaxValue &&
+                types.TryGetValue(first, out BehavioralScalarType firstType) && firstType is { Width: 32, IsSigned: true })
+            {
+                source = first;
+                lane = (uint)secondBits;
+                return true;
+            }
+            if (constants.TryGetValue(first, out ulong firstBits) && firstBits <= int.MaxValue &&
+                types.TryGetValue(second, out BehavioralScalarType secondType) && secondType is { Width: 32, IsSigned: true })
+            {
+                source = second;
+                lane = (uint)firstBits;
+                return true;
+            }
+            return false;
+        }
 
         Dictionary<string, (string Counter, long Scale, long Offset)> affineSteps = new(StringComparer.Ordinal);
         foreach (BehavioralReadState? read in function.StateCommits.SelectMany(c => c.Reads))
@@ -43,7 +64,12 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
         }
         Dictionary<string, BehavioralMemoryRegionTarget> targets = function.MemoryTargets.ToDictionary(t => t.Id, StringComparer.Ordinal);
         foreach (BehavioralMemoryReadOperation read in function.MemoryOperations.OfType<BehavioralMemoryReadOperation>())
-            types.Add(read.ResultValueId, targets[read.TargetId].ElementType);
+        {
+            BehavioralScalarType elementType = targets[read.TargetId].ElementType;
+            types.Add(read.ResultValueId, elementType);
+            if (!elementType.IsSigned && elementType.Width < 32)
+                masks.Add(read.ResultValueId, (0, (uint)Mask(elementType.Width)));
+        }
         foreach (BehavioralFunctionBodyBlock block in function.Body.Blocks)
         foreach (BehavioralInstruction? instruction in block.Instructions.OrderBy(i => i.EffectOrder))
         {
@@ -77,15 +103,29 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 {
                     long value = unchecked((int)left);
                     if (instruction.Opcode == BehavioralOpcode.Add) affineSteps.Add(id, (operands[1], 1, value));
+                    else if (instruction.Opcode == BehavioralOpcode.Subtract) affineSteps.Add(id, (operands[1], -1, value));
                     else if (instruction.Opcode == BehavioralOpcode.Multiply && value != 0)
                         affineSteps.Add(id, (operands[1], value, 0));
                 }
             }
             if (constants.TryGetValue(id, out ulong constant)) masks.Add(id, ((uint)constant, (uint)constant));
+            else if (instruction.Type is { Width: 32, IsSigned: true } &&
+                     instruction.Opcode == BehavioralOpcode.Add && operands.Count == 2 &&
+                     TryGetNonnegativeAdd(operands[0], operands[1], out string source, out uint lane))
+            {
+                // A constant lane preserves the source's bounded nonnegative domain only
+                // when the sum cannot wrap the signed Int32 range. The May mask covers
+                // every bit through that upper bound; Must stays empty.
+                nonnegativeAdds.Add(id, (source, lane));
+                if (!dependents.TryGetValue(source, out List<string>? users)) dependents.Add(source, users = []);
+                users.Add(id);
+                Schedule(id);
+            }
             else if (instruction.Opcode is BehavioralOpcode.BitwiseAnd or BehavioralOpcode.BitwiseOr or
                      BehavioralOpcode.BitwiseXor && operands.Count == 2)
                 Equation(id, instruction.Opcode, [.. operands]);
             else if (instruction.Opcode is BehavioralOpcode.Copy or BehavioralOpcode.UnaryPlus ||
+                     instruction is { Opcode: BehavioralOpcode.Convert, ConversionKind: BehavioralConversionKind.ZeroExtend } ||
                      instruction is { Opcode: BehavioralOpcode.Convert, ConversionKind: BehavioralConversionKind.Reinterpret })
                 Equation(id, instruction.Opcode, [operands[0]]);
             else if (instruction.Opcode == BehavioralOpcode.ShiftRight && !instruction.Type.IsSigned &&
@@ -103,6 +143,26 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
         {
             token.ThrowIfCancellationRequested();
             queued.Remove(id);
+            if (nonnegativeAdds.TryGetValue(id, out var add))
+            {
+                budget--;
+                if (budget < 0) throw new InvalidDataException("Address SSA exceeded its analysis budget.");
+                if (!masks.TryGetValue(add.Source, out var sourceBits)) continue;
+                (uint Must, uint May) bounded = (0, uint.MaxValue);
+                if ((sourceBits.May & 0x80000000u) == 0 &&
+                    sourceBits.May <= (uint)int.MaxValue - add.Lane)
+                {
+                    uint upper = sourceBits.May + add.Lane;
+                    uint may = 0;
+                    for (uint remaining = upper; remaining != 0; remaining >>= 1) may = (may << 1) | 1;
+                    bounded = (0, may);
+                }
+                if (masks.TryGetValue(id, out var previous) && previous == bounded) continue;
+                masks[id] = bounded;
+                if (dependents.TryGetValue(id, out List<string>? addUsers))
+                    foreach (string user in addUsers) Schedule(user);
+                continue;
+            }
             var (op, inputs, shift) = equations[id];
             budget -= inputs.Length;
             if (budget < 0) throw new InvalidDataException("Address SSA exceeded its analysis budget.");

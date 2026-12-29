@@ -1713,6 +1713,35 @@ C90/C91 source-review follow-up. Core/FU подтвердил единый metad
 - [ ] Сверить WAR от образа чтения к захвату и WAW от фиксации к следующему захвату. Проверить обе проекции заголовка при `II=2` и большем II. Сдвинуть логическое чтение или запись на один такт в проекции и проверить отказ при несовпадении тактов.
 - [ ] Подать много известных обращений в одной фазе. Проверить, что число точных межитерационных рёбер зависит от числа физических событий, а ограничения ресурсов, зависимости SSA и порядок внутри фазы сохраняются. Сверить новый digest, видимость записи, остановку enable и итоговый образ retirement.
 
+## C166 · FG-03/04/07/11 · Synthetic/NotRun
+
+Редактор Codex Core. Владелец проверок — Core QA. Входы Synthetic на Core `3f6383ebf583b89dacb95b77674c10c84e055d05` с локальным diff для формы `c-i`. [Передача C166](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c166--fg-03040711)
+
+- [ ] При `i = 0…4` записать `A[2*i+2]` и прочитать `A[i]` в банке глубиной 16. Для записи на проходе 0 и чтения на проходе 2 проверить наименьшее положительное расстояние 2. Сравнить противоположное направление, отрицательный множитель и случай без общей ячейки.
+- [ ] При `i = 0…3` проверить совпадение `A[2*i]` и `A[i+1]` только на проходе 1. Сверить зависимости внутри фазы, шаг счётчика с обоими знаками и случай единственного прохода. Сопоставить последовательности `3-i` и `i` в обоих направлениях.
+- [ ] Проверить переполнение промежуточного умножения с последующим сокращением выражения, итоговый адрес вне банка, checked и множитель, зависящий от входа. Недоказанный адрес не должен получить точное ребро.
+- [ ] Сверить видимость захваченного образа, резервирование портов и итоговый образ retirement в обеих проекциях заголовка. При изменении графа сертификата проверить отказ со старым pin.
+
+## C167 · FG-04 · Synthetic/NotRun
+
+Редактор Codex Core. Владелец проверок — Core QA. Входы Synthetic на Core `3f6383ebf583b89dacb95b77674c10c84e055d05` с локальными изменениями M04. [Передача C167](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c167--fg-04--m04)
+
+- [ ] Проверить массивы `new int[N]` без initializer и с initializer длиной N, где N от 1 до 256. Проверить длины 0 и 257, отрицательный N, несовпадение числа элементов, нецелочисленный N и несовпадающий scalar type.
+- [ ] Проверить `table.Length` для fresh или tracked immutable backing: receiver identity должен совпасть с backing индексации, а значение длины после lowering должно быть константой. Для static field table подтвердить существующий indexed private-table proof без расширения длины через алиасы.
+- [ ] Для массива без инициализатора проверить нулевое значение при постоянном и динамическом индексе. Сопоставить результаты для `int` и `bool`. Сверить однократное вычисление динамического индекса и сохранение допустимых эффектов.
+- [ ] Проверить локальный fresh backing, tracked immutable table через CFG phi и отказ на alias, escape, неодинаковые backing на merge, недоказанную границу индекса и изменяемый вход.
+- [ ] Сверить `((int)inputByte) >> 6` для массива длиной 4 и `signedValue >>> -2` для того же размера. Проверить маски 31/32 и 63/64, отрицательное значение при арифметическом сдвиге, неизвестный счётчик и логический сдвиг со счётчиком, который после маскирования равен нулю.
+- [ ] Сверить отказ при старых semantic pins, если изменился lowering, и воспроизводимый digest ROM image.
+
+## C168 · FG-04 · Synthetic/NotRun
+
+Редактор Codex Core. Владелец проверок — Core QA. Входы Synthetic на Core `3f6383ebf583b89dacb95b77674c10c84e055d05` с локальными изменениями C167/C168. [Передача C168](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c168--fg-04--m04)
+
+- [ ] Пропустить `table[table.Length - 1]` через packed state lowering для массивов с инициализатором и без него. Сверить последний элемент и доказанное неизменное определение таблицы после слияния ветвей. Проверить отказ при разных хранилищах в ветвях.
+- [ ] Сравнить `table[other.Length - 1]` при меньшей, равной и большей длине `other`. Проверить отказ для `table[table.Length]` и отрицательного индекса.
+- [ ] Проверить `table[x & (table.Length - 1)]`, сдвиг маски и индекс `2 * (x & 1) + table.Length - 4` при длине 4. Сверить границы ветвей select и ROM. Для `table[(x & 0) + table.Length - 1]` проверить однократное вычисление неконстантного индекса и выбранный элемент.
+- [ ] Проверить отказ при промежуточном переполнении `(table.Length + int.MaxValue) - int.MaxValue`, неподдержанном операторе и отрицательной границе. Сверить прежние сценарии константных индексов, сдвигов и масок C167.
+
 ## Owner intake resync · Core HEAD `b5fe14619115beb2c9c5296d08be0815acf84370` · NotRun
 
 The working HEAD advanced from `73de4af` while owner coordination was pending. Prior owner recheck and pool hashes above apply only to the earlier source snapshot. The active coordinating thread ended with a usage-limit system error before its requested owner answer; the RepairPlan test owner response at the earlier HEAD remains inventory only. Current `handoff-core-hb.md` now has C158–C161 source reviews and new Core QA vector requests, but no matching runner/verification result for these requests. No test/build/restore was run here. Worktree still contains local production and documentation changes; preserve them.
@@ -1757,3 +1786,36 @@ Read-only replies were requested from the current Core, HB/Host, and Studio Cont
 - **Core owner response:** pending. The current Core Functional GAP owner thread remains active on C161 work; its latest progress message concerns the C161 induction-address vector and does not answer C3–C6 runner availability or FG-05/06 accepted inputs. Do not treat that progress as an answer to this intake.
 
 The F00 exact bytes/runner and Host context/custody requirements remain Blocked/NotRun. C3–C6 plus FG-05/06 owner intake remains open until Core answers with vectors/runner or concrete missing inputs.
+
+### C169 · FG-04 · M08 · Synthetic/NotRun
+
+Редактор Codex Core. Владелец проверок — Core QA. Synthetic-входы на Core HEAD `3f6383ebf583b89dacb95b77674c10c84e055d05` с локальным production diff C169. [Передача C169](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c169--fg-04--m08). Проверки не запускались; focused runner не подтверждён.
+
+- [ ] Проверить точные 3- и 5-аргументные `System.Array.Copy` для `byte[]`, count 0 и 16, обе границы и отказ для count 17, отрицательных/динамических индексов, иных типов/overloads и неподтверждённых диапазонов.
+- [ ] Проверить перекрытие в обоих направлениях на одном backing store: все reads precede writes, offsets и cursor соответствуют исходным reports; проверить локальные views с доказанным alias, явный disjoint и отказ `MayAlias`.
+- [ ] Проверить BIR/HWIR consumption и типизированный отказ для вызовов не в поддержанном профиле. Runtime, production admission и qualification остаются NotRun.
+
+## C170 · FG-04 · M08 · Synthetic/NotRun
+
+Редактор Codex Core. Владелец проверок — Core QA. Synthetic-входы на Core HEAD `3f6383ebf583b89dacb95b77674c10c84e055d05` с локальным production diff C166–C170. [Передача C170](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c170--fg-04--m08). Проверки не запускались; focused runner не подтверждён.
+
+- [ ] Проверить 5-аргументный `Array.Copy` для динамических `sourceIndex` и `destinationIndex`, ограниченных чистым выражением `int & mask`: оба крайних адреса и полный count должны попадать в свои backing lengths. Проверить `mask == 0`, mask на последнем допустимом начальном адресе и отказ при `mask + count > Length`, отрицательной/неподдержанной маске и неизвестном диапазоне.
+- [ ] Использовать переставленные именованные аргументы, один индекс из локального `int` с доказанной маской, другой из `((int)bank[0]) & 3`. Сверить однократное вычисление каждого аргумента и порядок чтений. Проверить чтения всех исходных байтов до первой записи назначения, включая вычисление индексов при длине 0.
+- [ ] Проверить BIR `Add` для lane > 0, точный source report cursor/range для всех reads и writes, count 0, count 16, перекрытие в обоих направлениях и отдельные source/destination backing. Проверить типизированный отказ для неподдержанных вызовов и переполнения/выхода за диапазон. Runtime, production admission и qualification — NotRun.
+
+## C171 · FG-04 · M08 · Synthetic/NotRun
+
+Редактор Codex Core. Владелец проверок — Core QA. Synthetic-входы на Core HEAD `3f6383ebf583b89dacb95b77674c10c84e055d05` с локальным production diff C166–C171. [Передача C171](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c171--fg-04--m08). Проверки не запускались; focused runner не подтверждён.
+
+- [ ] Проверить dynamic `count` типа `int`, ограниченный встроенным `&` с неотрицательной константной маской не больше 16. Проверить нулевой count, каждый граничный максимум, маски не больше 16, а также отказ для отрицательного/неподдержанного выражения, другой ширины и маски больше 16.
+- [ ] Для source и destination отдельно проверить, что backing extent вмещает worst-case `count` при всех доказанных возможных начальных смещениях; проверить точное совпадение конца с длиной и отказ на один байт за границей, неизвестном диапазоне и неоднозначном backing.
+- [ ] Проверить переставленные именованные аргументы и side effects в аргументах: count и индексы вычисляются по одному разу в исходном порядке вызова, до копирования. Проверить guard `lane < count` у каждого чтения и записи, zero/skip для неактивного логического чтения и сохранение исходного байта при неактивной записи.
+- [ ] Сверить snapshot-порядок чтений до записей, включая перекрытие, report possible-range source flags, BIR static SSA versions для всех lanes и точную привязку cursor/extent/retirement к source report. Register mux и консервативные RAM port reservations остаются обязательными. Runtime, build, production admission и qualification — NotRun.
+
+## C172 · FG-04 · M08 · Synthetic/NotRun
+
+Редактор Codex Core. Владелец проверок — Core QA. Synthetic-входы на Core HEAD `3f6383ebf583b89dacb95b77674c10c84e055d05` с локальным production diff C166–C172. [Передача C172](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c172--fg-04--m08). Проверки не запускались; focused runner не подтверждён.
+
+- [ ] Проверить `Array.Copy` count из локальных присваиваний и joins на точке фактического аргумента: наборы возможных битов `1`/`2` дают bound 3; `8`/`16` дают bound 24 и типизированный отказ. Проверить literal-mask fallback C171, неизвестный вход, отрицательную ветвь/значение, типы кроме `int` и bound >16.
+- [ ] Для source и destination подтвердить worst-case extent по доказанному count при всех возможных смещениях, точную границу/выход на байт и отказ для неизвестного диапазона, неоднозначного backing и другого source witness. Один exact-invocation source witness должен совпадать у всех region reports и projector; проверить две копии в разные банки и отсутствие взаимного подхвата доказательств.
+- [ ] Проверить именованный аргументный порядок и однократное вычисление count/индексов, guards `lane < count`, snapshot всех source reads до первой destination write, inactive read/write semantics, retirement/SSA версии и BIR/HWIR resource reservations. Runtime, build, production admission и qualification — NotRun.

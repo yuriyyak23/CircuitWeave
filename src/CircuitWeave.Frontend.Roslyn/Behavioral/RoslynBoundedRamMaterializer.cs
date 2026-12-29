@@ -230,11 +230,15 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                 TransactionLocalReceivers receivers = Behavioral.TransactionLocalReceivers.Collect(owner.Compilation, method, rootBody,
                     receiverImages, PinSource, cancellationToken, memoryBackings);
                 IReadOnlyDictionary<IMethodSymbol, IOperation> helpers = Behavioral.OwnedScalarExpressions.Collect(owner.Compilation, rootBody,
-                    PinSource, cancellationToken, receivers.Updates.Keys.ToHashSet<IMethodSymbol>(SymbolEqualityComparer.Default));
+                    PinSource, cancellationToken, receivers.Updates.Keys.ToHashSet<IMethodSymbol>(SymbolEqualityComparer.Default),
+                    call => TransactionArrayCopy.IsFrameworkCopy(call, owner.Compilation));
                 if (helpers.Keys.Any(helper => !SymbolEqualityComparer.Default.Equals(helper.ContainingType,
                         method.ContainingType) || helper.ContainingType.StaticConstructors.Any(c => !c.IsImplicitlyDeclared)))
                     return Refuse("RAM helpers must be pure scalar methods of the same pinned type.", source.Path);
                 List<TransactionMemoryRegion> cyclicRegions = new List<Behavioral.TransactionMemoryRegion>(cyclicMemories.Length);
+                // Every bank analysis and the projector reuse the same Roslyn CFG.
+                // Two calls sharing a target or source span do not share a proof.
+                Dictionary<IInvocationOperation, int> copyBounds = new(ReferenceEqualityComparer.Instance);
                 ControlFlowGraph? cyclicGraph = rootGraph;
                 for (int index = 0; index < representatives.Length; index++)
                 {
@@ -247,7 +251,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                     HwMemoryViewV1 cyclicView = new HwMemoryViewV1(cyclicMemory.Name + ".view", cyclicRegion.Id, 0, cyclicRegion.Extent);
                     SourceMemorySsaReportV1 cyclicReport = AnalyzeResolvedMemory(exact, owner.Compilation,
                         cyclicMemory.Ordinal, cyclicRegion, cyclicView, cancellationToken, out ControlFlowGraph? regionGraph,
-                        admittedMemoryParameters, cyclicGraph, helpers, receivers, forwardedCall);
+                        admittedMemoryParameters, cyclicGraph, helpers, receivers, forwardedCall, copyBounds);
                     if (!cyclicReport.Analysis.Accepted || regionGraph is null)
                         return new(false, null, cyclicReport.Analysis.Diagnostics);
                     if (cyclicGraph is not null && !SameCfgShape(cyclicGraph, regionGraph))
@@ -265,7 +269,8 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                     exact.SymbolDigest, HwSourceRole.Primary, cyclicLine.Line + 1, cyclicLine.Character + 1,
                     cyclicSyntax.SpanStart, cyclicSyntax.Span.Length);
                 BehavioralFunctionBoundary cyclicBoundary = Behavioral.TransactionBoundaryProjector.Build(
-                    bir, method, cancellationToken, helpers, receivers, sources, exact.Method, forwardedCall, continuationStart);
+                    bir, method, owner.Compilation, cancellationToken, helpers, receivers, sources, exact.Method,
+                    forwardedCall, continuationStart, copyBounds);
                 string[] orderedInputPorts = method.Parameters
                     .Where(parameter => !admittedMemoryParameters.Contains(parameter) && !receivers.Locations.ContainsKey(parameter))
                     .OrderBy(parameter => parameter.Ordinal)

@@ -1741,3 +1741,63 @@ FG-02/10. Для локальных `uint` и `ulong` в CFG и помощник
 Проверка сертификата требует точного размещения. Несовпадение тактов BIR и банка отклоняется. Порты, переносы SSA, порядок внутри фазы, захват и фиксация сохраняются. Replay изменившегося графа требует нового digest pin. Параметры RAM и FU для FG-06 остаются входом владельца целевого профиля.
 
 `git -c core.safecrlf=false diff --check -- src docs/TEST_TODO.md docs/roadmap/RepairPlan/handoff-core-hb.md docs/roadmap/CWFunctionalGapPlan` завершился с кодом 0. Сборка, restore, тесты, RTL и квалификация — NotRun.
+
+## CWFG Functional C166 · FG-03/04/07/11
+
+Редактор Codex Core. Ревизия `3f6383ebf583b89dacb95b77674c10c84e055d05` и локальный diff для формы `c-i`. SourceReviewed. Межпроектные схемы прежние. [Сценарии Core QA](../../TEST_TODO.md#c166--fg-03040711--syntheticnotrun)
+
+`RoslynMemoryAccessAnalysis.TryInductionAddress` и `CheckTransactionAddresses` допускают умножение на ненулевую константу `int` и вычитание индекса из константы в цепочке до 32 преобразований. Проверяются промежуточные крайние значения и итоговые границы банка. `TransactionAddressRange` учитывает шаг адресов в одной фазе. `RamInductionAddress.MinimumPositiveDistance` сопоставляет проходы по общим ячейкам и передаёт минимальную положительную разность в `AddCarriedBankOrders`. При неизвестном индексе действуют консервативные связи банка.
+
+Резервирование портов, такты захвата и фиксации сохраняются в обеих проекциях заголовка. При изменении графа сертификата требуется новый digest pin. У владельца целевого профиля остаются параметры RAM и FU для FG-06. `git -c core.safecrlf=false diff --check 2dcba7ff56f3afe6b2ae9cfa23b153d6e943c74b -- src docs/TEST_TODO.md docs/roadmap/RepairPlan/handoff-core-hb.md docs/roadmap/CWFunctionalGapPlan` завершился с кодом 0. Сборка, restore, тесты, RTL и квалификация — NotRun.
+
+## CWFG Functional C167 · FG-04 · M04
+
+Редактор Codex Core. Начальная ревизия `3f6383ebf583b89dacb95b77674c10c84e055d05` с локальными изменениями C167. SourceReviewed. Межпроектные схемы не менялись. [Сценарии Core QA](../../TEST_TODO.md#c167--fg-04--syntheticnotrun)
+
+`OwnedConstantLookup.TryReadTable` проверяет постоянную длину скалярного SZ-массива от 1 до 256 и тип каждого элемента инициализатора. Без инициализатора `LowerConstantLookup` выдаёт нулевое значение и сохраняет однократное вычисление динамического индекса. Точный `System.Array.Length` складывается в константу для свежего или прослеженного локального массива. `PackedStateExecutableGraph` сохраняет проверку неизменности и идентичности хранилища на входах CFG. Закрытое статическое поле может использоваться для индексированного чтения по существующей проверке ссылок.
+
+`TryUpperBound` оценивает встроенные `>>` и `>>>` с constant count согласно ширине операнда и masked count C#. Arithmetic shift требует известную неотрицательную верхнюю границу. Signed logical shift с ненулевым count обнуляет знак. Недоказанная граница индекса приводит к отказу.
+
+Изменены `OwnedConstantLookup.cs`, `PackedStateExecutableGraph.cs` и `BehavioralScalarExpressionLowerer.cs`. Команда `git -c core.safecrlf=false diff --check -- src docs/TEST_TODO.md docs/roadmap/RepairPlan/handoff-core-hb.md docs/roadmap/CWFunctionalGapPlan` завершилась с кодом 0. Restore, сборка и проверки — NotRun.
+
+## CWFG Functional C168 · FG-04 · M04
+
+Редактор Codex Core. Core `3f6383ebf583b89dacb95b77674c10c84e055d05` с локальными изменениями C167/C168. SourceReviewed. Межпроектные схемы прежние. [Сценарии Core QA](../../TEST_TODO.md#c168--fg-04--syntheticnotrun)
+
+`OwnedConstantLookup.TryBind` принимает доказанную `.Length` как точный диапазон по тому же словарю хранилищ, который использует скалярный lowering. Встроенные `+`, `-`, `*` без checked и маска `&` уточняют диапазон индекса. Проверка выполняется по типу каждого арифметического узла и длине массива-получателя. Недоказанные границы возвращают отказ через `LowerConstantLookup`.
+
+`LowerConstantLookup` вычисляет неконстантный индекс один раз, использует прямое чтение при единственном достижимом значении и сужает дерево select по обеим доказанным границам. Формат ROM и проверка его нумерации прежние. Команда `git -c core.safecrlf=false diff --check -- src docs/TEST_TODO.md docs/roadmap/RepairPlan/handoff-core-hb.md docs/roadmap/CWFunctionalGapPlan` завершилась с кодом 0. Сборка, restore и проверки — NotRun.
+
+## CWFG Functional C169 · FG-04 · M08
+
+Редактор Codex Core. Core HEAD `3f6383ebf583b89dacb95b77674c10c84e055d05`, локальный production diff C169; SourceReviewed, проверки/restore/build/runtime — NotRun. Межпроектный контракт не менялся. [Сценарии Core QA](../../TEST_TODO.md#c169--fg-04--m08--syntheticnotrun).
+
+Точка входа — циклический маршрут в `RoslynBoundedRamMaterializer.cs`. `TransactionArrayCopy.cs` связывает точные формы `System.Array.Copy` с тремя и пятью аргументами для `byte[]`. `OwnedScalarExpressions.cs` передаёт распознанный вызов анализу памяти, а `TransactionLocalReceivers.cs` сохраняет идентичность локальных представлений банков. `RoslynMemoryAccessAnalysis.cs` проверяет диапазон каждой стороны в отчёте её канонического банка. При неоднозначном хранилище, выходе за границы или неподдержанной сигнатуре возвращается диагностика.
+
+`TransactionBoundaryProjector.cs` читает все исходные байты в SSA до первой записи. `TransactionBoundaryMemoryProjection.cs` сверяет банк, позицию и смещение каждой ячейки с отчётом. Формат BIR прежний. Команда `git -c core.safecrlf=false diff --check -- src docs/TEST_TODO.md docs/roadmap/RepairPlan/handoff-core-hb.md docs/roadmap/CWFunctionalGapPlan` завершилась с кодом 0. Для нового файла отдельно проверены пробелы в конце строк.
+
+## CWFG Functional C170 · FG-04 · M08
+
+Редактор Codex Core. Core HEAD `3f6383ebf583b89dacb95b77674c10c84e055d05`, локальный production diff C166–C170; SourceReviewed, проверки/restore/build/runtime — NotRun. Межпроектный контракт не менялся. [Сценарии Core QA](../../TEST_TODO.md#c170--fg-04--m08--syntheticnotrun).
+
+`RoslynMemoryAccessAnalysis.ArrayCopy` проверяет диапазон каждой стороны по фактам `LocalIndexMasks` на точке вычисления аргумента или по встроенному `&` с неотрицательной константой. Операнд маски может включать уже допущенное чтение из банка. `TransactionArrayCopy.IndexArguments` задаёт единый исходный порядок для анализа и lowering, включая переставленные именованные аргументы.
+
+`TransactionBoundaryProjector` захватывает начальные смещения до чтений копии. BIR отдельно доказывает допустимость каждого сложения с номером байта, а `TransactionBoundaryMemoryProjection` сверяет ширину и относительное смещение диапазона в отчёте. Длина остаётся константой 0–16. Неизвестный диапазон или неоднозначный банк дают типизированный отказ. `git -c core.safecrlf=false diff --check -- src docs/TEST_TODO.md docs/roadmap/RepairPlan/handoff-core-hb.md docs/roadmap/CWFunctionalGapPlan` завершился с кодом 0. Сборка, restore, тесты и квалификация — NotRun.
+
+## CWFG Functional C171 · FG-04 · M08
+
+Редактор Codex Core. Core HEAD `3f6383ebf583b89dacb95b77674c10c84e055d05`, локальный production diff C166–C171; SourceReviewed, проверки/restore/build/runtime — NotRun. Межпроектный контракт не менялся. [Сценарии Core QA](../../TEST_TODO.md#c171--fg-04--m08--syntheticnotrun).
+
+`TransactionArrayCopy.TryBind` принимает dynamic count как `int &` с неотрицательной константной маской ≤16 и использует маску как доказанный верхний предел числа статических lanes. `ScalarArguments` выдаёт dynamic индексы и count в порядке фактических аргументов, включая именованные. `RoslynMemoryAccessAnalysis.ArrayCopy` применяет worst-case count к доказанным возможным offset и требует вмещения в backing extent отдельно для source и destination; возможные диапазоны отмечаются `IsPossibleRange`.
+
+`TransactionBoundaryProjector` строит условие `номер < длина` для каждого байта и читает источник до первой записи назначения. В интерпретаторе неактивное чтение даёт ноль без обращения к массиву. Неактивная запись продвигает версию SSA, сохраняя значение байта и счётчик фактических записей. `TransactionBoundaryMemoryProjection` требует от отчёта пометку возможного доступа для обеих условных операций. В HWIR используются регистровые мультиплексоры, а календарь сохраняет резервирование портов по верхней границе.
+
+`git -c core.safecrlf=false diff --check -- src docs/TEST_TODO.md docs/roadmap/RepairPlan/handoff-core-hb.md docs/roadmap/CWFunctionalGapPlan` завершился с кодом 0. Для нового исходника отдельно проверены пробелы в конце строк. Сборка, restore, тесты, runtime и квалификация — NotRun.
+
+## CWFG Functional C172 · FG-04 · M08
+
+Редактор Codex Core. Core HEAD `3f6383ebf583b89dacb95b77674c10c84e055d05` с локальными правками C166–C172. SourceReviewed. Межпроектные схемы прежние. [Сценарии Core QA](../../TEST_TODO.md#c172--fg-04--m08--syntheticnotrun).
+
+`RoslynMemoryIndexDataflow.cs` фиксирует возможные биты длины в исходной позиции аргумента. `TransactionArrayCopy.cs` проверяет максимум 16. `RoslynMemoryAccessAnalysis.cs` проверяет диапазон каждого банка по этому максимуму. `RoslynBoundedRamMaterializer.cs` передаёт общий CFG и таблицу границ, ключом которой служит объект вызова Roslyn. `TransactionBoundaryProjector.cs` требует совпадающую границу и формирует условные чтения и записи. Порты и фиксация сохраняются.
+
+`git -c core.safecrlf=false diff --check -- src docs/TEST_TODO.md docs/roadmap/RepairPlan/handoff-core-hb.md docs/roadmap/CWFunctionalGapPlan` завершился с кодом 0. Новый исходник отдельно проверен на пробелы в конце строк. Сборка, restore, тесты, runtime и квалификация — NotRun.
