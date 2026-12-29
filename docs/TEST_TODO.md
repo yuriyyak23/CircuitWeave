@@ -125,3 +125,216 @@ PinnedStepSchedule focused pool: no standalone mutation runner exists. Existing 
 - [ ] Core T12. Сопоставить локальные и packed поля для <<= и >>= на signed/unsigned 8/16/32/64 при int count −1, 0, 31, 32, 63, 64. Проверить расширение, маску после promotion, знак, усечение и соседние поля.
 - [ ] HB RW-24. Варьировать invocation, attempt, lease, claim, срок, отзыв и ревизию во время запросов и разбора. Подменить owner/custody, путь, source/capture/local pins, BIR, экспорт, отказ и флаги. Проверить неполный JSON, лимиты, изменение исходных массивов после проверки и точные байты в retain. При отказе retain не вызывается. Старый вход с двумя SHA отказывает, обычный Local сохраняет поведение.
 - [ ] Host/Deployment отдельно предоставляет реальный источник ожиданий и same-attempt bundle. Синтетические проверки не подтверждают custody или публикацию.
+
+## CW Functional GAP · C4 · Synthetic/NotRun
+
+Редактор Codex Core · 9e18755 · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c4).
+
+- [ ] C4-01. Независимая реконструкция полностью захваченного hwp-scalar-v1 с блочным и expression-bodied корнем. При отказе обычного preflight требуется Admitted с boundary. Проверить возврат к direct, helper вне профиля, несовпадение PE/PDB, пути или semantic ID и отсутствие подмены происхождения.
+- [ ] C4-02/05. Сравнить отдельные операции +=, -=, *=, &=, |=, ^= на byte/sbyte/short/ushort с допустимыми в C# операндами, включая overflow в unchecked, ветви с phi и чтение поля справа. Сопоставить локальные SSA, локальные внутри AnalyzePackedState и поля. Проверить отсутствие ложной записи поля, отказ для ref, checked, вложенного присваивания и перегруженного оператора.
+- [ ] C4-03. Сопоставить `>>>=` и `>>=` на отрицательных значениях, включая sbyte −1 при count 31, int.MinValue и long.MinValue при count 1. Проверить 0/31/32/63/64/−1, тип после усечения и сохранность соседних битов.
+- [ ] C4-04. Проверить шаблоны под отрицанием, в ?: и в обеих позициях &&/||. Сопоставить выбор ветви, число чтений, отказ при binding pattern и неприемлемых эффектах. Direct сохраняет исходные ограничения.
+
+## CW Functional GAP · C5 · Synthetic/NotRun
+
+Редактор Codex Core · 9e18755 · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c5).
+
+- [ ] C5-01/02. Проверить expression body и блок с одним return, вложенный вызов с default или шаблоном, разные именованные аргументы и две подстановки с разными значениями. Сверить диагностику для обоих порядков обхода при соседнем helper, вынуждающем direct. Проверить отказ без boundary, при изменении захваченного helper, несовпадении Compilation, рекурсии и превышении лимитов.
+- [ ] C5-03. Сопоставить таблицы истинности &&/|| в статическом helper, отрицание, диапазон и точные типы в Select. Убедиться, что условный вызов, чтение состояния, деление и запись справа не получают безусловного вычисления через этот путь.
+
+## CW Functional GAP · C6 · Synthetic/NotRun
+
+Редактор Codex Core · 9e18755 · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c6).
+
+- [ ] FG-02. Сопоставить результат двух вызовов одного helper с разными аргументами, одинаковыми именами локальных переменных у вызывающего метода и вложенного helper. Проверить чтение предыдущего объявления, отдельный initializer с default, шаблон в return и обязательную проверку неиспользуемого initializer.
+- [ ] Проверить границы 1/16/17 объявлений, ref, const, несколько declarators, отсутствующую инициализацию и повторное присваивание. Различать отказ подстановки и отдельно допустимый direct. Сверить Capture при необходимости расширенного preflight и поздней смене маршрута.
+
+## CW Functional GAP · C7 · Synthetic/NotRun
+
+Редактор Codex Core · 9e18755 · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c7). Уточняет ожидание C6 для повторного присваивания.
+
+- [ ] Сверить два вызова с разными параметрами, x = x + 1, x += x, ++/--, узкие обновления и >>>=. Проверить старую копию в другой локальной переменной, чтение после обновления и отсутствие утечки символов.
+- [ ] Проверить 16/17 смешанных операторов, отказы подстановки для ref, checked арифметики, поля, параметра, вложенной записи и перегрузки. Отдельно проверить возможный direct.
+- [ ] В packed и bounded RAM проверить зависимость, вызванную только из RHS, отсутствующий pin этой зависимости, чистоту блока и лимит обхода. Проверить сохранение порядка эффектов вызывающего метода.
+
+## CW Functional GAP · C8 · Synthetic/NotRun
+
+Редактор Codex Core · 9e18755 · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c8). Уточняет ожидание C6 для нескольких переменных.
+
+- [ ] Сопоставить последовательные объявления и группу `int a = x, b = a + 1, c = b + a;` при двух вызовах с разными аргументами. Проверить чтение старой копии после изменения a, вызов из второго initializer и отсутствие пропуска неиспользуемого initializer.
+- [ ] Проверить 16/17 переменных, 15 переменных с одним и двумя обновлениями, отсутствие инициализации в середине, ref, самоссылку и чтение вперёд. Отличить ошибку компиляции C# от отказа подстановки.
+- [ ] Сопоставить точные составные арифметические и побитовые обновления в линейном builder, helper и CFG. Проверить checked, ref, перегрузку и отказ для отсутствующей SSA-версии.
+
+## Core selective pools · current worktree · 2026-12-30 · NotRun
+
+Editor Codex. Core HEAD `9e18755ebe27a765fc617e70087c390db0d43884`. Worktree already contains user changes in this queue, RepairPlan documents and Core production sources; preserve them. No test/build/restore was run for this inventory. The following file hashes identify the present Core scalar/route source slice and apply to C3–C6 entries below:
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs BB1A437077C2398C931DCFFB851DF5E4AA0FEBE34B1D5E2001364710A34626E2
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs 3EA4EABCD3495FA2C245DA87F96130F47CDB9B2D31629A4654BA38B74637E8AA
+src/CircuitWeave.Frontend.Roslyn/Behavioral/PackedStateExecutableGraph.cs 891D7F2C1031A40BB0396848521E0B3DA8218140FE130D9B3BC876ADC194D1F0
+src/CircuitWeave.Frontend.Roslyn/Behavioral/PackedStateSsaBuilder.cs 6537429C70495969944BADB8AEBB8B96F03C03FD87F5B70B7661DE2892D9AB87
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarBuilder.cs 62BB2273F9AEA55E62DA6DDC7B4AFEC5A2906FC6898EF5A9A726B414B41B93B8
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarControlFlowBuilder.cs 4BE1DC3C83C7B1B201673EC6379E3E7B0AE5C57D854A87DB6638AF39F7ED8147
+src/CircuitWeave.Frontend.Roslyn/RoslynAdmission.cs 140A55536E21B2F08C09CBC2DC6BC5DC1CBD56D66B0D104E34B0A74A8B475C07
+src/CircuitWeave.Frontend.Roslyn/RoslynIndependentBindingSourceVerifier.cs FA8E1AA17359A06874BEDECD81C76251E694DCE86FBA08DD7C50E25E2CD79012
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs D65127B5D1AA5ECAF6EB092E0216666DA92614A879BFA6ABEF221C32E4646EBD
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs C1C3AE0E56A76BE15CBD771B28BDA3E82EEA6132329ED8E26DA36D0D9F079BA9
+```
+
+### CW-C3 · FG-02/03 scalar default, SSA/CFG, pattern and shifts · NotRun
+
+Owner: Core Behavioral/Frontend. The queue's existing C3 vectors remain the requested scope: default bit patterns and widths; separate prefix/postfix `++`/`--`, subsequent reads, phi and refusals; bounded pattern CFG and behavioral/direct/source-verifier route comparison; `<<=`/`>>=` scalar and packed promotion/sign/truncation cases. No corresponding current CWINT06 focused runner switch was found. `--packed-helper-alias` and `--sem1-conditional-helpers` are adjacent checks and do not cover this pool.
+
+Exact compile-only command (does not exercise the C3 vectors):
+
+```powershell
+dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q
+```
+
+Focused run command: **unavailable**. The test owner must provide an existing focused vector/runner switch before a behavioral command can be specified. Missing inputs are the accepted C3 focused vectors/runner and per-vector expected BIR/refusal outcomes. Boundary if supplied: only named scalar/packed lowering, SSA/phi, pattern and refusal cases; source/direct parity only where explicitly exercised. No runtime, RTL or qualification inference.
+
+### CW-C4 · FG-02/03 scalar/packed compound operators, `>>>`, patterns and capture route · NotRun
+
+Owner: Core Frontend/Capture. Use current C3–C6 hash inventory above. Missing inputs: fully captured `hwp-scalar-v1` root in block and expression-body forms; explicit packed selection/layout; per-case expected typed BIR and refusals. Required vectors already listed in the C4 section above include the six compound operators, narrow integer overflow/phi/RHS field reads, shift count and negative-value boundaries, and pattern behavior across `?:`, `&&`, `||` and negation. CWINT06 has no C4 focused switch; adjacent/default suite modes are not a substitute.
+
+Exact compile-only command (compile evidence only):
+
+```powershell
+dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q
+```
+
+Focused run command: **unavailable until the test owner supplies an existing runner/vector**. Boundary after that input: only listed C4 forms, routing and fail-closed cases; no general admission, runtime or RTL claim.
+
+### CW-C5 · FG-02/03 static helper substitution and pure short-circuit predicates · NotRun
+
+Owner: Core Frontend/Capture. Use current C3–C6 hash inventory above. Missing inputs: one same-Compilation clean static helper fixture with both supported body shapes, explicit traversal-order/direct-switch cases, and expected output/refusals for two substitutions with distinct arguments. Existing queue vectors also require nested calls, named args, default/pattern, helper mutation, Compilation mismatch, recursion/limit refusal, plus safe/unsafe `&&` and `||` operands. No C5 runner switch exists.
+
+Exact compile-only command (compile evidence only):
+
+```powershell
+dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q
+```
+
+Focused run command: **unavailable until the test owner supplies an existing runner/vector**. Boundary after that input: only helper-substitution isolation, route/refusal and boolean-selection cases named above; no runtime claim.
+
+### CW-C6 · FG-02/03 sequential helper locals and per-call symbol isolation · NotRun
+
+Owner: Core Frontend. Use current C3–C6 hash inventory above. Missing inputs: same-Compilation helper fixtures for 1/16/17 initialized declarations and one return, two distinct invocations with colliding local names, plus expected ordered initializer effects and typed refusals. Existing queue vectors cover unused initializer evaluation, default/pattern return, ref/const/multideclarator/no-initializer/reassignment and direct-vs-substitution refusal. No C6 runner switch exists.
+
+Exact compile-only command (compile evidence only):
+
+```powershell
+dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q
+```
+
+Focused run command: **unavailable until the test owner supplies an existing runner/vector**. Boundary after that input: only linear-helper declaration limits, evaluation order, per-call isolation and named refusal cases; no runtime claim.
+
+### FG-02 · ProcessOp source/canonical pin and admission join · NotRun
+
+Owner: Core Semantic/FG-04. Current source hashes: `ProcessOpSourceBinding.cs` `B081C5F0C876ABF8E2C8A75DEC623A84B45A3DAFBDFB66EA9F133D8309DAB418`; `SemanticBirAdmission.cs` `17824CE0E59648E25E39FC8670D3B73F24488CE6A4504DA6A1ADDBF39551EF23`. Host/Core caller input is still missing: one immutable source snapshot, exact same-Compilation trees/spans and source pins, canonical BIR bytes/SHA, and one AttemptId. Existing modes can only establish their named local vectors.
+
+```powershell
+dotnet build tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-restore
+dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --fg02-processop-canonical-sha
+```
+
+Evidence boundary: local ProcessOp canonical SHA/checkpoint vector only. It does not establish independent pin provenance, a production caller, same-AttemptId custody, semantic retirement or runtime behavior.
+
+### FG-03 · source-bound step and admitted retirement caller · NotRun
+
+Owner: Core Semantic/Step plus emulator runtime/Host. Current source hashes: `PinnedStep.cs` `FD70D58446C4A4670CF58D9F3FC7B463EC061CD7101156CBA482A59C203FCA65`; `StepSourceBinding.cs` `F9E2CD357D84BDC567EEBF2FF6051907884046A16B78EEAB3E2BC0D3E0C0EAC2`. Missing external input: a real approved reader caller supplying the same AttemptId, independent source/canonical pins, and an atomic CPU/image/interrupt snapshot plus Host custody. Handoff and source search still report no such production caller.
+
+```powershell
+dotnet build tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-restore
+dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --fg03-step-source-edge
+dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --fg03-snapshot-capability
+```
+
+Evidence boundary: source-edge and explicit unavailable-snapshot capability vectors only. They do not prove actual semantic admission, coherent live snapshot, Host custody, retirement, runtime or qualification. No available runner consumes the missing external bundle.
+
+### FG-04 · source effects and retirement-before-publication · NotRun
+
+Owner: Core Semantic/FG-04; Host owns the independent same-attempt source snapshot. Current hashes: `SemanticBirAdmission.cs` `17824CE0E59648E25E39FC8670D3B73F24488CE6A4504DA6A1ADDBF39551EF23`; `StepMemoryBirProjection.cs` `E427806FA59CC6B3F966209FA981D476BE2F4E7FBDF066C6576AFEA8D869FEA5`; `ImmediateReadProjection.cs` `2065D707002E6497BA7FD4B9080756571A4202533624DFF9237A7F42B07C2781`. Missing input: same-Compilation immutable source bytes/pins joined to the four source effects and an actual caller AttemptId; current synthetic prepared-stage inputs are not that external proof.
+
+```powershell
+dotnet build tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-restore
+dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --fg04-admission-null-pins
+dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --fg04-prepared-identity-stage
+dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --fg04-source-id-collision
+```
+
+Evidence boundary: null-pin refusal, local prepared identity stage and source-ID collision vectors only. These commands do not prove source-byte custody, actual admitted retirement or external caller integration.
+
+### FG-05 · scheduler guard with approved resource rows · NotRun
+
+Owner: Core Semantic/runtime plus FU profile caller. Current hashes: `PinnedStepSchedule.cs` `F7DF7D9212133960024ADE409277D1F33E7C2F922E4DD4404BA603B1D2C65615`; `SemanticBirAdmission.cs` `17824CE0E59648E25E39FC8670D3B73F24488CE6A4504DA6A1ADDBF39551EF23`. Missing external input: accepted effectful stage with the same AttemptId and owner-approved `step.next-pc` resource/capacity rows. Current diagnostics only refuse unmapped input.
+
+```powershell
+dotnet build tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-restore
+dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --fg05-scheduler-diagnostic
+dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --fg05-schedule-guard-mutations
+```
+
+Evidence boundary: unmapped-resource refusal and internal scheduler guard mutations only. Even if these local vectors pass, approved resource rows, runtime BIR, Host custody, RTL and Integrated remain unproven.
+
+### FG-06 · banked-RAM v0.2 accepted-design contract · NotRun
+
+Owner: Core HWIR validator/codec and consumer. Current hashes: `src/CircuitWeave.HWIR/HardwareIrStructuralPreflight.cs` `855D3A145EB56745508F9C0418750845B2696129A541CC9B32AE6CF26E106F56`; `src/CircuitWeave.HWIR/BankedRamDesignCodecV2.cs` `F0CCC5A9A79550D8EFCC498E8BD510172A180DCC7561D95C1969A4C7252EF159`. Missing external input: validator-owned v0.2 transition, read-enable, collision, initialization and NoChange rules, plus accepted-design serializer/digest semantics and consumer agreement.
+
+```powershell
+dotnet build tests/CircuitWeave.HWIR.Preflight.Smoke/CircuitWeave.HWIR.Preflight.Smoke.csproj -c Release --no-restore
+dotnet run --project tests/CircuitWeave.HWIR.Preflight.Smoke/CircuitWeave.HWIR.Preflight.Smoke.csproj -c Release --no-build --no-restore
+```
+
+Evidence boundary: existing image reader, codec/refusal and structural smoke only. It cannot establish the missing v0.2 semantic contract, semantic admission, synthesis, equivalence or qualification.
+
+### F00 · `cw.nop-reader-ready/v1` exact cross-reader bytes and Host context · NotRun
+
+Owner: Core Export + HB + Studio Contracts for the reader agreement; Host/Deployment for independently held expected context and same-attempt custody. Current Core hashes: `PinnedStep.cs` `FD70D58446C4A4670CF58D9F3FC7B463EC061CD7101156CBA482A59C203FCA65`; `StepSourceBinding.cs` `F9E2CD357D84BDC567EEBF2FF6051907884046A16B78EEAB3E2BC0D3E0C0EAC2`; `NopReaderReadyExportCodecV1.cs` `0F0B0764E91CEFE8B20C64536A0031C59B9341CEAC1437495F2CC85F687FBBE2`. Current CWINT06 has `--fg-nop-reader-input-guards`, but that covers source/body/input refusals only. No focused runner exists for one identical Core export byte sequence through both HB and Studio readers.
+
+Current reader snapshots: HybridCPU Compilers HEAD `423a196752c1d815eee82f699834432d41c0ebb3`, `Compilers/HybridCPU_Compiler/HardwareBridge/CSharpCapture/NopReaderReadyExportReaderV1.cs` SHA-256 `6EEBCA96C6B1DEDB9870FE5A7979BEEC4D9595E2FF3C43EB5F7653D778B3D22E`; Studio HEAD `af339ae12977c6fcb56a3b25c65c63a3f19c9373`, `src/CircuitWeave.Studio.Contracts/NopReaderReadyExportBoundaryV1.cs` SHA-256 `F9981CBED95500C0BF530AE7543339A8D51020B12369A3A1A0DAF30707D483A3`. These are scoped reader-file hashes; Studio WinUI was not inspected.
+
+Missing inputs: externally held AttemptId/OwnerId/CustodyId, independent canonical and path→SHA expectations, same-attempt source/canonical/export bytes, and Host lease/retain link. Existing C2 requested vectors remain in the earlier queue entry; they are requested vectors, not ready runner evidence. Cross-reader run command: **unavailable until reader owners provide an existing exact-byte runner and expected-context input**. Compile-only command:
+
+```powershell
+dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q
+```
+
+That command does not test the wire. Future cross-reader evidence is limited to exact candidate/refusal bytes, context/pin joins and false capabilities. It cannot establish Host authority, custody, publication, runtime or qualification. Studio WinUI remains excluded.
+
+## CW Functional GAP · C9 · Synthetic/NotRun
+
+Редактор Codex Core · 9e18755 · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c9). Уточняет ожидание C8 для пропущенного initializer.
+
+- [ ] Сверить `int a, b = x; a = b; return a;`, неиспользуемый символ без записи и отсутствие фиктивного нуля. Различать compiler error и отказ lowering для первого чтения в RHS, ++, += и сдвиге.
+- [ ] Сопоставить обе ветви первой записи в if/else и обе ветви обновления уже определённой переменной. Проверить чтение прежней версии обеими сторонами, один Select и отсутствие утечки между вызовами. Для ограниченной подстановки проверить разные цели, отсутствие else, второе присваивание в ветви, вызов, деление, доступ к массиву, бюджеты 13+3 и 14+3. Отдельно оценить direct и CFG.
+
+## CW Functional GAP · C10 · Synthetic/NotRun
+
+Редактор Codex Core · 9e18755 · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c10). Уточняет ограничения C9 на число обновлений, разные цели и отсутствие else.
+
+- [ ] Сопоставить if без else, пустую ветвь и разные цели с исходными значениями. Убедиться, что нет фиктивного нуля при отсутствии значения на одном выходе.
+- [ ] Для `if (p) { x++; y = x; x += y; } else { y--; x = y; }` проверить порядок, изоляцию ветвей, одно условие и два Select. Проверить обе ветви первого присваивания, узкие сдвиги и повторный вызов.
+- [ ] Проверить 15/16 обновлений на выбор, суммарный бюджет helper с объявлениями, отказ при вложенном if, вызове, чтении массива, делении, записи поля, checked и ref. Различать отказ подстановки и отдельную доступность direct/CFG.
+
+## CW Functional GAP · C11 · Synthetic/NotRun
+
+Редактор Codex Core · 9e18755 · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c11). Уточняет ожидание C10 для вложенного if.
+
+- [ ] Сверить четыре сочетания p и q для `if (p) { if (q) x++; y = x; }` при разных исходных x и y. Проверить порядок внутренних и внешних Select, вложение с обеих сторон и цепочку else if.
+- [ ] Проверить определение значения на всех путях и отказ при недостающем пути. Проверить границы глубины 5/6 и бюджета 16/17 с учётом обеих ветвей и предшествующих объявлений. Проверить отказ для вызова, чтения массива, деления и записи во вложенном условии. Отдельно оценить прежние direct и CFG.
+
+## CW Functional GAP · C12 · Synthetic/NotRun
+
+Редактор Codex Core · 9e18755 · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c12).
+
+- [ ] Сверить четыре сочетания p и q для `if (p) { int t = x; if (q) t++; y = t; }`. Проверить внутренний Select для t и единственный внешний для y. Сравнить две ветви с одноимёнными временными переменными разных типов и два вызова одного метода.
+- [ ] Проверить группы объявлений, первую запись после объявления, чтение до записи, ref/const, вызов и деление в initializer, отсутствие внешних целей и бюджет 16/17 с учётом всех переменных. Различать ошибки компилятора, отказ подстановки и отдельную доступность direct/CFG.
+
+## CW Functional GAP · C13 · Synthetic/NotRun
+
+Редактор Codex Core · 9e18755 · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c13).
+
+- [ ] Сверить линейный builder и подстановку helper с `if (p) return a; else if (q) return b; else return c;` для четырёх комбинаций. Проверить порядок при p и q одновременно true, число Select, bool, знаковые и беззнаковые результаты, группы объявлений до выбора.
+- [ ] Проверить глубину 5/6 и суммарный бюджет 16/17 с предшествующими объявлениями. Отдельно проверить отсутствие else, несколько операторов в листе, вызов, чтение состояния, деление, несовместимый тип, ошибку компиляции и переход на direct. Сверить прежний одиночный return, Capture и Collect.

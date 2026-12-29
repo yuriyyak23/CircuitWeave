@@ -1225,7 +1225,7 @@ internal static class RoslynScalarOperationFacts
                 ref conditionalCount, ref returnCount);
     }
 
-    public static bool IsPureShortCircuitBoolean(IOperation? operation)
+    public static bool IsPureShortCircuitBoolean(IOperation? operation, bool behavioral = false)
     {
         while (operation is IParenthesizedOperation parenthesized)
             operation = parenthesized.Operand;
@@ -1237,7 +1237,7 @@ internal static class RoslynScalarOperationFacts
                 Type.SpecialType: SpecialType.System_Boolean
             } root && IsPureBooleanValue(root, 0);
 
-        static bool IsPureBooleanValue(IOperation value, int depth)
+        bool IsPureBooleanValue(IOperation value, int depth)
         {
             const int MaxDepth = 64;
             if (depth > MaxDepth) return false;
@@ -1246,6 +1246,10 @@ internal static class RoslynScalarOperationFacts
             if (value.Type?.SpecialType != SpecialType.System_Boolean) return false;
             return value switch
             {
+                IIsPatternOperation match when behavioral =>
+                    IsPureScalarLeaf(match.Value) &&
+                    Behavioral.BehavioralScalarExpressionLowerer.SupportsScalarPattern(match),
+                IDefaultValueOperation when behavioral => true,
                 IParameterReferenceOperation { Parameter.RefKind: RefKind.None } => true,
                 ILocalReferenceOperation { Local.RefKind: RefKind.None } => true,
                 ILiteralOperation { ConstantValue.HasValue: true } => true,
@@ -1313,12 +1317,15 @@ internal static class RoslynScalarOperationFacts
         return false;
     }
 
-    public static bool IsConditionalSelector(IOperation? operation)
+    public static bool IsConditionalSelector(IOperation? operation, bool behavioral = false)
     {
         while (operation is IParenthesizedOperation parenthesized)
             operation = parenthesized.Operand;
         if (operation?.Type?.SpecialType != SpecialType.System_Boolean)
             return false;
+
+        if (behavioral && operation is IIsPatternOperation match)
+            return Behavioral.BehavioralScalarExpressionLowerer.SupportsScalarPattern(match);
 
         if (operation is IBinaryOperation binary)
         {
@@ -1333,20 +1340,20 @@ internal static class RoslynScalarOperationFacts
                 BinaryOperatorKind.ExclusiveOr or BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr)
                 return binary.LeftOperand.Type?.SpecialType == SpecialType.System_Boolean &&
                     binary.RightOperand.Type?.SpecialType == SpecialType.System_Boolean &&
-                    IsConditionalSelector(binary.LeftOperand) && IsConditionalSelector(binary.RightOperand);
+                    IsConditionalSelector(binary.LeftOperand, behavioral) && IsConditionalSelector(binary.RightOperand, behavioral);
             return false;
         }
 
         if (operation is IUnaryOperation unary)
             return unary.OperatorKind == UnaryOperatorKind.Not && unary.OperatorMethod is null && !unary.IsChecked &&
                 unary.Operand.Type?.SpecialType == SpecialType.System_Boolean &&
-                IsConditionalSelector(unary.Operand);
+                IsConditionalSelector(unary.Operand, behavioral);
 
         if (operation is IConditionalOperation conditional)
-            return conditional.WhenFalse is not null && IsConditionalSelector(conditional.Condition) &&
+            return conditional.WhenFalse is not null && IsConditionalSelector(conditional.Condition, behavioral) &&
                 conditional.WhenTrue.Type?.SpecialType == SpecialType.System_Boolean &&
                 conditional.WhenFalse.Type?.SpecialType == SpecialType.System_Boolean &&
-                IsConditionalSelector(conditional.WhenTrue) && IsConditionalSelector(conditional.WhenFalse);
+                IsConditionalSelector(conditional.WhenTrue, behavioral) && IsConditionalSelector(conditional.WhenFalse, behavioral);
 
         return operation is IParameterReferenceOperation or ILocalReferenceOperation or ILiteralOperation or
             IFieldReferenceOperation or IInvocationOperation;

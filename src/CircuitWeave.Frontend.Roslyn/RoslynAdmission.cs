@@ -210,6 +210,9 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
             {
                 Queue<IMethodSymbol> pending = new Queue<IMethodSymbol>();
                 HashSet<IMethodSymbol> visited = new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
+                // A later helper can force the entire closure back to direct lowering.
+                // Preserve original diagnostics for any expression that needed substitution.
+                List<HwDiagnostic> directHelperRefusals = [];
                 pending.Enqueue(method);
                 while (pending.Count > 0)
                 {
@@ -250,11 +253,9 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
                         // Other helper bodies retain the bounded call-aware direct route.
                         if (helperCompilation == model.Compilation)
                         {
-                            IOperation? expression = OwnedScalarExpressions.ReturnedValue(helperBody) ??
-                                (declarationOfCall.Body is null ? helperBody : null);
+                            IOperation? expression = OwnedScalarExpressions.SubstitutionBody(helperBody, current);
                             if (expression is not null &&
-                                SymbolEqualityComparer.Default.Equals(expression.Type, current.ReturnType) &&
-                                RoslynBehavioralScalarBuilder.ScalarType(expression.Type) is not null &&
+                                RoslynBehavioralScalarBuilder.ScalarType(current.ReturnType) is not null &&
                                 !RequiresDirectLowering(expression, cancellationToken))
                                 ownedExpressions.Add(current, expression);
                             else if (useBehavioral)
@@ -270,8 +271,15 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
                             errors.AddRange(new RoslynScalarEffectPreflight()
                                 .Analyze(method, body, cancellationToken, ResolveProjectSource).Diagnostics);
                         }
-                        RoslynScalarEffectResult helperEffects = new RoslynScalarEffectPreflight()
-                            .Analyze(current, helperBody, cancellationToken, ResolveProjectSource);
+                        var helperPreflight = new RoslynScalarEffectPreflight();
+                        RoslynScalarEffectResult helperEffects = helperPreflight.Analyze(
+                            current, helperBody, cancellationToken, ResolveProjectSource);
+                        if (!helperEffects.SafeSubset && useBehavioral && ownedExpressions.ContainsKey(current))
+                        {
+                            directHelperRefusals.AddRange(helperEffects.Diagnostics);
+                            helperEffects = helperPreflight.AnalyzeCore(current, helperBody,
+                                cancellationToken, ResolveProjectSource, requireBehavioralCfg: true);
+                        }
                         errors.AddRange(helperEffects.Diagnostics);
                     }
                     void VisitCalls(IOperation operation)
@@ -284,6 +292,8 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
                     }
                     VisitCalls(helperBody);
                 }
+                if (!useBehavioral)
+                    errors.AddRange(directHelperRefusals);
             }
         }
 

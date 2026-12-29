@@ -372,11 +372,13 @@ internal static class PackedStateExecutableGraph
                     continue;
                 }
 
-                if (operation is IIncrementOrDecrementOperation { Target: ILocalReferenceOperation updated } localUpdate)
+                if (LocalUpdateTarget(operation) is { } updated)
                 {
-                    if (updated.Local.RefKind != RefKind.None || !locals.ContainsKey(updated.Local))
+                    if (updated.Local.RefKind != RefKind.None || updated.Local.IsConst ||
+                        !SymbolEqualityComparer.Default.Equals(updated.Local.ContainingSymbol, method) ||
+                        !locals.ContainsKey(updated.Local))
                         throw new InvalidOperationException("A local update requires a defined scalar value.");
-                    (IReadOnlyList<BehavioralInstruction> Instructions, string Result) rhs = PackedStateSsaBuilder.LowerAssignedValue(localUpdate, current, sites, graphSequence++, token,
+                    (IReadOnlyList<BehavioralInstruction> Instructions, string Result) rhs = PackedStateSsaBuilder.LowerAssignedValue(operation, current, sites, graphSequence++, token,
                         locals, ownedExpressions, ChargeExpansion, tables);
                     Append(rhs.Instructions);
                     locals[updated.Local] = rhs.Result;
@@ -523,6 +525,20 @@ internal static class PackedStateExecutableGraph
             { IsRef: false, Target: ILocalReferenceOperation { IsDeclaration: true } local } &&
             aliases.Contains(local.Local);
 
+        static ILocalReferenceOperation? LocalUpdateTarget(IOperation operation) => operation switch
+        {
+            IIncrementOrDecrementOperation { Target: ILocalReferenceOperation local } => local,
+            ICompoundAssignmentOperation
+            {
+                Parent: IExpressionStatementOperation, Target: ILocalReferenceOperation local,
+                OperatorMethod: null, IsChecked: false, IsLifted: false,
+                OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply
+                    or BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr
+                    or BinaryOperatorKind.LeftShift or BinaryOperatorKind.RightShift or BinaryOperatorKind.UnsignedRightShift
+            } => local,
+            _ => null
+        };
+
         void ValidateBlock(BasicBlock block)
         {
             foreach (IOperation statement in block.Operations)
@@ -549,6 +565,7 @@ internal static class PackedStateExecutableGraph
                     setterCall.IsSetter && operation is ISimpleAssignmentOperation;
                 if (!boundSetter && operation is IAssignmentOperation assignment &&
                     assignment is not ISimpleAssignmentOperation { Target: ILocalReferenceOperation } &&
+                    LocalUpdateTarget(assignment) is null &&
                     (assignment.Target is not (IFieldReferenceOperation or IPropertyReferenceOperation) ||
                      !ssa.Effects.Any(e => e.Kind == PackedStateAccessKindV1.Write && e.SpanStart == assignment.Target.Syntax.SpanStart)))
                     throw new InvalidOperationException("Packed transition writes a non-state destination.");

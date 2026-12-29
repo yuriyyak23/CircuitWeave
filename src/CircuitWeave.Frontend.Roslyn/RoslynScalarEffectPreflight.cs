@@ -298,14 +298,14 @@ public sealed class RoslynScalarEffectPreflight
                     earlyReturn |= guardedUnsignedWordRemainder &&
                         ReferenceEquals(conditional, guardedUnsignedWordRemainderShape!.RemainderByZeroGuard);
                     if ((conditional.WhenFalse is null && !earlyReturn && !assignedLocalConditionalUpdate) ||
-                        (!earlyReturn && !RoslynScalarOperationFacts.IsConditionalSelector(conditional.Condition)) ||
+                        (!earlyReturn && !RoslynScalarOperationFacts.IsConditionalSelector(conditional.Condition, requireBehavioralCfg)) ||
                         (!directIfReturn && !scalarConditional && !assignedLocalMerge &&
                             !assignedLocalConditionalUpdate && !earlyReturn))
                         Error("HWR0407", "Only scalar conditional expressions or depth-five direct if/else return trees selected by built-in scalar comparisons or pure Boolean selector expressions are supported.", operation);
                     break;
                 case IBinaryOperation shortCircuit when
                     shortCircuit.OperatorKind is BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr:
-                    if (!RoslynScalarOperationFacts.IsPureShortCircuitBoolean(shortCircuit) &&
+                    if (!RoslynScalarOperationFacts.IsPureShortCircuitBoolean(shortCircuit, requireBehavioralCfg) &&
                         !(guardedWordDivision && ReferenceEquals(shortCircuit,
                               guardedWordDivisionShape!.OverflowGuard.Condition)) &&
                         !(guardedSignedInt32Division && ReferenceEquals(shortCircuit,
@@ -327,7 +327,8 @@ public sealed class RoslynScalarEffectPreflight
                 case ICompoundAssignmentOperation compound when requireBehavioralCfg:
                     if (compound.Parent is IExpressionStatementOperation &&
                         compound.Target is ILocalReferenceOperation { Local: { RefKind: RefKind.None, IsConst: false } } &&
-                        Behavioral.BehavioralScalarExpressionLowerer.SupportsCompoundShift(compound))
+                        (Behavioral.BehavioralScalarExpressionLowerer.SupportsCompoundShift(compound) ||
+                         Behavioral.BehavioralScalarExpressionLowerer.SupportsNarrowCompoundAssignment(compound)))
                         break;
                     if (compound.Target is not ILocalReferenceOperation { Local.RefKind: RefKind.None } ||
                         compound.OperatorMethod is not null || compound.IsChecked || compound.IsLifted ||
@@ -335,7 +336,7 @@ public sealed class RoslynScalarEffectPreflight
                         compound.OperatorKind is not (BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or
                             BinaryOperatorKind.Multiply or BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr) ||
                         !SymbolEqualityComparer.Default.Equals(compound.Target.Type, compound.Value.Type))
-                        Error("HWR0402", "Only unchecked exact-type local compound assignments are supported.", operation);
+                        Error("HWR0402", "Expected an unchecked local update with exact operands or supported integer promotion.", operation);
                     break;
                 case ISimpleAssignmentOperation assignment:
                     if (tupleLocalCopy && ReferenceEquals(assignment.Value, tupleShape!.ReassignmentValue)) break;

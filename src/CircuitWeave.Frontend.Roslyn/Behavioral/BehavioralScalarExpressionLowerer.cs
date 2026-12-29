@@ -25,6 +25,8 @@ internal sealed class BehavioralScalarExpressionLowerer(
     Func<IOperation, string?>? effectExpression = null)
 {
     private const int MaxOwnedHelperDepth = 8;
+    // Linear bodies alone track declarations. CFG callers supply their own incoming SSA map.
+    private HashSet<ILocalSymbol>? declaredLocals;
 
     public string Lower(IOperation operation)
     {
@@ -64,6 +66,9 @@ internal sealed class BehavioralScalarExpressionLowerer(
                 return LowerOwnedCall(getter, [], property.Type, true, property);
             case ILocalReferenceOperation local when locals.TryGetValue(local.Local, out string? current):
                 return current;
+            case ILocalReferenceOperation missing when declaredLocals is not null:
+                throw new BehavioralExpressionRefusalException(declaredLocals.Contains(missing.Local)
+                    ? "Local read before its first assignment." : "Local is outside this linear body.");
             case IFlowCaptureReferenceOperation captureReference:
                 if (captures is null)
                     throw new BehavioralExpressionRefusalException(
@@ -125,6 +130,25 @@ internal sealed class BehavioralScalarExpressionLowerer(
                     ConstantBits(constant.ConstantValue.Value!, type), null, null);
             case IInvocationOperation invocation:
                 return LowerOwnedPureHelper(invocation);
+            case IBinaryOperation predicate when expansionDepth > 0 && stateValues is null &&
+                predicate.OperatorKind is (BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr) &&
+                !predicate.IsLifted && RoslynScalarOperationFacts.IsPureShortCircuitBoolean(predicate, behavioral: true):
+            {
+                // Inlined static expressions have no separate CFG. Only total predicates
+                // over scalar leaves may compute the RHS without a control-flow edge.
+                if (!type.IsBoolean ||
+                    RoslynBehavioralScalarBuilder.ScalarType(predicate.LeftOperand.Type) != type ||
+                    RoslynBehavioralScalarBuilder.ScalarType(predicate.RightOperand.Type) != type ||
+                    !BehavioralScalarOperationRules.HasValidSignature(BehavioralOpcode.Select, [type, type, type], type))
+                    throw new BehavioralExpressionRefusalException("Expected a pure Boolean helper predicate.");
+                string condition = Lower(predicate.LeftOperand);
+                string other = Lower(predicate.RightOperand);
+                bool conjunction = predicate.OperatorKind == BinaryOperatorKind.ConditionalAnd;
+                string skipped = emit(BehavioralOpcode.Constant, [], type, predicate,
+                    conjunction ? BigInteger.Zero : BigInteger.One, null, null);
+                return emit(BehavioralOpcode.Select, [condition, conjunction ? other : skipped,
+                    conjunction ? skipped : other], type, predicate, null, null, null);
+            }
             case IBinaryOperation binary when binary.OperatorMethod is null && !binary.IsChecked:
             {
                 if (!BehavioralScalarOperationRules.TryGetBinaryOpcode(binary.OperatorKind, out BehavioralOpcode opcode) ||
@@ -210,8 +234,10 @@ internal sealed class BehavioralScalarExpressionLowerer(
 
     internal static bool SupportsCompoundShift(ICompoundAssignmentOperation shift)
     {
-        if (shift.OperatorKind is not (BinaryOperatorKind.LeftShift or BinaryOperatorKind.RightShift) ||
+        if (shift.OperatorKind is not (BinaryOperatorKind.LeftShift or BinaryOperatorKind.RightShift or
+                BinaryOperatorKind.UnsignedRightShift) ||
             shift.OperatorMethod is not null || shift.IsChecked || shift.IsLifted ||
+            !shift.InConversion.Exists || !shift.OutConversion.Exists ||
             shift.Value.Type?.SpecialType != SpecialType.System_Int32 ||
             !SymbolEqualityComparer.Default.Equals(shift.Target.Type, shift.Type) ||
             RoslynBehavioralScalarBuilder.ScalarType(shift.Type) is not { IsBoolean: false } type)
@@ -225,21 +251,31 @@ internal sealed class BehavioralScalarExpressionLowerer(
     // The shift itself uses the promoted left width, including its C# shift-count mask.
     internal string LowerCompoundShift(ICompoundAssignmentOperation shift)
     {
-        if (!SupportsCompoundShift(shift) ||
-            !BehavioralScalarOperationRules.TryGetBinaryOpcode(shift.OperatorKind, out var opcode))
+        if (!SupportsCompoundShift(shift))
             throw new BehavioralExpressionRefusalException("Unsupported compound shift or conversion.");
+        var opcode = shift.OperatorKind == BinaryOperatorKind.LeftShift
+            ? BehavioralOpcode.ShiftLeft : BehavioralOpcode.ShiftRight;
         var target = RoslynBehavioralScalarBuilder.ScalarType(shift.Type)!;
         var count = RoslynBehavioralScalarBuilder.ScalarType(shift.Value.Type)!;
         var promoted = target.Width < 32 ? count : target;
-        if (!BehavioralScalarOperationRules.HasValidSignature(opcode, [promoted, count], promoted))
+        // >>>= first promotes a signed narrow operand with sign extension. Only
+        // the shift itself sees those bits as unsigned. Restore the storage type.
+        var operand = shift.OperatorKind == BinaryOperatorKind.UnsignedRightShift && promoted.IsSigned
+            ? new BehavioralScalarType(promoted.Width == 32 ? "uint" : "ulong", promoted.Width, false, false)
+            : promoted;
+        if (!BehavioralScalarOperationRules.HasValidSignature(opcode, [operand, count], operand))
             throw new BehavioralExpressionRefusalException("Compound shift has no defined scalar signature.");
         string left = Lower(shift.Target);
         if (target != promoted)
             left = emit(BehavioralOpcode.Convert, [left], promoted, shift.Target, null, null,
                 target.IsSigned ? BehavioralConversionKind.SignExtend : BehavioralConversionKind.ZeroExtend);
-        string shifted = emit(opcode, [left, Lower(shift.Value)], promoted, shift, null, null, null);
-        return target == promoted ? shifted :
-            emit(BehavioralOpcode.Convert, [shifted], target, shift, null, null, BehavioralConversionKind.Truncate);
+        if (operand != promoted)
+            left = emit(BehavioralOpcode.Convert, [left], operand, shift.Target, null, null,
+                BehavioralConversionKind.Reinterpret);
+        string shifted = emit(opcode, [left, Lower(shift.Value)], operand, shift, null, null, null);
+        return target == operand ? shifted :
+            emit(BehavioralOpcode.Convert, [shifted], target, shift, null, null,
+                target.Width < operand.Width ? BehavioralConversionKind.Truncate : BehavioralConversionKind.Reinterpret);
     }
 
     internal void LowerLocalShift(ICompoundAssignmentOperation shift)
@@ -248,6 +284,171 @@ internal sealed class BehavioralScalarExpressionLowerer(
             !locals.ContainsKey(local.Local))
             throw new BehavioralExpressionRefusalException("Compound shift requires an initialized by-value local.");
         locals[local.Local] = LowerCompoundShift(shift);
+    }
+
+    internal static bool SupportsNarrowCompoundAssignment(ICompoundAssignmentOperation compound)
+    {
+        if (compound.OperatorMethod is not null || compound.IsChecked || compound.IsLifted ||
+            !compound.InConversion.Exists || !compound.OutConversion.Exists ||
+            !compound.InConversion.IsNumeric || !compound.OutConversion.IsNumeric ||
+            !SymbolEqualityComparer.Default.Equals(compound.Target.Type, compound.Type) ||
+            RoslynBehavioralScalarBuilder.ScalarType(compound.Target.Type) is not
+                { Width: 8 or 16, IsBoolean: false } target ||
+            RoslynBehavioralScalarBuilder.ScalarType(compound.Type) != target ||
+            RoslynBehavioralScalarBuilder.ScalarType(compound.Value.Type) is not
+                { Width: 32, IsSigned: true, IsBoolean: false } promoted ||
+            !BehavioralScalarOperationRules.TryGetBinaryOpcode(compound.OperatorKind, out var opcode) ||
+            opcode is not (BehavioralOpcode.Add or BehavioralOpcode.Subtract or BehavioralOpcode.Multiply or
+                BehavioralOpcode.BitwiseAnd or BehavioralOpcode.BitwiseOr or BehavioralOpcode.BitwiseXor))
+            return false;
+        return BehavioralScalarOperationRules.HasValidSignature(opcode, [promoted, promoted], promoted);
+    }
+
+    internal string LowerNarrowCompoundAssignment(ICompoundAssignmentOperation compound)
+    {
+        if (!SupportsNarrowCompoundAssignment(compound) ||
+            !BehavioralScalarOperationRules.TryGetBinaryOpcode(compound.OperatorKind, out var opcode))
+            throw new BehavioralExpressionRefusalException("Unsupported narrow compound assignment or conversion.");
+        var target = RoslynBehavioralScalarBuilder.ScalarType(compound.Target.Type)!;
+        var promoted = RoslynBehavioralScalarBuilder.ScalarType(compound.Value.Type)!;
+        string left = emit(BehavioralOpcode.Convert, [Lower(compound.Target)], promoted, compound.Target, null, null,
+            target.IsSigned ? BehavioralConversionKind.SignExtend : BehavioralConversionKind.ZeroExtend);
+        string value = emit(opcode, [left, Lower(compound.Value)], promoted, compound, null, null, null);
+        return emit(BehavioralOpcode.Convert, [value], target, compound, null, null,
+            BehavioralConversionKind.Truncate);
+    }
+
+    internal void LowerLocalNarrowCompoundAssignment(ICompoundAssignmentOperation compound)
+    {
+        if (compound.Target is not ILocalReferenceOperation { Local: { RefKind: RefKind.None, IsConst: false } } local ||
+            !locals.ContainsKey(local.Local))
+            throw new BehavioralExpressionRefusalException("Narrow compound assignment requires an initialized by-value local.");
+        locals[local.Local] = LowerNarrowCompoundAssignment(compound);
+    }
+
+    internal void DeclareLocal(IVariableDeclaratorOperation variable, IMethodSymbol owner)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var symbol = variable.Symbol;
+        declaredLocals ??= new(SymbolEqualityComparer.Default);
+        if (symbol.RefKind != RefKind.None || RoslynBehavioralScalarBuilder.ScalarType(symbol.Type) is null ||
+            !SymbolEqualityComparer.Default.Equals(symbol.ContainingSymbol, owner) ||
+            (symbol.IsConst && variable.Initializer is null) || !declaredLocals.Add(symbol))
+            throw new BehavioralExpressionRefusalException("Expected a unique by-value scalar local of this method.");
+        if (variable.Initializer is not { } initializer) return;
+        if (!SymbolEqualityComparer.Default.Equals(initializer.Value.Type, symbol.Type))
+            throw new BehavioralExpressionRefusalException("Local initializer has a different scalar type.");
+        locals.Add(symbol, Lower(initializer.Value));
+    }
+
+    internal string LowerReturnChoice(IConditionalOperation branch, ITypeSymbol resultType)
+    {
+        int remaining = OwnedScalarExpressions.MaxLocalSteps;
+        var plan = OwnedScalarExpressions.PlanReturn(branch, resultType, ref remaining);
+        if (plan is null || RoslynBehavioralScalarBuilder.ScalarType(resultType) is not { } type)
+            throw new BehavioralExpressionRefusalException("Expected bounded pure returns of the method type on every path.");
+
+        string Visit(OwnedScalarExpressions.ReturnTree node)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (node.Yes is null && node.No is null) return Lower(node.Value);
+            if (node.Value is not IConditionalOperation choice || node.Yes is null || node.No is null ||
+                RoslynBehavioralScalarBuilder.ScalarType(choice.Condition.Type) is not { } selector ||
+                !BehavioralScalarOperationRules.HasValidSignature(BehavioralOpcode.Select, [selector, type, type], type))
+                throw new BehavioralExpressionRefusalException("Invalid conditional return signature.");
+            return emit(BehavioralOpcode.Select, [Lower(choice.Condition), Visit(node.Yes), Visit(node.No)],
+                type, choice, null, null, null);
+        }
+        return Visit(plan);
+    }
+
+    internal void LowerLocalChoice(IConditionalOperation branch, IMethodSymbol owner)
+    {
+        int remaining = OwnedScalarExpressions.MaxLocalSteps;
+        var choice = OwnedScalarExpressions.PlanChoice(branch, owner, ref remaining) ??
+            throw new BehavioralExpressionRefusalException("Expected pure local branches within depth and step limits.");
+        LowerLocalChoice(choice, owner);
+    }
+
+    private void LowerLocalChoice(OwnedScalarExpressions.LocalChoice choice, IMethodSymbol owner)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var branch = choice.Branch;
+        if (declaredLocals is not { } incomingDeclarations ||
+            choice.Targets.Any(local => !incomingDeclarations.Contains(local)) ||
+            RoslynBehavioralScalarBuilder.ScalarType(branch.Condition.Type) is not { } selector)
+            throw new BehavioralExpressionRefusalException("Expected bounded pure updates to declared scalar locals.");
+        string condition = Lower(branch.Condition);
+        Dictionary<ILocalSymbol, string> Arm(IReadOnlyList<OwnedScalarExpressions.LocalStep> updates)
+        {
+            var values = new Dictionary<ILocalSymbol, string>(locals, SymbolEqualityComparer.Default);
+            var arm = new BehavioralScalarExpressionLowerer(emit, values, arguments, cancellationToken,
+                ownedExpressions: ownedExpressions, expansionDepth: expansionDepth,
+                activeMethods: activeMethods, chargeExpansion: chargeExpansion)
+                { declaredLocals = new HashSet<ILocalSymbol>(incomingDeclarations, SymbolEqualityComparer.Default) };
+            foreach (var step in updates)
+            {
+                if (step.Nested is { } nested) arm.LowerLocalChoice(nested, owner);
+                else if (step.Operation is IVariableDeclarationGroupOperation group)
+                {
+                    foreach (var variable in group.Declarations[0].Declarators)
+                        arm.DeclareLocal(variable, owner);
+                }
+                else arm.LowerLocalUpdate(step.Operation);
+            }
+            return values;
+        }
+        // Both arms start from the same incoming frame. Each sees its own preceding writes.
+        var left = Arm(choice.Yes);
+        var right = Arm(choice.No);
+        foreach (var local in choice.Targets)
+        {
+            if (!left.TryGetValue(local, out var onTrue) || !right.TryGetValue(local, out var onFalse))
+                throw new BehavioralExpressionRefusalException("Conditional local lacks a value on one path.");
+            if (RoslynBehavioralScalarBuilder.ScalarType(local.Type) is not { } type ||
+                !BehavioralScalarOperationRules.HasValidSignature(BehavioralOpcode.Select, [selector, type, type], type))
+                throw new BehavioralExpressionRefusalException("Unsupported conditional local type.");
+            locals[local] = emit(BehavioralOpcode.Select, [condition, onTrue, onFalse], type, branch, null, null, null);
+        }
+    }
+
+    internal void LowerLocalUpdate(IOperation operation)
+    {
+        var target = OwnedScalarExpressions.UpdateTarget(operation);
+        if (target is null || target.Local.RefKind != RefKind.None || target.Local.IsConst ||
+            !SymbolEqualityComparer.Default.Equals(target.Type, target.Local.Type) ||
+            declaredLocals?.Contains(target.Local) != true)
+            throw new BehavioralExpressionRefusalException("Expected an update of a declared by-value local.");
+        if (operation is ISimpleAssignmentOperation set)
+        {
+            // First assignment has no previous SSA value. Evaluate before binding.
+            string replacement = Lower(set.Value);
+            locals[target.Local] = replacement;
+            return;
+        }
+        if (!locals.TryGetValue(target.Local, out var previous))
+            throw new BehavioralExpressionRefusalException("Local update reads a value before its first assignment.");
+        switch (operation)
+        {
+            case IIncrementOrDecrementOperation increment:
+                LowerLocalIncrement(increment);
+                return;
+            case ICompoundAssignmentOperation shift when SupportsCompoundShift(shift):
+                LowerLocalShift(shift);
+                return;
+            case ICompoundAssignmentOperation narrow when SupportsNarrowCompoundAssignment(narrow):
+                LowerLocalNarrowCompoundAssignment(narrow);
+                return;
+            case ICompoundAssignmentOperation compound when
+                RoslynBehavioralScalarBuilder.ScalarType(target.Type) is { } type &&
+                BehavioralScalarOperationRules.TryGetBinaryOpcode(compound.OperatorKind, out var opcode) &&
+                BehavioralScalarOperationRules.HasValidSignature(opcode, [type, type], type):
+                string right = Lower(compound.Value);
+                locals[target.Local] = emit(opcode, [previous, right], type, compound, null, null, null);
+                return;
+            default:
+                throw new BehavioralExpressionRefusalException("Unsupported scalar local update.");
+        }
     }
 
     internal void LowerLocalIncrement(IIncrementOrDecrementOperation increment)
@@ -358,21 +559,52 @@ internal sealed class BehavioralScalarExpressionLowerer(
             bound.Add(parameter, value);
         }
 
-        if (expression is null || expression.Type is null ||
-            !SymbolEqualityComparer.Default.Equals(expression.Type, method.ReturnType) ||
-            RoslynBehavioralScalarBuilder.ScalarType(expression.Type) != RoslynBehavioralScalarBuilder.ScalarType(resultType))
-            throw new BehavioralExpressionRefusalException("Owned helper must have one scalar expression return with the exact result type.");
+        if (expression is null || expression is IBlockOperation &&
+            !ReferenceEquals(OwnedScalarExpressions.SubstitutionBody(expression, method), expression))
+            throw new BehavioralExpressionRefusalException("Unsupported helper block or local initializer.");
+        if ((expression is not IBlockOperation &&
+             !SymbolEqualityComparer.Default.Equals(expression.Type, method.ReturnType)) ||
+            RoslynBehavioralScalarBuilder.ScalarType(method.ReturnType) is not { } returnType ||
+            returnType != RoslynBehavioralScalarBuilder.ScalarType(resultType))
+            throw new BehavioralExpressionRefusalException("Owned helper result type differs from the call.");
 
         HashSet<IMethodSymbol> active = activeMethods ?? new HashSet<IMethodSymbol>(SymbolEqualityComparer.Default);
         active.Add(method);
         try
         {
             // A helper can only see its own formals. Capture IDs are local to the caller's CFG.
-            BehavioralScalarExpressionLowerer nested = new BehavioralScalarExpressionLowerer(emit, new(SymbolEqualityComparer.Default),
+            Dictionary<ILocalSymbol, string> frame = new(SymbolEqualityComparer.Default);
+            BehavioralScalarExpressionLowerer nested = new BehavioralScalarExpressionLowerer(emit, frame,
                 bound, cancellationToken, null, ownedExpressions, expansionDepth + 1, active, chargeExpansion,
                 // Getter analysis proves a single field read on this. Resolve it at the caller's site.
                 stateValues: method.IsStatic ? null : getterSite is null ? stateValues : _ => stateValues!(getterSite),
                 emitRom: emitRom);
+            if (expression is IBlockOperation block)
+            {
+                for (int i = 0; i < block.Operations.Length - 1; i++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (block.Operations[i] is IConditionalOperation branch)
+                    {
+                        nested.LowerLocalChoice(branch, method);
+                        continue;
+                    }
+                    if (block.Operations[i] is IExpressionStatementOperation statement)
+                    {
+                        nested.LowerLocalUpdate(statement.Operation);
+                        continue;
+                    }
+                    var group = (IVariableDeclarationGroupOperation)block.Operations[i];
+                    foreach (var variable in group.Declarations[0].Declarators)
+                        nested.DeclareLocal(variable, method);
+                }
+                return block.Operations[^1] switch
+                {
+                    IReturnOperation { ReturnedValue: { } value } => nested.Lower(value),
+                    IConditionalOperation terminal => nested.LowerReturnChoice(terminal, method.ReturnType),
+                    _ => throw new BehavioralExpressionRefusalException("Missing terminal helper return.")
+                };
+            }
             return nested.Lower(expression);
         }
         finally

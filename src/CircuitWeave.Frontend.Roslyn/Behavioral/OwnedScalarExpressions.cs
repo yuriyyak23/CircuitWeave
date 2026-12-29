@@ -6,6 +6,163 @@ namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 
 internal static class OwnedScalarExpressions
 {
+    internal const int MaxLocalSteps = 16;
+
+    // Keep the entire block so even an unused initializer is visited in source order.
+    internal static IOperation? SubstitutionBody(IOperation? body, IMethodSymbol method)
+    {
+        if (ReturnedValue(body) is { } single)
+            return SymbolEqualityComparer.Default.Equals(single.Type, method.ReturnType) ? single : null;
+        if (!method.IsStatic || method.ReturnsByRef || method.ReturnsByRefReadonly ||
+            body is not IBlockOperation block || block.Operations.IsDefaultOrEmpty ||
+            block.Operations.Length > MaxLocalSteps + 1)
+            return null;
+        HashSet<ILocalSymbol> declared = new(SymbolEqualityComparer.Default);
+        int remaining = MaxLocalSteps;
+        for (int i = 0; i < block.Operations.Length - 1; i++)
+        {
+            if (block.Operations[i] is IConditionalOperation branch)
+            {
+                if (PlanChoice(branch, method, ref remaining) is not { } choice ||
+                    choice.Targets.Any(local => !declared.Contains(local))) return null;
+                continue;
+            }
+            if (block.Operations[i] is IExpressionStatementOperation statement)
+            {
+                var target = UpdateTarget(statement.Operation);
+                if (--remaining < 0 || target is null || !declared.Contains(target.Local)) return null;
+                continue;
+            }
+            if (!DeclareGroup(block.Operations[i], method, declared, ref remaining, false)) return null;
+        }
+        if (block.Operations[^1] is IReturnOperation { ReturnedValue: { } result })
+            return SymbolEqualityComparer.Default.Equals(result.Type, method.ReturnType) ? block : null;
+        return block.Operations[^1] is IConditionalOperation terminal &&
+            PlanReturn(terminal, method.ReturnType, ref remaining) is not null ? block : null;
+    }
+
+    internal sealed record LocalChoice(IConditionalOperation Branch, IReadOnlyList<ILocalSymbol> Targets,
+        IReadOnlyList<LocalStep> Yes, IReadOnlyList<LocalStep> No);
+    internal sealed record LocalStep(IOperation Operation, LocalChoice? Nested = null);
+
+    private static bool DeclareGroup(IOperation statement, IMethodSymbol method,
+        HashSet<ILocalSymbol> declared, ref int budget, bool speculative)
+    {
+        if (statement is not IVariableDeclarationGroupOperation
+            { Declarations: [{ Initializer: null, Declarators: var variables }] } ||
+            variables.IsDefaultOrEmpty || variables.Length > budget) return false;
+        budget -= variables.Length;
+        foreach (var variable in variables)
+        {
+            var local = variable.Symbol;
+            if (local.RefKind != RefKind.None || local.IsConst ||
+                !SymbolEqualityComparer.Default.Equals(local.ContainingSymbol, method) ||
+                RoslynBehavioralScalarBuilder.ScalarType(local.Type) is null ||
+                (variable.Initializer is { Value: var initializer } &&
+                    (!SymbolEqualityComparer.Default.Equals(initializer.Type, local.Type) ||
+                     (speculative && !Total(initializer)))) ||
+                !declared.Add(local)) return false;
+        }
+        return true;
+    }
+
+    // Select evaluates both operands. Do not speculate calls, loads or faults.
+    private static bool Total(IOperation value) => !value.DescendantsAndSelf().Any(op => op is
+        IInvocationOperation or IPropertyReferenceOperation or IFieldReferenceOperation or
+        IArrayElementReferenceOperation or IAssignmentOperation or IIncrementOrDecrementOperation or
+        IBinaryOperation { OperatorKind: BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder });
+
+    internal static LocalChoice? PlanChoice(IConditionalOperation branch, IMethodSymbol method,
+        ref int remaining, int depth = 1)
+    {
+        if (depth > RoslynScalarOperationFacts.MaxDirectIfReturnDepth || --remaining < 0 ||
+            branch.Syntax is not IfStatementSyntax || branch.IsRef ||
+            branch.Condition.Type?.SpecialType != SpecialType.System_Boolean ||
+            (depth > 1 && !Total(branch.Condition)))
+            return null;
+        List<ILocalSymbol> targets = [];
+        void Track(ILocalSymbol local)
+        {
+            if (!targets.Contains(local, SymbolEqualityComparer.Default)) targets.Add(local);
+        }
+        bool Arm(IOperation? body, ref int budget, out List<LocalStep> updates)
+        {
+            updates = [];
+            if (body is null) return true;
+            HashSet<ILocalSymbol> privateLocals = new(SymbolEqualityComparer.Default);
+            if (body is IBlockOperation group && group.Operations.Length > budget) return false;
+            IOperation[] statements = body is IBlockOperation block ? block.Operations.ToArray() : [body];
+            foreach (var statement in statements)
+            {
+                if (statement is IVariableDeclarationGroupOperation)
+                {
+                    if (!DeclareGroup(statement, method, privateLocals, ref budget, true)) return false;
+                    updates.Add(new(statement));
+                    continue;
+                }
+                if (statement is IConditionalOperation inner)
+                {
+                    if (PlanChoice(inner, method, ref budget, depth + 1) is not { } nested) return false;
+                    foreach (var symbol in nested.Targets)
+                        if (!privateLocals.Contains(symbol)) Track(symbol);
+                    updates.Add(new(inner, nested));
+                    continue;
+                }
+                if (--budget < 0 || statement is not IExpressionStatementOperation { Operation: var update } ||
+                    UpdateTarget(update) is not { } target ||
+                    target.Local.RefKind != RefKind.None || target.Local.IsConst ||
+                    (update is IAssignmentOperation assignment && !Total(assignment.Value)))
+                    return false;
+                if (!privateLocals.Contains(target.Local)) Track(target.Local);
+                updates.Add(new(update));
+            }
+            return true;
+        }
+        if (!Arm(branch.WhenTrue, ref remaining, out var yes) ||
+            !Arm(branch.WhenFalse, ref remaining, out var no) || targets.Count == 0)
+            return null;
+        return new(branch, targets, yes, no);
+    }
+
+    internal static ILocalReferenceOperation? UpdateTarget(IOperation operation) => operation switch
+    {
+        ISimpleAssignmentOperation { IsRef: false, Target: ILocalReferenceOperation target } set
+            when SymbolEqualityComparer.Default.Equals(target.Type, set.Value.Type) => target,
+        IIncrementOrDecrementOperation { Target: ILocalReferenceOperation target,
+            OperatorMethod: null, IsChecked: false, IsLifted: false } => target,
+        ICompoundAssignmentOperation { Target: ILocalReferenceOperation target,
+            OperatorMethod: null, IsChecked: false, IsLifted: false } update
+            when BehavioralScalarExpressionLowerer.SupportsCompoundShift(update) ||
+                 BehavioralScalarExpressionLowerer.SupportsNarrowCompoundAssignment(update) ||
+                 (update.InConversion.IsIdentity && update.OutConversion.IsIdentity &&
+                  SymbolEqualityComparer.Default.Equals(target.Type, update.Value.Type) &&
+                  update.OperatorKind is BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or
+                      BinaryOperatorKind.Multiply or BinaryOperatorKind.And or BinaryOperatorKind.Or or
+                      BinaryOperatorKind.ExclusiveOr) => target,
+        _ => null
+    };
+
+    internal sealed record ReturnTree(IOperation Value, ReturnTree? Yes = null, ReturnTree? No = null);
+
+    internal static ReturnTree? PlanReturn(IOperation operation, ITypeSymbol resultType,
+        ref int remaining, int depth = 1)
+    {
+        if (--remaining < 0) return null;
+        if (operation is IBlockOperation { Operations: [var only] }) operation = only;
+        if (operation is IReturnOperation { ReturnedValue: { } value })
+            return SymbolEqualityComparer.Default.Equals(value.Type, resultType) && Total(value)
+                ? new ReturnTree(value) : null;
+        if (depth > RoslynScalarOperationFacts.MaxDirectIfReturnDepth ||
+            operation is not IConditionalOperation { Syntax: IfStatementSyntax, IsRef: false,
+                WhenFalse: { } alternative } branch ||
+            branch.Condition.Type?.SpecialType != SpecialType.System_Boolean ||
+            !Total(branch.Condition)) return null;
+        var yes = PlanReturn(branch.WhenTrue, resultType, ref remaining, depth + 1);
+        if (yes is null) return null;
+        var no = PlanReturn(alternative, resultType, ref remaining, depth + 1);
+        return no is null ? null : new ReturnTree(branch, yes, no);
+    }
+
     internal static IOperation? ReturnedValue(IOperation? body) => body switch
     {
         IBlockOperation { Operations: [IReturnOperation { ReturnedValue: { } value }] } => value,
@@ -53,10 +210,15 @@ internal static class OwnedScalarExpressions
                     throw new BehavioralExpressionRefusalException("Expected a bounded source-owned scalar helper.");
                 SemanticModel model = compilation.GetSemanticModel(site.SyntaxTree);
                 IMethodBodyOperation? methodBody = model.GetOperation(syntax, token) as IMethodBodyOperation;
-                IOperation? value = ReturnedValue(methodBody?.BlockBody ?? methodBody?.ExpressionBody);
-                if (value is null || !SymbolEqualityComparer.Default.Equals(value.Type, method.ReturnType))
-                    throw new BehavioralExpressionRefusalException("Owned scalar helpers require one typed return expression.");
+                IOperation? value = SubstitutionBody(methodBody?.BlockBody ?? methodBody?.ExpressionBody, method);
+                if (value is null)
+                    throw new BehavioralExpressionRefusalException("Expected a scalar helper with typed returns on all paths.");
+                if (value is IBlockOperation block &&
+                    !new RoslynScalarEffectPreflight().AnalyzeCore(method, block, token, null,
+                        requireBehavioralCfg: true).SafeSubset)
+                    throw new BehavioralExpressionRefusalException("Unsupported effects in a pinned scalar helper block.");
                 helpers.Add(method, value);
+                // Include every initializer and update in the pinned call closure and operation budget.
                 pending.Enqueue(value);
             }
         }

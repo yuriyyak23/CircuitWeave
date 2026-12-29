@@ -86,26 +86,17 @@ internal sealed class RoslynBehavioralScalarBuilder(int maxInstructions = 256, i
                     {
                         case IVariableDeclarationGroupOperation declarations when returned is null:
                             foreach (IVariableDeclaratorOperation declarator in declarations.Declarations.SelectMany(d => d.Declarators))
-                            {
-                                if (ScalarType(declarator.Symbol.Type) is null || declarator.Initializer is null || locals.ContainsKey(declarator.Symbol))
-                                    throw new BehavioralRefusalException("Local must be an initialized scalar and declared once.");
-                                locals.Add(declarator.Symbol, Lower(declarator.Initializer.Value));
-                            }
+                                expressionLowerer.DeclareLocal(declarator, method);
                             break;
-                        case IExpressionStatementOperation { Operation: ISimpleAssignmentOperation assignment } when returned is null:
-                            if (assignment.IsRef || assignment.Target is not ILocalReferenceOperation target ||
-                                !locals.ContainsKey(target.Local) ||
-                                !SymbolEqualityComparer.Default.Equals(target.Type, assignment.Value.Type) ||
-                                !SymbolEqualityComparer.Default.Equals(target.Type, target.Local.Type))
-                                throw new BehavioralRefusalException("Only exact-type assignments to initialized scalar locals are supported.");
-                            locals[target.Local] = Lower(assignment.Value);
+                        case IConditionalOperation terminal when returned is null &&
+                            ReferenceEquals(statement, block.Operations[^1]):
+                            returned = expressionLowerer.LowerReturnChoice(terminal, method.ReturnType);
                             break;
-                        case IExpressionStatementOperation { Operation: ICompoundAssignmentOperation shift }
-                            when returned is null && BehavioralScalarExpressionLowerer.SupportsCompoundShift(shift):
-                            expressionLowerer.LowerLocalShift(shift);
+                        case IConditionalOperation branch when returned is null:
+                            expressionLowerer.LowerLocalChoice(branch, method);
                             break;
-                        case IExpressionStatementOperation { Operation: IIncrementOrDecrementOperation increment } when returned is null:
-                            expressionLowerer.LowerLocalIncrement(increment);
+                        case IExpressionStatementOperation update when returned is null:
+                            expressionLowerer.LowerLocalUpdate(update.Operation);
                             break;
                         case IReturnOperation { ReturnedValue: { } value } when returned is null:
                             returned = Lower(value);

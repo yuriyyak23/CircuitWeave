@@ -221,3 +221,60 @@ FG-02 source snapshot seam review · Core HEAD `a1f17d62c2f26227b9a79a20341f02db
 
 FG-02 same-Compilation reader review · Core HEAD `ef42f6d81635301e411a8a00da7bec7e38c02070` · `ProcessOpSourceBinding.cs` SHA-256 `B081C5F0C876ABF8E2C8A75DEC623A84B45A3DAFBDFB66EA9F133D8309DAB418` · SourceReviewed / BuildNotRun / Runtime NotRun. `StepMemoryBirProjection` rejects call evidence when its Compilation differs from immediate evidence, then checks the selected invocation tree, source digest, text and span. No production change was required in this review. The semantic admission call and runtime result remain unverified.
 FG-01 identity FieldPath review · Core HEAD `917faf5e3c1f62ad3e3ad536e1898cc04d2197a2` · editor Turn 2 · SourceReviewed. `CoreObjectIdentityAnalyzer.StoragePath` now forms a field path from the fully qualified containing type and metadata field name. Storage recording and the accumulator/PC join use the same path; the storage identity ID also retains its owning object ID. Scoped production search found the join in `RequireStaIdentity` as the consumer and no separate FieldPath export or consumer contract. Same-named fields declared by different types therefore no longer collide by field name alone. Alias/refusal rules are unchanged. CoreObjectIdentity.cs SHA-256 `207D63BF0A34281073214F59A81685910CF841EFB00072F03675772EA13E9D42`. Source review only; compile, focused identity vectors and runtime are NotRun.
+
+FG-02 C3 shared scalar lowering · SourceReviewed / BuildNotRun
+
+Editor Codex /root/requirements. Source review at Core HEAD 30a0e658f172c23c8c2017a2dd99a4161f1970b5, with the combined C3 work committed in Core HEAD 9e18755ebe27a765fc617e70087c390db0d43884. The shared scalar lowerer supports scalar defaults, constant/relational patterns combined with not, and and or, standalone unchecked ++/-- on initialized by-value integral locals, and supported compound shifts on locals and packed-state assignment paths. Lowering uses existing Constant, comparison, bitwise, logical-not, Add/Subtract, Convert and Shift opcodes. Pattern selectors are lowered once; pattern operands must be same-type constants. Updates reject checked, lifted, overloaded, const or by-reference operations and unsupported type/conversion shapes.
+
+The behavioral path is reachable for pattern and local-update forms because RequiresDirectLowering does not divert them from behavioral admission. RoslynScalarEffectPreflight.AnalyzeCore recognizes those forms only when requireBehavioralCfg is set and checks the same lowerer predicates for patterns and shifts. The default-literal conversion check recognizes Roslyn's typeless IDefaultValueOperation beneath a built-in unchecked conversion to a supported scalar. The packed-state path delegates compound-shift semantics to the same helper after state target resolution. No public API or wire contract changed.
+
+This is a source review only. No tests, build, restore, runtime, RTL or qualification checks were performed in this review. CircuitWeave.Studio.WinUI was excluded. C4 traced packed state through a separate public entry point, documented below. The scalar field restriction remains in place.
+## C4
+
+Редактор Codex Core · 9e18755 · FG-02 · SourceReviewed. В `RoslynIndependentBindingSourceVerifier.Capture` исходный preflight остаётся достаточным для прежнего профиля проверки исходников. При отказе только корневой метод может пройти расширенную проверку. Для него из той же Compilation берётся полное тело, включая неявный return в expression body. Нужны одновременно Admitted от AnalyzeOwnedBody и непустой BehavioralFunctionBoundary. При переходе на direct такого результата нет. Для helpers сохранён прежний фильтр. Сверки PE/PDB, путей и замыкания по-прежнему обязательны. Эта проверка не заменяет последующий admission и не экспортирует новый BIR.
+
+Публичный `BoundedRoslynHardwareFrontend.AnalyzePackedState` входит в RoslynPackedStateProjection.Analyze, затем PackedStateSsaBuilder.Build → PackedStateExecutableGraph.Build → LowerAssignedValue. Правило RequiresDirectLowering для поля в scalar admission этот путь не выбирает. Для локальной переменной в packed CFG проверяются владелец метода, наличие SSA-версии и отсутствие ref/const. Обновление локальной версии не создаёт запись поля. Для составного обновления поля сначала читается старое значение, затем RHS, затем выполняется запись.
+
+Для узких операндов общий LowerNarrowCompoundAssignment обрабатывает числовые преобразования Roslyn с правой частью, уже приведённой к int. Перед операцией значение расширяется по знаку, после неё усекается. У `>>>=` знаковый узкий тип сначала расширяется до int. Затем BIR меняет интерпретацию битов на беззнаковую для ShiftRight и восстанавливает тип хранилища. Обычное выражение `>>>` остаётся в прежнем direct-профиле. См. [правила составного присваивания C#](https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/language-specification/expressions#12245-compound-assignment).
+
+## C5
+
+Редактор Codex Core · 9e18755 · FG-02 · SourceReviewed. В AnalyzeOwnedBody расширенная проверка вспомогательного метода доступна только при включённом behavioral lowering и уже найденном единственном выражении из той же Compilation. Для такого метода сохраняются диагностики обычного preflight. Если последующая зависимость переключает граф на direct, эти отказы возвращаются вместе с повторной проверкой корня. Если direct выбран раньше, расширение не активируется. Бюджет обхода 16 методов, глубина подстановки 8 и привязка явных аргументов по символам не менялись.
+
+В Capture при отказе узкого профиля у helper дополнительно проверяется полное тело с одним типизированным return. После обхода всех вызовов для расширенного графа обязателен Admitted с непустым BehavioralFunctionBoundary корня. Отдельная успешная проверка helper не выдаёт admission. Подстановка использует LowerOwnedCall с отдельными таблицами параметров и локальных значений. [Матрица C5](matrix.md#c5).
+
+## C6
+
+Редактор Codex Core · 9e18755 · FG-02 · SourceReviewed. OwnedScalarExpressions.SubstitutionBody выделяет единичное выражение или ограниченный линейный блок. Для блока предельные 16 локальных объявлений выбраны как локальный бюджет расширения. Проверяются точный символ метода, тип каждого инициализатора после преобразования Roslyn и тип результата. RoslynHardwareBodyInspector сохраняет блок целиком для подстановки. LowerOwnedCall создаёт отдельную таблицу на каждое раскрытие вызова, вычисляет инициализатор до добавления символа и возвращает значение последнего return. Символы родителя не переносятся. Проверка Capture использует тот же отбор при расширенном допуске. Область — scalar behavioral. Отдельный сборщик packed helpers не расширялся. Неподдерживаемый блок остаётся на прежней проверке direct либо получает отказ. См. [матрицу](matrix.md#c6).
+
+## C7
+
+Редактор Codex Core · 9e18755 · FG-02/03 · SourceReviewed. В SubstitutionBody набор defined пополняется символами объявленных локальных переменных. UpdateTarget разрешает отдельное присваивание точного типа и встроенные unchecked обновления. LowerHelperUpdate вычисляет RHS до замены значения в таблице текущего вызова. Для составных операций повторно используются проверки и преобразования узких целых и сдвигов. Предел C6 в 16 позиций теперь общий для объявлений и обновлений. Вложенное присваивание не получает отдельного разрешения.
+
+OwnedScalarExpressions.Collect для RoslynPackedStateProjection и RoslynBoundedRamMaterializer проверяет новый блок через AnalyzeCore и ставит весь блок в очередь обхода. Сохраняются исходные pins, лимиты обхода и ограничения владельца метода. Это проверка подключения в исходниках. Допуск конкретного RAM или packed графа и его исполнение не подтверждены. См. [матрицу](matrix.md#c7).
+
+## C8
+
+Редактор Codex Core · 9e18755 · FG-02/03 · SourceReviewed. В C8 бюджет C7 уточнён до 16 отдельных переменных и обновлений перед return. SubstitutionBody проверяет группу с одним объявлением и непустым списком переменных. Для каждой требуются инициализатор точного типа, принадлежность методу, уникальный символ и отсутствие ref/const. LowerOwnedCall вычисляет каждый initializer до размещения значения в таблице текущего вызова. Последующее объявление видит предыдущие значения. При отсутствии значения в таблице чтение не получает фиктивного нуля.
+
+Линейный RoslynBehavioralScalarBuilder уже обходил группы. Теперь проверяет символ владельца, тип и ref и использует общий LowerLocalUpdate вместо отдельных ветвей для присваивания, сдвигов и инкрементов. Для этого builder сохраняется собственный бюджет инструкций. Предел 16 относится к подстановке helper. Внешние DTO, CFG и правила direct не менялись. [Матрица C8](matrix.md#c8).
+
+## C9
+
+Редактор Codex Core · 9e18755 · FG-02/03 · SourceReviewed. В линейном builder и при подстановке статического метода DeclareLocal отделяет множество объявленных символов от таблицы значений. Объявление без инициализации разрешено и в группе. Объявленный символ ещё не имеет SSA-версии. LowerLocalUpdate для простого присваивания сначала понижает правую часть. Чтение отсутствующего значения, ++/-- и составное присваивание до определения приводят к BehavioralExpressionRefusalException. Обычная диагностика компилятора может возникнуть раньше. Ограничения ref и const для подстановки сохранены. Самостоятельный CFG использует свою входную таблицу. См. [матрицу](matrix.md#c9).
+
+## C10
+
+Редактор Codex Core · 9e18755 · FG-02/03 · SourceReviewed. В подставляемом статическом методе и линейном builder TryLocalChoice собирает уникальные ILocalSymbol в порядке первого обновления, сначала в true, затем в false. Каждая цель должна быть объявлена до if. Разрешены только отдельные обновления по правилам UpdateTarget и LowerLocalUpdate. Ветви используют собственные таблицы значений и общие входные параметры метода. Отсутствие значения у цели на одном пути даёт явный отказ. См. [Ф02](02-control-memory.md#c10).
+
+## C11
+
+Редактор Codex Core · 9e18755 · FG-02/03 · SourceReviewed. PlanChoice переносит символы целей вложенного выбора в список целей родителя без повторов в порядке первого появления. LowerLocalChoice применяет дочерний выбор к текущим значениям конкретной ветви. Например, после `if (p) { if (q) x++; y = x; }` присваивание y получает уже объединённое значение x. При p=false сохраняются исходные версии обеих переменных. Для каждого слияния нужны значения на обоих путях. Объявления внутри ветвей пока не допускаются. [Матрица C11](matrix.md#c11).
+
+## C12
+
+Редактор Codex Core · 9e18755 · FG-02 · SourceReviewed. Объявления в ветвях линейного builder и статического helper проверяет DeclareGroup. Владелец передаётся от точного IMethodSymbol до каждого вложенного выбора. Внутри ветви разрешена группа с последовательной инициализацией, включая чтение ранее определённой переменной группы. Возможна первая запись после объявления. Чтение до неё отклоняется. Одноимённые локальные переменные соседних ветвей различаются по ILocalSymbol. Инициализаторы в ветвях проходят тот же фильтр безопасности, что и RHS обновления. Вызовы, обращения к полям, свойствам и массивам, запись, деление и остаток этим путём не допускаются. [Матрица C12](matrix.md#c12).
+
+## C13
+
+Редактор Codex Core · 9e18755 · FG-02 · SourceReviewed. SubstitutionBody проверяет тип простого return или всех листьев завершающего выбора. В RoslynAdmission, RoslynIndependentBindingSourceVerifier и Collect больше нет приведения последнего оператора блока к единственному IReturnOperation. Для подстановки сохраняются полное тело, проверка принадлежности Compilation и ограничения вызова. LowerOwnedCall повторно проверяет форму блока и совместимость типа результата с местом вызова. Обычная проверка исходников без расширенного допуска не гарантирует проекцию BIR. [Матрица C13](matrix.md#c13).

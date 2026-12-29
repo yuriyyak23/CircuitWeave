@@ -313,6 +313,12 @@ internal static class PackedStateSsaBuilder
                 result = lowerer.LowerCompoundShift(shift);
                 return (Array.AsReadOnly(instructions.ToArray()), result);
             }
+            if (expression is ICompoundAssignmentOperation narrow &&
+                BehavioralScalarExpressionLowerer.SupportsNarrowCompoundAssignment(narrow))
+            {
+                result = lowerer.LowerNarrowCompoundAssignment(narrow);
+                return (Array.AsReadOnly(instructions.ToArray()), result);
+            }
             Behavioral.BehavioralOpcode opcode;
             string left, right;
             if (expression is ICompoundAssignmentOperation { OperatorMethod: null, IsChecked: false,
@@ -322,26 +328,6 @@ internal static class PackedStateSsaBuilder
             {
                 left = lowerer.Lower(compound.Target);
                 right = lowerer.Lower(compound.Value);
-            }
-            else if (expression is ICompoundAssignmentOperation { OperatorMethod: null, IsChecked: false,
-                IsLifted: false, InConversion.IsNumeric: true, OutConversion.IsNumeric: true } promoted &&
-                type.Width is 8 or 16 && !type.IsBoolean &&
-                Behavioral.RoslynBehavioralScalarBuilder.ScalarType(promoted.Value.Type) is
-                    { Width: 32, IsSigned: true, IsBoolean: false } intType &&
-                Behavioral.BehavioralScalarOperationRules.TryGetBinaryOpcode(promoted.OperatorKind, out BehavioralOpcode promotedOpcode) &&
-                promotedOpcode is Behavioral.BehavioralOpcode.Add or Behavioral.BehavioralOpcode.Subtract or
-                    Behavioral.BehavioralOpcode.Multiply or Behavioral.BehavioralOpcode.BitwiseAnd or
-                    Behavioral.BehavioralOpcode.BitwiseOr or Behavioral.BehavioralOpcode.BitwiseXor)
-            {
-                BehavioralConversionKind extension = type.IsSigned ? Behavioral.BehavioralConversionKind.SignExtend :
-                    Behavioral.BehavioralConversionKind.ZeroExtend;
-                left = Emit(Behavioral.BehavioralOpcode.Convert, [lowerer.Lower(promoted.Target)], intType,
-                    promoted.Target, null, null, extension);
-                right = lowerer.Lower(promoted.Value);
-                string value = Emit(promotedOpcode, [left, right], intType, promoted, null, null, null);
-                result = Emit(Behavioral.BehavioralOpcode.Convert, [value], type, promoted, null, null,
-                    Behavioral.BehavioralConversionKind.Truncate);
-                return (Array.AsReadOnly(instructions.ToArray()), result);
             }
             else if (expression is IIncrementOrDecrementOperation { OperatorMethod: null, IsChecked: false,
                 IsLifted: false } update && !type.IsBoolean)

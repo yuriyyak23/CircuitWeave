@@ -980,6 +980,11 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                             lowerer.LowerLocalShift(compoundAssignment);
                             continue;
                         }
+                        if (BehavioralScalarExpressionLowerer.SupportsNarrowCompoundAssignment(compoundAssignment))
+                        {
+                            lowerer.LowerLocalNarrowCompoundAssignment(compoundAssignment);
+                            continue;
+                        }
                         bool isArithmetic = compoundAssignment.OperatorKind is BinaryOperatorKind.Add or BinaryOperatorKind.Subtract;
                         bool isMultiply = compoundAssignment.OperatorKind == BinaryOperatorKind.Multiply;
                         bool isBitwise = compoundAssignment.OperatorKind is BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr;

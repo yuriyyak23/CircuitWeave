@@ -308,6 +308,7 @@ public sealed class RoslynIndependentBindingSourceVerifier(
             // Walk each selected source-owned method's FULL IOperation; accepted
             // syntax-only hashes are never mistaken for scalar semantic admission.
             HashSet<IMethodSymbol> visited = new(SymbolEqualityComparer.Default);
+            bool needsBehavioralBoundary = false;
             void Visit(IMethodSymbol method)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -318,11 +319,27 @@ public sealed class RoslynIndependentBindingSourceVerifier(
                 IOperation? bodyOperation = syntax.Body is not null
                     ? model.GetOperation(syntax.Body, cancellationToken)
                     : model.GetOperation(syntax.ExpressionBody!.Expression, cancellationToken);
-                if (bodyOperation is null ||
-                    !new RoslynScalarEffectPreflight().Analyze(method, bodyOperation,
-                        cancellationToken).SafeSubset)
+                if (bodyOperation is null)
                     Refuse(IndependentBindingSourceDiagnosticCodes.OwnedGraphMismatch,
-                        "Root or owned helper has unsupported C# effects/operations.");
+                        "Root or owned helper has no source operation.");
+                if (!new RoslynScalarEffectPreflight().Analyze(method, bodyOperation,
+                        cancellationToken).SafeSubset)
+                {
+                    // A helper cannot be admitted in isolation. Verify its complete
+                    // linear body and then the entire substituted root below.
+                    if (!SymbolEqualityComparer.Default.Equals(method, exact.Method))
+                    {
+                        var helperBody = model.GetOperation(syntax, cancellationToken) as IMethodBodyOperation;
+                        var block = helperBody?.BlockBody ?? helperBody?.ExpressionBody;
+                        var substitution = Behavioral.OwnedScalarExpressions.SubstitutionBody(block, method);
+                        if (block is null || substitution is null ||
+                            !new RoslynScalarEffectPreflight().AnalyzeCore(method, block,
+                                cancellationToken, null, requireBehavioralCfg: true).SafeSubset)
+                            Refuse(IndependentBindingSourceDiagnosticCodes.OwnedGraphMismatch,
+                                "Expected a supported scalar helper with typed returns on all paths.");
+                    }
+                    needsBehavioralBoundary = true;
+                }
                 SyntaxNode body = (SyntaxNode?)syntax.Body ?? syntax.ExpressionBody!;
                 foreach (InvocationExpressionSyntax invocation in body.DescendantNodesAndSelf()
                     .OfType<InvocationExpressionSyntax>())
@@ -339,6 +356,20 @@ public sealed class RoslynIndependentBindingSourceVerifier(
             MethodDeclarationSyntax rootSyntax = exact.Method.DeclaringSyntaxReferences
                 .Select(r => r.GetSyntax(cancellationToken))
                 .OfType<MethodDeclarationSyntax>().Single();
+            if (needsBehavioralBoundary)
+            {
+                var rootModel = compilation.GetSemanticModel(rootSyntax.SyntaxTree);
+                var rootBody = rootModel.GetOperation(rootSyntax, cancellationToken) as IMethodBodyOperation;
+                var root = rootBody?.BlockBody ?? rootBody?.ExpressionBody;
+                if (root is null)
+                    Refuse(IndependentBindingSourceDiagnosticCodes.OwnedGraphMismatch,
+                        "Missing complete root for behavioral admission.");
+                var report = new RoslynHardwareBodyInspector().AnalyzeOwnedBody(
+                    exact.Method, root, null, binding, null, cancellationToken, out var boundary);
+                if (report.Verdict != HwAdmissionVerdict.Admitted || boundary is null)
+                    Refuse(IndependentBindingSourceDiagnosticCodes.OwnedGraphMismatch,
+                        "The captured graph requires a validated behavioral CFG and typed boundary.");
+            }
             SyntaxNode bodySyntax = (SyntaxNode?)rootSyntax.Body ?? rootSyntax.ExpressionBody!;
             byte[] primaryBody = Encoding.UTF8.GetBytes(bodySyntax.ToFullString());
             RoslynBindingCapturedFile source = capture.Sources.Single(f => f.RelativePath == exact.SourcePath);
@@ -517,6 +548,7 @@ public sealed class RoslynIndependentBindingSourceVerifier(
     private static string Hash(ReadOnlySpan<byte> bytes) =>
         BindingResolutionDigests.Sha256(bytes);
 
+    [System.Diagnostics.CodeAnalysis.DoesNotReturn]
     private static void Refuse(string code, string reason) =>
         throw new IndependentBindingSourceRefusal(code, reason);
 }

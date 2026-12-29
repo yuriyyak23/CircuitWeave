@@ -188,3 +188,154 @@ git diff --check -- Compilers/HybridCPU_Compiler/HardwareBridge/CSharpCapture/Ho
 ```
 
 Пауза по указанию пользователя. Обе команды git diff --check завершились с кодом 0. Повторный Get-FileHash подтвердил восемь SHA-256 выше. Независимая сверка Core и актуализация Ф01 прерваны, начать возобновление с них.
+
+## C4 · FG-02/03 · общий scalar и packed lowering
+
+Редактор Codex Core. Работа возобновлена, сверка C3 в Ф01 завершена. HEAD Core 9e18755ebe27a765fc617e70087c390db0d43884, HB 423a196752c1d815eee82f699834432d41c0ebb3, Studio af339ae12977c6fcb56a3b25c65c63a3f19c9373. В начале C4 целевые файлы Core чистые. Владение Core Frontend, общий формат BIR и внешние контракты прежние. HB, Studio и статус Host custody в C4 не менялись.
+
+[Матрица C4](../CWFunctionalGapPlan/matrix.md#c4) · SourceReviewed. Входы — полностью восстановленный root и граф из захвата для Capture, Roslyn IOperation и CFG для scalar, отдельная pinned selection и layout для AnalyzePackedState. Для расширенного корня после отказа обычного preflight требуется Admitted с boundary, без direct fallback. Прежняя положительная проверка исходников не подтверждает построение BIR. Добавлены узкие обновления, логический составной сдвиг, условные шаблоны, локальные обновления в packed CFG. Публичный packed путь прослежен независимо от scalar admission. Следующий владелец Core Frontend, нужен подставляемый helper из одной Compilation и повторный отказ для всего графа при несовместимом direct-маршруте. Проверки исполнения в [TEST_TODO](../../TEST_TODO.md) · Synthetic/NotRun. Без restore, build, тестов, runtime, RTL или qualification.
+
+SHA-256 C4 и команды из HybridCPU Compilers
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 2947E6AE654688B4E254461473B30D4EBC5380D2FBB56897CA63550A0704A9D0
+src/CircuitWeave.Frontend.Roslyn/Behavioral/PackedStateExecutableGraph.cs 891D7F2C1031A40BB0396848521E0B3DA8218140FE130D9B3BC876ADC194D1F0
+src/CircuitWeave.Frontend.Roslyn/Behavioral/PackedStateSsaBuilder.cs 6537429C70495969944BADB8AEBB8B96F03C03FD87F5B70B7661DE2892D9AB87
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarBuilder.cs 1BA8137B687A764912CD4377986BFA1673E009A54A4C61141D32D4B8B45193AF
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarControlFlowBuilder.cs 4BE1DC3C83C7B1B201673EC6379E3E7B0AE5C57D854A87DB6638AF39F7ED8147
+src/CircuitWeave.Frontend.Roslyn/RoslynIndependentBindingSourceVerifier.cs A6D1643E24D7BD29EDE73CB8DCCB649104CA8461E9D091781A56286299948331
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs D65127B5D1AA5ECAF6EB092E0216666DA92614A879BFA6ABEF221C32E4646EBD
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs C1C3AE0E56A76BE15CBD771B28BDA3E82EEA6132329ED8E26DA36D0D9F079BA9
+```
+
+```powershell
+git -C ../CircuitWeave-main diff --name-only -- src/CircuitWeave.Frontend.Roslyn 2>$null | ForEach-Object { "$_ $((Get-FileHash -LiteralPath "../CircuitWeave-main/$_" -Algorithm SHA256).Hash)" }
+git -C ../CircuitWeave-main diff --check -- src/CircuitWeave.Frontend.Roslyn docs/roadmap/CWFunctionalGapPlan docs/roadmap/RepairPlan/handoff-core-hb.md docs/TEST_TODO.md
+```
+
+C4 · git diff --check завершился с кодом 0, только предупреждения LF/CRLF. Все восемь SHA-256 совпали при повторной сверке. Последующие правки RoslynIndependentBindingSourceVerifier.cs относятся к C5.
+
+## C5 · FG-02/03 · статические вызовы
+
+Редактор Codex Core. Ревизии Core 9e18755ebe27a765fc617e70087c390db0d43884, HB 423a196752c1d815eee82f699834432d41c0ebb3, Studio af339ae12977c6fcb56a3b25c65c63a3f19c9373. Поверх C4 изменены RoslynAdmission.cs, RoslynIndependentBindingSourceVerifier.cs и BehavioralScalarExpressionLowerer.cs. Общие контракты не менялись.
+
+[Матрица C5](../CWFunctionalGapPlan/matrix.md#c5) · SourceReviewed. Вход — граф исходников одной Compilation и чистый статический helper с одним возвращаемым выражением. Прежние диагностики helper сохранены на случай позднего перехода к direct. Для расширенного допуска Capture требует проекцию полного корня. В статическом выражении допускается Select только для чистых булевых предикатов. Независимый обзор ветвей admission и verifier выполнен по исходникам. Проверки [TEST_TODO](../../TEST_TODO.md) Synthetic/NotRun. Следующий владелец Core Frontend, нужны последовательные локальные инициализации в изолированной области одного вызова. Ближайший результат — два вызова с разными аргументами без пересечения локальных SSA. Host custody, runtime и qualification не менялись.
+
+Итоговые SHA-256 C4+C5, команды проверки те же, что в C4.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs C840DEBE88AD63E1FEEF726EB3A24F0ACF487F3033A892207A884C80ACBDA37F
+src/CircuitWeave.Frontend.Roslyn/Behavioral/PackedStateExecutableGraph.cs 891D7F2C1031A40BB0396848521E0B3DA8218140FE130D9B3BC876ADC194D1F0
+src/CircuitWeave.Frontend.Roslyn/Behavioral/PackedStateSsaBuilder.cs 6537429C70495969944BADB8AEBB8B96F03C03FD87F5B70B7661DE2892D9AB87
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarBuilder.cs 1BA8137B687A764912CD4377986BFA1673E009A54A4C61141D32D4B8B45193AF
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarControlFlowBuilder.cs 4BE1DC3C83C7B1B201673EC6379E3E7B0AE5C57D854A87DB6638AF39F7ED8147
+src/CircuitWeave.Frontend.Roslyn/RoslynAdmission.cs 233237019E88DE732A69C191C32207FC0D344649976F8F3FA02C820DFF0EBFEB
+src/CircuitWeave.Frontend.Roslyn/RoslynIndependentBindingSourceVerifier.cs 013952FB4080C4E7C5DA23D0697312A318B69DECBD8AC29AC2658B1B1ED4F5E2
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs D65127B5D1AA5ECAF6EB092E0216666DA92614A879BFA6ABEF221C32E4646EBD
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs C1C3AE0E56A76BE15CBD771B28BDA3E82EEA6132329ED8E26DA36D0D9F079BA9
+```
+
+C5 · git diff --check вернул 0, только предупреждения LF/CRLF. Повторная сверка подтвердила девять SHA-256. Restore, build и тесты не выполнялись.
+
+## C6 · FG-02/03 · локальные значения статического метода
+
+Редактор Codex Core. HEAD Core 9e18755ebe27a765fc617e70087c390db0d43884, HB 423a196752c1d815eee82f699834432d41c0ebb3, Studio af339ae12977c6fcb56a3b25c65c63a3f19c9373. Сохранены локальные C4/C5. Вход — полностью привязанный статический метод одной Compilation с последовательными объявлениями и единственным return. [Матрица C6](../CWFunctionalGapPlan/matrix.md#c6) · SourceReviewed. Анализ и независимая расширенная проверка используют SubstitutionBody. LowerOwnedCall сохраняет отдельную область на вызов. Схема BIR не менялась. Владелец следующего среза Core Frontend, требуется обновление локальной версии после вычисления RHS. Проверки в TEST_TODO · Synthetic/NotRun. Без сборки, restore, тестов и runtime.
+
+SHA-256 C6, команды из HybridCPU Compilers
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs D893A4C0FE4154497997B8BF85FD4D64F209A254A963A6933553D1FC8F1D088A
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs 712C8E212D84E054DBBD37502693CD58FC67AF0B635BE38F1E9889CC5EE244D7
+src/CircuitWeave.Frontend.Roslyn/RoslynAdmission.cs 140A55536E21B2F08C09CBC2DC6BC5DC1CBD56D66B0D104E34B0A74A8B475C07
+src/CircuitWeave.Frontend.Roslyn/RoslynIndependentBindingSourceVerifier.cs FA8E1AA17359A06874BEDECD81C76251E694DCE86FBA08DD7C50E25E2CD79012
+```
+
+```powershell
+git -C ../CircuitWeave-main diff --name-only -- src/CircuitWeave.Frontend.Roslyn 2>$null | ForEach-Object { "$_ $((Get-FileHash -LiteralPath "../CircuitWeave-main/$_" -Algorithm SHA256).Hash)" }
+git -C ../CircuitWeave-main diff --check -- src/CircuitWeave.Frontend.Roslyn docs/roadmap/CWFunctionalGapPlan docs/roadmap/RepairPlan/handoff-core-hb.md docs/TEST_TODO.md
+```
+
+C6 · git diff --check вернул 0, предупреждения только LF/CRLF. Четыре SHA-256 подтверждены повторно.
+
+## C7 · FG-02/03 · обновления локальных значений
+
+Редактор Codex Core. База Core 9e18755ebe27a765fc617e70087c390db0d43884 поверх локальных C4–C6. [Матрица C7](../CWFunctionalGapPlan/matrix.md#c7) · SourceReviewed. Вход — статический метод одной Compilation с ограниченным линейным блоком. SubstitutionBody и UpdateTarget связывают цель с ранее объявленным символом, LowerHelperUpdate заменяет SSA-значение после вычисления RHS. Collect обходит полный блок и проверяет его эффекты. Независимая сверка порядка SSA и допуска выполнена по коду. Общий BIR и межпроектные контракты прежние. Следующий владелец Core Frontend, нужны групповые объявления и проверка порядка инициализаторов в пределах бюджета. TEST_TODO Synthetic/NotRun. Без restore, build, тестов, runtime и qualification.
+
+SHA-256 C7. Команды повторены из C6, git diff --check вернул 0.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 311F3E0B4E429BCC60B0100584B53758787B18B74920C2557CE0ABEFEA9E06C1
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs F0F94E27779EE4501027D986708FAE7A194C10DF1FC9301F2535A6588E41B148
+```
+
+## C8 · FG-02/03 · групповые объявления
+
+Редактор Codex Core. HEAD 9e18755ebe27a765fc617e70087c390db0d43884 поверх C4–C7. [Матрица C8](../CWFunctionalGapPlan/matrix.md#c8) · SourceReviewed. Вход — группа скалярных переменных с отдельными инициализаторами. SubstitutionBody считает каждую переменную и обновление, LowerOwnedCall связывает значения по порядку, LowerLocalUpdate используется также в линейном builder. Независимый обзор исходников выполнен. Следующий владелец Core Frontend, вход — объявление без initializer с первым отдельным присваиванием. Проверяемый результат — нет чтения до определения и синтетического нуля. Без изменений DTO и внешних контрактов. TEST_TODO Synthetic/NotRun. Сборка, restore, тесты, runtime и qualification не выполнялись.
+
+Команды из C6, git diff --check вернул 0. SHA-256 C8
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs C6487C2F89D5DCAF27215BB0A4ACE5F60A2A6300B7371290AD1B32612574C492
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs DF2B3BAC028616AB7AB01F120A6820E1C16032EDCBF38474B461FDF4DD4383F9
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarBuilder.cs 6D25C0C491B6D27E0968A70BB64F3678B478C2D6C210BFEAF78263D95DEDCFEE
+```
+
+## C9 · FG-02/03 · первая запись и выбор значения
+
+Редактор Codex Core. HEAD 9e18755ebe27a765fc617e70087c390db0d43884 поверх C4–C8. [Матрица C9](../CWFunctionalGapPlan/matrix.md#c9) · SourceReviewed. Вход — локальное объявление без initializer, отдельная запись или два чистых присваивания в if/else. DeclareLocal и LowerLocalUpdate разделяют объявление и значение. LowerLocalChoice строит Select относительно неизменённого входа. Независимая сверка исходников выполнена для обоих случаев. Схема BIR не менялась. Владелец следующего среза Core Frontend, вход — if без else при наличии старой версии. Проверяемый результат — сохранение прежнего значения на ложном пути. TEST_TODO Synthetic/NotRun. Без restore, build, тестов, runtime и qualification.
+
+Команды из C6, git diff --check вернул 0. SHA-256 C9
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 8EBE8192FBC09C2936E035569DE5904F849EFC1306763ACAC85628E6AE8CF357
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs E70ADF65407A5DA5795B39485B97364DC986CE184C1863AC5A996BC808DBBC0E
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarBuilder.cs 2825B49CCE532C64044C458EEA6D85C084A68EC417DC68F34BB7D59D641DE15A
+```
+
+## C10 · FG-02/03 · условные последовательности
+
+Редактор Codex Core. HEAD 9e18755ebe27a765fc617e70087c390db0d43884 поверх C4–C9. [Матрица C10](../CWFunctionalGapPlan/matrix.md#c10) · SourceReviewed. Вход — if с обновлениями объявленных скаляров и необязательным else. TryLocalChoice и LowerLocalChoice изолируют версии ветвей. При отсутствии значения на выходе одной ветви подстановка отклоняется. Независимая сверка исходников выполнена. Повторно проверен расход бюджета в SubstitutionBody по выражению 1 + yes.Length + no.Length. Внешние контракты не менялись. Владелец следующего среза Core Frontend, вход — вложенный if с ограничением глубины. Ближайший результат — слияние внутреннего значения до внешнего выбора. TEST_TODO Synthetic/NotRun, без restore, build, тестов, runtime и qualification.
+
+Команды из C6, git diff --check вернул 0. SHA-256 C10
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 65C87EAEACD39682DAA6D8CC7727AC936C699366EF9E0CA6BE0C7C17EB3FD7BA
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs D16F03C88B75717A0E0BBF74A679157FDEE054E1D1ACB4FDE6E7F04EA03F05DA
+```
+
+## C11 · FG-02/03 · вложенные условные обновления
+
+Редактор Codex Core. HEAD 9e18755ebe27a765fc617e70087c390db0d43884 поверх C4–C10. [Матрица C11](../CWFunctionalGapPlan/matrix.md#c11) · SourceReviewed. Вход — вложенный if или else if в линейном builder и подставляемом статическом методе. PlanChoice ограничивает глубину и общий расход шагов. LowerLocalChoice применяет дочернее слияние в области текущей ветви до последующих обновлений. Независимый обзор исходников выполнен. Владелец следующего среза Core Frontend, вход — объявление временной переменной внутри ветви. Проверяемый результат — временный символ доступен дочернему выбору и не попадает во внешнее слияние. Внешние контракты прежние. TEST_TODO Synthetic/NotRun. Без restore, build, тестов, runtime и qualification.
+
+Команды из C6, git diff --check вернул 0. SHA-256 C11
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 46B9C7710D3EAC2527D86D0B134832510D6DE14530F937DEFB716C2C2FE4969A
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs E5F4D50E16C376F957A6D3B1457D5B9B763EFF3687EF813D8E111F1D90FE2DC6
+```
+
+## C12 · FG-02/03 · локальные переменные ветвей
+
+Редактор Codex Core. HEAD 9e18755ebe27a765fc617e70087c390db0d43884 поверх C4–C11. [Матрица C12](../CWFunctionalGapPlan/matrix.md#c12) · SourceReviewed. Вход — группа объявлений в ветви с обновлением внешнего символа. DeclareGroup проверяет владельца и initializer, PlanChoice исключает частные символы из внешнего слияния, LowerLocalChoice изолирует таблицы объявлений и версий. Независимый обзор исходников выполнен. Владелец следующего среза Core Frontend, вход — обе ветви с непосредственным return. Ближайший результат — типизированный Select возвращаемого значения без временной переменной. DTO прежние. TEST_TODO Synthetic/NotRun. Без restore, build, тестов, runtime и qualification.
+
+Команды из C6, git diff --check вернул 0. SHA-256 C12
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 03F7E9C2671E55A3A067C2D89BE3BA244044FA95061B03CD7976D51FF07495ED
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs 67DE1FE11079B800A3921E5EF5D928108E597AD805F23FA79B16748F02CBAAF4
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarBuilder.cs AA69201197A9CB8B452D59D38758F37676373AC47DF66515594436016E773120
+```
+
+## C13 · FG-02/03 · условные возвраты
+
+Редактор Codex Core. HEAD 9e18755ebe27a765fc617e70087c390db0d43884 поверх C4–C12. [Матрица C13](../CWFunctionalGapPlan/matrix.md#c13) · SourceReviewed. Вход — завершающий if/else с чистыми выражениями точного типа на всех путях. PlanReturn и LowerReturnChoice связаны с линейным builder и подстановкой. Проверка типов сосредоточена в SubstitutionBody, прежний ResultOf удалён. Независимый обзор исходников выполнен. Владелец следующего среза Core Frontend, вход — ранние выходы с завершающим return. Ближайший результат — сохранение приоритета первого условия. Без изменения контракта BIR. TEST_TODO Synthetic/NotRun. Без restore, build, тестов, runtime и qualification.
+
+Команды из C6, git diff --check вернул 0. SHA-256 C13
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 724470CB7B82DF17FAADF6F2CE59FEFA570761DCBDBA1C36827BBCD2A66263F5
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs 8A5F4ED0B15EC31169EE096DE912C513495F618623F2316B2BC4B8256BBF6B35
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarBuilder.cs 33705BF5E6A9A0BF5F05854912F573FCABF428BE0D2368272578CCFD8F677F4F
+src/CircuitWeave.Frontend.Roslyn/RoslynAdmission.cs FDE875025816354C90C90D0C02AAD4575BE2F09702CE3E7E4E3411E39BE0BD62
+src/CircuitWeave.Frontend.Roslyn/RoslynIndependentBindingSourceVerifier.cs 47D04B568944DA18F0C2235F74FE09C3909426EA8997E74AC79B23C898501904
+```
