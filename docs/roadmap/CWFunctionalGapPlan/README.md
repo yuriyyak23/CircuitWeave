@@ -4,6 +4,16 @@
 
 ## Текущая граница доказательств
 
+**C41 · SourceReviewed / Synthetic/NotRun.** [Лексические блоки в частичных ветвях](matrix.md#c41) передают внешние версии общему продолжению.
+
+**C40 · SourceReviewed / Synthetic/NotRun.** [Маски сдвигов индекса](matrix.md#c40) учитывают CLR-маску количества сдвигов Int32.
+
+**C39 · SourceReviewed / Synthetic/NotRun.** [Маски индексов памяти](matrix.md#c39) учитывают перенос и заём при unchecked Int32 арифметике. Исполнение и границы не проверены.
+
+**C38 · SourceReviewed / Synthetic/NotRun.** [Switch внутри обычного if](matrix.md#c38) передаёт возвращающие и продолжающиеся пути общему хвосту с учётом выбранной ветви.
+
+**C37 · SourceReviewed / Synthetic/NotRun.** [Вложенный switch с return](matrix.md#c37) сохраняет отдельные выходы внутреннего switch и версии внешнего продолжения.
+
 **C36 · SourceReviewed / Synthetic/NotRun.** [Лексические блоки в секции switch](matrix.md#c36) сохраняют собственную область объявлений и передают внешние версии по продолжающимся путям.
 
 **C35 · SourceReviewed / Synthetic/NotRun.** [Завершающий return/break и полный return](matrix.md#c35) учитывают только реальные пути к общему продолжению. Проверочные векторы не запускались.

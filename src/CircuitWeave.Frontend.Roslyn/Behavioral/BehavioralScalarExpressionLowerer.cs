@@ -434,6 +434,55 @@ internal sealed class BehavioralScalarExpressionLowerer(
     private sealed record SectionResult(string? Returned, List<LoweredBreak> Breaks,
         Func<string?, string?, string> Resolve);
 
+    private (string? ContinuesWhen, Func<string?, string> Resolve) PrepareNestedSwitch(
+        OwnedScalarExpressions.LocalSwitch plan, IMethodSymbol owner,
+        Func<OwnedScalarExpressions.PartialArm, BehavioralScalarExpressionLowerer, bool, LoweredArm>? lowerArm,
+        bool captureContinuation)
+    {
+        var inner = LowerLocalSwitch(plan, owner, lowerArm, captureSwitchContinuation: captureContinuation);
+        var source = plan.Selection;
+        string? gate = null;
+        if (captureContinuation)
+        {
+            string? Continues(SectionResult? result)
+            {
+                if (result is null) return null;
+                if (result.Breaks.Count == 0) return BooleanConstant(false, source);
+                string? value = BooleanConstant(false, source);
+                foreach (var exit in result.Breaks)
+                {
+                    value = BooleanOr(value, exit.Test, exit.Source);
+                    if (value is null) break;
+                }
+                return value;
+            }
+            gate = Continues(inner.Default);
+            for (int i = inner.Cases.Count - 1; i >= 0; i--)
+            {
+                var (test, section) = inner.Cases[i];
+                gate = SelectCondition(test, Continues(section), gate, source);
+            }
+        }
+        string Resolve(string? continuation)
+        {
+            string ResolveSection(SectionResult? section) => section is null ? continuation ??
+                throw new BehavioralExpressionRefusalException("Unmatched nested switch lacks a continuation.") :
+                section.Resolve(continuation, section.Returned ?? continuation);
+            string unmatched = ResolveSection(inner.Default);
+            string selected = unmatched;
+            var resultType = RoslynBehavioralScalarBuilder.ScalarType(owner.ReturnType) ??
+                throw new BehavioralExpressionRefusalException("Nested switch requires a scalar method result.");
+            for (int i = inner.Cases.Count - 1; i >= 0; i--)
+            {
+                var (test, section) = inner.Cases[i];
+                string value = ReferenceEquals(section, inner.Default) ? unmatched : ResolveSection(section);
+                selected = Select(test, value, selected, resultType, source);
+            }
+            return selected;
+        }
+        return (gate, Resolve);
+    }
+
     internal string LowerReturnChoice(IBlockOperation block, int index, IMethodSymbol owner)
     {
         int remaining = OwnedScalarExpressions.MaxLocalSteps;
@@ -486,7 +535,29 @@ internal sealed class BehavioralScalarExpressionLowerer(
             foreach (var branch in arm.Exits)
             {
                 path = path.ForkAndApply(branch.Before, owner, out _);
-                string test = path.Lower(branch.Guard.Condition);
+                if (branch is OwnedScalarExpressions.PartialScope scope)
+                {
+                    // The child owns its declarations, while its exits still target the
+                    // same return continuation as the surrounding arm.
+                    var child = Arm(scope.Body, path.ForkAndApply([], owner, out _), captureContinuation);
+                    exits.AddRange(child.Exits);
+                    if (captureContinuation)
+                        continues = BooleanAnd(continues, child.ContinuesWhen, scope.Block);
+                    path = Project(path, child.Values);
+                    continue;
+                }
+                if (branch is OwnedScalarExpressions.PartialSwitch dispatch)
+                {
+                    path = path.ForkAndApply([], owner, out _);
+                    var inner = path.PrepareNestedSwitch(dispatch.Plan, owner, Arm, captureContinuation);
+                    exits.Add(shared => inner.Resolve(shared));
+                    if (captureContinuation)
+                        continues = BooleanAnd(continues, inner.ContinuesWhen, dispatch.Selection);
+                    continue;
+                }
+                if (branch.Source is not IConditionalOperation guard)
+                    throw new BehavioralExpressionRefusalException("Unsupported partial return branch.");
+                string test = path.Lower(guard.Condition);
                 if (branch is OwnedScalarExpressions.NestedJoin join)
                 {
                     var left = Arm(join.Left, path, captureContinuation);
@@ -614,7 +685,8 @@ internal sealed class BehavioralScalarExpressionLowerer(
 
     private (List<(string Test, SectionResult Result)> Cases, SectionResult? Default) LowerLocalSwitch(
         OwnedScalarExpressions.LocalSwitch plan, IMethodSymbol owner,
-        Func<OwnedScalarExpressions.PartialArm, BehavioralScalarExpressionLowerer, bool, LoweredArm>? lowerArm = null)
+        Func<OwnedScalarExpressions.PartialArm, BehavioralScalarExpressionLowerer, bool, LoweredArm>? lowerArm = null,
+        bool captureSwitchContinuation = false)
     {
         var selection = plan.Selection;
         if (RoslynBehavioralScalarBuilder.ScalarType(selection.Value.Type) is not { } input)
@@ -676,6 +748,19 @@ internal sealed class BehavioralScalarExpressionLowerer(
                     bool capture = sectionBody.Breaks.Count != 0 || sectionBody.EndsInBreak;
                     var prefix = Segment(point.Prefix, current, capture);
                     string? reachable = BooleanAnd(active, prefix.ContinuesWhen, point.Source);
+                    if (point is OwnedScalarExpressions.NestedSwitchPoint innerSwitch)
+                    {
+                        current = prefix.Frame.ForkAndApply([], owner, out _);
+                        var inner = current.PrepareNestedSwitch(innerSwitch.Plan, owner, lowerArm, captureContinuation: true);
+                        active = BooleanAnd(reachable, inner.ContinuesWhen, innerSwitch.Selection);
+                        resolutions.Add((shared, next) =>
+                        {
+                            string selected = Resume(prefix.Exits, inner.Resolve(next));
+                            return before is null || next is null ? selected : Select(before, selected,
+                                next, returnType, innerSwitch.Selection);
+                        });
+                        continue;
+                    }
                     if (point is OwnedScalarExpressions.ScopedSectionPoint scoped)
                     {
                         var child = LowerBody(scoped.Body, prefix.Frame.ForkAndApply([], owner, out _), reachable, scoped.Block);
@@ -768,7 +853,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
                     });
                 }
 
-                bool captureTail = sectionBody.Breaks.Count != 0 || sectionBody.EndsInBreak;
+                bool captureTail = captureSwitchContinuation || sectionBody.Breaks.Count != 0 || sectionBody.EndsInBreak;
                 string? beforeTail = active;
                 var path = Segment(sectionBody.Tail, current, captureTail);
                 string? reachableTail = BooleanAnd(active, path.ContinuesWhen, breakSource);

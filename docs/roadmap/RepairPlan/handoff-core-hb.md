@@ -608,3 +608,68 @@ src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs
 src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs 7E43372EAC3FBE8A0D5060AB7E0FCF29830C94E91814164CE260DCB596ACC3E6
 src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs D68FB1460E6D7549E4D0531DBB2CA71BF411EB0A6F5FAD1C1FB5C44642B88F45
 ```
+
+## C36 · FG-02/03 · Core Frontend
+
+Редактор Codex Core · начало 73de4af608c9ea47f264d3a3fe93424d474b9fdd + C32–35, актуальный HEAD b7bf4e378518d23b2b1dbcf05cd4dd3e721c0f50 содержит часть C36. ScopedSectionPoint планирует самостоятельный лексический блок с отдельной областью. LowerBody проецирует внешние ILocalSymbol и сохраняет реальные выходы. RegisterConditionalSwitchBreaks обходит блок с проверкой цели. Субагенты реализовали участки и сверили исходники. [Матрица](../CWFunctionalGapPlan/matrix.md#c36). SourceReviewed, Synthetic/NotRun. Следующий владелец Core Frontend, вход — вложенный switch с частичными return перед общим продолжением внешней секции. Ближайший результат — сохранение разных ExitLabel и объединение только путей продолжения без повторного понижения хвоста.
+
+`git -C ../CircuitWeave-main diff --check 73de4af -- src/CircuitWeave.Frontend.Roslyn docs/roadmap/CWFunctionalGapPlan docs/roadmap/RepairPlan/handoff-core-hb.md docs/TEST_TODO.md` вернул 0. SHA-256 трёх исходников C36.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 59126025FDEE1820A4CDEEBAD4AD04074F94998822196DDB2BB991493E59F0A8
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs CB59D7EF71AA5A7A7BB58271873F0DC8582FA2E9F97651CC3ADCAA8700F91A9D
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 2D59FDA5755A8F8D743BD4912DA6FCE2F4BC93105FBCCCE30A8CCB348ACC35DC
+```
+
+## C37 · FG-02/03 · Core Frontend
+
+Редактор Codex Core · HEAD 47d8713c73605cf9835ac5b53d50d87524da8540. На входе рабочая запись C36 handoff сохранена. NestedSwitchPoint разделяет внутренние и внешние ExitLabel, собственные break внутреннего switch расходуются в его SSA join. LowerBody формирует его условие продолжения по упорядоченным меткам, включая shared default и ранние return до break. Planner использует общие бюджеты и допускает вложенное расположение в условии и блоке. [Матрица](../CWFunctionalGapPlan/matrix.md#c37). Независимая source review завершена. SourceReviewed, Synthetic/NotRun. Следующий владелец Core Frontend, вход — switch с локальным ходом, требующим полноценного условного перехода внутри общего скалярного CFG (вложенный return-switch в if вне switch-секции). Ближайший результат — распространить план продолжения на общий if и сохранить один хвост и SSA.
+
+`git -C ../CircuitWeave-main diff --check 47d8713 -- src/CircuitWeave.Frontend.Roslyn docs/roadmap/CWFunctionalGapPlan docs/roadmap/RepairPlan/handoff-core-hb.md docs/TEST_TODO.md` вернул 0. SHA-256 изменённых исходников C37.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 791A71E057E92F97C758BA8CF0C4F071B4555C2C3CE0DAB86297081736D9A9AF
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs E666A14E43AFB33F5ED515EB548674267C7C2BC6B89158A19E84EFB22E6F1959
+```
+
+## C38 · FG-02/03 · Core Frontend
+
+Редактор Codex Core · HEAD 47d8713c73605cf9835ac5b53d50d87524da8540 + C37 рабочие правки. PartialSwitch расширяет общий PartialArm внутри обычного if. PrepareNestedSwitch совместно обслуживает C37/C38, использует реальные return и SSA продолжения, вычисляет gate по запросу. Субагенты реализовали участки и независимо сверили исходники. [Матрица](../CWFunctionalGapPlan/matrix.md#c38). SourceReviewed, Synthetic/NotRun. Независимый следующий пул Core Memory SSA C39 выполняется отдельно, вход — доказательство границ индекса через unchecked int Add/Sub и составные присваивания.
+
+`git -C ../CircuitWeave-main diff --check 47d8713 -- src/CircuitWeave.Frontend.Roslyn docs/roadmap/CWFunctionalGapPlan docs/roadmap/RepairPlan/handoff-core-hb.md docs/TEST_TODO.md` вернул 0. SHA-256 исходников (C37–C38).
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs A21D6BE74ED1D62568D5EA5E8D966FA3344EBDB238FDD52D4BECE8EB2AA0263E
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs AB30A8D824EE3AC2E13CB66F2ABD29E77B36A7F7F97D46B37A128C631F60F5AA
+```
+
+## C39 · FG-04 · Core Memory SSA
+
+Редактор Codex Core · HEAD 47d8713c73605cf9835ac5b53d50d87524da8540 + независимые рабочие правки C37–C38. LocalIndexMasks/ArithmeticMask консервативно переносят возможные биты при unchecked Int32 Add/Sub и +=/-=, включая перенос и заём по 32 битам. PureIndexValue ограничивает вычисление после обхода чистыми значениями. Прямой ref/out аргумент инвалидирует локальный факт также после обхода всех аргументов вызова. Потребитель bounds остаётся существующим RoslynMemoryAccessAnalysis. Субагенты реализовали и независимо сверили алгоритм. [Матрица](../CWFunctionalGapPlan/matrix.md#c39). SourceReviewed, Synthetic/NotRun. Следующий владелец Core Memory SSA, вход — bounds для числового сдвига и безопасного индексного преобразования, ближайший результат — доказательство границ при bounded masked shift с корректной signedness и modulo counts.
+
+`git -C ../CircuitWeave-main diff --check 47d8713 -- src/CircuitWeave.Frontend.Roslyn docs/roadmap/CWFunctionalGapPlan docs/roadmap/RepairPlan/handoff-core-hb.md docs/TEST_TODO.md` вернул 0. SHA-256 изменённого исходника C39.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs AD99ECF09121FAA2CC61E539B91D0F9E9D5ADC3505276345BC575BED857C5887
+```
+
+## C40 · FG-04 · Core Memory SSA
+
+Редактор Codex Core · HEAD 47d8713c73605cf9835ac5b53d50d87524da8540 + C37–C39. LocalIndexMasks/ShiftMask поддерживают unchecked Int32 сдвиги <<, >>, >>> и identity compound с чистым RHS. Возможные младшие пять битов счётчика перечисляются консервативно, знаковый сдвиг учитывает bit31, логический заполняет нулями. Безопасные implicit small integral promotions дают верхние маски для byte/ushort/char. PureIndexValue допускает в прямом индексе чистые константные подвыражения. [Матрица](../CWFunctionalGapPlan/matrix.md#c40). SourceReviewed, Synthetic/NotRun. Следующий владелец Core Memory SSA, вход — доказательство границ после точных числовых преобразований и обновлений других ширин, ближайший результат — консервативные маски для unsigned/узких storage без изменения consumer contract.
+
+`git -C ../CircuitWeave-main diff --check 47d8713 -- src/CircuitWeave.Frontend.Roslyn docs/roadmap/CWFunctionalGapPlan docs/roadmap/RepairPlan/handoff-core-hb.md docs/TEST_TODO.md` вернул 0. SHA-256 исходника (C39–C40).
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs 55C9BC643277539670FC95BFE87CC1CE88A8A00F2AD525DC52A81540C7B88B20
+```
+
+## C41 · FG-02/03 · Core Frontend
+
+Редактор Codex Core · та же базовая ревизия с независимым C40. PartialScope в общем PartialArm планирует лексический блок внутри обычной ветви. Arm переносит только ранее объявленные символы и объединяет ранние выходы и gate по исходному порядку. Субагенты реализовали участки и независимо сверили исходники C40/C41. [Матрица](../CWFunctionalGapPlan/matrix.md#c41). SourceReviewed, Synthetic/NotRun. Следующий владелец Core Frontend, вход — самостоятельный блок в полном возвращающем пути и в обычном локальном условии без раннего возврата. Ближайший результат — полная рекурсивная проекция блока с сохранением scope и одним продолжением.
+
+`git -C ../CircuitWeave-main diff --check 47d8713 -- src/CircuitWeave.Frontend.Roslyn docs/roadmap/CWFunctionalGapPlan docs/roadmap/RepairPlan/handoff-core-hb.md docs/TEST_TODO.md` вернул 0. SHA-256 исходников (C37–C41).
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 4957B02EE85166291750E9AE4EA03CC841BEF374B21258B2C93E01CCF555CC04
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs C7BB9063891757A5F637F6ED47F39D94E7F5DD03AE41A557D9621ED53FD7AF12
+```
