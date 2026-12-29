@@ -434,11 +434,11 @@ public sealed class RoslynScalarEffectPreflight
                     if (tupleLocalCopy && ReferenceEquals(conversion, tupleShape!.ReassignmentValue)) break;
                     if (requireBehavioralCfg && conversion.Operand is IDefaultValueOperation { Type: null } &&
                         conversion.Conversion.Exists && !conversion.Conversion.IsUserDefined &&
-                        conversion.OperatorMethod is null && !conversion.IsChecked && !conversion.IsLifted && Scalar(conversion.Type))
+                        conversion.OperatorMethod is null && !conversion.IsChecked && !conversion.Conversion.IsLifted && Scalar(conversion.Type))
                         return;
                     bool safeBuiltInConversion = Behavioral.BehavioralScalarOperationRules.TryGetBuiltInConversion(
                         conversion, out _, out _, out _);
-                    if (conversion.IsLifted || !conversion.Conversion.Exists || conversion.OperatorMethod is not null ||
+                    if (conversion.Conversion.IsLifted || !conversion.Conversion.Exists || conversion.OperatorMethod is not null ||
                         conversion.Conversion.IsUserDefined ||
                         !conversion.Conversion.IsIdentity && !conversion.Conversion.IsNumeric &&
                         !Behavioral.BehavioralScalarOperationRules.IsImplicitIntegerLiteral(conversion) ||

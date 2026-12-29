@@ -129,7 +129,7 @@ internal static class RoslynScalarOperationFacts
         static bool TryGetTupleValue(IOperation value, out ITupleOperation? tuple)
         {
             if (value is ITupleOperation direct) { tuple = direct; return true; }
-            if (value is IConversionOperation { IsImplicit: true, IsChecked: false, IsLifted: false, OperatorMethod: null,
+            if (value is IConversionOperation { IsImplicit: true, IsChecked: false, Conversion.IsLifted: false, OperatorMethod: null,
                     Conversion: { Exists: true, IsUserDefined: false }, Operand: ITupleOperation converted } conversion &&
                 conversion.Type is INamedTypeSymbol target && IsValueTuple2(target) &&
                 IsSupportedTupleType(target))
@@ -496,8 +496,9 @@ internal static class RoslynScalarOperationFacts
             Arguments.Length: 1
         } invocation && target.Parameters[0].Type.SpecialType == SpecialType.System_UInt32 &&
         operation.Type?.SpecialType == SpecialType.System_UInt64 &&
-            invocation.Arguments[0].Value is IConversionOperation { IsLifted: false }
+            invocation.Arguments[0].Value is IConversionOperation
         {
+            Conversion.IsLifted: false,
             Type.SpecialType: SpecialType.System_UInt32, OperatorMethod: null, IsChecked: false,
             Operand: ILocalReferenceOperation reference
         } && reference.Type?.SpecialType == SpecialType.System_Int32 &&
@@ -505,12 +506,14 @@ internal static class RoslynScalarOperationFacts
         HasExactSignExtensionBody(target);
 
     private static bool TryLowSigned32Parameter(IOperation operation, IParameterSymbol parameter) =>
-        operation is IConversionOperation { IsLifted: false }
+        operation is IConversionOperation
         {
-            Type.SpecialType: SpecialType.System_Int32, OperatorMethod: null, IsChecked: false, IsLifted: false,
+            Conversion.IsLifted: false,
+            Type.SpecialType: SpecialType.System_Int32, OperatorMethod: null, IsChecked: false,
             Operand: IConversionOperation
             {
-            Type.SpecialType: SpecialType.System_UInt32, OperatorMethod: null, IsChecked: false, IsLifted: false,
+                Conversion.IsLifted: false,
+                Type.SpecialType: SpecialType.System_UInt32, OperatorMethod: null, IsChecked: false,
                 Operand: IParameterReferenceOperation reference
             }
         } && SymbolEqualityComparer.Default.Equals(reference.Parameter, parameter);
@@ -1427,7 +1430,7 @@ internal static class RoslynScalarOperationFacts
                 ILiteralOperation { ConstantValue.HasValue: true } => true,
                 IFieldReferenceOperation { Field.IsConst: true, Field.HasConstantValue: true,
                     Instance: null } => true,
-                IConversionOperation { OperatorMethod: null, IsChecked: false, IsLifted: false,
+                IConversionOperation { OperatorMethod: null, IsChecked: false, Conversion.IsLifted: false,
                     Conversion: { Exists: true, IsUserDefined: false, IsIdentity: true },
                     Operand: { } operand } => IsPureBooleanValue(operand, depth + 1),
                 IUnaryOperation { OperatorKind: UnaryOperatorKind.Not, OperatorMethod: null,

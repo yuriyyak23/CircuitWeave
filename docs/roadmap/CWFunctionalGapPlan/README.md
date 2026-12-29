@@ -365,3 +365,59 @@ The shared scalar path covers a bounded checked Boolean compound-update subset t
 ## C143 · Core-owned ReaderReady codec
 
 The F00 Core side now has a strict explicit wire codec while preserving the existing CandidateOnly/refusal boundary. Downstream activation still requires HB/Studio reader agreement and same-attempt Host custody. SourceReviewed / Synthetic/NotRun.
+
+## C144 · Core facade-to-wire path
+
+F00 now has a Core-owned facade-to-wire path while retaining CandidateOnly/refusal boundaries. Same-attempt Host custody and downstream reader agreement remain required. SourceReviewed / Synthetic/NotRun.
+
+## C145 · canonical ReaderReady wire
+
+Core now enforces byte-stable ReaderReady serialization within its owned codec. Cross-project agreement and Host custody remain pending. SourceReviewed / Synthetic/NotRun.
+
+## C146 · malformed ReaderReady refusal
+
+Core codec malformed source-pin structures now stay inside typed refusal boundaries. SourceReviewed / Synthetic/NotRun.
+
+## C147 · bounded ReaderReady parse
+
+The Core codec now bounds source-pin count and encoded artifact size before object construction. SourceReviewed / Synthetic/NotRun.
+
+## C148 · typed ReaderReady export
+
+The Core facade-to-wire path now has a typed refusal entry point while preserving CandidateOnly capability boundaries. SourceReviewed / Synthetic/NotRun.
+
+## C149 · typed ReaderReady import
+
+Core export and import now have paired typed entry points while preserving CandidateOnly and refusal boundaries. SourceReviewed / Synthetic/NotRun.
+
+## C150 · independent ReaderReady context
+
+Core import can now consume caller-held expected context separately from candidate bytes while preserving refusal and CandidateOnly boundaries. SourceReviewed / Synthetic/NotRun.
+
+## C151 · independent source-byte binding
+
+Core ReaderReady import can now compare source bytes independently of candidate-advertised hashes. SourceReviewed / Synthetic/NotRun.
+
+## C152 · independent canonical-byte binding
+
+Core ReaderReady import can now compare canonical bytes independently of candidate-advertised digest metadata. SourceReviewed / Synthetic/NotRun.
+
+## C153 · complete independent source context
+
+Core expected-context import now requires complete path-map parity when independent source bytes are supplied. SourceReviewed / Synthetic/NotRun.
+
+## C154 · ReaderReady text/path parity
+
+Core codec now rejects text/path forms that the reviewed HB consumer would reject. SourceReviewed / Synthetic/NotRun.
+
+## C155 · mandatory independent ReaderReady context
+
+Core expected-context import no longer exposes an optional SHA-only path. SourceReviewed / Synthetic/NotRun.
+
+## C156 · expected metadata parity
+
+Core expected-context import now applies candidate-compatible metadata bounds to caller-held expectations. SourceReviewed / Synthetic/NotRun.
+
+## C157 · expected context snapshot
+
+Core import snapshots caller-held expected data before comparing candidate bytes. SourceReviewed / Synthetic/NotRun.

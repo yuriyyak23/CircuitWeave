@@ -226,7 +226,7 @@ internal static class ProcessOpSourceBinding
                 {
                     Property: { IsIndexer: true, Type.SpecialType: SpecialType.System_Byte },
                     Instance: IParameterReferenceOperation receiver,
-                    Arguments: [{ Value: IConversionOperation { IsLifted: false,
+                    Arguments: [{ Value: IConversionOperation { Conversion.IsLifted: false,
                         Conversion: { Exists: true, IsNumeric: true, IsUserDefined: false }, OperatorMethod: null, IsImplicit: true, Type.SpecialType: SpecialType.System_Int32,
                         Operand: IParameterReferenceOperation address
                     } }]

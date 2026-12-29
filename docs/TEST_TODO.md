@@ -1527,3 +1527,115 @@ C90/C91 source-review follow-up. Core/FU подтвердил единый metad
 - [ ] Проверить Core codec emits canonical camelCase/base64 bytes accepted by the approved HB reader.
 - [ ] Проверить duplicate/unknown fields and noncanonical source ordering refuse.
 - [ ] Проверить exact Core writer bytes are consumed unchanged by HB and Studio after owner handoff. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C144 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c144). Проверки не запускались.
+
+- [ ] Проверить validated facade exports through the Core codec without changing capability flags.
+- [ ] Проверить facade/admission AttemptId, source pins and canonical digest remain identical.
+- [ ] Feed exact Core writer bytes unchanged to HB and Studio after owner-approved reader handoff. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C145 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c145). Проверки не запускались.
+
+- [ ] Проверить canonical Core export round-trips byte-for-byte through the Core codec.
+- [ ] Проверить reordered properties and alternate JSON encoding refuse as noncanonical.
+- [ ] Compare exact Core bytes with HB/Studio readers after approved cross-project handoff. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C146 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c146). Проверки не запускались.
+
+- [ ] Проверить null source-pin object refusal.
+- [ ] Проверить null source-pin bytes refusal.
+- [ ] Проверить malformed JSON remains typed refusal. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C147 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c147). Проверки не запускались.
+
+- [ ] Проверить source-pin count refusal occurs before deserialization.
+- [ ] Проверить oversized base64 artifact refusal in streaming preflight.
+- [ ] Проверить malformed/deep JSON remains typed refusal. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C148 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c148). Проверки не запускались.
+
+- [ ] Проверить valid facade returns exact canonical bytes through `TryExport`.
+- [ ] Проверить invalid facade returns typed `FG03-NOP-EXPORT` refusal.
+- [ ] Проверить capability flags remain false on successful export. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C149 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c149). Проверки не запускались.
+
+- [ ] Проверить valid canonical bytes return a typed export through `TryDeserialize`.
+- [ ] Проверить malformed/noncanonical bytes return `FG03-NOP-IMPORT` refusal.
+- [ ] Compare returned Core object and exact bytes with HB/Studio after owner handoff. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C150 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c150). Проверки не запускались.
+
+- [ ] Проверить exact expected AttemptId/owner/custody/path pins admit.
+- [ ] Проверить self-consistent candidate with substituted expected context refuses.
+- [ ] Compare independent expected context with Host-issued same-attempt inputs after handoff. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C151 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c151). Проверки не запускались.
+
+- [ ] Проверить expected path→bytes and expected path→SHA agree independently.
+- [ ] Проверить candidate source bytes differing from expected bytes refuse even with a matching advertised digest field.
+- [ ] Compare Host-issued source bytes with Core import after approved handoff. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C152 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c152). Проверки не запускались.
+
+- [ ] Проверить expected canonical bytes hash and equality against candidate bytes.
+- [ ] Проверить substituted canonical bytes refuse despite matching advertised digest metadata.
+- [ ] Compare Host-issued canonical bytes with Core import after approved handoff. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C153 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c153). Проверки не запускались.
+
+- [ ] Проверить exact path-map key set parity between expected bytes and expected SHA.
+- [ ] Проверить missing or extra expected byte path refuses.
+- [ ] Compare complete Host source context after approved handoff. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C154 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c154). Проверки не запускались.
+
+- [ ] Проверить owner/custody/refusal text bounds match HB policy.
+- [ ] Проверить path traversal, colon, backslash and null path refusal.
+- [ ] Compare Core canonical bytes with HB reader after approved handoff. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C155 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c155). Проверки не запускались.
+
+- [ ] Проверить expected overload requires canonical bytes and source-byte map at compile-time/API construction.
+- [ ] Проверить incomplete maps still return typed refusal.
+- [ ] Use complete Host-issued expected payload after approved handoff. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C156 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c156). Проверки не запускались.
+
+- [ ] Проверить invalid expected owner/custody/text refusal.
+- [ ] Проверить invalid canonical SHA/path expected metadata refusal.
+- [ ] Compare approved Host expected metadata after handoff. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C157 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c157). Проверки не запускались.
+
+- [ ] Проверить expected maps/bytes are snapshotted before comparison.
+- [ ] Проверить concurrent/post-call mutation cannot produce a mixed path/SHA/bytes join.
+- [ ] Use Host-owned immutable expected context after approved handoff. Runtime, RTL, Integrated и qualification не подтверждены.

@@ -203,3 +203,59 @@ StrictIndependent — отдельная ось Qualification. Кандидат 
 ## C143 · Core F00 wire codec
 
 Core now owns an explicit strict codec for the existing `cw.nop-reader-ready/v1` envelope. It uses canonical camelCase property names and base64 byte arrays, validates source ordering and SHA-256 pins, bounds payloads, and rejects capability flags. No downstream reader or caller was changed. SourceReviewed / Synthetic/NotRun. No test, build or restore was run.
+
+## C144 · Core F00 facade export
+
+The validated Core ReaderReady facade now has an explicit export entry into the canonical v1 codec. Export refuses capability escalation or AttemptId mismatch before serialization. No downstream reader or caller activation was performed. SourceReviewed / Synthetic/NotRun. No test, build or restore was run.
+
+## C145 · Core F00 canonical bytes
+
+The Core ReaderReady codec now refuses semantically valid but noncanonical JSON after strict parse and digest checks. No downstream activation was performed. SourceReviewed / Synthetic/NotRun. No test, build or restore was run.
+
+## C146 · Core F00 malformed input
+
+ReaderReady codec parsing now refuses null source-pin structures before immutable conversion, retaining typed bounded refusal. No downstream activation was performed. SourceReviewed / Synthetic/NotRun. No test, build or restore was run.
+
+## C147 · Core F00 streaming bounds
+
+Core ReaderReady parsing now applies bounded streaming JSON checks before deserialization. No downstream activation was performed. SourceReviewed / Synthetic/NotRun. No test, build or restore was run.
+
+## C148 · Core F00 typed export
+
+Core now exposes a bool/out-refusal facade-to-wire export path consistent with existing reader APIs. No downstream activation was performed. SourceReviewed / Synthetic/NotRun. No test, build or restore was run.
+
+## C149 · Core F00 typed import
+
+Core now exposes a bool/out-refusal raw-byte import path for the strict ReaderReady codec. No downstream activation was performed. SourceReviewed / Synthetic/NotRun. No test, build or restore was run.
+
+## C150 · Core F00 expected context
+
+Core now offers a typed import overload that compares ReaderReady bytes with independently supplied attempt, ownership, custody, canonical and source path pins. No downstream activation was performed. SourceReviewed / Synthetic/NotRun. No test, build or restore was run.
+
+## C151 · Core F00 expected source bytes
+
+The Core expected-context import boundary can now bind candidate source pins to independently supplied source bytes and their digests. No downstream activation was performed. SourceReviewed / Synthetic/NotRun. No test, build or restore was run.
+
+## C152 · Core F00 canonical expected bytes
+
+Core expected-context import can now bind candidate canonical bytes to independently supplied bytes and digest. No downstream activation was performed. SourceReviewed / Synthetic/NotRun. No test, build or restore was run.
+
+## C153 · Core F00 expected source-map completeness
+
+The Core import boundary now refuses incomplete expected source-byte maps instead of silently checking only a subset. No downstream activation was performed. SourceReviewed / Synthetic/NotRun. No test, build or restore was run.
+
+## C154 · Core/HB ReaderReady policy parity
+
+Core export/import now shares bounded text and normalized path policy with the reviewed HB reader contract. No downstream activation was performed. SourceReviewed / Synthetic/NotRun. No test, build or restore was run.
+
+## C155 · Core mandatory expected context
+
+The Core independent expected-context overload now requires canonical and source bytes plus their digest maps as typed inputs. No downstream activation was performed. SourceReviewed / Synthetic/NotRun. No test, build or restore was run.
+
+## C156 · Core expected metadata guards
+
+Core expected-context import now rejects invalid caller-held metadata before candidate comparison. No downstream activation was performed. SourceReviewed / Synthetic/NotRun. No test, build or restore was run.
+
+## C157 · Core expected context snapshot
+
+Core now copies expected maps and bytes before independent ReaderReady comparison. No downstream activation was performed. SourceReviewed / Synthetic/NotRun. No test, build or restore was run.

@@ -102,7 +102,7 @@ internal static class StepSourceBinding
             compilation.GetSemanticModel(expression.SyntaxTree).GetOperation(expression, token) is not ISwitchExpressionOperation
             {
                 Value: IPropertyReferenceOperation { Property.IsIndexer: true, Instance: IParameterReferenceOperation receiver,
-                    Arguments: [{ Value: IConversionOperation { IsLifted: false, OperatorMethod: null, Conversion.Exists: true,
+                    Arguments: [{ Value: IConversionOperation { Conversion.IsLifted: false, OperatorMethod: null, Conversion.Exists: true,
                         Operand: IParameterReferenceOperation address } }] }
             } selection ||
             !SymbolEqualityComparer.Default.Equals(receiver.Parameter, image) ||

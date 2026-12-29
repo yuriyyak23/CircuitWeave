@@ -85,7 +85,7 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
         if (literal.ConstantValue is not { HasValue: true, Value: int n } || n < 0 ||
             source is not (IParameterReferenceOperation { Parameter: { RefKind: RefKind.None,
                 Type.SpecialType: SpecialType.System_Int32 } } or
-                IConversionOperation { IsImplicit: true, IsChecked: false, IsLifted: false, OperatorMethod: null, Conversion.Exists: true,
+                IConversionOperation { IsImplicit: true, IsChecked: false, Conversion.IsLifted: false, OperatorMethod: null, Conversion.Exists: true,
                     Type.SpecialType: SpecialType.System_Int32,
                     Operand: IParameterReferenceOperation { Parameter: { RefKind: RefKind.None,
                         Type.SpecialType: SpecialType.System_Byte or SpecialType.System_SByte } } }))
@@ -97,7 +97,7 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
     internal static (int Minimum, int Maximum)? FormalRange(IOperation value)
     {
         if (TryMaskedBound(value, out int mask)) return (0, mask);
-        if (value is not IConversionOperation { IsImplicit: true, IsChecked: false, IsLifted: false, OperatorMethod: null, Conversion.Exists: true,
+        if (value is not IConversionOperation { IsImplicit: true, IsChecked: false, Conversion.IsLifted: false, OperatorMethod: null, Conversion.Exists: true,
             Type.SpecialType: SpecialType.System_Int32,
             Operand: IParameterReferenceOperation { Parameter.RefKind: RefKind.None } source }) return null;
         return source.Parameter.Type.SpecialType switch

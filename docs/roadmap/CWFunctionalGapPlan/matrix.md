@@ -1943,3 +1943,158 @@ Schema и consumer API не менялись. Runtime, RTL, Integrated и qualif
 | C143-03 | F00 | Core producer boundary | Codec is Core-owned and not yet wired to HB/Studio caller activation; downstream integration remains blocked |
 
 Schema и consumer API не переводились в ReaderReady/WriterReady. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C144
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. ReaderReady facade export wiring.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C144-01 | F00 / FG-03/04 | Core facade → codec | Validated `NopReaderReadyFacadeV1` exports through the canonical Core codec with the same AttemptId, custody and source pins |
+| C144-02 | F00 | Capability boundary | Facade/admission capability flags must remain false before bytes are produced |
+| C144-03 | F00 | Downstream boundary | HB/Studio consumers remain unchanged and no ReaderReady/WriterReady activation is claimed |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C145
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. ReaderReady canonical byte round-trip.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C145-01 | F00 / FG-03/04 | Core codec reader | Parsed ReaderReady bytes must equal the Core codec canonical reserialization |
+| C145-02 | F00 | Wire drift refusal | Reordered, alternate-encoding or otherwise noncanonical JSON refuses before result acceptance |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C146
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. ReaderReady malformed-input refusal hardening.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C146-01 | F00 / FG-03/04 | Core codec parse | Null source-pin objects or byte collections refuse as bounded invalid input rather than escaping as runtime null failures |
+| C146-02 | F00 | Typed refusal boundary | Malformed envelope paths remain `InvalidDataException`/`JsonException`-wrapped refusals before semantic result creation |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C147
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. ReaderReady streaming preflight bounds.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C147-01 | F00 / FG-03/04 | Codec preflight | Source-pin object count and encoded artifact string size are bounded before object deserialization |
+| C147-02 | F00 | Malformed envelope refusal | Excess source pins, deep/invalid JSON and oversized encoded values refuse before semantic conversion |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C148
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Typed facade-to-wire export entry.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C148-01 | F00 / FG-03/04 | Core codec API | `TryExport` returns canonical bytes or a typed `FG03-NOP-EXPORT` refusal without leaking malformed facade exceptions |
+| C148-02 | F00 | Capability boundary | Typed export path preserves CandidateOnly flags and existing refusal semantics |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C149
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Typed raw-byte ReaderReady import entry.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C149-01 | F00 / FG-03/04 | Core codec reader API | `TryDeserialize` returns a validated canonical export or typed `FG03-NOP-IMPORT` refusal |
+| C149-02 | F00 | Reader boundary | JSON, bounds, digest, source ordering and capability checks remain inside the codec before result exposure |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C150
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Independent expected-context ReaderReady import.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C150-01 | F00 / FG-03/04 | Expected-context overload | Import binds candidate AttemptId, owner/custody, canonical digest and exact source path→SHA expectations supplied separately by caller |
+| C150-02 | F00 | Candidate substitution refusal | Self-consistent bytes with wrong expected context return typed `FG03-NOP-EXPECTED` refusal |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C151
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Independent source-byte expected context.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C151-01 | F00 / FG-03/04 | Expected source bytes | Optional caller-held path→bytes context is hash-checked independently and compared byte-for-byte with candidate pins |
+| C151-02 | F00 | Tampered source refusal | Candidate with unchanged advertised SHA but substituted source bytes refuses with `FG03-NOP-EXPECTED` |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C152
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Independent canonical-byte expected context.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C152-01 | F00 / FG-03/04 | Expected canonical bytes | Optional caller-held canonical bytes are hash-checked independently and compared byte-for-byte with candidate canonical bytes |
+| C152-02 | F00 | Tampered canonical refusal | Candidate with matching advertised canonical digest but different bytes refuses with `FG03-NOP-EXPECTED` |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C153
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Expected source-map completeness.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C153-01 | F00 / FG-03/04 | Expected source context | Optional path→bytes map must have the exact same key set and cardinality as path→SHA expectations |
+| C153-02 | F00 | Partial-context refusal | Incomplete or extra expected source-byte map refuses before candidate admission |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C154
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Core/HB text and path policy parity.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C154-01 | F00 / FG-03/04 | Wire text bounds | Owner, custody and refusal metadata use bounded non-null text compatible with HB validation |
+| C154-02 | F00 / FG-03/04 | Source path policy | Core accepts only normalized slash paths without colon, traversal segments or embedded nulls |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C155
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Mandatory independent expected payload.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C155-01 | F00 / FG-03/04 | ExpectedContext API | Expected import requires canonical bytes and complete source path→bytes plus path→SHA context as non-optional inputs |
+| C155-02 | F00 | Partial expected refusal | Callers cannot accidentally use SHA-only expected context through the typed overload |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C156
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Expected-context policy validation.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C156-01 | F00 / FG-03/04 | Expected metadata | Caller-held owner/custody, canonical SHA and source path keys obey the same bounded policy as candidate metadata |
+| C156-02 | F00 | Invalid expected refusal | Invalid expected metadata refuses before candidate/context comparison |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C157
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Expected-context snapshot custody.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C157-01 | F00 / FG-03/04 | Expected context snapshot | Caller-held SHA maps and byte arrays are copied before candidate comparison |
+| C157-02 | F00 | Mutation refusal/stability | Post-call mutation of caller dictionaries or buffers cannot change the comparison set mid-admission |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.

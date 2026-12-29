@@ -25,6 +25,11 @@ public static class NopReaderReadyExportCodecV1
         MaxDepth = 16
     };
 
+    public sealed record ExpectedContext(Guid AttemptId, string OwnerId, string CustodyId,
+        string CanonicalSha256, IReadOnlyDictionary<string, string> SourcePathSha256,
+        IReadOnlyDictionary<string, ImmutableArray<byte>> SourcePathBytes,
+        ImmutableArray<byte> CanonicalBytes);
+
     public static byte[] Serialize(NopReaderReadyExportV1 value)
     {
         ArgumentNullException.ThrowIfNull(value);
@@ -39,6 +44,7 @@ public static class NopReaderReadyExportCodecV1
     {
         if (bytes.Length is 0 or > EnvelopeLimit)
             throw new InvalidDataException("NOP ReaderReady export exceeds the envelope limit.");
+        Preflight(bytes);
         Wire wire;
         try
         {
@@ -50,28 +56,33 @@ public static class NopReaderReadyExportCodecV1
             throw new InvalidDataException("NOP ReaderReady export JSON is invalid.", exception);
         }
         Validate(wire);
-        return new(wire.SchemaVersion, wire.AttemptId, wire.OwnerId, wire.CustodyId,
+        NopReaderReadyExportV1 result = new(wire.SchemaVersion, wire.AttemptId, wire.OwnerId, wire.CustodyId,
             wire.SourcePins.Select(pin => new StepMemorySourceFilePin(pin.Path,
                 ImmutableArray.CreateRange(pin.Bytes), pin.Sha256)).ToImmutableArray(),
             ImmutableArray.CreateRange(wire.CanonicalBytes), wire.CanonicalSha256,
             wire.CanScheduleSta, wire.CanMaterializeHwir, wire.RefusalCode, wire.RefusalReason);
+        if (!Serialize(result).AsSpan().SequenceEqual(bytes))
+            throw new InvalidDataException("NOP ReaderReady export is not canonical.");
+        return result;
     }
 
     private static Wire ToWire(NopReaderReadyExportV1 value)
     {
         if (value.SchemaVersion != NopReaderReadyExportV1.CurrentSchema || value.AttemptId == Guid.Empty ||
-            string.IsNullOrWhiteSpace(value.OwnerId) || string.IsNullOrWhiteSpace(value.CustodyId))
+            !ValidText(value.OwnerId) || !ValidText(value.CustodyId))
             throw new InvalidDataException("NOP ReaderReady export identity or schema is invalid.");
         if (value.CanScheduleSta || value.CanMaterializeHwir)
             throw new InvalidDataException("NOP ReaderReady capability flags must remain false.");
-        if (value.RefusalCode is null != (value.RefusalReason is null))
+        if (value.RefusalCode is null != (value.RefusalReason is null) ||
+            value.RefusalCode is not null && !ValidText(value.RefusalCode) ||
+            value.RefusalReason is not null && !ValidText(value.RefusalReason))
             throw new InvalidDataException("NOP ReaderReady refusal metadata must be paired.");
         if (value.CanonicalBytes.IsDefaultOrEmpty || value.CanonicalBytes.Length > ArtifactLimit ||
             !Matches(value.CanonicalBytes.AsSpan(), value.CanonicalSha256))
             throw new InvalidDataException("NOP ReaderReady canonical bytes do not match their digest.");
         if (value.SourcePins is not { Length: >= 1 and <= 3 } ||
             value.SourcePins.Select(pin => pin.Path).Distinct(StringComparer.Ordinal).Count() != value.SourcePins.Length ||
-            value.SourcePins.Any(pin => pin is null || string.IsNullOrWhiteSpace(pin.Path) || pin.Path.Contains('\\') ||
+            value.SourcePins.Any(pin => pin is null || !ValidPath(pin.Path) ||
                 pin.Bytes.IsDefaultOrEmpty || pin.Bytes.Length > ArtifactLimit ||
                 !Matches(pin.Bytes.AsSpan(), pin.Sha256)))
             throw new InvalidDataException("NOP ReaderReady source pins are invalid.");
@@ -86,7 +97,8 @@ public static class NopReaderReadyExportCodecV1
 
     private static void Validate(Wire wire)
     {
-        if (wire.SourcePins is null || wire.CanonicalBytes is null)
+        if (wire.SourcePins is null || wire.SourcePins.Any(pin => pin is null || pin.Bytes is null) ||
+            wire.CanonicalBytes is null)
             throw new InvalidDataException("NOP ReaderReady export is missing byte collections.");
         _ = ToWire(new NopReaderReadyExportV1(wire.SchemaVersion, wire.AttemptId, wire.OwnerId, wire.CustodyId,
             wire.SourcePins.Select(pin => new StepMemorySourceFilePin(pin.Path,
@@ -98,6 +110,51 @@ public static class NopReaderReadyExportCodecV1
     private static bool Matches(ReadOnlySpan<byte> bytes, string? digest) =>
         digest is { Length: 64 } &&
         string.Equals(Convert.ToHexStringLower(SHA256.HashData(bytes)), digest, StringComparison.Ordinal);
+
+    private static bool ValidText(string? value) =>
+        value is { Length: > 0 and <= 4096 } && !string.IsNullOrWhiteSpace(value) && !value.Contains('\0');
+
+    private static bool ValidPath(string? path) =>
+        ValidText(path) && !path!.Contains('\\') && !path.Contains(':') &&
+        path.Split('/').All(segment => segment is not ("" or "." or ".."));
+
+    private static void Preflight(ReadOnlySpan<byte> bytes)
+    {
+        try
+        {
+            Utf8JsonReader reader = new(bytes, new JsonReaderOptions { MaxDepth = 16 });
+            bool sourcePinsProperty = false;
+            bool inSourcePins = false;
+            int sourcePinCount = 0;
+            while (reader.Read())
+            {
+                if (reader.TokenType == JsonTokenType.PropertyName)
+                {
+                    sourcePinsProperty = reader.ValueTextEquals("sourcePins");
+                    continue;
+                }
+                if (reader.TokenType == JsonTokenType.StartArray && sourcePinsProperty)
+                {
+                    inSourcePins = true;
+                    sourcePinsProperty = false;
+                    continue;
+                }
+                if (inSourcePins && reader.TokenType == JsonTokenType.StartObject && reader.CurrentDepth == 2 &&
+                    ++sourcePinCount > 3)
+                    throw new InvalidDataException("NOP ReaderReady source-pin count exceeds the limit.");
+                if (reader.TokenType == JsonTokenType.EndArray && inSourcePins)
+                    inSourcePins = false;
+                if (reader.TokenType == JsonTokenType.String &&
+                    reader.ValueSpan.Length > 4 * ((ArtifactLimit + 2) / 3))
+                    throw new InvalidDataException("NOP ReaderReady encoded artifact exceeds the limit.");
+                sourcePinsProperty = false;
+            }
+        }
+        catch (JsonException exception)
+        {
+            throw new InvalidDataException("NOP ReaderReady export JSON is invalid.", exception);
+        }
+    }
 
     /// <summary>Exports one already validated Core facade without changing its capability scope.</summary>
     public static byte[] Export(NopReaderReadyFacadeV1 facade)
@@ -113,5 +170,83 @@ public static class NopReaderReadyExportCodecV1
             NopReaderReadyExportV1.CurrentSchema, facade.AttemptId, facade.OwnerId, facade.CustodyId,
             facade.SourcePins, facade.CanonicalBytes, facade.CanonicalSha256,
             facade.CanScheduleSta, facade.CanMaterializeHwir));
+    }
+
+    public static bool TryExport(NopReaderReadyFacadeV1? facade, out byte[]? bytes,
+        out NopStepReaderRefusalV1? refusal)
+    {
+        bytes = null;
+        try
+        {
+            bytes = Export(facade ?? throw new InvalidDataException("NOP ReaderReady facade is required."));
+            refusal = null;
+            return true;
+        }
+        catch (InvalidDataException exception)
+        {
+            refusal = new NopStepReaderRefusalV1("FG03-NOP-EXPORT", exception.Message);
+            return false;
+        }
+    }
+
+    public static bool TryDeserialize(ReadOnlySpan<byte> bytes,
+        out NopReaderReadyExportV1? value, out NopStepReaderRefusalV1? refusal)
+    {
+        value = null;
+        try
+        {
+            value = Deserialize(bytes);
+            refusal = null;
+            return true;
+        }
+        catch (InvalidDataException exception)
+        {
+            refusal = new NopStepReaderRefusalV1("FG03-NOP-IMPORT", exception.Message);
+            return false;
+        }
+    }
+
+    public static bool TryDeserialize(ReadOnlySpan<byte> bytes, ExpectedContext? expected,
+        out NopReaderReadyExportV1? value, out NopStepReaderRefusalV1? refusal)
+    {
+        if (!TryDeserialize(bytes, out value, out refusal) || value is null)
+            return false;
+        if (expected?.SourcePathSha256 is null || expected.SourcePathBytes is null)
+        {
+            value = null;
+            refusal = new NopStepReaderRefusalV1("FG03-NOP-EXPECTED",
+                "ReaderReady expected source context is incomplete.");
+            return false;
+        }
+        Dictionary<string, string> expectedSha = new(expected.SourcePathSha256, StringComparer.Ordinal);
+        Dictionary<string, ImmutableArray<byte>> expectedBytes = expected.SourcePathBytes.ToDictionary(
+            pair => pair.Key, pair => ImmutableArray.CreateRange(pair.Value.AsSpan()), StringComparer.Ordinal);
+        ImmutableArray<byte> canonicalExpected = ImmutableArray.CreateRange(expected.CanonicalBytes.AsSpan());
+        if (expected.AttemptId == Guid.Empty ||
+            !ValidText(expected.OwnerId) || !ValidText(expected.CustodyId) ||
+            expected.CanonicalSha256 is not { Length: 64 } ||
+            expectedBytes.Count != expectedSha.Count ||
+            expectedSha.Keys.Any(path => !ValidPath(path) || !expectedBytes.ContainsKey(path)) ||
+            value.AttemptId != expected.AttemptId || value.OwnerId != expected.OwnerId ||
+            value.CustodyId != expected.CustodyId || value.CanonicalSha256 != expected.CanonicalSha256 ||
+            value.SourcePins.Length != expectedSha.Count ||
+            value.SourcePins.Any(pin => !expectedSha.TryGetValue(pin.Path, out string? digest) ||
+                !string.Equals(digest, pin.Sha256, StringComparison.Ordinal) ||
+                (!expectedBytes.TryGetValue(pin.Path, out ImmutableArray<byte> sourceBytes) ||
+                 sourceBytes.IsDefaultOrEmpty ||
+                 !string.Equals(Convert.ToHexStringLower(SHA256.HashData(sourceBytes.AsSpan())), digest,
+                     StringComparison.Ordinal) ||
+                 !sourceBytes.AsSpan().SequenceEqual(pin.Bytes.AsSpan()))) ||
+            canonicalExpected.IsDefaultOrEmpty ||
+            !string.Equals(Convert.ToHexStringLower(SHA256.HashData(canonicalExpected.AsSpan())),
+                expected.CanonicalSha256, StringComparison.Ordinal) ||
+            !canonicalExpected.AsSpan().SequenceEqual(value.CanonicalBytes.AsSpan()))
+        {
+            value = null;
+            refusal = new NopStepReaderRefusalV1("FG03-NOP-EXPECTED",
+                "ReaderReady bytes do not match the independent expected context.");
+            return false;
+        }
+        return true;
     }
 }

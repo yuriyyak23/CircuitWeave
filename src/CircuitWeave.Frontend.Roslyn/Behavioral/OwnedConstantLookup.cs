@@ -96,7 +96,7 @@ internal static class OwnedConstantLookup
             while (value.Parent is IParenthesizedOperation parentheses)
                 value = parentheses;
             if (value.Parent is not (IBinaryOperation { OperatorMethod: null, IsLifted: false } or
-                IConversionOperation { OperatorMethod: null, IsLifted: false, Conversion: { Exists: true, IsNumeric: true, IsUserDefined: false } } or
+                IConversionOperation { OperatorMethod: null, Conversion.IsLifted: false, Conversion: { Exists: true, IsNumeric: true, IsUserDefined: false } } or
                 IUnaryOperation { OperatorMethod: null, IsLifted: false }))
                 return null;
         }
@@ -144,7 +144,7 @@ internal static class OwnedConstantLookup
                 OperatorMethod: null, IsLifted: false } mask &&
             (IntegerConstant(mask.RightOperand, out bound) || IntegerConstant(mask.LeftOperand, out bound)))
             return bound < (BigInteger.One << (type.Width - (type.IsSigned ? 1 : 0)));
-        if (operation is IConversionOperation { OperatorMethod: null, IsLifted: false } conversion &&
+        if (operation is IConversionOperation { OperatorMethod: null, Conversion.IsLifted: false } conversion &&
             (conversion.Conversion.IsIdentity ||
              BehavioralScalarOperationRules.TryGetBuiltInConversion(conversion, out _, out _, out _)) &&
             TryUpperBound(conversion.Operand, out BigInteger inner, depth + 1) &&

@@ -1547,3 +1547,115 @@ src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs C6F5B68CDC
 ```text
 src/CircuitWeave.Frontend.Roslyn/Behavioral/NopReaderReadyExportCodecV1.cs EFA368D9FBB316592C729C46621C53DB62724F4D8C4738E1E838655591F792A1
 ```
+
+## C144 · F00 / FG-03/04 · Core facade export wiring
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C144. `NopReaderReadyExportCodecV1.Export` now provides the Core-owned production entry from a validated `NopReaderReadyFacadeV1` to canonical bytes, preserving AttemptId, custody, source pins, digest and false capability flags. HB/Studio are unchanged; F00 remains Proposed/Blocked. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/NopReaderReadyExportCodecV1.cs 2F71A569B893A4A87F863B1769AD275C959E6097FBE579398495FC7DF59B795C
+```
+
+## C145 · F00 / FG-03/04 · Core canonical wire round-trip
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C145. `NopReaderReadyExportCodecV1.Deserialize` now compares input bytes with the Core canonical reserialization after strict semantic validation and refuses noncanonical JSON. HB/Studio remain unchanged and F00 remains Proposed/Blocked. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/NopReaderReadyExportCodecV1.cs 7E43A5607B6FC61999118D805F4C3E42EB86CD4FAC7CB81A33442AD1C8979DF3
+```
+
+## C146 · F00 / FG-03/04 · Core codec malformed input hardening
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C146. Core ReaderReady codec now checks null source-pin objects and byte collections before constructing immutable pins, preserving typed bounded refusal for malformed payloads. HB/Studio unchanged; F00 remains Proposed/Blocked. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/NopReaderReadyExportCodecV1.cs 673AAD7D83465495BE4575D916256F4495269B1D081DB4C9E5087ACE9DF6F3DA
+```
+
+## C147 · F00 / FG-03/04 · Core codec streaming preflight
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C147. `NopReaderReadyExportCodecV1` now performs a bounded UTF-8 JSON preflight for source-pin count, encoded artifact size and depth before object deserialization. HB/Studio unchanged; F00 remains Proposed/Blocked. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/NopReaderReadyExportCodecV1.cs 6936722F6EA2064BD6C260151A3611854BCCA2566B11F992AB357E1519673490
+```
+
+## C148 · F00 / FG-03/04 · Core typed export entry
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C148. Added `NopReaderReadyExportCodecV1.TryExport` to return canonical bytes or typed `FG03-NOP-EXPORT` refusal from a validated facade. HB/Studio unchanged; F00 remains Proposed/Blocked. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/NopReaderReadyExportCodecV1.cs 35164A8814B922B617B8B4A800AEDBEB7019BA7209528989E7E28E184AC88C27
+```
+
+## C149 · F00 / FG-03/04 · Core typed raw-byte import
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C149. Added `NopReaderReadyExportCodecV1.TryDeserialize` for typed raw-byte import/refusal while preserving strict canonical, digest, bounds and CandidateOnly checks. HB/Studio unchanged; F00 remains Proposed/Blocked. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/NopReaderReadyExportCodecV1.cs 44D09F102403F6DB267EB3560D43A3BBDA6DFD0CF9C9C4D44A740CF13981937A
+```
+
+## C150 · F00 / FG-03/04 · Core independent expected context
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C150. Added an `ExpectedContext` overload to `NopReaderReadyExportCodecV1.TryDeserialize`, binding parsed bytes to caller-held AttemptId, owner/custody, canonical digest and exact source path→SHA expectations. Candidate-derived self-consistency is not used as expected context. HB/Studio unchanged; F00 remains Proposed/Blocked. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/NopReaderReadyExportCodecV1.cs 09DD7583C4D742C8EF860664B9C007063D033B7E8D11CD5486E2B81B7606BE84
+```
+
+## C151 · F00 / FG-03/04 · Core independent source-byte context
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C151. `ExpectedContext` can now carry caller-held path→bytes alongside path→SHA. The codec verifies expected bytes hash to the independently supplied digest and match candidate source bytes byte-for-byte. HB/Studio unchanged; F00 remains Proposed/Blocked. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/NopReaderReadyExportCodecV1.cs 03FEAA66AEB3D43ADC5C49B5CA806E8BE28C9A41D8AB0D13C8F3CA0BFD49CBE1
+```
+
+## C152 · F00 / FG-03/04 · Core independent canonical bytes
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C152. `ExpectedContext` can now carry independently held canonical bytes. The codec verifies their SHA against the expected digest and compares them byte-for-byte with the candidate canonical payload. HB/Studio unchanged; F00 remains Proposed/Blocked. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/NopReaderReadyExportCodecV1.cs AFC45C63D3D2D2B67312F9FC4222EADCE0698948449ADA3F87BFDB6F4B79FC76
+```
+
+## C153 · F00 / FG-03/04 · Core expected source-map completeness
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C153. Core expected-context import now requires an optional source path→bytes map, when supplied, to have exact key-set/cardinality parity with path→SHA expectations before byte comparisons. HB/Studio unchanged; F00 remains Proposed/Blocked. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/NopReaderReadyExportCodecV1.cs A82CE7ED6E794AA867608F62C593FD2EF56B9455A378914A80F022FB1BD17739
+```
+
+## C154 · F00 / FG-03/04 · Core/HB wire policy parity
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C154. Core codec now applies bounded text and normalized path rules aligned with the reviewed HB ReaderReady reader, reducing producer/consumer policy drift. HB/Studio unchanged; F00 remains Proposed/Blocked. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/NopReaderReadyExportCodecV1.cs 14B1818F646C1510749CA646DC0AAC7E4CD636F59E897DC6B08614D623E5DEEC
+```
+
+## C155 · F00 / FG-03/04 · Core mandatory independent expected payload
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C155. `ExpectedContext` now requires canonical bytes and complete source path→bytes/path→SHA maps as non-optional constructor inputs for the independent import overload. This prevents accidental SHA-only admission. HB/Studio unchanged; F00 remains Proposed/Blocked. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/NopReaderReadyExportCodecV1.cs C65F1919FD89E69BC1F47CFAF31DEA07401F8E0165336625EAFE84322E81A1AB
+```
+
+## C156 · F00 / FG-03/04 · Core expected metadata policy
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C156. Expected-context import now validates caller-held owner/custody text, canonical SHA shape and normalized source path keys before comparing candidate bytes. HB/Studio unchanged; F00 remains Proposed/Blocked. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/NopReaderReadyExportCodecV1.cs AD30549A3A78E8FF94487856ECAB18BF4DB1269CA3E08EB13BF6C6A592ECBBD9
+```
+
+## C157 · F00 / FG-03/04 · Core expected-context snapshot custody
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C157. The independent expected-context import now snapshots caller-held path/SHA dictionaries and byte arrays before comparison, preventing mutation during admission from creating mixed joins. HB/Studio unchanged; F00 remains Proposed/Blocked. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/NopReaderReadyExportCodecV1.cs 60443341E2F7DFA97B490A3A524F3985D3ED45584C42C45B78361AC927E17F3F
+```

@@ -162,7 +162,7 @@ internal static class BehavioralScalarOperationRules
         source = null!;
         destination = null!;
         kind = default;
-        if (conversion.OperatorMethod is not null || conversion.IsLifted ||
+        if (conversion.OperatorMethod is not null || conversion.Conversion.IsLifted ||
             !conversion.Conversion.Exists || !conversion.Conversion.IsNumeric ||
             conversion.Operand.Type is null || conversion.Type is null ||
             RoslynBehavioralScalarBuilder.ScalarType(conversion.Operand.Type) is not { IsBoolean: false } sourceType ||

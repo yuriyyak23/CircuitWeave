@@ -34,7 +34,7 @@ internal sealed partial class TransactionLocalReceivers
         // Depending on the language version Roslyn reports the framework
         // conversion as an intrinsic or as Span<T>.op_Implicit.
         static bool FrameworkView(IConversionOperation conversion) =>
-            !conversion.IsLifted && conversion.Conversion.Exists && (conversion.OperatorMethod is null ||
+            !conversion.Conversion.IsLifted && conversion.Conversion.Exists && (conversion.OperatorMethod is null ||
             conversion.OperatorMethod is { Name: "op_Implicit", IsStatic: true, Parameters.Length: 1 } method &&
             SymbolEqualityComparer.Default.Equals(method.ContainingType, conversion.Operand.Type) &&
             SymbolEqualityComparer.Default.Equals(method.Parameters[0].Type, conversion.Operand.Type) &&
@@ -42,7 +42,7 @@ internal sealed partial class TransactionLocalReceivers
 
         static int Endpoint(IOperation? value)
         {
-            if (value is IConversionOperation { IsImplicit: true, IsLifted: false, Operand: var operand }) value = operand;
+            if (value is IConversionOperation { IsImplicit: true, Conversion.IsLifted: false, Operand: var operand }) value = operand;
             return value?.ConstantValue is { HasValue: true, Value: int n } && n is >= 0 and <= RamAllocationPlan.MaximumBankElements
                 ? n : throw Invalid();
         }
@@ -77,7 +77,7 @@ internal sealed partial class TransactionLocalReceivers
             if (declaration.Symbol.RefKind != RefKind.None || declaration.Initializer?.Value is not { } source)
                 throw Invalid();
             SpanView view;
-            if (source is IConversionOperation { IsLifted: false, Operand: { Type: IArrayTypeSymbol
+            if (source is IConversionOperation { Conversion.IsLifted: false, Operand: { Type: IArrayTypeSymbol
                     { IsSZArray: true, ElementType.SpecialType: SpecialType.System_Byte } } array } conversion &&
                 (conversion.OperatorMethod is null ||
                  SymbolEqualityComparer.Default.Equals(conversion.OperatorMethod.ContainingType, type)))
@@ -171,7 +171,7 @@ internal sealed partial class TransactionLocalReceivers
             if (local.Parent is IInvocationOperation sliceCall && spanSlices.Contains(sliceCall) &&
                     ReferenceEquals(sliceCall.Instance, local) ||
                 local.Parent is IPropertyReferenceOperation access && IsSpanIndex(access) ||
-                local.Parent is IConversionOperation { IsImplicit: true, IsLifted: false,
+                local.Parent is IConversionOperation { IsImplicit: true, Conversion.IsLifted: false,
                     Parent: IVariableInitializerOperation { Parent: IVariableDeclaratorOperation convertedCopy } } converted
                     && FrameworkView(converted) && spans.ContainsKey(convertedCopy.Symbol) ||
                 local.Parent is IVariableInitializerOperation { Parent: IVariableDeclaratorOperation copy }
