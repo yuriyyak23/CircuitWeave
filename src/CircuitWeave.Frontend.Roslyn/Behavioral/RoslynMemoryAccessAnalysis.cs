@@ -584,14 +584,16 @@ public sealed partial class BoundedRoslynHardwareFrontend
                                 increment.Type?.SpecialType == SpecialType.System_Int32:
                         case IVariableDeclarationGroupOperation or IVariableDeclarationOperation or IVariableInitializerOperation:
                         case IExpressionStatementOperation or IReturnOperation or IParenthesizedOperation or ILiteralOperation:
-                        case IConversionOperation { OperatorMethod: null } conversion
+                        case IConversionOperation { OperatorMethod: null, IsLifted: false } conversion
                             when conversion.Conversion.IsIdentity ||
                                  Behavioral.BehavioralScalarOperationRules.TryGetBuiltInConversion(conversion, out _, out _, out _) ||
                                  Behavioral.BehavioralScalarOperationRules.IsImplicitIntegerLiteral(conversion):
                         case IBinaryOperation { OperatorMethod: null, IsChecked: false, IsLifted: false } binary
-                            when Behavioral.BehavioralScalarOperationRules.TryGetBinaryOpcode(binary.OperatorKind, out _):
+                            when Behavioral.BehavioralScalarOperationRules.TryGetBinaryOpcode(binary.OperatorKind, out _) ||
+                                 Behavioral.BehavioralScalarExpressionLowerer.SupportsShiftExpression(binary):
                         case IUnaryOperation { OperatorMethod: null, IsChecked: false } unary
-                            when Behavioral.BehavioralScalarOperationRules.TryGetUnaryOpcode(unary.OperatorKind, out _):
+                            when Behavioral.BehavioralScalarOperationRules.TryGetUnaryOpcode(unary.OperatorKind, out _) ||
+                                 RoslynScalarOperationFacts.IsSafeCheckedUnaryIdentity(unary):
                             return operation.ChildOperations.All(child => Visit(child, depth + 1));
                         default:
                             return false;
@@ -803,7 +805,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
         while (true)
         {
             if (index is IParenthesizedOperation group) { index = group.Operand; continue; }
-            if (index is IConversionOperation { OperatorMethod: null, Conversion.IsIdentity: true } identity)
+            if (index is IConversionOperation { OperatorMethod: null, IsLifted: false,
+                Conversion.IsIdentity: true } identity)
             {
                 index = identity.Operand;
                 continue;
@@ -854,7 +857,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 ILocalReferenceOperation { Local.RefKind: RefKind.None } => true,
                 IParameterReferenceOperation { Parameter.RefKind: RefKind.None } => true,
                 IParenthesizedOperation group => Visit(group.Operand, depth + 1),
-                IConversionOperation { OperatorMethod: null, Conversion.IsIdentity: true } copy =>
+                IConversionOperation { OperatorMethod: null, IsLifted: false,
+                    Conversion.IsIdentity: true } copy =>
                     Visit(copy.Operand, depth + 1),
                 IBinaryOperation { OperatorMethod: null, IsChecked: false, IsLifted: false,
                     OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply or

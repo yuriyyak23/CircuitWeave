@@ -6,6 +6,13 @@ namespace CircuitWeave.Frontend.Roslyn;
 
 public sealed partial class BoundedRoslynHardwareFrontend
 {
+    private static bool IsRegionAncestor(ControlFlowRegion ancestor, ControlFlowRegion region)
+    {
+        for (ControlFlowRegion? current = region; current is not null; current = current.EnclosingRegion)
+            if (ReferenceEquals(current, ancestor)) return true;
+        return false;
+    }
+
     private static bool TryIntegralShape(ITypeSymbol? type, out int width, out bool signed)
     {
         (width, signed) = type?.SpecialType switch
@@ -63,11 +70,25 @@ public sealed partial class BoundedRoslynHardwareFrontend
         IParameterReferenceOperation { Parameter.RefKind: RefKind.None } => true,
         IFieldReferenceOperation { Field.IsConst: true, Instance: null } => true,
         IParenthesizedOperation group => PureIndexValue(group.Operand),
-        IConversionOperation { OperatorMethod: null, IsChecked: false } conversion
+        IConversionOperation { OperatorMethod: null, IsLifted: false } conversion
             when TryIntegralShape(conversion.Type, out _, out _) &&
                  TryIntegralShape(conversion.Operand.Type, out _, out _) &&
-                 (conversion.Conversion.IsIdentity || conversion.Conversion.IsNumeric) =>
+                 (conversion.Conversion.IsIdentity || conversion.Conversion.IsNumeric) &&
+                 (!conversion.IsChecked || Behavioral.BehavioralScalarOperationRules.TryGetBuiltInConversion(
+                     conversion, out _, out _, out _)) =>
             PureIndexValue(conversion.Operand),
+        IUnaryOperation { OperatorMethod: null, IsLifted: false,
+            OperatorKind: UnaryOperatorKind.Plus or UnaryOperatorKind.BitwiseNegation } unary
+            when (!unary.IsChecked || RoslynScalarOperationFacts.IsSafeCheckedUnaryIdentity(unary)) &&
+                 TryIntegralShape(unary.Type, out _, out _) &&
+                 SymbolEqualityComparer.Default.Equals(unary.Operand.Type, unary.Type) =>
+            PureIndexValue(unary.Operand),
+        IBinaryOperation checkedIdentity
+            when RoslynScalarOperationFacts.TryGetSafeCheckedArithmeticIdentity(checkedIdentity, out _) =>
+            PureIndexValue(checkedIdentity.LeftOperand),
+        IBinaryOperation checkedDivision
+            when RoslynScalarOperationFacts.IsSafeCheckedConstantDivisionOrRemainder(checkedDivision) =>
+            PureIndexValue(checkedDivision.LeftOperand),
         IBinaryOperation { OperatorMethod: null, IsChecked: false, IsLifted: false,
             Type.SpecialType: SpecialType.System_Int32 or SpecialType.System_UInt32,
             OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply or
@@ -85,6 +106,92 @@ public sealed partial class BoundedRoslynHardwareFrontend
     {
         Dictionary<IOperation, uint> uses = new Dictionary<IOperation, uint>(ReferenceEqualityComparer.Instance);
         Dictionary<BasicBlock, List<(ILocalSymbol? Local, IOperation? Value, bool Read)>> transfers = new Dictionary<BasicBlock, List<(ILocalSymbol? Local, IOperation? Value, bool Read)>>();
+        Dictionary<CaptureId, List<(BasicBlock Block, ControlFlowRegion Region, IOperation Value, int SpanStart)>> captureDefinitions = new();
+        Dictionary<BasicBlock, List<int>> captureAliasWriteStarts = new();
+        Dictionary<BasicBlock, HashSet<BasicBlock>> predecessors = blocks.ToDictionary(
+            block => block, _ => new HashSet<BasicBlock>());
+        foreach (var (from, targets) in successors)
+            foreach (var target in targets) predecessors[target].Add(from);
+        Dictionary<BasicBlock, HashSet<BasicBlock>> dominators = blocks.ToDictionary(
+            block => block, block => new HashSet<BasicBlock>(blocks));
+        dominators[entry] = [entry];
+        bool domChanged;
+        do
+        {
+            domChanged = false;
+            foreach (BasicBlock block in blocks)
+            {
+                if (ReferenceEquals(block, entry)) continue;
+                if (predecessors[block].Count == 0)
+                {
+                    if (!dominators[block].SetEquals([block]))
+                    {
+                        dominators[block] = [block];
+                        domChanged = true;
+                    }
+                    continue;
+                }
+                HashSet<BasicBlock> next = new(blocks);
+                foreach (BasicBlock predecessor in predecessors[block])
+                    next.IntersectWith(dominators[predecessor]);
+                next.Add(block);
+                if (!next.SetEquals(dominators[block]))
+                {
+                    dominators[block] = next;
+                    domChanged = true;
+                }
+            }
+        } while (domChanged);
+        foreach (BasicBlock block in blocks)
+        {
+            token.ThrowIfCancellationRequested();
+            void Collect(IOperation operation, int depth)
+            {
+                if (depth > 64) return;
+                if (operation is IFlowCaptureOperation capture &&
+                    capture.Value.Type?.SpecialType == SpecialType.System_Int32)
+                {
+                    if (!captureDefinitions.TryGetValue(capture.Id, out var definitions))
+                        captureDefinitions[capture.Id] = definitions = [];
+                    definitions.Add((block, block.EnclosingRegion, capture.Value, capture.Syntax.SpanStart));
+                }
+                if (operation is IInvocationOperation invocation &&
+                    invocation.Arguments.Any(argument => argument.Parameter?.RefKind is not null &&
+                        argument.Parameter.RefKind != RefKind.None))
+                {
+                    if (!captureAliasWriteStarts.TryGetValue(block, out var starts))
+                        captureAliasWriteStarts[block] = starts = [];
+                    starts.Add(operation.Syntax.SpanStart);
+                }
+                foreach (IOperation child in operation.ChildOperations)
+                    Collect(child, depth + 1);
+            }
+            foreach (IOperation operation in block.Operations) Collect(operation, 0);
+            if (block.BranchValue is { } branch) Collect(branch, 0);
+        }
+        IOperation? ResolveCapture(IFlowCaptureReferenceOperation reference, BasicBlock readBlock, int readSpan)
+        {
+            if (!captureDefinitions.TryGetValue(reference.Id, out var definitions)) return null;
+            var candidates = definitions.Where(definition =>
+                dominators[readBlock].Contains(definition.Block) &&
+                IsRegionAncestor(definition.Region, readBlock.EnclosingRegion) &&
+                (definition.Block != readBlock || definition.SpanStart < readSpan)).ToArray();
+            if (candidates.Length == 0) return null;
+            if (candidates.Length == 1) return candidates[0].Value;
+
+            (BasicBlock Block, ControlFlowRegion Region, IOperation Value, int SpanStart)? latest = null;
+            foreach (var candidate in candidates)
+            {
+                bool dominatesEveryOther = candidates.All(other =>
+                    other.Block == candidate.Block
+                        ? other.SpanStart <= candidate.SpanStart
+                        : dominators[candidate.Block].Contains(other.Block));
+                if (!dominatesEveryOther) continue;
+                if (latest is not null) return null;
+                latest = candidate;
+            }
+            return latest?.Value;
+        }
         int budget = 8192;
         foreach (BasicBlock block in blocks)
         {
@@ -96,6 +203,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     throw new InvalidOperationException("Memory index analysis exceeded the CFG operation budget.");
                 switch (operation)
                 {
+                    case IFlowCaptureOperation capture:
+                        Scan(capture.Value, depth + 1);
+                        break;
                     case ISimpleAssignmentOperation { Target: ILocalReferenceOperation target } assignment:
                         Scan(assignment.Value, depth + 1);
                         actions.Add((target.Local, assignment.Value, false));
@@ -128,15 +238,23 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     case IArrayElementReferenceOperation { Indices: [var index] } access:
                         Scan(access.ArrayReference, depth + 1);
                         Scan(index, depth + 1);
-                        if (index.Type?.SpecialType == SpecialType.System_Int32 &&
-                            (PureIndexValue(index) || index.DescendantsAndSelf().All(op => op is ILocalReferenceOperation or
+                        IOperation? capturedValue = index is IFlowCaptureReferenceOperation reference
+                            ? ResolveCapture(reference, block, index.Syntax.SpanStart)
+                            : null;
+                        IOperation? indexedValue = capturedValue is not null &&
+                            !captureAliasWriteStarts.Any(pair =>
+                                dominators[block].Contains(pair.Key) &&
+                                (pair.Key != block || pair.Value.Any(start => start <= index.Syntax.SpanStart)))
+                            ? capturedValue : index;
+                        if (indexedValue?.Type?.SpecialType == SpecialType.System_Int32 &&
+                            (PureIndexValue(indexedValue) || indexedValue.DescendantsAndSelf().All(op => op is ILocalReferenceOperation or
                                 IParameterReferenceOperation or ILiteralOperation or IParenthesizedOperation or
                                 IBinaryOperation { OperatorMethod: null, IsChecked: false, IsLifted: false } ||
-                                op is IConversionOperation { OperatorMethod: null } conversion &&
+                                op is IConversionOperation { OperatorMethod: null, IsLifted: false } conversion &&
                                     (conversion.Conversion.IsIdentity ||
                                      Behavioral.BehavioralScalarOperationRules.TryGetBuiltInConversion(
                                          conversion, out _, out _, out _)))))
-                            actions.Add((null, index, true));
+                            actions.Add((null, indexedValue, true));
                         break;
                     default:
                         foreach (IOperation child in operation.ChildOperations) Scan(child, depth + 1);
@@ -170,12 +288,51 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 ILocalReferenceOperation { Local.RefKind: RefKind.None } local =>
                     facts.GetValueOrDefault(local.Local, uint.MaxValue),
                 IParenthesizedOperation group => Mask(group.Operand),
-                IConversionOperation { OperatorMethod: null, IsChecked: false } conversion
+                IConversionOperation { OperatorMethod: null, IsLifted: false } conversion
                     when TryIntegralShape(conversion.Type, out _, out _) &&
                          TryIntegralShape(conversion.Operand.Type, out _, out _) &&
-                         (conversion.Conversion.IsIdentity || conversion.Conversion.IsNumeric) =>
+                         (conversion.Conversion.IsIdentity || conversion.Conversion.IsNumeric) &&
+                         (!conversion.IsChecked || Behavioral.BehavioralScalarOperationRules.TryGetBuiltInConversion(
+                             conversion, out _, out _, out _)) =>
                     NormalizeIntegralMask(NormalizeIntegralMask(Mask(conversion.Operand), conversion.Operand.Type),
                         conversion.Type),
+                IUnaryOperation { OperatorKind: UnaryOperatorKind.Plus, OperatorMethod: null,
+                    IsLifted: false } plus
+                    when (!plus.IsChecked || RoslynScalarOperationFacts.IsSafeCheckedUnaryIdentity(plus)) &&
+                         TryIntegralShape(plus.Type, out _, out _) &&
+                         SymbolEqualityComparer.Default.Equals(plus.Operand.Type, plus.Type) =>
+                    NormalizeIntegralMask(Mask(plus.Operand), plus.Type),
+                IUnaryOperation { OperatorKind: UnaryOperatorKind.BitwiseNegation, OperatorMethod: null,
+                    IsLifted: false } complement
+                    when (!complement.IsChecked || RoslynScalarOperationFacts.IsSafeCheckedUnaryIdentity(complement)) &&
+                         TryIntegralShape(complement.Type, out _, out _) &&
+                         SymbolEqualityComparer.Default.Equals(complement.Operand.Type, complement.Type) =>
+                    NormalizeIntegralMask(~Mask(complement.Operand), complement.Type),
+                IBinaryOperation checkedIdentity
+                    when RoslynScalarOperationFacts.TryGetSafeCheckedArithmeticIdentity(checkedIdentity,
+                        out bool checkedIdentityZero) &&
+                         TryIntegralShape(checkedIdentity.Type, out _, out _) =>
+                    NormalizeIntegralMask(checkedIdentityZero
+                        ? 0u : Mask(checkedIdentity.LeftOperand), checkedIdentity.Type),
+                IBinaryOperation checkedDivision
+                    when RoslynScalarOperationFacts.IsSafeCheckedConstantDivisionOrRemainder(checkedDivision) &&
+                         TryIntegralShape(checkedDivision.Type, out _, out _) =>
+                    NormalizeIntegralMask(checkedDivision.OperatorKind == BinaryOperatorKind.Remainder
+                        ? 0u : Mask(checkedDivision.LeftOperand), checkedDivision.Type),
+                ICompoundAssignmentOperation checkedIdentity
+                    when RoslynScalarOperationFacts.TryGetSafeCheckedCompoundArithmeticIdentity(checkedIdentity,
+                        out bool checkedCompoundZero) &&
+                         checkedIdentity.Target is ILocalReferenceOperation { Local.RefKind: RefKind.None } &&
+                         TryIntegralShape(checkedIdentity.Type, out _, out _) =>
+                    NormalizeIntegralMask(checkedCompoundZero
+                        ? 0u : Mask(checkedIdentity.Target), checkedIdentity.Type),
+                ICompoundAssignmentOperation checkedDivisionCompound
+                    when RoslynScalarOperationFacts.IsSafeCheckedConstantCompoundDivisionOrRemainder(
+                        checkedDivisionCompound) &&
+                         checkedDivisionCompound.Target is ILocalReferenceOperation { Local.RefKind: RefKind.None } &&
+                         TryIntegralShape(checkedDivisionCompound.Type, out _, out _) =>
+                    NormalizeIntegralMask(checkedDivisionCompound.OperatorKind == BinaryOperatorKind.Remainder
+                        ? 0u : Mask(checkedDivisionCompound.Target), checkedDivisionCompound.Type),
                 IBinaryOperation { OperatorKind: BinaryOperatorKind.And, OperatorMethod: null, IsLifted: false,
                     IsChecked: false } andOp when TryIntegralShape(andOp.Type, out _, out _) =>
                     NormalizeIntegralMask(Mask(andOp.LeftOperand) & Mask(andOp.RightOperand), andOp.Type),

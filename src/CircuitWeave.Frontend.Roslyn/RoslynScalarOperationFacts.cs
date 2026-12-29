@@ -1225,6 +1225,134 @@ internal static class RoslynScalarOperationFacts
                 ref conditionalCount, ref returnCount);
     }
 
+    private static bool IsPositiveOne(object? value) => value is sbyte 1 or byte 1 or short 1 or ushort 1 or
+        int 1 or uint 1 or long 1 or ulong 1;
+
+    private static bool IsZero(object? value) => value is sbyte 0 or byte 0 or short 0 or ushort 0 or
+        int 0 or uint 0 or long 0 or ulong 0;
+
+    private static bool IsNegativeOne(object? value) => value is sbyte -1 or short -1 or int -1 or long -1;
+
+    private static bool IsSafeDivisor(BinaryOperatorKind kind, object divisor) =>
+        IsPositiveOne(divisor) || kind == BinaryOperatorKind.Remainder && IsNegativeOne(divisor);
+
+    internal static bool IsSafeConstantDivisionOrRemainder(IBinaryOperation operation)
+    {
+        if (operation.OperatorMethod is not null || operation.IsChecked || operation.IsLifted ||
+            operation.OperatorKind is not (BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder) ||
+            operation.LeftOperand.Type is null || operation.RightOperand.Type is null ||
+            !SymbolEqualityComparer.Default.Equals(operation.LeftOperand.Type, operation.Type) ||
+            !SymbolEqualityComparer.Default.Equals(operation.RightOperand.Type, operation.Type) ||
+            RoslynBehavioralScalarBuilder.ScalarType(operation.Type) is not { IsBoolean: false } ||
+            operation.RightOperand.ConstantValue is not { HasValue: true, Value: { } divisor })
+            return false;
+        return IsSafeDivisor(operation.OperatorKind, divisor);
+    }
+
+    internal static bool IsSafeCheckedConstantDivisionOrRemainder(IBinaryOperation operation)
+    {
+        if (!operation.IsChecked || operation.OperatorMethod is not null || operation.IsLifted ||
+            operation.OperatorKind is not (BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder) ||
+            operation.LeftOperand.Type is null || operation.RightOperand.Type is null || operation.Type is null ||
+            !SymbolEqualityComparer.Default.Equals(operation.LeftOperand.Type, operation.Type) ||
+            !SymbolEqualityComparer.Default.Equals(operation.RightOperand.Type, operation.Type) ||
+            RoslynBehavioralScalarBuilder.ScalarType(operation.Type) is not { IsBoolean: false } ||
+            operation.RightOperand.ConstantValue is not { HasValue: true, Value: { } divisor })
+            return false;
+        return IsSafeDivisor(operation.OperatorKind, divisor);
+    }
+
+    internal static bool IsSafeConstantCompoundDivisionOrRemainder(ICompoundAssignmentOperation operation)
+    {
+        if (operation.OperatorMethod is not null || operation.IsChecked || operation.IsLifted ||
+            operation.OperatorKind is not (BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder) ||
+            operation.Target.Type is null || operation.Value.Type is null || operation.Type is null ||
+            !SymbolEqualityComparer.Default.Equals(operation.Target.Type, operation.Type) ||
+            !SymbolEqualityComparer.Default.Equals(operation.Value.Type, operation.Type) ||
+            !operation.InConversion.IsIdentity || !operation.OutConversion.IsIdentity ||
+            RoslynBehavioralScalarBuilder.ScalarType(operation.Type) is not { IsBoolean: false } ||
+            operation.Value.ConstantValue is not { HasValue: true, Value: { } divisor })
+            return false;
+        return IsSafeDivisor(operation.OperatorKind, divisor);
+    }
+
+    internal static bool IsSafeCheckedConstantCompoundDivisionOrRemainder(ICompoundAssignmentOperation operation)
+    {
+        if (!operation.IsChecked || operation.OperatorMethod is not null || operation.IsLifted ||
+            operation.OperatorKind is not (BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder) ||
+            operation.Target.Type is null || operation.Value.Type is null || operation.Type is null ||
+            !SymbolEqualityComparer.Default.Equals(operation.Target.Type, operation.Type) ||
+            !SymbolEqualityComparer.Default.Equals(operation.Value.Type, operation.Type) ||
+            !operation.InConversion.IsIdentity || !operation.OutConversion.IsIdentity ||
+            RoslynBehavioralScalarBuilder.ScalarType(operation.Type) is not { IsBoolean: false } ||
+            operation.Value.ConstantValue is not { HasValue: true, Value: { } divisor })
+            return false;
+        return IsSafeDivisor(operation.OperatorKind, divisor);
+    }
+
+    internal static bool TryGetSafeCheckedArithmeticIdentity(IBinaryOperation operation, out bool resultIsZero)
+    {
+        resultIsZero = false;
+        if (!operation.IsChecked || operation.OperatorMethod is not null || operation.IsLifted ||
+            operation.OperatorKind is not (BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or
+                BinaryOperatorKind.Multiply or BinaryOperatorKind.And or BinaryOperatorKind.Or or
+                BinaryOperatorKind.ExclusiveOr) || operation.LeftOperand.Type is null ||
+            operation.RightOperand.Type is null || operation.Type is null ||
+            !SymbolEqualityComparer.Default.Equals(operation.LeftOperand.Type, operation.Type) ||
+            !SymbolEqualityComparer.Default.Equals(operation.RightOperand.Type, operation.Type) ||
+            RoslynBehavioralScalarBuilder.ScalarType(operation.Type) is not { IsBoolean: false } ||
+            operation.RightOperand.ConstantValue is not { HasValue: true, Value: { } constant })
+            return false;
+        bool zero = IsZero(constant);
+        bool one = IsPositiveOne(constant);
+        if (operation.OperatorKind == BinaryOperatorKind.Multiply)
+        {
+            if (!zero && !one) return false;
+            resultIsZero = zero;
+            return true;
+        }
+        if (!zero) return false;
+        resultIsZero = operation.OperatorKind is BinaryOperatorKind.And;
+        return true;
+    }
+
+    internal static bool TryGetSafeCheckedCompoundArithmeticIdentity(ICompoundAssignmentOperation operation,
+        out bool resultIsZero)
+    {
+        resultIsZero = false;
+        if (!operation.IsChecked || operation.OperatorMethod is not null || operation.IsLifted ||
+            operation.OperatorKind is not (BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or
+                BinaryOperatorKind.Multiply or BinaryOperatorKind.And or BinaryOperatorKind.Or or
+                BinaryOperatorKind.ExclusiveOr) || operation.Target.Type is null ||
+            operation.Value.Type is null || operation.Type is null ||
+            !SymbolEqualityComparer.Default.Equals(operation.Target.Type, operation.Type) ||
+            !SymbolEqualityComparer.Default.Equals(operation.Value.Type, operation.Type) ||
+            !operation.InConversion.IsIdentity || !operation.OutConversion.IsIdentity ||
+            RoslynBehavioralScalarBuilder.ScalarType(operation.Type) is not { IsBoolean: false } ||
+            operation.Value.ConstantValue is not { HasValue: true, Value: { } constant })
+            return false;
+        bool zero = IsZero(constant);
+        bool one = IsPositiveOne(constant);
+        if (operation.OperatorKind == BinaryOperatorKind.Multiply)
+        {
+            if (!zero && !one) return false;
+            resultIsZero = zero;
+            return true;
+        }
+        if (!zero) return false;
+        resultIsZero = operation.OperatorKind is BinaryOperatorKind.And;
+        return true;
+    }
+
+    internal static bool IsSafeCheckedUnaryIdentity(IUnaryOperation operation)
+    {
+        return operation.IsChecked && operation.OperatorMethod is null && !operation.IsLifted &&
+            operation.OperatorKind is (UnaryOperatorKind.Plus or UnaryOperatorKind.BitwiseNegation) &&
+            operation.Operand.Type is not null && operation.Type is not null &&
+            SymbolEqualityComparer.Default.Equals(operation.Operand.Type, operation.Type) &&
+            RoslynBehavioralScalarBuilder.ScalarType(operation.Type) is { IsBoolean: false };
+    }
+
     public static bool IsPureShortCircuitBoolean(IOperation? operation, bool behavioral = false)
     {
         while (operation is IParenthesizedOperation parenthesized)

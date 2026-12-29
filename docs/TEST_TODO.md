@@ -775,3 +775,200 @@ Reader-owner inputs still missing: one owner-produced exact Core export byte seq
 - [ ] Проверить unchecked Int32/UInt32 same-type *, identity *= и promoted narrow *= для byte/sbyte. Проверить truncate/sign extension при narrow storage.
 - [ ] Проверить отрицательные signed operands, wrap, ноль, неизвестные operands, pure/effectful RHS и превышение 32×32 operation budget и расход бюджета анализа на каждую строку. Unsupported cases не должны получать узкий product bound.
 - [ ] Проверить прямой memory index и индекс через local. Сборка, runtime и qualification не подтверждены.
+
+## C48 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c48).
+
+- [ ] Проверить `int i = pick ? (x & 3) : (y & 7); memory[i]` при единственном CaptureId в том же CFG block и ожидаемой маске, а также межблочное определение и два определения CaptureId на CFG join. Проверить отсутствующее определение, инициализацию capture и индекс с captured array receiver.
+- [ ] Проверить ref/out, mutation, lambda/delegate и unsupported capture. Они должны сохранить unknown или fail closed. Сравнить прежние direct index vectors и checkpoint.
+
+## C49 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c49).
+
+- [ ] Проверить capture definition collected in pre-pass, same block, dominating predecessor, one branch only, and both branch definitions with same/different CaptureId. Read after CFG join must remain unknown unless definition dominates.
+- [ ] Проверить nested ternary masks, missing definition, ambiguous definitions, ref/out and lambda/delegate refusal. Compare C48 same-block vectors and existing bounds/span checks.
+
+- [ ] Проверить недостижимый CFG block с capture use. Он не должен получить definition из другого блока через dominator set.
+
+## C52 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c52).
+
+- [ ] Проверить capture index до и после ref/out вызова, alias write through helper, and no-ref invocation. Capture refinement must be absent after alias write.
+- [ ] Повторить C49/C50 dominance vectors and existing direct index bounds.
+
+## C53 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c53).
+
+- [ ] Проверить capture index до и после ref/out write, alias write на sibling path, and independent CaptureId. Read after dominating alias write must be unknown, sibling-path read may retain its own capture.
+- [ ] Проверить same-block ordering, CFG join, repeated capture definitions and existing C49/C50 vectors.
+
+## C54 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c54).
+
+- [ ] Проверить capture read before/after ref/out in the same block, alias write in a dominating predecessor, and sibling-path write. Сравнить C53 behavior.
+- [ ] Повторить missing/ambiguous capture, nested ternary and lambda/delegate refusal vectors.
+
+## C55 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c55). Проверки не запускались.
+
+- [ ] Проверить capture definition в родительской области и read во вложенной области, а также definition во вложенной области с read после выхода. Ожидать refinement только для первого случая.
+- [ ] Повторить C49–C54 vectors с nested regions, early return, loop body и ref/out alias write. Проверить сохранение dominance, uniqueness и fail-closed поведения.
+- [ ] Сверить direct index, local index, captured array receiver и unsupported lambda/delegate forms. Runtime и qualification не подтверждены.
+
+## C56 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c56). Проверки не запускались.
+
+- [ ] Проверить два последовательных FlowCapture с одним CaptureId и read после второй definition. Ожидать маску второй definition.
+- [ ] Проверить definitions на sibling branches с read после join. Ожидать unknown при отсутствии одной latest-dominating definition.
+- [ ] Повторить C49–C55 vectors для same-block ordering, loops, nested regions, ref/out alias write и capture array receiver. Runtime и qualification не подтверждены.
+
+## C57 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c57). Проверки не запускались.
+
+- [ ] Проверить pure `p && q` и `p || q` в root CFG, owned helper и transaction caller. Сравнить typed Select и Boolean truth table.
+- [ ] Проверить вложенные pure short-circuit expressions, switch/pattern leaves, parenthesized forms и constant operands.
+- [ ] Проверить refusal для overloaded, lifted, effectful, field/property, memory, ref/out и unsupported operands. Runtime, HWIR и qualification не подтверждены.
+
+## C58 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c58). Проверки не запускались.
+
+- [ ] Проверить `x / 1`, `x % 1` и `x % -1` для int, uint, long и ulong с локальным, параметровым и constant dividend.
+- [ ] Проверить отказ для `x / 0`, `x % 0`, `x / -1` для signed types, variable divisor, checked/lifted forms, user-defined operators и narrow implicit promotions.
+- [ ] Повторить root CFG, owned helper, transaction expression и conditional Total/preflight vectors. Runtime, HWIR и qualification не подтверждены.
+
+## C59 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c59). Проверки не запускались.
+
+- [ ] Проверить `x /= 1`, `x %= 1` и signed `x %= -1` в root CFG и shared local update для int, uint, long и ulong.
+- [ ] Проверить SSA value после identity update, typed zero после remainder, повторные updates и nested lexical scopes.
+- [ ] Проверить refusal для property/state target, zero/variable divisor, checked/lifted, non-identity conversion, ref local и unsupported type. Runtime, HWIR и qualification не подтверждены.
+
+## C60 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c60). Проверки не запускались.
+
+- [ ] Проверить checked `x + 0`, `x - 0`, `x * 1`, `x * 0`, `x & 0`, `x | 0`, `x ^ 0` для signed и unsigned exact integer widths.
+- [ ] Проверить identity и typed-zero BIR в root CFG, helper expansion, transaction expression и nested conditional.
+- [ ] Проверить refusal для checked overflow-capable constants, variable RHS, width-changing promotion, lifted and user-defined operators. Runtime, HWIR и qualification не подтверждены.
+
+## C61 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c61). Проверки не запускались.
+
+- [ ] Проверить checked local `+= 0`, `-= 0`, `*= 1`, `*= 0`, `&= 0`, `|= 0`, `^= 0` в root CFG, conditional planner и nested scope.
+- [ ] Сверить прежнюю SSA value для identity cases и typed zero для multiply/AND zero cases.
+- [ ] Проверить refusal для property/state targets, variable RHS, overflow-capable constants, non-identity conversion, lifted and user-defined operators. Runtime, HWIR и qualification не подтверждены.
+
+## C62 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c62). Проверки не запускались.
+
+- [ ] Проверить checked `x / 1`, `x % 1`, `x % -1`, `/= 1`, `%= 1`, `%= -1` для signed и unsigned exact integer types.
+- [ ] Проверить identity SSA, typed zero, root/helper/CFG/conditional routes и repeated local updates.
+- [ ] Проверить refusal для `x / -1`, zero/variable divisor, non-exact conversion, lifted, overloaded, property/state and non-local targets. Runtime, HWIR и qualification не подтверждены.
+
+## C63 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c63). Проверки не запускались.
+
+- [ ] Проверить checked unary `+x` и `~x` для signed и unsigned exact integer widths в root, helper, CFG и nested conditional routes.
+- [ ] Сверить identity operand и OnesComplement BIR opcode.
+- [ ] Проверить refusal для checked unary minus, lifted, user-defined, boolean and width-changing forms. Runtime, HWIR и qualification не подтверждены.
+
+## C64 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c64). Проверки не запускались.
+
+- [ ] Проверить ordinary `<<`, `>>`, `>>>` для int, uint, long и ulong с count 0, 1, 31, 32, 63 и неизвестным локальным count.
+- [ ] Сверить signed `>>>` reinterpret, shift opcode, count operand type и BIR result type с compound shift vectors.
+- [ ] Проверить refusal для checked/lifted/user-defined shifts, narrow left operands, non-Int32 count, Boolean и unsupported operands. Runtime, HWIR и qualification не подтверждены.
+
+## C65 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c65). Проверки не запускались.
+
+- [ ] Проверить memory access traversal с ordinary `<<`, `>>`, `>>>` index expressions и сравнить с direct scalar lowering.
+- [ ] Проверить `>>>` through `RoslynMemoryAccessAnalysis` before bounds/alias analysis, включая signed reinterpret semantics.
+- [ ] Проверить refusal parity для checked, lifted, overloaded, wrong-count and unsupported-width shifts. Runtime, HWIR и qualification не подтверждены.
+
+## C66 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c66). Проверки не запускались.
+
+- [ ] Проверить checked unary `+x` и `~x` в memory index traversal и сравнить с ordinary scalar route.
+- [ ] Проверить refusal для checked unary minus, lifted, overloaded, Boolean and unsupported operands.
+- [ ] Сверить existing bounds/alias/span admission after unary traversal. Runtime, HWIR и qualification не подтверждены.
+
+## C67 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c67). Проверки не запускались.
+
+- [ ] Проверить memory index `+x` и `~x` для int/uint and narrow-to-Int32 conversions, включая checked `+`/`~`.
+- [ ] Сверить possible-bit masks, complement normalization, array bounds and alias/span gates with C63/C66 vectors.
+- [ ] Проверить refusal для unary minus, lifted, overloaded, Boolean and unsupported forms. Runtime, HWIR и qualification не подтверждены.
+
+## C68 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c68). Проверки не запускались.
+
+- [ ] Проверить checked index identities `x + 0`, `x - 0`, `x * 1`, `x * 0`, `x & 0`, `x / 1`, `x % 1`, `x % -1` и ожидаемые masks.
+- [ ] Сверить direct index, local index, capture index, bounds and alias/span gates with C60–C67 vectors.
+- [ ] Проверить unknown divisor, `x / -1`, checked overflow-capable constants, lifted and overloaded forms remain unknown. Runtime, HWIR и qualification не подтверждены.
+
+## C69 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c69). Проверки не запускались.
+
+- [ ] Проверить checked compound index updates `+=0`, `-=0`, `*=1`, `*=0`, `&=0`, `/=1`, `%=1`, `%= -1` и expected pre/post masks.
+- [ ] Сверить local, capture and direct array-index routes with C60–C68 vectors.
+- [ ] Проверить unknown/overflow-capable constants, lifted, overloaded and non-local targets remain unknown. Runtime, HWIR и qualification не подтверждены.
+
+## C70 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c70). Проверки не запускались.
+
+- [ ] Проверить safe checked widening, narrowing and signed/unsigned conversions in memory indices with expected masks.
+- [ ] Проверить refusal for checked overflow-capable conversions, user-defined, lifted, Boolean and unsupported conversions.
+- [ ] Сверить direct, local and capture index paths with C42/C68/C69 vectors. Runtime, HWIR и qualification не подтверждены.
+
+## C71 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c71). Проверки не запускались.
+
+- [ ] Проверить safe checked conversion through memory traversal and compare with C70 masks.
+- [ ] Проверить lifted, user-defined and unsupported conversion refusal before bounds/alias/span checks.
+- [ ] Повторить direct/local/capture index vectors. Runtime, HWIR и qualification не подтверждены.
+
+## C72 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c72). Проверки не запускались.
+
+- [ ] Проверить lifted conversion отказ через scalar lowerer, preflight, memory analysis and helper routes.
+- [ ] Повторить safe checked conversion vectors and expected masks from C70/C71.
+- [ ] Проверить user-defined, Boolean and unsupported conversion refusal. Runtime, HWIR и qualification не подтверждены.
+
+## C73 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c73). Проверки не запускались.
+
+- [ ] Проверить lifted identity conversion refusal in scalar lowerer, preflight, helper, memory and transaction routes.
+- [ ] Повторить C70–C72 safe checked conversion vectors and expected refusals.
+- [ ] Проверить user-defined, Boolean and unsupported conversion cases. Runtime, HWIR и qualification не подтверждены.
+
+## C74 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c74). Проверки не запускались.
+
+- [ ] Проверить lifted identity wrappers in masked address and pure int expression traversal.
+- [ ] Повторить C71–C73 conversion refusal vectors through bounds, alias and span helpers.
+- [ ] Проверить safe non-lifted identity and checked numeric conversions remain admitted where approved. Runtime, HWIR и qualification не подтверждены.

@@ -675,3 +675,41 @@ Compound +/- принимается только при точном совпа�
 Для двух точно неотрицательных operands добавляется плотная верхняя граница, когда unsigned product не переполняет ширину. При sign possibility или wrap остаётся консервативная маска rows. Например ((i & 7) * 3) имеет максимум 21 и extent до 32. Для ((i & 7) * 4) possible mask отсекает биты выше 28, сохраняя значение 0. Signed negative values и переполнение не получают узкого upper bound.
 
 Проверить ноль, знаковые значения и overflow, byte/sbyte truncation, pure и effectful RHS, прямой индекс и локальную переменную. Векторы остаются Synthetic/NotRun. [Матрица C46](matrix.md#c46).
+
+## C55
+
+Рабочий diff Core · SourceReviewed / Synthetic/NotRun. LocalIndexMasks сохраняет C49–C54 dominance и alias gates и добавляет проверку `BasicBlock.EnclosingRegion`. Capture из родительской `ControlFlowRegion` может использоваться во вложенном блоке при уникальном CaptureId и доминировании definition. Capture, определённый во вложенной области, не раскрывается после выхода в родительскую область. Недостающие или неоднозначные region facts остаются unknown. Consumer API и schema не менялись.
+
+Проверить nested-region vectors с ранним return, loop body, capture array receiver и ref/out alias write. Ожидаемый результат и отказные формы записаны в TEST_TODO. Build, тесты, runtime и qualification не запускались. [Матрица C55](matrix.md#c55).
+
+## C56
+
+Рабочий diff Core · SourceReviewed / Synthetic/NotRun. `LocalIndexMasks` теперь собирает все Int32 definitions каждого `CaptureId` и разрешает read через `ResolveCapture`. Последняя definition в одном блоке допускается только если она предшествует read. Межблочная redefinition допускается только при доказанном dominance над предыдущими candidate blocks. Definitions из sibling paths без единого latest-dominating candidate остаются unknown. Consumer API и schema не менялись. [Матрица C56](matrix.md#c56).
+
+## C67
+
+Рабочий diff Core · SourceReviewed / Synthetic/NotRun. `PureIndexValue` и `LocalIndexMasks` теперь поддерживают pure unary `+` и `~` для integer index expressions. Unary plus сохраняет possible-bit mask, bitwise complement инвертирует маску и нормализует её к типу результата. Checked unary forms проходят только через `IsSafeCheckedUnaryIdentity`, lifted/overloaded/unsupported forms остаются unknown. [Матрица C67](matrix.md#c67).
+
+## C68
+
+Рабочий diff Core · SourceReviewed / Synthetic/NotRun. `PureIndexValue` и `LocalIndexMasks` теперь обрабатывают безопасные checked identities C60 и C62. Identity operations передают mask левого операнда, `*0`, `&0`, `%1` и `%-1` дают zero mask. Checked operations проходят только через shared safety helpers, поэтому overflow-capable, lifted, overloaded and unknown forms остаются unknown. [Матрица C68](matrix.md#c68).
+
+## C69
+
+Рабочий diff Core · SourceReviewed / Synthetic/NotRun. `LocalIndexMasks` теперь переносит safe checked compound identities через target mask до update. Identity forms сохраняют mask, zero-result forms очищают его, `/=1` сохраняет mask, `%=1` и `%= -1` дают zero. Shared helpers сохраняют exact-type, constant, checked, lifted and overload gates. [Матрица C69](matrix.md#c69).
+
+## C70
+
+Рабочий diff Core · SourceReviewed / Synthetic/NotRun. `PureIndexValue` и `LocalIndexMasks` теперь допускают checked numeric conversions только после `TryGetBuiltInConversion`, который доказывает отсутствие overflow. Маска нормализуется к destination width and signedness. User-defined, overflow-capable, lifted and unsupported conversions остаются unknown. [Матрица C70](matrix.md#c70).
+
+## C71
+
+Рабочий diff Core · SourceReviewed / Synthetic/NotRun. `RoslynMemoryAccessAnalysis` conversion visitor теперь требует `IsLifted:false`, сохраняя C70 safe checked conversion route и отказывая lifted forms до bounds/alias analysis. [Матрица C71](matrix.md#c71).
+
+## C72
+
+Рабочий diff Core · SourceReviewed / Synthetic/NotRun. `BehavioralScalarOperationRules.TryGetBuiltInConversion` теперь явно отказывает `IsLifted` conversions. Existing memory, preflight and scalar lowerer callers получают единый non-lifted numeric conversion contract. [Матрица C72](matrix.md#c72).
+
+## C74
+
+Рабочий diff Core · SourceReviewed / Synthetic/NotRun. `TryMaskedAddress` и `IsPureIntExpression` теперь требуют `IsLifted:false` для identity conversion wrappers. Это выравнивает mask/range helper admission с C73. [Матрица C74](matrix.md#c74).

@@ -456,10 +456,12 @@ internal static class OwnedScalarExpressions
     }
 
     // Select evaluates both operands. Do not speculate calls, loads or faults.
-    internal static bool Total(IOperation value) => !value.DescendantsAndSelf().Any(op => op is
-        IInvocationOperation or IPropertyReferenceOperation or IFieldReferenceOperation or
-        IArrayElementReferenceOperation or IAssignmentOperation or IIncrementOrDecrementOperation or
-        IBinaryOperation { OperatorKind: BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder });
+    internal static bool Total(IOperation value) => !value.DescendantsAndSelf().Any(op =>
+        op is IInvocationOperation or IPropertyReferenceOperation or IFieldReferenceOperation or
+        IArrayElementReferenceOperation or IAssignmentOperation or IIncrementOrDecrementOperation ||
+        op is IBinaryOperation { OperatorKind: BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder } division &&
+            !RoslynScalarOperationFacts.IsSafeConstantDivisionOrRemainder(division) &&
+            !RoslynScalarOperationFacts.IsSafeCheckedConstantDivisionOrRemainder(division));
 
     internal static LocalChoice? PlanChoice(IConditionalOperation branch, IMethodSymbol method,
         ref int remaining, int depth = 1)
@@ -534,10 +536,13 @@ internal static class OwnedScalarExpressions
         IIncrementOrDecrementOperation { Target: ILocalReferenceOperation target,
             OperatorMethod: null, IsChecked: false, IsLifted: false } => target,
         ICompoundAssignmentOperation { Target: ILocalReferenceOperation target,
-            OperatorMethod: null, IsChecked: false, IsLifted: false } update
+            OperatorMethod: null, IsLifted: false } update
             when BehavioralScalarExpressionLowerer.SupportsCompoundShift(update) ||
+                 BehavioralScalarExpressionLowerer.SupportsSafeConstantCompoundDivisionOrRemainder(update) ||
+                 BehavioralScalarExpressionLowerer.SupportsSafeCheckedConstantCompoundDivisionOrRemainder(update) ||
+                 BehavioralScalarExpressionLowerer.SupportsSafeCheckedCompoundArithmeticIdentity(update) ||
                  BehavioralScalarExpressionLowerer.SupportsNarrowCompoundAssignment(update) ||
-                 (update.InConversion.IsIdentity && update.OutConversion.IsIdentity &&
+                 (!update.IsChecked && update.InConversion.IsIdentity && update.OutConversion.IsIdentity &&
                   SymbolEqualityComparer.Default.Equals(target.Type, update.Value.Type) &&
                   update.OperatorKind is BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or
                       BinaryOperatorKind.Multiply or BinaryOperatorKind.And or BinaryOperatorKind.Or or

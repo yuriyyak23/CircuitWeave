@@ -145,3 +145,55 @@
 ## Ритм реализации
 
 Режим Turn 1/2 приостановлен. В одном рабочем чате сверяем реализацию, diff, ревизии, владельцев, readiness и TEST_TODO. Для независимых файлов пулы запускаются параллельно, общие DTO и контракты меняются последовательно одним владельцем.
+
+**C48 · SourceReviewed / Synthetic/NotRun.** [Скалярный индекс через FlowCapture (matrix.md#c48) раскрывается только при единственном определении в том же CFG block. Межблочные или неоднозначные определения дают неизвестную маску.
+
+**C49 · SourceReviewed / Synthetic/NotRun.** [Dominated FlowCapture index](matrix.md#c49) adds a CFG-dominance gate to C48. A unique capture definition can feed a read only when its block dominates the read block.
+
+**C50 · SourceReviewed / Synthetic/NotRun.** [Capture pre-pass и dominance order](matrix.md#c50) устраняют зависимость C49 от порядка обхода CFG.
+
+**C52 · SourceReviewed / Synthetic/NotRun.** [Capture alias invalidation](matrix.md#c52) conservatively drops all capture refinements when a ref/out alias write is present.
+
+**C53 · SourceReviewed / Synthetic/NotRun.** [Dominated alias invalidation](matrix.md#c53) drops a capture only when a ref/out write block dominates the index read block.
+
+**C54 · SourceReviewed / Synthetic/NotRun.** [Source-order alias invalidation](matrix.md#c54) keeps a capture read before a same-block ref/out write, while writes before or dominating the read invalidate it.
+
+**C55 · SourceReviewed / Synthetic/NotRun.** [Capture region scope](matrix.md#c55) ограничивает раскрытие FlowCapture вложением `ControlFlowRegion` при сохранённых dominance и уникальности.
+
+**C56 · SourceReviewed / Synthetic/NotRun.** [Reaching Capture definitions](matrix.md#c56) выбирает единственную latest-dominating definition, сохраняя refusal для sibling-branch ambiguity.
+
+**C57 · SourceReviewed / Synthetic/NotRun.** [Pure short-circuit lowering](matrix.md#c57) подключает `&&` и `||` к общему typed Select после pure proof.
+
+**C58 · SourceReviewed / Synthetic/NotRun.** [Safe constant division](matrix.md#c58) lowers only fault-free `x / 1`, `x % 1` and `x % -1` forms.
+
+**C59 · SourceReviewed / Synthetic/NotRun.** [Safe compound division](matrix.md#c59) extends C58 to local `x /= 1`, `x %= 1` and `x %= -1`.
+
+**C60 · SourceReviewed / Synthetic/NotRun.** [Safe checked identities](matrix.md#c60) extend common lowering only for mathematically fault-free constant identities.
+
+**C61 · SourceReviewed / Synthetic/NotRun.** [Safe checked compound identities](matrix.md#c61) extend C60 through the shared local planner and CFG route.
+
+**C62 · SourceReviewed / Synthetic/NotRun.** [Safe checked division](matrix.md#c62) closes exact `/ 1` and `% ±1` identities for expressions and local compound updates.
+
+**C63 · SourceReviewed / Synthetic/NotRun.** [Safe checked unary lowering](matrix.md#c63) adds only `+x` and `~x` forms with no overflow fault.
+
+**C64 · SourceReviewed / Synthetic/NotRun.** [Scalar shift expressions](matrix.md#c64) use the same typed shift semantics as compound updates.
+
+**C65 · SourceReviewed / Synthetic/NotRun.** [Shift admission seam](matrix.md#c65) aligns memory analysis with ordinary shift lowering.
+
+**C66 · SourceReviewed / Synthetic/NotRun.** [Checked unary admission seam](matrix.md#c66) aligns memory traversal with C63 lowering.
+
+**C67 · SourceReviewed / Synthetic/NotRun.** [Unary memory index masks](matrix.md#c67) align C63 lowering with FG-04 dataflow.
+
+**C68 · SourceReviewed / Synthetic/NotRun.** [Checked identity masks](matrix.md#c68) align FG-04 dataflow with C60/C62 lowering.
+
+**C69 · SourceReviewed / Synthetic/NotRun.** [Checked compound identity masks](matrix.md#c69) extend C68 through local memory updates.
+
+**C70 · SourceReviewed / Synthetic/NotRun.** [Safe checked conversion masks](matrix.md#c70) align memory dataflow with scalar conversion admission.
+
+**C71 · SourceReviewed / Synthetic/NotRun.** [Lifted conversion refusal seam](matrix.md#c71) aligns memory consumer traversal with C70.
+
+**C72 · SourceReviewed / Synthetic/NotRun.** [Central conversion refusal](matrix.md#c72) makes lifted numeric conversion rejection explicit for all callers.
+
+**C73 · SourceReviewed / Synthetic/NotRun.** [Lifted identity conversion refusal](matrix.md#c73) closes direct identity branch bypasses.
+
+**C74 · SourceReviewed / Synthetic/NotRun.** [Lifted identity bounds refusal](matrix.md#c74) closes remaining memory helper bypasses.

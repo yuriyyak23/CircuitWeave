@@ -384,6 +384,15 @@ public sealed class RoslynScalarEffectPreflight
                         Error("HWR0402", "Only initialized scalar locals and scalar compile-time constants are supported.", operation);
                     break;
                 case ICompoundAssignmentOperation compound when requireBehavioralCfg:
+                    if (RoslynScalarOperationFacts.IsSafeCheckedConstantCompoundDivisionOrRemainder(compound) &&
+                        compound.Target is ILocalReferenceOperation { Local.RefKind: RefKind.None, Local.IsConst: false })
+                        break;
+                    if (RoslynScalarOperationFacts.TryGetSafeCheckedCompoundArithmeticIdentity(compound, out _) &&
+                        compound.Target is ILocalReferenceOperation { Local.RefKind: RefKind.None, Local.IsConst: false })
+                        break;
+                    if (RoslynScalarOperationFacts.IsSafeConstantCompoundDivisionOrRemainder(compound) &&
+                        compound.Target is ILocalReferenceOperation { Local.RefKind: RefKind.None, Local.IsConst: false })
+                        break;
                     if (compound.Parent is IExpressionStatementOperation &&
                         compound.Target is ILocalReferenceOperation { Local: { RefKind: RefKind.None, IsConst: false } } &&
                         (Behavioral.BehavioralScalarExpressionLowerer.SupportsCompoundShift(compound) ||
@@ -424,12 +433,14 @@ public sealed class RoslynScalarEffectPreflight
                         conversion.Conversion.Exists && !conversion.Conversion.IsUserDefined &&
                         conversion.OperatorMethod is null && !conversion.IsChecked && Scalar(conversion.Type))
                         return;
-                    if (conversion.Conversion.IsUserDefined ||
+                    if (conversion.IsLifted || conversion.Conversion.IsUserDefined ||
                         !Scalar(conversion.Operand.Type) || !Scalar(conversion.Type) ||
                         conversion.IsChecked)
                         Error("HWR0404", "Checked, non-scalar or user-defined conversion refused.", operation);
                     break;
                 case IUnaryOperation unary:
+                    if (RoslynScalarOperationFacts.IsSafeCheckedUnaryIdentity(unary))
+                        break;
                     // Only primitive width-preserving integer unary semantics and
                     // built-in bool negation or same-type unary plus; user-defined
                     // operators have no qualified fault model.
@@ -445,6 +456,14 @@ public sealed class RoslynScalarEffectPreflight
                         Error("HWR0408", "Unsupported, checked or width-changing unary operation.", operation);
                     break;
                 case IBinaryOperation binary:
+                    if (RoslynScalarOperationFacts.IsSafeConstantDivisionOrRemainder(binary))
+                        break;
+                    if (RoslynScalarOperationFacts.IsSafeCheckedConstantDivisionOrRemainder(binary))
+                        break;
+                    if (RoslynScalarOperationFacts.TryGetSafeCheckedArithmeticIdentity(binary, out _))
+                        break;
+                    if (Behavioral.BehavioralScalarExpressionLowerer.SupportsShiftExpression(binary))
+                        break;
                     if (binary.OperatorKind == BinaryOperatorKind.Remainder && guardedWordRemainder &&
                         ReferenceEquals(binary, guardedWordRemainderShape!.Remainder) &&
                         binary.OperatorMethod is null && !binary.IsChecked && !binary.IsLifted &&

@@ -731,3 +731,255 @@ src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarBuilder.cs 4E3
 ```text
 src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs 8C2ECC6118DC9EFCD8A66761236A3594BB4B09DAC68428BF0E767A0F11D94C92
 ```
+
+## C48 · FG-04 · Core Memory SSA
+
+Редактор Codex Core · HEAD 90c5dec + C44–C47 рабочие правки. LocalIndexMasks добавляет узкий flow-capture seam: единственное Int32 CaptureId раскрывается в expression mask при обходе массива. Несколько definitions, отсутствующий capture или unsupported shape остаются unknown. Consumer RoslynMemoryAccessAnalysis и его alias/span/bounds checks не менялись. Lambda/delegate и ref/out остаются fail-closed существующим route. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c48). Следующий владелец Core Memory SSA, вход — path-sensitive CaptureId liveness с exact flow regions, ближайший результат — доказательство captured index при двух CFG definitions без unsafe global substitution.
+
+````
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs EF9A4499CB00D67920512D415933595C950C17E4395DF862616178B144AA2D90
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs 87427467CEFFDFB65C03C50A72767D76CAD4D9797F456A40F7176337F16D90EE
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarBuilder.cs 4E33E86367F53BFC4B5FE1457F8827655F4305C9CD53EC3C287869E35DB808C3
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs 7436EE38C720436F7AC682DB41E53D723BBFC95B13568757DCFDE286DEEE04A8
+```
+
+## C48 · FG-04 · Core Memory SSA
+
+Редактор Codex Core · HEAD 154c3bd. C48 ограничен безопасным same-block flow-capture seam: единственный Int32 CaptureId раскрывается только когда его definition и array index read находятся в одном CFG block. CaptureId с несколькими definitions и межблочный use остаются unknown. Consumer API и существующие alias/span/bounds checks не менялись. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c48). Следующий владелец Core Memory SSA, вход — path-sensitive must-defined captures с exact dominance/liveness, ближайший результат — безопасно расширить межблочный capture без глобальной подстановки.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs FD2FCE3625D3AB2EA0D148613580FD58F5F4BC809E068C8DAEEF10226002F971
+```
+
+## C49 · FG-04 · Core Memory SSA
+
+Редактор Codex Core · HEAD 154c3bd. C49 расширяет C48 dominance gate. LocalIndexMasks строит predecessor sets из существующего successor graph и итеративные dominator sets. Единственный Int32 CaptureId раскрывается для индекса только если definition block доминирует read block. Ambiguous/missing definitions остаются unknown. Consumer API и существующие bounds проверки не менялись. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c49). Следующий владелец Core Memory SSA, вход — точный CaptureId liveness по LeavingRegions и path-sensitive redefinitions. Ближайший результат — повысить точность после join без глобальной подстановки.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs BB6981D17FD11341EC2CC3298F27ACDA821E25D8C6BB934055E23C0EEB311815
+```
+
+## C50 · FG-04 · Core Memory SSA
+
+Редактор Codex Core · HEAD 154c3bd. C50 уточняет C49: capture definitions собираются предварительно по всем CFG-блокам, затем capture use раскрывается только при unique CaptureId и dominance definition block над read block. Это устраняет зависимость от порядка нумерации блоков без глобальной подстановки. Ambiguous/missing definitions остаются unknown. Consumer API не менялся. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c49). Следующий владелец Core Memory SSA, вход — exact capture liveness и LeavingRegions.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs AF816BA4CC1CA47E9CAECFB582FD128FD1F126397F984049840DFDDF486AC1F7
+```
+
+## C51 · FG-04 · Core Memory SSA
+
+Редактор Codex Core · HEAD 154c3bd. C51 уточняет dominance C50 для CFG-блоков без предшественников: такие блоки получают только собственный dominator, и capture definition из другого блока не подставляется. Consumer API не менялся. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c50). Следующий владелец Core Memory SSA, вход — exact liveness по unreachable/LeavingRegions semantics, ближайший результат — path-safe capture facts для сложных CFG.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs 36F57759EBA31A0E99FF4D6C4EE05DEAB6931E2519837BEAC8F43BCDCAD07061
+```
+
+## C52 · FG-04 · Core Memory SSA
+
+Редактор Codex Core · HEAD 154c3bd. C52 консервативно инвалидирует capture refinements при наличии любого ref/out alias write в анализируемом CFG. Без alias write C49/C50 dominance gates сохраняют точность. Consumer API не менялся. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c52). Следующий владелец Core Memory SSA, вход — exact region liveness для capture aliases, ближайший результат — не сбрасывать независимые captures при несвязанном ref/out пути.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs 583AE20D7D84AE4C859000FC32F4FF06F8E0A8FAF93742D0ABC635BA31D67902
+```
+
+## C53 · FG-04 · Core Memory SSA
+
+Редактор Codex Core · HEAD 154c3bd. C53 сужает C52 alias invalidation. Capture refinement отклоняется только если блок ref/out write доминирует конкретный index read block. Независимые sibling paths сохраняют собственные captures. Same-block порядок считается консервативно небезопасным. Consumer API не менялся. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c53). Следующий владелец Core Memory SSA, вход — source-order liveness внутри одного блока, ближайший результат — отличать alias write до и после index read.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs 3EF9088B65A04B89F026264B73716F3E0614D92B5FC91FA3439CF9311AF43261
+```
+
+## C54 · FG-04 · Core Memory SSA
+
+Редактор Codex Core · HEAD 154c3bd. C54 учитывает source order для alias invalidation. Same-block ref/out write инвалидирует capture read только при source span до или на read. Alias write в dominator predecessor инвалидирует downstream reads, sibling-path write не влияет. Consumer API не менялся. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c54). Следующий владелец Core Memory SSA, вход — точный call/region liveness, ближайший результат — учёт отдельных alias effects без общего block-level conservative gate.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs ED4C2AF2412907B3C482E9DE484D4F2BB8CBE7E5F196BCD2FD8FC1FB03EA39D7
+```
+
+## C55 · FG-04 · Core Memory SSA
+
+Редактор Codex Core · HEAD 154c3bd с рабочими правками C48–C55. C55 добавляет region-scope gate к LocalIndexMasks. Capture definition из `EnclosingRegion` допускается во вложенной области при уникальном CaptureId и dominance. Capture из nested region после выхода в parent region не раскрывается. Consumer API и schema не менялись. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c55). Следующий владелец Core Memory SSA, вход — pinned nested-region vectors с expected masks/refusals. Ближайший результат — selective source review этих vectors без запуска тестов/build.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs B4E8D156CED815543712A2398856494FD80BE7DFA39F97E7F6B17BC0A615A97B
+```
+
+## External audit readback · 2026-12-29
+
+Редактор Core. Прочитаны `C:\Users\Yuriy\Downloads\audit (1).md` и `remainingwork (1).md` как read-only внешние материалы. В документацию приняты только две критически полезные сверки, уже согласованные с текущими owner boundaries. F00 `cw.nop-reader-ready/v1` требует единого canonical wire-представления между Core, HB и Studio, включая имена полей отказа, кодирование byte arrays и проверку path identity. Same-AttemptId Host custody с независимыми OwnerId/CustodyId, source/canonical pins и lease остаётся отсутствующим входом. Эти материалы не дают новой runtime, RTL или qualification evidence и не повышают readiness. Дополнительная работа по C55 не зависит от внешнего аудита и сохраняет FG-04 fail-closed границы.
+
+## C56 · FG-04 · Core Memory SSA
+
+Редактор Core · HEAD 154c3bd с рабочими правками C48–C56. C56 расширяет C55 path-sensitive reaching-definition выбором для повторного `CaptureId` и сохраняет fail-closed при sibling ambiguity. Schema и consumer API не менялись. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c56). Следующий владелец Core Memory SSA, вход — pinned redefinition vectors с expected masks/refusals. Ближайший результат — selective source review без запуска тестов/build.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs 647123C5DEBDB2FCC0871A984494601317E6EB33B99E4F928E37E4AC5A119897
+```
+
+## C57 · FG-02/03 · Core Semantic Lowering
+
+Редактор Core · HEAD 154c3bd с рабочей правкой `BehavioralScalarExpressionLowerer.cs`. Pure built-in `&&` и `||` теперь доступны во всех caller contexts после `IsPureShortCircuitBoolean` proof и понижаются в typed Select. Effects, overloaded/lifted forms и unsupported leaves сохраняют typed refusal. Schema и consumer API не менялись. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c57). Следующий владелец Core Frontend, вход — pinned root/helper/transaction vectors с expected BIR and refusals. Ближайший результат — selective source review без запуска тестов/build.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 4E50DD81A1F16B63757E67B1B69419A40F88E3DCC7299878C3C07830EA58A0EB
+```
+
+## C58 · FG-02/03 · Core Semantic Lowering
+
+Редактор Core · HEAD 154c3bd с рабочими правками C57–C58. Общий gate `IsSafeConstantDivisionOrRemainder` подключён к preflight, `OwnedScalarExpressions.Total` и `BehavioralScalarExpressionLowerer`. Принимаются только fault-free `x / 1`, `x % 1` и `x % -1` с exact built-in integer type. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c58). Следующий владелец Core Frontend, вход — pinned constant-divisor vectors с expected BIR/refusals. Ближайший результат — selective source review без запуска тестов/build.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs 025058327A85C51ED801CBF5F1F5D69E15DEBFA1995F19CC3DDA727A2A6B1FE4
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 28A8AA2386B727933A2342A0F06173A29E094836D2568B03A2F46F29EC64E556
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs C8DC1474016BC56D2B04ED03F0F6AD1D0283EDE3484C21F1E1CE7EC07B3B0205
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs 39565175A9DE4495775FFAEB2D545F1BE4BF4D4738F18E3C248F29AA587BBBD2
+```
+
+## C59 · FG-02/03 · Core Semantic Lowering
+
+Редактор Core · HEAD 154c3bd с рабочими правками C57–C59. C59 расширяет C58 safe constant gate на exact by-value local compound division/remainder. CFG builder, preflight и `LowerLocalUpdate` используют один отказоустойчивый маршрут. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c59). Следующий владелец Core Frontend, вход — pinned compound-divisor vectors с expected SSA/refusals. Ближайший результат — selective source review без запуска тестов/build.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs B05F42AE7B021038DABDF579D8DB663848328BC9A8737F2DD1801DC7BD23CD36
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 1EC661B3E4FB4644C548616D741CA8A89EF6B08736228374C9E2F3E0DC148A3C
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs E0AD63E52FAB8142F4DF1DAE337D237C3405157DF7D29DBBC2601B519B8AC998
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarControlFlowBuilder.cs 363D45EA54F18DB42C4DD575554320FE86D5205AAAACFC8D1C629CFC5729F3B5
+```
+
+## C60 · FG-02/03 · Core Semantic Lowering
+
+Редактор Core · HEAD 154c3bd с рабочими правками C57–C60. C60 добавляет общий safe checked arithmetic identity gate в preflight и `BehavioralScalarExpressionLowerer`. Только fault-free exact-type constant identities получают identity или typed zero. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c60). Следующий владелец Core Frontend, вход — pinned checked-identity vectors с expected BIR/refusals. Ближайший результат — selective source review без запуска тестов/build.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs B79C97B6625676E30E3783FFAC4225775584AA237286336204533F230309FA0E
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 546FFF4A738A85E6A5BC1BE8CF01E9DEC1202E73A47A029603B67DA80EB24D09
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 83B84552F2F95BF661C1B7CE6DF8BAB43B670C7F9B0A2FAF662984F4956584B8
+```
+
+## C61 · FG-02/03 · Core Semantic Lowering
+
+Редактор Core · HEAD 154c3bd с рабочими правками C57–C61. C61 расширяет C60 на checked compound local identities и подключает общий gate к planner, preflight, CFG builder и lowerer. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c61). Следующий владелец Core Frontend, вход — pinned checked-compound vectors с expected SSA/refusals. Ближайший результат — selective source review без запуска тестов/build.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs D8F5A702839F7384684CC67FF0D8DA852B3FD979FBADC3C8B8A9499899B6FF5A
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 9344AE7722F88E8686D3E25B380DAEBB4F22D34827DDAD1C4090628248816376
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs B67E22DCF824B12778BC6B56B6DF5E79D2D704A41721049A601D91CF23472F12
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs 88615DE0966030E920E42C73F4DC31B6030408C7572259A803827EB234E5DBC5
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarControlFlowBuilder.cs 4D6AAE9F5B8DF5C68BBCC346516FB6FD6B876A0CD997F58123216385255E6987
+```
+
+## C62 · FG-02/03 · Core Semantic Lowering
+
+Редактор Core · HEAD 154c3bd с рабочими правками C57–C62. C62 добавляет checked safe division/remainder identities и compound local route через единые guards. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c62). Следующий владелец Core Frontend, вход — pinned checked division vectors с expected BIR/refusals. Ближайший результат — selective source review без запуска тестов/build.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs 82135072FFCE96CD823728F8598D8F372AF023A1AAD339576D6E567A98FCFCC6
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs CC4028178330D77C62E4F8D6F99F3EE43BC594E782D45FC3DFD783FCA1189325
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 5A2D0CC3110390F6112775FB9368F55AEFA318ECADB0E9F4315BC860844D0985
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs 48F9F874C71A152185CAC071951296A3A48194E844617B757BFD5565B8BEC35C
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarControlFlowBuilder.cs 400F63EAADBE07B9E78A839AF5AFA0115CC19499FD6A09FA10597407E95B9CB4
+```
+
+## C63 · FG-02/03 · Core Semantic Lowering
+
+Редактор Core · HEAD 154c3bd с рабочими правками C57–C63. C63 добавляет safe checked unary plus/complement gate в preflight и common lowerer. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c63). Следующий владелец Core Frontend, вход — pinned checked-unary vectors с expected BIR/refusals. Ближайший результат — selective source review без запуска тестов/build.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs 7FEAFE381AB0DB12F90FA3B9ECDE6196F895BAC04ADEC998547D953CC47D1526
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 918671FB12AA7AEF469229E36E9A6D05342BD00E7B84BD1E45958C3B1AB9D1B8
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 93EB20077AF558D2E884C232BD8999D5AE2726F7A614C8958C8414C99995C206
+```
+
+## C64 · FG-02/03 · Core Semantic Lowering
+
+Редактор Core · HEAD 154c3bd с рабочими правками C57–C64. C64 подключает ordinary scalar shifts к общему lowerer и preflight. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c64). Следующий владелец Core Frontend, вход — pinned ordinary-shift vectors с expected BIR/refusals. Ближайший результат — selective source review без запуска тестов/build.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 781340B4150148503E73F2513BC5324FE70DD229EA3CF5B24FD214E3569B2A93
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 0B8BFD7AC4F9609DC942CF439337E86E04C99FE41E1AEE40AD15EB357A2214DD
+```
+
+## C65 · FG-02/03/04 · Core Semantic Lowering
+
+Редактор Core · HEAD 154c3bd с рабочими правками C57–C65. C65 устраняет stale `TryGetBinaryOpcode`-only admission в `RoslynMemoryAccessAnalysis` для ordinary shifts и связывает его с C64 gate. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c65). Следующий владелец Core Memory/Frontend, вход — pinned memory-index shift vectors с expected masks/refusals. Ближайший результат — selective source review без запуска тестов/build.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryAccessAnalysis.cs 1C1BC237B48E08F68F39025F4C2D65746621E864CACE17AC6FEF02C58469E7E4
+```
+
+## C66 · FG-02/03/04 · Core Semantic Lowering
+
+Редактор Core · HEAD 154c3bd с рабочими правками C57–C66. C66 устраняет stale unchecked-only unary admission в `RoslynMemoryAccessAnalysis` и связывает его с C63 safe gate. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c66). Следующий владелец Core Memory/Frontend, вход — pinned memory-unary vectors с expected masks/refusals. Ближайший результат — selective source review без запуска тестов/build.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryAccessAnalysis.cs 08C02F4399C45772626617B25B6522FF58433F9D2C227D47B0028824C8A1615E
+```
+
+## C67 · FG-04 · Core Memory SSA
+
+Редактор Core · HEAD 154c3bd с рабочими правками C48–C67. C67 расширяет `PureIndexValue` и `LocalIndexMasks` на pure unary `+` и `~`, сохраняя type, checked, lifted и overload gates. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c67). Следующий владелец Core Memory SSA, вход — pinned unary-index vectors с expected masks/refusals. Ближайший результат — selective source review без запуска тестов/build.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs B1D043DB9E26821043A70E33645562A1907D07E3B8DD238D5C61977E922662F9
+```
+
+## C68 · FG-04 · Core Memory SSA
+
+Редактор Core · HEAD 154c3bd с рабочими правками C48–C68. C68 расширяет memory mask transfer безопасными checked identities C60/C62 через shared helpers. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c68). Следующий владелец Core Memory SSA, вход — pinned checked-identity index vectors с expected masks/refusals. Ближайший результат — selective source review без запуска тестов/build.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs 2C230D7FE6B5AEBC1D6557501CD09D52BB8D3498E5AF18D6734553BD654683AF
+```
+
+## C69 · FG-04 · Core Memory SSA
+
+Редактор Core · HEAD 154c3bd с рабочими правками C48–C69. C69 добавляет safe checked compound identity transfer к `LocalIndexMasks` через pre-update target mask. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c69). Следующий владелец Core Memory SSA, вход — pinned checked-compound index vectors с expected masks/refusals. Ближайший результат — selective source review без запуска тестов/build.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs 825404AB3BDEA9BB017FF6DD3AEA3639FBBB4A05F3CFB87FCFFD265ED3DD9960
+```
+
+## C70 · FG-04 · Core Memory SSA
+
+Редактор Core · HEAD 154c3bd с рабочими правками C48–C70. C70 подключает safe checked conversion masks к `PureIndexValue` и `LocalIndexMasks` через existing conversion gate. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c70). Следующий владелец Core Memory SSA, вход — pinned checked-conversion index vectors с expected masks/refusals. Ближайший результат — selective source review без запуска тестов/build.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs 92CFA7ECCB4FE45231D8226FDE40C87E3E791D2FD5680CF765B86614F043B1C9
+```
+
+## C71 · FG-04 · Core Memory SSA
+
+Редактор Core · HEAD 154c3bd с рабочими правками C48–C71. C71 добавляет explicit `IsLifted:false` gate в `RoslynMemoryAccessAnalysis` conversion visitor. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c71). Следующий владелец Core Memory/Frontend, вход — pinned conversion traversal vectors с expected refusals. Ближайший результат — selective source review без запуска тестов/build.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryAccessAnalysis.cs 4F54D020666FA06E9FF4EEBF2058ECBB0820C0B2B0590FCEBBCEC86AE28E27D5
+```
+
+## C72 · FG-02/03/04 · Core Semantic Lowering
+
+Редактор Core · HEAD 154c3bd с рабочими правками C57–C72. C72 добавляет explicit `IsLifted` refusal в central `TryGetBuiltInConversion`. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c72). Следующий владелец Core Frontend/Memory, вход — pinned lifted-conversion vectors с expected refusals. Ближайший результат — selective source review без запуска тестов/build.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarOperationRules.cs 2BAE6E7395758EEDA114FC5C4FD1E5474F4513C661B278A13F3EF71D74796F6D
+```
+
+## C73 · FG-02/03/04 · Core Semantic Lowering
+
+Редактор Core · HEAD 154c3bd с рабочими правками C57–C73. C73 закрывает identity conversion bypass для lifted operations в lowerer и preflight. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c73). Следующий владелец Core Frontend/Memory, вход — pinned lifted identity vectors с expected refusals. Ближайший результат — selective source review без запуска тестов/build.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 7B5749BC03BCE141DDB1608314BCD057B123C55DE063EB30C482249ECE0DB3A1
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 32755A7016A6855B557DB5F9039ABEA0A45B5CCBD36343D2AB39A4412D6E70FA
+```
+
+## C74 · FG-04 · Core Memory SSA
+
+Редактор Core · HEAD 154c3bd с рабочими правками C48–C74. C74 закрывает lifted identity wrapper bypasses в `TryMaskedAddress` и `IsPureIntExpression`. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c74). Следующий владелец Core Memory/Frontend, вход — pinned memory bounds conversion vectors с expected refusals. Ближайший результат — selective source review без запуска тестов/build.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryAccessAnalysis.cs 382150F1A4B1A1698314D4263F8FCCA0BFDB3D1EC3415C54A19FC8B902741E07
+```

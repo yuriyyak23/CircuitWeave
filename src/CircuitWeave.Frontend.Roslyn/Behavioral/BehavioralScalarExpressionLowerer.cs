@@ -122,7 +122,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
                 (defaultConversion.Operand.Type is null ||
                  RoslynBehavioralScalarBuilder.ScalarType(defaultConversion.Operand.Type) is not null):
                 return emit(BehavioralOpcode.Constant, [], type, defaultConversion, BigInteger.Zero, null, null);
-            case IConversionOperation conversion when conversion.Conversion.IsIdentity &&
+            case IConversionOperation conversion when !conversion.IsLifted && conversion.Conversion.IsIdentity &&
                 SymbolEqualityComparer.Default.Equals(conversion.Operand.Type, conversion.Type):
                 return emit(BehavioralOpcode.Copy, [Lower(conversion.Operand)], type, conversion, null, null, null);
             case IConversionOperation literalConversion when
@@ -160,12 +160,13 @@ internal sealed class BehavioralScalarExpressionLowerer(
                     ConstantBits(constant.ConstantValue.Value!, type), null, null);
             case IInvocationOperation invocation:
                 return LowerOwnedPureHelper(invocation);
-            case IBinaryOperation predicate when (expansionDepth > 0 || sourceScalarBody) && stateValues is null &&
+            case IBinaryOperation predicate when
                 predicate.OperatorKind is (BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr) &&
                 !predicate.IsLifted && RoslynScalarOperationFacts.IsPureShortCircuitBoolean(predicate, behavioral: true):
             {
-                // Source scalar expressions have no separate CFG. Only total predicates
-                // over scalar leaves may compute the RHS without a control-flow edge.
+                // The operation-facts gate proves both operands are pure scalar values.
+                // Select may therefore materialize the short-circuit result without
+                // introducing an effectful control-flow edge.
                 if (!type.IsBoolean ||
                     RoslynBehavioralScalarBuilder.ScalarType(predicate.LeftOperand.Type) != type ||
                     RoslynBehavioralScalarBuilder.ScalarType(predicate.RightOperand.Type) != type ||
@@ -179,6 +180,26 @@ internal sealed class BehavioralScalarExpressionLowerer(
                 return emit(BehavioralOpcode.Select, [condition, conjunction ? other : skipped,
                     conjunction ? skipped : other], type, predicate, null, null, null);
             }
+            case IBinaryOperation constantDivision when
+                RoslynScalarOperationFacts.IsSafeConstantDivisionOrRemainder(constantDivision):
+                if (constantDivision.OperatorKind == BinaryOperatorKind.Divide)
+                    return Lower(constantDivision.LeftOperand);
+                return emit(BehavioralOpcode.Constant, [], type, constantDivision,
+                    BigInteger.Zero, null, null);
+            case IBinaryOperation checkedDivision when
+                RoslynScalarOperationFacts.IsSafeCheckedConstantDivisionOrRemainder(checkedDivision):
+                if (checkedDivision.OperatorKind == BinaryOperatorKind.Divide)
+                    return Lower(checkedDivision.LeftOperand);
+                return emit(BehavioralOpcode.Constant, [], type, checkedDivision,
+                    BigInteger.Zero, null, null);
+            case IBinaryOperation checkedIdentity when
+                RoslynScalarOperationFacts.TryGetSafeCheckedArithmeticIdentity(checkedIdentity, out bool resultIsZero):
+                if (!resultIsZero)
+                    return Lower(checkedIdentity.LeftOperand);
+                return emit(BehavioralOpcode.Constant, [], type, checkedIdentity,
+                    BigInteger.Zero, null, null);
+            case IBinaryOperation shift when SupportsShiftExpression(shift):
+                return LowerShiftExpression(shift, type);
             case IBinaryOperation binary when binary.OperatorMethod is null && !binary.IsChecked:
             {
                 if (!BehavioralScalarOperationRules.TryGetBinaryOpcode(binary.OperatorKind, out BehavioralOpcode opcode) ||
@@ -198,6 +219,13 @@ internal sealed class BehavioralScalarExpressionLowerer(
                     !BehavioralScalarOperationRules.HasValidSignature(opcode, [operandType], type))
                     throw new BehavioralExpressionRefusalException("Unsupported unary operation or overload.");
                 return emit(opcode, [Lower(unary.Operand)], type, unary, null, null, null);
+            }
+            case IUnaryOperation checkedUnary when RoslynScalarOperationFacts.IsSafeCheckedUnaryIdentity(checkedUnary):
+            {
+                if (checkedUnary.OperatorKind == UnaryOperatorKind.Plus)
+                    return Lower(checkedUnary.Operand);
+                return emit(BehavioralOpcode.OnesComplement, [Lower(checkedUnary.Operand)],
+                    type, checkedUnary, null, null, null);
             }
             default:
                 throw new BehavioralExpressionRefusalException($"Unsupported operation kind {operation.Kind}.");
@@ -331,6 +359,36 @@ internal sealed class BehavioralScalarExpressionLowerer(
             : type.Width is 32 or 64 && shift.InConversion.IsIdentity && shift.OutConversion.IsIdentity;
     }
 
+    internal static bool SupportsShiftExpression(IBinaryOperation shift) =>
+        (shift.OperatorKind is BinaryOperatorKind.LeftShift or BinaryOperatorKind.RightShift or
+            BinaryOperatorKind.UnsignedRightShift) &&
+        shift.OperatorMethod is null && !shift.IsChecked && !shift.IsLifted &&
+        shift.LeftOperand.Type is not null && shift.RightOperand.Type is not null && shift.Type is not null &&
+        shift.RightOperand.Type.SpecialType == SpecialType.System_Int32 &&
+        SymbolEqualityComparer.Default.Equals(shift.LeftOperand.Type, shift.Type) &&
+        RoslynBehavioralScalarBuilder.ScalarType(shift.Type) is { IsBoolean: false, Width: 32 or 64 } &&
+        RoslynBehavioralScalarBuilder.ScalarType(shift.RightOperand.Type) is { IsBoolean: false };
+
+    private string LowerShiftExpression(IBinaryOperation shift, BehavioralScalarType type)
+    {
+        BehavioralScalarType count = RoslynBehavioralScalarBuilder.ScalarType(shift.RightOperand.Type)!;
+        BehavioralScalarType operand = type;
+        if (shift.OperatorKind == BinaryOperatorKind.UnsignedRightShift && type.IsSigned)
+            operand = new BehavioralScalarType(type.Width == 32 ? "uint" : "ulong", type.Width, false, false);
+        string left = Lower(shift.LeftOperand);
+        if (operand != type)
+            left = emit(BehavioralOpcode.Convert, [left], operand, shift.LeftOperand, null, null,
+                BehavioralConversionKind.Reinterpret);
+        BehavioralOpcode opcode = shift.OperatorKind == BinaryOperatorKind.LeftShift
+            ? BehavioralOpcode.ShiftLeft : BehavioralOpcode.ShiftRight;
+        if (!BehavioralScalarOperationRules.HasValidSignature(opcode, [operand, count], operand))
+            throw new BehavioralExpressionRefusalException("Shift expression has no defined scalar signature.");
+        string shifted = emit(opcode, [left, Lower(shift.RightOperand)], operand, shift, null, null, null);
+        return operand == type ? shifted :
+            emit(BehavioralOpcode.Convert, [shifted], type, shift, null, null,
+                BehavioralConversionKind.Reinterpret);
+    }
+
     // Both local SSA and packed state resolve their own target and commit the returned value.
     // The shift itself uses the promoted left width, including its C# shift-count mask.
     internal string LowerCompoundShift(ICompoundAssignmentOperation shift)
@@ -368,6 +426,53 @@ internal sealed class BehavioralScalarExpressionLowerer(
             !locals.ContainsKey(local.Local))
             throw new BehavioralExpressionRefusalException("Compound shift requires an initialized by-value local.");
         locals[local.Local] = LowerCompoundShift(shift);
+    }
+
+    internal static bool SupportsSafeConstantCompoundDivisionOrRemainder(ICompoundAssignmentOperation compound) =>
+        RoslynScalarOperationFacts.IsSafeConstantCompoundDivisionOrRemainder(compound) &&
+        compound.Target is ILocalReferenceOperation { Local.RefKind: RefKind.None, Local.IsConst: false };
+
+    internal void LowerLocalSafeConstantCompoundDivisionOrRemainder(ICompoundAssignmentOperation compound)
+    {
+        if (!SupportsSafeConstantCompoundDivisionOrRemainder(compound) ||
+            compound.Target is not ILocalReferenceOperation { Local: { } local } ||
+            !locals.ContainsKey(local))
+            throw new BehavioralExpressionRefusalException("Safe compound division or remainder requires an initialized by-value local.");
+        if (compound.OperatorKind == BinaryOperatorKind.Remainder)
+            locals[local] = emit(BehavioralOpcode.Constant, [],
+                RoslynBehavioralScalarBuilder.ScalarType(compound.Type)!, compound, BigInteger.Zero, null, null);
+    }
+
+    internal static bool SupportsSafeCheckedConstantCompoundDivisionOrRemainder(ICompoundAssignmentOperation compound) =>
+        RoslynScalarOperationFacts.IsSafeCheckedConstantCompoundDivisionOrRemainder(compound) &&
+        compound.Target is ILocalReferenceOperation { Local.RefKind: RefKind.None, Local.IsConst: false };
+
+    internal void LowerLocalSafeCheckedConstantCompoundDivisionOrRemainder(ICompoundAssignmentOperation compound)
+    {
+        if (!SupportsSafeCheckedConstantCompoundDivisionOrRemainder(compound) ||
+            compound.Target is not ILocalReferenceOperation { Local: { } local } ||
+            !locals.ContainsKey(local))
+            throw new BehavioralExpressionRefusalException("Safe checked compound division or remainder requires an initialized by-value local.");
+        if (compound.OperatorKind == BinaryOperatorKind.Remainder)
+            locals[local] = emit(BehavioralOpcode.Constant, [],
+                RoslynBehavioralScalarBuilder.ScalarType(compound.Type)!, compound, BigInteger.Zero, null, null);
+    }
+
+    internal static bool SupportsSafeCheckedCompoundArithmeticIdentity(ICompoundAssignmentOperation compound) =>
+        RoslynScalarOperationFacts.TryGetSafeCheckedCompoundArithmeticIdentity(compound, out _) &&
+        compound.Target is ILocalReferenceOperation { Local.RefKind: RefKind.None, Local.IsConst: false };
+
+    internal void LowerLocalSafeCheckedCompoundArithmeticIdentity(ICompoundAssignmentOperation compound)
+    {
+        if (!SupportsSafeCheckedCompoundArithmeticIdentity(compound) ||
+            compound.Target is not ILocalReferenceOperation { Local: { } local } ||
+            !locals.ContainsKey(local))
+            throw new BehavioralExpressionRefusalException("Safe checked compound identity requires an initialized by-value local.");
+        if (!RoslynScalarOperationFacts.TryGetSafeCheckedCompoundArithmeticIdentity(compound, out bool resultIsZero) ||
+            !resultIsZero)
+            return;
+        locals[local] = emit(BehavioralOpcode.Constant, [],
+            RoslynBehavioralScalarBuilder.ScalarType(compound.Type)!, compound, BigInteger.Zero, null, null);
     }
 
     internal static bool SupportsNarrowCompoundAssignment(ICompoundAssignmentOperation compound)
@@ -1063,6 +1168,15 @@ internal sealed class BehavioralScalarExpressionLowerer(
                 return;
             case ICompoundAssignmentOperation shift when SupportsCompoundShift(shift):
                 LowerLocalShift(shift);
+                return;
+            case ICompoundAssignmentOperation safe when SupportsSafeConstantCompoundDivisionOrRemainder(safe):
+                LowerLocalSafeConstantCompoundDivisionOrRemainder(safe);
+                return;
+            case ICompoundAssignmentOperation checkedSafe when SupportsSafeCheckedCompoundArithmeticIdentity(checkedSafe):
+                LowerLocalSafeCheckedCompoundArithmeticIdentity(checkedSafe);
+                return;
+            case ICompoundAssignmentOperation checkedDivision when SupportsSafeCheckedConstantCompoundDivisionOrRemainder(checkedDivision):
+                LowerLocalSafeCheckedConstantCompoundDivisionOrRemainder(checkedDivision);
                 return;
             case ICompoundAssignmentOperation narrow when SupportsNarrowCompoundAssignment(narrow):
                 LowerLocalNarrowCompoundAssignment(narrow);

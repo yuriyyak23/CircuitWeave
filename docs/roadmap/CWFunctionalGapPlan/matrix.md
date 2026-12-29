@@ -824,3 +824,327 @@ Vectors remain Synthetic/NotRun. Memory lowering coverage remains bounded by its
 | C46-03 | FG-04 | LocalIndexMasks | Per-product budget до 32×32, unsupported effects остаются вне точного переноса |
 
 Векторы Synthetic/NotRun. Использование маски ограничено существующей проверкой границ памяти.
+
+## C48
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Ограниченный flow-capture seam для индекса памяти.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C48-01 | FG-04 | [Ф02](02-control-memory.md#c48), LocalIndexMasks | Единственное Int32 CaptureId, определённое в том же CFG block, раскрывается в expression mask |
+| C48-02 | FG-04 | CaptureId ambiguity | Два определения или отсутствие definition сохраняют unknown и не расширяют consumer route |
+| C48-03 | FG-04 | RoslynMemoryAccessAnalysis | Existing bounds/alias/span checks остаются единственным admission gate |
+
+Срез не изменяет schema или consumer API. Runtime и qualification не подтверждены.
+
+## C49
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Path-safe FlowCapture facts.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C49-01 | FG-04 | [Ф02](02-control-memory.md#c49), dominators | Unique Int32 CaptureId is collected in a pre-pass and used only when its definition block dominates the read block |
+| C49-02 | FG-04 | LocalIndexMasks | Missing/ambiguous capture remains unknown, C48 same-block behavior retained |
+| C49-03 | FG-04 | CFG joins | Capture defined in one branch is not substituted at a join unless dominance proves it |
+
+No schema or consumer API change. Runtime and qualification are not confirmed.
+
+## C50
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Capture pre-pass and dominance order.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C50-01 | FG-04 | [Ф02](02-control-memory.md#c49), capture pre-pass | Definition collection is independent of CFG block numbering |
+| C50-02 | FG-04 | Dominators | Only a unique definition dominating the read can refine the index |
+| C50-03 | FG-04 | Fail closed | Ambiguous definitions, missing captures and unsupported aliases remain unknown |
+
+No schema or consumer API change. Runtime and qualification are not confirmed.
+
+## C51
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Fail-closed dominator behavior for unreachable CFG blocks.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C51-01 | FG-04 | [Ф02](02-control-memory.md#c49), dominator initialization | No-predecessor block dominates only itself |
+| C51-02 | FG-04 | LocalIndexMasks | Capture from another block is not substituted into unreachable read |
+| C51-03 | FG-04 | Existing consumer | Bounds, span and alias gates remain unchanged |
+
+No schema or consumer API change. Runtime and qualification are not confirmed.
+
+## C52
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Capture alias invalidation.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C52-01 | FG-04 | [Ф02](02-control-memory.md#c52), captureAliasWrite | Ref/out call disables capture substitution for the analyzed CFG |
+| C52-02 | FG-04 | LocalIndexMasks | Existing local masks remain available when no alias write is present |
+| C52-03 | FG-04 | Fail closed | Capture facts are not reused after unsupported alias mutation |
+
+No schema or consumer API change. Runtime and qualification are not confirmed.
+
+## C53
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Path-local capture alias invalidation.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C53-01 | FG-04 | [Ф02](02-control-memory.md#c53), alias write dominators | Ref/out writes invalidate only reads dominated by the alias-write block |
+| C53-02 | FG-04 | LocalIndexMasks | Independent captures remain usable when an unrelated alias write is on another path |
+| C53-03 | FG-04 | Fail closed | Same-block alias ordering is conservatively rejected by block-level invalidation |
+
+No schema or consumer API change. Runtime and qualification are not confirmed.
+
+## C54
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Source-order-aware capture invalidation.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C54-01 | FG-04 | [Ф02](02-control-memory.md#c54), alias write spans | A same-block ref/out write invalidates only reads at or after its source span |
+| C54-02 | FG-04 | Dominators | A dominating alias-write block invalidates downstream capture reads |
+| C54-03 | FG-04 | LocalIndexMasks | A read before an alias write can retain its proven capture fact |
+
+No schema or consumer API change. Runtime and qualification are not confirmed.
+
+## C55
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Capture facts теперь ограничены вложением `ControlFlowRegion`.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C55-01 | FG-04 | [Ф02](02-control-memory.md#c55), `EnclosingRegion` | Capture definition из родительской области доступен во вложенной области только при сохранённых dominance и uniqueness |
+| C55-02 | FG-04 | `LocalIndexMasks` | Capture из внутренней области не раскрывается после выхода в родительскую область |
+| C55-03 | FG-04 | Fail closed | Отсутствующие, ambiguous, недоминирующие или region-incompatible captures сохраняют unknown |
+
+Schema и consumer API не менялись. Runtime и qualification не подтверждены.
+
+## C56
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Path-sensitive reaching-definition выбор для повторно используемого `CaptureId`.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C56-01 | FG-04 | [Ф02](02-control-memory.md#c56), `ResolveCapture` | Последняя definition в том же блоке выбирается только до read и при source-order доказательстве |
+| C56-02 | FG-04 | Capture dominance | Последовательная redefinition выбирается, если её block доминирует read и предыдущие candidate blocks |
+| C56-03 | FG-04 | Fail closed | Sibling-branch definitions без единой latest-dominating definition сохраняют unknown |
+
+Schema и consumer API не менялись. Runtime и qualification не подтверждены.
+
+## C57
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Общий scalar lowerer материализует pure short-circuit Boolean expressions через Select.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C57-01 | FG-02/03 | [Ф01](01-identity-calls.md#c57), `BehavioralScalarExpressionLowerer` | Pure built-in `&&` и `||` понижаются в typed Select во всех caller contexts |
+| C57-02 | FG-02/03 | `IsPureShortCircuitBoolean` gate | Eager RHS допустим только после pure scalar proof, effects и overloaded operators остаются refusal |
+| C57-03 | FG-02/03 | Common lowering | CFG, helper expansion и transaction callers используют одну semantic rule без отдельного synthetic route |
+
+Schema и consumer API не менялись. Runtime, HWIR и qualification не подтверждены.
+
+## C58
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Safe constant division/remainder lowering.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C58-01 | FG-02/03 | [Ф01](01-identity-calls.md#c58), `IsSafeConstantDivisionOrRemainder` | `x / 1` и `x % 1` допускаются только при точном built-in integer type |
+| C58-02 | FG-02/03 | Common lowerer | `x / 1` понижается как identity, `x % 1` и `x % -1` как typed zero |
+| C58-03 | FG-02/03 | Fault gate | Unknown divisor, divide-by-zero, `x / -1`, checked и lifted forms остаются refusal |
+
+Schema и consumer API не менялись. Runtime, HWIR и qualification не подтверждены.
+
+## C59
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Safe constant compound division/remainder lowering.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C59-01 | FG-02/03 | [Ф01](01-identity-calls.md#c59), local update | `x /= 1` сохраняет SSA value, `x %= 1` и `x %= -1` записывают typed zero |
+| C59-02 | FG-02/03 | CFG compound route | Control-flow builder и shared local update используют один exact-type gate |
+| C59-03 | FG-02/03 | Refusal | Property/state targets, zero/variable divisor, checked/lifted and unsupported conversions remain refused |
+
+Schema и consumer API не менялись. Runtime, HWIR и qualification не подтверждены.
+
+## C60
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Safe checked arithmetic identities.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C60-01 | FG-02/03 | [Ф01](01-identity-calls.md#c60), common lowerer | Checked `x + 0`, `x - 0`, `x * 1`, `x * 0`, `x & 0`, `x | 0`, `x ^ 0` получают identity или typed zero |
+| C60-02 | FG-02/03 | `TryGetSafeCheckedArithmeticIdentity` | Exact same built-in integer type, constant RHS, non-lifted and no user operator are required |
+| C60-03 | FG-02/03 | Fault gate | Non-identity checked arithmetic, unknown RHS, width changes and unsupported types remain refusal |
+
+Schema и consumer API не менялись. Runtime, HWIR и qualification не подтверждены.
+
+## C61
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Safe checked compound arithmetic identities.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C61-01 | FG-02/03 | [Ф01](01-identity-calls.md#c61), local planner | Checked `x += 0`, `x -= 0`, `x *= 1`, `x *= 0`, `x &= 0`, `x |= 0`, `x ^= 0` допускаются для by-value local |
+| C61-02 | FG-02/03 | Planner/CFG/lowerer | Один helper сохраняет SSA value либо записывает typed zero в planned local update |
+| C61-03 | FG-02/03 | Refusal | Non-local targets, unknown RHS, checked overflow-capable constants, lifted and user-defined operators remain refused |
+
+Schema и consumer API не менялись. Runtime, HWIR и qualification не подтверждены.
+
+## C62
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Safe checked division/remainder identities.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C62-01 | FG-02/03 | [Ф01](01-identity-calls.md#c62), common lowerer | Checked `x / 1` сохраняет dividend, `x % 1` и `x % -1` эмитят typed zero |
+| C62-02 | FG-02/03 | Compound planner | Checked local `x /= 1`, `x %= 1` и `x %= -1` используют общий route |
+| C62-03 | FG-02/03 | Fault gate | `x / -1`, zero/variable divisor, overflow-capable and non-exact forms remain refused |
+
+Schema и consumer API не менялись. Runtime, HWIR и qualification не подтверждены.
+
+## C63
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Safe checked unary lowering.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C63-01 | FG-02/03 | [Ф01](01-identity-calls.md#c63), common lowerer | Checked unary `+x` сохраняет operand, checked `~x` эмитит OnesComplement |
+| C63-02 | FG-02/03 | `IsSafeCheckedUnaryIdentity` | Exact same built-in non-Boolean scalar, no overload and width-changing conversion are required |
+| C63-03 | FG-02/03 | Fault gate | Checked unary minus, lifted, user-defined and unsupported types remain refused |
+
+Schema и consumer API не менялись. Runtime, HWIR и qualification не подтверждены.
+
+## C64
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Ordinary scalar shift expression lowering.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C64-01 | FG-02/03 | [Ф01](01-identity-calls.md#c64), `SupportsShiftExpression` | `<<`, `>>` и `>>>` ordinary expressions reach typed shift BIR |
+| C64-02 | FG-02/03 | Common lowerer | Signed `>>>` reinterprets operand as unsigned, shifts, then reinterprets result back |
+| C64-03 | FG-02/03 | Refusal | Checked, lifted, overloaded, non-Int32 count, non-32/64 left width and Boolean forms remain refused |
+
+Schema и consumer API не менялись. Runtime, HWIR и qualification не подтверждены.
+
+## C65
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Shift admission seam in memory analysis.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C65-01 | FG-02/03/04 | [Ф01](01-identity-calls.md#c65), `RoslynMemoryAccessAnalysis` | Ordinary `>>>` expressions admitted by the same `SupportsShiftExpression` gate as common lowerer |
+| C65-02 | FG-04 | Memory consumer traversal | Shift forms are not rejected by stale `TryGetBinaryOpcode`-only visitor before index analysis |
+| C65-03 | FG-02/03 | Refusal parity | Checked, lifted, overloaded, wrong count and unsupported widths remain rejected by shared gates |
+
+Schema и consumer API не менялись. Runtime, HWIR и qualification не подтверждены.
+
+## C66
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Checked unary admission seam in memory analysis.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C66-01 | FG-02/03/04 | [Ф01](01-identity-calls.md#c66), `RoslynMemoryAccessAnalysis` | Checked unary `+x` and `~x` use the C63 safe gate during memory traversal |
+| C66-02 | FG-04 | Memory consumer traversal | Safe checked unary forms are not rejected by stale unchecked-only unary visitor |
+| C66-03 | FG-02/03 | Refusal parity | Checked unary minus, lifted, overloaded, Boolean and unsupported forms remain refused |
+
+Schema и consumer API не менялись. Runtime, HWIR и qualification не подтверждены.
+
+## C67
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Unary mask propagation in memory index dataflow.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C67-01 | FG-04 | [Ф02](02-control-memory.md#c67), `PureIndexValue` | Pure unary `+` and `~` are recognized as stable integer index expressions |
+| C67-02 | FG-04 | `LocalIndexMasks` | Unary plus preserves mask, bitwise complement inverts possible bits and normalizes to storage type |
+| C67-03 | FG-04 | Refusal parity | Overloaded, lifted, unsupported and unsafe checked unary forms remain unknown |
+
+Schema и consumer API не менялись. Runtime, HWIR и qualification не подтверждены.
+
+## C68
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Checked identity masks in memory SSA.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C68-01 | FG-04 | [Ф02](02-control-memory.md#c68), `PureIndexValue` | Safe checked arithmetic and division identities are recognized as pure index expressions |
+| C68-02 | FG-04 | `LocalIndexMasks` | Identity operations preserve operand mask, zero-result operations produce zero mask |
+| C68-03 | FG-04 | Refusal parity | Overflow-capable checked arithmetic, unknown divisors, lifted and overloaded forms remain unknown |
+
+Schema и consumer API не менялись. Runtime, HWIR и qualification не подтверждены.
+
+## C69
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Checked compound identity masks in memory SSA.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C69-01 | FG-04 | [Ф02](02-control-memory.md#c69), compound transfer | Safe checked compound identities use the pre-update target mask |
+| C69-02 | FG-04 | `LocalIndexMasks` | Identity compound updates preserve mask, zero-result updates clear it, `/=1` preserves and `%=±1` clears |
+| C69-03 | FG-04 | Refusal parity | Unknown, overflow-capable, lifted, overloaded and non-local compound updates remain unknown |
+
+Schema и consumer API не менялись. Runtime, HWIR и qualification не подтверждены.
+
+## C70
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Safe checked conversion masks in memory SSA.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C70-01 | FG-04 | [Ф02](02-control-memory.md#c70), `PureIndexValue` | Checked numeric conversions are pure only when `TryGetBuiltInConversion` proves no overflow |
+| C70-02 | FG-04 | `LocalIndexMasks` | Safe checked conversion normalizes the source mask to destination width and signedness |
+| C70-03 | FG-04 | Refusal parity | Overflow-capable, user-defined, lifted and unsupported conversions remain unknown |
+
+Schema и consumer API не менялись. Runtime, HWIR и qualification не подтверждены.
+
+## C71
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Lifted conversion refusal in memory consumer traversal.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C71-01 | FG-04 | [Ф02](02-control-memory.md#c71), `RoslynMemoryAccessAnalysis` | Conversion visitor requires `IsLifted:false` before memory traversal admission |
+| C71-02 | FG-04 | Consumer parity | C70 safe checked conversions reach the existing built-in conversion gate without admitting lifted forms |
+| C71-03 | FG-04 | Refusal | Lifted, user-defined and unsupported conversions remain refused before bounds analysis |
+
+Schema и consumer API не менялись. Runtime, HWIR и qualification не подтверждены.
+
+## C72
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Central lifted-conversion refusal.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C72-01 | FG-02/03/04 | [Ф02](02-control-memory.md#c72), `TryGetBuiltInConversion` | All built-in conversion callers reject lifted conversions centrally |
+| C72-02 | FG-02/04 | Conversion parity | Memory, scalar lowerer and preflight share one non-lifted numeric conversion contract |
+| C72-03 | FG-02/04 | Refusal | User-defined, lifted, Boolean and unsupported conversions remain typed refusal/unknown |
+
+Schema и consumer API не менялись. Runtime, HWIR и qualification не подтверждены.
+
+## C73
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Lifted identity-conversion refusal parity.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C73-01 | FG-02/03 | [Ф01](01-identity-calls.md#c73), scalar lowerer | Identity conversion branch requires `IsLifted:false` |
+| C73-02 | FG-02/03/04 | Preflight parity | Preflight rejects lifted conversions before scalar admission |
+| C73-03 | FG-02/04 | Refusal parity | Central conversion helper, lowerer and preflight share lifted refusal |
+
+Schema и consumer API не менялись. Runtime, HWIR и qualification не подтверждены.
+
+## C74
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Lifted identity refusal in memory bounds helpers.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C74-01 | FG-04 | [Ф02](02-control-memory.md#c74), `TryMaskedAddress` | Identity conversion wrappers require `IsLifted:false` before mask-bound admission |
+| C74-02 | FG-04 | `IsPureIntExpression` | Pure index expression traversal rejects lifted identity wrappers |
+| C74-03 | FG-04 | Refusal parity | C73 central conversion refusal reaches mask, range and alias/span helpers |
+
+Schema и consumer API не менялись. Runtime, HWIR и qualification не подтверждены.

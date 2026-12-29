@@ -980,6 +980,21 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                             lowerer.LowerLocalShift(compoundAssignment);
                             continue;
                         }
+                        if (BehavioralScalarExpressionLowerer.SupportsSafeConstantCompoundDivisionOrRemainder(compoundAssignment))
+                        {
+                            lowerer.LowerLocalSafeConstantCompoundDivisionOrRemainder(compoundAssignment);
+                            continue;
+                        }
+                        if (BehavioralScalarExpressionLowerer.SupportsSafeCheckedCompoundArithmeticIdentity(compoundAssignment))
+                        {
+                            lowerer.LowerLocalSafeCheckedCompoundArithmeticIdentity(compoundAssignment);
+                            continue;
+                        }
+                        if (BehavioralScalarExpressionLowerer.SupportsSafeCheckedConstantCompoundDivisionOrRemainder(compoundAssignment))
+                        {
+                            lowerer.LowerLocalSafeCheckedConstantCompoundDivisionOrRemainder(compoundAssignment);
+                            continue;
+                        }
                         if (BehavioralScalarExpressionLowerer.SupportsNarrowCompoundAssignment(compoundAssignment))
                         {
                             lowerer.LowerLocalNarrowCompoundAssignment(compoundAssignment);

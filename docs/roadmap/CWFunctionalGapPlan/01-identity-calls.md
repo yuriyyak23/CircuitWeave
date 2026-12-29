@@ -562,3 +562,47 @@ LoweredArm обрабатывает блок в отдельном кадре. �
 Рабочий source review Core · SourceReviewed / Synthetic/NotRun. Обычный root candidate route проходит через BuildPureAssignmentCfgCore. Проверенная форма принимает непустые block operations, соединяет control-flow joins и returns в ограниченном CFG. Допускаются чистые скалярные объявления и присваивания. Граф должен быть достижимым DAG и завершаться прямыми return. Границы маршрута: до 64 CFG-блоков и до 128 рёбер. Production reroute не добавлялся.
 
 Проверить одну и ту же pinned input compilation через обычный root candidate route и сравнить checkpoint с ранее записанным результатом. Покрыть join, ранний return и пределы CFG. Это аудит маршрута и checkpoint, он не подтверждает execution, runtime или qualification. [Матрица C47](matrix.md#c47).
+
+## C57
+
+Рабочий diff Core · SourceReviewed / Synthetic/NotRun. `BehavioralScalarExpressionLowerer` больше не ограничивает pure built-in `&&` и `||` только source/helper contexts. `RoslynScalarOperationFacts.IsPureShortCircuitBoolean(..., behavioral: true)` доказывает отсутствие effects, overloaded operators, lifted forms и неподдержанных leaves. После этого lowerer строит typed `Select`, используя нулевую или единичную skipped-ветвь для сохранения Boolean short-circuit truth table. CFG, helper и transaction callers используют общий маршрут. Непрошедшие pure proof формы получают штатный refusal. [Матрица C57](matrix.md#c57).
+
+## C58
+
+Рабочий diff Core · SourceReviewed / Synthetic/NotRun. Добавлен общий `IsSafeConstantDivisionOrRemainder` gate. Он принимает только unchecked built-in integer operations с exact same-type constant divisor. `x / 1` возвращает lowered dividend, `x % 1` и `x % -1` эмитят typed zero. `x / -1` не принимается из-за signed minimum overflow, а неизвестный divisor, zero, checked и lifted forms сохраняют refusal. `OwnedScalarExpressions.Total`, preflight и `BehavioralScalarExpressionLowerer` используют один gate. [Матрица C58](matrix.md#c58).
+
+## C59
+
+Рабочий diff Core · SourceReviewed / Synthetic/NotRun. C58 safe constant gate расширен на exact by-value local compound updates. `x /= 1` сохраняет текущую SSA value, `x %= 1` и `x %= -1` создают typed zero. Preflight, CFG builder и `LowerLocalUpdate` требуют один и тот же gate, local target, unchecked non-lifted operation, exact type и identity conversions. Property/state targets и неизвестные divisors остаются refusal. [Матрица C59](matrix.md#c59).
+
+## C60
+
+Рабочий diff Core · SourceReviewed / Synthetic/NotRun. `TryGetSafeCheckedArithmeticIdentity` разрешает checked built-in integer identities с exact same-type constant RHS. `x + 0`, `x - 0`, `x * 1`, `x | 0` и `x ^ 0` возвращают lowered left value. `x * 0` и `x & 0` эмитят typed zero. Остальные checked arithmetic forms сохраняют refusal. Preflight и common lowerer используют один gate. [Матрица C60](matrix.md#c60).
+
+## C61
+
+Рабочий diff Core · SourceReviewed / Synthetic/NotRun. `TryGetSafeCheckedCompoundArithmeticIdentity` подключён к preflight, `UpdateTarget`, CFG builder и `LowerLocalUpdate`. Для exact by-value local checked updates identity forms сохраняют SSA value, а `*= 0` и `&= 0` создают typed zero. Unknown RHS, non-local targets, overflow-capable constants, lifted и user-defined operators остаются refusal. [Матрица C61](matrix.md#c61).
+
+## C62
+
+Рабочий diff Core · SourceReviewed / Synthetic/NotRun. Добавлены checked counterparts для safe constant division/remainder. `x / 1` сохраняет lowered dividend, `x % 1` и `x % -1` создают typed zero. Compound local forms `/= 1`, `%= 1` и `%= -1` используют planner, preflight, CFG builder и local lowerer. `x / -1`, zero/variable divisor, lifted, overloaded и width-changing forms остаются refusal. [Матрица C62](matrix.md#c62).
+
+## C63
+
+Рабочий diff Core · SourceReviewed / Synthetic/NotRun. `IsSafeCheckedUnaryIdentity` подключён к preflight и common lowerer. Checked unary plus возвращает lowered operand, checked bitwise complement emits `OnesComplement`. Checked unary minus остаётся refusal из-за signed minimum overflow, а lifted, overloaded и width-changing forms не проходят gate. [Матрица C63](matrix.md#c63).
+
+## C64
+
+Рабочий diff Core · SourceReviewed / Synthetic/NotRun. `SupportsShiftExpression` и `LowerShiftExpression` подключают обычные `<<`, `>>` и `>>>` expressions к BIR. Shift count должен быть Int32, left operand exact 32/64-bit scalar, operation built-in unchecked non-lifted. Signed `>>>` использует unsigned reinterpret перед shift и обратный reinterpret после него. Compound shift route не менялся. [Матрица C64](matrix.md#c64).
+
+## C65
+
+Рабочий diff Core · SourceReviewed / Synthetic/NotRun. `RoslynMemoryAccessAnalysis` теперь принимает ordinary shift expressions через `SupportsShiftExpression` вместе с прежним opcode map. Это устраняет stale visitor refusal для `>>>` после C64. Shared type, count, checked, lifted and overload gates остаются единственным admission route. [Матрица C65](matrix.md#c65).
+
+## C66
+
+Рабочий diff Core · SourceReviewed / Synthetic/NotRun. `RoslynMemoryAccessAnalysis` теперь принимает checked unary `+x` и `~x` через `IsSafeCheckedUnaryIdentity` вместе с прежним unchecked opcode map. Unary minus, lifted, overloaded, Boolean and unsupported forms остаются отказными. [Матрица C66](matrix.md#c66).
+
+## C73
+
+Рабочий diff Core · SourceReviewed / Synthetic/NotRun. `BehavioralScalarExpressionLowerer` identity conversion branch теперь требует `IsLifted:false`, а `RoslynScalarEffectPreflight` отказывает lifted conversions до admission. Это выравнивает direct identity, numeric conversion helper and preflight routes. [Матрица C73](matrix.md#c73).
