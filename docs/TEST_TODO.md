@@ -723,3 +723,21 @@ Reader-owner inputs still missing: one owner-produced exact Core export byte seq
 - [ ] В обычном if проверить вложенный блок с локальной t, присваиванием внешней x и ранним return по q. Общий хвост читает x только на продолжающемся пути. Повторить для обеих полярностей if.
 - [ ] Проверить соседние блоки с одинаковым именем t, вложенные блоки и первое присваивание x на продолжающихся путях. Проверить partial switch внутри блока и сохранение порядка ранних выходов.
 - [ ] Проверить отказ для безусловного return в частичном блоке, превышения глубины и бюджета; терминальные return-ветви проверить через существующий маршрут. Повторить с helper и checkpoint.
+
+## C43 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c43). Проверки не запускались.
+
+- [ ] В local conditional проверить два соседних блока с одинаковым именем private local, разными значениями внешнего x и merge после условия. Изменение одной ветви не должно утечь в другую.
+- [ ] Проверить вложенный блок на каждой ветви и несколько уровней блоков с ограничением глубины и расходом шага на каждый scope.
+- [ ] Проверить fully returning if arm с final nested block, который возвращает prefix local после локальных обновлений. Проверить отсутствие утечки private local.
+- [ ] Повторить как source scalar builder и substituted helper. Сравнить SSA версии и checkpoint, отметить root без отдельного триггера как вне нового покрытия. Runtime и qualification не подтверждены.
+
+## C42 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c42). Проверки не запускались.
+
+- [ ] Проверить (int)(byte)input с полным extent 256 и (int)(sbyte)input, когда sign bit возможен. Проверить обрезание при store в byte/sbyte/short/ushort/char и signed extension при чтении.
+- [ ] Проверить uint → int с возможным старшим битом, signed/unsigned константы и unchecked cast шириной до 32 бит. Checked conversion не должна получать узкую маску.
+- [ ] Проверить compound updates на typed locals только при совпадающем типе target, update и RHS и identity in/out conversions. Не выводить безопасную узкую семантику из одной ширины хранения.
+- [ ] Проверить ветвевые merges, циклы, RHS side effects и ref/out invalidation для узких типов. Сравнить прямые casts и локальные typed stores. Build/runtime/qualification не подтверждены.

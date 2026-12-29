@@ -4,6 +4,10 @@
 
 ## Текущая граница доказательств
 
+**C42 · SourceReviewed / Synthetic/NotRun.** [Typed integral masks](matrix.md#c42) track unchecked casts, typed storage, and signed extension for memory index analysis.
+
+**C43 · SourceReviewed / Synthetic/NotRun.** [Лексические блоки в scalar builder](matrix.md#c43) сохраняют локальные области и внешние версии через merge или финальный return.
+
 **C41 · SourceReviewed / Synthetic/NotRun.** [Лексические блоки в частичных ветвях](matrix.md#c41) передают внешние версии общему продолжению.
 
 **C40 · SourceReviewed / Synthetic/NotRun.** [Маски сдвигов индекса](matrix.md#c40) учитывают CLR-маску количества сдвигов Int32.

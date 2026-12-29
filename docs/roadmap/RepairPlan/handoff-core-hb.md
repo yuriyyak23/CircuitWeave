@@ -673,3 +673,15 @@ src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs 55C9BC6
 src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 4957B02EE85166291750E9AE4EA03CC841BEF374B21258B2C93E01CCF555CC04
 src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs C7BB9063891757A5F637F6ED47F39D94E7F5DD03AE41A557D9621ED53FD7AF12
 ```
+
+## C43 · FG-02/03 · Core Frontend
+
+Редактор Codex Core · начало 47d8713 с рабочим C41, текущая база 5a006f8. Вход — самостоятельный скалярный блок в локальном вычислении или полный вложенный return. PlanLocalScope и LocalStep.Scope сохраняют лексическую область, ScopedReturn передаёт возвращаемое значение после префикса, LowerLocalScope подключён к scalar builder и helper. Независимая сверка исходников подтвердила проекцию внешних символов и маршрутизацию. SourceReviewed, Synthetic/NotRun. Следующий владелец Core Frontend, вход — самостоятельный частично возвращающий блок на верхнем уровне метода. Ближайший результат — план общего хвоста с изолированной областью до возврата. [Матрица](../CWFunctionalGapPlan/matrix.md#c43).
+
+`git -C ../CircuitWeave-main diff --check 5a006f8 -- src/CircuitWeave.Frontend.Roslyn docs/roadmap/CWFunctionalGapPlan docs/roadmap/RepairPlan/handoff-core-hb.md docs/TEST_TODO.md` вернул 0. SHA-256 исходников C43.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 7A26E431AB863F88B290D878E10624998FB82D5F67A7316D1097B62D8699013F
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs F883579BD1C87FDF01EEF0F6E7E4C62FE4650CA9C386C3149CA568A86D4AB6FC
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarBuilder.cs 7A3F342457B65ABE5126B521DFC2D8F4271545218AFDC8F325EAFDDFA0E84FFE
+```

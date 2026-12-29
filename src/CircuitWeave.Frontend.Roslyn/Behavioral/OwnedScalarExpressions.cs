@@ -21,6 +21,11 @@ internal static class OwnedScalarExpressions
         int remaining = MaxLocalSteps;
         for (int i = 0; i < block.Operations.Length - 1; i++)
         {
+            if (block.Operations[i] is IBlockOperation lexical)
+            {
+                if (PlanLocalScope(lexical, method, declared, ref remaining) is null) return null;
+                continue;
+            }
             if (block.Operations[i] is ISwitchOperation selection)
             {
                 if (HasSwitchReturn(selection))
@@ -46,14 +51,15 @@ internal static class OwnedScalarExpressions
         }
         if (block.Operations[^1] is IReturnOperation { ReturnedValue: { } result })
             return SymbolEqualityComparer.Default.Equals(result.Type, method.ReturnType) ? block : null;
-        return (block.Operations[^1] is IConditionalOperation or ISwitchOperation) &&
+        return (block.Operations[^1] is IConditionalOperation or ISwitchOperation or IBlockOperation) &&
             PlanGuardSequence(block, block.Operations.Length - 1, method, declared, ref remaining) is not null
             ? block : null;
     }
 
     internal sealed record LocalChoice(IConditionalOperation Branch, IReadOnlyList<ILocalSymbol> Targets,
         IReadOnlyList<LocalStep> Yes, IReadOnlyList<LocalStep> No);
-    internal sealed record LocalStep(IOperation Operation, LocalChoice? Nested = null, LocalSwitch? Switch = null);
+    internal sealed record LocalStep(IOperation Operation, LocalChoice? Nested = null, LocalSwitch? Switch = null,
+        IReadOnlyList<LocalStep>? Scope = null);
     internal sealed record SwitchSection(IReadOnlyList<ICaseClauseOperation> Labels, bool HasDefault,
         IOperation Exit, IReadOnlyList<IOperation> Statements);
     internal abstract record SectionPoint(PartialArm Prefix, IOperation Source);
@@ -470,11 +476,25 @@ internal static class OwnedScalarExpressions
         {
             updates = [];
             if (body is null) return true;
-            HashSet<ILocalSymbol> privateLocals = new(SymbolEqualityComparer.Default);
+            return ArmSteps(body, new(SymbolEqualityComparer.Default), ref budget, depth, updates);
+        }
+        bool ArmSteps(IOperation body, HashSet<ILocalSymbol> privateLocals, ref int budget,
+            int currentDepth, List<LocalStep> updates)
+        {
             if (body is IBlockOperation group && group.Operations.Length > budget) return false;
             IOperation[] statements = body is IBlockOperation block ? block.Operations.ToArray() : [body];
             foreach (var statement in statements)
             {
+                if (statement is IBlockOperation lexical)
+                {
+                    if (currentDepth >= RoslynScalarOperationFacts.MaxDirectIfReturnDepth || --budget < 0)
+                        return false;
+                    List<LocalStep> scoped = [];
+                    if (!ArmSteps(lexical, new(privateLocals, SymbolEqualityComparer.Default),
+                        ref budget, currentDepth + 1, scoped)) return false;
+                    updates.Add(new(lexical, Scope: scoped));
+                    continue;
+                }
                 if (statement is IVariableDeclarationGroupOperation)
                 {
                     if (!DeclareGroup(statement, method, privateLocals, ref budget, true)) return false;
@@ -483,7 +503,7 @@ internal static class OwnedScalarExpressions
                 }
                 if (statement is IConditionalOperation inner)
                 {
-                    if (PlanChoice(inner, method, ref budget, depth + 1) is not { } nested) return false;
+                    if (PlanChoice(inner, method, ref budget, currentDepth + 1) is not { } nested) return false;
                     foreach (var symbol in nested.Targets)
                         if (!privateLocals.Contains(symbol)) Track(symbol);
                     updates.Add(new(inner, nested));
@@ -525,7 +545,8 @@ internal static class OwnedScalarExpressions
 
     internal sealed record ReturnTree(IOperation Value, ReturnTree? Yes = null, ReturnTree? No = null,
         IReadOnlyList<LocalStep>? Prefix = null, PartialArm? ContinuingArm = null,
-        IReadOnlyList<LocalStep>? AfterBranch = null, PartialJoin? Join = null, SwitchJoin? Switch = null);
+        IReadOnlyList<LocalStep>? AfterBranch = null, PartialJoin? Join = null, SwitchJoin? Switch = null,
+        ReturnTree? ScopedReturn = null);
 
     internal sealed record SwitchJoin(LocalSwitch Plan, ReturnTree? Suffix);
 
@@ -550,6 +571,8 @@ internal static class OwnedScalarExpressions
     private static bool HasReturnTail(IOperation? arm, int depth = 1)
     {
         var terminal = arm is IBlockOperation { Operations: [.., var last] } ? last : arm;
+        if (terminal is IBlockOperation nested)
+            return depth < RoslynScalarOperationFacts.MaxDirectIfReturnDepth && HasReturnTail(nested, depth + 1);
         // A single returning child still leaves a path to the common suffix.
         return terminal is IReturnOperation { ReturnedValue: not null } ||
             (terminal is ISwitchOperation selection && SwitchSections(selection) is { } sections &&
@@ -719,7 +742,12 @@ internal static class OwnedScalarExpressions
     private static bool PlanStep(IOperation statement, IMethodSymbol owner, HashSet<ILocalSymbol> declared,
         ref int remaining, int depth, List<LocalStep> steps)
     {
-        if (statement is ISwitchOperation selection)
+        if (statement is IBlockOperation block)
+        {
+            if (PlanLocalScope(block, owner, declared, ref remaining, depth) is not { } scope) return false;
+            steps.Add(new(block, Scope: scope));
+        }
+        else if (statement is ISwitchOperation selection)
         {
             if (PlanSwitch(selection, owner, declared, ref remaining, depth) is not { } plan) return false;
             steps.Add(new(selection, Switch: plan));
@@ -744,6 +772,17 @@ internal static class OwnedScalarExpressions
         return true;
     }
 
+    internal static IReadOnlyList<LocalStep>? PlanLocalScope(IBlockOperation block, IMethodSymbol owner,
+        HashSet<ILocalSymbol> declared, ref int remaining, int depth = 1)
+    {
+        if (depth >= RoslynScalarOperationFacts.MaxDirectIfReturnDepth || --remaining < 0) return null;
+        var scope = new HashSet<ILocalSymbol>(declared, SymbolEqualityComparer.Default);
+        List<LocalStep> steps = [];
+        foreach (var child in block.Operations)
+            if (!PlanStep(child, owner, scope, ref remaining, depth + 1, steps)) return null;
+        return steps;
+    }
+
     private static ReturnTree? PlanReturn(IOperation operation, IMethodSymbol owner, HashSet<ILocalSymbol> declared,
         ref int remaining, ref int guardsLeft, int depth)
     {
@@ -760,9 +799,13 @@ internal static class OwnedScalarExpressions
             var scope = new HashSet<ILocalSymbol>(declared, SymbolEqualityComparer.Default);
             List<LocalStep> prefix = [];
             int index = 0;
-            if (!PlanSteps(block, ref index, owner, scope, ref remaining, depth, prefix) ||
-                block.Operations[index] is IBlockOperation)
-                return null;
+            if (!PlanSteps(block, ref index, owner, scope, ref remaining, depth, prefix)) return null;
+            if (block.Operations[index] is IBlockOperation nested)
+            {
+                if (depth >= RoslynScalarOperationFacts.MaxDirectIfReturnDepth || --remaining < 0) return null;
+                var scoped = PlanReturn(nested, owner, scope, ref remaining, ref guardsLeft, depth + 1);
+                return scoped is null ? null : new ReturnTree(block, Prefix: prefix, ScopedReturn: scoped);
+            }
             var terminal = PlanSuffix(block, index, owner, scope, ref remaining, ref guardsLeft, depth);
             return terminal is null ? null : terminal with { Prefix = prefix };
         }

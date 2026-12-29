@@ -99,6 +99,12 @@ internal sealed class RoslynBehavioralScalarBuilder(int maxInstructions = 256, i
                             foreach (IVariableDeclaratorOperation declarator in declarations.Declarations.SelectMany(d => d.Declarators))
                                 expressionLowerer.DeclareLocal(declarator, method);
                             break;
+                        case IBlockOperation when returned is null && index == block.Operations.Length - 1:
+                            returned = expressionLowerer.LowerReturnChoice(block, index, method);
+                            break;
+                        case IBlockOperation lexical when returned is null:
+                            expressionLowerer.LowerLocalScope(lexical, method);
+                            break;
                         case ISwitchOperation returning when returned is null && OwnedScalarExpressions.HasSwitchReturn(returning):
                             returned = expressionLowerer.LowerReturnChoice(block, index, method);
                             index = block.Operations.Length - 1;

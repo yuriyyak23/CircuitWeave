@@ -653,3 +653,11 @@ ArithmeticMask отслеживает возможные переносы и з�
 PureIndexValue допускает неявные unchecked числовые продвижения малых целых типов в Int32. Для byte используется 0xff, для ushort/char — 0xffff, для signed неизвестное значение консервативно. Ограничения C39 на эффекты и ref/out сохраняются.
 
 Проверить отрицательные и большие количества, знак, нулевой сдвиг и слияние неизвестных количеств. PureIndexValue допускается при отборе прямого индекса массива вместе с прежними формами. Маска служит входом существующей проверки границ. Поддержка конкретного доступа зависит от действующего профиля memory lowering. Векторы остаются Synthetic/NotRun. [Матрица C40](matrix.md#c40).
+
+## C42
+
+Рабочий diff Core · SourceReviewed / Synthetic/NotRun. TryIntegralShape и NormalizeIntegralMask учитывают byte/sbyte, short/ushort/char, int/uint при константах и unchecked числовых преобразованиях. Маска остаётся в 32-битном представлении возможных единичных битов. Запись в narrow тип сначала обрезает значение до ширины назначения. Для signed типа возможный sign bit расширяется. Например (int)(byte)input имеет extent до 256, тогда как (int)(sbyte)input требует консервативного sign-extension/refusal при возможном старшем бите.
+
+Compound arithmetic/shift updates принимаются только при совпадении типов target, результата и RHS и identity in/out conversions. Анализ не предполагает, что compound assignment безопасен из-за узкого типа хранения. Для uint → int высокий бит сохраняется как возможный sign bit в представлении int. Слияние ветвей и invalidation эффектов остаются в пределах правил C39.
+
+Проверить narrow casts, sign extension, uint high bit, compound assignments и ветвевые merges. Checked conversion, неподдержанный тип или эффект не должен давать узкую маску. Маска участвует только в существующей проверке индекса, профиль memory lowering не расширен. Векторы остаются Synthetic/NotRun. [Матрица C42](matrix.md#c42).

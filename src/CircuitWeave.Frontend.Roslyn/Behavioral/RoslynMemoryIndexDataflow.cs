@@ -6,25 +6,70 @@ namespace CircuitWeave.Frontend.Roslyn;
 
 public sealed partial class BoundedRoslynHardwareFrontend
 {
+    private static bool TryIntegralShape(ITypeSymbol? type, out int width, out bool signed)
+    {
+        (width, signed) = type?.SpecialType switch
+        {
+            SpecialType.System_Byte => (8, false),
+            SpecialType.System_SByte => (8, true),
+            SpecialType.System_Int16 => (16, true),
+            SpecialType.System_UInt16 or SpecialType.System_Char => (16, false),
+            SpecialType.System_Int32 => (32, true),
+            SpecialType.System_UInt32 => (32, false),
+            _ => (0, false)
+        };
+        return width != 0;
+    }
+
+    // Facts are represented as possible one-bits after conversion to Int32.
+    // Narrow stores truncate, then extend the possible sign bit when signed.
+    private static uint NormalizeIntegralMask(uint bits, ITypeSymbol? type)
+    {
+        if (!TryIntegralShape(type, out int width, out bool signed)) return uint.MaxValue;
+        if (width == 32) return bits;
+        uint lowMask = (1u << width) - 1;
+        bits &= lowMask;
+        if (signed && (bits & (1u << (width - 1))) != 0)
+            bits |= ~lowMask;
+        return bits;
+    }
+
+    private static bool TryConstantMask(IOperation value, out uint bits)
+    {
+        bits = 0;
+        if (!value.ConstantValue.HasValue || value.ConstantValue.Value is null ||
+            !TryIntegralShape(value.Type, out _, out _)) return false;
+        bits = value.ConstantValue.Value switch
+        {
+            sbyte n => unchecked((uint)n),
+            byte n => n,
+            short n => unchecked((uint)n),
+            ushort n => n,
+            char n => n,
+            int n => unchecked((uint)n),
+            uint n => n,
+            _ => uint.MaxValue
+        };
+        return value.ConstantValue.Value is sbyte or byte or short or ushort or char or int or uint;
+    }
+
     // Re-evaluating an expression from the post-scan facts is valid only when
     // none of its operands can change a local during evaluation.
     private static bool PureIndexValue(IOperation? value) => value switch
     {
-        { ConstantValue: { HasValue: true, Value: int } } => true,
+        { ConstantValue: { HasValue: true, Value: sbyte or byte or short or ushort or char or int or uint } } => true,
         ILiteralOperation => true,
         ILocalReferenceOperation { Local.RefKind: RefKind.None } => true,
         IParameterReferenceOperation { Parameter.RefKind: RefKind.None } => true,
         IFieldReferenceOperation { Field.IsConst: true, Instance: null } => true,
         IParenthesizedOperation group => PureIndexValue(group.Operand),
-        IConversionOperation { OperatorMethod: null, IsChecked: false, Conversion.IsIdentity: true } copy =>
-            PureIndexValue(copy.Operand),
-        IConversionOperation { OperatorMethod: null, IsImplicit: true, IsChecked: false,
-            Conversion.IsNumeric: true, Type.SpecialType: SpecialType.System_Int32 } widen
-            when widen.Operand.Type?.SpecialType is SpecialType.System_Byte or SpecialType.System_SByte or
-                SpecialType.System_Int16 or SpecialType.System_UInt16 or SpecialType.System_Char =>
-            PureIndexValue(widen.Operand),
+        IConversionOperation { OperatorMethod: null, IsChecked: false } conversion
+            when TryIntegralShape(conversion.Type, out _, out _) &&
+                 TryIntegralShape(conversion.Operand.Type, out _, out _) &&
+                 (conversion.Conversion.IsIdentity || conversion.Conversion.IsNumeric) =>
+            PureIndexValue(conversion.Operand),
         IBinaryOperation { OperatorMethod: null, IsChecked: false, IsLifted: false,
-            Type.SpecialType: SpecialType.System_Int32,
+            Type.SpecialType: SpecialType.System_Int32 or SpecialType.System_UInt32,
             OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.And or
                 BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr or BinaryOperatorKind.LeftShift or
                 BinaryOperatorKind.RightShift or BinaryOperatorKind.UnsignedRightShift } binary =>
@@ -119,55 +164,63 @@ public sealed partial class BoundedRoslynHardwareFrontend
             uint Mask(IOperation? value) =>
                 value is not ICompoundAssignmentOperation && !PureIndexValue(value) ? uint.MaxValue : value switch
             {
-                { ConstantValue: { HasValue: true, Value: int n } } => unchecked((uint)n),
+                IOperation constant when TryConstantMask(constant, out uint bits) =>
+                    NormalizeIntegralMask(bits, constant.Type),
                 ILocalReferenceOperation { Local.RefKind: RefKind.None } local =>
                     facts.GetValueOrDefault(local.Local, uint.MaxValue),
                 IParenthesizedOperation group => Mask(group.Operand),
-                IConversionOperation { OperatorMethod: null, Conversion.IsIdentity: true } copy => Mask(copy.Operand),
-                // Only implicit, unchecked promotions of small integral types to
-                // Int32 reach this branch. Signed values may extend the sign bit.
-                IConversionOperation { OperatorMethod: null, IsImplicit: true, IsChecked: false,
-                    Conversion.IsNumeric: true, Type.SpecialType: SpecialType.System_Int32 } widen =>
-                    widen.Operand.Type?.SpecialType switch
-                    {
-                        SpecialType.System_Byte => 0xffu,
-                        SpecialType.System_UInt16 or SpecialType.System_Char => 0xffffu,
-                        _ => uint.MaxValue
-                    },
+                IConversionOperation { OperatorMethod: null, IsChecked: false } conversion
+                    when TryIntegralShape(conversion.Type, out _, out _) &&
+                         TryIntegralShape(conversion.Operand.Type, out _, out _) &&
+                         (conversion.Conversion.IsIdentity || conversion.Conversion.IsNumeric) =>
+                    NormalizeIntegralMask(NormalizeIntegralMask(Mask(conversion.Operand), conversion.Operand.Type),
+                        conversion.Type),
                 IBinaryOperation { OperatorKind: BinaryOperatorKind.And, OperatorMethod: null, IsLifted: false,
-                    Type.SpecialType: SpecialType.System_Int32 } andOp => Mask(andOp.LeftOperand) & Mask(andOp.RightOperand),
+                    IsChecked: false } andOp when TryIntegralShape(andOp.Type, out _, out _) =>
+                    NormalizeIntegralMask(Mask(andOp.LeftOperand) & Mask(andOp.RightOperand), andOp.Type),
                 IBinaryOperation { OperatorKind: BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr,
-                    OperatorMethod: null, IsLifted: false, Type.SpecialType: SpecialType.System_Int32 } union =>
-                    Mask(union.LeftOperand) | Mask(union.RightOperand),
+                    OperatorMethod: null, IsChecked: false, IsLifted: false } union
+                    when TryIntegralShape(union.Type, out _, out _) =>
+                    NormalizeIntegralMask(Mask(union.LeftOperand) | Mask(union.RightOperand), union.Type),
                 IBinaryOperation { OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract,
-                    OperatorMethod: null, IsChecked: false, IsLifted: false,
-                    Type.SpecialType: SpecialType.System_Int32 } arithmetic =>
-                    ArithmeticMask(arithmetic.LeftOperand, arithmetic.RightOperand,
-                        arithmetic.OperatorKind == BinaryOperatorKind.Subtract),
+                    OperatorMethod: null, IsChecked: false, IsLifted: false } arithmetic
+                    when TryIntegralShape(arithmetic.Type, out int width, out _) &&
+                         arithmetic.LeftOperand.Type?.SpecialType == arithmetic.Type.SpecialType &&
+                         arithmetic.RightOperand.Type?.SpecialType == arithmetic.Type.SpecialType =>
+                    NormalizeIntegralMask(ArithmeticMask(arithmetic.LeftOperand, arithmetic.RightOperand,
+                        arithmetic.OperatorKind == BinaryOperatorKind.Subtract, width), arithmetic.Type),
                 IBinaryOperation { OperatorKind: BinaryOperatorKind.LeftShift or BinaryOperatorKind.RightShift or
-                    BinaryOperatorKind.UnsignedRightShift, OperatorMethod: null, IsChecked: false, IsLifted: false,
-                    Type.SpecialType: SpecialType.System_Int32, RightOperand.Type.SpecialType: SpecialType.System_Int32 } shift =>
-                    ShiftMask(shift.LeftOperand, shift.RightOperand, shift.OperatorKind),
+                    BinaryOperatorKind.UnsignedRightShift, OperatorMethod: null, IsChecked: false, IsLifted: false } shift
+                    when TryIntegralShape(shift.Type, out _, out _) &&
+                         SymbolEqualityComparer.Default.Equals(shift.Type, shift.LeftOperand.Type) &&
+                         TryIntegralShape(shift.RightOperand.Type, out _, out _) =>
+                    NormalizeIntegralMask(ShiftMask(shift.LeftOperand, shift.RightOperand, shift.OperatorKind),
+                        shift.Type),
                 ICompoundAssignmentOperation { OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract,
                     OperatorMethod: null, IsChecked: false, IsLifted: false,
                     InConversion.IsIdentity: true, OutConversion.IsIdentity: true,
-                    Target: ILocalReferenceOperation { Local: { RefKind: RefKind.None,
-                        Type.SpecialType: SpecialType.System_Int32 } } target,
-                    Value.Type.SpecialType: SpecialType.System_Int32 } update when PureIndexValue(update.Value) =>
-                    ArithmeticMask(target, update.Value, update.OperatorKind == BinaryOperatorKind.Subtract),
+                    Target: ILocalReferenceOperation { Local: { RefKind: RefKind.None } } target,
+                    Value: { } updateValue } update when PureIndexValue(update.Value) &&
+                        TryIntegralShape(target.Type, out int updateWidth, out _) &&
+                        SymbolEqualityComparer.Default.Equals(target.Type, update.Type) &&
+                        SymbolEqualityComparer.Default.Equals(target.Type, updateValue.Type) =>
+                    NormalizeIntegralMask(ArithmeticMask(target, update.Value,
+                        update.OperatorKind == BinaryOperatorKind.Subtract, updateWidth), target.Type),
                 ICompoundAssignmentOperation { OperatorKind: BinaryOperatorKind.LeftShift or BinaryOperatorKind.RightShift or
                     BinaryOperatorKind.UnsignedRightShift, OperatorMethod: null, IsChecked: false, IsLifted: false,
                     InConversion.IsIdentity: true, OutConversion.IsIdentity: true,
-                    Target: ILocalReferenceOperation { Local: { RefKind: RefKind.None,
-                        Type.SpecialType: SpecialType.System_Int32 } } target,
-                    Value.Type.SpecialType: SpecialType.System_Int32 } update when PureIndexValue(update.Value) =>
-                    ShiftMask(target, update.Value, update.OperatorKind),
+                    Target: ILocalReferenceOperation { Local: { RefKind: RefKind.None } } target,
+                    Value: { } updateValue } update when PureIndexValue(update.Value) &&
+                        TryIntegralShape(target.Type, out _, out _) &&
+                        SymbolEqualityComparer.Default.Equals(target.Type, update.Type) &&
+                        TryIntegralShape(updateValue.Type, out _, out _) =>
+                    NormalizeIntegralMask(ShiftMask(target, update.Value, update.OperatorKind), target.Type),
                 _ => uint.MaxValue
             };
             uint ShiftMask(IOperation left, IOperation right, BinaryOperatorKind kind)
             {
                 uint value = Mask(left), count = Mask(right);
-                int? exact = right.ConstantValue is { HasValue: true, Value: int n } ? n & 31 : null;
+                int? exact = TryConstantMask(right, out uint rawCount) ? (int)(rawCount & 31) : null;
                 uint result = 0;
                 // CLR masks Int32 shift counts to five bits. Enumerate every
                 // possible low-bit combination, including zero for unknown bits.
@@ -178,23 +231,24 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     result |= kind switch
                     {
                         BinaryOperatorKind.LeftShift => value << amount,
-                        BinaryOperatorKind.RightShift => unchecked((uint)(unchecked((int)value) >> amount)),
+                        BinaryOperatorKind.RightShift => left.Type?.SpecialType == SpecialType.System_UInt32
+                            ? value >> amount : unchecked((uint)(unchecked((int)value) >> amount)),
                         BinaryOperatorKind.UnsignedRightShift => value >> amount,
                         _ => uint.MaxValue
                     };
                 }
                 return result;
             }
-            uint ArithmeticMask(IOperation left, IOperation right, bool subtract)
+            uint ArithmeticMask(IOperation left, IOperation right, bool subtract, int width = 32)
             {
                 uint leftMay = Mask(left), rightMay = Mask(right);
-                uint leftMust = left.ConstantValue is { HasValue: true, Value: int a } ? unchecked((uint)a) : 0;
-                uint rightMust = right.ConstantValue is { HasValue: true, Value: int b } ? unchecked((uint)b) : 0;
+                uint leftMust = TryConstantMask(left, out uint leftConstant) ? leftConstant : 0;
+                uint rightMust = TryConstantMask(right, out uint rightConstant) ? rightConstant : 0;
                 // Track both possible carry values. Unknown bits may be zero or one.
                 // Discard the final carry, matching unchecked Int32 arithmetic.
                 int carries = 1;
                 uint result = 0;
-                for (int bit = 0; bit < 32; bit++)
+                for (int bit = 0; bit < width; bit++)
                 {
                     uint flag = 1u << bit;
                     int next = 0;
@@ -213,16 +267,16 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     }
                     carries = next;
                 }
-                return result;
+                return NormalizeIntegralMask(result, left.Type);
             }
             remaining -= transfers[block].Count + facts.Count + 1;
             if (remaining < 0) throw new InvalidOperationException("Memory index dataflow budget exhausted.");
             foreach ((ILocalSymbol? local, IOperation? value, bool read) in transfers[block])
             {
                 if (read) uses[value!] = Mask(value);
-                else if (local is { Type.SpecialType: SpecialType.System_Int32, RefKind: RefKind.None })
+                else if (local is { RefKind: RefKind.None } && TryIntegralShape(local.Type, out _, out _))
                 {
-                    uint bits = Mask(value);
+                    uint bits = value is null ? uint.MaxValue : NormalizeIntegralMask(Mask(value), local.Type);
                     if (bits == uint.MaxValue) facts.Remove(local);
                     else facts[local] = bits;
                 }

@@ -624,6 +624,11 @@ internal sealed class BehavioralScalarExpressionLowerer(
                 frame = frame.ForkAndApply(continuation, owner, out _);
             if (node.Prefix is { Count: > 0 } prefix)
                 frame = frame.ForkAndApply(prefix, owner, out _);
+            if (node.ScopedReturn is { } scopedReturn)
+            {
+                var scoped = frame.ForkAndApply([], owner, out _);
+                return Visit(scopedReturn, scoped);
+            }
             if (node.Switch is { } dispatch)
             {
                 var next = frame.ForkAndApply([], owner, out _);
@@ -991,6 +996,15 @@ internal sealed class BehavioralScalarExpressionLowerer(
         foreach (var step in updates)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (step.Scope is { } scope)
+            {
+                var outerDeclared = arm.declaredLocals;
+                arm.ForkAndApply(scope, owner, out var childValues);
+                if (outerDeclared is not null)
+                    foreach (var (symbol, value) in childValues)
+                        if (outerDeclared.Contains(symbol)) arm.locals[symbol] = value;
+                continue;
+            }
             if (step.Nested is { } nested) arm.LowerLocalChoice(nested, owner);
             else if (step.Switch is { } selection) arm.LowerLocalSwitch(selection, owner);
             else if (step.Operation is IVariableDeclarationGroupOperation group)
@@ -1001,6 +1015,19 @@ internal sealed class BehavioralScalarExpressionLowerer(
             else arm.LowerLocalUpdate(step.Operation);
         }
         return arm;
+    }
+
+    internal void LowerLocalScope(IBlockOperation block, IMethodSymbol owner)
+    {
+        int remaining = OwnedScalarExpressions.MaxLocalSteps;
+        HashSet<ILocalSymbol> declared = declaredLocals is null
+            ? new(SymbolEqualityComparer.Default)
+            : new(declaredLocals, SymbolEqualityComparer.Default);
+        if (OwnedScalarExpressions.PlanLocalScope(block, owner, declared, ref remaining) is not { } scope)
+            throw new BehavioralExpressionRefusalException("Expected a bounded lexical scope of scalar local updates.");
+        ForkAndApply(scope, owner, out var childValues);
+        foreach (var (symbol, value) in childValues)
+            if (declaredLocals?.Contains(symbol) == true) locals[symbol] = value;
     }
 
     internal void LowerLocalUpdate(IOperation operation)
@@ -1189,6 +1216,11 @@ internal sealed class BehavioralScalarExpressionLowerer(
                         nested.LowerLocalChoice(branch, method);
                         continue;
                     }
+                    if (block.Operations[i] is IBlockOperation scope)
+                    {
+                        nested.LowerLocalScope(scope, method);
+                        continue;
+                    }
                     if (block.Operations[i] is IExpressionStatementOperation statement)
                     {
                         nested.LowerLocalUpdate(statement.Operation);
@@ -1201,7 +1233,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
                 return block.Operations[^1] switch
                 {
                     IReturnOperation { ReturnedValue: { } value } => nested.Lower(value),
-                    IConditionalOperation or ISwitchOperation =>
+                    IConditionalOperation or ISwitchOperation or IBlockOperation =>
                         nested.LowerReturnChoice(block, block.Operations.Length - 1, method),
                     _ => throw new BehavioralExpressionRefusalException("Missing terminal helper return.")
                 };

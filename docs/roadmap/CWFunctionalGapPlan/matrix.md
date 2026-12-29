@@ -752,3 +752,27 @@ Source diff проверен без запуска проверок. Build, runt
 | C41-03 | FG-02 | PlanPartialArm | Глубина спуска ограничена, соседние блоки учитывают только guards дочернего пути |
 
 Проверки корня, helper и checkpoint остаются Synthetic/NotRun. Дополнительный маршрут исполнения не подтверждён.
+
+## C43
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. LocalStep.Scope и ReturnTree.ScopedReturn поддерживают лексические блоки в scalar builder.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C43-01 | FG-02 | [Ф01](01-identity-calls.md#c43), LocalStep.Scope | Локальные блоки соседних ветвей изолируют символы и сливают внешние версии |
+| C43-02 | FG-02 | ReturnTree.ScopedReturn | Финальный вложенный блок сохраняет return и видимые ему prefix locals |
+| C43-03 | FG-02 | PlanStep / Lower | Глубина scope и бюджет шагов ограничены |
+
+Покрытие относится к source scalar builder и substituted helper. Новый root route не подтверждён. Векторы остаются Synthetic/NotRun.
+
+## C42
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. RoslynMemoryIndexDataflow tracks possible-one-bit masks for supported integral values through unchecked conversions and typed storage up to 32 bits.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C42-01 | FG-03 | [Ф02](02-control-memory.md#c42), NormalizeIntegralMask | Narrow store truncates to destination width and extends possible sign bit for signed types |
+| C42-02 | FG-03 | Mask / TryConstantMask | Integral constants and unchecked numeric conversions preserve typed width |
+| C42-03 | FG-03 | Compound updates / ArithmeticMask | Updates require matching target, expression, and RHS type with identity conversions |
+
+Vectors remain Synthetic/NotRun. Memory lowering coverage remains bounded by its existing profile.
