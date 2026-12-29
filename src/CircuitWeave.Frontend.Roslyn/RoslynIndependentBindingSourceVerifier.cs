@@ -322,7 +322,11 @@ public sealed class RoslynIndependentBindingSourceVerifier(
                 if (bodyOperation is null)
                     Refuse(IndependentBindingSourceDiagnosticCodes.OwnedGraphMismatch,
                         "Root or owned helper has no source operation.");
-                if (!new RoslynScalarEffectPreflight().Analyze(method, bodyOperation,
+                // Root local switches require full admission and a behavioral boundary below.
+                if (SymbolEqualityComparer.Default.Equals(method, exact.Method) &&
+                    RoslynHardwareBodyInspector.HasLocalSwitch(bodyOperation))
+                    needsBehavioralBoundary = true;
+                else if (!new RoslynScalarEffectPreflight().Analyze(method, bodyOperation,
                         cancellationToken).SafeSubset)
                 {
                     // A helper cannot be admitted in isolation. Verify its complete

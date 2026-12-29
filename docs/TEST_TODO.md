@@ -167,6 +167,27 @@ PinnedStepSchedule focused pool: no standalone mutation runner exists. Existing 
 
 ## Core selective pools · current worktree · 2026-12-30 · NotRun
 
+### Current targeted run · HEAD `142de2ed45e181c841cddc1c5acf6b4b24d1bbef` · mixed results
+
+CWINT06 Release build with `--no-restore` completed at this HEAD with 0 errors and 4276 warnings. Existing DLL then ran the following commands:
+
+```powershell
+dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --fg05-06-sem-current
+dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --fg05-scheduler-diagnostic
+dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --fg-nop-reader-input-guards
+dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --fg03-step-source-edge
+dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --fg02-processop-canonical-sha
+dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --fg04-prepared-identity-stage
+```
+
+Results: `--fg05-06-sem-current` exited 0 (local SEM1/SEM2 candidate behavior); `--fg05-scheduler-diagnostic` failed because its fixture passes an approved `step.next-pc` row with resource ID `pc` but omits a corresponding approved `pc` resource row, so production returns “requires exactly one approved resource row” before the intended unknown-resource check. This is a stale/malformed test fixture relative to the current contract; do not treat it as a production regression or pass. `--fg-nop-reader-input-guards` failed because the actual sample refusal is `FG03-NOP-BIR-PIN`, while the test expects `FG03-NOP-BODY`; inspect the full request/BIR pins before classifying this as a source defect. `--fg03-step-source-edge`, `--fg02-processop-canonical-sha`, and `--fg04-prepared-identity-stage` exited 0. The latter confirmed a local checkpoint of 1,254,114 bytes with SHA `d94d15592ef76f456d93837c6146c0c0ba71fe563362fb2f053b4f1955e96511`, and a local identity-bound stage with four effects. These are runner-level local vectors only; no external approval, Host custody, production caller, runtime, RTL or qualification is established. Current hashes for relevant sources remain the values in the pool entries below; scheduler `PinnedStepSchedule.cs` is `F7DF7D9212133960024ADE409277D1F33E7C2F922E4DD4404BA603B1D2C65615`, `PinnedStep.cs` is `FD70D58446C4A4670CF58D9F3FC7B463EC061CD7101156CBA482A59C203FCA65`, and `NopReaderReadyExportCodecV1.cs` is `0F0B0764E91CEFE8B20C64536A0031C59B9341CEAC1437495F2CC85F687FBBE2`. No tests or production files were changed.
+
+Further targeted runs at the same HEAD: `--fg04-admission-null-pins`, `--fg04-source-id-collision`, and `--fg03-snapshot-capability` each exited 0. Scope is typed null-pin refusal, local cross-path SourceEffectId collision detection (consumer admission not exercised), and snapshot-unavailable/local bridge behavior respectively. The NOP failure fixture was traced in `FgNopReaderGuardChecks.CreateActualRequest`: it pins the literal placeholder `synthetic-canonical-bir-placeholder` as canonical BIR, while `PinnedStep.cs` compares those bytes with the actual serialized fetch-only semantic result and returns `FG03-NOP-BIR-PIN` before the expected body refusal. This runner does not currently establish the body vector. Updating its fixture is test-project work and remains with the test owner; no fixture or production code was changed here.
+
+Additional current runs: `--fg04-source-syntax-pins` exited 0 with per-path syntax evidence only; `--fg03-wrap-self-overwrite` exited 0 with local sample and pre-cancel behavior only (no mid-operation cancellation seam or independent CPU oracle). No broader semantic or runtime claim follows.
+
+Additional current runs: `--fg03-oracle-bridge-refusal` exited 0 for local supplied-expectation match and missing-pin/attempt/artifact/retirement/cancellation checks; oracle expectations are locally supplied and not independently approved. `--fg04-source-id-collision` exited 0 and reproduced the cross-path collision refusal; consumer admission remains unexercised. External same-AttemptId Host context/custody and independent oracle receipt are still absent.
+
 Editor Codex. Core HEAD `9e18755ebe27a765fc617e70087c390db0d43884`. Worktree already contains user changes in this queue, RepairPlan documents and Core production sources; preserve them. No test/build/restore was run for this inventory. The following file hashes identify the present Core scalar/route source slice and apply to C3–C6 entries below:
 
 ```text
@@ -288,6 +309,10 @@ dotnet run --project tests/CircuitWeave.HWIR.Preflight.Smoke/CircuitWeave.HWIR.P
 ```
 
 Evidence boundary: existing image reader, codec/refusal and structural smoke only. It cannot establish the missing v0.2 semantic contract, semantic admission, synthesis, equivalence or qualification.
+
+#### FG-06 current HWIR preflight smoke · HEAD `142de2ed45e181c841cddc1c5acf6b4b24d1bbef` · Pass within boundary
+
+`dotnet build tests/CircuitWeave.HWIR.Preflight.Smoke/CircuitWeave.HWIR.Preflight.Smoke.csproj -c Release --no-restore` exited 0 with 688 warnings and 0 errors. `dotnet run --project tests/CircuitWeave.HWIR.Preflight.Smoke/CircuitWeave.HWIR.Preflight.Smoke.csproj -c Release --no-build --no-restore` exited 0. Production source hashes were unchanged: `HardwareIrStructuralPreflight.cs` `855D3A145EB56745508F9C0418750845B2696129A541CC9B32AE6CF26E106F56`; `BankedRamDesignCodecV2.cs` `F0CCC5A9A79550D8EFCC498E8BD510172A180DCC7561D95C1969A4C7252EF159`. Smoke DLL SHA-256 `E8CDF5004FDF1078A8A3A9D3366A8085B819DBAC2FB96098681C678245DEBC47`. Runner output confirms banked image reader checks, v0.2 candidate digest/refusal/malformed/mismatch/cancellation, strict refusal, codec syntax round-trip/refusal and structural preflight. Evidence does not establish semantic acceptance, synthesis, equivalence or qualification; the accepted banked-RAM transition contract remains missing.
 
 ### F00 · `cw.nop-reader-ready/v1` exact cross-reader bytes and Host context · NotRun
 
@@ -415,3 +440,17 @@ That command does not test the wire. Future cross-reader evidence is limited to 
 
 - [ ] Сверить 16 комбинаций [Ф01](roadmap/CWFunctionalGapPlan/01-identity-calls.md#c24). При p результат 50. Иначе при q проверить r → 30 или 11, при !q проверить s → 40 или 21. Проверить независимость от невыбранной ветви, разделение t и единственное x++ в BIR.
 - [ ] Проверить вложенный if без else с ранее определённым x, идентичные версии, первое присваивание только с одной стороны с последующим чтением (отказ), лимиты 4/5 ранних проверок, 16/17 шагов, глубину 5/6 и прежние варианты C22–23.
+
+## C25 · Synthetic/NotRun
+
+Редактор Codex Core · 142de2ed · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c25).
+
+- [ ] Для [Classify](roadmap/CWFunctionalGapPlan/01-identity-calls.md#c25) проверить a=4 с enabled=true/false → 1/0, a=-2 и 9 → 1, a=10 → 0. Сопоставить вызовы в одном корне с разными аргументами, повторное построение по pinned source, общий идентификатор селектора и приоритет when. Отдельно проверить scalar builder.
+- [ ] Сверить 1/4/5 образцов до discard, глубину 16/17, not, перекрывающиеся диапазоны, отсутствие discard, привязку переменной, несовместимый тип и эффект в невыбранной ветви или when. Проверить HWR0409 в behavioral preflight, отказ LowerSwitch и прежний direct-путь корневого switch.
+
+## C26 · Synthetic/NotRun
+
+Редактор Codex Core · 142de2ed + C25 · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c26).
+
+- [ ] Подать Classify из Ф01 C25 как корень, затем заменить инициализатор на отдельное присваивание. Сверить результаты, единственный блок, порядок Select, отсутствие эффектов и поведение независимого verifier. Проверить helper из второго pinned файла до switch и его Origin. Проверить отказ на недопустимой ветви, 17 шагах и превышении бюджета раскрытия.
+- [ ] Проверить Local replay для нового корня и обычного scalar CFG с различными documentation ID и FullyQualifiedFormat. При тех же pins ожидать полное совпадение канонических байтов. Отдельно изменить символ, digest, допустимую константу BIR и источник. Проверить отказ, включая валидную по форме подмену. Перепроверить direct return-switch без локальной переменной.

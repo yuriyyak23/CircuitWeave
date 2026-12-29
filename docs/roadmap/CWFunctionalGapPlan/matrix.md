@@ -539,3 +539,28 @@ C3-01…04 относятся к behavioral lowering. Отдельная про�
 | C24-03 | C07 · FG-03 | Arm и Resume | Результат чужой ветви не перекрывает выбранный выход, продолжение строится один раз |
 
 Следующий пул Core Frontend — switch-выражение в скалярном вычислении с локальными переменными. Входом служат типизированные константные образцы и завершающий discard. Ближайший результат — однократное понижение селектора и упорядоченный Select с сохранением существующего direct-пути.
+
+## C25
+
+Редактор Codex Core · 142de2ed · SourceReviewed. Общий scalar BIR без изменения схемы.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C25-01 | FG-02 | [Ф01](01-identity-calls.md#c25), RequiresDirectLowering | Подстановка helper той же Compilation, тип локального результата switch может отличаться от типа возврата |
+| C25-02 | C01/C07 · FG-03 | [Ф02](02-control-memory.md#c25), LowerSwitch | Один селектор, от одного до четырёх образцов и финальный discard, приоритет первого совпадения с when |
+| C25-03 | FG-03 | SupportsScalarSwitch, RoslynScalarEffectPreflight | Без pattern bindings и эффектов в eager-ветвях, точные типы значений, сохранён direct для корневого switch |
+
+Следующий вход Core Frontend — корневой метод с локальным switch-выражением и последующим вычислением. Требуется связать исходный selector с канонической behavioral boundary и проверкой checkpoint, сохранив прежние direct-профили.
+
+## C26
+
+Редактор Codex Core · 142de2ed + C25 · SourceReviewed. Общий scalar BIR. Расширяет корневую маршрутизацию C25.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C26-01 | FG-03 · C01/C07 | [Ф02](02-control-memory.md#c26), BuildLocalSwitchBoundary | Корневой локальный switch и последующее вычисление, одно-блочная граница после проверки чистоты |
+| C26-02 | FG-02 | [Ф01](01-identity-calls.md#c26), Origin | Подстановка с путём и span из дерева helper, отдельный бюджет раскрытия |
+| C26-03 | FG-02/03 | ScalarExportSymbol, AnalyzeOwnedBody | Общий формат символа для scalar replay, полное сравнение с повторной проекцией, отказ при различии |
+| C26-04 | FG-02 | RoslynIndependentBindingSourceVerifier | Корень с локальным switch требует проверенной behavioral boundary |
+
+Следующий вход Core Frontend — switch в возвращаемом составном выражении без локальной переменной. Требуется выбрать behavioral для новых форм, сохранив прежний direct для поддержанных одиночных switch.

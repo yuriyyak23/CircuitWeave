@@ -70,7 +70,7 @@ internal static class OwnedScalarExpressions
     }
 
     // Select evaluates both operands. Do not speculate calls, loads or faults.
-    private static bool Total(IOperation value) => !value.DescendantsAndSelf().Any(op => op is
+    internal static bool Total(IOperation value) => !value.DescendantsAndSelf().Any(op => op is
         IInvocationOperation or IPropertyReferenceOperation or IFieldReferenceOperation or
         IArrayElementReferenceOperation or IAssignmentOperation or IIncrementOrDecrementOperation or
         IBinaryOperation { OperatorKind: BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder });

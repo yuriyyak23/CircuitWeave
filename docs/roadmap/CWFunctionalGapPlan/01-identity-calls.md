@@ -350,3 +350,27 @@ return x;
 ```
 
 [Матрица C24](matrix.md#c24).
+
+## C25
+
+Редактор Codex Core · 142de2ed · SourceReviewed. FG-02. В RequiresDirectLowering исключение для SupportsScalarSwitch действует только при подстановке исходного дерева helper той же Compilation. Анализ корня с собственным switch сохраняет direct. Селектор берёт версию локальной переменной из текущего вызова. Внутренние привязки образцов запрещены. Пример входа для [C25](matrix.md#c25) с результатом switch другого типа, чем у метода.
+
+```csharp
+static int Classify(int a, bool enabled)
+{
+    int x = a + 1;
+    bool hit = x switch {
+        >= 0 and < 10 when enabled => true,
+        5 => false,
+        < 0 or 10 => true,
+        _ => false
+    };
+    return hit ? 1 : 0;
+}
+```
+
+## C26
+
+Редактор Codex Core · 142de2ed + C25 · SourceReviewed. FG-02. Корневым входом служит [Classify из C25](#c25). HasLocalSwitch распознаёт switch внутри инициализатора или простого присваивания локальной переменной. Проверка полного тела и замыкания предшествует построению. RoslynIndependentBindingSourceVerifier требует behavioral boundary для такого корня даже при успешном старом preflight. RoslynBehavioralScalarBuilder получает таблицу подстановок по IMethodSymbol и общий счётчик раскрытий. Origin использует путь дерева операции вместе с её span, включая helper из другого файла той же Compilation.
+
+ScalarExportSymbol вычисляет documentation ID с резервным CSharpErrorMessageFormat для декодирования, экспорта и повторной проекции. Раньше повторная проекция кодировала FullyQualifiedFormat самого builder. Изменение касается общего scalar checkpoint. Значение для сравнения выводится из выбранного метода независимо от полученных байтов. [Матрица C26](matrix.md#c26).

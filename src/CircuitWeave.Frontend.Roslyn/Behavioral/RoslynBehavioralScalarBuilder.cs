@@ -13,7 +13,10 @@ namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 internal sealed class RoslynBehavioralScalarBuilder(int maxInstructions = 256, int maxParameters = 16)
 {
     public BehavioralIrResult Build(Compilation compilation, IMethodSymbol method,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) => Build(compilation, method, cancellationToken, null);
+
+    internal BehavioralIrResult Build(Compilation compilation, IMethodSymbol method,
+        CancellationToken cancellationToken, IReadOnlyDictionary<IMethodSymbol, IOperation>? ownedExpressions)
     {
         ArgumentNullException.ThrowIfNull(compilation);
         ArgumentNullException.ThrowIfNull(method);
@@ -44,7 +47,7 @@ internal sealed class RoslynBehavioralScalarBuilder(int maxInstructions = 256, i
         Dictionary<ILocalSymbol, string> locals = new Dictionary<ILocalSymbol, string>(SymbolEqualityComparer.Default);
         Dictionary<IParameterSymbol, string> arguments = new Dictionary<IParameterSymbol, string>(SymbolEqualityComparer.Default);
         string Fresh() => "v" + instructions.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        BehavioralOrigin Origin(IOperation op) => new(declaration.SyntaxTree.FilePath ?? "", op.Syntax.SpanStart, op.Syntax.Span.Length);
+        BehavioralOrigin Origin(IOperation op) => new(op.Syntax.SyntaxTree.FilePath ?? "", op.Syntax.SpanStart, op.Syntax.Span.Length);
         BehavioralIrResult Refuse(string why) => BehavioralIrResult.Refuse("BIR0005", why);
 
         string Emit(BehavioralOpcode opcode, IReadOnlyList<string> operands, BehavioralScalarType type,
@@ -62,8 +65,14 @@ internal sealed class RoslynBehavioralScalarBuilder(int maxInstructions = 256, i
             instructions[^1] = instructions[^1] with { RomWords = words };
             return value;
         }
+        int remainingExpansions = maxInstructions;
+        void ChargeExpansion()
+        {
+            if (--remainingExpansions < 0)
+                throw new BehavioralExpressionRefusalException("Owned helper expansion exceeded the function budget.");
+        }
         BehavioralScalarExpressionLowerer expressionLowerer = new BehavioralScalarExpressionLowerer(Emit, locals, arguments,
-            cancellationToken, emitRom: EmitRom);
+            cancellationToken, ownedExpressions: ownedExpressions, chargeExpansion: ChargeExpansion, emitRom: EmitRom);
         string Lower(IOperation operation) => expressionLowerer.Lower(operation);
 
         try

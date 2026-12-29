@@ -465,3 +465,29 @@ src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs FCD1656B05
 src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 8A22AF15F0A1D6D2EA79DECF39D712035C0C9628235AE4DDE7D498B5061CD9A0
 src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs 8391ADDF8CD4BF032E1F377E940628DA4A0FC88984200FC87139F861DEB56FF8
 ```
+
+## C25 · FG-02/03 · Core Frontend
+
+Редактор Codex Core · начало 1933fc38 + C23/C24, актуальный HEAD 142de2ed45e181c841cddc1c5acf6b4b24d1bbef уже содержит C23/C24. [Матрица](../CWFunctionalGapPlan/matrix.md#c25). Вход — чистый scalar switch с финальным discard в подставляемом helper. SupportsScalarSwitch и LowerSwitch используют общий профиль образцов, RoslynScalarEffectPreflight обходит значения и guards. Независимый source review проверил RequiresDirectLowering и путь verifier. Следующий вход Core — корневое локальное switch-выражение с проверкой канонической boundary. Контракты HB/Studio без изменений. SourceReviewed, без restore, сборки, тестов, Integrated, runtime и qualification.
+
+`git -C ../CircuitWeave-main diff --check -- src/CircuitWeave.Frontend.Roslyn docs/roadmap/CWFunctionalGapPlan docs/roadmap/RepairPlan/handoff-core-hb.md docs/TEST_TODO.md` вернул 0. SHA-256 по команде C14.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs D8347F2880D032F3AB7B65F0A306D75136B33858A8A2BC20AD0EC5F11A582E8F
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs 3FC220C1C25554DA4A32A97524097D7237F34ABDD757513C29B8D8485239D9D6
+src/CircuitWeave.Frontend.Roslyn/RoslynAdmission.cs 0E37E48E305247136A67DFB294B0D7C36C32A1681E3C3B8493E2FF72994FD194
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 0FCAE0B1B6AB1CEEC390D694A32F3396D4EE8DDD5C25D4FD54605E3BA027A9FC
+```
+
+## C26 · FG-02/03 · Core Frontend
+
+Редактор Codex Core · HEAD 142de2ed45e181c841cddc1c5acf6b4b24d1bbef + C25. [Матрица](../CWFunctionalGapPlan/matrix.md#c26). Вход — локальный switch в корне. BuildLocalSwitchBoundary создаёт проверенную скалярную проекцию, ScalarExportSymbol согласует идентификатор при Local replay и экспорте. После независимой сверки исключён лишний legacy preflight корня в verifier, полная проверка AnalyzeOwnedBody обязательна. Следующий вход Core — составной return со switch. Без изменения схемы и HB/Studio. SourceReviewed, без restore, сборки, тестов, Integrated, runtime и qualification.
+
+`git -C ../CircuitWeave-main diff --check -- src/CircuitWeave.Frontend.Roslyn docs/roadmap/CWFunctionalGapPlan docs/roadmap/RepairPlan/handoff-core-hb.md docs/TEST_TODO.md` вернул 0. SHA-256 изменённых в C26 файлов по команде C14.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarBuilder.cs 1B807F5C142CCCB2DA80FFC283A3DC12BB311F6E96205219F362ED278FACC720
+src/CircuitWeave.Frontend.Roslyn/BoundedRoslynHardwareFrontend.cs B327913FAFC798278C9FA44BCBB14B877BBFE934BB2E5ED115486D719287F7AE
+src/CircuitWeave.Frontend.Roslyn/RoslynAdmission.cs 70BC6231DF77449CEAF153B3DAF442BB1B61E735AB4B8C0B2C13A5AF5FC41611
+src/CircuitWeave.Frontend.Roslyn/RoslynIndependentBindingSourceVerifier.cs 6F1AABF942FFFDE8B3A80DF21300B361620FA3E51BB5DA7D1D8DE48DE578A957
+```

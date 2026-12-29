@@ -106,6 +106,8 @@ internal sealed class BehavioralScalarExpressionLowerer(
             {
                 return emit(BehavioralOpcode.Convert, [Lower(conversion.Operand)], type, conversion, null, null, kind);
             }
+            case ISwitchExpressionOperation selection:
+                return LowerSwitch(selection, type);
             case IIsPatternOperation match when SupportsScalarPattern(match):
                 // Evaluate the selector once, even when several leaves compare it.
                 return LowerPattern(match.Pattern, Lower(match.Value),
@@ -174,12 +176,58 @@ internal sealed class BehavioralScalarExpressionLowerer(
         }
     }
 
-    internal static bool SupportsScalarPattern(IIsPatternOperation match)
+    internal static bool SupportsScalarSwitch(ISwitchExpressionOperation selection)
     {
-        var input = match.Value.Type;
-        if (match.Type?.SpecialType != SpecialType.System_Boolean ||
-            RoslynBehavioralScalarBuilder.ScalarType(input) is not { } scalar)
+        if (selection.Arms.Length is < 2 or > 5 ||
+            RoslynBehavioralScalarBuilder.ScalarType(selection.Value.Type) is null ||
+            RoslynBehavioralScalarBuilder.ScalarType(selection.Type) is null ||
+            !OwnedScalarExpressions.Total(selection.Value))
             return false;
+        for (int i = 0; i < selection.Arms.Length; i++)
+        {
+            var arm = selection.Arms[i];
+            if (arm.Locals.Length != 0 || !SymbolEqualityComparer.Default.Equals(arm.Value.Type, selection.Type) ||
+                !OwnedScalarExpressions.Total(arm.Value)) return false;
+            if (i == selection.Arms.Length - 1)
+                return arm.Pattern is IDiscardPatternOperation && arm.Guard is null;
+            if (!SupportsPattern(arm.Pattern, selection.Value.Type) ||
+                (arm.Guard is { } guard && (guard.Type?.SpecialType != SpecialType.System_Boolean ||
+                    !OwnedScalarExpressions.Total(guard)))) return false;
+        }
+        return false;
+    }
+
+    private string LowerSwitch(ISwitchExpressionOperation selection, BehavioralScalarType type)
+    {
+        BehavioralScalarType boolean = new("bool", 1, false, true);
+        if (!SupportsScalarSwitch(selection) ||
+            RoslynBehavioralScalarBuilder.ScalarType(selection.Value.Type) is not { } input ||
+            !BehavioralScalarOperationRules.HasValidSignature(BehavioralOpcode.Select, [boolean, type, type], type))
+            throw new BehavioralExpressionRefusalException("Expected a bounded pure scalar switch with a final discard.");
+        string selector = Lower(selection.Value);
+        List<(string Test, string Value)> choices = [];
+        for (int i = 0; i < selection.Arms.Length - 1; i++)
+        {
+            var arm = selection.Arms[i];
+            string test = LowerPattern(arm.Pattern, selector, input, boolean);
+            if (arm.Guard is { } guard)
+                test = emit(BehavioralOpcode.BitwiseAnd, [test, Lower(guard)], boolean, guard, null, null, null);
+            choices.Add((test, Lower(arm.Value)));
+        }
+        string result = Lower(selection.Arms[^1].Value);
+        // Earlier matching arms take precedence, even when patterns overlap.
+        for (int i = choices.Count - 1; i >= 0; i--)
+            result = emit(BehavioralOpcode.Select, [choices[i].Test, choices[i].Value, result],
+                type, selection.Arms[i], null, null, null);
+        return result;
+    }
+
+    internal static bool SupportsScalarPattern(IIsPatternOperation match) =>
+        match.Type?.SpecialType == SpecialType.System_Boolean && SupportsPattern(match.Pattern, match.Value.Type);
+
+    private static bool SupportsPattern(IPatternOperation root, ITypeSymbol? input)
+    {
+        if (RoslynBehavioralScalarBuilder.ScalarType(input) is not { } scalar) return false;
 
         bool ExactConstant(IOperation value) => value.ConstantValue is { HasValue: true, Value: not null } &&
             SymbolEqualityComparer.Default.Equals(value.Type, input);
@@ -200,7 +248,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
                 _ => false
             };
         }
-        return Supported(match.Pattern, 1);
+        return Supported(root, 1);
     }
 
     private string LowerPattern(IPatternOperation pattern, string selector,

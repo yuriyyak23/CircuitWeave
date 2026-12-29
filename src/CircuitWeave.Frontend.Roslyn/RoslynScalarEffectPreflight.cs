@@ -231,6 +231,16 @@ public sealed class RoslynScalarEffectPreflight
                     if (!ReferenceEquals(increment, boundedForIncrement))
                         Error("HWR0410", "Expected an unchecked standalone integer local update or a proven loop increment.", operation);
                     break;
+                case ISwitchExpressionOperation selection when requireBehavioralCfg:
+                    if (!Behavioral.BehavioralScalarExpressionLowerer.SupportsScalarSwitch(selection))
+                        Error("HWR0409", "Expected one to four pure scalar patterns and a final unguarded discard.", selection);
+                    Visit(selection.Value);
+                    foreach (var arm in selection.Arms)
+                    {
+                        if (arm.Guard is { } guard) Visit(guard);
+                        Visit(arm.Value);
+                    }
+                    return;
                 case ISwitchExpressionOperation switchExpression:
                     if (!RoslynScalarOperationFacts.TryGetBoundedIntegralConstantSwitch(switchExpression,
                             method.ReturnType, out _))

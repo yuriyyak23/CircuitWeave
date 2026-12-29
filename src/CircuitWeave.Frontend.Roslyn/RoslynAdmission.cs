@@ -152,7 +152,8 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
             return matches.Length == 1 ? matches[0].OriginalDefinition : null;
         }
 
-        bool useBehavioral = !RequiresDirectLowering(body, cancellationToken);
+        bool sourceSwitch = HasLocalSwitch(body);
+        bool useBehavioral = !RequiresDirectLowering(body, cancellationToken, retainSwitchTree: sourceSwitch);
         Dictionary<IMethodSymbol, IOperation> ownedExpressions = new Dictionary<IMethodSymbol, IOperation>(SymbolEqualityComparer.Default);
         RoslynScalarEffectResult effects = new RoslynScalarEffectPreflight()
             .AnalyzeCore(method, body, cancellationToken, ResolveProjectSource, useBehavioral);
@@ -256,7 +257,7 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
                             IOperation? expression = OwnedScalarExpressions.SubstitutionBody(helperBody, current);
                             if (expression is not null &&
                                 RoslynBehavioralScalarBuilder.ScalarType(current.ReturnType) is not null &&
-                                !RequiresDirectLowering(expression, cancellationToken))
+                                !RequiresDirectLowering(expression, cancellationToken, retainSwitchTree: true))
                                 ownedExpressions.Add(current, expression);
                             else if (useBehavioral)
                             {
@@ -331,9 +332,11 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
                 Error(RoslynCfgDiagnosticCodes.UnreachableCode, "The scalar CFG contains unreachable operations.");
             else
             {
-                BehavioralFunctionBoundaryBuildResult built = new RoslynBehavioralScalarControlFlowBuilder()
-                    .BuildPureAssignmentCfgCore(model.Compilation, method, false, cancellationToken, graph,
-                        ownedExpressions);
+                BehavioralFunctionBoundaryBuildResult built = sourceSwitch
+                    ? BuildLocalSwitchBoundary(model.Compilation, method, body, graph, ownedExpressions, cancellationToken)
+                    : new RoslynBehavioralScalarControlFlowBuilder()
+                        .BuildPureAssignmentCfgCore(model.Compilation, method, false, cancellationToken, graph,
+                            ownedExpressions);
                 if (built.Boundary is null)
                     Error(RoslynCfgDiagnosticCodes.UnprovenControlFlow,
                         $"{built.RefusalCode}: {built.RefusalReason}");
@@ -344,7 +347,9 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
                     // retained BIR represents that compilation. Re-project the
                     // admitted source and require the complete canonical typed
                     // boundary to match before using the portable checkpoint.
-                    byte[] projected = MemoryBoundaryCheckpointCodec.Encode(built.Boundary, cancellationToken);
+                    // Export uses the documentation ID, not the builder's display string.
+                    byte[] projected = MemoryBoundaryCheckpointCodec.Encode(built.Boundary with
+                        { ExactSymbol = ScalarExportSymbol(method) }, cancellationToken);
                     byte[] retained = MemoryBoundaryCheckpointCodec.Encode(checkpoint, cancellationToken);
                     if (!projected.AsSpan().SequenceEqual(retained))
                         Error(RoslynCfgDiagnosticCodes.InvalidRequest,
@@ -539,12 +544,50 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
         return Report(errors, binding);
     }
 
+    internal static string ScalarExportSymbol(IMethodSymbol method) =>
+        method.GetDocumentationCommentId() ?? method.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
+
+    internal static bool HasLocalSwitch(IOperation body) =>
+        body is IBlockOperation && body.DescendantsAndSelf().Any(op =>
+            (op is IVariableInitializerOperation or ISimpleAssignmentOperation { Target: ILocalReferenceOperation }) &&
+            op.DescendantsAndSelf().Any(child => child is ISwitchExpressionOperation));
+
+    // Called only after owned closure, effects, compilation and reachability checks.
+    private static BehavioralFunctionBoundaryBuildResult BuildLocalSwitchBoundary(Compilation compilation,
+        IMethodSymbol method, IOperation body, ControlFlowGraph graph,
+        IReadOnlyDictionary<IMethodSymbol, IOperation> ownedExpressions, CancellationToken token)
+    {
+        if (graph.Blocks.Length > 66 || method.ReturnsByRef || method.ReturnsByRefReadonly ||
+            !ReferenceEquals(OwnedScalarExpressions.SubstitutionBody(body, method), body))
+            return BehavioralFunctionBoundaryBuildResult.Refuse("BIRCFG0001",
+                "Expected a bounded scalar block with local switch values and typed returns.");
+        var built = new RoslynBehavioralScalarBuilder().Build(compilation, method, token, ownedExpressions);
+        if (built.Function is not { } scalar)
+            return new(null, built.RefusalCode, built.RefusalReason);
+        foreach (var instruction in scalar.Instructions)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!BehavioralScalarOperationRules.TryGetProperties(instruction.Opcode, out var properties) ||
+                properties is not { Effects: BehavioralScalarEffectKind.None, Faults: BehavioralScalarFaultSemantics.None } ||
+                properties.OperandCount != instruction.Operands.Count)
+                return BehavioralFunctionBoundaryBuildResult.Refuse("BIRCFG0001",
+                    "Local switch projection requires pure fault-free scalar instructions.");
+        }
+        var boundary = BehavioralFunctionBoundaryAdapter.FromScalarExpression(scalar);
+        return new(boundary with { Body = boundary.Body with
+            { EffectStatus = BehavioralFunctionEffectStatus.ProvenPure } }, null, null);
+    }
+
     // Choose the legacy profiles before lowering. A BIR refusal is always final.
-    private static bool RequiresDirectLowering(IOperation body, CancellationToken cancellationToken)
+    private static bool RequiresDirectLowering(IOperation body, CancellationToken cancellationToken,
+        bool retainSwitchTree = false)
     {
         foreach (IOperation op in body.DescendantsAndSelf())
         {
             cancellationToken.ThrowIfCancellationRequested();
+            // Local switches and substituted helpers retain the original pattern tree.
+            if (retainSwitchTree && op is ISwitchExpressionOperation selection &&
+                BehavioralScalarExpressionLowerer.SupportsScalarSwitch(selection)) continue;
             if (op is ILoopOperation or ITupleOperation or IFieldReferenceOperation
                 or ISwitchExpressionOperation or IVariableDeclaratorOperation { Symbol.IsConst: true }
                 or IBinaryOperation { OperatorKind: BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder

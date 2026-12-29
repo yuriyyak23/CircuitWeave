@@ -1123,8 +1123,7 @@ public sealed partial class BoundedRoslynHardwareFrontend(PinnedRoslynCandidateI
                     request.SourceInputsDigest != retainedScalarInputsSha256 ||
                     request.SourceInputsDigest != inputs.ComputeInputsDigest(request.Toolchain))
                     return Refuse("HWR0606", "Scalar checkpoint requires exact Local scalar inputs.");
-                string exactSymbol = method.GetDocumentationCommentId() ??
-                    method.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
+                string exactSymbol = RoslynHardwareBodyInspector.ScalarExportSymbol(method);
                 string sourceSha = Convert.ToHexStringLower(SHA256.HashData(
                     Encoding.UTF8.GetBytes(tree.GetText(cancellationToken).ToString())));
                 checkpoint = MemoryBoundaryCheckpointCodec.Decode(retainedScalarBir, cancellationToken, exactSymbol, sourceSha);
@@ -1158,8 +1157,7 @@ public sealed partial class BoundedRoslynHardwareFrontend(PinnedRoslynCandidateI
             if (function is not null)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                function = function with { ExactSymbol = method.GetDocumentationCommentId() ??
-                    method.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat) };
+                function = function with { ExactSymbol = RoslynHardwareBodyInspector.ScalarExportSymbol(method) };
                 string driver = "out_driver";
                 while (ports.Any(p => p.Name == driver)) driver += "_";
                 Dictionary<IMethodSymbol, HwSourceOrigin> origins = new Dictionary<IMethodSymbol, HwSourceOrigin>(SymbolEqualityComparer.Default)
