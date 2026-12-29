@@ -624,6 +624,16 @@ internal sealed class BehavioralScalarExpressionLowerer(
                 frame = frame.ForkAndApply(continuation, owner, out _);
             if (node.Prefix is { Count: > 0 } prefix)
                 frame = frame.ForkAndApply(prefix, owner, out _);
+            if (node.ScopedContinuation is { } scopedContinuation)
+            {
+                var start = frame.ForkAndApply([], owner, out _);
+                var body = Arm(scopedContinuation.Body, start);
+                var continuationFrame = Project(frame, body.Values);
+                if (scopedContinuation.AfterBlock is { Count: > 0 } afterBlock)
+                    continuationFrame = continuationFrame.ForkAndApply(afterBlock, owner, out _);
+                string suffix = Visit(scopedContinuation.Suffix, continuationFrame);
+                return Resume(body.Exits, suffix);
+            }
             if (node.ScopedReturn is { } scopedReturn)
             {
                 var scoped = frame.ForkAndApply([], owner, out _);
@@ -1218,6 +1228,8 @@ internal sealed class BehavioralScalarExpressionLowerer(
                     }
                     if (block.Operations[i] is IBlockOperation scope)
                     {
+                        if (OwnedScalarExpressions.IsScopedReturnGuard(scope))
+                            return nested.LowerReturnChoice(block, i, method);
                         nested.LowerLocalScope(scope, method);
                         continue;
                     }

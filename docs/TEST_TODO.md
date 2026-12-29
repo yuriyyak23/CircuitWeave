@@ -741,3 +741,28 @@ Reader-owner inputs still missing: one owner-produced exact Core export byte seq
 - [ ] Проверить uint → int с возможным старшим битом, signed/unsigned константы и unchecked cast шириной до 32 бит. Checked conversion не должна получать узкую маску.
 - [ ] Проверить compound +/- только при одинаковом типе target/update/RHS и identity in/out. Проверить compound shifts с integral RHS count и identity in/out, включая uint >>. Узкий promoted compound +/- должен оставаться неизвестным.
 - [ ] Проверить ветвевые merges, циклы, RHS side effects и ref/out invalidation для узких типов. Сравнить прямые casts и локальные typed stores. Build/runtime/qualification не подтверждены.
+
+## C44 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c44). Проверки не запускались.
+
+- [ ] Проверить narrow += и -= с promotion к Int32, перенос через границу хранения, truncation при записи и signed extension при чтении.
+- [ ] Проверить &=, |=, ^= и <<=, >>=, >>>= для narrow locals с чистым RHS. Проверить shift count masking, signed/unsigned поведение и >>>= после promotion signed narrow к Int32. Проверить unsigned byte и signed narrow после truncate.
+- [ ] Проверить умножение и RHS с вызовом/изменением локала. Убедиться, что для неподдержанных форм остаётся только type-width bound без точного переноса. Проверить прямой memory index и index через локальную переменную.
+
+## C45 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c45). Проверки не запускались.
+
+- [ ] Проверить standalone block { if (p) return 7; } return 9; и подтверждение, что empty continuing tail блока передаёт общий suffix.
+- [ ] Проверить scoped locals и first assignment внешней переменной только на продолжающемся пути; private locals не должны выходить из блока.
+- [ ] Проверить consecutive standalone returning blocks, early return приоритет, а также порядок Prefix, AfterBranch, AfterBlock и единственный общий suffix.
+- [ ] Повторить в source scalar builder и substituted helper. Сравнить SSA версии и checkpoint. Runtime и qualification не подтверждены.
+
+## C47 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c47). Проверки не запускались.
+
+- [ ] На одной pinned input compilation пройти обычный root candidate route BuildPureAssignmentCfgCore. Сравнить candidate checkpoint с прежним результатом.
+- [ ] Проверить непустые block operations, pure scalar declarations/assignments, join и прямой return в reachable DAG в пределах 64 CFG blocks и 128 edges. Проверить typed refusal для недопустимой операции или выхода за пределы.
+- [ ] Зафиксировать только source route/checkpoint результат. Не трактовать его как execution, runtime или qualification evidence.

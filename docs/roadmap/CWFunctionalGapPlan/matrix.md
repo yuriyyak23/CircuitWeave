@@ -776,3 +776,39 @@ Source diff проверен без запуска проверок. Build, runt
 | C42-03 | FG-04 | Compound updates / ArithmeticMask | Updates require matching target, expression, and RHS type with identity conversions |
 
 Vectors remain Synthetic/NotRun. Memory lowering coverage remains bounded by its existing profile.
+
+## C44
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Narrow compound updates добавлены в анализ memory index masks при выполнении существующих проверок оператора.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C44-01 | FG-04 | [Ф02](02-control-memory.md#c44), SupportsNarrowCompoundAssignment | Pure +=, -=, &=, |=, ^= с расчётом Int32 и нормализацией к типу хранения |
+| C44-02 | FG-04 | SupportsCompoundShift | Pure <<=, >>=, >>>= используют count mask и знаковую семантику |
+| C44-03 | FG-04 | LocalIndexMasks | Эффекты и умножение остаются неизвестными, narrow storage обрезает результат |
+
+Векторы Synthetic/NotRun. Профиль memory lowering остаётся прежним.
+
+## C45
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. ScopedContinuation поддерживает самостоятельный блок с partial return перед suffix в source scalar builder.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C45-01 | FG-02 | [Ф01](01-identity-calls.md#c45), PlanSuffix | Return внутри standalone block и продолжение к общему suffix |
+| C45-02 | FG-02 | LowerReturnChoice / ScopedContinuation | Внешние значения проецируются из переживших ветвей блока, exits возобновляются вокруг suffix |
+| C45-03 | FG-02 | PlanGuardSequence | Порядок Prefix, AfterBranch и AfterBlock, один step на scope и глубина по guard тела |
+
+Покрытие относится к source scalar builder и substituted helper. Проверки остаются Synthetic/NotRun.
+
+## C47
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Аудит подтверждает обычный root candidate route BuildPureAssignmentCfgCore для непустых операций блока и CFG в заданных пределах.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C47-01 | FG-02 | [Ф01](01-identity-calls.md#c47), BuildPureAssignmentCfgCore | Root путь принимает непустые block operations, pure scalar assignments и сохраняет joins/returns |
+| C47-02 | FG-02 | CFG bounds | DAG, не более 64 source blocks и 128 edges |
+| C47-03 | FG-02 | Candidate checkpoint | Сравнить прежний pinned input с тем же результатом без заявления runtime |
+
+Это source route audit, нового перенаправления production нет. Проверки остаются Synthetic/NotRun.

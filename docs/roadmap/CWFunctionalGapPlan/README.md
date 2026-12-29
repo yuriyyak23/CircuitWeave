@@ -4,6 +4,12 @@
 
 ## Текущая граница доказательств
 
+**C47 · SourceReviewed / Synthetic/NotRun.** [Обычный root candidate route](matrix.md#c47) проходит через BuildPureAssignmentCfgCore в пределах bounded CFG.
+
+**C45 · SourceReviewed / Synthetic/NotRun.** [Standalone block с partial return](matrix.md#c45) продолжает через outer suffix с проекцией локальных версий.
+
+**C44 · SourceReviewed / Synthetic/NotRun.** [Промотируемые narrow compound updates](matrix.md#c44) дают typed index masks после проверки семантики обновления.
+
 **C42 · SourceReviewed / Synthetic/NotRun.** [Typed integral masks](matrix.md#c42) track unchecked casts, typed storage, and signed extension for memory index analysis.
 
 **C43 · SourceReviewed / Synthetic/NotRun.** [Лексические блоки в scalar builder](matrix.md#c43) сохраняют локальные области и внешние версии через merge или финальный return.

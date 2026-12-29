@@ -661,3 +661,9 @@ PureIndexValue допускает неявные unchecked числовые пр
 Compound +/- принимается только при точном совпадении типов target, результата и RHS и identity in/out conversions. Compound shifts требуют identity in/out, поддержанный integral target и RHS count, exact target/operator type. Для uint >> используется logical shift. Узкие promoted compound +/- остаются неизвестными, поскольку их in/out conversions не identity. Для uint → int высокий бит сохраняется как возможный sign bit в представлении int. Слияние ветвей и invalidation эффектов остаются в пределах правил C39.
 
 Проверить narrow casts, sign extension, uint high bit, точные compound shifts и +/- того же типа, а также отказ для promoted narrow compound +/- и ветвевые merges. Checked conversion, неподдержанный тип или эффект не должен давать узкую маску. Маска участвует только в существующей проверке индекса, профиль memory lowering не расширен. Векторы остаются Synthetic/NotRun. [Матрица C42](matrix.md#c42).
+
+## C44
+
+Рабочий diff Core · SourceReviewed / Synthetic/NotRun. LocalIndexMasks использует SupportsNarrowCompoundAssignment для pure narrow +=, -=, &=, |=, ^= и SupportsCompoundShift для pure narrow <<=, >>=, >>>=. Промотируемые вычисления выполняются с семантикой Int32, затем маска нормализуется к типу хранения и при signed типе расширяется согласно возможному sign bit.
+
+Умножение не получает точного переноса, так как текущая mask transfer функция не вычисляет произведение. RHS с побочными эффектами и неподдержанные формы не получают точного переноса сверх ограничения, известного только из ширины типа. Compiler effect/profile gate остаётся отдельным условием. Проверить byte/sbyte/short/ushort/char, переполнение, truncation/sign-extension, сдвиги, включая >>>= после promotion signed narrow к Int32, и pure/effectful RHS. Build/runtime/qualification не подтверждены. [Матрица C44](matrix.md#c44).

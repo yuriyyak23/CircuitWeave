@@ -550,3 +550,15 @@ LoweredArm обрабатывает блок в отдельном кадре. �
 Рабочий diff Core · SourceReviewed / Synthetic/NotRun. LocalStep.Scope планирует самостоятельный лексический блок с копией объявленных символов. Lower шагов обрабатывает дочерний блок в fork кадре, а за пределы выносит только значения внешних символов. Соседние блоки сохраняют независимость одинаковых имён. PlanReturn поддерживает финальный вложенный блок через ReturnTree.ScopedReturn, продолжая видимость prefix locals. Глубина спуска и общий лимит шагов остаются ограниченными.
 
 Проверить local conditional с несколькими соседними блоками и одинаковыми именами локальных переменных. Обновления внешних переменных на разных ветвях должны объединяться после условного выражения. Проверить финальный вложенный блок с return внутри полностью возвращающей if-ветви, где return читает локал, объявленный в prefix. Убедиться, что private locals не выходят наружу и обновление одной ветви не просачивается в другую. Повторить через substituted helper. Это покрытие source scalar builder, оно не добавляет отдельный маршрут для root без существующего триггера. Векторы не запускались. [Матрица C43](matrix.md#c43).
+
+## C45
+
+Рабочий diff Core · SourceReviewed / Synthetic/NotRun. PlanSuffix распознаёт standalone IBlockOperation с return как ScopedContinuation, если у блока есть продолжающийся путь и за ним расположен общий suffix. Дочерний PartialArm планируется в копии области. LowerReturnChoice понижает блок в fork кадре, проецирует внешние значения, применяет AfterBlock и вычисляет suffix один раз. Реальные exits блока возобновляются вокруг результата suffix. Prefix и AfterBranch остаются перед AfterBlock в исходном порядке. Scope расходует один local step и увеличивает только предел глубины спуска; continuation depth суммирует фактические guards тела без lexical wrapper.
+
+Проверить { if (p) return 7; } return 9; с результатами 7 и 9. Проверить блоки с локальной переменной и первым присваиванием внешнего local только на продолжающемся пути, два соседних standalone returning block, а также Prefix/AfterBranch/AfterBlock порядок и отсутствие утечки private locals. Повторить через substituted helper и source scalar builder. Новый root route вне заявленного покрытия. Векторы остаются Synthetic/NotRun. [Матрица C45](matrix.md#c45).
+
+## C47
+
+Рабочий source review Core · SourceReviewed / Synthetic/NotRun. Обычный root candidate route проходит через BuildPureAssignmentCfgCore. Проверенная форма принимает непустые block operations, соединяет control-flow joins и returns в ограниченном CFG. Допускаются чистые скалярные объявления и присваивания. Граф должен быть достижимым DAG и завершаться прямыми return. Границы маршрута: до 64 CFG-блоков и до 128 рёбер. Production reroute не добавлялся.
+
+Проверить одну и ту же pinned input compilation через обычный root candidate route и сравнить checkpoint с ранее записанным результатом. Покрыть join, ранний return и пределы CFG. Это аудит маршрута и checkpoint, он не подтверждает execution, runtime или qualification. [Матрица C47](matrix.md#c47).

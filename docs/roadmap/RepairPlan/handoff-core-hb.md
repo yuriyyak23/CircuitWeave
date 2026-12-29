@@ -695,3 +695,29 @@ src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarBuilder.cs 7A3
 ```text
 src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs 6F97047AFA89CD3C225CE860FB0C8C32107BD3AF5FAE188647653963F75BFB19
 ```
+
+## C44 · FG-04 · Core Memory SSA
+
+Редактор Codex Core · HEAD 90c5dec. Вход — узкие локальные compound операции с проверенным продвижением в Int32. LocalIndexMasks использует имеющиеся проверки Roslyn для add/sub, побитовых операций и сдвигов, затем нормализует тип хранения. Неподдержанные операции не дают уточнённую маску сверх ширины типа. Сверка исходников подтвердила знаковую семантику и порядок RHS. Следующий владелец Core Memory SSA, вход — умножение и переиспользование доказанных границ в селекторах с несколькими путями. Ближайший результат — ограниченный перенос без потери консервативности. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c44).
+
+`git -C ../CircuitWeave-main diff --check 90c5dec -- src/CircuitWeave.Frontend.Roslyn docs/roadmap/CWFunctionalGapPlan docs/roadmap/RepairPlan/handoff-core-hb.md docs/TEST_TODO.md` вернул 0. SHA-256 исходника.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs 0734149C7B386A1F70A22B84C5DFAC8054007573C2EE70F0188CC5FA5308C17D
+```
+
+## C45 · FG-02/03 · Core Frontend
+
+Редактор Codex Core · та же базовая ревизия. Вход — самостоятельный блок с частичным возвратом перед продолжением метода. ScopedContinuation сохраняет вложенный план, локальные шаги после блока и общий хвост. План применяется в scalar builder и подставляемом helper. Внешние SSA-версии проецируются после блока, ранние выходы сохраняются по исходному порядку. Лексический спуск увеличивает глубину внутри блока, следующий оператор учитывает только реальные guards. Следующий владелец Core Frontend, вход — самостоятельный частично возвращающий блок с несколькими вложенными формами выхода и подтверждение публичного маршрута. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c45).
+
+`git -C ../CircuitWeave-main diff --check 90c5dec -- src/CircuitWeave.Frontend.Roslyn docs/roadmap/CWFunctionalGapPlan docs/roadmap/RepairPlan/handoff-core-hb.md docs/TEST_TODO.md` вернул 0. SHA-256 исходников.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs EF9A4499CB00D67920512D415933595C950C17E4395DF862616178B144AA2D90
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs 87427467CEFFDFB65C03C50A72767D76CAD4D9797F456A40F7176337F16D90EE
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarBuilder.cs 4E33E86367F53BFC4B5FE1457F8827655F4305C9CD53EC3C287869E35DB808C3
+```
+
+## C47 · FG-02/03 · Core Frontend
+
+Редактор Codex Core · HEAD 90c5dec + рабочие правки C44–C45. Вход — обычный корневой метод со скалярным лексическим блоком и частичным возвратом. Независимая сверка установила, что штатный AnalyzeOwnedBody использует BuildPureAssignmentCfgCore, обрабатывающий непустые блоки и SSA-слияния. Ранний возврат и общий хвост описываются обычными достижимыми ациклическими CFG-рёбрами. Границы профиля — до 64 исходных блоков и 128 рёбер, поддерживаемые скалярные операции и допустимые терминаторы. Маршрут и каноническое сравнение checkpoint сохранены. SourceReviewed, Synthetic/NotRun. Следующий владелец Core Frontend, вход — pinned root с таким блоком, ожидаемые результаты и каноническая проекция для повторного чтения. [Матрица](../CWFunctionalGapPlan/matrix.md#c47).

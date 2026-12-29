@@ -70,7 +70,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
             PureIndexValue(conversion.Operand),
         IBinaryOperation { OperatorMethod: null, IsChecked: false, IsLifted: false,
             Type.SpecialType: SpecialType.System_Int32 or SpecialType.System_UInt32,
-            OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.And or
+            OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply or
+                BinaryOperatorKind.And or
                 BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr or BinaryOperatorKind.LeftShift or
                 BinaryOperatorKind.RightShift or BinaryOperatorKind.UnsignedRightShift } binary =>
             PureIndexValue(binary.LeftOperand) && PureIndexValue(binary.RightOperand),
@@ -189,6 +190,13 @@ public sealed partial class BoundedRoslynHardwareFrontend
                          arithmetic.RightOperand.Type?.SpecialType == arithmetic.Type.SpecialType =>
                     NormalizeIntegralMask(ArithmeticMask(arithmetic.LeftOperand, arithmetic.RightOperand,
                         arithmetic.OperatorKind == BinaryOperatorKind.Subtract, width), arithmetic.Type),
+                IBinaryOperation { OperatorKind: BinaryOperatorKind.Multiply, OperatorMethod: null,
+                    IsChecked: false, IsLifted: false } product
+                    when TryIntegralShape(product.Type, out int productWidth, out _) &&
+                         SymbolEqualityComparer.Default.Equals(product.Type, product.LeftOperand.Type) &&
+                         SymbolEqualityComparer.Default.Equals(product.Type, product.RightOperand.Type) =>
+                    NormalizeIntegralMask(ProductMask(product.LeftOperand, product.RightOperand, productWidth),
+                        product.Type),
                 IBinaryOperation { OperatorKind: BinaryOperatorKind.LeftShift or BinaryOperatorKind.RightShift or
                     BinaryOperatorKind.UnsignedRightShift, OperatorMethod: null, IsChecked: false, IsLifted: false } shift
                     when TryIntegralShape(shift.Type, out _, out _) &&
@@ -206,6 +214,33 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         SymbolEqualityComparer.Default.Equals(target.Type, updateValue.Type) =>
                     NormalizeIntegralMask(ArithmeticMask(target, update.Value,
                         update.OperatorKind == BinaryOperatorKind.Subtract, updateWidth), target.Type),
+                ICompoundAssignmentOperation { OperatorKind: BinaryOperatorKind.Multiply,
+                    OperatorMethod: null, IsChecked: false, IsLifted: false,
+                    InConversion.IsIdentity: true, OutConversion.IsIdentity: true,
+                    Target: ILocalReferenceOperation { Local: { RefKind: RefKind.None } } multiplyTarget,
+                    Value: { } multiplyValue } multiply
+                    when PureIndexValue(multiply.Value) &&
+                         TryIntegralShape(multiplyTarget.Type, out int multiplyWidth, out _) &&
+                         SymbolEqualityComparer.Default.Equals(multiplyTarget.Type, multiply.Type) &&
+                         SymbolEqualityComparer.Default.Equals(multiplyTarget.Type, multiplyValue.Type) =>
+                    NormalizeIntegralMask(ProductMask(multiplyTarget, multiply.Value, multiplyWidth),
+                        multiplyTarget.Type),
+                ICompoundAssignmentOperation { OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or
+                    BinaryOperatorKind.Multiply or BinaryOperatorKind.And or BinaryOperatorKind.Or or
+                    BinaryOperatorKind.ExclusiveOr,
+                    Target: ILocalReferenceOperation { Local: { RefKind: RefKind.None } } narrowTarget } narrow
+                    when BehavioralScalarExpressionLowerer.SupportsNarrowCompoundAssignment(narrow) &&
+                         PureIndexValue(narrow.Value) =>
+                    NormalizeIntegralMask(narrow.OperatorKind switch
+                    {
+                        BinaryOperatorKind.Add => ArithmeticMask(narrowTarget, narrow.Value, subtract: false),
+                        BinaryOperatorKind.Subtract => ArithmeticMask(narrowTarget, narrow.Value, subtract: true),
+                        BinaryOperatorKind.Multiply => ProductMask(narrowTarget, narrow.Value),
+                        BinaryOperatorKind.And => Mask(narrowTarget) & Mask(narrow.Value),
+                        BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr =>
+                            Mask(narrowTarget) | Mask(narrow.Value),
+                        _ => uint.MaxValue
+                    }, narrowTarget.Type),
                 ICompoundAssignmentOperation { OperatorKind: BinaryOperatorKind.LeftShift or BinaryOperatorKind.RightShift or
                     BinaryOperatorKind.UnsignedRightShift, OperatorMethod: null, IsChecked: false, IsLifted: false,
                     InConversion.IsIdentity: true, OutConversion.IsIdentity: true,
@@ -215,6 +250,13 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         SymbolEqualityComparer.Default.Equals(target.Type, update.Type) &&
                         TryIntegralShape(updateValue.Type, out _, out _) =>
                     NormalizeIntegralMask(ShiftMask(target, update.Value, update.OperatorKind), target.Type),
+                ICompoundAssignmentOperation { OperatorKind: BinaryOperatorKind.LeftShift or BinaryOperatorKind.RightShift or
+                    BinaryOperatorKind.UnsignedRightShift,
+                    Target: ILocalReferenceOperation { Local: { RefKind: RefKind.None } } narrowTarget } narrowShift
+                    when BehavioralScalarExpressionLowerer.SupportsCompoundShift(narrowShift) &&
+                         PureIndexValue(narrowShift.Value) =>
+                    NormalizeIntegralMask(ShiftMask(narrowTarget, narrowShift.Value, narrowShift.OperatorKind),
+                        narrowTarget.Type),
                 _ => uint.MaxValue
             };
             uint ShiftMask(IOperation left, IOperation right, BinaryOperatorKind kind)
@@ -238,6 +280,78 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     };
                 }
                 return result;
+            }
+            uint ProductMask(IOperation left, IOperation right, int width = 32)
+            {
+                uint leftMay = Mask(left), rightMay = Mask(right);
+                uint leftMust = TryConstantMask(left, out uint leftConstant) ? leftConstant : 0;
+                uint rightMust = TryConstantMask(right, out uint rightConstant) ? rightConstant : 0;
+                if (width < 32)
+                {
+                    uint widthMask = (1u << width) - 1;
+                    leftMay &= widthMask;
+                    rightMay &= widthMask;
+                    leftMust &= widthMask;
+                    rightMust &= widthMask;
+                }
+
+                uint resultMay = 0, resultMust = 0;
+                for (int shift = 0; shift < width; shift++)
+                {
+                    uint flag = 1u << shift;
+                    if ((rightMay & flag) == 0) continue;
+                    uint rowMay = leftMay << shift;
+                    uint rowMust = (rightMust & flag) != 0 ? leftMust << shift : 0;
+                    (resultMay, resultMust) = AddAbstractMasks(resultMay, resultMust, rowMay, rowMust, width);
+                }
+                // When both operands are definitely non-negative, their possible-bit
+                // masks provide unsigned upper bounds. Intersect with the dense bit
+                // envelope through the product bound when it does not wrap.
+                bool leftSigned = TryIntegralShape(left.Type, out _, out bool leftIsSigned) && leftIsSigned;
+                bool rightSigned = TryIntegralShape(right.Type, out _, out bool rightIsSigned) && rightIsSigned;
+                if ((!leftSigned || (leftMay & 0x80000000u) == 0) &&
+                    (!rightSigned || (rightMay & 0x80000000u) == 0))
+                {
+                    ulong upper = (ulong)leftMay * rightMay;
+                    ulong limit = width == 32 ? uint.MaxValue : (1UL << width) - 1;
+                    if (upper <= limit)
+                    {
+                        int highest = -1;
+                        for (int bit = 0; bit < 32; bit++)
+                            if ((upper & (1UL << bit)) != 0) highest = bit;
+                        uint envelope = highest < 0 ? 0u : highest == 31 ? uint.MaxValue :
+                            (1u << (highest + 1)) - 1;
+                        resultMay &= envelope;
+                    }
+                }
+                return resultMay;
+            }
+            (uint May, uint Must) AddAbstractMasks(uint leftMay, uint leftMust,
+                uint rightMay, uint rightMust, int width)
+            {
+                int carries = 1;
+                uint may = 0, must = 0;
+                for (int bit = 0; bit < width; bit++)
+                {
+                    uint flag = 1u << bit;
+                    int nextCarries = 0, sumValues = 0;
+                    for (int x = 0; x <= 1; x++)
+                    for (int y = 0; y <= 1; y++)
+                    for (int carry = 0; carry <= 1; carry++)
+                    {
+                        if ((carries & (1 << carry)) == 0 ||
+                            x == 0 && (leftMust & flag) != 0 || x == 1 && (leftMay & flag) == 0 ||
+                            y == 0 && (rightMust & flag) != 0 || y == 1 && (rightMay & flag) == 0)
+                            continue;
+                        int value = x + y + carry;
+                        sumValues |= 1 << (value & 1);
+                        nextCarries |= 1 << (value >> 1);
+                    }
+                    if ((sumValues & 2) != 0) may |= flag;
+                    if (sumValues == 2) must |= flag;
+                    carries = nextCarries;
+                }
+                return (may, must);
             }
             uint ArithmeticMask(IOperation left, IOperation right, bool subtract, int width = 32)
             {

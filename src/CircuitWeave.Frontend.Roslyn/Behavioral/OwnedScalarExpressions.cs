@@ -23,6 +23,8 @@ internal static class OwnedScalarExpressions
         {
             if (block.Operations[i] is IBlockOperation lexical)
             {
+                if (IsScopedReturnGuard(lexical))
+                    return PlanGuardSequence(block, i, method, declared, ref remaining) is not null ? block : null;
                 if (PlanLocalScope(lexical, method, declared, ref remaining) is null) return null;
                 continue;
             }
@@ -546,9 +548,11 @@ internal static class OwnedScalarExpressions
     internal sealed record ReturnTree(IOperation Value, ReturnTree? Yes = null, ReturnTree? No = null,
         IReadOnlyList<LocalStep>? Prefix = null, PartialArm? ContinuingArm = null,
         IReadOnlyList<LocalStep>? AfterBranch = null, PartialJoin? Join = null, SwitchJoin? Switch = null,
-        ReturnTree? ScopedReturn = null);
+        ReturnTree? ScopedReturn = null, ScopedContinuation? ScopedContinuation = null);
 
     internal sealed record SwitchJoin(LocalSwitch Plan, ReturnTree? Suffix);
+    internal sealed record ScopedContinuation(IBlockOperation Block, PartialArm Body,
+        ReturnTree Suffix, IReadOnlyList<LocalStep> AfterBlock);
 
     internal abstract record PartialBranch(IReadOnlyList<LocalStep> Before, IOperation Source);
     internal sealed record PartialExit(IReadOnlyList<LocalStep> Before, IConditionalOperation Guard,
@@ -567,6 +571,9 @@ internal static class OwnedScalarExpressions
         return branch.Syntax is IfStatementSyntax && !branch.IsRef &&
             branch.DescendantsAndSelf().Any(op => op is IReturnOperation);
     }
+
+    internal static bool IsScopedReturnGuard(IBlockOperation block) =>
+        block.DescendantsAndSelf().Any(op => op is IReturnOperation);
 
     private static bool HasReturnTail(IOperation? arm, int depth = 1)
     {
@@ -597,6 +604,23 @@ internal static class OwnedScalarExpressions
     private static ReturnTree? PlanSuffix(IBlockOperation block, int index, IMethodSymbol owner,
         HashSet<ILocalSymbol> declared, ref int remaining, ref int guardsLeft, int depth)
     {
+        if (block.Operations[index] is IBlockOperation lexical && IsScopedReturnGuard(lexical))
+        {
+            if (index == block.Operations.Length - 1)
+                return PlanReturn(lexical, owner, declared, ref remaining, ref guardsLeft, depth);
+            // Charge the lexical scope as a step. Only its actual guards deepen the continuation.
+            if (depth >= RoslynScalarOperationFacts.MaxDirectIfReturnDepth || --remaining < 0)
+                return null;
+            var body = PlanPartialArm(lexical, owner, declared, ref remaining, ref guardsLeft, depth + 1);
+            if (body is null || body.Exits.Count == 0) return null;
+            int suffixDepth = depth + body.GuardCount;
+            List<LocalStep> after = [];
+            index++;
+            if (!PlanSteps(block, ref index, owner, declared, ref remaining, suffixDepth, after)) return null;
+            var suffix = PlanSuffix(block, index, owner, declared, ref remaining, ref guardsLeft, suffixDepth);
+            return suffix is null ? null : new ReturnTree(lexical,
+                ScopedContinuation: new ScopedContinuation(lexical, body, suffix, after));
+        }
         if (block.Operations[index] is ISwitchOperation selection && HasSwitchReturn(selection))
         {
             if (--guardsLeft < 0 ||
@@ -733,7 +757,8 @@ internal static class OwnedScalarExpressions
         {
             var statement = block.Operations[index];
             if ((statement is IConditionalOperation branch && IsReturnGuard(branch)) ||
-                (statement is ISwitchOperation selection && HasSwitchReturn(selection))) break;
+                (statement is ISwitchOperation selection && HasSwitchReturn(selection)) ||
+                (statement is IBlockOperation lexical && IsScopedReturnGuard(lexical))) break;
             if (!PlanStep(statement, owner, declared, ref remaining, depth, steps)) return false;
         }
         return true;
