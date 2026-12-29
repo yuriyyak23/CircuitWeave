@@ -43,6 +43,10 @@ internal static class StepSourceBinding
 
     internal static StepProcessCallEvidence BindProcessEdge(Compilation compilation, IMethodSymbol method,
         IMethodSymbol process, CancellationToken token)
+        => BindProcessEdge(compilation, method, process, out _, token);
+
+    internal static StepProcessCallEvidence BindProcessEdge(Compilation compilation, IMethodSymbol method,
+        IMethodSymbol process, out IFieldReferenceOperation programCounter, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (method.GetDocumentationCommentId() != "M:emu8080.Core.Cpu.Step(emu8080.Core.Memory)" ||
@@ -64,13 +68,14 @@ internal static class StepSourceBinding
             call.Arguments is not [
                 { Value: IParameterReferenceOperation memory },
                 { Value: IFieldReferenceOperation { Field.Name: "ProgramCounter", Type.SpecialType: SpecialType.System_UInt16,
-                    Instance: IPropertyReferenceOperation { Property.Name: "Registers", Instance: IInstanceReferenceOperation } } }] ||
+                    Instance: IPropertyReferenceOperation { Property.Name: "Registers", Instance: IInstanceReferenceOperation } } pc }] ||
             !SymbolEqualityComparer.Default.Equals(memory.Parameter, method.Parameters[0]) ||
             model.GetOperation(result, token) is not IReturnOperation { ReturnedValue: ILocalReferenceOperation returned } ||
             !SymbolEqualityComparer.Default.Equals(variable.Symbol, returned.Local))
             throw new InvalidDataException("Step must return the unchanged result of ProcessOp(memory, Registers.ProgramCounter).");
 
         CoreObjectIdentityAnalyzer.RequireStepEdge(method, call);
+        programCounter = pc;
         if (process.DeclaredAccessibility != Accessibility.Private || process.IsVirtual || process.IsOverride || process.IsAbstract ||
             !SymbolEqualityComparer.Default.Equals(model.GetDeclaredSymbol(syntax, token), method) ||
             process.DeclaringSyntaxReferences is not [var processSite] ||

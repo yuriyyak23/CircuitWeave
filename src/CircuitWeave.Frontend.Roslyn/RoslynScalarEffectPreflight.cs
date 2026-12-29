@@ -220,8 +220,16 @@ public sealed class RoslynScalarEffectPreflight
                     Error("HWR0410", "Only the exact bounded static for-loop scalar recurrence is supported.", operation);
                     break;
                 case IIncrementOrDecrementOperation increment:
+                    if (requireBehavioralCfg && increment is
+                        {
+                            Parent: IExpressionStatementOperation, OperatorMethod: null,
+                            IsChecked: false, IsLifted: false,
+                            Target: ILocalReferenceOperation { Local: { RefKind: RefKind.None, IsConst: false } } updatedLocal
+                        } && RoslynScalarOperationFacts.IsIntegral(updatedLocal.Type) &&
+                        SymbolEqualityComparer.Default.Equals(increment.Type, updatedLocal.Local.Type))
+                        break;
                     if (!ReferenceEquals(increment, boundedForIncrement))
-                        Error("HWR0410", "Only the proven loop induction increment is supported.", operation);
+                        Error("HWR0410", "Expected an unchecked standalone integer local update or a proven loop increment.", operation);
                     break;
                 case ISwitchExpressionOperation switchExpression:
                     if (!RoslynScalarOperationFacts.TryGetBoundedIntegralConstantSwitch(switchExpression,
@@ -243,6 +251,13 @@ public sealed class RoslynScalarEffectPreflight
                 case ISwitchExpressionArmOperation:
                 case IDiscardPatternOperation:
                     break;
+                case IIsPatternOperation match when requireBehavioralCfg:
+                    // The pattern tree admits only comparisons against compile-time constants.
+                    // Visit the input normally so its effects cannot be hidden by the pattern.
+                    if (!Behavioral.BehavioralScalarExpressionLowerer.SupportsScalarPattern(match))
+                        Error("HWR0409", "Expected an exact scalar constant or relational pattern without bindings.", match);
+                    Visit(match.Value);
+                    return;
                 case IConstantPatternOperation constantPattern:
                     if (!RoslynScalarOperationFacts.IsIntegral(constantPattern.Value.Type) ||
                         !constantPattern.Value.ConstantValue.HasValue)
@@ -310,6 +325,10 @@ public sealed class RoslynScalarEffectPreflight
                         Error("HWR0402", "Only initialized scalar locals and scalar compile-time constants are supported.", operation);
                     break;
                 case ICompoundAssignmentOperation compound when requireBehavioralCfg:
+                    if (compound.Parent is IExpressionStatementOperation &&
+                        compound.Target is ILocalReferenceOperation { Local: { RefKind: RefKind.None, IsConst: false } } &&
+                        Behavioral.BehavioralScalarExpressionLowerer.SupportsCompoundShift(compound))
+                        break;
                     if (compound.Target is not ILocalReferenceOperation { Local.RefKind: RefKind.None } ||
                         compound.OperatorMethod is not null || compound.IsChecked || compound.IsLifted ||
                         !compound.InConversion.IsIdentity || !compound.OutConversion.IsIdentity ||
@@ -341,6 +360,10 @@ public sealed class RoslynScalarEffectPreflight
                     break;
                 case IConversionOperation conversion:
                     if (tupleLocalCopy && ReferenceEquals(conversion, tupleShape!.ReassignmentValue)) break;
+                    if (requireBehavioralCfg && conversion.Operand is IDefaultValueOperation { Type: null } &&
+                        conversion.Conversion.Exists && !conversion.Conversion.IsUserDefined &&
+                        conversion.OperatorMethod is null && !conversion.IsChecked && Scalar(conversion.Type))
+                        return;
                     if (conversion.Conversion.IsUserDefined ||
                         !Scalar(conversion.Operand.Type) || !Scalar(conversion.Type) ||
                         conversion.IsChecked)
@@ -461,6 +484,8 @@ public sealed class RoslynScalarEffectPreflight
                     if (!tupleLocalCopy || (!ReferenceEquals(tuple, tupleShape!.Initializer) &&
                                              !ReferenceEquals(tuple, tupleShape.Reassignment)))
                         Error("HWR0402", "Only the exact supported scalar tuple local copy shape is supported.", operation);
+                    break;
+                case IDefaultValueOperation scalarDefault when requireBehavioralCfg && Scalar(scalarDefault.Type):
                     break;
                 case ILiteralOperation literal:
                     if (!Scalar(literal.Type))

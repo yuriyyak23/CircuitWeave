@@ -260,3 +260,30 @@ FG-06 profile exception hardening · SourceReviewed / BuildNotRun. Preflight SHA
 | FG-03/04 | Один reader проверяет raw Step pin в контексте. Общая проверка retirement до выдачи результата | STA, 64 КиБ, три чтения, одна запись, PC+3, 13 T-states |
 | Ф00 | HB фиксирует байты транспорта и проверяет входы reader. Studio отклоняет пустые артефакты | CandidateOnly. Совместимость wire и Host custody открыты |
 | FG-05/06, Oracle, HWIR | Только обзор входов | Нужны effectful stage, строки ресурсов, независимые pins и утверждённый профиль |
+
+## C2 · NOP и обмен между проектами
+
+Редактор Codex. Срез CWFG-C1-F00-WIRE на ревизиях [Core/HB](../RepairPlan/handoff-core-hb.md) и [Studio](../RepairPlan/handoff-studio.md). Новые строки детализируют существующие FG. Они не повышают статус остальных строк и не означают покрытия всего CPU.
+
+| Позиция | Владелец и фаза | Реализованное поведение | Проверяемая граница | Статус |
+|---|---|---|---|---|
+| C2-01 | Core Semantic · FG-03 [Ф02](02-control-memory.md) | Общий Step → ProcessOp, ветка 00h, инкремент того же поля PC на переданном CPU, возврат 4 | Другая цель, декремент или ненулевой opcode отклоняются. Только fetch-only | SourceReviewed |
+| C2-02 | Core Semantic · FG-01/03 | Фасад использует Compilation владельца. Готовый admission повторно сверяется с reader | Подменённые Compilation, операция, подпись, попытка и байты не дают фасад | SourceReviewed |
+| C2-03 | Core Export · [Ф00](00-capture-studio.md#c2) | TryExportNopReaderReadyV1 формирует канонический JSON, один pin на путь | Cpu.cs для двух ролей передаётся один раз. Конфликт байтов запрещён | SourceReviewed |
+| C2-04 | HardwareBridge · [Ф00](00-capture-studio.md#c2) | Проверяются независимые path→SHA и SHA canonical, исходные bytes и отказ | Одинаковое содержимое двух файлов сохраняет оба пути. Неполный capture отклоняется | SourceReviewed |
+| C2-05 | Studio Contracts · [Ф00](00-capture-studio.md#c2) | Дополнительная сверка canonical SHA и ожидаемых путей. Прежний контекст разрешает только просмотр кандидата | Частичные ожидания отклоняются. Нет планирования или материализации | CandidateOnly / SourceReviewed |
+| C2-06 | Host/Deployment + HB · [Ф00](00-capture-studio.md#c2) | Требуется независимая связь экспорта, custody и lease с одной попыткой | [C3](#c3) передаёт проверенную копию в retain. Нет доверенного поставщика ожиданий и реального комплекта | Blocked |
+
+## C3
+
+Редактор Codex · Core 30a0e658 · HB 3e2572de · Studio 55ca667c. SourceReviewed, сборка и исполнение NotRun. Строки уточняют границы общего профиля независимо от Actual8080.
+
+| Срез | Связь | Владелец и путь | Что реализовано | Граница |
+|---|---|---|---|---|
+| C3-01 | T01/T02 · FG-02 | Core [Ф01](01-identity-calls.md) | Скалярный `default` → константа ноль исходной ширины, включая false | Только типы существующего scalar BIR |
+| C3-02 | T01/T02 · FG-02/03 | Core [Ф02](02-control-memory.md#c3) | Отдельные `++` и `--` обновляют локальную SSA-версию через Add/Subtract | Без ref, checked, перегрузок и потребителя результата |
+| C3-03 | C01 · FG-03 | Core [Ф02](02-control-memory.md#c3) | `is`, точные константы, отношения, `and/or/not` с одним вычислением входа | Глубина ≤16, без привязок и смены типа |
+| C3-04 | T12 · FG-02 | Core [Ф01](01-identity-calls.md) | `<<=`, `>>=` в локальных SSA и packed state, счётчик int | Для 8/16 бит расширение до int и усечение, для 32/64 сохранение типа. Без `>>>=` |
+| C3-05 | C2-06 · RW-24 | HB [Ф00](00-capture-studio.md#c3) | Контекст аренды, внешние pins, C2 reader и передача проверенной копии | ReaderReady по коду. Host/Deployment должен предоставить независимые ожидания и bundle |
+
+C3-01…04 относятся к behavioral lowering. Отдельная проверка исходников и direct lowering не расширены. Следующий срез Core — сопоставить допуск новых форм в RoslynIndependentBindingSourceVerifier с реально выбранным маршрутом RoslynAdmission, сохранив отказ при переключении на неподдерживаемый direct path.

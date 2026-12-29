@@ -106,3 +106,22 @@ PinnedStepSchedule focused pool: no standalone mutation runner exists. Existing 
 - HB. Повторно использовать буферы после Validate, проверить сохранность снимка. Отклонить неверный SHA снимка, повторный или нестроковый attemptId. Для TryRead проверить отсутствие внешних pins, повторы SHA, пропуск или null capability, неполную пару refusal.
 - Studio. Отклонить пустые canonicalBytes, sourcePins и bytes отдельного pin даже с совпадающим SHA. Сохранить CandidateOnly без capability.
 - После согласования CWFG-C1-F00-WIRE проверить одни и те же bytes Core в обоих reader, имена полей и кодирование bytes. Реальный Host-вход и runtime проверять отдельно.
+
+### CWFG-C1-F00-WIRE · C2 · Synthetic/NotRun
+
+Редактор Codex. Запрос владельцам Core, HB и Studio. Ревизии и SHA см. в [журнале Core/HB](roadmap/RepairPlan/handoff-core-hb.md). При наличии разрешения проверить следующие границы.
+
+1. C2-01/02. Actual8080 с NOP по PC, общая Compilation и одноимённая чужая Compilation. Проверить инкремент поля PC, декремент, другой получатель, чужую подпись/операцию, opcode 32h и отмену. Вызвать TryExportNopReaderReadyV1 через проверенный reader.
+2. C2-03/04/05. Одни байты Core без повторной сериализации передать NopReaderReadyExportReaderV1.TryRead и CircuitWeaveReadOnlyBridge.ReadNopReaderReadyCandidate. Ожидания задать независимо. Сверить путь, bytes, SHA, поля отказа и обе выключенные возможности. Проверить один Cpu.cs для двух ролей, разные пути с одинаковым содержимым, конфликт по пути, смену path, подмену bytes, частичные ожидания и отсутствующий источник.
+3. Проверить перестановку полей и лишние пробелы (NONCANONICAL и F00-NONCANONICAL), старый PascalCase, refusalDetail, неверное кодирование, пропущенные/дублированные/лишние поля, null и true для flags, непарный отказ, границы 3 файлов, 16 МиБ на payload, 96 МиБ на JSON и глубину 16. Неполный CW-S2 остаётся CAPTURE-INCOMPLETE.
+4. C2-06 вести отдельно. Только реальная попытка со стороны Host и проверенная передача тех же bytes в retain могут подтвердить custody. Результаты синтетических проверок не повышают статус этой строки.
+
+## CW Functional GAP · C3 · Synthetic/NotRun
+
+Редактор Codex · Core 30a0e658 · HB 3e2572de · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c3). Только заявки на проверки.
+
+- [ ] Core FG-02/03. Сопоставить тип и нулевые биты `default`, `default(bool)`, `default(ulong)`. Проверить отдельные prefix/postfix ++/-- на границах, чтение следующей версии и phi после if/else. Отказ для ref, checked, lifted, перегрузки, `return x++`.
+- [ ] Core CFG. Один вход для `x is >= 0 and < 16`, `not`, `or`, bool, signed/unsigned границ. Проверить глубину 16/17, отказ при привязке, несовпадении типа или эффекте в селекторе вне разрешённого профиля. Сравнить behavioral, direct и независимую проверку источника.
+- [ ] Core T12. Сопоставить локальные и packed поля для <<= и >>= на signed/unsigned 8/16/32/64 при int count −1, 0, 31, 32, 63, 64. Проверить расширение, маску после promotion, знак, усечение и соседние поля.
+- [ ] HB RW-24. Варьировать invocation, attempt, lease, claim, срок, отзыв и ревизию во время запросов и разбора. Подменить owner/custody, путь, source/capture/local pins, BIR, экспорт, отказ и флаги. Проверить неполный JSON, лимиты, изменение исходных массивов после проверки и точные байты в retain. При отказе retain не вызывается. Старый вход с двумя SHA отказывает, обычный Local сохраняет поведение.
+- [ ] Host/Deployment отдельно предоставляет реальный источник ожиданий и same-attempt bundle. Синтетические проверки не подтверждают custody или публикацию.

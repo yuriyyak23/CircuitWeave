@@ -113,3 +113,78 @@ git diff --check -- src/CircuitWeave.Studio.Contracts/NopReaderReadyExportBounda
 ### Промпт Turn 1 для следующего пула
 
 Возьми CWFG-C1-F00-WIRE как Core Export owner. Сверь HEAD, локальный diff, AGENTS, Ф00 и оба handoff. До изменения общей схемы запиши версию, владельцев, файлы, лимиты, точное JSON-представление byte arrays, имена полей отказа и ожидаемые pins. Сопоставь NopReaderReadyExportCodecV1 с HB и Studio Contracts по одной утверждённой версии. Подключай reader до writer. При отсутствии контракта сохрани типизированный отказ и укажи недостающий вход. Не выводи expected pins из проверяемого экспорта. Передай Turn 2 символы, SHA, команды и границы доказательств. Без WinUI, тестов, restore и сборок.
+
+## CWFG-C1-F00-WIRE · cw.nop-reader-ready/v1 · Proposed · профиль C2
+
+Редактор Codex, владелец Core Export. Срез до активации writer. Core 30a0e658f172c23c8c2017a2dd99a4161f1970b5, HybridCPU Compilers 3e2572de677516de77ac6230b6b83264ed8c806f, Studio 55ca667c7471c46ce039b0616ba4e1605466f904. Целевые исходники без локальных правок при входе. Заняты Core Behavioral/PinnedStep.cs и NopReaderReadyExportCodecV1.cs, HB CSharpCapture/NopReaderReadyExportReaderV1.cs, Studio Contracts/NopReaderReadyExportBoundaryV1.cs. Сохраняем идентификатор ещё не интегрированного v1. Прежняя локальная сериализация PascalCase не считается согласованным обменом. Не принимать альтернативные написания автоматически.
+
+Один JSON UTF-8, camelCase, глубина до 16, максимум 96 МиБ, без повторных и неизвестных свойств. Поля в порядке записи Core — schemaVersion, attemptId (непустой GUID D), ownerId, custodyId, sourcePins, canonicalBytes, canonicalSha256, canScheduleSta=false, canMaterializeHwir=false, refusalCode, refusalReason. Оба поля отказа обязательны, вместе null либо непустые строки. Никакого повышения capability. Байты в base64, SHA-256 строчными hex. От 1 байта до 16 МиБ на артефакт. Строковые идентификаторы, путь и сообщения до 4096 UTF-16 единиц, без NUL. От 1 до 3 уникальных sourcePins, каждый {path,bytes,sha256}. Относительный путь с /, без пустых, . и .. сегментов, обратной черты и двоеточия. Ordinal порядок по path. Core объединяет одинаковый путь только при совпадении байтов и SHA. Разные пути с одинаковыми байтами допустимы.
+
+Core NopReaderReadyExportCodecV1.Serialize → HB NopReaderReadyExportReaderV1.TryRead и StudioNopReaderReadyExportBoundaryV1.TryRead. Независимые ожидания — AttemptId, OwnerId, CustodyId, canonical SHA и path→SHA, предоставленные вызывающим владельцем. HB без полного набора отказывает. Studio сохраняет прежний CandidateOnly для контекста без обоих digest-входов, при частичном наборе отказывает. Reader до writer. Нет реального Host bundle, утверждённого внешнего expected context и подтверждения совместного запуска. Активация публикации, изменение authority и Integrated исключены.
+
+### CWFG-C1-F00-WIRE · cw.nop-reader-ready/v1 · ReaderReady (исходники C2)
+
+Редактор Codex, HB и Studio Contracts. Ревизии и пути из Proposed C2. До правки Core serializer оба TryRead используют один список обязательных свойств Wire/SourcePin, base64, отказ refusalReason, проверку path→bytes→SHA и false capability. HB требует SourcePathPins вместе с SourceSha256Pins, Studio проверяет SourcePathPins вместе с CanonicalSha256 при их передаче и остаётся CandidateOnly. Обоим reader нужен внешний владелец ожиданий. Проверка git diff --check по каждому reader завершилась с кодом 0. Статус ограничен наличием reader в исходниках. Совместное исполнение, публикация и подтверждение Host отсутствуют.
+
+### CWFG-C1-F00-WIRE · cw.nop-reader-ready/v1 · WriterReady в исходниках C2
+
+Редактор Codex, Core Export. Ревизии совпадают с Proposed C2. Это готовность метода экспорта кандидата в рабочем дереве. Публикация не активирована. BuildConfirmed и Integrated не присваивались. Прямой вызов TryExportNopReaderReadyV1 получает owner Compilation из ReadNopStepV1 и сериализует только результат проверенного пути. Прямой Serialize публичного DTO сам по себе не подтверждает происхождение.
+
+| Проект и файл | SHA-256 рабочего файла |
+|---|---|
+| Core Behavioral/PinnedStep.cs | FD70D58446C4A4670CF58D9F3FC7B463EC061CD7101156CBA482A59C203FCA65 |
+| Core Behavioral/StepSourceBinding.cs | F9E2CD357D84BDC567EEBF2FF6051907884046A16B78EEAB3E2BC0D3E0C0EAC2 |
+| Core Behavioral/NopReaderReadyExportCodecV1.cs, новый файл | 0F0B0764E91CEFE8B20C64536A0031C59B9341CEAC1437495F2CC85F687FBBE2 |
+| HB CSharpCapture/NopReaderReadyExportReaderV1.cs | 6EEBCA96C6B1DEDB9870FE5A7979BEEC4D9595E2FF3C43EB5F7653D778B3D22E |
+| Studio Contracts/NopReaderReadyExportBoundaryV1.cs | F9981CBED95500C0BF530AE7543339A8D51020B12369A3A1A0DAF30707D483A3 |
+
+В ходе сверки оба читателя дополнены проверкой равенства входных байтов каноническому представлению Core. Изменённый порядок полей и лишние пробелы дают NONCANONICAL в HB и F00-NONCANONICAL в Studio. Общий фрагмент исходного текста от комментария CWFG-C1-F00-WIRE до конца ValidRefusal после нормализации LF совпадает во всех трёх проектах. SHA-256 UTF-8 7ECD7B39AAB2A583165ECF6E3FC037F6FA19DC971C842A18D10E5514B90ED4CB. Этот SHA относится к коду, а не к переданному артефакту. Одни реальные байты через оба читателя не проходили. Сборка, restore, тесты, runtime и qualification не запускались.
+
+Из соответствующих корней выполнены проверки пробелов. Первые три команды дали 0. Для нового файла --no-index дал 1 из-за отличия от пустого файла, сообщений об ошибках пробелов нет. Git предупреждает о нормализации LF/CRLF.
+
+```powershell
+git diff --check -- src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedStep.cs src/CircuitWeave.Frontend.Roslyn/Behavioral/StepSourceBinding.cs
+git diff --check -- Compilers/HybridCPU_Compiler/HardwareBridge/CSharpCapture/NopReaderReadyExportReaderV1.cs
+git diff --check -- src/CircuitWeave.Studio.Contracts/NopReaderReadyExportBoundaryV1.cs
+git diff --no-index --check -- /dev/null src/CircuitWeave.Frontend.Roslyn/Behavioral/NopReaderReadyExportCodecV1.cs
+```
+
+Следующий вход C2-06 принадлежит Host/Deployment и HB. Требуются доверенные OwnerId/CustodyId, независимые pins, SHA самого экспорта и действующая аренда одной попытки. Ближайший результат — получить в retain проверенную копию bundle и отказ до retain при несовпадении. Отдельно запросить проверку C2 на байтах фактического writer по TEST_TODO.
+
+## C3-HB-01 · HostAuthorityExpectationV1 · Proposed
+
+Редактор Codex HB, владельцы Host/Deployment (ожидания и источник) и HardwareBridge (сверка и передача). HEAD HybridCPU Compilers 3e2572de677516de77ac6230b6b83264ed8c806f, Core 30a0e658f172c23c8c2017a2dd99a4161f1970b5, Studio 55ca667c7471c46ce039b0616ba4e1605466f904. Локальный C2 уже изменил читатель HB, Core и Studio. Заняты чистые при входе CSharpCapture/HostAuthorityTransportV1.cs, LocalPublicationScope.cs и LocalProjectHost.cs. Межпроектный JSON не меняется.
+
+Сначала HB проверяет отдельный HostAuthorityExpectationV1 с InvocationId, AttemptId, ClaimId, LeaseId, DeadlineUtc, CaptureSha256 и LocalSnapshotSha256 текущего LocalAdmissionContext. Владелец Host отдельно передаёт OwnerId, CustodyId, SourceSnapshotSha256, CanonicalBirSha256, ApprovedExportSha256 и неизменяемую карту путей и SHA. Это разные домены. HB не выводит ожидания из экспорта. Первый поддержанный профиль экспорта cw.nop-reader-ready/v1 C2 с максимумом 96 МиБ, BIR до 16 МиБ, 1–3 файлами и обоими флагами false. Иные профили требуют своего читателя. Проверка не наделяет NOP правом публикации.
+
+Прямой вход LocalProjectHost.RunForPublicationAsync получает независимые ожидания и комплект через отдельные callback после AdmitToStore. До retain повторно сверяет живой контекст и передаёт проверенную копию. Старый вход с двумя SHA не имеет доверенного контекста и должен отказать до retain. Обычный Local без HostAuthority сохраняет прежний режим. Нет поставщика подтверждённого Host context, утверждённых pins и факта исполнения.
+
+## C3 · FG-02/03 и C3-HB-01 v1 · результат
+
+Редактор Codex Core/HB. HEAD Core 30a0e658f172c23c8c2017a2dd99a4161f1970b5, HybridCPU Compilers 3e2572de677516de77ac6230b6b83264ed8c806f, Studio 55ca667c7471c46ce039b0616ba4e1605466f904. Предыдущий локальный C2 сохранён. C3 не меняет Studio, формат экспорта, BIR или полномочия CAS.
+
+Core · SourceReviewed. RoslynScalarEffectPreflight.AnalyzeCore при requireBehavioralCfg и BehavioralScalarExpressionLowerer обрабатывают scalar default, отдельные обновления локальных значений и предикаты с константами. LowerCompoundShift общий для линейного пути, CFG и packed state. Границы приведены в [матрице C3](../CWFunctionalGapPlan/matrix.md#c3). Следующий владелец Core Frontend должен связать независимую проверку исходников с выбором behavioral/direct и получить одинаковое решение по одной Compilation без расширения неподдерживаемого маршрута.
+
+HB · ReaderReady по коду для HostAuthorityExpectationV1. Входы и пределы из Proposed выше. LocalProjectHost.RunForPublicationAsync передаёт проверенный snapshot в retain после сверки живой аренды и ревизии до и после получения входов. Прежняя Host-перегрузка и Validate с двумя SHA дают AUTHORITY_EXPECTATIONS_REQUIRED. Host/Deployment · Blocked до независимого issuer ожиданий и фактического комплекта одной попытки. Ближайший результат — вызов с внешними pins и проверяемой связью retain с тем же AttemptId. WriterReady и Integrated не присвоены.
+
+SHA-256 рабочих файлов C3
+
+```text
+BehavioralScalarExpressionLowerer.cs D06159EB8A942E3800DE9149168BAF839F5D3B6835F77A63F74105AE25A05BD4
+PackedStateSsaBuilder.cs 606665908D43521465F9CF1F24362078251F7D4181BA008203B23F1DF6494494
+RoslynBehavioralScalarBuilder.cs 44BBFE17B8F8BF7D0C71DB10F4EE7D1C8E28B6E07E9B3C5DE7710F9819E70299
+RoslynBehavioralScalarControlFlowBuilder.cs 9546852D16C1EC203FE0F764638C4E05F9887ACC2C548D7712E94CFCB4BD052C
+RoslynScalarEffectPreflight.cs BA1C4DED0D29DB55D007CB3957DED500747364FAB5D1C743FAB0BC476C1A1EB5
+HostAuthorityTransportV1.cs 32FB4AD9C841A707BA0A629540DFE41C285E0818FEC126F89563A8F44E723B38
+LocalProjectHost.cs 6BDEDAE1A94AC862BF297E4B0F21CD6B0EE531586439F1AD0E649DD71F326FA4
+LocalPublicationScope.cs 00B6942D8816E009EFC4FB4295F98EC1F0B90EC049090A95C83B90647E662660
+```
+
+Выборочная проверка из корня HybridCPU Compilers. Проверка diff ограничена перечисленными файлами. Restore, build, тесты, runtime и qualification NotRun.
+
+```powershell
+git -C ../CircuitWeave-main diff --check -- src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs src/CircuitWeave.Frontend.Roslyn/Behavioral/PackedStateSsaBuilder.cs src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarBuilder.cs src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarControlFlowBuilder.cs src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs docs/roadmap/CWFunctionalGapPlan/README.md docs/roadmap/CWFunctionalGapPlan/matrix.md docs/roadmap/CWFunctionalGapPlan/00-capture-studio.md docs/roadmap/CWFunctionalGapPlan/01-identity-calls.md docs/roadmap/CWFunctionalGapPlan/02-control-memory.md docs/TEST_TODO.md docs/roadmap/RepairPlan/handoff-core-hb.md
+git diff --check -- Compilers/HybridCPU_Compiler/HardwareBridge/CSharpCapture/HostAuthorityTransportV1.cs Compilers/HybridCPU_Compiler/HardwareBridge/CSharpCapture/LocalProjectHost.cs Compilers/HybridCPU_Compiler/HardwareBridge/CSharpCapture/LocalPublicationScope.cs
+```
+
+Пауза по указанию пользователя. Обе команды git diff --check завершились с кодом 0. Повторный Get-FileHash подтвердил восемь SHA-256 выше. Независимая сверка Core и актуализация Ф01 прерваны, начать возобновление с них.

@@ -100,6 +100,13 @@ internal sealed class RoslynBehavioralScalarBuilder(int maxInstructions = 256, i
                                 throw new BehavioralRefusalException("Only exact-type assignments to initialized scalar locals are supported.");
                             locals[target.Local] = Lower(assignment.Value);
                             break;
+                        case IExpressionStatementOperation { Operation: ICompoundAssignmentOperation shift }
+                            when returned is null && BehavioralScalarExpressionLowerer.SupportsCompoundShift(shift):
+                            expressionLowerer.LowerLocalShift(shift);
+                            break;
+                        case IExpressionStatementOperation { Operation: IIncrementOrDecrementOperation increment } when returned is null:
+                            expressionLowerer.LowerLocalIncrement(increment);
+                            break;
                         case IReturnOperation { ReturnedValue: { } value } when returned is null:
                             returned = Lower(value);
                             break;

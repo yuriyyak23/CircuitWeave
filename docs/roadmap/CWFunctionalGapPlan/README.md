@@ -1,10 +1,14 @@
 # CWFunctionalGapPlan · текущий рабочий маршрут
 
-Цель плана — довести ограниченный путь `emu8080.Core.Cpu.Step(Memory)` через Semantic Core/BIR к проверяемому HWIR/RTL результату. Первый целевой сценарий — `STA 2010h`: opcode и два байта адреса читаются по порядку, выполняется запись `5Ah` в `2010h`, `PC` становится `0103h`, результат retirement содержит 13 T-states.
+Цель плана — расширять общее семантическое понижение чистого C# в один типизированный BIR с сохранением идентичности, порядка эффектов и числовой семантики. Переход к HWIR/RTL требует готовых читателей и контрактов. Actual8080 служит стресс-тестом и демонстрацией. Приоритет определяет покрытие конструкций языка. Контрольный сценарий `emu8080.Core.Cpu.Step(Memory)` — `STA 2010h`: opcode и два байта адреса читаются по порядку, выполняется запись `5Ah` в `2010h`, `PC` становится `0103h`, результат retirement содержит 13 T-states.
 
 ## Текущая граница доказательств
 
-Подтверждены source/build и локальные отказоустойчивые срезы Core, HardwareBridge и Studio Integration:
+**C3 · SourceReviewed.** [Матрица](matrix.md#c3) выделяет операции над скалярами, предикаты и обновления SSA. [Ф00](00-capture-studio.md#c3) описывает проверку отдельно переданных ожиданий Host. Доверенный поставщик остаётся открытым входом.
+
+**C2 · SourceReviewed.** [Профиль обмена Ф00](00-capture-studio.md#c2) связывает проверку NOP с экспортом `TryExportNopReaderReadyV1`. Читателям нужен camelCase JSON с base64 и парой полей отказа. HB дополнительно требует независимую карту путей и SHA. Старая локальная форма PascalCase с новым профилем несовместима. Сборку и обмен реальными байтами C2 не проверяли.
+
+До C2 были зафиксированы следующие локальные срезы Core, HardwareBridge и Studio Integration.
 
 - Core: `ReadNopStepV1`, `NopFetchOnlyBirV1`, `NopFetchOnlyAdmissionV1`, `TryReadAndAdmitNopFetchOnly`, `TryReadAndCreateNopReaderReadyV1`, `NopReaderReadyFacadeV1`, `NopReaderReadyExportV1` и строгий codec `cw.nop-reader-ready/v1`.
 - Core checks: одна Roslyn `Compilation`, immutable source pins, canonical/source SHA, `AttemptId`, caller-owned `OwnerId`/`CustodyId`, typed refusals. Fetch-only capability сохраняет `CanScheduleSta=false` и `CanMaterializeHwir=false`.
@@ -13,7 +17,7 @@
 - Scheduler: `PinnedStepSchedule` проверяет PC/PC+1/PC+2, opcode `0x32`, запись accumulator, порядок четырёх effects, AttemptId, image/canonical pins и resource rows для `step.next-pc`.
 - HWIR: candidate и admitted digest domains разделены; строгий validator сохраняет `HWI0110`, неподдержанный профиль даёт `HWI0111`/typed refusal.
 
-Последние локальные evidence: Frontend/CWINT06 focused runner проходит valid STA и mutation guards; Studio boundary focused vectors проходят valid, context, source/canonical pin, malformed JSON и capability refusals; HWIR smoke покрывает codec/digest/refusal/structural vectors. Эти результаты не являются runtime, Host custody, qualification или Integrated evidence.
+Исторические результаты до C2, требующие отдельной перепроверки на новом коде. Frontend/CWINT06 focused runner проходит valid STA и mutation guards; Studio boundary focused vectors проходят valid, context, source/canonical pin, malformed JSON и capability refusals; HWIR smoke покрывает codec/digest/refusal/structural vectors. Эти результаты не являются runtime, Host custody, qualification или Integrated evidence.
 
 ## Открытые блокеры
 
@@ -52,4 +56,4 @@
 
 ## Ритм реализации
 
-Каждый пул работает двумя ходами: Turn 1 — production implementation на Terra 6.1 medium; Turn 2 — аналитическая проверка, evidence и документация на Luna 6.0 low. Turn 1 не расширяет документацию без необходимости; Turn 2 сверяет diff, ревизии, владельцев, readiness и TEST_TODO. Для независимых файлов пулы запускаются параллельно, общие DTO и контракты меняются последовательно одним владельцем.
+Режим Turn 1/2 приостановлен. В одном рабочем чате сверяем реализацию, diff, ревизии, владельцев, readiness и TEST_TODO. Для независимых файлов пулы запускаются параллельно, общие DTO и контракты меняются последовательно одним владельцем.

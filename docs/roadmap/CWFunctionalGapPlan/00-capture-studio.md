@@ -1,6 +1,6 @@
 # Фаза 00 · фактические входы, контракт и Studio
 
-**Текущий статус:** Core имеет versioned export `cw.nop-reader-ready/v1`; HB имеет raw-byte reader и typed refusal; Studio Integration имеет CandidateOnly import boundary и read-only caller. F00 остаётся `Proposed/Blocked`: реальный Host custody bundle и approved external authority отсутствуют. LocalHost/CandidateOnly пакеты не являются production evidence. WinUI исключён.
+**Текущий статус C2.** [Контракт и ограничения C2](#c2) проверены по исходникам. Совместное исполнение не подтверждено. **Исходная граница Ф00.** Core имеет versioned export `cw.nop-reader-ready/v1`; HB имеет raw-byte reader и typed refusal; Studio Integration имеет CandidateOnly import boundary и read-only caller. F00 остаётся `Proposed/Blocked`: реальный Host custody bundle и approved external authority отсутствуют. LocalHost/CandidateOnly пакеты не являются production evidence. WinUI исключён.
 
 Фаза 00 описывает reader-first переходы. Writer не активируется до ReaderReady и owner/version approval. Capture, authority, lease и digest pins проверяются по конкретному AttemptId; отсутствие capability даёт typed refusal.
 ## Условия входа и выхода
@@ -162,7 +162,7 @@ StrictIndependent — отдельная ось Qualification. Кандидат 
 
 Порядок handoff для будущих writers: (1) Core публикует versioned DTO и отказ на неизвестную capability; (2) Studio Integration reader подтверждает identity, limits и refusal; (3) HB producer и Core exporter активируются под эту версию с same-attempt context; (4) UIv2 после read-side интеграции включает соответствующие controls/visualization. Смена producer schema требует нового reader acceptance, не implicit reuse.
 
-## Сверка cw.nop-reader-ready/v1 · Turn 2
+## История C1 до исправления формата · cw.nop-reader-ready/v1 · Turn 2
 
 **Ревизии и редактор.** Проверка исходников выполнена при Core HEAD 917faf5e3c1f62ad3e3ad536e1898cc04d2197a2, HybridCPU Compilers HEAD 263d395c3fdb44eeff78cc4d0113f7331197fa54 и Studio HEAD ff83945b6e04d2b06ef5e2c5cefded4e07851c3e. Редактор записи — Turn 2 (/root/oracle). HB worktree содержит локальные правки в HostAuthorityTransportV1.cs и NopReaderReadyExportReaderV1.cs; Core worktree содержит локальную правку PinnedStep.cs; Studio worktree содержит локальную правку NopReaderReadyExportBoundaryV1.cs. SHA-256 текущих файлов: HB transport 194A29579CE055F7CCAD67F9A0FEB032C1034BF83FB7C688A063EA05B350AEE6, HB reader 3C14BEA5688AC1D005050F5F98F33332C25533490DF47C0CF10F591A82EBE90F, Core codec/DTO 432AFE5C68826DA54BCFF669430694B1B33D44D321EFF5D336919858F128F422, Studio boundary C73BE25F0947ECF5FB2102D1BF751404B7D24EA2ABC678FE952DC3FD1C55A9A1.
 
@@ -177,3 +177,25 @@ StrictIndependent — отдельная ось Qualification. Кандидат 
 ## Плановые ограничения исполнения
 
 В рамках Turn 2 production-код не редактировался; сверены указанные в этом разделе текущие локальные правки Core, HB и Studio. Тесты, сборки, restore, runtime simulation и qualification не запускались, их текущий статус `NotRun`. Для будущей реализации владельцы фиксируют сценарии в `docs/TEST_TODO.md` со статусом `NotRun`. Разрешённые выборочные `dotnet build <проект> -c Release --no-restore` допустимы только после проверки SDK, references, assets, RID и flags. `CircuitWeave.Studio.WinUI` полностью исключён и не входит в чтение или транзитивный граф.
+## C2
+
+**CWFG-C1-F00-WIRE · cw.nop-reader-ready/v1.** Редактор Codex. Основание — рабочие ревизии в [журнале Core/HB](../RepairPlan/handoff-core-hb.md) и [журнале Studio](../RepairPlan/handoff-studio.md). Сверка с внешним аудитом от 29.12.2026 ограничена фактами, проверенными в исходниках. Прежняя запись C1 описывает состояние до правок.
+
+| Риск | Что изменено | Что осталось проверить |
+|---|---|---|
+| RW-23, RW-29. Разные имена и кодирование | В трёх проектах совпадают обязательные свойства JSON, byte[] передаются как base64, поля отказа refusalCode и refusalReason идут парой. Проверяются размер, глубина, повторные и неизвестные имена. После сверки полей оба reader требуют точного канонического представления байтов. | Передать один реальный экспорт Core обоим читателям без пересериализации. Не переиспользовать прежние локальные PascalCase-байты. |
+| RW-25. Потеря пути при сравнении SHA | Core сворачивает одинаковые вхождения Cpu.cs из Step и ProcessOp и сортирует пути ordinal. HB проверяет каждый путь, содержимое и независимый SHA. Разные пути с одинаковым SHA сохраняются. | Host предоставляет карту SourcePathPins и множество SourceSha256Pins той же попытки. Вход только с множеством SHA возвращает SOURCE. |
+| RW-26. Контекст Studio | При передаче CanonicalSha256 и SourcePathPins сверяются оба ожидания. При передаче одного из них возникает F00-EXPECTED-PINS. Без обоих остаётся только проверка контекста и внутренней согласованности. | Независимые входы должен предоставить владелец импорта. Любой результат остаётся CandidateOnly. |
+| RW-27. Подмена Compilation и admission | TryExportNopReaderReadyV1 использует компиляцию владельца из ReadNopStepV1. Фасад с явно переданной компиляцией требует идентичный объект. Публичный путь с готовым admission повторяет чтение и сравнивает результат. | Публичный DTO сам по себе не доказывает происхождение. SourceBytes и набор файлов трёх ролей ещё не подтверждают полное замыкание проекта. |
+
+**RW-24 до [C3](#c3).** LocalPublicationScope.ValidateHostAuthorityBundle проверяет текущую попытку. HostAuthorityTransportV1 не устанавливает доверенный источник OwnerId, CustodyId и export digest. LocalProjectHost.RunForPublicationAsync передаёт retain контекст scope, без проверенной копии bundle. Следующий владелец Host/Deployment должен связать входы с живой арендой, передать именно проверенные байты и исключить публикацию при несовпадении. Raw reader и transport остаются разными границами.
+
+Состояние C2 ограничено исходниками. Writer для публикации не включён, флаги STA/HWIR ложны, Integrated, runtime и qualification не подтверждены.
+
+## C3
+
+Редактор Codex HB · 3e2572de · C3-HB-01 / C2-06 / RW-24. ReaderReady по исходникам, Host/Deployment Blocked.
+
+После допуска в store новый LocalProjectHost.RunForPublicationAsync сначала запрашивает ожидания для LocalAdmissionContext, затем комплект той же попытки. HostAuthorityTransportV1 проверяет invocation, claim, attempt, lease, UTC deadline, capture и local snapshot. Отдельно сверяет владельца, custody, source snapshot, SHA экспорта и BIR. Строгий читатель C2 использует внешние пары путь–SHA. Экспорт с отказом либо с другими байтами BIR отклоняется. LocalPublicationScope повторно читает admission после разбора. Перед retain также сверяется ревизия с исходной до запросов. В callback передаётся проверенная копия.
+
+Прежний вход с двумя SHA возвращает AUTHORITY_EXPECTATIONS_REQUIRED. Старая Host-перегрузка выдаёт этот отказ до capture через InvalidDataException.Data["HostAuthorityRefusal"]. Обычный Local без HostAuthority и правила CAS не изменены. Владелец Host/Deployment должен предоставить независимый источник ожиданий и фактический комплект. Делегаты сами по себе не подтверждают происхождение ожиданий. SourceSnapshotSha256 сверяется с внешним pin и не выводится из экспорта. Никаких новых прав публикации, запуска или qualification.

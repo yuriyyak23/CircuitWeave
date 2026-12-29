@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using CircuitWeave.Bindings;
 using CircuitWeave.Frontend.Roslyn.Behavioral;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Operations;
 
 namespace CircuitWeave.Frontend.Roslyn;
 
@@ -66,50 +67,6 @@ public sealed record NopReaderReadyExportV1(string SchemaVersion, Guid AttemptId
     public const string CurrentSchema = "cw.nop-reader-ready/v1";
 }
 
-public static class NopReaderReadyExportCodecV1
-{
-    public static byte[] Serialize(NopReaderReadyExportV1 value)
-    {
-        ArgumentNullException.ThrowIfNull(value);
-        Validate(value);
-        return System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(value);
-    }
-
-    public static NopReaderReadyExportV1 Deserialize(ReadOnlySpan<byte> bytes)
-    {
-        NopReaderReadyExportV1 value = System.Text.Json.JsonSerializer.Deserialize<NopReaderReadyExportV1>(bytes)
-            ?? throw new InvalidDataException("ReaderReady export is empty.");
-        Validate(value);
-        if (!bytes.SequenceEqual(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(value)))
-            throw new InvalidDataException("ReaderReady export is not canonical.");
-        return value;
-    }
-
-    public static NopReaderReadyExportV1 FromFacade(NopReaderReadyFacadeV1 facade)
-    {
-        ArgumentNullException.ThrowIfNull(facade);
-        return new(NopReaderReadyExportV1.CurrentSchema, facade.AttemptId, facade.OwnerId, facade.CustodyId,
-            facade.SourcePins, facade.CanonicalBytes, facade.CanonicalSha256,
-            facade.CanScheduleSta, facade.CanMaterializeHwir);
-    }
-
-    private static void Validate(NopReaderReadyExportV1 value)
-    {
-        if (value.SchemaVersion != NopReaderReadyExportV1.CurrentSchema || value.AttemptId == Guid.Empty ||
-            string.IsNullOrWhiteSpace(value.OwnerId) || string.IsNullOrWhiteSpace(value.CustodyId) ||
-            value.SourcePins.IsDefaultOrEmpty || value.SourcePins.Any(pin => pin is null || pin.Bytes.IsDefaultOrEmpty) ||
-            value.CanonicalBytes.IsDefaultOrEmpty || value.CanScheduleSta || value.CanMaterializeHwir ||
-            value.RefusalCode is not null && value.RefusalReason is null ||
-            value.RefusalCode is null && value.RefusalReason is not null ||
-            !Matches(value.CanonicalBytes, value.CanonicalSha256) ||
-            value.SourcePins.Any(pin => !Matches(pin.Bytes, pin.Sha256)))
-            throw new InvalidDataException("ReaderReady export failed its schema, custody, capability or digest checks.");
-    }
-
-    private static bool Matches(ImmutableArray<byte> bytes, string? digest) =>
-        !bytes.IsDefaultOrEmpty && digest is { Length: 64 } &&
-        string.Equals(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes.AsSpan())), digest, StringComparison.Ordinal);
-}
 
 /// <summary>Exclusive result of a version 1 NOP reader invocation.</summary>
 public sealed class NopStepReaderResultV1
@@ -160,70 +117,82 @@ public sealed partial class BoundedRoslynHardwareFrontend
         CancellationToken token = default)
     {
         facade = null;
-        refusal = null;
         token.ThrowIfCancellationRequested();
-        if (request is null || request.AttemptId == Guid.Empty || compilation is null ||
+        if (compilation is null)
+        {
+            refusal = new("FG03-NOP-READERREADY-CALLER", "The caller compilation is required.");
+            return false;
+        }
+        if (!TryReadOwnedNopFacade(request, ownerId, custodyId, out var bound, out refusal, token) || bound is null)
+            return false;
+        if (!ReferenceEquals(compilation, bound.Compilation))
+        {
+            refusal = new("FG03-NOP-READERREADY-COMPILATION",
+                "The caller must supply the compilation used to bind the NOP sources.");
+            return false;
+        }
+        facade = bound;
+        return true;
+    }
+
+    private bool TryReadOwnedNopFacade(NopStepReaderRequestV1? request, string? ownerId, string? custodyId,
+        out NopReaderReadyFacadeV1? facade, out NopStepReaderRefusalV1? refusal, CancellationToken token)
+    {
+        facade = null;
+        token.ThrowIfCancellationRequested();
+        if (request is null || request.AttemptId == Guid.Empty ||
             string.IsNullOrWhiteSpace(ownerId) || string.IsNullOrWhiteSpace(custodyId))
         {
             refusal = new NopStepReaderRefusalV1("FG03-NOP-READERREADY-CALLER",
-                "The ReaderReady caller requires one attempt, compilation, owner and custody.");
+                "The ReaderReady caller requires one attempt, owner and custody.");
             return false;
         }
-        NopStepReaderResultV1 result = ReadNopStepV1(request, token);
-        if (!TryAdmitNopFetchOnly(result, out NopFetchOnlyAdmissionV1? admission,
-                out NopStepReaderRefusalV1? readerRefusal))
+        NopStepReaderResultV1 result = ReadNopStepV1(request, out Compilation? ownerCompilation, token);
+        if (!TryAdmitNopFetchOnly(result, out var admission, out refusal) || admission is null)
+            return false;
+        if (ownerCompilation is null)
         {
-            refusal = readerRefusal;
+            refusal = new("FG03-NOP-READERREADY-COMPILATION", "Missing NOP source compilation.");
             return false;
         }
-        return TryCreateNopReaderReadyFacadeV1(request, compilation, ownerId, custodyId,
-            admission, out facade, out refusal, token);
+
+        // The private reader only admits after checking all three files and canonical bytes.
+        token.ThrowIfCancellationRequested();
+        facade = new(request.AttemptId, ownerCompilation, ownerId, custodyId, admission,
+            [request.StepSourceFile!, request.ProcessOpSourceFile!, request.NopSourceFile!],
+            request.CanonicalBirBytes, request.CanonicalBirSha256);
+        return true;
     }
 
-    /// <summary>Builds a ReaderReady envelope from caller-owned approved inputs.</summary>
+    /// <summary>Rebind the public admission to the owning compilation before creating a facade.</summary>
     public bool TryCreateNopReaderReadyFacadeV1(NopStepReaderRequestV1? request,
         Compilation? compilation, string? ownerId, string? custodyId,
         NopFetchOnlyAdmissionV1? admission, out NopReaderReadyFacadeV1? facade,
         out NopStepReaderRefusalV1? refusal, CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         facade = null;
-        refusal = null;
-        token.ThrowIfCancellationRequested();
-        if (request is null || compilation is null || admission is null ||
-            request.AttemptId == Guid.Empty || admission.AttemptId != request.AttemptId ||
-            string.IsNullOrWhiteSpace(ownerId) || string.IsNullOrWhiteSpace(custodyId) ||
-            request.CanonicalBirBytes.IsDefaultOrEmpty ||
-            request.SourceBytes.IsDefaultOrEmpty || !Matches(request.SourceBytes, request.SourceSha256) ||
-            request.StepSourceFile is null || request.ProcessOpSourceFile is null || request.NopSourceFile is null)
+        if (admission?.Bir is null || admission.AttemptId != request?.AttemptId)
         {
-            refusal = new NopStepReaderRefusalV1("FG03-NOP-READERREADY-INPUT",
-                "ReaderReady requires one admitted attempt, compilation, owner, custody and pinned source artifacts.");
+            refusal = new("FG03-NOP-READERREADY-INPUT", "An admission for the same attempt is required.");
             return false;
         }
-        StepMemorySourceFilePin[] sourcePins = [request.StepSourceFile, request.ProcessOpSourceFile, request.NopSourceFile];
-        if (sourcePins.Any(pin => pin is null || pin.Bytes.IsDefaultOrEmpty || !Matches(pin.Bytes, pin.Sha256)))
+        if (!TryReadAndCreateNopReaderReadyV1(request, compilation, ownerId, custodyId,
+                out var verified, out refusal, token) || verified is null)
+            return false;
+
+        // ImmutableArray equality uses storage identity. Compare bytes by content, then
+        // compare the records including the operation identity and capability signature.
+        var actual = verified.Admission;
+        var normalized = admission with { Bir = admission.Bir with { CanonicalBytes = actual.Bir.CanonicalBytes } };
+        if (normalized != actual || !admission.Bir.CanonicalBytes.AsSpan().SequenceEqual(actual.Bir.CanonicalBytes.AsSpan()))
         {
-            refusal = new NopStepReaderRefusalV1("FG03-NOP-READERREADY-SOURCE",
-                "A ReaderReady source pin is absent or its bytes do not match its SHA.");
+            refusal = new("FG03-NOP-READERREADY-ADMISSION", "The admission differs from the pinned reader result.");
             return false;
         }
-        if (!string.Equals(admission.Bir.CanonicalSha256, request.CanonicalBirSha256, StringComparison.Ordinal) ||
-            !request.CanonicalBirBytes.AsSpan().SequenceEqual(admission.Bir.CanonicalBytes.AsSpan()))
-        {
-            refusal = new NopStepReaderRefusalV1("FG03-NOP-READERREADY-PIN",
-                "The admitted fetch-only canonical bytes do not match the caller pins.");
-            return false;
-        }
-        token.ThrowIfCancellationRequested();
-        facade = new NopReaderReadyFacadeV1(request.AttemptId, compilation, ownerId.Trim(), custodyId.Trim(),
-            admission, ImmutableArray.CreateRange(sourcePins),
-            request.CanonicalBirBytes, request.CanonicalBirSha256);
+        facade = verified;
         return true;
     }
-
-    private static bool Matches(ImmutableArray<byte> bytes, string? digest) =>
-        !bytes.IsDefaultOrEmpty && digest is { Length: 64 } &&
-        string.Equals(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes.AsSpan())), digest, StringComparison.Ordinal);
 
     /// <summary>Consumes a source-bound NOP reader result at the semantic stage boundary.</summary>
     public bool TryAdmitNopFetchOnly(NopStepReaderResultV1? result,
@@ -246,9 +215,14 @@ public sealed partial class BoundedRoslynHardwareFrontend
         return TryAdmitNopFetchOnly(result, out admission, out refusal);
     }
 
-    /// <summary>Invokes the version 1 NOP reader when it becomes available.</summary>
+    /// <summary>Binds the fetch-only NOP path to one pinned compilation.</summary>
     public NopStepReaderResultV1 ReadNopStepV1(NopStepReaderRequestV1? request, CancellationToken token = default)
+        => ReadNopStepV1(request, out _, token);
+
+    private NopStepReaderResultV1 ReadNopStepV1(NopStepReaderRequestV1? request,
+        out Compilation? ownerCompilation, CancellationToken token)
     {
+        ownerCompilation = null;
         token.ThrowIfCancellationRequested();
         static NopStepReaderResultV1 Refuse(string code, string reason) =>
             NopStepReaderResultV1.Unavailable(new NopStepReaderRefusalV1(code, reason));
@@ -303,6 +277,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
             if (owners.Length != 1 || owners[0].Compilation.GetDiagnostics(token).Any(d => d.Severity == DiagnosticSeverity.Error))
                 return Refuse("FG03-NOP-COMPILATION", "The NOP sources do not have one compilable owner.");
             var compilation = owners[0].Compilation;
+            ownerCompilation = compilation;
             foreach (var file in captured.Values)
             {
                 token.ThrowIfCancellationRequested();
@@ -319,21 +294,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
             var step = resolver.ResolveExactMethod(compilation, request.StepSource);
             var process = resolver.ResolveExactMethod(compilation, request.ProcessOpSource);
             var nop = resolver.ResolveExactMethod(compilation, request.NopSource);
-            if (step.DeclaringSyntaxReferences is not [var stepSite] ||
-                stepSite.GetSyntax(token) is not Microsoft.CodeAnalysis.CSharp.Syntax.MethodDeclarationSyntax stepSyntax)
-                return Refuse("FG03-NOP-STEP-EDGE", "The pinned Step method has no semantic body.");
-            var stepModel = compilation.GetSemanticModel(stepSyntax.SyntaxTree);
-            var stepCalls = stepSyntax.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax>()
-                .Select(node => stepModel.GetOperation(node, token))
-                .OfType<Microsoft.CodeAnalysis.Operations.IInvocationOperation>()
-                .Where(call => SymbolEqualityComparer.Default.Equals(call.TargetMethod, process) &&
-                    call.Instance is Microsoft.CodeAnalysis.Operations.IInstanceReferenceOperation &&
-                    call.Arguments.Length == 2 &&
-                    call.Arguments[0].Value is Microsoft.CodeAnalysis.Operations.IParameterReferenceOperation memory &&
-                    SymbolEqualityComparer.Default.Equals(memory.Parameter, step.Parameters[0]))
-                .ToArray();
-            if (stepCalls.Length != 1)
-                return Refuse("FG03-NOP-STEP-EDGE", "The pinned Step to ProcessOp edge is missing or ambiguous.");
+            StepSourceBinding.BindProcessEdge(compilation, step, process, out var stepPc, token);
             _ = ProcessOpSourceBinding.BindNopCandidate(compilation, process, nop,
                 captured.ToDictionary(pair => pair.Key, pair => pair.Value.Sha256, StringComparer.Ordinal), token);
             if (nop.DeclaringSyntaxReferences is not [var nopSite] ||
@@ -341,18 +302,35 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 nopSyntax.Body?.Statements is not [var incrementStatement, var returnStatement])
                 return Refuse("FG03-NOP-BODY", "The pinned NOP body is not the supported two-statement form.");
             var nopModel = compilation.GetSemanticModel(nopSyntax.SyntaxTree);
-            if (nopModel.GetOperation(incrementStatement, token) is not Microsoft.CodeAnalysis.Operations.IExpressionStatementOperation
-                { Operation: Microsoft.CodeAnalysis.Operations.IIncrementOrDecrementOperation { Target: Microsoft.CodeAnalysis.Operations.IPropertyReferenceOperation property } } ||
-                property.Property.Name != "ProgramCounter" ||
-                nopModel.GetOperation(returnStatement, token) is not Microsoft.CodeAnalysis.Operations.IReturnOperation
+            if (nopModel.GetOperation(incrementStatement, token) is not IExpressionStatementOperation
+                {
+                    Operation: IIncrementOrDecrementOperation
+                    {
+                        Kind: OperationKind.Increment, IsChecked: false, OperatorMethod: null,
+                        Target: IFieldReferenceOperation
+                        {
+                            Instance: IPropertyReferenceOperation { Instance: IParameterReferenceOperation cpu } registers
+                        } pc
+                    }
+                } ||
+                stepPc.Instance is not IPropertyReferenceOperation stepRegisters ||
+                !SymbolEqualityComparer.Default.Equals(cpu.Parameter, nop.Parameters[1]) ||
+                !SymbolEqualityComparer.Default.Equals(registers.Property, stepRegisters.Property) ||
+                !SymbolEqualityComparer.Default.Equals(pc.Field, stepPc.Field) ||
+                !SymbolEqualityComparer.Default.Equals(pc.Field.ContainingAssembly, compilation.Assembly) ||
+                pc.Field.DeclaringSyntaxReferences is not [var fieldSite] ||
+                !owners[0].PinnedTrees.ContainsKey(fieldSite.SyntaxTree.FilePath.Replace('\\', '/')) ||
+                nopModel.GetOperation(returnStatement, token) is not IReturnOperation
                 { ReturnedValue.ConstantValue: { HasValue: true, Value: 4 } })
-                return Refuse("FG03-NOP-BODY", "The pinned NOP body does not increment ProgramCounter and return four cycles.");
+                return Refuse("FG03-NOP-BODY", "NOP must increment the pinned Step PC on the forwarded CPU and return four cycles.");
             string stepId = step.GetDocumentationCommentId() ?? string.Empty;
             string processId = process.GetDocumentationCommentId() ?? string.Empty;
             string nopId = nop.GetDocumentationCommentId() ?? string.Empty;
             byte[] canonical = System.Text.Encoding.UTF8.GetBytes($"circuitweave.fetch-only-bir/v1\nopcode=0\nfetch=1\nwrite=0\npc_delta=1\ncycles=4\nstep={stepId}\nprocess={processId}\nnop={nopId}\nsource={request.SourceSha256.ToLowerInvariant()}\n");
             if (!request.CanonicalBirBytes.AsSpan().SequenceEqual(canonical))
                 return Refuse("FG03-NOP-BIR-PIN", "The supplied canonical fetch-only BIR does not match the pinned semantic result.");
+            if (request.InputImage[request.ProgramCounter] != 0)
+                return Refuse("FG03-NOP-OPCODE", "The pinned input image does not contain NOP at the requested program counter.");
             return NopStepReaderResultV1.FetchOnly(new NopFetchOnlyBirV1(request.AttemptId, request.ProgramCounter, 0,
                 1, 0, 1, 4, stepId, processId, nopId, ImmutableArray.CreateRange(canonical),
                 Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(canonical))));
@@ -360,7 +338,6 @@ public sealed partial class BoundedRoslynHardwareFrontend
         catch (OperationCanceledException) { throw; }
         catch (Exception exception) when (exception is RoslynHardwareResolutionException or InvalidDataException or ArgumentException or InvalidOperationException or KeyNotFoundException)
         { return Refuse("FG03-NOP-SOURCE-BINDING", "The pinned NOP source binding was refused."); }
-        return NopStepReaderResultV1.Unavailable(InspectNopStepReaderV1(request, token));
     }
 
     /// <summary>Reports the availability of the version 1 fetch-only semantic reader.</summary>

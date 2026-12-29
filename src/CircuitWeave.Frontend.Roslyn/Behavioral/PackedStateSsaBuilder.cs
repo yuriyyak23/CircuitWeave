@@ -307,6 +307,12 @@ internal static class PackedStateSsaBuilder
             if (expression.Parent is not IExpressionStatementOperation ||
                 Behavioral.RoslynBehavioralScalarBuilder.ScalarType(expression.Type) is not { } type)
                 throw new InvalidOperationException("State updates must be standalone scalar statements.");
+            if (expression is ICompoundAssignmentOperation shift &&
+                BehavioralScalarExpressionLowerer.SupportsCompoundShift(shift))
+            {
+                result = lowerer.LowerCompoundShift(shift);
+                return (Array.AsReadOnly(instructions.ToArray()), result);
+            }
             Behavioral.BehavioralOpcode opcode;
             string left, right;
             if (expression is ICompoundAssignmentOperation { OperatorMethod: null, IsChecked: false,

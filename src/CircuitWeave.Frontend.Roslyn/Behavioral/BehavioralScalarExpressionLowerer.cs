@@ -80,6 +80,15 @@ internal sealed class BehavioralScalarExpressionLowerer(
                 return captured.Value;
             case ILiteralOperation literal when literal.ConstantValue.HasValue:
                 return emit(BehavioralOpcode.Constant, [], type, literal, ConstantBits(literal.ConstantValue.Value!, type), null, null);
+            case IDefaultValueOperation defaultValue:
+                return emit(BehavioralOpcode.Constant, [], type, defaultValue, BigInteger.Zero, null, null);
+            case IConversionOperation defaultConversion when
+                defaultConversion.Operand is IDefaultValueOperation &&
+                !defaultConversion.IsChecked && defaultConversion.OperatorMethod is null && defaultConversion.Conversion.Exists &&
+                !defaultConversion.Conversion.IsUserDefined &&
+                (defaultConversion.Operand.Type is null ||
+                 RoslynBehavioralScalarBuilder.ScalarType(defaultConversion.Operand.Type) is not null):
+                return emit(BehavioralOpcode.Constant, [], type, defaultConversion, BigInteger.Zero, null, null);
             case IConversionOperation conversion when conversion.Conversion.IsIdentity &&
                 SymbolEqualityComparer.Default.Equals(conversion.Operand.Type, conversion.Type):
                 return emit(BehavioralOpcode.Copy, [Lower(conversion.Operand)], type, conversion, null, null, null);
@@ -92,6 +101,10 @@ internal sealed class BehavioralScalarExpressionLowerer(
             {
                 return emit(BehavioralOpcode.Convert, [Lower(conversion.Operand)], type, conversion, null, null, kind);
             }
+            case IIsPatternOperation match when SupportsScalarPattern(match):
+                // Evaluate the selector once, even when several leaves compare it.
+                return LowerPattern(match.Pattern, Lower(match.Value),
+                    RoslynBehavioralScalarBuilder.ScalarType(match.Value.Type)!, type);
             case IConditionalOperation conditional when conditional.IsRef is false && ConditionalArmsMatch(conditional):
             {
                 BehavioralScalarType? conditionType = RoslynBehavioralScalarBuilder.ScalarType(conditional.Condition.Type);
@@ -135,6 +148,133 @@ internal sealed class BehavioralScalarExpressionLowerer(
             default:
                 throw new BehavioralExpressionRefusalException($"Unsupported operation kind {operation.Kind}.");
         }
+    }
+
+    internal static bool SupportsScalarPattern(IIsPatternOperation match)
+    {
+        var input = match.Value.Type;
+        if (match.Type?.SpecialType != SpecialType.System_Boolean ||
+            RoslynBehavioralScalarBuilder.ScalarType(input) is not { } scalar)
+            return false;
+
+        bool ExactConstant(IOperation value) => value.ConstantValue is { HasValue: true, Value: not null } &&
+            SymbolEqualityComparer.Default.Equals(value.Type, input);
+
+        bool Supported(IPatternOperation pattern, int depth)
+        {
+            if (depth > 16 || !SymbolEqualityComparer.Default.Equals(pattern.InputType, input))
+                return false;
+            return pattern switch
+            {
+                IConstantPatternOperation constant => ExactConstant(constant.Value),
+                IRelationalPatternOperation relation => !scalar.IsBoolean && ExactConstant(relation.Value) &&
+                    relation.OperatorKind is BinaryOperatorKind.LessThan or BinaryOperatorKind.LessThanOrEqual
+                        or BinaryOperatorKind.GreaterThan or BinaryOperatorKind.GreaterThanOrEqual,
+                INegatedPatternOperation negated => Supported(negated.Pattern, depth + 1),
+                IBinaryPatternOperation binary when binary.OperatorKind is BinaryOperatorKind.And or BinaryOperatorKind.Or =>
+                    Supported(binary.LeftPattern, depth + 1) && Supported(binary.RightPattern, depth + 1),
+                _ => false
+            };
+        }
+        return Supported(match.Pattern, 1);
+    }
+
+    private string LowerPattern(IPatternOperation pattern, string selector,
+        BehavioralScalarType input, BehavioralScalarType boolean)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (pattern is INegatedPatternOperation negated)
+            return emit(BehavioralOpcode.LogicalNot, [LowerPattern(negated.Pattern, selector, input, boolean)],
+                boolean, pattern, null, null, null);
+        if (pattern is IBinaryPatternOperation binary)
+        {
+            // Both subtrees are total, constant-only predicates. No calls, bindings or extra reads.
+            string left = LowerPattern(binary.LeftPattern, selector, input, boolean);
+            string right = LowerPattern(binary.RightPattern, selector, input, boolean);
+            return emit(binary.OperatorKind == BinaryOperatorKind.And ? BehavioralOpcode.BitwiseAnd : BehavioralOpcode.BitwiseOr,
+                [left, right], boolean, pattern, null, null, null);
+        }
+        var opcode = BehavioralOpcode.Equal;
+        IOperation value;
+        if (pattern is IConstantPatternOperation constant) value = constant.Value;
+        else if (pattern is IRelationalPatternOperation relation &&
+            BehavioralScalarOperationRules.TryGetBinaryOpcode(relation.OperatorKind, out opcode))
+            value = relation.Value;
+        else throw new BehavioralExpressionRefusalException("Unsupported scalar pattern.");
+        if (!BehavioralScalarOperationRules.HasValidSignature(opcode, [input, input], boolean))
+            throw new BehavioralExpressionRefusalException("Invalid scalar pattern comparison.");
+        var bound = emit(BehavioralOpcode.Constant, [], input, value,
+            ConstantBits(value.ConstantValue.Value!, input), null, null);
+        return emit(opcode, [selector, bound], boolean, pattern, null, null, null);
+    }
+
+    internal static bool SupportsCompoundShift(ICompoundAssignmentOperation shift)
+    {
+        if (shift.OperatorKind is not (BinaryOperatorKind.LeftShift or BinaryOperatorKind.RightShift) ||
+            shift.OperatorMethod is not null || shift.IsChecked || shift.IsLifted ||
+            shift.Value.Type?.SpecialType != SpecialType.System_Int32 ||
+            !SymbolEqualityComparer.Default.Equals(shift.Target.Type, shift.Type) ||
+            RoslynBehavioralScalarBuilder.ScalarType(shift.Type) is not { IsBoolean: false } type)
+            return false;
+        return type.Width is 8 or 16
+            ? shift.InConversion.IsNumeric && shift.OutConversion.IsNumeric
+            : type.Width is 32 or 64 && shift.InConversion.IsIdentity && shift.OutConversion.IsIdentity;
+    }
+
+    // Both local SSA and packed state resolve their own target and commit the returned value.
+    // The shift itself uses the promoted left width, including its C# shift-count mask.
+    internal string LowerCompoundShift(ICompoundAssignmentOperation shift)
+    {
+        if (!SupportsCompoundShift(shift) ||
+            !BehavioralScalarOperationRules.TryGetBinaryOpcode(shift.OperatorKind, out var opcode))
+            throw new BehavioralExpressionRefusalException("Unsupported compound shift or conversion.");
+        var target = RoslynBehavioralScalarBuilder.ScalarType(shift.Type)!;
+        var count = RoslynBehavioralScalarBuilder.ScalarType(shift.Value.Type)!;
+        var promoted = target.Width < 32 ? count : target;
+        if (!BehavioralScalarOperationRules.HasValidSignature(opcode, [promoted, count], promoted))
+            throw new BehavioralExpressionRefusalException("Compound shift has no defined scalar signature.");
+        string left = Lower(shift.Target);
+        if (target != promoted)
+            left = emit(BehavioralOpcode.Convert, [left], promoted, shift.Target, null, null,
+                target.IsSigned ? BehavioralConversionKind.SignExtend : BehavioralConversionKind.ZeroExtend);
+        string shifted = emit(opcode, [left, Lower(shift.Value)], promoted, shift, null, null, null);
+        return target == promoted ? shifted :
+            emit(BehavioralOpcode.Convert, [shifted], target, shift, null, null, BehavioralConversionKind.Truncate);
+    }
+
+    internal void LowerLocalShift(ICompoundAssignmentOperation shift)
+    {
+        if (shift.Target is not ILocalReferenceOperation { Local: { RefKind: RefKind.None, IsConst: false } } local ||
+            !locals.ContainsKey(local.Local))
+            throw new BehavioralExpressionRefusalException("Compound shift requires an initialized by-value local.");
+        locals[local.Local] = LowerCompoundShift(shift);
+    }
+
+    internal void LowerLocalIncrement(IIncrementOrDecrementOperation increment)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (increment.OperatorMethod is not null || increment.IsChecked || increment.IsLifted ||
+            increment.Kind is not (OperationKind.Increment or OperationKind.Decrement) ||
+            increment.Target is not ILocalReferenceOperation target ||
+            target.Local.RefKind != RefKind.None || target.Local.IsConst ||
+            increment.Type is null || target.Type is null ||
+            !SymbolEqualityComparer.Default.Equals(increment.Type, target.Type) ||
+            !SymbolEqualityComparer.Default.Equals(target.Local.Type, target.Type) ||
+            RoslynBehavioralScalarBuilder.ScalarType(target.Type) is not { IsBoolean: false } type ||
+            !locals.TryGetValue(target.Local, out string? current))
+            throw new BehavioralExpressionRefusalException(
+                "Increment or decrement requires an initialized by-value integer local and a built-in unchecked operator.");
+
+        BehavioralOpcode opcode = increment.Kind == OperationKind.Increment
+            ? BehavioralOpcode.Add : BehavioralOpcode.Subtract;
+        if (!BehavioralScalarOperationRules.HasValidSignature(opcode, [type, type], type))
+            throw new BehavioralExpressionRefusalException(
+                "Increment or decrement has no defined wrapping scalar operation.");
+        string one = emit(BehavioralOpcode.Constant, [], type, increment,
+            BigInteger.One, null, null);
+        string updated = emit(opcode, [current, one], type, increment,
+            null, null, null);
+        locals[target.Local] = updated;
     }
 
     private string LowerConstantLookup(IArrayElementReferenceOperation read, BehavioralScalarType type)

@@ -916,9 +916,10 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                     }
                 }
 
-                string Lower(IOperation operation) => new BehavioralScalarExpressionLowerer(EmitOperation,
+                var lowerer = new BehavioralScalarExpressionLowerer(EmitOperation,
                     current, parameterValues, cancellationToken,
-                    currentCaptures, ownedExpressions, chargeExpansion: ChargeExpansion, emitRom: EmitRom).Lower(operation);
+                    currentCaptures, ownedExpressions, chargeExpansion: ChargeExpansion, emitRom: EmitRom);
+                string Lower(IOperation operation) => lowerer.Lower(operation);
                 foreach (IOperation operation in block.Operations)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
@@ -955,6 +956,17 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                         }
                         continue;
                     }
+                    IIncrementOrDecrementOperation? increment = operation switch
+                    {
+                        IExpressionStatementOperation { Operation: IIncrementOrDecrementOperation value } => value,
+                        IIncrementOrDecrementOperation value => value,
+                        _ => null
+                    };
+                    if (increment is not null)
+                    {
+                        lowerer.LowerLocalIncrement(increment);
+                        continue;
+                    }
                     ICompoundAssignmentOperation? compoundAssignment = operation switch
                     {
                         IExpressionStatementOperation { Operation: ICompoundAssignmentOperation value } => value,
@@ -963,6 +975,11 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                     };
                     if (compoundAssignment is not null)
                     {
+                        if (BehavioralScalarExpressionLowerer.SupportsCompoundShift(compoundAssignment))
+                        {
+                            lowerer.LowerLocalShift(compoundAssignment);
+                            continue;
+                        }
                         bool isArithmetic = compoundAssignment.OperatorKind is BinaryOperatorKind.Add or BinaryOperatorKind.Subtract;
                         bool isMultiply = compoundAssignment.OperatorKind == BinaryOperatorKind.Multiply;
                         bool isBitwise = compoundAssignment.OperatorKind is BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr;
