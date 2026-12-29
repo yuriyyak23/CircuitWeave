@@ -237,6 +237,10 @@ internal static class TransactionBoundaryProjector
                     case IInvocationOperation call when receivers.IsUpdate(call):
                         _ = composer.Call(call, Lower, composer.RootStorage);
                         break;
+                    case ICompoundAssignmentOperation division
+                        when BehavioralScalarExpressionLowerer.SupportsUnsignedPowerOfTwoCompoundDivision(division):
+                        lowerer!.LowerLocalUnsignedPowerOfTwoCompoundDivision(division);
+                        break;
                     case ICompoundAssignmentOperation { Target: ILocalReferenceOperation accumulator } update
                         when LocalUpdate(update) is { } opcode:
                     {

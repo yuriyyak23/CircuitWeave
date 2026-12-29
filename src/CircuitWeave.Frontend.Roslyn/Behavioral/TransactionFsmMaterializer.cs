@@ -293,6 +293,8 @@ internal static partial class TransactionFsmMaterializer
             }
             static InvalidDataException BadPort() => new("RAM port steering differs from the ordered schedule.");
             string Wire(RamScheduledMemoryAccess row, string name) => frames[body.Blocks[row.Phase - 1].Id][name].Wire;
+            ulong Cells(RamScheduledMemoryAccess row) =>
+                orders[body.Blocks[row.Phase - 1].Id].PossibleCells(row.Address);
             string Sample(RamScheduledMemoryAccess row) => Pc(Launch(row.Phase) + row.Cycle);
             ILookup<int, RamScheduledMemoryAccess> incoming = portsPlan.Dependencies.Where(d => !d.AcrossIteration && d.Hazard == RamMemoryHazard.Raw)
                 .ToLookup(d => d.To, d => portsPlan.Accesses[d.From]);
@@ -303,21 +305,30 @@ internal static partial class TransactionFsmMaterializer
                 (RamScheduledMemoryAccess row, int i)[] reads = group.Where(x => x.row.OutputVersion is null).ToArray();
                 if (reads.Length != 0)
                 {
+                    // A shared read bus must cover the union across all phases and
+                    // iterations, even when forwarding can be excluded in one phase.
+                    ulong readable = 0;
                     string address = addresses[0];
                     foreach ((RamScheduledMemoryAccess? read, int _) in reads)
                     {
+                        readable |= Cells(read);
                         string active = Sample(read);
                         if (read.Guard is { } predicate) active = Logic("and", active, Wire(read, predicate));
                         address = Select(active, Wire(read, read.Address), address, int32);
                     }
                     string bus = bank.Registers[0];
                     for (int i = 1; i < bank.Registers.Length; i++)
-                        bus = Select(Logic("eq", address, addresses[i]), bank.Registers[i], bus, octet);
+                        if ((readable & (1UL << i)) != 0)
+                            bus = Select(Logic("eq", address, addresses[i]), bank.Registers[i], bus, octet);
                     foreach ((RamScheduledMemoryAccess? read, int index) in reads)
                     {
                         string value = bus;
                         foreach (RamScheduledMemoryAccess? prior in incoming[index].Where(w => w.Phase == read.Phase))
                         {
+                            // Use the same proof as the port calendar. A disjoint
+                            // write's operands need not be ready when this read issues.
+                            if (!orders[body.Blocks[read.Phase - 1].Id].MayOverlap(prior.Address, read.Address))
+                                continue;
                             string hit = Logic("eq", address, Wire(prior, prior.Address));
                             if (prior.Guard is { } guard) hit = Logic("and", hit, Wire(prior, guard));
                             value = Select(hit, Wire(prior, prior.Data), value, octet);
@@ -343,15 +354,18 @@ internal static partial class TransactionFsmMaterializer
                     .GroupBy(w => w.Lane).OrderBy(g => g.Key))
                 {
                     string address = addresses[0], data = bank.Registers[0], active = zero;
+                    ulong writable = 0;
                     foreach (RamScheduledMemoryAccess? write in lane)
                     {
+                        writable |= Cells(write);
                         string pc = Pc(write.Phase);
                         address = Select(pc, Wire(write, write.Address), address, int32);
                         data = Select(pc, Wire(write, write.Data), data, octet);
                         active = Select(pc, write.Guard is { } guard ? Wire(write, guard) : one, active, bit);
                     }
                     for (int i = 0; i < next.Length; i++)
-                        next[i] = Select(Logic("and", Logic("eq", address, addresses[i]), active), data, next[i], octet);
+                        if ((writable & (1UL << i)) != 0)
+                            next[i] = Select(Logic("and", Logic("eq", address, addresses[i]), active), data, next[i], octet);
                 }
                 if (check is null) next.CopyTo(bank.Next, 0);
                 else if (!next.SequenceEqual(bank.Next)) throw BadPort();

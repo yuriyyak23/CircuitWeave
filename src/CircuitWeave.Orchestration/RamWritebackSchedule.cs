@@ -391,11 +391,14 @@ internal static class RamWritebackSchedule
 
         Dictionary<int, RamControlPhase> phaseByNumber = loop.Phases.ToDictionary(p => p.Phase);
         int accessCount = 0;
+        HashSet<string> backingIds = new(StringComparer.Ordinal);
+        HashSet<(int Phase, int Order)> accessIds = new();
         for (int i = 0; i < banks.Length; i++)
         {
             RamBankLayout? bank = banks[i];
             if (bank is null || bank.Ordinal != i || bank.Target != loop.Banks[i].Target ||
-                string.IsNullOrWhiteSpace(bank.BackingRegion) || bank.Accesses.IsDefault)
+                string.IsNullOrWhiteSpace(bank.BackingRegion) || !backingIds.Add(bank.BackingRegion) ||
+                bank.Offset != 0 || !RamAllocationPlan.SupportsBankDepth(bank.Elements) || bank.Accesses.IsDefault)
                 throw new InvalidDataException("Invalid writeback bank layout.");
             accessCount = checked(accessCount + bank.Accesses.Length);
             if (accessCount > 512 || bank.Accesses.Any(a => a is null) ||
@@ -407,6 +410,7 @@ internal static class RamWritebackSchedule
             {
                 token.ThrowIfCancellationRequested();
                 if (access is null || !phaseByNumber.ContainsKey(access.Phase) || access.Order < 0 ||
+                    !accessIds.Add((access.Phase, access.Order)) ||
                     access.IsWrite && access.Phase != plan.LatchPhase ||
                     foldHeader && access.Phase == plan.HeaderPhase)
                     throw new InvalidDataException("Invalid writeback access.");
@@ -630,14 +634,16 @@ internal static class RamWritebackSchedule
                 HashSet<(int Phase, int Order)> seen = new HashSet<(int Phase, int Order)>();
                 HashSet<string> usedSharedResults = new HashSet<string>(StringComparer.Ordinal);
                 Dictionary<(int Phase, string Value), int> phaseResults = new Dictionary<(int Phase, string Value), int>();
+                Dictionary<(int Phase, int Bank), int> lastWrites = new();
+                Dictionary<(int Phase, int Bank), List<int>> pendingReads = new();
+                HashSet<(int Phase, string Value)> carriedInputs = new();
                 HashSet<string> headerInputs = new HashSet<string>(StringComparer.Ordinal);
-                if (periodic.Any(operation => !operation.ScalarOperands.IsDefault))
-                    foreach (RamPhaseOperation? operation in periodic)
-                    {
-                        token.ThrowIfCancellationRequested();
-                        if (operation.ResultId is { } result && !phaseResults.TryAdd((operation.Phase, result), operation.Order))
-                            throw new InvalidDataException("Full BIR writeback redefines a phase value.");
-                    }
+                foreach (RamPhaseOperation operation in periodic)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (operation.ResultId is { } result && !phaseResults.TryAdd((operation.Phase, result), operation.Order))
+                        throw new InvalidDataException("Full BIR writeback redefines a phase value.");
+                }
                 foreach (RamPhaseOperation? operation in periodic)
                 {
                     token.ThrowIfCancellationRequested();
@@ -659,8 +665,8 @@ internal static class RamWritebackSchedule
                                 throw new InvalidDataException("Full BIR writeback has an invalid scalar operand.");
                             if (phaseResults.TryGetValue((phase, operand), out int producerOrder))
                                 inputs.Add(producerOrder);
-                            else if (phase == plan.HeaderPhase)
-                                headerInputs.Add(operand);
+                            else
+                                carriedInputs.Add((phase, operand));
                         }
                         if (!inputs.SequenceEqual(operation.InputOrders))
                             throw new InvalidDataException("Full BIR writeback scalar operands differ from the phase dependencies.");
@@ -696,6 +702,36 @@ internal static class RamWritebackSchedule
                             operation.IsWrite != access.Access.IsWrite ||
                             operation.ResultId != (operation.IsWrite ? null : access.Access.DataValue))
                             throw new InvalidDataException("Full BIR writeback differs from the checked memory effects.");
+                        // Reconstruct the ordered bank hazards instead of trusting
+                        // the producer's list of edges. Extra inputs (e.g. hold) remain legal.
+                        var key = (phase, bank);
+                        if (!pendingReads.TryGetValue(key, out var reads))
+                            pendingReads.Add(key, reads = []);
+                        if (lastWrites.TryGetValue(key, out int priorWrite) && !operation.InputOrders.Contains(priorWrite) ||
+                            operation.IsWrite && reads.Any(read => !operation.InputOrders.Contains(read)))
+                            throw new InvalidDataException($"Missing ordered RAM dependency in bank {bank}, phase {phase}.");
+                        if (operation.IsWrite)
+                        {
+                            reads.Clear();
+                            lastWrites[key] = operation.Order;
+                        }
+                        else reads.Add(operation.Order);
+
+                        void RequireOperand(string value)
+                        {
+                            if (string.IsNullOrWhiteSpace(value))
+                                throw new InvalidDataException("Missing writeback memory operand.");
+                            if (phaseResults.TryGetValue((phase, value), out int definition))
+                            {
+                                if (!operation.InputOrders.Contains(definition))
+                                    throw new InvalidDataException("Memory operand lacks its phase producer.");
+                            }
+                            else
+                                carriedInputs.Add((phase, value));
+                        }
+                        RequireOperand(access.Access.IndexValue);
+                        if (access.Access.GuardValueId is { } guard) RequireOperand(guard);
+                        if (operation.IsWrite) RequireOperand(access.Access.DataValue);
                         // Each individual access depends on its forwarded bank image. The
                         // image resource represents a whole bank, separate from read results.
                         string image = FormattableString.Invariant($"read:{bank}:{phase}");
@@ -745,6 +781,14 @@ internal static class RamWritebackSchedule
                         producer = BirId(transfer.ProducerPhase, order);
                         latency = 0;
                     }
+                    else
+                    {
+                        // A forwarded block argument must itself be bound on the
+                        // preceding edge. A local definition needs its exact order.
+                        if (phaseResults.ContainsKey((transfer.ProducerPhase, transfer.IncomingValueId)))
+                            throw new InvalidDataException("A periodic SSA transfer omits its producer order.");
+                        carriedInputs.Add((transfer.ProducerPhase, transfer.IncomingValueId));
+                    }
                     // The phase control edge supplies the one-edge register timing.
                     // Retain a value edge for the exact producer and carried distance.
                     ScheduleDependence valueEdge = new ScheduleDependence(producer, PhaseId(transfer.ConsumerPhase), latency,
@@ -786,14 +830,25 @@ internal static class RamWritebackSchedule
                         producer = BirId(branch.Phase, order);
                         latency = 0;
                     }
-                    else if (phaseResults.Count != 0)
-                        headerInputs.Add(branch.ConditionValueId);
+                    else
+                        carriedInputs.Add((branch.Phase, branch.ConditionValueId));
                     ScheduleDependence branchEdge = new ScheduleDependence(producer, PhaseId(next.Phase), latency,
                         next.Distance, ScheduleDependenceKind.Value);
                     if (valueEdges.Add(branchEdge)) edges.Add(branchEdge);
                 }
                 if (periodicBranches != 1)
                     throw new InvalidDataException("Full BIR writeback requires exactly one periodic conditional branch.");
+                // An address, predicate or stored value entering via a phi must
+                // have a transfer on the periodic path, including the loop backedge.
+                var priorPhase = nextPhases.ToDictionary(pair => pair.Value.Phase, pair => pair.Key);
+                foreach (var input in carriedInputs)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (phaseResults.ContainsKey(input) ||
+                        !transferIds.Contains((priorPhase[input.Phase], input.Phase, input.Value)))
+                        throw new InvalidDataException("Missing or ambiguous periodic SSA transfer for a writeback operand.");
+                    if (input.Phase == plan.HeaderPhase) headerInputs.Add(input.Value);
+                }
                 if (headerInputs.Count != 0)
                 {
                     int preheaderPhase = loop.Phases.Single(phase => phase.Block == loop.Preheader).Phase;
@@ -803,6 +858,49 @@ internal static class RamWritebackSchedule
                         if (!transferIds.Contains((preheaderPhase, plan.HeaderPhase, input)) ||
                             !transferIds.Contains((plan.LatchPhase, plan.HeaderPhase, input)))
                             throw new InvalidDataException("Full BIR writeback header operand lacks a preheader or latch transfer.");
+                    }
+                }
+                if (!foldHeader && loop.MaximumIterations > 1)
+                {
+                    int stride = loop.Induction?.Stride ?? 1;
+                    var addresses = new RamInductionAddress(loop, phaseOperations, phaseTransfers, token);
+                    var preciseEdges = new HashSet<ScheduleDependence>();
+                    foreach (RamBankLayout bank in banks)
+                    {
+                        var known = new List<(RamBankAccess Access, long Offset)>();
+                        foreach (RamBankAccess access in bank.Accesses)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            if (nextPhases.ContainsKey(access.Phase) &&
+                                addresses.TryGetOffset(access, bank.Elements, out long offset))
+                                known.Add((access, offset));
+                        }
+
+                        foreach (var from in known)
+                        foreach (var to in known)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            if (!from.Access.IsWrite && !to.Access.IsWrite) continue;
+
+                            // Compare the producer at t with the consumer at
+                            // t + distance. Start and stride*t cancel.
+                            long delta = from.Offset - to.Offset;
+                            if (delta % stride != 0) continue;
+                            long distance = delta / stride;
+                            if (distance <= 0 || distance >= loop.MaximumIterations) continue;
+
+                            // RAW observes the forwarded pending image. WAW orders
+                            // the live commit before the later write. WAR orders
+                            // the earlier read before the later write intent.
+                            string producer = !from.Access.IsWrite ? BirId(from.Access.Phase, from.Access.Order) :
+                                to.Access.IsWrite ? FormattableString.Invariant($"commit:{bank.Ordinal}") :
+                                FormattableString.Invariant($"capture:{bank.Ordinal}");
+                            var edge = new ScheduleDependence(producer, BirId(to.Access.Phase, to.Access.Order), 1,
+                                (int)distance, ScheduleDependenceKind.EffectOrder);
+                            if (preciseEdges.Add(edge)) edges.Add(edge);
+                            if (edges.Count > 16384)
+                                throw ProfileLimit("Full BIR writeback exceeds the periodic dependence bound.");
+                        }
                     }
                 }
                 string fullSchema = allocation.Units.IsEmpty

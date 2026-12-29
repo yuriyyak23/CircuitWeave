@@ -50,7 +50,8 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
         if (StepTarget(op) is not { } target || !SymbolEqualityComparer.Default.Equals(target.Local, induction) ||
             induction.Type.SpecialType != SpecialType.System_Int32) return 0;
         static int Step(IOperation value) => value is { Type.SpecialType: SpecialType.System_Int32,
-            ConstantValue: { HasValue: true, Value: int n } } && n is > 0 and <= RamLoopBound.IterationLimit ? n : 0;
+            ConstantValue: { HasValue: true, Value: int n } } && n != 0 &&
+            Math.Abs((long)n) <= RamLoopBound.IterationLimit ? n : 0;
         return op switch
         {
             IIncrementOrDecrementOperation { Kind: OperationKind.Increment, OperatorMethod: null } => 1,

@@ -1969,6 +1969,17 @@ internal sealed class BoundedScalarOperationLowerer
                 return localValue;
             case IParenthesizedOperation parenthesis:
                 return Value(parenthesis.Operand, values, owner);
+            case IBinaryOperation division when
+                RoslynScalarOperationFacts.TryUnsignedPowerOfTwoDivisor(division, out int exponent):
+            {
+                HwBitVectorType bits = BoundedRoslynHardwareFrontend.ScalarType(division.Type);
+                string dividend = Value(division.LeftOperand, values, owner);
+                bool quotient = division.OperatorKind == BinaryOperatorKind.Divide;
+                string rhs = Constant(quotient ? (ulong)exponent : (1UL << exponent) - 1,
+                    bits, owner, division.RightOperand);
+                string opcode = quotient ? (bits.Width == 32 ? "lshr32_mask5" : "lshr64_mask6") : "and";
+                return Emit(opcode, [dividend, rhs], bits, owner, division);
+            }
             case IBinaryOperation binary when binary.OperatorKind == BinaryOperatorKind.Divide &&
                 (_guardedWordDivisions.Contains(binary) || _guardedSignedInt32Divisions.Contains(binary)) &&
                 !binary.IsChecked && !binary.IsLifted &&

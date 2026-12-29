@@ -602,6 +602,8 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
             // Source projections and substituted helpers retain the original pattern tree.
             if (retainSwitchTree && op is ISwitchExpressionOperation selection &&
                 BehavioralScalarExpressionLowerer.SupportsScalarSwitch(selection)) continue;
+            if (op is IBinaryOperation division &&
+                RoslynScalarOperationFacts.TryUnsignedPowerOfTwoDivisor(division, out _)) continue;
             if (op is ILoopOperation or ITupleOperation or IFieldReferenceOperation
                 or ISwitchExpressionOperation or IVariableDeclaratorOperation { Symbol.IsConst: true }
                 or IBinaryOperation { OperatorKind: BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder

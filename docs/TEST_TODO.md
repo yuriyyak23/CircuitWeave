@@ -598,7 +598,7 @@ Planner и lowerer исходники проверены статически, �
 
 ## Owner intake refresh · current Core HEAD `73de4af608c9ea47f264d3a3fe93424d474b9fdd` · separate NotRun pools
 
-Editor: Core queue inventory. Existing C3–C6 and FG-02/03/04/05/06/F00 entries above remain the source of detailed requested vectors. This refresh records their source pins and owner inputs without duplicating those entries. Worktree had pre-existing documentation and production edits at intake; no test/build/restore was run. Hashes below describe the working-tree snapshot at refresh time, including local production edits; concurrent edits may change them. The RepairPlan test owner has now rechecked this pool read-only at the same HEAD and confirmed the listed vectors, exact runner gaps and external inputs are still missing. Existing local commands remain bounded as described below; this owner recheck is inventory only, not approval or test evidence. A separate request for owner routing/answers is pending in the active Core Functional GAP coordinating thread.
+Editor: Core queue inventory. Existing C3–C6 and FG-02/03/04/05/06/F00 entries above remain the source of detailed requested vectors. This refresh records their source pins and owner inputs without duplicating those entries. Worktree had pre-existing documentation and production edits at intake; no test/build/restore was run. Hashes below describe the working-tree snapshot at refresh time, including local production edits; concurrent edits may change them. The RepairPlan test owner has now rechecked this pool read-only at the same HEAD and confirmed the listed vectors, exact runner gaps and external inputs are still missing. Existing local commands remain bounded as described below; this owner recheck is inventory only, not approval or test evidence. A separate request was sent to the active Core Functional GAP coordinating thread, but that thread ended with a usage-limit system error before returning an owner answer; owner routing/approval remains unanswered.
 
 ### Pool C3–C6 · Core Frontend/Behavioral and Capture · NotRun
 
@@ -1639,3 +1639,79 @@ C90/C91 source-review follow-up. Core/FU подтвердил единый metad
 - [ ] Проверить expected maps/bytes are snapshotted before comparison.
 - [ ] Проверить concurrent/post-call mutation cannot produce a mixed path/SHA/bytes join.
 - [ ] Use Host-owned immutable expected context after approved handoff. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C158 · FG-02/03/04/05/06/10 · Synthetic/NotRun
+
+Редактор Codex Core. Владелец проверок — Core QA. Входы Synthetic для Core `b5fe14619115beb2c9c5296d08be0815acf84370` с [локальными изменениями C158](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c158--fg-020304050610). Все проверки NotRun.
+
+- [ ] Сравнить C#, BIR, прямой HWIR и RTL для `uint` и `ulong` с делителями 2, 2^31 и 2^63 в пределах типа. Проверить ноль и максимум делимого, checked/unchecked, вложенный вызов в одной Compilation и однократное вычисление делимого.
+- [ ] Проверить отказ вне профиля для знакового деления на 2, нуля, переменного делителя без защиты, nullable и перегрузки. Сохранить отдельные правила для `/1`, `%±1` и checked-преобразований.
+- [ ] Проверить чистые сравнения в `&&` и `||`, отказ для побочных эффектов и границы индекса `(int)((~x) % 16u)` при глубине 15 и 16. Для `ulong` исключить вывод диапазона из младших 32 бит.
+- [ ] Подать один BIR в оба варианта `BuildProblem` с параметрами `.shift` и `.logic_and`. Проверить конфликт ресурсов, отсутствие выбранной строки, пустой невыбранный шаблон, неполные параметры и границы occupancy/II 0, 1, 32, 33.
+
+## C159 · FG-02/04/06/10 · Synthetic/NotRun
+
+Редактор Codex Core. Владелец проверок — Core QA. [Исходники C159](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c159--fg-02040610) на Core `b5fe14619115beb2c9c5296d08be0815acf84370` с локальными правками C158/C159. Все сценарии Synthetic/NotRun.
+
+- [ ] Сверить обязательные и возможные единичные биты после AND, OR, XOR, логического сдвига, reinterpret, select и phi. Проверить восходящий и нисходящий счётчики, последний достижимый адрес и отказ для недоказанного индекса на выходе.
+- [ ] Запись в A[0…7] зависит от чтения B. Последующее чтение A[8…15] не должно ждать эту запись. Для A[7] сохранить ожидание и передачу данных. Смешать несколько записей с разными условиями и проверить приоритет последней активной. Не снимать ограничения портов, WAR, WAW и межитерационные зависимости.
+- [ ] Сравнить календарь, восстановленный BIR и HWIR. Проверить отказ при пропущенном RAW, раннем чтении и сдвиге физической записи относительно общего такта фиксации.
+- [ ] Проверить локальные `uint` и `ulong` с `/=` и `%=` на 2^k в CFG и во вложенных вызовах одной Compilation. Отдельно проверить checked, перегрузки, nullable, знаковые и сужающие формы. Исключить усечение маски `ulong` до 32 бит.
+- [ ] Для обоих входов STA проверить wrap PC, запись поверх каждого из трёх прочитанных байтов, подмену адреса, аккумулятора, исходного образа и постороннего байта результата. Для принятого этапа проверить несовпадение AttemptId, эффектов и байтов checkpoint.
+- [ ] Проверить отказ для 2R/1W, 1R/2W, отложенной записи, ожидания, недостаточного интервала выдачи и отсутствующих параметров FU. Сверить аппаратное завершение по параметрам цели отдельно от 13 T-состояний STA.
+
+## C160 · FG-03/04/07/11 · Synthetic/NotRun
+
+Редактор Codex Core. Владелец проверок — Core QA. Входы Synthetic на Core HEAD `b5fe14619115beb2c9c5296d08be0815acf84370` с локальными изменениями после C159. [Передача C160](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c160--fg-03040711). Все проверки NotRun.
+
+- [ ] Сопоставить последовательности счётчика для `i += -2` и `i -= -2` с соответствующим направлением цикла. Проверить отказ для нуля, `int.MinValue`, неверного направления и превышения лимита.
+- [ ] Сравнить адреса `i+c`, `c+i`, `i-c` при обоих направлениях обхода. Исключить допуск по недоказанному диапазону при переполнении, выходе за границы представления и вложенных смещениях.
+- [ ] Для шага 1 проверить запись в `A[i+1]` и чтение `A[i]` в текущей и следующей итерациях. Сверить видимость записи, итоговый образ при retirement и покрытие портами всех достижимых ячеек, включая ячейку 63. При неизвестных адресах сохранить возможный конфликт.
+- [ ] Для `RamWritebackSchedule` проверить отказ при повторном регионе, неверной глубине или смещении, дубликате порядка обращения и удалении обязательного ребра RAW/WAR/WAW. Проверить готовность адреса, условия и данных записи.
+- [ ] Проверить цепочки phi без локального результата на обоих входах заголовка. Удалить по одному переносу и проверить отказ. Для локального результата проверить отказ при пропущенном порядке производителя. Сверить удержание результата условного чтения с BIR.
+- [ ] Сопоставить нижнюю границу II с ручным расчётом для ациклического графа, петли на одной вершине, цикла с несколькими вершинами и нескольких компонент с разными расстояниями зависимостей.
+
+## C161 · FG-03/04/07/11 · Synthetic/NotRun
+
+Редактор Codex Core. Владелец проверок — Core QA. Входы Synthetic: Core HEAD `b5fe14619115beb2c9c5296d08be0815acf84370` с локальным diff после C160; см. [handoff C161](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c161--fg-03040711). Все проверки NotRun.
+
+- [ ] Проверить `RamInductionAddress` только для unfolded full-BIR: одно signed offset из checked SSA для `i+c`, `c+i`, `i-c`; phase-local definition до access, точный producer order и перенос через phi.
+- [ ] Проверить default stride +1 и отрицательный stride. При +1 пара write `A[i+2]` → read `A[i]` должна давать RAW distance 2; проверить WAR в обратной паре при отрицательном направлении и WAW для повторной записи. Сверить записанные certificate distances.
+- [ ] Проверить unknown offset, overflow, несколько смещений и неподдержанную SSA форму: не создавать точный distance edge, оставить прежний fallback и сериализацию банка.
+- [ ] Проверить сохранность whole-image capture и commit edges. Регенерировать exact certificate digest pins для replay после добавления C161 edges; это отдельно от target RAM/FU pins, которые остаются FG-06 physical qualification blocker.
+- [ ] Проверить отказ при недействительном переносе, producer order, backing или изменённом commit edge. DTO/wire contract не изменялись. Runtime, synthesis, RTL, timing closure и qualification — NotRun.
+
+## Owner intake resync · Core HEAD `b5fe14619115beb2c9c5296d08be0815acf84370` · NotRun
+
+The working HEAD advanced from `73de4af` while owner coordination was pending. Prior owner recheck and pool hashes above apply only to the earlier source snapshot. The active coordinating thread ended with a usage-limit system error before its requested owner answer; the RepairPlan test owner response at the earlier HEAD remains inventory only. Current `handoff-core-hb.md` now has C158–C160 source reviews and new Core QA vector requests, but no matching runner/verification result for these requests. No test/build/restore was run here. Worktree still contains local production and documentation changes; preserve them.
+
+Current working-tree production SHA-256 for the existing C3–C6 and FG pools:
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs AEC36A44EB913758DB081F55FE53FCBB027B8902A38E1803378DB1C722CCB113
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs D65E9566F929CAA3F75809B24A89F82073D73580CEA107C82EE6746BBE8988D6
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 3833B34874A013CDACE57E59316DA6583283356B81143373ACAB8D83C8750E95
+src/CircuitWeave.Frontend.Roslyn/Behavioral/ProcessOpSourceBinding.cs D955E7219B82C13E7A0B4053579A6BF6DA93B0957BDDF09587A0CE9D755C5B90
+src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedStep.cs FD70D58446C4A4670CF58D9F3FC7B463EC061CD7101156CBA482A59C203FCA65
+src/CircuitWeave.Frontend.Roslyn/Behavioral/StepMemoryBirProjection.cs E427806FA59CC6B3F966209FA981D476BE2F4E7FBDF066C6576AFEA8D869FEA5
+src/CircuitWeave.Frontend.Roslyn/Behavioral/ImmediateReadProjection.cs 2065D707002E6497BA7FD4B9080756571A4202533624DFF9237A7F42B07C2781
+src/CircuitWeave.Frontend.Roslyn/Behavioral/SemanticBirAdmission.cs 17824CE0E59648E25E39FC8670D3B73F24488CE6A4504DA6A1ADDBF39551EF23
+src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedStepSchedule.cs 8F44B401FB56FEE97971A9F30853567E42FD7733CEC9AB7495F7636C725E4393
+src/CircuitWeave.HWIR/HardwareIrStructuralPreflight.cs 855D3A145EB56745508F9C0418750845B2696129A541CC9B32AE6CF26E106F56
+src/CircuitWeave.HWIR/BankedRamDesignCodecV2.cs F0CCC5A9A79550D8EFCC498E8BD510172A180DCC7561D95C1969A4C7252EF159
+src/CircuitWeave.Frontend.Roslyn/Behavioral/NopReaderReadyExportCodecV1.cs 2E8D8FE5DE08BDE373DB68C6C61852B1F6AC05057382648E942F8BD0792C9A4A
+```
+
+Pool status remains separate: C3–C6 still lack accepted vectors/expected outputs and a dedicated existing runner. FG-02/03/04 still lack same-AttemptId external caller/context and the field-symbol seam; existing exact local commands cover only their listed refusals/checkpoints. FG-05 lacks the accepted effectful stage and approved resource/capacity rows; `PinnedStepSchedule.cs` changed since the earlier command record, so historical mutation-run evidence does not apply to this current tuple. FG-06 semantic contract/consumer agreement remains absent; the existing smoke command only covers the bounded codec/preflight vectors. F00 still lacks exact shared export bytes, two-reader runner and Host independent context/custody; the Core export codec changed to the hash above. No current runtime, Integrated or qualification claim follows.
+
+The RepairPlan test owner has now rechecked this resync at HEAD `b5fe14619115beb2c9c5296d08be0815acf84370`: C158–C160 provide Synthetic/NotRun expected-behavior vectors, but no exact existing test-runner command is present; only state/diff-check commands are recorded. The owner reconfirmed the missing C3–C6 runner/vectors, FG-02/03/04 Host inputs and field-symbol seam, FG-05/06 accepted resource/semantic contract, and F00 shared bytes/cross-reader runner/Host context. Historical Pass results do not transfer to this HEAD. Do not infer a runner from production source review or prior adjacent modes.
+
+### Read-only current runner inventory · Core HEAD `b5fe14619115beb2c9c5296d08be0815acf84370`
+
+Inspected only the Core `tests/CircuitWeave.CWINT06.PublicFrontend.Tests` and `tests/CircuitWeave.HWIR.Preflight.Smoke` source files and dispatchers; no test command was run and no test file was changed.
+
+- C3–C6: `Program.cs` has no matching C3/C4/C5/C6 dispatch switch, and the scoped project file inventory has no matching focused vector class. Existing nearby switches are not exact coverage. Compile-only command remains the only available exact command until an owner supplies a runner.
+- FG-02/03/04: existing switches remain `--fg02-processop-canonical-sha`, `--fg03-step-source-edge`, `--fg03-snapshot-capability`, `--fg04-admission-null-pins`, `--fg04-prepared-identity-stage`, and `--fg04-source-id-collision`. The command template for each is the existing CWINT06 `dotnet run ... -c Release --no-build --no-restore -- <switch>` from the corresponding earlier pool entry. These are local vectors only and have no supplied Host same-AttemptId bundle.
+- FG-05: existing `--fg05-scheduler-diagnostic` fixture calls `EvaluateAdmittedStepSchedule` with an approved `step.next-pc` operation using resource `pc`, but supplies only the `address` resource row (see `Fg05_06SemCurrentChecks.cs` around lines 288–311). Its exact evidence is the fail-closed unknown-resource refusal before a candidate; it does not exercise an accepted scheduler row. The same source has a serial candidate fixture with both `address` and `pc` rows (around lines 475–485), but no owner-approved resource/capacity provenance is supplied. `--fg05-schedule-guard-mutations` exists, but its old PASS tuple predates the current `PinnedStepSchedule.cs` hash and is not current evidence.
+- FG-06: HWIR Preflight Smoke `Program.cs` calls `MemoryRegionRegressionChecks`, `BankedRamImageReaderChecks`, and `BankedRamDesignCodecV2Checks`. These cover image/profile read and codec/refusal plus structural preflight. They do not provide validator-owned v0.2 transition/read-enable/collision/init/NoChange acceptance or consumer agreement. Existing command pair in FG-06 remains bounded to these classes.
+- F00: no exact Core export-byte-to-both-reader runner dispatch or matching class was found in the scoped Core focused projects. `--fg-nop-reader-input-guards` remains only source/body/input refusal coverage. Cross-reader command remains unavailable pending owner-supplied same-byte runner and independent Host context.

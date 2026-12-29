@@ -45,8 +45,13 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             // Block arguments and state are sampled at entry. Each bank issues in
             // source order, so its latest required load subsumes all earlier ones.
             Dictionary<string, int[]> producers = new Dictionary<string, int[]>(StringComparer.Ordinal);
-            int[][] pending = new int[targets.Count][];
-            (Dictionary<int, BehavioralInstruction>? instructions, Dictionary<int, BehavioralMemoryOperation>? effects, int[]? positions) = orders[phase.Block];
+            // The port scheduler accepts at most 512 accesses. Larger reference-only
+            // programs keep the linear conservative barrier instead of scanning pairs.
+            var writes = boundary.MemoryOperations.Count <= 512
+                ? targets.Select(_ => new List<(string Address, int[] Inputs)>()).ToArray() : null;
+            int[][] barriers = new int[targets.Count][];
+            TransactionBlockOrder order = orders[phase.Block];
+            (Dictionary<int, BehavioralInstruction>? instructions, Dictionary<int, BehavioralMemoryOperation>? effects, int[]? positions) = order;
             foreach (int position in positions)
             {
                 token.ThrowIfCancellationRequested();
@@ -66,19 +71,27 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 }
                 BehavioralMemoryOperation e = effects[position];
                 int bank = ordinal[e.TargetId];
-                Include(pending[bank]);
                 Use(e.IndexValueId);
                 if (e is BehavioralMemoryWriteOperation write)
                 {
                     Use(write.ValueId);
                     if (write.GuardValueId is { } guard) Use(guard);
-                    pending[bank] = deps;
+                    // Physical writes commit together. Only a later read which can
+                    // observe this intent needs its address/data/guard producers.
+                    if (writes is not null) writes[bank].Add((e.IndexValueId, (int[])deps.Clone()));
+                    // Preserve the full source-ordered write barrier for writeback.
+                    Include(barriers[bank]);
+                    barriers[bank] = deps;
                     accesses[bank].Add(new RamBankAccess(phase.Phase, position, e.IndexValueId, write.ValueId,
                         e.InputVersion, write.OutputVersion) { SourceSpan = e.Origin is { } origin ? new(origin.Path, origin.Start, origin.Length, origin.SourceSha256) : null, GuardValueId = write.GuardValueId,
                         RequiredReadOrders = [.. deps.Where(d => d >= 0)] });
                 }
                 else if (e is BehavioralMemoryReadOperation read)
                 {
+                    if (writes is null) Include(barriers[bank]);
+                    else
+                        foreach (var prior in writes[bank])
+                            if (order.MayOverlap(prior.Address, e.IndexValueId)) Include(prior.Inputs);
                     if (read.GuardValueId is { } predicate) Use(predicate);
                     if (read.HoldValueId is { } hold) Use(hold);
                     accesses[bank].Add(new RamBankAccess(phase.Phase, position, e.IndexValueId,

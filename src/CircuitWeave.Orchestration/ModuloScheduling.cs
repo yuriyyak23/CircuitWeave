@@ -158,7 +158,8 @@ public static class ModuloScheduling
                 throw new InvalidDataException("Invalid recurrence operation identity.");
         }
         (int From, int To, int Separation, int Distance)[] edges = new (int From, int To, int Separation, int Distance)[problem.Dependences.Length];
-        int maximumSeparation = 0;
+        List<int>[] successors = Enumerable.Range(0, indices.Count).Select(_ => new List<int>()).ToArray();
+        List<int>[] predecessors = Enumerable.Range(0, indices.Count).Select(_ => new List<int>()).ToArray();
         for (int i = 0; i < edges.Length; i++)
         {
             token.ThrowIfCancellationRequested();
@@ -174,40 +175,103 @@ public static class ModuloScheduling
                     edge.MinimumSeparationCycles != problem.Operations[from].ResultLatencyCycles)
                 throw new InvalidDataException("Invalid recurrence dependence.");
             edges[i] = (from, to, edge.MinimumSeparationCycles, edge.IterationDistance);
-            maximumSeparation = Math.Max(maximumSeparation, edge.MinimumSeparationCycles);
+            successors[from].Add(to);
+            predecessors[to].Add(from);
         }
-        bool HasPositiveCycle(long candidateII)
+        // Only strongly connected components can contain a recurrence cycle.
+        // Keep Bellman-Ford work inside each component so large acyclic regions
+        // do not multiply the recurrence search cost.
+        bool[] visited = new bool[indices.Count];
+        List<int> finish = new List<int>(indices.Count);
+        Stack<(int Node, int Next)> dfs = new();
+        for (int root = 0; root < indices.Count; root++)
         {
-            Int128[] bounds = new Int128[indices.Count];
-            Int128[] weights = new Int128[edges.Length];
-            for (int i = 0; i < edges.Length; i++)
-            {
-                if ((i & 255) == 0) token.ThrowIfCancellationRequested();
-                weights[i] = edges[i].Separation - (Int128)edges[i].Distance * candidateII;
-            }
-            for (int pass = 0; pass < bounds.Length; pass++)
+            if (visited[root]) continue;
+            visited[root] = true;
+            dfs.Push((root, 0));
+            while (dfs.TryPop(out var frame))
             {
                 token.ThrowIfCancellationRequested();
-                bool changed = false;
-                for (int i = 0; i < edges.Length; i++)
+                if (frame.Next == successors[frame.Node].Count)
                 {
-                    if ((i & 255) == 0) token.ThrowIfCancellationRequested();
-                    (int from, int to, int _, int _) = edges[i];
-                    Int128 bound = bounds[from] + weights[i];
-                    if (bound <= bounds[to]) continue;
-                    bounds[to] = bound;
-                    changed = true;
+                    finish.Add(frame.Node);
+                    continue;
                 }
-                if (!changed) return false;
+                dfs.Push((frame.Node, frame.Next + 1));
+                int child = successors[frame.Node][frame.Next];
+                if (visited[child]) continue;
+                visited[child] = true;
+                dfs.Push((child, 0));
             }
-            // A strict update on the |V|th sweep proves a positive cycle.
-            return true;
+        }
+        int[] component = Enumerable.Repeat(-1, indices.Count).ToArray();
+        List<int> componentSizes = new();
+        Stack<int> pending = new();
+        for (int i = finish.Count - 1; i >= 0; i--)
+        {
+            if (component[finish[i]] >= 0) continue;
+            int group = componentSizes.Count, size = 0;
+            pending.Push(finish[i]);
+            while (pending.TryPop(out int node))
+            {
+                token.ThrowIfCancellationRequested();
+                if (component[node] >= 0) continue;
+                component[node] = group;
+                size++;
+                foreach (int prior in predecessors[node]) pending.Push(prior);
+            }
+            componentSizes.Add(size);
+        }
+        List<int>[] componentEdges = Enumerable.Range(0, componentSizes.Count).Select(_ => new List<int>()).ToArray();
+        int[] componentMaximumSeparation = new int[componentSizes.Count];
+        for (int i = 0; i < edges.Length; i++)
+        {
+            int group = component[edges[i].From];
+            if (group != component[edges[i].To]) continue;
+            componentEdges[group].Add(i);
+            componentMaximumSeparation[group] = Math.Max(componentMaximumSeparation[group], edges[i].Separation);
+        }
+        Int128[] weights = new Int128[edges.Length];
+        bool HasPositiveCycle(long candidateII)
+        {
+            // Components share no vertices, so a single scratch array suffices.
+            Int128[] bounds = new Int128[indices.Count];
+            for (int group = 0; group < componentEdges.Length; group++)
+            {
+                token.ThrowIfCancellationRequested();
+                List<int> rows = componentEdges[group];
+                if (rows.Count == 0) continue;
+                foreach (int i in rows)
+                    weights[i] = edges[i].Separation - (Int128)edges[i].Distance * candidateII;
+                int size = componentSizes[group];
+                for (int pass = 0; pass < size; pass++)
+                {
+                    token.ThrowIfCancellationRequested();
+                    bool changed = false;
+                    foreach (int i in rows)
+                    {
+                        if ((i & 255) == 0) token.ThrowIfCancellationRequested();
+                        (int from, int to, int _, int _) = edges[i];
+                        Int128 bound = bounds[from] + weights[i];
+                        if (bound <= bounds[to]) continue;
+                        bounds[to] = bound;
+                        changed = true;
+                    }
+                    if (!changed) break;
+                    // A strict update on the component-size-th sweep proves
+                    // a positive cycle in that component.
+                    if (pass == size - 1) return true;
+                }
+            }
+            return false;
         }
         // A simple cycle contains at most |V| edges. With nonnegative
         // distances this upper bound satisfies every positive-distance cycle.
         if (!HasPositiveCycle(1)) return 1;
         if (!HasPositiveCycle(2)) return 2;
-        long low = 3, high = (long)indices.Count * maximumSeparation;
+        long low = 3, high = 1;
+        for (int group = 0; group < componentEdges.Length; group++)
+            high = Math.Max(high, (long)componentSizes[group] * componentMaximumSeparation[group]);
         if (high < low) return null;
         if (HasPositiveCycle(high)) return null;
         while (low < high)

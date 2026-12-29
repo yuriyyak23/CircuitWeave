@@ -58,11 +58,24 @@ public sealed record BehavioralScheduleFunctionalUnitCatalog(
         foreach (BehavioralScheduleFunctionalUnitSpec? candidate in Units)
         {
             if (candidate is null || string.IsNullOrWhiteSpace(candidate.ResourceId) ||
+                string.IsNullOrWhiteSpace(candidate.Family) ||
                 candidate.OperationIdPrefixes is null || candidate.Signatures is null ||
                 candidate.OperationIdPrefixes.Any(string.IsNullOrWhiteSpace) ||
                 candidate.Signatures.Count == 0 || candidate.Signatures.Any(string.IsNullOrWhiteSpace) ||
                 !unitIds.Add(candidate.ResourceId))
                 return BehavioralScheduleCatalogBindingResult.Reject("FU catalog contains invalid or duplicate resource rows.");
+            // An unpinned template is valid until an operation actually selects it.
+            if (candidate.ResultLatencyCycles is null && candidate.CombinationalDelayPicoseconds is null &&
+                candidate.OccupancyCycles is null && candidate.IssueIntervalCycles is null &&
+                candidate.Capacity is null)
+                continue;
+            if (candidate.ResultLatencyCycles is null or < 0 ||
+                candidate.CombinationalDelayPicoseconds is null or < 0 ||
+                candidate.OccupancyCycles is null or < 1 or > 32 ||
+                candidate.IssueIntervalCycles is null or < 1 or > 32 ||
+                candidate.Capacity is null or < 1)
+                return BehavioralScheduleCatalogBindingResult.Reject(
+                    $"Missing or invalid timing or capacity profile for FU '{candidate.ResourceId}'.");
         }
 
         Dictionary<string, ScheduleOperationTimingBinding> timing = new(StringComparer.Ordinal);
@@ -84,9 +97,7 @@ public sealed record BehavioralScheduleFunctionalUnitCatalog(
                     $"FU catalog has ambiguous bindings for '{operation.Signature}' ({operation.OperationId}).");
 
             BehavioralScheduleFunctionalUnitSpec unit = matches[0];
-            if (unit.ResultLatencyCycles is null or < 0 || unit.CombinationalDelayPicoseconds is null or < 0 ||
-                unit.OccupancyCycles is null or < 1 or > 32 || unit.IssueIntervalCycles is null or < 1 or > 32 ||
-                unit.Capacity is null or < 1)
+            if (unit.ResultLatencyCycles is null)
                 return BehavioralScheduleCatalogBindingResult.Reject(
                     $"Missing or invalid target timing or capacity for '{unit.ResourceId}'.");
             ScheduleOperationTimingBinding row = unit.Timing(operation);

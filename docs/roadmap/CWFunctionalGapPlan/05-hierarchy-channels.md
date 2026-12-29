@@ -1,10 +1,8 @@
 # Фаза 05 · иерархия, каналы, backpressure и clock domains
 
-**Статус:** Proposed. Основание: Core `64eca38a541f6b1f2e9ea0c30eacc3da583309a4`, Studio `76ffca4459ac417b072cc06288601538a0dad062`, HWBridge `9b71dd854d34f220998249558c5d5509a8cdf93c`. Вход — Фаза 02 FG-03 sequencer/effect order и FG-04 memory model. Для implementation multi-root требуются выходы Фазы 03 FG-05 FU/resource sharing и FG-06 memory/FU scheduling. Контракты можно подготовить параллельно с FG-07/11. Общие переходы см. [Реестр переходов](00-capture-studio.md#contracts).
 
 ## FG-08 · GAP-08 · behavioral multi-root и иерархия
 
-- **Источник:** аудит §§6–8, 9–10; P01–P03, P08–P09, S02–S06, object/state identity O01–O10. GAP-08 аудита не RepairPlan ID.
 - **Владелец:** Core composition/synthesis и export contract; Studio Integration/UIv2 — root selection, graph и диагностика; HWBridge — capture входов выбранного root в пределах текущего контракта.
 - **Приоритет:** P1 после выходов FG-05 и FG-06. P0 Cpu.Step не требует multi-root.
 - **Текущая → целевая поддержка:** structural component APIs и композиционные механизмы не доказывают автоматический synthesis нескольких C# roots/workers. Добавить ограниченный root set и hierarchical behavioral synthesis в одном Architecture 4.0 pipeline.
@@ -18,7 +16,6 @@
 
 ## FG-09 · GAP-09 · executors, channels, FIFO, backpressure и CDC
 
-- **Источник:** аудит §§5–7, 9–10, P01–P07, P10–P11, S02–S04/S06/S07; A14–A16. Аудиторский GAP-09 отличен от RepairPlan IDs. A14 (automatic elastic pipelines) принадлежит FG-09 как родительская возможность. Для FG-07 он только предпосылка, чтобы backpressure-safe pipeline не был заявлен до token-hold semantics.
 - **Владелец:** Core concurrent behavior semantics, channel/FIFO/arbiter contracts, HWIR/export contract. Studio потребляет/визуализирует. HWBridge только захватывает context по versioned contract.
 - **Приоритет:** P1 для bounded single-domain channel subset; P2 CDC после стабилизации channel/clock contract. Отдельный конечный milestone FG-09-rate относится к rate-driven scheduling и зависит от FG-09-channel, FG-10-base и минимум FG-07.
 - **Сегодня → цель:** channel и elastic primitives/IP candidates есть, но примитивы не доказывают automatic blocking read/write lowering или independent-stage backpressure. Ввести finite channel subset, handshake lowering, затем multiple clock domain/CDC.
@@ -33,10 +30,3 @@
 - **Evidence:** [FixedPipelineElastic.cs](../../../src/CircuitWeave.Orchestration/FixedPipelineElastic.cs), [FixedPipelineValidator.cs](../../../src/CircuitWeave.HWIR/FixedPipelineValidator.cs), [HardwareClockedCompilation.cs](../../../src/CircuitWeave.Orchestration/HardwareClockedCompilation.cs). [RepairPlan F24/F25](../RepairPlan/07-architecture.md), [Core/HB F24](../RepairPlan/handoff-core-hb.md), [Studio F37 S03/S06](../RepairPlan/handoff-studio.md).
 - **Qualification/блокеры:** Standard/ExtendedLocal допускает локальный bounded feature. StrictIndependent требует применимых G1–G5, независимых expected pins, original-attempt correlation, signed receipts и scoped verdict. Protected/remote и physical CDC evidence принадлежат внешним owners; COST требует paired pinned cohort. Текущие automatic lowering, CDC output и Studio reader Blocked/NotRun.
 - **Ближайший результат:** single-domain FIFO lowering плюс Studio read-only projection versioned descriptor. Future acceptance scenarios — `docs/TEST_TODO.md`, NotRun. В этом проходе тесты, builds и runtime не выполнялись.
-
-
-FG-09 source review addendum · `fg09-channel-fifo-contract-review-20261229-33` · SourceReviewed / Proposed / Blocked
-
-Core review covered `FixedPipelineElastic`, `FixedPipelineValidator`, `SequentialIntentPreflight` and channel node validation. Existing code checks structural ready/valid bindings, clock-domain identity, alias cycles, explicit channel bindings and global stall compatibility. No Core writer exposes a versioned FIFO/channel profile that binds depth, token ordering, payload hold, backpressure, reset/cancel, drain, epoch or bounded liveness to stable artifact pins. Automatic lowering and CDC therefore remain blocked. Acceptance remains NotRun.
-
-Next open pool: FG-09 channel contract owner. Missing input is a versioned channel profile with producer/consumer IDs, width, depth, ordering, blocking mode, ready/valid stall bounds, reset/cancel and drain semantics, clock domains, arbitration and target/library pins.

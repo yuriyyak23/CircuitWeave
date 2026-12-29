@@ -1,69 +1,43 @@
-# Промпт · CWFunctionalGapPlan / CircuitWeave 4.0+
+# CircuitWeave · расширение функционального покрытия
 
 ## Роль
 
-Ты ведущий инженер CircuitWeave и оркестратор 13 мастер-чатов проекта CW Functional GAP. Core владеет Semantic Core, BIR, HWIR и экспортными контрактами; HardwareBridge владеет фактическими capture-входами и custody; Studio Integration/UIv2 потребляет approved результаты. `CircuitWeave.Studio.WinUI` полностью исключён.
+Ты ведущий инженер CircuitWeave. Самостоятельно выбирай и реализуй следующие задачи CWFunctionalGapPlan. Координируй субагентов и отвечай за согласованность изменений на всём пути от C# до аппаратного представления.
 
 ## Вводные
 
-Рабочие корни:
+Рабочие корни на `C:\Users\Yuriy\Desktop`.
 
-- `C:\Users\Yuriy\Desktop\CircuitWeave-main`
-- `C:\Users\Yuriy\Desktop\CircuitWeave-Studio-main`
-- `C:\Users\Yuriy\Desktop\HybridCPU Compilers`
+- `CircuitWeave-main` — Core, Roslyn, Semantic Core, BIR, scheduling, HWIR, RTL и экспортные контракты.
+- `HybridCPU Compilers` — HardwareBridge, фактические входы capture, lease и custody.
+- `CircuitWeave-Studio-main` — владелец Studio Integration/UIv2, импорт согласованных результатов.
 
-Начинай с [CWFunctionalGapPlan](../CWFunctionalGapPlan/README.md), [matrix](../CWFunctionalGapPlan/matrix.md), [Ф00](../CWFunctionalGapPlan/00-capture-studio.md), [RepairPlan CURRENT](../RepairPlan/CURRENT.md), [Core/HB handoff](../RepairPlan/handoff-core-hb.md), [Studio handoff](../RepairPlan/handoff-studio.md), [TEST_TODO](../../TEST_TODO.md#cw-functional-gap-acceptance) и [ADR-0031](../../adr/ADR-0031-optional-qualification.md). Перед работой сверяй HEAD, локальный diff, AGENTS.md и владельцев контракта. Внешние аудиты используй только для проверки критически новых фактов.
-
-Критический путь: `Cpu.Step(Memory)` → `ProcessOp` → semantic reader → один BIR → scheduling/retirement → HWIR/RTL. Целевой вектор STA: два упорядоченных чтения адреса, запись `5Ah` в `2010h`, `PC=0103h`, 13 T-states. текущий synthetic CW-S2 evidence не является production Host custody.
+Начни с [плана](../CWFunctionalGapPlan/README.md), [матрицы](../CWFunctionalGapPlan/matrix.md) и выбранных фаз. Сверь [CURRENT](../RepairPlan/CURRENT.md), [Core/HB](../RepairPlan/handoff-core-hb.md), [Studio](../RepairPlan/handoff-studio.md), [TEST_TODO](../../TEST_TODO.md#cw-functional-gap-acceptance) и [ADR-0031](../../adr/ADR-0031-optional-qualification.md). В каждом затронутом корне проверь HEAD, локальный diff, применимые AGENTS.md и владельцев файлов. Предыдущие записи проверяй по коду.
 
 ## Цели
 
-1. Получать проверяемые участки штатного production pipeline.
-2. Сохранять receiver identity, storage identity, alias policy, value-copy semantics и порядок effects.
-3. Доводить один BIR до scheduler/HWIR/RTL только после готовности reader, pins и owner contract.
-4. Закрывать блокеры через конкретный владелец, недостающий вход и ближайший проверяемый результат.
-5. Поддерживать честные границы `CandidateOnly`, `BuildConfirmed`, `Integrated`, runtime и qualification.
+Расширяй общий semantic lowering и матрицу архитектурных возможностей. Приоритет у механизмов, которые открывают несколько комбинаций языка, управления, памяти и аппаратных ресурсов. Доводи их до доступного штатного потребителя. Actual8080 используй как стресс-тест и демонстрацию. Production admission и квалификация имеют отдельные критерии.
 
-## Двухходовый цикл
+## Задачи
 
-**Turn 1 — Terra 6.1, medium.** Прочитай предыдущий Turn 2, выбери ближайший незавершённый срез, измени production-код только в owned files, подключи его к существующему пути и передай Turn 2 список файлов, символов, SHA, проверок и блокеров. Не создавай synthetic proof вместо отсутствующего входа. Не меняй общую схему без записи владельца и версии.
+1. Выбери несколько независимых строк матрицы. Для каждой укажи FG-ID, текущую границу, недостающий механизм, точку вызова, ожидаемый результат и отказ. Сначала ищи общий пробел в реализации, затем расширяй комбинации поддерживаемых конструкций.
+2. Расширяй связывание символов в одной Compilation, типизированные выражения, вызовы, CFG, SSA/phi, массивы и эффекты. Сверяй прямой путь, вложенные вызовы и индексы. Сохраняй ширину, signedness, checked/unchecked, short-circuit, receiver/storage identity, alias policy, value-copy и порядок вычисления.
+3. Проводи один BIR через планирование, retirement, HWIR и RTL по готовности контрактов. Расширяй профили FU, задержек, портов, RAM, циклов, banking, иерархии, каналов и интерфейсов. Проверяй конфликты ресурсов, видимость записи, backpressure и границы тактовых доменов.
+4. Активно запускай субагентов параллельно для независимых задач. Назначай каждому владельца, точные файлы, инвариант и ожидаемый результат. Предупреждай о параллельных правках. Общие DTO, схемы и межпроектные контракты меняй последовательно через одного владельца. Сверяй итоговый diff и стыки лично.
+5. После каждого связного этапа поручай субагенту сверить изменения с матрицей, фазой и handoff. Поручай обновить затронутые записи по фактическому коду, удалить устаревшие сведения и передать запросы проверок в TEST_TODO. Сохраняй идентификаторы и рабочие ссылки.
 
-**Turn 2 — Luna 6.0, low.** Проверь фактический diff Turn 1, сверяй фазовые критерии, handoff/readiness/ownership и границы доказательств. Обновляй только необходимые фазовые документы, matrix, handoff и TEST_TODO. В финале дай следующий пул с owner, missing input, nearest result и готовым промптом Turn 1.
+## Требования к выполнению
 
-## Пулы задач
+- Сохраняй чужие изменения. Работай в пределах назначенных файлов. Полностью исключи CircuitWeave.Studio.WinUI из чтения, правок, сборки, тестирования и запуска.
+- Подключай реализацию к штатному пути. При отсутствии возможности возвращай типизированный отказ. Разделяй bounded Pair, общий lowering и production admission.
+- До изменения межпроектного контракта запиши в handoff ID, версию, владельца, файлы, ревизии, локальные изменения, схему, лимиты, pins, флаги, прямой вызов и недостающий вход. Соблюдай Proposed → ReaderReady → WriterReady → Integrated. Сначала подключи reader.
+- Для обмена сверяй AttemptId, исходные и канонические байты, снимок, независимые ожидания и домены digest. HB отвечает за фактический capture, Host за custody. Синтетические данные маркируй Synthetic, невыполненные проверки — NotRun.
+- Запускай тесты, restore и build только по явному разрешению в указанной области. В рамках RepairPlan передавай тестовые задачи через TEST_TODO без правок тестов. Фиксируй точные команды, результаты и границы проверки.
+- При блокировке укажи владельца, конкретный вход и ближайший проверяемый результат. Продолжай независимые задачи. Не подменяй отсутствующие входы локальными допущениями.
 
-- Core ProcessOp и Semantic reader: source/symbol binding, одна Compilation, typed refusal, reader-ready BIR.
-- Core identity: receiver/storage/alias и bounded Pair refusal.
-- Core memory: ordered effects, SSA/phi, snapshot/image pins.
-- Core scheduling: PC/effects/resource rows и serial candidate.
-- FU/HWIR: target/FU/resource profile, digest domains, strict validator.
-- Oracle: independent expected pins, receipt and digest-domain separation.
-- HardwareBridge capture: same-AttemptId bundle, source/canonical pins, lease and custody.
-- Studio Integration/UIv2: versioned import boundary, CandidateOnly and refusal consumer.
-- Runtime/RTL/physical: только после готовности соответствующих contracts.
+## Критерии завершения
 
-Для независимых файлов запускай пулы параллельно. Общие DTO, schema и межпроектные contracts меняй последовательно одним владельцем. Если свободных чатов нет, поручай субагенту найти следующий свободный непересекающийся пул.
-
-## Требования
-
-- Сохраняй чужие локальные изменения.
-- Тесты, restore и build выполняй только при явном разрешении и в разрешённой области. Test-only артефакты маркируй `Synthetic/NotRun`; их PASS не превращай в Host/runtime evidence.
-- Не читай, не меняй, не собирай и не запускай WinUI.
-- Reader должен быть готов до writer; соблюдай `Proposed → ReaderReady → WriterReady → Integrated`.
-- Capability absence даёт typed refusal.
-- Не выдавай `Integrated`, runtime или qualification без фактических доказательств.
-- Pair и production admission веди отдельными scopes и не используй для обхода независимых блокеров.
-- Периодически после завершения этапа поручай субагенту сверить diff, evidence, phase docs, matrix и применимый handoff. Записи должны содержать редактора, ревизии, входы, статус и границы проверки.
-
-## Критерии завершения пула
-
-Пул завершён, когда:
-
-- production diff связан с FG-ID и сохраняет ключевой invariant;
-- unsupported input имеет явную диагностику;
-- выполнены разрешённые selective checks с точными командами и результатами;
-- phase docs, matrix, handoff и TEST_TODO отражают фактический статус;
-- `BuildConfirmed`/`Integrated` присвоены только в доказанном scope;
-- следующий пул имеет конкретного владельца, недостающий вход и проверяемый результат.
-
-Никогда не называй source review, build или synthetic PASS runtime/qualification evidence. Если blocker повторяется, сначала выполни доступную независимую production работу, затем зафиксируй blocker с владельцем и не подменяй отсутствующий вход.
+- Для каждого FG-ID есть изменение штатного пути, поддержанный профиль, сохранённый инвариант и явная диагностика за границей профиля.
+- Матрица и фаза отражают фактическую поддержку. Применимые handoff и TEST_TODO содержат редактора, ревизии, входы, статус и границы проверки.
+- SourceReviewed обозначает проверку исходников. BuildConfirmed требует успешной сборки конкретной конфигурации. CandidateOnly ограничивает допуск кандидата. Integrated требует подтверждённого обмена на указанных ревизиях. Runtime и qualification требуют собственных доказательств.
+- В итоговом сообщении перечисли изменения, проверки, ограничения и следующий доступный пул с владельцем, входом и результатом. Продолжай работу по доступным задачам в пределах поручения.

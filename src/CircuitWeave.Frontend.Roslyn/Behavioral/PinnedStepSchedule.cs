@@ -154,7 +154,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
 
         var retirement = new StepRetirement(execution.NextPc, execution.Cycles, execution.NextMemory,
             execution.Reads, execution.Write, effects);
-        return CreateScheduledStep(attemptId, programCounter, accumulator, boundary, mapping, retirement,
+        return CreateScheduledStep(attemptId, programCounter, accumulator, image, boundary, mapping, retirement,
             step.Method.GetDocumentationCommentId()!, step.SymbolDigest, step.SourceDigest, memoryTiming,
             issueIntervalCycles, maximumWaitCycles, clockDomain, periodPicoseconds, memoryDelayPicoseconds,
             address, nextPc, units, token);
@@ -173,35 +173,60 @@ public sealed partial class BoundedRoslynHardwareFrontend
             stage.ProgramCounter != expectedProgramCounter || stage.Accumulator != expectedAccumulator ||
             string.IsNullOrEmpty(expectedImageSha256) ||
             !string.Equals(stage.ImageSha256, expectedImageSha256, StringComparison.Ordinal) ||
-            stage.Retirement.Cycles != StepStaScheduleV1.ExpectedRetirementCycle ||
-            stage.Retirement.Reads.Length != 3 ||
-            stage.Retirement.Reads[0].Address != expectedProgramCounter ||
-            stage.Retirement.Reads[1].Address != unchecked((ushort)(expectedProgramCounter + 1)) ||
-            stage.Retirement.Reads[2].Address != unchecked((ushort)(expectedProgramCounter + 2)) ||
-            stage.Retirement.Reads[0].Value != 0x32 ||
-            stage.Retirement.Write.Value != stage.Accumulator ||
-            stage.Projection.Effects.Length != 4 ||
+            stage.Artifacts.InputImageSha256 != expectedImageSha256 ||
+            stage.Projection.ProgramCounter != expectedProgramCounter ||
+            stage.Projection.Effects.IsDefault || stage.Projection.Effects.Length != 4 ||
             !stage.Projection.Effects.Select(effect => effect.OperationId).SequenceEqual(
                 ["step.fetch-opcode", "sta.read-low", "sta.read-high", "sta.write-accumulator"]) ||
-            stage.Retirement.NextMemory.Length != 65_536)
+            stage.Projection.Effects[0].DataValueId != "step.opcode" ||
+            stage.Projection.Effects[1].DataValueId != stage.Mapping.Mapping.LowRead ||
+            stage.Projection.Effects[2].DataValueId != stage.Mapping.Mapping.HighRead ||
+            stage.Projection.Effects[3].IndexValueId != stage.Mapping.Mapping.Truncation ||
+            stage.Retirement.MemoryEffects.ImageSha256 != expectedImageSha256 ||
+            stage.Retirement.MemoryEffects.Effects.IsDefault ||
+            !stage.Retirement.MemoryEffects.Effects.SequenceEqual(stage.Projection.Effects))
             throw new InvalidDataException("The admitted stage differs from the expected attempt inputs.");
-        string admittedBoundarySha = Convert.ToHexStringLower(SHA256.HashData(
-            MemoryBoundaryCheckpointCodec.Encode(stage.Boundary, token)));
-        if (!string.Equals(admittedBoundarySha, stage.CanonicalBirSha256, StringComparison.Ordinal))
+        byte[] checkpoint = MemoryBoundaryCheckpointCodec.Encode(stage.Boundary, token);
+        string admittedBoundarySha = Convert.ToHexStringLower(SHA256.HashData(checkpoint));
+        if (!checkpoint.AsSpan().SequenceEqual(stage.Artifacts.MemoryBoundaryCheckpointBytes.AsSpan()) ||
+            !string.Equals(admittedBoundarySha, stage.CanonicalBirSha256, StringComparison.Ordinal))
             throw new InvalidDataException("The admitted canonical BIR differs from the boundary used for scheduling.");
         return CreateScheduledStep(stage.AttemptId, stage.ProgramCounter, stage.Accumulator,
-            stage.Boundary, stage.Mapping, stage.Retirement, stage.StepExactSymbol, stage.StepSymbolDigest,
+            stage.Artifacts.InputImageBytes.AsSpan(), stage.Boundary, stage.Mapping, stage.Retirement,
+            stage.StepExactSymbol, stage.StepSymbolDigest,
             stage.StepSourceDigest, memoryTiming, issueIntervalCycles, maximumWaitCycles, clockDomain,
             periodPicoseconds, memoryDelayPicoseconds, address, nextPc, units, token);
     }
 
     private static ScheduledStepCandidate CreateScheduledStep(Guid attemptId, ushort programCounter, byte accumulator,
-        BehavioralFunctionBoundary boundary, Cpu8080P0SharedAddressMapping mapping, StepRetirement retirement,
+        ReadOnlySpan<byte> image, BehavioralFunctionBoundary boundary, Cpu8080P0SharedAddressMapping mapping,
+        StepRetirement retirement,
         string exactSymbol, string symbolDigest, string sourceDigest, ScheduleMemoryPortConstraint memoryTiming,
         int issueIntervalCycles, int maximumWaitCycles, string clockDomain, long periodPicoseconds,
         long memoryDelayPicoseconds, ScheduleOperationProfile address, ScheduleOperationProfile nextPc,
         ImmutableArray<ScheduleResourceCapacity> units, CancellationToken token)
     {
+        if (memoryTiming is null || address is null || nextPc is null || units.IsDefaultOrEmpty ||
+            units.Any(row => row is null))
+            throw new InvalidDataException("STA scheduling requires memory timing and explicit address/next-PC FU capacities.");
+        // Recheck the frozen pre-store image for both admission routes. A store
+        // may alias any of the three fetches, including across PC wraparound.
+        if (image.Length != 65_536 || boundary.MemoryTargets is not [var bank] ||
+            bank.ElementCount != image.Length || bank.InitialElements.IsDefault ||
+            bank.InitialElements.Length != image.Length)
+            throw new InvalidDataException("STA retirement requires the complete BIR byte image.");
+        for (int i = 0; i < image.Length; i++)
+        {
+            if ((i & 4095) == 0) token.ThrowIfCancellationRequested();
+            if (bank.InitialElements[i] != image[i])
+                throw new InvalidDataException("The STA BIR differs from the frozen input image.");
+        }
+        if (retirement.MemoryEffects.ProgramCounter != programCounter ||
+            retirement.MemoryEffects.ImageSha256 != Convert.ToHexStringLower(SHA256.HashData(image)))
+            throw new InvalidDataException("STA retirement differs from its pinned PC or BIR image.");
+        if (ValidateStaRetirement(retirement, programCounter, accumulator, image, token) is { } refusal)
+            throw new InvalidDataException(refusal);
+
         byte[] bir = MemoryBoundaryCheckpointCodec.Encode(boundary, token);
         string birSha = Convert.ToHexStringLower(SHA256.HashData(bir));
         if (!string.Equals(birSha, mapping.BirSha256, StringComparison.Ordinal))

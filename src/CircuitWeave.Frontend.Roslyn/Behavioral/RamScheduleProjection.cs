@@ -26,7 +26,7 @@ internal static class RamScheduleProjection
         Dictionary<(int Phase, int Order), int> memoryIndices = (memory?.Accesses ?? []).Select((access, index) => (access, index))
             .ToDictionary(pair => (pair.access.Phase, pair.access.Order), pair => pair.index);
         Dictionary<int, string> accessOps = new Dictionary<int, string>();
-        Dictionary<int, string> intentOps = new Dictionary<int, string>();
+        Dictionary<int, (string Op, int Cycle)> intentOps = new();
         HashSet<string> usedUnits = new HashSet<string>(StringComparer.Ordinal);
         HashSet<(int, int)> usedAccesses = new HashSet<(int, int)>();
 
@@ -36,6 +36,7 @@ internal static class RamScheduleProjection
             BehavioralFunctionBodyBlock block = boundary.Body.Blocks[phase - 1];
             if (phase > allocation.Phases.Length || allocation.Phases[phase - 1].Block != block.Id)
                 throw new InvalidDataException("RAM phase differs from the admitted BIR.");
+            int commit = allocation.CommitOffset(phase);
             TransactionBlockOrder order = orders[block.Id];
             List<ScheduleOperationProfile> operations = new List<ScheduleOperationProfile>();
             List<ScheduleAssignment> assignments = new List<ScheduleAssignment>();
@@ -178,9 +179,10 @@ internal static class RamScheduleProjection
                         .OfType<string>().Select(Value).ToList();
                     foreach (RamMemoryDependency? dependency in incomingRaw[index].Where(d => memory!.Accesses[d.From].Phase == phase))
                     {
-                        if (!intentOps.TryGetValue(dependency.From, out string? intent))
+                        if (!order.MayOverlap(memory.Accesses[dependency.From].Address, access.Address)) continue;
+                        if (!intentOps.TryGetValue(dependency.From, out var intent))
                             throw new InvalidDataException("RAM forwarding producer is unavailable.");
-                        inputs.Add((intent, 0));
+                        inputs.Add(intent);
                     }
                     if (inputs.Any(v => v.Cycle > access.Cycle))
                         throw new InvalidDataException("RAM read launches before its address, guard or forwarded data is ready.");
@@ -199,6 +201,8 @@ internal static class RamScheduleProjection
                     (string? Op, int Cycle)[] inputs = new[] { write.IndexValueId, write.ValueId, write.GuardValueId }
                         .OfType<string>().Select(Value).ToArray();
                     int earliest = inputs.Select(v => v.Cycle).DefaultIfEmpty().Max();
+                    if (access.Cycle != commit)
+                        throw new InvalidDataException("RAM write must retire on the atomic block commit edge.");
                     if (earliest > access.Cycle)
                         throw new InvalidDataException("RAM write commits before its operands are ready.");
                     // Forwarding uses the logical write's operands before the physical
@@ -208,7 +212,7 @@ internal static class RamScheduleProjection
                     {
                         Depend(input, intent, Latency(input), ScheduleDependenceKind.Value);
                     }
-                    intentOps.Add(index, intent);
+                    intentOps.Add(index, (intent, earliest));
                     string resource = Resource(ResourceKind.MemoryWritePort, $"bank:{access.Bank}", backing,
                         memory!.Policy.WritePorts, 1);
                     string op = Operation(access.Cycle, 0, resource, access.Lane, 1);
@@ -231,7 +235,6 @@ internal static class RamScheduleProjection
                         from.OutputVersion is null ? ScheduleDependenceKind.EffectOrder : ScheduleDependenceKind.Control));
                 }
 
-            int commit = allocation.CommitOffset(phase);
             string commitOp = Operation(commit, 0);
             for (int i = 0; i < operations.Count - 1; i++)
                 edges.Add(new(operations[i].Id, commitOp, operations[i].ResultLatencyCycles!.Value,

@@ -127,9 +127,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
     }
 
     private static bool TryInductionExtent(Compilation compilation, BasicBlock[] blocks, ILocalReferenceOperation address,
-        CancellationToken token, out int extent, IOperation? update = null)
+        CancellationToken token, out (int Lower, int End) bounds, IOperation? update = null)
     {
-        extent = 0;
+        bounds = default;
         ILocalSymbol local = address.Local;
         if (local.Type.SpecialType != SpecialType.System_Int32 || local.RefKind != RefKind.None)
             return false;
@@ -235,8 +235,41 @@ public sealed partial class BoundedRoslynHardwareFrontend
         int limit = Behavioral.TransactionFsmBir.SourceLimit(blocks, header, token);
         if (limit < 0) return false;
         RamInductionRange range = RamInductionRange.FromComparison(Initial(initial.Op), stride, limit, roles.Inclusive);
-        if (range.Trips(blocks.Length) == 0) return false;
-        extent = range.RequiredElements(blocks.Length);
+        int trips = range.Trips(blocks.Length);
+        if (trips == 0) return false;
+        int last = checked(range.Start + (trips - 1) * stride);
+        bounds = (Math.Min(range.Start, last), checked(Math.Max(range.Start, last) + 1));
+        return true;
+    }
+
+    // Keep the original SSA operand and its evaluation site. Only the range is translated.
+    private static bool TryInductionAddress(Compilation compilation, BasicBlock[] blocks, IOperation address,
+        CancellationToken token, ulong extent, out ulong offset, out ulong length)
+    {
+        offset = length = 0;
+        long displacement = 0;
+        IOperation counter = address;
+        if (address is IBinaryOperation { OperatorMethod: null, IsLifted: false, IsChecked: false,
+            Type.SpecialType: SpecialType.System_Int32, OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract } op)
+        {
+            if (op.RightOperand.ConstantValue is { HasValue: true, Value: int right })
+            {
+                counter = op.LeftOperand;
+                displacement = op.OperatorKind == BinaryOperatorKind.Add ? right : -(long)right;
+            }
+            else if (op.OperatorKind == BinaryOperatorKind.Add &&
+                     op.LeftOperand.ConstantValue is { HasValue: true, Value: int left })
+            {
+                counter = op.RightOperand;
+                displacement = left;
+            }
+        }
+        if (counter is not ILocalReferenceOperation local ||
+            !TryInductionExtent(compilation, blocks, local, token, out var bounds)) return false;
+        long first = bounds.Lower + displacement, end = bounds.End + displacement;
+        if (first < 0 || end > int.MaxValue + 1L || (ulong)end > extent) return false;
+        offset = (ulong)first;
+        length = (ulong)(end - first);
         return true;
     }
 
@@ -442,10 +475,12 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     else if (localMasks.TryGetValue(boundedAddress, out uint possible) &&
                              possible <= int.MaxValue && possible < view.Extent)
                         length = (ulong)possible + 1;
-                    else if (receivers is not null && boundedAddress is ILocalReferenceOperation induction &&
-                        TryInductionExtent(compilation, sourceBlocks, induction, cancellationToken, out int bound) &&
-                        (ulong)bound <= view.Extent)
-                        length = (ulong)bound;
+                    else if (receivers is not null && TryInductionAddress(compilation, sourceBlocks, boundedAddress,
+                                 cancellationToken, view.Extent, out ulong start, out ulong countInRange))
+                    {
+                        offset = start;
+                        length = countInRange;
+                    }
                     else if (TryMaskedAddress(boundedAddress, view.Extent, out _, out int mask, allowExpression: true))
                         length = (ulong)mask + 1;
                     else return false;
@@ -527,7 +562,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
                             // A proved induction update has no memory effects or observable faults.
                             return true;
                         case ICompoundAssignmentOperation localUpdate when receivers is not null &&
-                            Behavioral.TransactionBoundaryProjector.LocalUpdate(localUpdate) is not null:
+                            (Behavioral.TransactionBoundaryProjector.LocalUpdate(localUpdate) is not null ||
+                             Behavioral.BehavioralScalarExpressionLowerer.SupportsUnsignedPowerOfTwoCompoundDivision(localUpdate)):
                             return Visit(localUpdate.Value, depth + 1);
                         case ICompoundAssignmentOperation { Target: IFieldReferenceOperation } compound when activeHelpers.Count != 0:
                             return Visit(compound.Value, depth + 1);
@@ -588,6 +624,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
                             when (!conversion.IsChecked && conversion.Conversion.IsIdentity && !conversion.Conversion.IsUserDefined) ||
                                  Behavioral.BehavioralScalarOperationRules.TryGetBuiltInConversion(conversion, out _, out _, out _) ||
                                  Behavioral.BehavioralScalarOperationRules.IsImplicitIntegerLiteral(conversion):
+                        case IBinaryOperation division
+                            when RoslynScalarOperationFacts.TryUnsignedPowerOfTwoDivisor(division, out _):
                         case IBinaryOperation checkedShift
                             when Behavioral.BehavioralScalarExpressionLowerer.SupportsShiftExpression(checkedShift):
                         case IBinaryOperation binary

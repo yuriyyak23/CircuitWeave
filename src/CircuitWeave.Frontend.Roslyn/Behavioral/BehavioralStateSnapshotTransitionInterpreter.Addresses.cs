@@ -3,24 +3,24 @@ namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 internal static partial class BehavioralStateSnapshotTransitionInterpreter
 {
     /// <summary>Re-establish address safety from the executable SSA, including restored payloads.
-    /// Each fact is a superset of the bits which can be one. No path predicates are assumed.</summary>
-    internal static void CheckTransactionAddresses(BehavioralFunctionBoundary function, CancellationToken token)
+    /// Must contains guaranteed one-bits, May contains possible one-bits. No path predicates are assumed.</summary>
+    internal static IReadOnlyDictionary<string, TransactionAddressRange> CheckTransactionAddresses(BehavioralFunctionBoundary function, CancellationToken token)
     {
         Dictionary<string, BehavioralScalarType> types = new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal);
         Dictionary<string, ulong> constants = new Dictionary<string, ulong>(StringComparer.Ordinal);
-        Dictionary<string, uint> masks = new Dictionary<string, uint>(StringComparer.Ordinal);
+        Dictionary<string, (uint Must, uint May)> masks = new(StringComparer.Ordinal);
         Dictionary<string, List<string>> dependents = new Dictionary<string, List<string>>(StringComparer.Ordinal);
-        Dictionary<string, (bool And, string[] Inputs)> equations = new Dictionary<string, (bool And, string[] Inputs)>(StringComparer.Ordinal);
+        Dictionary<string, (BehavioralOpcode? Op, string[] Inputs, int Shift)> equations = new(StringComparer.Ordinal);
         Queue<string> pending = new Queue<string>();
         HashSet<string> queued = new HashSet<string>(StringComparer.Ordinal);
         void Schedule(string id)
         {
             if (queued.Add(id)) pending.Enqueue(id);
         }
-        void Equation(string id, bool and, string[] inputs)
+        void Equation(string id, BehavioralOpcode? op, string[] inputs, int shift = 0)
         {
             if (inputs.Length == 0) throw new InvalidDataException("Empty address SSA definition.");
-            equations.Add(id, (and, inputs));
+            equations.Add(id, (op, inputs, shift));
             foreach (string input in inputs)
             {
                 if (!dependents.TryGetValue(input, out List<string>? users)) dependents.Add(input, users = []);
@@ -29,16 +29,17 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             Schedule(id);
         }
 
+        Dictionary<string, (string Counter, long Offset)> translations = new(StringComparer.Ordinal);
         foreach (BehavioralReadState? read in function.StateCommits.SelectMany(c => c.Reads))
         {
             types.Add(read.Value, read.Type);
-            if (read.Type is { Width: 32, IsSigned: true }) masks.Add(read.Value, uint.MaxValue);
+            if (read.Type is { Width: 32, IsSigned: true }) masks.Add(read.Value, (0, uint.MaxValue));
         }
         foreach (BehavioralBlockArgument phi in function.Body.BlockArguments)
         {
             types.Add(phi.Id, phi.Type);
-            if (phi.Type is { Width: 32, IsSigned: true })
-                Equation(phi.Id, false, [.. phi.IncomingByPredecessor.Values]);
+            if (phi.Type.Width == 32)
+                Equation(phi.Id, null, [.. phi.IncomingByPredecessor.Values]);
         }
         Dictionary<string, BehavioralMemoryRegionTarget> targets = function.MemoryTargets.ToDictionary(t => t.Id, StringComparer.Ordinal);
         foreach (BehavioralMemoryReadOperation read in function.MemoryOperations.OfType<BehavioralMemoryReadOperation>())
@@ -49,7 +50,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             token.ThrowIfCancellationRequested();
             string id = instruction.Result;
             types.Add(id, instruction.Type);
-                IReadOnlyList<string> operands = instruction.Operands;
+            IReadOnlyList<string> operands = instruction.Operands;
             // Use the same wrap, conversion and shift semantics as reference execution for
             // folded source masks such as (1 << 3) - 1, including their older checkpoints.
             if (instruction.Opcode == BehavioralOpcode.Constant && instruction.ConstantBits is { } bits &&
@@ -59,40 +60,64 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 operands.All(constants.ContainsKey))
                 constants.Add(id, EvaluateOperation(instruction, i => constants[operands[i]], types));
 
-            if (instruction.Type is not { Width: 32, IsSigned: true }) continue;
-            if (constants.TryGetValue(id, out ulong constant)) masks.Add(id, (uint)constant);
-            else if (instruction.Opcode == BehavioralOpcode.BitwiseAnd && operands.Count == 2)
-                Equation(id, true, [.. operands]);
-            else if (instruction.Opcode is BehavioralOpcode.BitwiseOr or BehavioralOpcode.BitwiseXor && operands.Count == 2)
-                Equation(id, false, [.. operands]);
-            else if (instruction.Opcode is BehavioralOpcode.Copy or BehavioralOpcode.UnaryPlus && operands.Count == 1)
-                Equation(id, false, [operands[0]]);
-            else masks.Add(id, uint.MaxValue);
+            if (instruction.Type.Width != 32) continue;
+            if (instruction.Type.IsSigned && instruction.Opcode is BehavioralOpcode.Add or BehavioralOpcode.Subtract)
+            {
+                if (constants.TryGetValue(operands[1], out ulong right))
+                {
+                    long delta = unchecked((int)right);
+                    translations.Add(id, (operands[0], instruction.Opcode == BehavioralOpcode.Add ? delta : -delta));
+                }
+                else if (instruction.Opcode == BehavioralOpcode.Add && constants.TryGetValue(operands[0], out ulong left))
+                    translations.Add(id, (operands[1], unchecked((int)left)));
+            }
+            if (constants.TryGetValue(id, out ulong constant)) masks.Add(id, ((uint)constant, (uint)constant));
+            else if (instruction.Opcode is BehavioralOpcode.BitwiseAnd or BehavioralOpcode.BitwiseOr or
+                     BehavioralOpcode.BitwiseXor && operands.Count == 2)
+                Equation(id, instruction.Opcode, [.. operands]);
+            else if (instruction.Opcode is BehavioralOpcode.Copy or BehavioralOpcode.UnaryPlus ||
+                     instruction is { Opcode: BehavioralOpcode.Convert, ConversionKind: BehavioralConversionKind.Reinterpret })
+                Equation(id, instruction.Opcode, [operands[0]]);
+            else if (instruction.Opcode == BehavioralOpcode.ShiftRight && !instruction.Type.IsSigned &&
+                     constants.TryGetValue(operands[1], out ulong count))
+                Equation(id, instruction.Opcode, [operands[0]], (int)(count & 31));
+            else if (instruction.Opcode == BehavioralOpcode.Select)
+                Equation(id, null, [operands[1], operands[2]]);
+            else masks.Add(id, (0, uint.MaxValue));
         }
 
-        // Solve by increasing bit sets. A phi can be seeded by its preheader before
+        // May grows and Must shrinks. A phi can be seeded by its preheader before
         // the latch is known. Any unseeded component remains unavailable and is refused.
         int budget = 2_000_000;
         while (pending.TryDequeue(out string? id))
         {
             token.ThrowIfCancellationRequested();
             queued.Remove(id);
-            (bool and, string[]? inputs) = equations[id];
+            var (op, inputs, shift) = equations[id];
             budget -= inputs.Length;
             if (budget < 0) throw new InvalidDataException("Address SSA exceeded its analysis budget.");
-            uint value = and ? uint.MaxValue : 0;
-            bool available = false;
+            // A join unions possible bits and intersects guaranteed bits. For a
+            // computation wait for every operand before using any guaranteed bit.
+            (uint Must, uint May)? result = null;
             foreach (string input in inputs)
             {
-                if (!masks.TryGetValue(input, out uint bits))
+                if (!masks.TryGetValue(input, out var bits))
                 {
-                    if (and) { available = false; break; }
+                    if (op is not null) { result = null; break; }
                     continue;
                 }
-                available = true;
-                value = and ? value & bits : value | bits;
+                if (result is not { } prior) { result = bits; continue; }
+                result = op switch
+                {
+                    BehavioralOpcode.BitwiseAnd => (prior.Must & bits.Must, prior.May & bits.May),
+                    BehavioralOpcode.BitwiseOr => (prior.Must | bits.Must, prior.May | bits.May),
+                    BehavioralOpcode.BitwiseXor => (0u, prior.May | bits.May),
+                    _ => (prior.Must & bits.Must, prior.May | bits.May)
+                };
             }
-            if (!available || masks.TryGetValue(id, out uint old) && value == old) continue;
+            if (result is not { } value) continue;
+            value = (value.Must >> shift, value.May >> shift);
+            if (masks.TryGetValue(id, out var old) && value == old) continue;
             masks[id] = value;
             if (dependents.TryGetValue(id, out List<string>? users))
                 foreach (string user in users) Schedule(user);
@@ -102,14 +127,8 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
         RamLoopBound? root = null;
         Dictionary<string, HashSet<string>> excluded = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         Dictionary<string, BehavioralBlockArgument>? arguments = null;
-        bool IsInduction(string block, string id, int length)
+        bool MatchesCounter(RamLoopBound loop, string block, string id)
         {
-            root ??= TransactionLoopBound.Derive(function, string.Empty, null);
-            return root.AllLoops().Any(loop => MatchesCounter(loop, block, id, length));
-        }
-        bool MatchesCounter(RamLoopBound loop, string block, string id, int length)
-        {
-            if ((loop.Induction?.RequiredElements(loop.Phases.Length) ?? loop.MaximumIterations) > length) return false;
             arguments ??= function.Body.BlockArguments.ToDictionary(p => p.Id, StringComparer.Ordinal);
             if (!excluded.TryGetValue(loop.Header, out HashSet<string>? forbidden))
             {
@@ -127,22 +146,74 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 }
             }
             if (forbidden.Contains(block)) return false;
-            HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal);
-            bool CopyOfInduction(string location, string value)
+            HashSet<string> seen = new(StringComparer.Ordinal);
+            Stack<(string Block, string Value)> copies = new();
+            copies.Push((block, id));
+            bool reachesCounter = false;
+            while (copies.TryPop(out var copy))
             {
-                if (location == loop.Header) return value == loop.InductionPhi;
-                if (forbidden.Contains(location) || !arguments.TryGetValue(value, out BehavioralBlockArgument? phi) ||
-                    phi.BlockId != location || phi.IncomingByPredecessor.Count == 0) return false;
-                return !seen.Add(value) || phi.IncomingByPredecessor.All(p => CopyOfInduction(p.Key, p.Value));
+                token.ThrowIfCancellationRequested();
+                if (copy.Block == loop.Header)
+                {
+                    if (copy.Value != loop.InductionPhi) return false;
+                    reachesCounter = true;
+                    continue;
+                }
+                if (forbidden.Contains(copy.Block) ||
+                    !arguments.TryGetValue(copy.Value, out BehavioralBlockArgument? phi) ||
+                    phi.BlockId != copy.Block || phi.IncomingByPredecessor.Count == 0) return false;
+                if (!seen.Add(copy.Value)) continue;
+                foreach (var incoming in phi.IncomingByPredecessor)
+                    copies.Push((incoming.Key, incoming.Value));
             }
-            return CopyOfInduction(block, id);
+            return reachesCounter;
         }
+        // SSA IDs are unique across frames. Refine only the address at its use
+        // inside the proved loop body, never the header phi on the exit edge.
+        Dictionary<string, TransactionAddressRange> ranges = new(StringComparer.Ordinal);
         foreach (BehavioralMemoryOperation effect in function.MemoryOperations)
         {
+            token.ThrowIfCancellationRequested();
             BehavioralMemoryRegionTarget target = targets[effect.TargetId];
-            if (!masks.TryGetValue(effect.IndexValueId, out uint upper) || target.ElementOffset != 0 ||
-                target.ElementCount <= 0 || upper >= target.ElementCount && !IsInduction(effect.BlockId, effect.IndexValueId, target.ElementCount))
+            if (!masks.TryGetValue(effect.IndexValueId, out var address) || target.ElementOffset != 0 ||
+                target.ElementCount <= 0)
                 throw new InvalidDataException("Transaction index is not proven within its logical bank.");
+            if (target.ElementCount > 64)
+                throw new InvalidDataException("Transaction bank exceeds the cell-set width.");
+            ulong cells = 0;
+            string? induction = null;
+            long displacement = 0;
+            if (address.May >= target.ElementCount)
+            {
+                var (counter, delta) = translations.GetValueOrDefault(effect.IndexValueId, (effect.IndexValueId, 0L));
+                root ??= TransactionLoopBound.Derive(function, string.Empty, null);
+                RamLoopBound? loop = root.AllLoops().FirstOrDefault(candidate =>
+                    MatchesCounter(candidate, effect.BlockId, counter));
+                if (loop is null || loop.MaximumIterations > target.ElementCount)
+                    throw new InvalidDataException("Transaction index is not proven within its logical bank.");
+                induction = loop.InductionPhi;
+                displacement = delta;
+                long first = (loop.Induction?.Start ?? 0) + displacement;
+                int stride = loop.Induction?.Stride ?? 1;
+                // The nonzero stride makes all visited cells distinct. Never wrap
+                // a negative or overflowing source index into a physical bank.
+                for (int trip = 0; trip < loop.MaximumIterations; trip++)
+                {
+                    long cell = first + (long)trip * stride;
+                    if (cell < 0 || cell >= target.ElementCount)
+                        throw new InvalidDataException("Transaction induction address exceeds its logical bank.");
+                    cells |= 1UL << (int)cell;
+                }
+            }
+            else
+            {
+                for (int cell = 0; cell < target.ElementCount; cell++)
+                    if (((uint)cell & address.Must) == address.Must && ((uint)cell & ~address.May) == 0)
+                        cells |= 1UL << cell;
+            }
+            if (cells == 0) throw new InvalidDataException("Inconsistent transaction address facts.");
+            ranges[effect.IndexValueId] = new(cells, induction, displacement);
         }
+        return ranges;
     }
 }

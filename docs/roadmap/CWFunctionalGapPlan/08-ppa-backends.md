@@ -1,7 +1,5 @@
 # Фаза 08 · Измеряемый PPA и backend
 
-**ID фазы:** Ф08 · **пакеты аудита:** GAP-13 и GAP-14 · **приоритет:** P1→P2 · **статус:** Proposed; PPA/physical и дополнительные emitters NotRun.
-
 ## Условия входа и зависимости
 
 Базовая измеримая пара кандидатов и экспорт начинаются после Ф03, на принятом HWIR с проверенным BIR/CFG/Memory SSA и конкретных target constraints. Расширенные выходы зависят только от соответствующей возможности и её предшествующих фаз. Структурные оценки не являются измерениями PPA; внешний backend/tool — отдельная возможность, а наличие RTL emitter не подтверждает FPGA bitstream или ASIC flow.
@@ -9,7 +7,6 @@
 
 ### FG-13 · target-aware PPA и измеряемый DSE
 
-- **Источник/ревизия:** `CW_FunctionalGAP.md` §§5, 8, 9; Core audit baseline `64eca38a541f6b1f2e9ea0c30eacc3da583309a4`, совпадающий с HEAD при планировании. A18 target-dependent binding, A19 performance estimates, A20 поиск по измеренному PPA; backend §8 FPGA и ASIC строки.
 - **Владелец:** Core — variant generation, constraints, intent, metrics contract; Studio Integration/UIv2 — сравнение/навигация и входные настройки; физический/EDA owner — закреплённые инструменты/PDK/constraints и исходные отчёты; HWBridge — фактический capture/идентичность в существующем контракте.
 - **Текущая поддержка:** есть структурные оценки, варианты/поиск, binding и внешние evidence для physical/IP. Общий автоматический поиск по измеренному PPA и общий FPGA/ASIC flow аудитом не подтверждены. Свежий handoff сообщает, что routed evidence и независимый verdict для AUD-N15–18 отсутствуют.
 - **Цель:** связать детерминированные архитектурные кандидаты с constraint set, toolchain/PDK pins, фактическими area/timing/power reports и повторяемым ranking. Автопоиск ограничен заданной область выполнимых решений, budget и явно настроенной метрикой.
@@ -22,7 +19,6 @@
 
 ### FG-14 · расширяемые output backends
 
-- **Источник и ревизия:** audit §8, GAP-14; строки Verilog/SystemVerilog, VHDL, SystemC behavioral/RTL, RTLIL, IP-XACT, AIG, C99 cycle model, FPGA bitstream, ASIC physical flow; §7 SoC/backend context. Текущий Core HEAD совпадает с audit baseline `64eca38a`.
 - **Владелец:** Core владеет абстракцией backend, входным HWIR и экспортными контрактами; внешний владелец инструмента — свой компилятор/формат; Studio Integration/UIv2 предоставляет экспорт и диагностику инструмента. HB захватывает входы/выходы компилятора в уже действующей границе.
 - **Текущее:** SystemVerilog формируется в пределах имеющегося кандидатного маршрута. CIRCT/MLIR и интеграция внешних средств доступны как отдельные маршруты, но это не означает поддержку всех форматов. VHDL, SystemC, RTLIL, AIG и C99 нельзя заявлять поддержанными без проверенной возможность конкретного producer и reader. Метаданные IP-XACT не подтверждают полный обмен IP. FPGA bitstream и ASIC flow зависят от внешних средств и evidence целевой платформы.
 - **Цель:** регистрировать capabilities по `(format, schema/version, target, stage, toolchain)`; использовать существующий backend API и external tools там, где они подходят. Для каждого emitter хранить идентичность исходника и HWIR, байты/длину/SHA результата, команду/параметры и pins инструмента; roundtrip/readers вводить только при наличии собственного evidence.
@@ -39,10 +35,6 @@ S04 настраивает поддерживаемые расписания и 
 
 ## RepairPlan и QualificationTrustPlan
 
-Standard/ExtendedLocal остаётся самостоятельным инженерным маршрутом. Для StrictIndependent применимы G1 deployment/selection, G2 полнота наблюдаемых входов, G3 protected Host, G4 publication и G5 независимый verdict — по таблице в [README плана](README.md) и [критериям PQ-17/20](../QualificationTrustPlan/06-verdict.md). G5 ограничен точным subject/policy/scope, физические обязательства добавляются только для физического заявления. Signed receipts связывают evidence с исходной попыткой и независимо ожидаемыми pins. `BuildConfirmed`, `Integrated` и `CandidateOnly` сохраняют свой отдельный исходный смысл. Protected и remote требуют собственного evidence. Локально измеренный PPA и scoped независимый verdict — отдельные результаты. COST1/2 относится к стоимости компиляции и повторного использования результатов, требует парной группы и исходных counters; это не метрика PPA схемы.
-
 Core публикует версионный DTO результата и возможность. По порядку Ф00 сначала Studio Integration принимает reader, затем Core exporter и HB producer работают по согласованной версии с контекстом исходной попытки, после чего UIv2 включает соответствующие controls и визуализацию. HB передаёт фактические входы в пределах capture-контракта. Без возможность Core отказывает, Studio сообщает причину. Новая schema и версия требуют последовательного согласования в Ф00.
 
 **Выход:** базовая пара после Ф03 оценивается по воспроизводимым физическим измерениям закреплённых вариантов; каждый дополнительный формат заявлен лишь для проверенной пары производителя и потребителя. До внешних pinned inputs физический итог и неподдержанные backends остаются Blocked/NotRun.
-
-

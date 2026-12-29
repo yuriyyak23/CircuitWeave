@@ -1245,6 +1245,30 @@ internal static class RoslynScalarOperationFacts
         _ => false
     };
 
+    // Match the promoted operands. Signed division would require rounding toward zero.
+    internal static bool TryUnsignedPowerOfTwoDivisor(IBinaryOperation operation, out int shift)
+    {
+        shift = 0;
+        if (operation.OperatorKind is not (BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder) ||
+            operation.OperatorMethod is not null || operation.IsLifted ||
+            operation.Type?.SpecialType is not (SpecialType.System_UInt32 or SpecialType.System_UInt64) ||
+            !SymbolEqualityComparer.Default.Equals(operation.LeftOperand.Type, operation.Type) ||
+            !SymbolEqualityComparer.Default.Equals(operation.RightOperand.Type, operation.Type) ||
+            operation.RightOperand.ConstantValue is not { HasValue: true, Value: { } constant })
+            return false;
+
+        return TryDivisorExponent(constant, out shift);
+    }
+
+    private static bool TryDivisorExponent(object constant, out int shift)
+    {
+        shift = 0;
+        ulong divisor = constant switch { uint u => u, ulong ul => ul, _ => 0UL };
+        if (divisor <= 1 || !System.Numerics.BitOperations.IsPow2(divisor)) return false;
+        shift = System.Numerics.BitOperations.TrailingZeroCount(divisor);
+        return true;
+    }
+
     private static bool IsSafeDivisor(BinaryOperatorKind kind, object divisor) =>
         IsPositiveOne(divisor) || kind == BinaryOperatorKind.Remainder && IsNegativeOne(divisor);
 
@@ -1300,6 +1324,24 @@ internal static class RoslynScalarOperationFacts
             operation.Value.ConstantValue is not { HasValue: true, Value: { } divisor })
             return false;
         return IsSafeDivisor(operation.OperatorKind, divisor);
+    }
+
+    // C# promotes the divisor and target before applying a compound operation. Admit
+    // only exact-width unsigned locals so a shift or mask has identical arithmetic.
+    internal static bool TryUnsignedPowerOfTwoDivisor(ICompoundAssignmentOperation operation, out int shift)
+    {
+        shift = 0;
+        if (operation.OperatorKind is not (BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder) ||
+            operation.OperatorMethod is not null || operation.IsLifted ||
+            operation.Type?.SpecialType is not (SpecialType.System_UInt32 or SpecialType.System_UInt64) ||
+            !SymbolEqualityComparer.Default.Equals(operation.Target.Type, operation.Type) ||
+            !SymbolEqualityComparer.Default.Equals(operation.Value.Type, operation.Type) ||
+            operation.InConversion is not { Exists: true, IsIdentity: true, IsUserDefined: false } ||
+            operation.OutConversion is not { Exists: true, IsIdentity: true, IsUserDefined: false } ||
+            operation.Value.ConstantValue is not { HasValue: true, Value: { } constant })
+            return false;
+
+        return TryDivisorExponent(constant, out shift);
     }
 
     internal static bool TryGetSafeCheckedArithmeticIdentity(IBinaryOperation operation, out bool resultIsZero)
@@ -1460,11 +1502,14 @@ internal static class RoslynScalarOperationFacts
             };
         }
 
-        bool IsPureScalarLeaf(IOperation value)
+        bool IsPureScalarLeaf(IOperation value, bool allowDivision = true)
         {
             while (value is IParenthesizedOperation parenthesized)
                 value = parenthesized.Operand;
             if (!IsScalar(value.Type)) return false;
+            if (allowDivision && value is IBinaryOperation division &&
+                TryUnsignedPowerOfTwoDivisor(division, out _))
+                return IsPureScalarLeaf(division.LeftOperand, allowDivision: false);
             return value switch
             {
                 ISwitchExpressionOperation selection when behavioral =>

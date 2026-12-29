@@ -1659,3 +1659,45 @@ src/CircuitWeave.Frontend.Roslyn/Behavioral/NopReaderReadyExportCodecV1.cs AD305
 ```text
 src/CircuitWeave.Frontend.Roslyn/Behavioral/NopReaderReadyExportCodecV1.cs 60443341E2F7DFA97B490A3A524F3985D3ED45584C42C45B78361AC927E17F3F
 ```
+
+## CWFG Functional C158 · FG-02/03/04/05/06/10
+
+Редактор Codex Core. Ревизия Core `b5fe14619115beb2c9c5296d08be0815acf84370` плюс рабочий diff. Сохранены предшествующие локальные правки плана. Статус SourceReviewed. Схемы обмена, pins HB/Studio, reader и writer без изменений.
+
+Вход — связанные Roslyn выражения одной Compilation. Для встроенных `uint` и `ulong` с делителем 2^k, 1 ≤ k < ширины, checked и unchecked, BIR и прямой HWIR используют логический сдвиг или маску. Сохраняются отдельные условия для `/1`, `%±1`, преобразований и чистых сравнений в коротких условиях. Анализ диапазона индекса `int` переносит маску только через `uint`. После неконстантного `~` он допускает все биты.
+
+`Cpu8080P0FunctionalUnitCatalog.BuildProblem` принимает чистую одноблочную проекцию BIR и явные параметры цели. Оба варианта имеют отдельные `.shift` и `.logic_and`. Неполные параметры отклоняются. Полностью пустой шаблон допустим только без привязки к операции. Для расписания нужны измерения владельца target. Допуск Step и retirement не менялись.
+
+Файлы Core — `RoslynScalarOperationFacts.cs`, `BehavioralScalarExpressionLowerer.cs`, `BoundedRoslynHardwareFrontend.cs`, `RoslynScalarEffectPreflight.cs`, `OwnedScalarExpressions.cs`, `RoslynAdmission.cs`, `RoslynMemoryIndexDataflow.cs`, `RoslynMemoryAccessAnalysis.cs`, `TransactionLocalReceivers.cs`, `BehavioralScheduleFunctionalUnitCatalog.cs`, `Cpu8080P0ResourceCatalog.cs`. Команды сверки — `git rev-parse HEAD`, `git status --short`, `git diff --stat`, `git -c core.safecrlf=false diff --check -- src docs/TEST_TODO.md docs/roadmap/RepairPlan/handoff-core-hb.md docs/roadmap/CWFunctionalGapPlan`. Ошибок пробелов нет. Restore, build, [проверки C158](../../TEST_TODO.md#c158--fg-020304050610--syntheticnotrun), runtime, RTL и qualification — NotRun.
+
+## CWFG Functional C159 · FG-02/04/06/10
+
+Редактор Codex Core. HEAD Core `b5fe14619115beb2c9c5296d08be0815acf84370` с локальными правками C158/C159. Статус SourceReviewed. Контракты HB/Studio не менялись. Владелец [проверок C159](../../TEST_TODO.md#c159--fg-02040610--syntheticnotrun) — Core QA.
+
+FG-04/06. Для исполняемого SSA `CheckTransactionAddresses` выводит 32-битные маски и уточняет диапазон доказанного счётчика в теле цикла с учётом знака шага. `BankLayouts`, `RamScheduleProjection` и `TransactionFsmMaterializer.Ports` исключают передачу данных от записи к чтению одной фазы только при доказанном непересечении. Граф `RamMemorySchedule` и порядок фиксации записей сохранены. Отсутствие доказательства границ банка, раннее чтение и неверный такт фиксации дают отказ.
+
+FG-02/10. Для локальных `uint` и `ulong` в CFG и помощниках одной Compilation поддержаны `/=` и `%=` на 2^k при 1 ≤ k < ширины типа и тождественных преобразованиях. Маски индексов FG-04 ограничены `uint`.
+
+Для STA оба пути `CreateScheduledStep` сверяют исходный образ, его SHA-256 и BIR. `ValidateStaRetirement` проверяет три чтения, PC, аккумулятор и весь образ после записи. Принятый этап дополнительно требует совпадения байтов checkpoint и эффектов. Для аппаратного календаря владелец target должен предоставить параметры памяти 1R/1W с handshake без ожидания, немедленной записью, задержкой чтения и интервалом выдачи, а также частоту и профили FU адреса и следующего PC. Ближайший результат — кандидат `CreateSerial` с проверенным календарём, без расширения production admission.
+
+Область правок — `BehavioralStateSnapshotTransitionInterpreter.Addresses.cs`, `BehavioralStateSnapshotTransitionInterpreter.Transaction.cs`, `TransactionBlockOrder.cs`, `TransactionMemoryVersions.cs`, `RamScheduleProjection.cs`, `TransactionFsmMaterializer.cs`, `PinnedStepSchedule.cs`, `RoslynScalarOperationFacts.cs`, `RoslynScalarEffectPreflight.cs`, `BehavioralScalarExpressionLowerer.cs`, `OwnedScalarExpressions.cs`, `RoslynBehavioralScalarControlFlowBuilder.cs`, `RoslynMemoryIndexDataflow.cs`, `RoslynMemoryAccessAnalysis.cs`, `TransactionBoundaryProjector.cs` и `TransactionHelperComposer.cs`.
+
+`git rev-parse HEAD`, `git status --short` и `git diff --stat -- src` использованы для сверки ревизии и локальных правок. `git -c core.safecrlf=false diff --check -- src docs/TEST_TODO.md docs/roadmap/RepairPlan/handoff-core-hb.md docs/roadmap/CWFunctionalGapPlan` завершилась без ошибок. Restore, build, тесты, runtime, RTL и qualification — NotRun.
+
+## CWFG Functional C160 · FG-03/04/07/11
+
+Редактор Codex Core. Core HEAD `b5fe14619115beb2c9c5296d08be0815acf84370` с локальными изменениями после C159. Межпроектные DTO и контракты прежние. Статус SourceReviewed. [Задания Core QA](../../TEST_TODO.md#c160--fg-03040711--syntheticnotrun) имеют статус Synthetic/NotRun.
+
+В `TransactionFsmBir.cs` корневой цикл принимает отрицательные константы шага. Поддержка вложенных методов не менялась. `RoslynMemoryAccessAnalysis.cs` и `BehavioralStateSnapshotTransitionInterpreter.Addresses.cs` проверяют одно смещение счётчика `int` в пределах банка без переполнения. `TransactionBlockOrder.cs` различает смещения одного phi внутри фазы одной итерации. В `TransactionFsmMaterializer.cs` порты используют объединение возможных адресов по фазам и итерациям до 64 ячеек. Межитерационные зависимости и момент фиксации записи сохраняются.
+
+В `RamWritebackSchedule.cs` проверяются уникальность региона каждого банка, глубина, смещение, порядок обращений, зависимости RAW/WAR/WAW и готовность адреса, условия и данных записи. Для переносимых значений проверяются цепочки phi по обоим входам заголовка. При локальном определении требуется точный порядок производителя. Зависимость от удерживаемого значения чтения остаётся в BIR и `PhaseOperations`, отдельной проверки по имени в проекции нет. В `ModuloScheduling.cs` расчёт нижней границы II учитывает циклы внутри компонент сильной связности.
+
+`git rev-parse HEAD` вернул указанную ревизию. `git -c core.safecrlf=false diff --check -- src docs/TEST_TODO.md docs/roadmap/RepairPlan/handoff-core-hb.md docs/roadmap/CWFunctionalGapPlan` завершился с кодом 0. Restore, сборка, тесты, RTL, синтез, проверка частоты и квалификация — NotRun.
+
+## CWFG Functional C161 · FG-03/04/07/11
+
+Редактор Codex Core. Core HEAD `b5fe14619115beb2c9c5296d08be0815acf84370` с локальным diff после C160. DTO/wire contracts не изменялись. Статус SourceReviewed, [сценарии Core QA](../../TEST_TODO.md#c161--fg-03040711--syntheticnotrun) — Synthetic/NotRun.
+
+`RamInductionAddress` восстанавливает только одно signed offset для unfolded full-BIR из checked phase-local SSA. Для default stride +1 пара write `A[i+2]` → read `A[i]` даёт RAW distance 2. Аналогичные доказанные отношения добавляются как explicit-distance RAW/WAR/WAW edges в certificate. Неизвестный адрес сохраняет fallback, backing serialization не меняется. Whole-image capture и commit edges остаются.
+
+Для replay certificate после добавления C161 edges нужны заново вычисленные exact certificate digest pins. Это отдельная потребность от FG-06 target RAM/FU pins, которые остаются blocker физической qualification. Изменения Core ограничены `RamInductionAddress.cs` и `RamWritebackSchedule.cs`. Runtime, synthesis, RTL, timing closure и qualification — NotRun.

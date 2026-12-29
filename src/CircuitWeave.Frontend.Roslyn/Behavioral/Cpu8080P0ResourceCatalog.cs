@@ -11,6 +11,8 @@ internal static class Cpu8080P0ResourceCatalog
             Sig("ShiftLeft", "int", "int", "int"), Sig("ShiftRight", "int", "int", "int"),
             Sig("ShiftLeft", "uint", "uint", "int"), Sig("ShiftRight", "uint", "uint", "int"),
             Sig("ShiftLeft", "ulong", "ulong", "int"), Sig("ShiftRight", "ulong", "ulong", "int")]),
+        Unit(prefix + ".logic_and", "and", [
+            Sig("BitwiseAnd", "uint", "uint", "uint"), Sig("BitwiseAnd", "ulong", "ulong", "ulong")]),
         Unit(prefix + ".logic_or", "or", [
             Sig("BitwiseOr", "int", "int", "int"), Sig("BitwiseOr", "ushort", "ushort", "ushort"),
             Sig("BitwiseOr", "uint", "uint", "uint"), Sig("BitwiseOr", "ulong", "ulong", "ulong")]),

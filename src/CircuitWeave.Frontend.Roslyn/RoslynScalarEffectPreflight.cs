@@ -398,7 +398,8 @@ public sealed class RoslynScalarEffectPreflight
                         break;
                     if (compound.Parent is IExpressionStatementOperation &&
                         compound.Target is ILocalReferenceOperation { Local: { RefKind: RefKind.None, IsConst: false } } &&
-                        (Behavioral.BehavioralScalarExpressionLowerer.SupportsCompoundShift(compound) ||
+                        (Behavioral.BehavioralScalarExpressionLowerer.SupportsUnsignedPowerOfTwoCompoundDivision(compound) ||
+                         Behavioral.BehavioralScalarExpressionLowerer.SupportsCompoundShift(compound) ||
                          Behavioral.BehavioralScalarExpressionLowerer.SupportsNarrowCompoundAssignment(compound)))
                         break;
                     if (compound.Target is not ILocalReferenceOperation { Local.RefKind: RefKind.None } ||
@@ -467,6 +468,8 @@ public sealed class RoslynScalarEffectPreflight
                         Error("HWR0408", "Unsupported, checked or width-changing unary operation.", operation);
                     break;
                 case IBinaryOperation binary:
+                    if (RoslynScalarOperationFacts.TryUnsignedPowerOfTwoDivisor(binary, out _))
+                        break;
                     if (RoslynScalarOperationFacts.IsSafeConstantDivisionOrRemainder(binary))
                         break;
                     if (RoslynScalarOperationFacts.IsSafeCheckedConstantDivisionOrRemainder(binary))

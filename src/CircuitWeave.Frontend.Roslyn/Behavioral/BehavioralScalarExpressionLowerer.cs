@@ -183,6 +183,10 @@ internal sealed class BehavioralScalarExpressionLowerer(
                 return emit(BehavioralOpcode.Select, [condition, conjunction ? other : skipped,
                     conjunction ? skipped : other], type, predicate, null, null, null);
             }
+            case IBinaryOperation division when
+                RoslynScalarOperationFacts.TryUnsignedPowerOfTwoDivisor(division, out int exponent):
+                return EmitUnsignedPowerOfTwo(division.OperatorKind, exponent, type,
+                    Lower(division.LeftOperand), division.RightOperand, division);
             case IBinaryOperation constantDivision when
                 RoslynScalarOperationFacts.IsSafeConstantDivisionOrRemainder(constantDivision):
                 if (constantDivision.OperatorKind == BinaryOperatorKind.Divide)
@@ -467,6 +471,37 @@ internal sealed class BehavioralScalarExpressionLowerer(
     internal static bool SupportsSafeConstantCompoundDivisionOrRemainder(ICompoundAssignmentOperation compound) =>
         RoslynScalarOperationFacts.IsSafeConstantCompoundDivisionOrRemainder(compound) &&
         compound.Target is ILocalReferenceOperation { Local.RefKind: RefKind.None, Local.IsConst: false };
+
+    internal static bool SupportsUnsignedPowerOfTwoCompoundDivision(ICompoundAssignmentOperation compound) =>
+        RoslynScalarOperationFacts.TryUnsignedPowerOfTwoDivisor(compound, out _) &&
+        compound.Target is ILocalReferenceOperation { Local.RefKind: RefKind.None, Local.IsConst: false };
+
+    internal void LowerLocalUnsignedPowerOfTwoCompoundDivision(ICompoundAssignmentOperation compound)
+    {
+        if (!SupportsUnsignedPowerOfTwoCompoundDivision(compound) ||
+            compound.Target is not ILocalReferenceOperation { Local: { } local } ||
+            !locals.TryGetValue(local, out string? previous) ||
+            !RoslynScalarOperationFacts.TryUnsignedPowerOfTwoDivisor(compound, out int exponent))
+            throw new BehavioralExpressionRefusalException(
+                "Unsigned power-of-two compound division requires an initialized by-value local and exact divisor.");
+
+        BehavioralScalarType type = RoslynBehavioralScalarBuilder.ScalarType(compound.Type)!;
+        locals[local] = EmitUnsignedPowerOfTwo(compound.OperatorKind, exponent, type, previous, compound.Value, compound);
+    }
+
+    private string EmitUnsignedPowerOfTwo(BinaryOperatorKind kind, int exponent, BehavioralScalarType type,
+        string dividend, IOperation divisor, IOperation source)
+    {
+        bool quotient = kind == BinaryOperatorKind.Divide;
+        BehavioralOpcode opcode = quotient ? BehavioralOpcode.ShiftRight : BehavioralOpcode.BitwiseAnd;
+        BehavioralScalarType rhsType = quotient ? new BehavioralScalarType("int", 32, true, false) : type;
+        if (!BehavioralScalarOperationRules.HasValidSignature(opcode, [type, rhsType], type))
+            throw new BehavioralExpressionRefusalException("Unsigned power-of-two operation has no defined signature.");
+
+        string rhs = emit(BehavioralOpcode.Constant, [], rhsType, divisor,
+            quotient ? exponent : (BigInteger.One << exponent) - 1, null, null);
+        return emit(opcode, [dividend, rhs], type, source, null, null, null);
+    }
 
     internal void LowerLocalSafeConstantCompoundDivisionOrRemainder(ICompoundAssignmentOperation compound)
     {
@@ -1201,6 +1236,10 @@ internal sealed class BehavioralScalarExpressionLowerer(
         {
             case IIncrementOrDecrementOperation increment:
                 LowerLocalIncrement(increment);
+                return;
+            case ICompoundAssignmentOperation unsignedPowerOfTwo
+                when SupportsUnsignedPowerOfTwoCompoundDivision(unsignedPowerOfTwo):
+                LowerLocalUnsignedPowerOfTwoCompoundDivision(unsignedPowerOfTwo);
                 return;
             case ICompoundAssignmentOperation shift when SupportsCompoundShift(shift):
                 LowerLocalShift(shift);

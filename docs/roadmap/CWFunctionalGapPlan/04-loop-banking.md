@@ -1,10 +1,8 @@
 # Фаза 04 · циклический scheduling и размещение массивов
 
-**Статус:** Proposed. Основание: Core `64eca38a541f6b1f2e9ea0c30eacc3da583309a4`, Studio `76ffca4459ac417b072cc06288601538a0dad062`, HWBridge `9b71dd854d34f220998249558c5d5509a8cdf93c`. Вход — FG-03 sequencer/effect order и FG-04 memory model Фазы 02. Implementation требует FG-05 resource-sharing model и FG-06 memory/FU scheduling из Фазы 03. Подготовку задачи можно вести параллельно при уже согласованных contracts. Общие переходы см. [Реестр переходов](00-capture-studio.md#contracts).
 
 ## FG-07 · GAP-07 · cyclic loop pipeline
 
-- **Источник:** аудит `CW_FunctionalGAP.md` §§5, 9–11, A12–A13, C10–C11. A14 — automatic elastic pipeline и относится к FG-09 как родительская возможность; для FG-07 это предпосылка backpressure-safe operation. GAP-07 аудита не является одноимённым RepairPlan ID.
 - **Владелец:** Core scheduling/HWIR. Studio Integration/UIv2 — визуализация и управление вариантами. HWBridge захватывает фактические входы существующего контракта.
 - **Приоритет:** P1 после выхода FG-03 sequencer/effect order, FG-04 memory effects, FG-05 allocation/resource sharing и FG-06 latency-aware schedule.
 - **Текущая → целевая поддержка:** есть modulo scheduling certificates и fixed pipeline в ограниченном профиле. Цель — законный физический pipeline для явно поддерживаемого loop subset, отдельно маркируя аналитический certificate и materialized hardware.
@@ -19,7 +17,6 @@
 
 ## FG-11 · GAP-11 · RAM partitioning, banking и reshaping
 
-- **Источник:** аудит §§3, 5, 7, 9–11, M11–M14; отдельно HWIR stencil line buffer из §7. Аудиторский GAP-11 не совпадает с RepairPlan ID.
 - **Владелец:** Core memory allocation/HWIR; Studio Integration/UIv2 — binding editor и traffic view; HWBridge предоставляет capture/context по существующему контракту.
 - **Приоритет:** P1 после FG-03 sequencer/effect order и FG-04 memory model; реализация использует FG-05 resource-sharing и FG-06 port/latency-aware scheduling. Banking не является prerequisite P0 memory для Cpu.Step. Для 8080 учитывать иерархию памяти и ограниченность банков, не обещая общее DRAM lowering.
 - **Сегодня → цель:** bounded RAM и ограниченные банки существуют; общий behavioral lowering partition/block/cyclic reshaping отсутствует либо профильный. Цель — proof-backed mapping логических регионов в banks, ports и адресные преобразования.
@@ -31,10 +28,8 @@
 - **Evidence:** [RamArchitectureIntent.cs](../../../src/CircuitWeave.Orchestration/RamArchitectureIntent.cs), [RamExploration.cs](../../../src/CircuitWeave.Orchestration/RamExploration.cs), [RamArchitectureMetrics.cs](../../../src/CircuitWeave.Orchestration/RamArchitectureMetrics.cs), [PersistentMemoryBirFrontend.cs](../../../src/CircuitWeave.Frontend.Roslyn/PersistentMemoryBirFrontend.cs). Текущий F20 SEM/RAM срез не имеет независимого graph oracle и binding policy. [RepairPlan F20](../RepairPlan/06-semantics.md), [RepairPlan F24](../RepairPlan/07-architecture.md), [Core/HB F20/F24](../RepairPlan/handoff-core-hb.md), [Studio F37](../RepairPlan/handoff-studio.md).
 - **Статус/владельцы блокеров:** Core Verification owns oracle; Core Orchestration allocation; Studio reader; Host original attempt pins. Ближайший результат — bounded 1D bank plan с conflict report по закреплённому BIR.
 - **Qualification:** Standard/ExtendedLocal доступен отдельно. StrictIndependent применяет scoped G1–G5, independent expected pins, original-attempt correlation, signed receipts и verdict. Protected/remote/physical/COST claims требуют собственных владельцев и evidence. Неизмеренное остаётся NotRun.
+- **C160 · Конфликты банков.** Для корневого цикла с доказанным шагом анализ различает `i+c`, `c+i` и `i-c` с одним смещением `int`. Разные смещения одного phi исключают совпадение адресов только в одной фазе одной итерации. Например, при шаге 1 запись в `A[i+1]` может быть видна чтению `A[i]` на следующей итерации. Мультиплексор каждого порта охватывает объединение возможных ячеек по фазам и итерациям в банке глубиной до 64. При неполных данных сохраняется возможный конфликт. Разбиение на банки и вывод BRAM не менялись.
+- **C160 · Проверка расписания.** `RamWritebackSchedule` сверяет привязку банков к регионам, глубину, смещение и порядок обращений. Проверяются RAW/WAR/WAW, готовность адреса, условия и данных записи, а также цепочки phi от входа в цикл и по обратному ребру. `RecurrenceMinimumII` ищет циклы зависимостей внутри компонент сильной связности. Полученная нижняя граница интервала запуска не подтверждает физическую реализацию конвейера или достижимость частоты. [Сценарии C160](../../TEST_TODO.md#c160--fg-03040711--syntheticnotrun).
+- **C161 · межитерационные зависимости.** В unfolded full-BIR writeback `RamInductionAddress` восстанавливает ровно одно signed address offset из checked SSA. Для доказанных пар `RamWritebackSchedule` записывает RAW/WAR/WAW как distance edges в certificate. При stride +1 пара `A[i+2]` → `A[i]` проверяет RAW на distance 2; отрицательный шаг проверяет обратное направление. Whole-image capture и commit edges сохраняются. Неизвестный адрес оставляет прежний fallback; bank/resource serialization не ослабляется. DTO не менялись. Для replay нужны новые exact certificate digest pins. Отдельно target RAM/FU pins остаются FG-06 physical qualification blocker. [Сценарии C161](../../TEST_TODO.md#c161--fg-03040711--syntheticnotrun).
+- Проверка phi transfers также рассматривает цепочки phi без локального результата (ProducerOrder=null), входы из preheader и latch. Локальный producer без доказуемого порядка отклоняется. Hold value остаётся в исходном BIR/PhaseOperations и не переносится в `RamBankAccess`.
 - **Проверки:** сценарии будущей приёмки записать в `docs/TEST_TODO.md` со статусом NotRun. В этом плановом проходе tests, builds и runtime не выполнялись.
-
-
-
-FG-11 source review · fg11-banking-identity-order-20261229-35 · SourceReviewed / NotRun
-
-Core review confirms `TransactionMemoryVersions.Check` requires each target ID to equal its `BackingRegionId` and rejects duplicate or unknown target/version keys. `BankLayouts` derives bank ordinals from that validated target list and preserves global effect order while tracking per-bank dependencies. This closes the reviewed alias/order path for the current transaction subset. Physical bank topology, port count and latency remain owner inputs.

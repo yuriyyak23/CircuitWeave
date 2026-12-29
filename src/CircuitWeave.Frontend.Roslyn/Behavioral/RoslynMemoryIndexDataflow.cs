@@ -86,6 +86,10 @@ public sealed partial class BoundedRoslynHardwareFrontend
         IBinaryOperation checkedIdentity
             when RoslynScalarOperationFacts.TryGetSafeCheckedArithmeticIdentity(checkedIdentity, out _) =>
             PureIndexValue(checkedIdentity.LeftOperand),
+        IBinaryOperation unsignedPowerOfTwoDivision
+            when RoslynScalarOperationFacts.TryUnsignedPowerOfTwoDivisor(unsignedPowerOfTwoDivision, out _) =>
+            PureIndexValue(unsignedPowerOfTwoDivision.LeftOperand) &&
+            PureIndexValue(unsignedPowerOfTwoDivision.RightOperand),
         IBinaryOperation checkedDivision
             when RoslynScalarOperationFacts.IsSafeCheckedConstantDivisionOrRemainder(checkedDivision) =>
             PureIndexValue(checkedDivision.LeftOperand),
@@ -310,13 +314,24 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     when (!complement.IsChecked || RoslynScalarOperationFacts.IsSafeCheckedUnaryIdentity(complement)) &&
                          TryIntegralShape(complement.Type, out _, out _) &&
                          SymbolEqualityComparer.Default.Equals(complement.Operand.Type, complement.Type) =>
-                    NormalizeIntegralMask(~Mask(complement.Operand), complement.Type),
+                    // A possible one is not a guaranteed one. Only the constant arm above
+                    // has enough information to clear bits after a complement.
+                    NormalizeIntegralMask(uint.MaxValue, complement.Type),
                 IBinaryOperation checkedIdentity
                     when RoslynScalarOperationFacts.TryGetSafeCheckedArithmeticIdentity(checkedIdentity,
                         out bool checkedIdentityZero) &&
                          TryIntegralShape(checkedIdentity.Type, out _, out _) =>
                     NormalizeIntegralMask(checkedIdentityZero
                         ? 0u : Mask(checkedIdentity.LeftOperand), checkedIdentity.Type),
+                IBinaryOperation unsignedPowerOfTwoDivision
+                    when RoslynScalarOperationFacts.TryUnsignedPowerOfTwoDivisor(unsignedPowerOfTwoDivision,
+                             out int unsignedDivisorShift) &&
+                         TryIntegralShape(unsignedPowerOfTwoDivision.Type, out _, out bool unsignedResultSigned) &&
+                         !unsignedResultSigned =>
+                    NormalizeIntegralMask(unsignedPowerOfTwoDivision.OperatorKind == BinaryOperatorKind.Divide
+                        ? Mask(unsignedPowerOfTwoDivision.LeftOperand) >> unsignedDivisorShift
+                        : Mask(unsignedPowerOfTwoDivision.LeftOperand) & ((1u << unsignedDivisorShift) - 1),
+                        unsignedPowerOfTwoDivision.Type),
                 IBinaryOperation checkedDivision
                     when RoslynScalarOperationFacts.IsSafeCheckedConstantDivisionOrRemainder(checkedDivision) &&
                          TryIntegralShape(checkedDivision.Type, out _, out _) =>
@@ -329,6 +344,18 @@ public sealed partial class BoundedRoslynHardwareFrontend
                          TryIntegralShape(checkedIdentity.Type, out _, out _) =>
                     NormalizeIntegralMask(checkedCompoundZero
                         ? 0u : Mask(checkedIdentity.Target), checkedIdentity.Type),
+                ICompoundAssignmentOperation unsignedPowerOfTwoDivisionCompound
+                    when RoslynScalarOperationFacts.TryUnsignedPowerOfTwoDivisor(
+                             unsignedPowerOfTwoDivisionCompound, out int unsignedCompoundShift) &&
+                         unsignedPowerOfTwoDivisionCompound.Target is ILocalReferenceOperation
+                             { Local.RefKind: RefKind.None } compoundTarget &&
+                         TryIntegralShape(unsignedPowerOfTwoDivisionCompound.Type, out _, out bool compoundSigned) &&
+                         !compoundSigned =>
+                    NormalizeIntegralMask(
+                        unsignedPowerOfTwoDivisionCompound.OperatorKind == BinaryOperatorKind.Divide
+                            ? Mask(compoundTarget) >> unsignedCompoundShift
+                            : Mask(compoundTarget) & ((1u << unsignedCompoundShift) - 1),
+                        unsignedPowerOfTwoDivisionCompound.Type),
                 ICompoundAssignmentOperation checkedDivisionCompound
                     when RoslynScalarOperationFacts.IsSafeCheckedConstantCompoundDivisionOrRemainder(
                         checkedDivisionCompound) &&

@@ -1,7 +1,5 @@
 # Фаза 07 · Внешние интерфейсы, протоколы и DMA
 
-**ID фазы:** Ф07 · **пакет аудита:** GAP-12 · **приоритет:** P1→P2 · **статус:** Proposed; реализация, симуляция и физическая квалификация NotRun.
-
 ## Условия входа и зависимости
 
 Входы по задачам — массивы и простой CPU memory port из FG-04 (Ф02), банковка/reshaping из FG-11 (Ф04), иерархия из FG-08 и каналы/backpressure/CDC из FG-09 (обе Ф05). FG-07 loop pipeline (Ф04) требуется только при составном циклическом потоке. Core владеет семантикой C#, BIR, планом памяти, HWIR и экспортным контрактом. Расширение идет по Architecture 4.0 AD-03/04/05, поверх Semantic Core, CFG/SSA/BIR и Memory SSA.
@@ -10,7 +8,6 @@
 
 ### FG-12 · внешняя память, интерфейсные адаптеры и DMA
 
-- **Источник и ревизия:** внешний аудит `CW_FunctionalGAP.md`, базовая Core `64eca38a541f6b1f2e9ea0c30eacc3da583309a4`; текущий Core HEAD на плановом проходе совпадает с базой. Аудит §3 M06/M15 и §6 P12–P16, §7 аппаратные объекты и §8 backend. Детализация: M06 автоматическое размещение в DRAM; M15 интерфейс внешней памяти; P12 AXI4/AXI4-Stream, P13 Wishbone, P14 адаптеры, P15 burst DMA, P16 IP-XACT.
 - **Владелец:** Core — контракт доступа, адресация, согласованность, HWIR и экспорт; владелец целевого IP/платы — pinout и ограничения; Studio Integration/UIv2 — ввод binding и диагностика; HWBridge — захват фактических входов и forwarding в рамках существующей схемы.
 - **Текущая поддержка:** нет подтвержденного общего C#-to-DRAM lowering или AXI/DMA маршрута. Есть отдельные IP и protocol metadata/CSR кандидаты. Они не доказывают автоматическую генерацию, корректность протокола или подключение к поведенческому BIR.
 - **Целевая поддержка:** CPU memory port для `Cpu.Step` и простого 8080 адресного пространства относится к FG-04 (Ф02). В этой задаче FG-12 задаётся следующий переход к полному адаптеру внешней памяти. Для него определить burst, размер, выравнивание, число незавершённых запросов, byte enables, latency и backpressure; выводить AXI/Wishbone через явные версии адаптеров. DMA как отдельный master с сохранением порядка и арбитража. IP-XACT вводить только как транспорт проверяемого компонентного описания.
@@ -34,11 +31,6 @@
 
 S02 конфигурирует target/interface binding, S03 показывает memory/ports/adapters, S04 — arbitration и traffic constraints, S05 экспортирует доступные форматы, S06 наблюдает requests/остановках, S07 проверяет ordering/protocol, S08 связывает физические отчёты с pinned design. Studio потребляет capability и сообщает диагностику, synthesis не переносит к себе.
 
-Standard/ExtendedLocal остаётся самостоятельным инженерным маршрутом. Для StrictIndependent применимы G1 deployment/selection, G2 полнота наблюдаемых входов, G3 protected Host, G4 publication и G5 независимый verdict — по таблице в [README плана](README.md) и [критериям PQ-17/20](../QualificationTrustPlan/06-verdict.md). Решение G5 привязано к точным subject, policy и scope; физические проверки включаются лишь при физическом заявлении. Signed receipts связывают evidence с исходной попыткой и независимо ожидаемыми pins. `BuildConfirmed`, `Integrated` и `CandidateOnly` сохраняют область своего исходного статуса. Protected, remote и physical оцениваются отдельно; COST требует закреплённой paired cohort и raw counters.
-
 **Выход фазы:** простой 8080 memory path имеет проверяемый контракт; расширяемые protocol adapters имеют versioned входы и отказные состояния. DMA и конкретные внешние шины остаются кандидатами до наличия входов владельцев.
 
 **Связь с планами и блокеры:** RepairPlan H1–H3, A1–A3, SEM1/SEM2, AUD-N15–18, ST07 и X2→R1/R2→U3 относятся к capture, lineage и receipts; ни один не доказывает готовность DMA. QualificationTrustPlan PQ-07/08, PQ-09/10 и PQ-13–16 предоставляют отдельные transport, capture/observer и physical входы для соответствующего StrictIndependent scope.
-
-
-
