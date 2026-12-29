@@ -56,28 +56,39 @@ internal static class OwnedScalarExpressions
     internal sealed record LocalStep(IOperation Operation, LocalChoice? Nested = null, LocalSwitch? Switch = null);
     internal sealed record SwitchSection(IReadOnlyList<ICaseClauseOperation> Labels, bool HasDefault,
         IOperation Exit, IReadOnlyList<IOperation> Statements);
-    internal abstract record SectionPoint(PartialArm Prefix, IConditionalOperation Guard);
+    internal abstract record SectionPoint(PartialArm Prefix, IOperation Source);
     internal sealed record BreakPoint(PartialArm Prefix, IConditionalOperation Guard, bool OnTrue,
         IReadOnlyList<LocalStep> Taken, IReadOnlyList<LocalStep> Continuing) : SectionPoint(Prefix, Guard);
     internal sealed record NestedBreakPoint(PartialArm Prefix, IConditionalOperation Guard,
         SectionBody Yes, SectionBody No) : SectionPoint(Prefix, Guard);
+    internal sealed record ScopedSectionPoint(PartialArm Prefix, IBlockOperation Block,
+        SectionBody Body) : SectionPoint(Prefix, Block);
     internal sealed record SectionBody(IReadOnlyList<SectionPoint> Breaks, PartialArm Tail,
         bool EndsInBreak = false, IOperation? ReturnedValue = null)
     {
         // A nested point can close every path without a direct break in this body.
-        internal bool CanContinue => !EndsInBreak && ReturnedValue is null && Breaks.All(point => point is not NestedBreakPoint nested ||
-            nested.Yes.CanContinue || nested.No.CanContinue);
+        internal bool CanContinue => !EndsInBreak && ReturnedValue is null && Breaks.All(point => point switch
+        {
+            NestedBreakPoint nested => nested.Yes.CanContinue || nested.No.CanContinue,
+            ScopedSectionPoint scoped => scoped.Body.CanContinue,
+            _ => true
+        });
         internal bool HasBreak => EndsInBreak || Breaks.Any(point => point is BreakPoint ||
-            point is NestedBreakPoint nested && (nested.Yes.HasBreak || nested.No.HasBreak));
-        internal int Depth => Breaks.Sum(point => point.Prefix.GuardCount + 1 + (point is NestedBreakPoint nested
-            ? Math.Max(nested.Yes.Depth, nested.No.Depth) : 0)) + Tail.GuardCount;
+            point is NestedBreakPoint nested && (nested.Yes.HasBreak || nested.No.HasBreak) ||
+            point is ScopedSectionPoint scoped && scoped.Body.HasBreak);
+        internal int Depth => Breaks.Sum(point => point.Prefix.GuardCount + (point switch
+        {
+            NestedBreakPoint nested => 1 + Math.Max(nested.Yes.Depth, nested.No.Depth),
+            ScopedSectionPoint scoped => scoped.Body.Depth,
+            _ => 1
+        })) + Tail.GuardCount;
     }
     internal sealed record LocalSwitch(ISwitchOperation Selection,
         IReadOnlyList<(SwitchSection Section, SectionBody Body)> Arms)
     {
         internal bool IsTerminal => Arms.Any(arm => arm.Section.HasDefault) &&
             Arms.All(arm => !arm.Body.HasBreak && (arm.Section.Exit is IReturnOperation ||
-                arm.Section.Exit is IConditionalOperation && !arm.Body.CanContinue));
+                arm.Section.Exit is IConditionalOperation or IBlockOperation && !arm.Body.CanContinue));
         internal int ContinuingDepth => Arms.Where(arm => arm.Section.Exit is IBranchOperation or IConditionalOperation ||
                 arm.Body.Breaks.Count != 0)
             .Select(arm => arm.Body.Depth).DefaultIfEmpty().Max();
@@ -131,9 +142,9 @@ internal static class OwnedScalarExpressions
             if (body.IsDefaultOrEmpty || body.Length > MaxLocalSteps + 1) return null;
             var exit = body[^1];
             // Both branches may exit, leaving no direct trailing return or break operation.
-            if (exit is IConditionalOperation terminal && EndsInSectionExit(terminal, selection))
+            if (exit is IConditionalOperation or IBlockOperation && EndsInSectionExit(exit, selection))
             {
-                sections.Add(new(labels, hasDefault, terminal, body.ToArray()));
+                sections.Add(new(labels, hasDefault, exit, body.ToArray()));
                 continue;
             }
             if (exit is not IReturnOperation { ReturnedValue: not null } &&
@@ -192,7 +203,7 @@ internal static class OwnedScalarExpressions
                  !SymbolEqualityComparer.Default.Equals(value.Type, owner.ReturnType) || !Total(value))) return null;
             var body = PlanSectionSequence(section.Statements, selection, owner, declared,
                 ref remaining, ref guardsLeft, ref breaksLeft, depth + 1, allowReturns, endsInBreak: false);
-            if (body is null || section.Exit is IConditionalOperation && body.CanContinue) return null;
+            if (body is null || section.Exit is IConditionalOperation or IBlockOperation && body.CanContinue) return null;
             arms.Add((section, body));
         }
         return new(selection, arms);
