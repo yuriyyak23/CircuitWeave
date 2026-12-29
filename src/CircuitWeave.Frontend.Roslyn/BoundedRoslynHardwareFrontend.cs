@@ -2031,9 +2031,11 @@ internal sealed class BoundedScalarOperationLowerer
             }
             case ILiteralOperation literal when literal.ConstantValue.HasValue:
                 return Constant(literal.ConstantValue.Value, BoundedRoslynHardwareFrontend.ScalarType(literal.Type), owner, op);
-            case IConversionOperation conversion when !conversion.IsChecked && !conversion.IsLifted &&
+            case IConversionOperation conversion when !conversion.IsLifted &&
                 conversion.Conversion.Exists && !conversion.Conversion.IsUserDefined &&
-                conversion.OperatorMethod is null:
+                conversion.OperatorMethod is null &&
+                (!conversion.IsChecked || Behavioral.BehavioralScalarOperationRules.TryGetBuiltInConversion(
+                    conversion, out _, out _, out _)):
             {
                 string value = Value(conversion.Operand, values, owner);
                 HwBitVectorType from = BoundedRoslynHardwareFrontend.ScalarType(conversion.Operand.Type);
@@ -2049,7 +2051,9 @@ internal sealed class BoundedScalarOperationLowerer
                 }
                 return from == to ? value : Emit("bitcast", [value], to, owner, op);
             }
-            case IUnaryOperation unary when !unary.IsChecked && !unary.IsLifted &&
+            case IUnaryOperation unary when !unary.IsLifted &&
+                (!unary.IsChecked || RoslynScalarOperationFacts.IsSafeCheckedUnaryIdentity(unary) ||
+                    RoslynScalarOperationFacts.IsSafeCheckedBooleanNot(unary)) &&
                 unary.OperatorKind == UnaryOperatorKind.Plus &&
                 unary.OperatorMethod is null:
             {
@@ -2059,7 +2063,9 @@ internal sealed class BoundedScalarOperationLowerer
                         "Unary plus numeric promotion does not have exact-width scalar semantics.");
                 return Value(unary.Operand, values, owner);
             }
-            case IUnaryOperation unary when !unary.IsChecked && !unary.IsLifted &&
+            case IUnaryOperation unary when !unary.IsLifted &&
+                (!unary.IsChecked || RoslynScalarOperationFacts.IsSafeCheckedUnaryIdentity(unary) ||
+                    RoslynScalarOperationFacts.IsSafeCheckedBooleanNot(unary)) &&
                 unary.OperatorMethod is null &&
                 unary.OperatorKind is (UnaryOperatorKind.BitwiseNegation or UnaryOperatorKind.Minus or UnaryOperatorKind.Not):
             {
@@ -2124,10 +2130,13 @@ internal sealed class BoundedScalarOperationLowerer
                 return resultType == bitsType ? result :
                     Emit("bitcast", [result], resultType, owner, op);
             }
-            case IBinaryOperation binary when !binary.IsChecked && !binary.IsLifted &&
+            case IBinaryOperation binary when !binary.IsLifted &&
+                (!binary.IsChecked || RoslynScalarOperationFacts.IsSafeCheckedComparison(binary)) &&
                 binary.OperatorMethod is null &&
                 binary.OperatorKind is (BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals or BinaryOperatorKind.LessThan or BinaryOperatorKind.GreaterThan or BinaryOperatorKind.LessThanOrEqual or BinaryOperatorKind.GreaterThanOrEqual) &&
                 binary.Type?.SpecialType == SpecialType.System_Boolean &&
+                (binary.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals ||
+                    binary.LeftOperand.Type?.SpecialType != SpecialType.System_Boolean) &&
                 SymbolEqualityComparer.Default.Equals(binary.LeftOperand.Type, binary.RightOperand.Type):
             {
                 bool reverseOperands = binary.OperatorKind is BinaryOperatorKind.GreaterThan or BinaryOperatorKind.LessThanOrEqual;
@@ -2149,12 +2158,15 @@ internal sealed class BoundedScalarOperationLowerer
                 string result = Emit(opcode, [left, right], new HwBitVectorType(1), owner, op);
                 return invertComparison ? Emit("not", [result], new HwBitVectorType(1), owner, op) : result;
             }
-            case IBinaryOperation binary when !binary.IsChecked && !binary.IsLifted &&
+            case IBinaryOperation binary when !binary.IsLifted &&
+                (!binary.IsChecked || RoslynScalarOperationFacts.IsSafeCheckedBooleanBitwise(binary)) &&
                 binary.OperatorMethod is null &&
                 binary.OperatorKind is (BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or
                     BinaryOperatorKind.Multiply or BinaryOperatorKind.And or
                     BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr or
-                    BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr):
+                    BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr) &&
+                (binary.OperatorKind is not (BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr) ||
+                    RoslynScalarOperationFacts.IsPureShortCircuitBoolean(binary)):
             {
                 HwBitVectorType type = BoundedRoslynHardwareFrontend.ScalarType(binary.Type);
                 if (BoundedRoslynHardwareFrontend.ScalarType(binary.LeftOperand.Type) != type ||

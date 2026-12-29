@@ -1829,3 +1829,117 @@ Schema и consumer API не менялись. Runtime, RTL, Integrated и qualif
 | C133-02 | FG-02/03 | Unary refusal | Lifted, overloaded, non-Boolean or checked numeric unary forms remain refused |
 
 Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C134
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Same-address RAM collision admission.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C134-01 | FG-04/06 | PersistentStraightRamMaterializer | Read and write may share the same validated address signal when the existing `HwReadDuringWrite` policy defines the collision result |
+| C134-02 | FG-04/06 | RAM refusal boundary | Invalid masks, guards, SSA versions, target identity and unsupported collision policy still refuse |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C135
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Direct scalar checked-conversion parity.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C135-01 | FG-02/03/04 | `BoundedRoslynHardwareFrontend` direct lowerer | Checked numeric conversions use the shared built-in no-overflow conversion contract |
+| C135-02 | FG-02/03/04 | Route parity | Lifted, user-defined, operator-backed and overflow-capable conversions remain refused on the direct route |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C136
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Direct checked Boolean and unary parity.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C136-01 | FG-02/03/04 | Direct comparison/bitwise route | Checked built-in Boolean comparisons and bitwise operations use existing HWIR emitters through shared operation facts |
+| C136-02 | FG-02/03/04 | Direct unary route | Checked Boolean logical-not and safe checked unary identities share the behavioral admission boundary |
+| C136-03 | FG-02/03/04 | Refusal parity | Checked numeric arithmetic and unsupported overload/lifted forms remain refused |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C137
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Memory visitor admission parity.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C137-01 | FG-04 | Memory access visitor | Checked numeric conversions use the shared no-overflow conversion contract before memory BIR traversal |
+| C137-02 | FG-02/04 | Memory expression visitor | Checked Boolean bitwise/comparison/not and safe unary identities follow the same facts as scalar lowering |
+| C137-03 | FG-04 | Pure address helper | Identity conversion requires existing non-user-defined unchecked metadata |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C138
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Memory index shift shape parity.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C138-01 | FG-04 | Pure memory index expressions | Built-in checked or unchecked 32/64-bit shifts accepted through the common `SupportsShiftExpression` gate |
+| C138-02 | FG-04 | Index refusal | Overloaded, lifted, wrong-width or non-Int32-count shifts remain refused |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C139
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Memory SSA scan identity-conversion parity.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C139-01 | FG-04 | Memory index scan | Checked identity conversion is refused unless the shared built-in conversion contract proves a supported numeric transform |
+| C139-02 | FG-04 | Scan/lowering parity | Unchecked identity and safe numeric conversions retain existing Memory SSA discovery behavior |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C140
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Relational Boolean comparison refusal parity.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C140-01 | FG-02/03 | Comparison facts | Equality over Boolean remains supported, while relational Boolean comparison is refused by the shared semantic predicate |
+| C140-02 | FG-02/03/04 | Direct route parity | Direct HWIR lowering follows the same catalog boundary and cannot emit relational operators for Boolean operands |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C141
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Direct short-circuit purity gate.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C141-01 | FG-02/03 | Direct `&&`/`||` lowering | Eager HWIR `and`/`or` emission is allowed only after the existing pure Boolean short-circuit proof |
+| C141-02 | FG-02/03 | Evaluation-order refusal | Potentially effectful or unsupported right operands do not cross the direct route as eager logic |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C142
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Checked Boolean compound assignment lowering.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C142-01 | FG-02/03 | Local compound lowering | Built-in checked Boolean `&=`, `|=` and `^=` lower through existing bitwise opcodes with identity in/out conversions |
+| C142-02 | FG-02/03 | Compound refusal | Checked numeric compound arithmetic and lifted/user-defined compound operators remain refused |
+| C142-03 | FG-02/03 | Planner parity | Owned scalar expression planning recognizes the same bounded checked Boolean compound subset |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C143
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Core-owned explicit ReaderReady wire codec.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C143-01 | F00 / FG-03/04 | `NopReaderReadyExportCodecV1.Serialize` | Canonical camelCase JSON, base64 byte arrays, strict schema, bounded envelope and false capability flags |
+| C143-02 | F00 / FG-03/04 | `NopReaderReadyExportCodecV1.Deserialize` | Unknown/duplicate fields, malformed JSON, invalid pins, noncanonical source order and digest mismatch refuse before acceptance |
+| C143-03 | F00 | Core producer boundary | Codec is Core-owned and not yet wired to HB/Studio caller activation; downstream integration remains blocked |
+
+Schema и consumer API не переводились в ReaderReady/WriterReady. Runtime, RTL, Integrated и qualification не подтверждены.

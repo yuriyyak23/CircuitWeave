@@ -1371,6 +1371,8 @@ internal static class RoslynScalarOperationFacts
             operation.Type?.SpecialType == SpecialType.System_Boolean &&
             operation.LeftOperand.Type is { } leftType && operation.RightOperand.Type is { } rightType &&
             SymbolEqualityComparer.Default.Equals(leftType, rightType) &&
+            (operation.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals ||
+                leftType.SpecialType != SpecialType.System_Boolean) &&
             RoslynBehavioralScalarBuilder.ScalarType(leftType) is not null;
     }
 
@@ -1380,6 +1382,17 @@ internal static class RoslynScalarOperationFacts
             operation.OperatorKind == UnaryOperatorKind.Not &&
             operation.Operand.Type?.SpecialType == SpecialType.System_Boolean &&
             operation.Type?.SpecialType == SpecialType.System_Boolean;
+    }
+
+    internal static bool IsSafeCheckedBooleanCompoundBitwise(ICompoundAssignmentOperation operation)
+    {
+        return operation.IsChecked && operation.OperatorMethod is null && !operation.IsLifted &&
+            operation.OperatorKind is (BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr) &&
+            operation.Target.Type?.SpecialType == SpecialType.System_Boolean &&
+            operation.Value.Type?.SpecialType == SpecialType.System_Boolean &&
+            operation.Type?.SpecialType == SpecialType.System_Boolean &&
+            operation.InConversion is { Exists: true, IsIdentity: true, IsUserDefined: false } &&
+            operation.OutConversion is { Exists: true, IsIdentity: true, IsUserDefined: false };
     }
 
     public static bool IsPureShortCircuitBoolean(IOperation? operation, bool behavioral = false)

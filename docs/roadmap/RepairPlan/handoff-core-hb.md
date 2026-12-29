@@ -1463,3 +1463,87 @@ src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs 56FA57CB2AD426144
 src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs ED2D96230E34728D6C18E55830692405823BF2FFCEB23EF19360316E2D2B513A
 src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 4D8F528BF97AF1EFB88684F77D9D386CA710E30C37A3A4BDDB792C46DEF7D33A
 ```
+
+## C134 · FG-04/06 · Core same-address RAM collision admission
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C134. `PersistentStraightRamMaterializer` no longer rejects a read and write that bind to the same address signal. Existing ordered operation check and `HwReadDuringWrite` contract remain authoritative for collision behavior. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/PersistentStraightRamMaterializer.cs 9592CBCA2C9DA95961E40A0DF7301A2B424B4662C99AD445E8F6C58FA3461BE6
+```
+
+## C135 · FG-02/03/04 · Core direct checked-conversion parity
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C135. The direct bounded scalar lowerer now delegates checked numeric conversion admission to `BehavioralScalarOperationRules.TryGetBuiltInConversion`, matching the behavioral preflight/lowerer contract. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/BoundedRoslynHardwareFrontend.cs 42CE8AD827BE26AD4FE7D2DD641B5D430C7095690F4C07186AD09C5EEF10483B
+```
+
+## C136 · FG-02/03/04 · Core direct checked Boolean/unary parity
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C136. Direct bounded lowering now shares the existing checked Boolean comparison, Boolean bitwise, logical-not and safe unary identity predicates with behavioral lowering. Checked numeric arithmetic remains refused. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/BoundedRoslynHardwareFrontend.cs 0E288B9B5B5346D8FD8CFDEC7B21EC8B5D2002B3102DC5484AE5D29AA4F68849
+```
+
+## C137 · FG-02/04 · Core memory visitor admission parity
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C137. `RoslynMemoryAccessAnalysis` now shares checked conversion and bounded checked Boolean operation facts with scalar lowering, while its pure-address identity conversion path requires existing non-user-defined unchecked metadata. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryAccessAnalysis.cs B29C4DFADA0DBBA415640F26E797FDE2320FFB6F62825415611D5ED29B18483A
+```
+
+## C138 · FG-04 · Core memory index shift parity
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C138. `IsPureIntExpression` now delegates shift shape admission to the common `SupportsShiftExpression` predicate, aligning source memory analysis with scalar lowering and MemoryIndexDataflow. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryAccessAnalysis.cs D3D0B63B6E1E33A6189E7C8E721B6A99BC8EA313A896BD12170F5E701031E532
+```
+
+## C139 · FG-04 · Core Memory SSA identity conversion parity
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C139. The MemoryIndexDataflow scan filter now rejects checked identity conversions unless the shared built-in conversion predicate proves a supported numeric conversion, preventing a candidate from entering SSA discovery and later failing common lowering. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs AD4CFEAD279B2B0CD5DBE39AA713178A66AF8AE28DA5E918688E69B3A1049C8A
+```
+
+## C140 · FG-02/03 · Core relational Boolean refusal parity
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C140. Shared checked-comparison facts and direct HWIR comparison admission now reject relational comparison over Boolean while retaining equality. This matches the scalar operation signature catalog. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs 84E9FD0D6C2178C267A6D86D29A66D13F66D05F7F2467577C3B3F0046DCFC2A8
+src/CircuitWeave.Frontend.Roslyn/BoundedRoslynHardwareFrontend.cs E657BA75A742AF7B51EED4ABAA197ACB693409A2BCD867FB40ACD54ACB91D2C1
+```
+
+## C141 · FG-02/03 · Core direct short-circuit purity parity
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C141. Direct scalar lowering now requires `RoslynScalarOperationFacts.IsPureShortCircuitBoolean` before representing `&&` or `||` as eager HWIR bitwise operations. Unsupported/effectful forms remain refused. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/BoundedRoslynHardwareFrontend.cs F20680DFA27904098E2757DBFCF61D9F53A855A00E8DE9CFCA7A50DB2D1B473C
+```
+
+## C142 · FG-02/03 · Core checked Boolean compound lowering
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C142. Added shared `IsSafeCheckedBooleanCompoundBitwise` admission for built-in checked Boolean `&=`, `|=` and `^=`. Preflight, owned-expression planning and local lowering use the same predicate. Checked numeric compound arithmetic remains refused. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs 7C8EC330419E40433C32295143E4B30AFE3782B993A494AD0C2FF2D9F010F93F
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 56D252AFCC742BE7009D32BCD9A7F9CA3B1A1AA0CB6F5653C0B0A3A1AC3FF6D8
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 9845A900339B1D3169397526FCEE3243E1BB13F2F4F4521DD4E02457265656ED
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs C6F5B68CDC969DC895C21A23A84783866F463B0AC41A7F14F968FBDDCE87AD56
+```
+
+## C143 · F00 / FG-03/04 · Core-owned ReaderReady wire codec
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C143. Added `NopReaderReadyExportCodecV1` as a Core-owned explicit camelCase/base64 strict codec with bounded payloads, canonical source-pin ordering, digest checks and refusal for capability=true. This is a source-level producer codec only. HB/Studio readers are not changed or wired, and F00 remains Proposed/Blocked. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/NopReaderReadyExportCodecV1.cs EFA368D9FBB316592C729C46621C53DB62724F4D8C4738E1E838655591F792A1
+```

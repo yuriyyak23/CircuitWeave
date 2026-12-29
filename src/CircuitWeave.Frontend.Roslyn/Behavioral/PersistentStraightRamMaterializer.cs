@@ -137,7 +137,6 @@ internal static class PersistentStraightRamMaterializer
             cancellationToken.ThrowIfCancellationRequested();
             string readAddress = Address(read.IndexValueId, readMask, "ram_read");
             string writeAddress = Address(write.IndexValueId, writeMask, "ram_write");
-            if (readAddress == writeAddress) return Refuse("RAM BIR requires distinct read and write address inputs.");
             HwMemoryContract memoryContract = new HwMemoryContract(target.ElementCount, target.ElementType.Width,
                 1, 1, 1, target.ReadDuringWrite, clockPort, false);
             HwRam1R1WNode ram = new HwRam1R1WNode(Fresh("ram_state"), memoryContract, clockPort,

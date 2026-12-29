@@ -541,6 +541,7 @@ internal static class OwnedScalarExpressions
                  BehavioralScalarExpressionLowerer.SupportsSafeConstantCompoundDivisionOrRemainder(update) ||
                  BehavioralScalarExpressionLowerer.SupportsSafeCheckedConstantCompoundDivisionOrRemainder(update) ||
                  BehavioralScalarExpressionLowerer.SupportsSafeCheckedCompoundArithmeticIdentity(update) ||
+                 RoslynScalarOperationFacts.IsSafeCheckedBooleanCompoundBitwise(update) ||
                  BehavioralScalarExpressionLowerer.SupportsNarrowCompoundAssignment(update) ||
                  (!update.IsChecked && update.InConversion.IsIdentity && update.OutConversion.IsIdentity &&
                   SymbolEqualityComparer.Default.Equals(target.Type, update.Value.Type) &&

@@ -1447,3 +1447,83 @@ C90/C91 source-review follow-up. Core/FU подтвердил единый metad
 - [ ] Проверить checked built-in Boolean `!` reaches common scalar lowering.
 - [ ] Проверить lifted, overloaded and non-Boolean unary refusal.
 - [ ] Проверить checked numeric unary behavior remains on existing refusal or identity-helper paths. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C134 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c134). Проверки не запускались.
+
+- [ ] Проверить same-address read/write with `OldData` collision policy.
+- [ ] Проверить same-address read/write with `NewData` collision policy.
+- [ ] Проверить invalid masks, guards and version transitions still refuse. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C135 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c135). Проверки не запускались.
+
+- [ ] Проверить checked numeric widening follows the shared conversion safety contract on the direct route.
+- [ ] Проверить checked narrowing and overflow-capable conversions refuse.
+- [ ] Проверить behavioral and direct lowering routes produce equivalent conversion shape. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C136 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c136). Проверки не запускались.
+
+- [ ] Проверить direct and behavioral routes admit the same checked Boolean comparison/bitwise/not shapes.
+- [ ] Проверить checked safe unary plus/ones-complement parity.
+- [ ] Проверить checked numeric minus and arithmetic refusal remains intact. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C137 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c137). Проверки не запускались.
+
+- [ ] Проверить memory visitor accepts safe checked numeric conversion and refuses overflow-capable conversion.
+- [ ] Проверить checked Boolean operation shapes traverse memory expressions consistently with scalar lowering.
+- [ ] Проверить malformed identity conversion metadata refuses before memory address analysis. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C138 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c138). Проверки не запускались.
+
+- [ ] Проверить supported shift expression reaches pure memory index analysis.
+- [ ] Проверить checked shift follows the same masked-count semantics as scalar lowering.
+- [ ] Проверить overloaded/lifted/wrong-count shifts refuse. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C139 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c139). Проверки не запускались.
+
+- [ ] Проверить checked identity conversion no longer enters Memory SSA scan candidates.
+- [ ] Проверить safe checked numeric conversion remains discoverable.
+- [ ] Проверить valid unchecked identity conversion remains discoverable. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C140 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c140). Проверки не запускались.
+
+- [ ] Проверить Boolean equality remains admitted.
+- [ ] Проверить Boolean relational comparison refuses in behavioral and direct routes.
+- [ ] Проверить signed and unsigned scalar relational comparisons remain admitted where catalog signatures allow. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C141 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c141). Проверки не запускались.
+
+- [ ] Проверить pure Boolean `&&`/`||` direct lowering remains admitted.
+- [ ] Проверить effectful or unsupported short-circuit operands refuse before eager HWIR emission.
+- [ ] Проверить constant short-circuit pruning remains unchanged. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C142 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c142). Проверки не запускались.
+
+- [ ] Проверить checked Boolean `&=`, `|=` and `^=` reach common scalar lowering.
+- [ ] Проверить checked numeric compound arithmetic remains refused except existing safe identity/division helpers.
+- [ ] Проверить planner and preflight agree on compound Boolean metadata. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C143 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c143). Проверки не запускались.
+
+- [ ] Проверить Core codec emits canonical camelCase/base64 bytes accepted by the approved HB reader.
+- [ ] Проверить duplicate/unknown fields and noncanonical source ordering refuse.
+- [ ] Проверить exact Core writer bytes are consumed unchanged by HB and Studio after owner handoff. Runtime, RTL, Integrated и qualification не подтверждены.

@@ -585,16 +585,23 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         case IVariableDeclarationGroupOperation or IVariableDeclarationOperation or IVariableInitializerOperation:
                         case IExpressionStatementOperation or IReturnOperation or IParenthesizedOperation or ILiteralOperation:
                         case IConversionOperation { OperatorMethod: null, IsLifted: false, Conversion.Exists: true } conversion
-                            when conversion.Conversion.IsIdentity ||
+                            when (!conversion.IsChecked && conversion.Conversion.IsIdentity && !conversion.Conversion.IsUserDefined) ||
                                  Behavioral.BehavioralScalarOperationRules.TryGetBuiltInConversion(conversion, out _, out _, out _) ||
                                  Behavioral.BehavioralScalarOperationRules.IsImplicitIntegerLiteral(conversion):
                         case IBinaryOperation checkedShift
                             when Behavioral.BehavioralScalarExpressionLowerer.SupportsShiftExpression(checkedShift):
-                        case IBinaryOperation { OperatorMethod: null, IsChecked: false, IsLifted: false } binary
-                            when Behavioral.BehavioralScalarOperationRules.TryGetBinaryOpcode(binary.OperatorKind, out _):
-                        case IUnaryOperation { OperatorMethod: null, IsChecked: false, IsLifted: false } unary
-                            when Behavioral.BehavioralScalarOperationRules.TryGetUnaryOpcode(unary.OperatorKind, out _) ||
-                                 RoslynScalarOperationFacts.IsSafeCheckedUnaryIdentity(unary):
+                        case IBinaryOperation binary
+                            when (!binary.IsChecked ||
+                                  RoslynScalarOperationFacts.IsSafeCheckedBooleanBitwise(binary) ||
+                                  RoslynScalarOperationFacts.IsSafeCheckedComparison(binary)) &&
+                                 binary.OperatorMethod is null && !binary.IsLifted &&
+                                 Behavioral.BehavioralScalarOperationRules.TryGetBinaryOpcode(binary.OperatorKind, out _):
+                        case IUnaryOperation unary
+                            when (!unary.IsChecked || RoslynScalarOperationFacts.IsSafeCheckedBooleanNot(unary) ||
+                                  RoslynScalarOperationFacts.IsSafeCheckedUnaryIdentity(unary)) &&
+                                 unary.OperatorMethod is null && !unary.IsLifted &&
+                                 (Behavioral.BehavioralScalarOperationRules.TryGetUnaryOpcode(unary.OperatorKind, out _) ||
+                                  RoslynScalarOperationFacts.IsSafeCheckedUnaryIdentity(unary)):
                             return operation.ChildOperations.All(child => Visit(child, depth + 1));
                         default:
                             return false;
@@ -858,9 +865,12 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 ILocalReferenceOperation { Local.RefKind: RefKind.None } => true,
                 IParameterReferenceOperation { Parameter.RefKind: RefKind.None } => true,
                 IParenthesizedOperation group => Visit(group.Operand, depth + 1),
-                IConversionOperation { OperatorMethod: null, IsLifted: false,
-                    Conversion.IsIdentity: true } copy =>
+                IConversionOperation { OperatorMethod: null, IsChecked: false, IsLifted: false,
+                    Conversion: { Exists: true, IsIdentity: true, IsUserDefined: false } } copy =>
                     Visit(copy.Operand, depth + 1),
+                IBinaryOperation shift when
+                    Behavioral.BehavioralScalarExpressionLowerer.SupportsShiftExpression(shift) =>
+                    Visit(shift.LeftOperand, depth + 1) && Visit(shift.RightOperand, depth + 1),
                 IBinaryOperation { OperatorMethod: null, IsChecked: false, IsLifted: false,
                     OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply or
                         BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr } binary =>

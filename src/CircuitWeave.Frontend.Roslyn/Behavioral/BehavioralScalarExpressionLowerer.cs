@@ -1219,6 +1219,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
                 return;
             case ICompoundAssignmentOperation compound when
                 RoslynBehavioralScalarBuilder.ScalarType(target.Type) is { } type &&
+                (!compound.IsChecked || RoslynScalarOperationFacts.IsSafeCheckedBooleanCompoundBitwise(compound)) &&
                 BehavioralScalarOperationRules.TryGetBinaryOpcode(compound.OperatorKind, out var opcode) &&
                 BehavioralScalarOperationRules.HasValidSignature(opcode, [type, type], type):
                 string right = Lower(compound.Value);

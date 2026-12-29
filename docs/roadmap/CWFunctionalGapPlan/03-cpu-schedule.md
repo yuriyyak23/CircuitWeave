@@ -630,3 +630,39 @@ The common scalar path now admits built-in checked equality and relational compa
 ## C133 · Core checked Boolean logical-not
 
 The common scalar path now admits built-in checked Boolean logical-not through the existing LogicalNot opcode. Lifted, overloaded and non-Boolean forms remain refused. SourceReviewed / Synthetic/NotRun. No test, build or restore was run.
+
+## C134 · Core same-address RAM collision
+
+The persistent straight-RAM path now permits same-address read/write when the validated memory contract supplies OldData or NewData collision semantics. Invalid BIR identity, SSA, mask and ordering checks remain unchanged. SourceReviewed / Synthetic/NotRun. No test, build or restore was run.
+
+## C135 · Core direct conversion parity
+
+Direct bounded scalar lowering now shares the existing checked numeric conversion safety contract with behavioral lowering. Only conversions proven non-overflowing by the catalog reach the bit-transform emitter. SourceReviewed / Synthetic/NotRun. No test, build or restore was run.
+
+## C136 · Core direct checked semantic parity
+
+The direct bounded route now applies the shared no-overflow predicates for checked Boolean comparisons, bitwise operations, logical-not and safe unary identities. Unsupported checked numeric arithmetic remains refused. SourceReviewed / Synthetic/NotRun. No test, build or restore was run.
+
+## C137 · Core memory visitor parity
+
+Memory access analysis now uses the same bounded conversion and checked Boolean operation predicates as scalar semantic lowering. This prevents a memory reader from admitting shapes that the common lowerer refuses. SourceReviewed / Synthetic/NotRun. No test, build or restore was run.
+
+## C138 · Core memory index shifts
+
+Pure memory index expression analysis now shares the existing shift admission and masked-count semantics with common scalar lowering. Unsupported shift forms remain refused. SourceReviewed / Synthetic/NotRun. No test, build or restore was run.
+
+## C139 · Core Memory SSA identity conversion
+
+Memory SSA scan now applies the same checked identity-conversion refusal boundary as common lowering. Safe numeric conversions remain governed by the shared conversion contract. SourceReviewed / Synthetic/NotRun. No test, build or restore was run.
+
+## C140 · Core relational Boolean parity
+
+Comparison admission now refuses relational Boolean operations consistently across behavioral and direct HWIR lowering, while preserving Boolean equality and numeric relational operations. SourceReviewed / Synthetic/NotRun. No test, build or restore was run.
+
+## C141 · Core direct short-circuit semantics
+
+Direct HWIR lowering now uses the existing pure-short-circuit proof before eager `and`/`or` emission, preventing evaluation-order changes for unsupported or effectful operands. SourceReviewed / Synthetic/NotRun. No test, build or restore was run.
+
+## C142 · Core checked Boolean compounds
+
+Common scalar preflight, planning and lowering now admit only built-in checked Boolean compound bitwise updates with identity storage conversions. Numeric checked compound arithmetic remains on refusal paths. SourceReviewed / Synthetic/NotRun. No test, build or restore was run.

@@ -390,6 +390,9 @@ public sealed class RoslynScalarEffectPreflight
                     if (RoslynScalarOperationFacts.TryGetSafeCheckedCompoundArithmeticIdentity(compound, out _) &&
                         compound.Target is ILocalReferenceOperation { Local.RefKind: RefKind.None, Local.IsConst: false })
                         break;
+                    if (RoslynScalarOperationFacts.IsSafeCheckedBooleanCompoundBitwise(compound) &&
+                        compound.Target is ILocalReferenceOperation { Local.RefKind: RefKind.None, Local.IsConst: false })
+                        break;
                     if (RoslynScalarOperationFacts.IsSafeConstantCompoundDivisionOrRemainder(compound) &&
                         compound.Target is ILocalReferenceOperation { Local.RefKind: RefKind.None, Local.IsConst: false })
                         break;

@@ -325,3 +325,43 @@ Common semantic lowering covers a bounded checked comparison subset through exis
 ## C133 · checked Boolean logical-not semantic slice
 
 Common semantic lowering covers a bounded checked Boolean logical-not subset with shared preflight and lowerer gates. SourceReviewed / Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C134 · same-address RAM semantic slice
+
+Common memory lowering now preserves validated same-address collision behavior instead of refusing solely because read and write address signals are identical. SourceReviewed / Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C135 · direct scalar conversion semantic slice
+
+The direct and behavioral scalar routes now use one no-overflow checked numeric conversion admission boundary. SourceReviewed / Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C136 · direct route semantic parity slice
+
+Direct HWIR lowering now follows the same bounded checked Boolean and safe-unary admission facts as common behavioral lowering. SourceReviewed / Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C137 · memory semantic admission parity
+
+Memory visitor and scalar lowerer now share the relevant checked conversion and Boolean operation boundaries. SourceReviewed / Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C138 · memory index shift semantic slice
+
+Memory source analysis now recognizes the same bounded shift subset already used by semantic lowering and index dataflow. SourceReviewed / Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C139 · Memory SSA conversion semantic parity
+
+Memory index discovery no longer admits checked identity conversions that common lowering would refuse. SourceReviewed / Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C140 · comparison signature parity
+
+The direct route now follows the scalar catalog boundary for Boolean comparisons and cannot emit an unsupported relational Boolean operator. SourceReviewed / Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C141 · short-circuit semantic parity
+
+The direct route now preserves the common lowering boundary for Boolean short-circuit operations by requiring an explicit purity proof. SourceReviewed / Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C142 · checked Boolean compound semantic slice
+
+The shared scalar path covers a bounded checked Boolean compound-update subset through one operation-facts predicate. SourceReviewed / Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C143 · Core-owned ReaderReady codec
+
+The F00 Core side now has a strict explicit wire codec while preserving the existing CandidateOnly/refusal boundary. Downstream activation still requires HB/Studio reader agreement and same-attempt Host custody. SourceReviewed / Synthetic/NotRun.

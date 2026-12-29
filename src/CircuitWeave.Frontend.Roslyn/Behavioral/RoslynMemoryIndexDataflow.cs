@@ -254,7 +254,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                                 IBinaryOperation { OperatorMethod: null, IsChecked: false, IsLifted: false } ||
                                 op is IConversionOperation { OperatorMethod: null, IsLifted: false } conversion &&
                                     conversion.Conversion.Exists &&
-                                    (conversion.Conversion.IsIdentity ||
+                                    ((!conversion.IsChecked && conversion.Conversion.IsIdentity) ||
                                      Behavioral.BehavioralScalarOperationRules.TryGetBuiltInConversion(
                                          conversion, out _, out _, out _)))))
                             actions.Add((null, indexedValue, true));
