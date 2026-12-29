@@ -149,9 +149,12 @@ internal static class OwnedScalarExpressions
         IReadOnlyList<LocalStep>? Prefix = null, PartialArm? ContinuingArm = null,
         IReadOnlyList<LocalStep>? AfterBranch = null, PartialJoin? Join = null);
 
+    internal abstract record PartialBranch(IReadOnlyList<LocalStep> Before, IConditionalOperation Guard);
     internal sealed record PartialExit(IReadOnlyList<LocalStep> Before, IConditionalOperation Guard,
-        bool ReturnsOnTrue, ReturnTree Result, IReadOnlyList<LocalStep> Continuing);
-    internal sealed record PartialArm(IReadOnlyList<PartialExit> Exits, IReadOnlyList<LocalStep> Tail);
+        bool ReturnsOnTrue, ReturnTree Result, PartialArm Continuing) : PartialBranch(Before, Guard);
+    internal sealed record NestedJoin(IReadOnlyList<LocalStep> Before, IConditionalOperation Guard,
+        PartialArm Left, PartialArm Right) : PartialBranch(Before, Guard);
+    internal sealed record PartialArm(IReadOnlyList<PartialBranch> Exits, IReadOnlyList<LocalStep> Tail, int GuardCount);
     internal sealed record PartialJoin(PartialArm Left, PartialArm Right, ReturnTree Suffix);
 
     internal static bool IsReturnGuard(IConditionalOperation branch)
@@ -196,7 +199,7 @@ internal static class OwnedScalarExpressions
             var right = PlanPartialArm(guard.WhenFalse, owner, declared, ref remaining, ref guardsLeft, depth + 1);
             if (right is null || (left.Exits.Count == 0 && right.Exits.Count == 0)) return null;
             // The common suffix follows the longer path, not the sum of both arm depths.
-            int suffixDepth = depth + 1 + Math.Max(left.Exits.Count, right.Exits.Count);
+            int suffixDepth = depth + 1 + Math.Max(left.GuardCount, right.GuardCount);
             List<LocalStep> shared = [];
             index++;
             if (!PlanSteps(block, ref index, owner, declared, ref remaining, suffixDepth, shared)) return null;
@@ -210,7 +213,7 @@ internal static class OwnedScalarExpressions
         var continuing = returnsOnTrue ? guard.WhenFalse : guard.WhenTrue;
         var armSteps = PlanPartialArm(continuing, owner, declared, ref remaining, ref guardsLeft, depth + 1);
         if (armSteps is null) return null;
-        int nextDepth = depth + 1 + armSteps.Exits.Count;
+        int nextDepth = depth + 1 + armSteps.GuardCount;
         List<LocalStep> continuation = [];
         index++;
         if (!PlanSteps(block, ref index, owner, declared, ref remaining, nextDepth, continuation)) return null;
@@ -220,54 +223,51 @@ internal static class OwnedScalarExpressions
         return returnsOnTrue ? new ReturnTree(guard, result, suffix) : new ReturnTree(guard, suffix, result);
     }
 
-    private static List<LocalStep>? PlanContinuingArm(IOperation? body, IMethodSymbol owner,
-        HashSet<ILocalSymbol> declared, ref int remaining, int depth)
-    {
-        List<LocalStep> steps = [];
-        if (body is null) return steps;
-        var scope = new HashSet<ILocalSymbol>(declared, SymbolEqualityComparer.Default);
-        if (body is IBlockOperation block)
-        {
-            if (block.Operations.Length > remaining) return null;
-            foreach (var statement in block.Operations)
-                if (!PlanStep(statement, owner, scope, ref remaining, depth, steps)) return null;
-        }
-        else if (!PlanStep(body, owner, scope, ref remaining, depth, steps)) return null;
-        return steps;
-    }
-
     private static PartialArm? PlanPartialArm(IOperation? body, IMethodSymbol owner,
         HashSet<ILocalSymbol> declared, ref int remaining, ref int guardsLeft, int depth)
     {
-        if (body is null) return new([], []);
+        if (body is null) return new([], [], 0);
+        int entryDepth = depth;
         if (body is IBlockOperation group && group.Operations.Length > remaining) return null;
         IOperation[] statements = body is IBlockOperation block ? block.Operations.ToArray() : [body];
         var scope = new HashSet<ILocalSymbol>(declared, SymbolEqualityComparer.Default);
         List<LocalStep> pending = [];
-        List<PartialExit> exits = [];
+        List<PartialBranch> exits = [];
         foreach (var statement in statements)
         {
             if (statement is IConditionalOperation inner && IsReturnGuard(inner))
             {
                 bool returnsOnTrue = HasReturnTail(inner.WhenTrue);
-                if (returnsOnTrue == HasReturnTail(inner.WhenFalse) ||
+                bool returnsOnFalse = HasReturnTail(inner.WhenFalse);
+                if ((returnsOnTrue && returnsOnFalse) ||
                     depth > RoslynScalarOperationFacts.MaxDirectIfReturnDepth ||
                     --guardsLeft < 0 || --remaining < 0 ||
                     inner.Condition.Type?.SpecialType != SpecialType.System_Boolean || !Total(inner.Condition))
                     return null;
+                if (!returnsOnTrue && !returnsOnFalse)
+                {
+                    var left = PlanPartialArm(inner.WhenTrue, owner, scope, ref remaining, ref guardsLeft, depth + 1);
+                    if (left is null) return null;
+                    var right = PlanPartialArm(inner.WhenFalse, owner, scope, ref remaining, ref guardsLeft, depth + 1);
+                    if (right is null || (left.Exits.Count == 0 && right.Exits.Count == 0)) return null;
+                    exits.Add(new NestedJoin(pending, inner, left, right));
+                    pending = [];
+                    depth += 1 + Math.Max(left.GuardCount, right.GuardCount);
+                    continue;
+                }
                 var returning = returnsOnTrue ? inner.WhenTrue : inner.WhenFalse!;
                 var exit = PlanReturn(returning, owner, scope, ref remaining, ref guardsLeft, depth + 1);
                 if (exit is null) return null;
                 var continuing = returnsOnTrue ? inner.WhenFalse : inner.WhenTrue;
-                var steps = PlanContinuingArm(continuing, owner, scope, ref remaining, depth + 1);
+                var steps = PlanPartialArm(continuing, owner, scope, ref remaining, ref guardsLeft, depth + 1);
                 if (steps is null) return null;
-                exits.Add(new(pending, inner, returnsOnTrue, exit, steps));
+                exits.Add(new PartialExit(pending, inner, returnsOnTrue, exit, steps));
                 pending = [];
-                depth++;
+                depth += 1 + steps.GuardCount;
             }
             else if (!PlanStep(statement, owner, scope, ref remaining, depth, pending)) return null;
         }
-        return new(exits, pending);
+        return new(exits, pending, depth - entryDepth);
     }
 
     private static bool PlanSteps(IBlockOperation block, ref int index, IMethodSymbol owner,

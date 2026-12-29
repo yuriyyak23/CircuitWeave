@@ -314,3 +314,39 @@ OwnedScalarExpressions.Collect для RoslynPackedStateProjection и RoslynBound
 ## C22
 
 Редактор Codex Core · c913997 · FG-02 · SourceReviewed. Если одна сторона внешнего if полностью возвращает результат, Visit использует только таблицу другой стороны для продолжения. Значения отбираются по входному множеству объявленных ILocalSymbol. В `int x; if (p) return a; else { int t = b; if (q) return t; x = t + 1; } return x;` продолжение получает первую версию x. Локальный t остаётся в блоке. На пути p=true значение x не требуется. [Матрица C22](matrix.md#c22).
+
+## C23
+
+Редактор Codex Core · 1933fc38 · SourceReviewed. FG-02. В примере ниже t доступна при проверке r и после неё внутри блока. Project переносит первое присваивание x из внутреннего блока в родительский по ILocalSymbol. При выходе из else переменная t исчезает.
+
+```csharp
+int x;
+if (p) return 30;
+else if (q) return 20;
+else {
+    int t = a + 1;
+    if (r) return t;
+    else { x = t + 2; }
+    x++;
+}
+return x;
+```
+
+[Матрица C23](matrix.md#c23).
+
+## C24
+
+Редактор Codex Core · 1933fc38 + C23 · SourceReviewed. FG-02. Обе стороны q впервые присваивают x на продолжающихся путях. Merge сопоставляет внешние ILocalSymbol и формирует типизированный Select для разных значений. Объявления t в соседних областях остаются разными. После слияния x++ использует выбранную версию.
+
+```csharp
+int x;
+if (p) return 50;
+else {
+    if (q) { int t = 10; if (r) return 30; x = t; }
+    else   { int t = 20; if (s) return 40; x = t; }
+    x++;
+}
+return x;
+```
+
+[Матрица C24](matrix.md#c24).

@@ -443,3 +443,25 @@ SHA-256 C22. Команды из C14, git diff --check вернул 0.
 src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 7643F90277C1673924B76DF35F8DFA42F5BD7C5434DDBD61F8966615275EA0CC
 src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs 08AADFB8CF39E14FC008EA48B89251134EDD90C540F7379E253A8A7E2F89CF80
 ```
+
+## C23 · FG-02/03 · Core Frontend
+
+Редактор Codex Core · HEAD 1933fc38eb8bb2ed1e37974bedca3065d9487fdf. До правок C23 git status в Behavioral был пуст. Два изменённых исходника C23 находятся в рабочем дереве. [Матрица](../CWFunctionalGapPlan/matrix.md#c23). PlanPartialArm и LowerReturnChoice принимают цепочки чистых скалярных условий с ранними возвратами. Независимый source review подтвердил порядок Resume и изоляцию Project. Безопасность вычисления вложенных условий до Select зависит от Total. Следующий вход Core — внутреннее слияние двух продолжающихся сторон. Контракты HB/Studio без изменений. SourceReviewed, без restore, сборки, тестов, Integrated, runtime и qualification.
+
+`git -C ../CircuitWeave-main diff --check -- src/CircuitWeave.Frontend.Roslyn docs/roadmap/CWFunctionalGapPlan docs/roadmap/RepairPlan/handoff-core-hb.md docs/TEST_TODO.md` вернул 0. SHA-256 по команде C14.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 1E7FAAF6E65C22A92DFBEA4CA62A5789E08F40127F16A43059B79BA2BB4D4B0C
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs FCD1656B051EE87FE011894724C384C4E9D94242EA3A42827070ABD07CE52838
+```
+
+## C24 · FG-02/03 · Core Frontend
+
+Редактор Codex Core · HEAD 1933fc38eb8bb2ed1e37974bedca3065d9487fdf + рабочие правки C23. [Матрица](../CWFunctionalGapPlan/matrix.md#c24). Вход — вложенный if с двумя продолжающимися сторонами. PlanPartialArm строит NestedJoin, Merge объединяет версии локальных переменных, Resume восстанавливает приоритет ранних возвратов. Независимый source review без замечаний. Следующий вход Core — скалярный switch с константами и discard в локальном вычислении. Контракты HB/Studio без изменений. SourceReviewed, без restore, сборки, тестов, Integrated, runtime и qualification.
+
+`git -C ../CircuitWeave-main diff --check -- src/CircuitWeave.Frontend.Roslyn docs/roadmap/CWFunctionalGapPlan docs/roadmap/RepairPlan/handoff-core-hb.md docs/TEST_TODO.md` вернул 0. SHA-256 по команде C14.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 8A22AF15F0A1D6D2EA79DECF39D712035C0C9628235AE4DDE7D498B5061CD9A0
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs 8391ADDF8CD4BF032E1F377E940628DA4A0FC88984200FC87139F861DEB56FF8
+```

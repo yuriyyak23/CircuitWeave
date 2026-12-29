@@ -350,36 +350,78 @@ internal sealed class BehavioralScalarExpressionLowerer(
         if (plan is null || RoslynBehavioralScalarBuilder.ScalarType(owner.ReturnType) is not { } type)
             throw new BehavioralExpressionRefusalException("Expected bounded pure returns of the method type on every path.");
 
-        (Dictionary<ILocalSymbol, string> Values, List<(OwnedScalarExpressions.PartialExit Plan, string Test, string Result)> Exits) Arm(
+        BehavioralScalarExpressionLowerer Project(BehavioralScalarExpressionLowerer parent,
+            Dictionary<ILocalSymbol, string> child)
+        {
+            // Only the continuing path reaches this scope, including first assignments.
+            var next = parent.ForkAndApply([], owner, out var values);
+            foreach (var (symbol, value) in child)
+                if (parent.declaredLocals?.Contains(symbol) == true) values[symbol] = value;
+            return next;
+        }
+
+        BehavioralScalarExpressionLowerer Merge(BehavioralScalarExpressionLowerer frame,
+            IConditionalOperation choice, string condition, Dictionary<ILocalSymbol, string> left,
+            Dictionary<ILocalSymbol, string> right)
+        {
+            if (RoslynBehavioralScalarBuilder.ScalarType(choice.Condition.Type) is not { } selector ||
+                !BehavioralScalarOperationRules.HasValidSignature(BehavioralOpcode.Select, [selector, type, type], type))
+                throw new BehavioralExpressionRefusalException("Invalid continuing branch signature.");
+            var merged = frame.ForkAndApply([], owner, out var values);
+            // Only outer symbols defined on both continuing paths can be read after the join.
+            foreach (var (symbol, a) in left)
+            {
+                if (frame.declaredLocals?.Contains(symbol) != true ||
+                    !right.TryGetValue(symbol, out var b)) continue;
+                if (a == b) { values[symbol] = a; continue; }
+                if (RoslynBehavioralScalarBuilder.ScalarType(symbol.Type) is not { } scalar ||
+                    !BehavioralScalarOperationRules.HasValidSignature(BehavioralOpcode.Select,
+                        [selector, scalar, scalar], scalar))
+                    throw new BehavioralExpressionRefusalException("Invalid continuing local type.");
+                values[symbol] = emit(BehavioralOpcode.Select, [condition, a, b], scalar, choice, null, null, null);
+            }
+            return merged;
+        }
+
+        (Dictionary<ILocalSymbol, string> Values, List<Func<string, string>> Exits) Arm(
             OwnedScalarExpressions.PartialArm arm, BehavioralScalarExpressionLowerer frame)
         {
             var path = frame;
-            List<(OwnedScalarExpressions.PartialExit, string, string)> exits = [];
-            foreach (var exit in arm.Exits)
+            List<Func<string, string>> exits = [];
+            foreach (var branch in arm.Exits)
             {
-                path = path.ForkAndApply(exit.Before, owner, out _);
-                string test = path.Lower(exit.Guard.Condition);
-                exits.Add((exit, test, Visit(exit.Result, path)));
-                if (exit.Continuing.Count != 0)
-                    path = path.ForkAndApply(exit.Continuing, owner, out _, closeScope: true);
+                path = path.ForkAndApply(branch.Before, owner, out _);
+                string test = path.Lower(branch.Guard.Condition);
+                if (branch is OwnedScalarExpressions.NestedJoin join)
+                {
+                    var left = Arm(join.Left, path);
+                    var right = Arm(join.Right, path);
+                    path = Merge(path, join.Guard, test, left.Values, right.Values);
+                    // Both arms resume the same already-lowered suffix, with their own exits.
+                    exits.Add(shared => emit(BehavioralOpcode.Select,
+                        [test, Resume(left.Exits, shared), Resume(right.Exits, shared)],
+                        type, join.Guard, null, null, null));
+                    continue;
+                }
+                if (branch is not OwnedScalarExpressions.PartialExit exit)
+                    throw new BehavioralExpressionRefusalException("Unsupported partial return branch.");
+                string result = Visit(exit.Result, path);
+                exits.Add(shared => emit(BehavioralOpcode.Select,
+                    [test, exit.ReturnsOnTrue ? result : shared, exit.ReturnsOnTrue ? shared : result],
+                    type, exit.Guard, null, null, null));
+                if (exit.Continuing is { Exits.Count: 0, Tail.Count: 0 }) continue;
+                var nested = Arm(exit.Continuing, path);
+                exits.AddRange(nested.Exits);
+                path = Project(path, nested.Values);
             }
             path.ForkAndApply(arm.Tail, owner, out var continuing);
             return (continuing, exits);
         }
 
-        string Resume(List<(OwnedScalarExpressions.PartialExit Plan, string Test, string Result)> exits, string shared)
+        static string Resume(List<Func<string, string>> exits, string shared)
         {
-            // Wrap from last to first, preserving the original polarity of each exit.
-            string selected = shared;
-            for (int i = exits.Count - 1; i >= 0; i--)
-            {
-                var exit = exits[i];
-                string onMatch = exit.Plan.ReturnsOnTrue ? exit.Result : selected;
-                string otherwise = exit.Plan.ReturnsOnTrue ? selected : exit.Result;
-                selected = emit(BehavioralOpcode.Select, [exit.Test, onMatch, otherwise],
-                    type, exit.Plan.Guard, null, null, null);
-            }
-            return selected;
+            for (int i = exits.Count - 1; i >= 0; i--) shared = exits[i](shared);
+            return shared;
         }
 
         string Visit(OwnedScalarExpressions.ReturnTree node, BehavioralScalarExpressionLowerer frame)
@@ -388,11 +430,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
             if (node.ContinuingArm is { } continuing)
             {
                 var path = Arm(continuing, frame);
-                // Only this arm reaches the suffix. Preserve first writes to outer locals.
-                var next = frame.ForkAndApply([], owner, out var values);
-                foreach (var (symbol, value) in path.Values)
-                    if (frame.declaredLocals?.Contains(symbol) == true) values[symbol] = value;
-                return Resume(path.Exits, VisitBody(node, next));
+                return Resume(path.Exits, VisitBody(node, Project(frame, path.Values)));
             }
             return VisitBody(node, frame);
         }
@@ -413,19 +451,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
             {
                 var left = Arm(join.Left, frame);
                 var right = Arm(join.Right, frame);
-                var merged = frame.ForkAndApply([], owner, out var values);
-                // Only outer symbols defined on both continuing paths can be read after the join.
-                foreach (var (symbol, a) in left.Values)
-                {
-                    if (frame.declaredLocals?.Contains(symbol) != true ||
-                        !right.Values.TryGetValue(symbol, out var b)) continue;
-                    if (a == b) { values[symbol] = a; continue; }
-                    if (RoslynBehavioralScalarBuilder.ScalarType(symbol.Type) is not { } scalar ||
-                        !BehavioralScalarOperationRules.HasValidSignature(BehavioralOpcode.Select,
-                            [selector, scalar, scalar], scalar))
-                        throw new BehavioralExpressionRefusalException("Invalid continuing local type.");
-                    values[symbol] = emit(BehavioralOpcode.Select, [condition, a, b], scalar, choice, null, null, null);
-                }
+                var merged = Merge(frame, choice, condition, left.Values, right.Values);
                 string shared = Visit(join.Suffix, merged);
                 return emit(BehavioralOpcode.Select, [condition, Resume(left.Exits, shared), Resume(right.Exits, shared)],
                     type, choice, null, null, null);
@@ -472,7 +498,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
     }
 
     private BehavioralScalarExpressionLowerer ForkAndApply(IReadOnlyList<OwnedScalarExpressions.LocalStep> updates,
-        IMethodSymbol owner, out Dictionary<ILocalSymbol, string> values, bool closeScope = false)
+        IMethodSymbol owner, out Dictionary<ILocalSymbol, string> values)
     {
         values = new(locals, SymbolEqualityComparer.Default);
         var arm = new BehavioralScalarExpressionLowerer(emit, values, arguments, cancellationToken,
@@ -490,17 +516,6 @@ internal sealed class BehavioralScalarExpressionLowerer(
                     arm.DeclareLocal(variable, owner);
             }
             else arm.LowerLocalUpdate(step.Operation);
-        }
-        if (closeScope)
-        {
-            // Preserve writes to outer declarations, including their first assignment.
-            foreach (var step in updates)
-                if (step.Operation is IVariableDeclarationGroupOperation group)
-                    foreach (var variable in group.Declarations[0].Declarators)
-                    {
-                        arm.declaredLocals!.Remove(variable.Symbol);
-                        values.Remove(variable.Symbol);
-                    }
         }
         return arm;
     }
