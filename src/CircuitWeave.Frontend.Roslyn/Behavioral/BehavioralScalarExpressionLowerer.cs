@@ -675,33 +675,56 @@ internal sealed class BehavioralScalarExpressionLowerer(
                     string? before = active;
                     bool capture = sectionBody.Breaks.Count != 0 || sectionBody.EndsInBreak;
                     var prefix = Segment(point.Prefix, current, capture);
-                    string? reachable = BooleanAnd(active, prefix.ContinuesWhen, point.Guard);
-                    string condition = prefix.Frame.Lower(point.Guard.Condition);
+                    string? reachable = BooleanAnd(active, prefix.ContinuesWhen, point.Source);
+                    if (point is OwnedScalarExpressions.ScopedSectionPoint scoped)
+                    {
+                        var child = LowerBody(scoped.Body, prefix.Frame.ForkAndApply([], owner, out _), reachable, scoped.Block);
+                        breaks.AddRange(child.Breaks);
+                        active = child.ContinuesWhen;
+                        current = prefix.Frame.ForkAndApply([], owner, out var outerValues);
+                        if (scoped.Body.CanContinue && prefix.Frame.declaredLocals is { } outerDeclarations)
+                        {
+                            foreach (var (symbol, value) in child.Values)
+                                if (outerDeclarations.Contains(symbol)) outerValues[symbol] = value;
+                        }
+                        resolutions.Add((shared, next) =>
+                        {
+                            string selected = Resume(prefix.Exits, child.Resolve(shared, next));
+                            return before is null || next is null ? selected : Select(before, selected,
+                                next, returnType, scoped.Block);
+                        });
+                        continue;
+                    }
+                    if (point is not (OwnedScalarExpressions.BreakPoint or OwnedScalarExpressions.NestedBreakPoint))
+                        throw new BehavioralExpressionRefusalException("Unsupported switch section point.");
+                    var guard = point.Source as IConditionalOperation ??
+                        throw new BehavioralExpressionRefusalException("Expected a conditional switch section point.");
+                    string condition = prefix.Frame.Lower(guard.Condition);
                     if (point is OwnedScalarExpressions.BreakPoint direct)
                     {
-                        string breakCondition = direct.OnTrue ? condition : BooleanNot(condition, point.Guard);
-                        string? effectiveBreak = BooleanAnd(reachable, breakCondition, point.Guard);
+                        string breakCondition = direct.OnTrue ? condition : BooleanNot(condition, guard);
+                        string? effectiveBreak = BooleanAnd(reachable, breakCondition, guard);
                         prefix.Frame.ForkAndApply(direct.Taken, owner, out var taken);
-                        breaks.Add(new(point.Guard, effectiveBreak, taken));
-                        string keepCondition = direct.OnTrue ? BooleanNot(condition, point.Guard) : condition;
-                        active = BooleanAnd(reachable, keepCondition, point.Guard);
+                        breaks.Add(new(guard, effectiveBreak, taken));
+                        string keepCondition = direct.OnTrue ? BooleanNot(condition, guard) : condition;
+                        active = BooleanAnd(reachable, keepCondition, guard);
                         current = prefix.Frame.ForkAndApply(direct.Continuing, owner, out _);
                         resolutions.Add((shared, next) =>
                         {
-                            string selected = Select(BooleanValue(effectiveBreak, point.Guard),
+                            string selected = Select(BooleanValue(effectiveBreak, guard),
                                 shared ?? throw new BehavioralExpressionRefusalException("Break lacks a switch continuation."),
                                 next ?? throw new BehavioralExpressionRefusalException("Break guard lacks a continuing result."),
-                                returnType, point.Guard);
+                                returnType, guard);
                             selected = Resume(prefix.Exits, selected);
-                            return before is null || next is null ? selected : Select(BooleanValue(before, point.Guard), selected,
-                                next, returnType, point.Guard);
+                            return before is null || next is null ? selected : Select(BooleanValue(before, guard), selected,
+                                next, returnType, guard);
                         });
                         continue;
                     }
                     if (point is not OwnedScalarExpressions.NestedBreakPoint nested)
                         throw new BehavioralExpressionRefusalException("Unsupported switch section point.");
-                    string yesGate = BooleanValue(BooleanAnd(reachable, condition, point.Guard), point.Guard);
-                    string noGate = BooleanValue(BooleanAnd(reachable, BooleanNot(condition, point.Guard), point.Guard), point.Guard);
+                    string yesGate = BooleanValue(BooleanAnd(reachable, condition, guard), guard);
+                    string noGate = BooleanValue(BooleanAnd(reachable, BooleanNot(condition, guard), guard), guard);
                     var yes = LowerBody(nested.Yes, prefix.Frame.ForkAndApply([], owner, out _), yesGate, nested.Guard);
                     var no = LowerBody(nested.No, prefix.Frame.ForkAndApply([], owner, out _), noGate, nested.Guard);
                     breaks.AddRange(yes.Breaks);
