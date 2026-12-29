@@ -117,12 +117,15 @@ internal sealed class BehavioralScalarExpressionLowerer(
                 return emit(BehavioralOpcode.Constant, [], type, defaultValue, BigInteger.Zero, null, null);
             case IConversionOperation defaultConversion when
                 defaultConversion.Operand is IDefaultValueOperation &&
-                !defaultConversion.IsChecked && defaultConversion.OperatorMethod is null && defaultConversion.Conversion.Exists &&
+                !defaultConversion.IsChecked && !defaultConversion.IsLifted &&
+                defaultConversion.OperatorMethod is null && defaultConversion.Conversion.Exists &&
                 !defaultConversion.Conversion.IsUserDefined &&
                 (defaultConversion.Operand.Type is null ||
                  RoslynBehavioralScalarBuilder.ScalarType(defaultConversion.Operand.Type) is not null):
                 return emit(BehavioralOpcode.Constant, [], type, defaultConversion, BigInteger.Zero, null, null);
-            case IConversionOperation conversion when !conversion.IsLifted && conversion.Conversion.IsIdentity &&
+            case IConversionOperation conversion when !conversion.IsChecked && !conversion.IsLifted &&
+                conversion.Conversion.Exists && !conversion.Conversion.IsUserDefined &&
+                conversion.OperatorMethod is null && conversion.Conversion.IsIdentity &&
                 SymbolEqualityComparer.Default.Equals(conversion.Operand.Type, conversion.Type):
                 return emit(BehavioralOpcode.Copy, [Lower(conversion.Operand)], type, conversion, null, null, null);
             case IConversionOperation literalConversion when
@@ -198,9 +201,40 @@ internal sealed class BehavioralScalarExpressionLowerer(
                     return Lower(checkedIdentity.LeftOperand);
                 return emit(BehavioralOpcode.Constant, [], type, checkedIdentity,
                     BigInteger.Zero, null, null);
+            case IBinaryOperation checkedBooleanBitwise when
+                RoslynScalarOperationFacts.IsSafeCheckedBooleanBitwise(checkedBooleanBitwise):
+            {
+                if (!BehavioralScalarOperationRules.TryGetBinaryOpcode(checkedBooleanBitwise.OperatorKind,
+                        out BehavioralOpcode opcode) || !type.IsBoolean ||
+                    !BehavioralScalarOperationRules.HasValidSignature(opcode, [type, type], type))
+                    throw new BehavioralExpressionRefusalException("Checked Boolean bitwise operation has no defined signature.");
+                return emit(opcode, [Lower(checkedBooleanBitwise.LeftOperand),
+                    Lower(checkedBooleanBitwise.RightOperand)], type, checkedBooleanBitwise, null, null, null);
+            }
+            case IBinaryOperation checkedComparison when
+                RoslynScalarOperationFacts.IsSafeCheckedComparison(checkedComparison):
+            {
+                if (!BehavioralScalarOperationRules.TryGetBinaryOpcode(checkedComparison.OperatorKind,
+                        out BehavioralOpcode opcode) || !type.IsBoolean ||
+                    RoslynBehavioralScalarBuilder.ScalarType(checkedComparison.LeftOperand.Type) is not { } leftType ||
+                    RoslynBehavioralScalarBuilder.ScalarType(checkedComparison.RightOperand.Type) is not { } rightType ||
+                    !BehavioralScalarOperationRules.HasValidSignature(opcode, [leftType, rightType], type))
+                    throw new BehavioralExpressionRefusalException("Checked comparison has no defined signature.");
+                return emit(opcode, [Lower(checkedComparison.LeftOperand),
+                    Lower(checkedComparison.RightOperand)], type, checkedComparison, null, null, null);
+            }
+            case IUnaryOperation checkedBooleanNot when
+                RoslynScalarOperationFacts.IsSafeCheckedBooleanNot(checkedBooleanNot):
+            {
+                if (!type.IsBoolean || !BehavioralScalarOperationRules.HasValidSignature(
+                        BehavioralOpcode.LogicalNot, [type], type))
+                    throw new BehavioralExpressionRefusalException("Checked Boolean logical-not has no defined signature.");
+                return emit(BehavioralOpcode.LogicalNot, [Lower(checkedBooleanNot.Operand)],
+                    type, checkedBooleanNot, null, null, null);
+            }
             case IBinaryOperation shift when SupportsShiftExpression(shift):
                 return LowerShiftExpression(shift, type);
-            case IBinaryOperation binary when binary.OperatorMethod is null && !binary.IsChecked:
+            case IBinaryOperation binary when binary.OperatorMethod is null && !binary.IsChecked && !binary.IsLifted:
             {
                 if (!BehavioralScalarOperationRules.TryGetBinaryOpcode(binary.OperatorKind, out BehavioralOpcode opcode) ||
                     binary.LeftOperand.Type is null || binary.RightOperand.Type is null)
@@ -212,7 +246,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
                     throw new BehavioralExpressionRefusalException("Binary operation has no defined signature in the scalar semantic catalog.");
                 return emit(opcode, [Lower(binary.LeftOperand), Lower(binary.RightOperand)], type, binary, null, null, null);
             }
-            case IUnaryOperation unary when unary.OperatorMethod is null && !unary.IsChecked:
+            case IUnaryOperation unary when unary.OperatorMethod is null && !unary.IsChecked && !unary.IsLifted:
             {
                 if (!BehavioralScalarOperationRules.TryGetUnaryOpcode(unary.OperatorKind, out BehavioralOpcode opcode) ||
                     unary.Operand.Type is null || RoslynBehavioralScalarBuilder.ScalarType(unary.Operand.Type) is not { } operandType ||
@@ -348,7 +382,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
     {
         if (shift.OperatorKind is not (BinaryOperatorKind.LeftShift or BinaryOperatorKind.RightShift or
                 BinaryOperatorKind.UnsignedRightShift) ||
-            shift.OperatorMethod is not null || shift.IsChecked || shift.IsLifted ||
+            shift.OperatorMethod is not null || shift.IsLifted ||
             !shift.InConversion.Exists || !shift.OutConversion.Exists ||
             shift.Value.Type?.SpecialType != SpecialType.System_Int32 ||
             !SymbolEqualityComparer.Default.Equals(shift.Target.Type, shift.Type) ||
@@ -359,10 +393,12 @@ internal sealed class BehavioralScalarExpressionLowerer(
             : type.Width is 32 or 64 && shift.InConversion.IsIdentity && shift.OutConversion.IsIdentity;
     }
 
+    // Checked C# shifts retain the same masked bit semantics as unchecked shifts.
+    // OperatorMethod and IsLifted gates still keep user-defined and lifted forms out.
     internal static bool SupportsShiftExpression(IBinaryOperation shift) =>
         (shift.OperatorKind is BinaryOperatorKind.LeftShift or BinaryOperatorKind.RightShift or
             BinaryOperatorKind.UnsignedRightShift) &&
-        shift.OperatorMethod is null && !shift.IsChecked && !shift.IsLifted &&
+        shift.OperatorMethod is null && !shift.IsLifted &&
         shift.LeftOperand.Type is not null && shift.RightOperand.Type is not null && shift.Type is not null &&
         shift.RightOperand.Type.SpecialType == SpecialType.System_Int32 &&
         SymbolEqualityComparer.Default.Equals(shift.LeftOperand.Type, shift.Type) &&

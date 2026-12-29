@@ -537,6 +537,8 @@ internal static class BehavioralFunctionHwirMaterializer
 
             availableValues.Add(instruction.Result, instruction.Type);
         }
+        if (seenArgumentOrdinals.Count != boundary.Parameters.Count)
+            return "Every declared parameter requires exactly one BIR argument instruction.";
 
         string[] expectedMeaningIds = body.Instructions
             .Where(instruction => instruction.Opcode is not (BehavioralOpcode.Argument or
@@ -750,6 +752,9 @@ internal static class BehavioralFunctionHwirMaterializer
                         type == boundary.Results[ordinal].Type).Any(valid => !valid))
                 return "CFG return selector does not identify a value with the declared result type.";
         }
+
+        if (seenArgumentOrdinals.Count != boundary.Parameters.Count)
+            return "Every declared parameter requires exactly one CFG Argument instruction.";
 
         string[] expectedMeanings = orderedBlocks.SelectMany(block => block.Instructions)
             .Where(instruction => instruction.Opcode is not (BehavioralOpcode.Argument or

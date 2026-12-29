@@ -24,8 +24,8 @@ internal static class TransactionBoundaryProjector
             IPropertyReferenceOperation { Arguments.Length: 1 }) &&
         update is { Target.Type.SpecialType: SpecialType.System_Byte, Value.Type.SpecialType: SpecialType.System_Int32,
             IsChecked: false, IsLifted: false, OperatorMethod: null,
-            InConversion: { IsNumeric: true, IsUserDefined: false },
-            OutConversion: { IsNumeric: true, IsUserDefined: false } }
+            InConversion: { Exists: true, IsNumeric: true, IsUserDefined: false },
+            OutConversion: { Exists: true, IsNumeric: true, IsUserDefined: false } }
             ? UpdateOpcode(update.OperatorKind) : null;
 
     // C# reads the location before evaluating the RHS, even when a nested

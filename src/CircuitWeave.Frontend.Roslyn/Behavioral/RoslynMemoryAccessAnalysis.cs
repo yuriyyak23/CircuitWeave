@@ -105,15 +105,15 @@ public sealed partial class BoundedRoslynHardwareFrontend
         // Strip only the built-in widening so the inner checked flag stays visible.
         if (operation is IConversionOperation
             {
-                IsImplicit: true, OperatorMethod: null, Conversion.IsNumeric: true,
+                IsImplicit: true, OperatorMethod: null, IsLifted: false, Conversion: { Exists: true, IsNumeric: true, IsUserDefined: false },
                 Type.SpecialType: SpecialType.System_Int32,
                 Operand.Type.SpecialType: SpecialType.System_UInt16
             } widening)
             operation = widening.Operand;
         if (extent != ushort.MaxValue + 1UL || operation is not IConversionOperation
             {
-                IsChecked: false,
-                Conversion: { IsNumeric: true, IsUserDefined: false },
+                IsChecked: false, IsLifted: false,
+                Conversion: { Exists: true, IsNumeric: true, IsUserDefined: false },
                 Type.SpecialType: SpecialType.System_UInt16
             }) return false;
         if (operation.ConstantValue is { HasValue: true, Value: ushort constant })
@@ -584,14 +584,15 @@ public sealed partial class BoundedRoslynHardwareFrontend
                                 increment.Type?.SpecialType == SpecialType.System_Int32:
                         case IVariableDeclarationGroupOperation or IVariableDeclarationOperation or IVariableInitializerOperation:
                         case IExpressionStatementOperation or IReturnOperation or IParenthesizedOperation or ILiteralOperation:
-                        case IConversionOperation { OperatorMethod: null, IsLifted: false } conversion
+                        case IConversionOperation { OperatorMethod: null, IsLifted: false, Conversion.Exists: true } conversion
                             when conversion.Conversion.IsIdentity ||
                                  Behavioral.BehavioralScalarOperationRules.TryGetBuiltInConversion(conversion, out _, out _, out _) ||
                                  Behavioral.BehavioralScalarOperationRules.IsImplicitIntegerLiteral(conversion):
+                        case IBinaryOperation checkedShift
+                            when Behavioral.BehavioralScalarExpressionLowerer.SupportsShiftExpression(checkedShift):
                         case IBinaryOperation { OperatorMethod: null, IsChecked: false, IsLifted: false } binary
-                            when Behavioral.BehavioralScalarOperationRules.TryGetBinaryOpcode(binary.OperatorKind, out _) ||
-                                 Behavioral.BehavioralScalarExpressionLowerer.SupportsShiftExpression(binary):
-                        case IUnaryOperation { OperatorMethod: null, IsChecked: false } unary
+                            when Behavioral.BehavioralScalarOperationRules.TryGetBinaryOpcode(binary.OperatorKind, out _):
+                        case IUnaryOperation { OperatorMethod: null, IsChecked: false, IsLifted: false } unary
                             when Behavioral.BehavioralScalarOperationRules.TryGetUnaryOpcode(unary.OperatorKind, out _) ||
                                  RoslynScalarOperationFacts.IsSafeCheckedUnaryIdentity(unary):
                             return operation.ChildOperations.All(child => Visit(child, depth + 1));

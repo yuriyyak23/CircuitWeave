@@ -2031,8 +2031,9 @@ internal sealed class BoundedScalarOperationLowerer
             }
             case ILiteralOperation literal when literal.ConstantValue.HasValue:
                 return Constant(literal.ConstantValue.Value, BoundedRoslynHardwareFrontend.ScalarType(literal.Type), owner, op);
-            case IConversionOperation conversion when !conversion.IsChecked &&
-                !conversion.Conversion.IsUserDefined && conversion.OperatorMethod is null:
+            case IConversionOperation conversion when !conversion.IsChecked && !conversion.IsLifted &&
+                conversion.Conversion.Exists && !conversion.Conversion.IsUserDefined &&
+                conversion.OperatorMethod is null:
             {
                 string value = Value(conversion.Operand, values, owner);
                 HwBitVectorType from = BoundedRoslynHardwareFrontend.ScalarType(conversion.Operand.Type);
@@ -2048,7 +2049,7 @@ internal sealed class BoundedScalarOperationLowerer
                 }
                 return from == to ? value : Emit("bitcast", [value], to, owner, op);
             }
-            case IUnaryOperation unary when !unary.IsChecked &&
+            case IUnaryOperation unary when !unary.IsChecked && !unary.IsLifted &&
                 unary.OperatorKind == UnaryOperatorKind.Plus &&
                 unary.OperatorMethod is null:
             {
@@ -2058,7 +2059,7 @@ internal sealed class BoundedScalarOperationLowerer
                         "Unary plus numeric promotion does not have exact-width scalar semantics.");
                 return Value(unary.Operand, values, owner);
             }
-            case IUnaryOperation unary when !unary.IsChecked &&
+            case IUnaryOperation unary when !unary.IsChecked && !unary.IsLifted &&
                 unary.OperatorMethod is null &&
                 unary.OperatorKind is (UnaryOperatorKind.BitwiseNegation or UnaryOperatorKind.Minus or UnaryOperatorKind.Not):
             {
@@ -2080,8 +2081,8 @@ internal sealed class BoundedScalarOperationLowerer
                 string zero = Constant(0, resultType, owner, op);
                 return Emit("sub", [zero, operand], resultType, owner, op);
             }
-            case IBinaryOperation shift when !shift.IsChecked &&
-                shift.OperatorMethod is null &&
+            case IBinaryOperation shift when
+                shift.OperatorMethod is null && !shift.IsLifted &&
                 shift.OperatorKind is (BinaryOperatorKind.LeftShift or BinaryOperatorKind.RightShift or BinaryOperatorKind.UnsignedRightShift):
             {
                 HwBitVectorType resultType = BoundedRoslynHardwareFrontend.ScalarType(shift.Type);
@@ -2123,7 +2124,7 @@ internal sealed class BoundedScalarOperationLowerer
                 return resultType == bitsType ? result :
                     Emit("bitcast", [result], resultType, owner, op);
             }
-            case IBinaryOperation binary when !binary.IsChecked &&
+            case IBinaryOperation binary when !binary.IsChecked && !binary.IsLifted &&
                 binary.OperatorMethod is null &&
                 binary.OperatorKind is (BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals or BinaryOperatorKind.LessThan or BinaryOperatorKind.GreaterThan or BinaryOperatorKind.LessThanOrEqual or BinaryOperatorKind.GreaterThanOrEqual) &&
                 binary.Type?.SpecialType == SpecialType.System_Boolean &&
@@ -2148,7 +2149,7 @@ internal sealed class BoundedScalarOperationLowerer
                 string result = Emit(opcode, [left, right], new HwBitVectorType(1), owner, op);
                 return invertComparison ? Emit("not", [result], new HwBitVectorType(1), owner, op) : result;
             }
-            case IBinaryOperation binary when !binary.IsChecked &&
+            case IBinaryOperation binary when !binary.IsChecked && !binary.IsLifted &&
                 binary.OperatorMethod is null &&
                 binary.OperatorKind is (BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or
                     BinaryOperatorKind.Multiply or BinaryOperatorKind.And or

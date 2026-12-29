@@ -480,3 +480,153 @@ At Core HEAD `917faf5e3c1f62ad3e3ad536e1898cc04d2197a2`, `PinnedStepSchedule.cs`
 FG-05 resource-row hardening review · SourceReviewed / Proposed / Blocked
 
 At Core HEAD `917faf5e3c1f62ad3e3ad536e1898cc04d2197a2`, scheduler construction now requires non-empty `RequiredResourceId` values for both address and `step.next-pc`, exactly one matching `ScheduleResourceCapacity` row per operation, positive capacity, and issue interval `1..32`. No rows are synthesized. Source SHA is `F7DF7D9212133960024ADE409277D1F33E7C2F922E4DD4404BA603B1D2C65615`; `git diff --check` passes. Positive serial candidate, runtime and Integrated remain NotRun. Next input is an accepted effectful stage with the same AttemptId and an approved `step.next-pc` capacity row.
+## C89
+
+Рабочий diff Core · SourceReviewed / Synthetic/NotRun. `BehavioralScalarIrValidator` теперь отказывает duplicate argument ordinals. `BehavioralFunctionHwirMaterializer` требует полный набор Argument instructions для declared parameters before HWIR materialization. Explicit `OperationMeanings` coverage and stale-key refusal remain enforced. [Матрица C89](matrix.md#c89).
+
+C89 дополнительно закрывает CFG-route completeness. Materializer теперь требует ровно один Argument instruction на каждый declared parameter в упорядоченном CFG. Статус остаётся SourceReviewed / Synthetic/NotRun.
+
+### C90 · strict operation metadata admission
+
+Редактор Core `/root`. В `BehavioralScalarOperationRules.IsExecutableInstruction` добавлена общая проверка metadata shape. Argument требует nonnegative ordinal и не принимает constant/conversion metadata. Constant требует fitting bit pattern и не принимает conversion metadata. Другие opcodes не принимают Argument или Constant metadata. Это закрывает расхождение между общим executable helper и специализированными validator paths. SourceReviewed, Synthetic/NotRun. Следующий вход — focused malformed-metadata vectors. Runtime, RTL, Integrated и qualification остаются неподтверждёнными.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarOperationRules.cs 325EDCF6CEC0BBD6EDAE949F9201EF93CB9163C3AD3C4E2BB2C02C3387C92088
+```
+
+### C91 · canonical scalar type gate
+
+Редактор Core `/root`. Общий executable helper теперь отказывает при noncanonical result или operand type до проверки opcode materialization. Это сохраняет единый typed refusal для HWIR, ProcessOp, transaction и state consumers. SourceReviewed, Synthetic/NotRun. Следующий вход — focused noncanonical-type refusal vectors. Runtime, RTL, Integrated и qualification остаются неподтверждёнными.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarOperationRules.cs 325EDCF6CEC0BBD6EDAE949F9201EF93CB9163C3AD3C4E2BB2C02C3387C92088
+```
+
+### C92 · scalar catalog/emitter consistency
+
+Редактор Core `/root`, reviewer Core/FU. Сверены `BehavioralScalarOperationRules`, `IsExecutableInstruction` и `BehavioralFunctionHwirMaterializer.EmitOperation`. Argument, Constant, Copy, UnaryPlus, Convert, arithmetic, compare, shifts, unary, Select и RomRead имеют согласованные routes. Divide не является executable из-за fault profile и не должен доходить до emitter. SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification остаются неподтверждёнными.
+
+### C94 · checked shift lowering
+
+Редактор Core `/root`, reviewer Core/FU. `SupportsShiftExpression` и `SupportsCompoundShift` больше не отказывают по `IsChecked` для built-in non-lifted shifts. Lowerer, preflight, CFG и packed-state consumers используют существующие masked shift routes. `RoslynMemoryAccessAnalysis` сохраняет `IsChecked:false`, поэтому checked shifts остаются conservative refusal в memory traversal. SourceReviewed, Synthetic/NotRun.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 99A4BD6BBEAB4BF47EE7C50DBCF1C70EC6E2749A3A277259B798CEB558EF3AD4
+```
+
+### C96 · direct Bounded HWIR checked-shift parity
+
+Редактор Core `/root`, reviewer Core/FU. `BoundedScalarOperationLowerer` теперь сохраняет `OperatorMethod:null` и `IsLifted:false`, но не отказывает по `IsChecked` для built-in shifts. Checked non-lifted shifts используют существующие `shl/lshr/ashr` masked routes. Lifted shifts остаются refused до emitter. SourceReviewed, Synthetic/NotRun.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/BoundedRoslynHardwareFrontend.cs 7108996943489DCA57BAC90453E8EFE50810C8BB38DC2D53776544273AB5D748
+```
+
+### C97 · direct Bounded HWIR lifted-operation parity
+
+Редактор Core `/root`, reviewer Core/FU. В `BoundedScalarOperationLowerer.Value` conversion, unary plus, unary bitwise/minus/not и shift cases теперь требуют `IsLifted:false`. Checked non-lifted shifts сохраняют masked route, user-defined и lifted forms получают отказ до direct emitter. SourceReviewed, Synthetic/NotRun.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/BoundedRoslynHardwareFrontend.cs 136F781C703E5BBAAB915D93509590F5232120721BA8CDE1324607B1E1EF6C75
+```
+
+### C98 · lifted binary operation parity
+
+Редактор Core `/root`, reviewer Core/FU. Common `BehavioralScalarExpressionLowerer` binary dispatch и direct `BoundedScalarOperationLowerer` comparison, arithmetic, bitwise and conditional routes теперь требуют `IsLifted:false`. Checked non-lifted shifts остаются отдельным masked exception с тем же non-lifted gate. SourceReviewed, Synthetic/NotRun.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/BoundedRoslynHardwareFrontend.cs 5B867138DF72E02F53250060E4AE3DD2EAE7542A32D57A4A30771217B2E23832
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 03057A20BBB3EF9EDF43341C06C2EA51B863AADB1E761D03EFFADE70F000ED81
+```
+
+### C100 · packed-state checked compound shift parity
+
+Редактор Core `/root`, reviewer Core/FU. `PackedStateExecutableGraph.LocalUpdateTarget` получил helper-backed `SupportsCompoundShift` case перед legacy unchecked compound pattern. Checked non-lifted shifts теперь обнаруживаются как standalone local updates. Checked Add/Sub/Mul/bitwise остаются исключены. SourceReviewed, Synthetic/NotRun.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/PackedStateExecutableGraph.cs 96B56823B4C943B6E80BA0B6A54726C45267E2AD2C0E930D150750A79C24E446
+```
+
+### C101 · packed-state increment parity
+
+Редактор Core `/root`, reviewer Core/FU. `PackedStateExecutableGraph.LocalUpdateTarget` increment/decrement case теперь требует `OperatorMethod:null`, `IsChecked:false` и `IsLifted:false`. Checked, lifted и overloaded increments отказываются до packed-state target discovery, а valid unchecked by-value updates сохраняются. SourceReviewed, Synthetic/NotRun.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/PackedStateExecutableGraph.cs E6CEB611A968C59CFDB479D76030EFCE521252655C6168C0A0C61148DB0CAEFE
+```
+
+### C102 · direct conversion existence admission
+
+Редактор Core `/root`, reviewer Core/FU. `BoundedScalarOperationLowerer` conversion case теперь требует `Conversion.Exists`, `IsChecked:false`, `IsLifted:false`, non-user-defined conversion и `OperatorMethod:null`. Malformed conversions отказываются до direct emitter, а valid conversions сохраняют прежний route. SourceReviewed, Synthetic/NotRun.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/BoundedRoslynHardwareFrontend.cs EC2C7BD5CCB35220337046D313A58535FA1B7793EE839DC13F1677229A7E15F8
+```
+
+### C109 · scalar effect preflight conversion parity
+
+Редактор Core `/root`. General `IConversionOperation` admission in `RoslynScalarEffectPreflight` теперь требует `Conversion.Exists`, `OperatorMethod:null`, non-user-defined, non-lifted scalar conversion and unchecked semantics. Это выравнивает preflight с central/direct conversion gates. SourceReviewed, Synthetic/NotRun.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 448021287F7F417317B46AF2A383F4B6DF6D345BF86A79D4A6B8C5D53CC0407D
+```
+
+### C110 · default conversion preflight parity
+
+Редактор Core `/root`. Special default-value conversion early return in `RoslynScalarEffectPreflight` теперь требует `IsLifted:false`, matching general conversion refusal and common scalar lowering. SourceReviewed, Synthetic/NotRun.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 563A29A29F348E6499F9A98BCF6FE9A604EB81A5763E97D52D13D3B6897DEAF
+```
+
+### C111 · scalar effect preflight unary parity
+
+Редактор Core `/root`. General unary admission in `RoslynScalarEffectPreflight` теперь требует `IsLifted:false`, matching common lowerer and direct HWIR gates. `IsSafeCheckedUnaryIdentity` remains the explicit checked exception. SourceReviewed, Synthetic/NotRun.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs D865186CC6B432E41E7E21B34AF2CCA024C97CB8913FD0F83B06519AC32E292C
+```
+
+### C112 · scalar effect preflight lifted binary parity
+
+Редактор Core `/root`. Equality/relational и generic arithmetic/bitwise branches in `RoslynScalarEffectPreflight` теперь требуют `IsLifted:false`. Checked non-lifted shifts остаются через `SupportsShiftExpression` dedicated route. SourceReviewed, Synthetic/NotRun.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 4494A68892B4213F6113C1D769285B3912C1954303D3CF5F9829D43A909F3F65
+```
+
+### C113 · STA ProgramCounter update admission
+
+Редактор Core `/root`. `StaSourceBinding` ProgramCounter `+= 3` contract теперь требует `IsChecked:false`, `IsLifted:false`, no operator method and non-user-defined in/out conversions. Это сохраняет exact built-in UInt16 update invariant before STA identity admission. SourceReviewed, Synthetic/NotRun.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/StaSourceBinding.cs B2811FC677089FF9B1DD823C0143B2B1FF90A8255D8DE465B37B0A289BB5F6F3
+```
+
+### C128 · scalar preflight conversion shape parity
+
+Редактор Core `/root`. General conversion admission in `RoslynScalarEffectPreflight` теперь требует identity, numeric или approved `IsImplicitIntegerLiteral` shape after existing built-in/non-lifted gates. Other conversion kinds refuse before semantic lowering. SourceReviewed, Synthetic/NotRun.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs EE1B17B492AE3A0C2515B421C727DEB361CDD9237E805D69558928D214817AD1
+```
+
+## C129 · Core scalar conversion admission
+
+Scalar preflight now admits a checked numeric conversion only when the existing `BehavioralScalarOperationRules.TryGetBuiltInConversion` contract proves the source domain fits the destination. Checked narrowing and other overflow-capable conversions keep the typed refusal path. This is SourceReviewed / Synthetic/NotRun. No test, build or restore was run.
+
+## C130 · Core identity conversion lowering
+
+Identity conversions now emit Copy only after built-in conversion existence, non-user-defined, operator-free, non-lifted and unchecked checks. This aligns lowerer and preflight refusal boundaries. SourceReviewed / Synthetic/NotRun. No test, build or restore was run.
+
+## C131 · Core checked Boolean bitwise
+
+A shared operation-facts helper now admits only built-in, non-lifted checked Boolean bitwise operations. The scalar lowerer emits existing And/Or/Xor opcodes, while numeric checked arithmetic remains on refusal paths. SourceReviewed / Synthetic/NotRun. No test, build or restore was run.
+
+## C132 · Core checked comparisons
+
+The common scalar path now admits built-in checked equality and relational comparisons only when both operands have the same scalar type and the result is Boolean. This adds no overflow behavior and preserves refusal for lifted, overloaded or mismatched forms. SourceReviewed / Synthetic/NotRun. No test, build or restore was run.
+
+## C133 · Core checked Boolean logical-not
+
+The common scalar path now admits built-in checked Boolean logical-not through the existing LogicalNot opcode. Lifted, overloaded and non-Boolean forms remain refused. SourceReviewed / Synthetic/NotRun. No test, build or restore was run.

@@ -983,3 +983,483 @@ src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 32755A7016A6855B
 ```text
 src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryAccessAnalysis.cs 382150F1A4B1A1698314D4263F8FCCA0BFDB3D1EC3415C54A19FC8B902741E07
 ```
+
+## C75 · FG-04 · Core Memory SSA
+
+Редактор Core · HEAD 154c3bd с рабочими правками C48–C75. C75 добавляет explicit `IsLifted:false` gates в `TryWrappedUshortAddress`. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c75). Следующий владелец Core Memory/Frontend, вход — pinned ushort wrapper bounds vectors с expected refusals. Ближайший результат — selective source review без запуска тестов/build.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryAccessAnalysis.cs AC6407F30C33103A3AF6668A0FB24B0CFA5CFB53AA15859566D426CD9C48BF7F
+```
+
+## C76 · FG-02/03 · Core Semantic Lowering
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C76. C76 добавляет `IsLifted:false` gates в CFG return и multi-result identity unwrappers. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c76). Следующий владелец Core Frontend, вход — pinned lifted return-wrapper vectors с expected refusals. Ближайший результат — selective source review без запуска тестов/build.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarControlFlowBuilder.cs CF5495EF09DA28E5BF9883A1F8FC9743E3FAC838702A1BB0E79308222C667420
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralMultiResultBuilder.cs F4E2F6C2B825D71474B46B1F5C6EE64F3E8A167532B377D97B2270E4489C36A3
+```
+
+## C77 · FG-02/03/04 · Core Semantic Lowering
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C77. C77 добавляет `IsLifted:false` gates в Boolean purity and constant lookup facts. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c77). Следующий владелец Core Frontend/Memory, вход — pinned Boolean/lookup conversion vectors с expected refusals. Ближайший результат — selective source review без запуска тестов/build.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs 5F69A2CAF48D9A552A7CB18915914831F6AB3956C3A69C0A50CE647F55A8EACB
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.cs F851D1A63582F29029D73286BA618447F8ADACC756DA65E082CDCC54574505B2
+```
+
+## C78 · FG-02/03/04 · Core Semantic Lowering
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C78. C78 добавляет `IsLifted:false` gates в transaction range, identity and span facts. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c78). Следующий владелец Core Frontend/Memory, вход — pinned transaction conversion vectors с expected refusals. Ближайший результат — selective source review без запуска тестов/build.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/TransactionFsmBir.cs 84C630A9A2CC9A9FACBF0693273A5550761AAC6DB76091B491349B7131C2E193
+src/CircuitWeave.Frontend.Roslyn/Behavioral/TransactionStorageIdentity.cs 805CAC14BD16A190808D593FAAE583A20B9033CA6EADA591D92A3F2FCE1A82C6
+src/CircuitWeave.Frontend.Roslyn/Behavioral/TransactionLocalReceivers.Spans.cs 13E09907E1556C9486F0C7AE8BDFCBF6F5353A0CE78AFC2D4F6738B10E5AC5F3
+```
+
+## C79 · FG-02/03/04 · Core Semantic Lowering
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C79. C79 добавляет `IsLifted:false` gates в `StepSourceBinding` и `ProcessOpSourceBinding`. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c79). Следующий владелец Core Frontend, вход — pinned lifted source-edge vectors с expected refusals. Ближайший результат — selective source review без запуска тестов/build.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/StepSourceBinding.cs 7A90629062AFAE41207FBFFE7F7D3AD68DFB23EFCA37B1FC81A797BB310659DB
+src/CircuitWeave.Frontend.Roslyn/Behavioral/ProcessOpSourceBinding.cs 84D594D534A1BF8506B9E6835E29BACC1C2163D92A637E7A806EB733B4904DAF
+```
+
+## C80 · FG-02/03/04 · Core Semantic Lowering
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C80. C80 добавляет `IsLifted:false` gates в tuple substitution и constant-table numeric shape facts. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c80). Следующий владелец Core Frontend/Memory, вход — pinned tuple/lookup conversion vectors с expected refusals. Ближайший результат — selective source review без запуска тестов/build.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs E577796142459E29F1DF524C2C01C613FE2CE9B2411930CFC642E107040FE3E3
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.cs A336DADEB29E96F86D2C550E7604CBE3B86E644E9917B66ED45B3CDAD7AB90CF
+```
+
+## C81 · FG-02/03 · Core Semantic Lowering
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C81. C81 добавляет lifted conversion tree refusal в `ScalarWordDispatchEvidence` перед opcode shape matching. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c81). Следующий владелец Core Frontend, вход — pinned lifted ALU evidence vectors с expected refusals. Ближайший результат — selective source review без запуска тестов/build.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/ScalarWordDispatchEvidence.cs BAB9382D289EFF20499125DD745D26305F086E30A5DF4E119BC981536AC2A749
+```
+
+## C82 · FG-02/03/04 · Core Semantic Lowering
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C82. C82 добавляет `IsLifted:false` gates в Boolean admission и unary lookup facts. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c82). Следующий владелец Core Frontend/Memory, вход — pinned lifted unary vectors с expected refusals. Ближайший результат — selective source review без запуска тестов/build.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/RoslynAdmission.cs A13AD98ECEC147F952563C4F2E7FAEF5D9844D035B600E1AD3C26CC1CBE472BD
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.cs 1DFF127BDACF82B91C3D32A2D5087F2DD34E44BF7160900E058E1C184BE6F1BF
+```
+
+## C83 · FG-02/03 · Core Semantic Lowering
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C83. C83 добавляет built-in non-lifted unary gate в `RoslynAdmission.FindStart`. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c83). Следующий владелец Core Frontend, вход — pinned CFG unary vectors с expected refusals. Ближайший результат — selective source review без запуска тестов/build.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/RoslynAdmission.cs E0BF5B478E1E2463755149BE5591669646E05E871A0CFF51C57910C54091F9F7
+```
+
+## C84 · FG-02/03 · Core Semantic Lowering
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C84. C84 добавляет `IsLifted:false` gates в CFG и bounded Boolean short-circuit recognizers. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c84). Следующий владелец Core Frontend, вход — pinned lifted short-circuit vectors с expected refusals. Ближайший результат — selective source review без запуска тестов/build.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/RoslynAdmission.cs 72186754DB52143CEF630C60B3543E027DA06ABA2672558BF74E80047B49A2A7
+```
+
+## C85 · FG-04 · Core Memory SSA
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C85. C85 добавляет `IsLifted:false` gate в unary visitor `RoslynMemoryAccessAnalysis`. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c85). Следующий владелец Core Memory/Frontend, вход — pinned lifted unary memory vectors с expected refusals. Ближайший результат — selective source review без запуска тестов/build.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryAccessAnalysis.cs E65587C884D73B9D9467BE0CBA60CCA32FCB1BA9423D4D233B9BABA7B786E261
+```
+
+## C86 · FG-02/03 · Core Semantic Lowering
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C86. C86 добавляет built-in non-lifted short-circuit gate в `RoslynAdmission.FindStart`. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c86). Следующий владелец Core Frontend, вход — pinned lifted short-circuit CFG vectors с expected refusals. Ближайший результат — selective source review без запуска тестов/build.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/RoslynAdmission.cs D3FB97C1597496BF47E0DE1C03F143700BC176036FA772F9919A05F0377F8F3A
+```
+
+## C87 · FG-02/03/04 · Core Semantic Lowering
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C87. C87 добавляет built-in unchecked non-lifted binary gates в Boolean leaf and constant lookup shape filters. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c87). Следующий владелец Core Frontend/Memory, вход — pinned lifted binary shape vectors с expected refusals. Ближайший результат — selective source review без запуска тестов/build.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/RoslynAdmission.cs E3D192AF6FAB6ADBD069C12365002A504624C4E8990604E343B70A9968B92AFA
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.cs B3931BCF8DEF141A411816EB88B9B6F83C6F1D27CF47BF0600BBCFFCB3819030
+```
+
+## C88 · FG-02/03 · Core Semantic Lowering
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C88. C88 добавляет `IsLifted:false` gates в guarded division/remainder conversion helpers. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c88). Следующий владелец Core Frontend, вход — pinned lifted guarded-division vectors с expected refusals. Ближайший результат — selective source review без запуска тестов/build.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs 08DE263243D87F58367D40AFF1970DD51F7D4653C82D593596F9DE773530B198
+```
+
+## C89 · FG-02/03/06 · Core HWIR
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C89. C89 усиливает strict BIR/HWIR admission для argument coverage and explicit operation meanings. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c89). Следующий владелец Core HWIR/materializer, вход — pinned minimal CFG vectors with duplicate/missing arguments and meaning refusals. Ближайший результат — selective source review без запуска тестов/build.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarIrValidator.cs 9E3A0E2CF347C5FFD195AD70B5B21B98DD54389F0223B1104DA131EC2AD0EB68
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralFunctionHwirMaterializer.cs BC7101BDEF1AFBC34B40D70B319C4BCB8AE0526B2BC37F274E67E32CA417D1A4
+```
+
+C89 дополнение. CFG HWIR materializer now applies the same complete-argument coverage check as expression-body materialization. SourceReviewed, Synthetic/NotRun.
+
+C89 source-review follow-up · редактор Codex Core, reviewer Core/FU, HEAD eabc4a0 с рабочими правками C75–C89. Проверены `BehavioralFunctionHwirMaterializer` expression-body и CFG routes, `seenArgumentOrdinals`, duplicate/range/type/completeness gates и strict `OperationMeanings`/stale-ID refusal. Status SourceReviewed, Synthetic/NotRun. Boundary: без HWIR profile/digest, runtime, RTL или qualification evidence.
+
+## C90 · FG-02/03/06 · Core semantic operation admission
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C90. `BehavioralScalarOperationRules.IsExecutableInstruction` теперь fail-closed проверяет metadata shape для Argument, Constant и Convert. Missing/negative Argument ordinal, out-of-width constants и cross-opcode metadata получают typed refusal через общий helper. Status SourceReviewed, Synthetic/NotRun. Следующий вход — focused malformed-metadata vectors. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarOperationRules.cs 325EDCF6CEC0BBD6EDAE949F9201EF93CB9163C3AD3C4E2BB2C02C3387C92088
+```
+
+C90/C91 source-review follow-up · редактор Codex Core, reviewer Core/FU, HEAD eabc4a0 с рабочими правками C75–C91. Проверены `IsExecutableInstruction` consumers including HWIR materializer, ProcessOp, TransactionFrames and state paths. Metadata shape and canonical result/operand type gates are consistent, and existing producers emit canonical scalar types. Status SourceReviewed, Synthetic/NotRun. Boundary: без runtime, HWIR profile/digest, RTL или qualification evidence.
+
+## C92 · FG-02/03/06 · Core opcode consistency
+
+Редактор Core · reviewer Core/FU, HEAD eabc4a0 с рабочими правками C75–C91. Source review сопоставил scalar opcode catalog, `IsExecutableInstruction` и HWIR emitter. Executable routes согласованы, Divide fail-closed остаётся вне materialization из-за fault profile. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C93 · FG-04 · Core memory index SSA
+
+Редактор Core · reviewer Core/FU, HEAD eabc4a0 с рабочими правками C75–C91. Source review `RoslynMemoryIndexDataflow.LocalIndexMasks` подтвердил conservative unknown masks, predecessor joins и pre-update compound target semantics. Production defect не найден, код не менялся. Status SourceReviewed, Synthetic/NotRun. Следующий вход — owner-approved memory vectors and runtime evidence.
+
+## C94 · FG-02/03/04/06 · Core checked shift lowering
+
+Редактор Core · reviewer Core/FU, HEAD eabc4a0 с рабочими правками C75–C94. Built-in checked shift expressions and compound shifts теперь используют существующие masked shift routes без изменения operation schema. User-defined/lifted forms остаются refused, memory traversal сохраняет conservative `IsChecked:false` boundary. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 99A4BD6BBEAB4BF47EE7C50DBCF1C70EC6E2749A3A277259B798CEB558EF3AD4
+```
+
+## C95 · FG-04 · Core checked shift memory propagation
+
+Редактор Core · reviewer Core/FU, HEAD eabc4a0 с рабочими правками C75–C95. Checked built-in shifts теперь проходят memory visitor и index mask propagation через dedicated shift gates. Arithmetic, multiply and bitwise checked forms сохраняют refusal. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 99A4BD6BBEAB4BF47EE7C50DBCF1C70EC6E2749A3A277259B798CEB558EF3AD4
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs 0AFA4931EF7D52BACA99E02DBE6EEE90BB2FCE116BB9DE096E0272E1BE9EC130
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryAccessAnalysis.cs D9EAAC42658DBA7479E78DC95170320474BBF59FDA480E4C2EB2B2E6A4308672
+```
+
+## C96 · FG-02/03/06 · Core direct HWIR checked-shift parity
+
+Редактор Core · reviewer Core/FU, HEAD eabc4a0 с рабочими правками C75–C96. `BoundedScalarOperationLowerer` admits checked non-lifted built-in shifts through existing masked emitter routes and refuses lifted shifts. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/BoundedRoslynHardwareFrontend.cs 7108996943489DCA57BAC90453E8EFE50810C8BB38DC2D53776544273AB5D748
+```
+
+## C97 · FG-02/03/06 · Core direct HWIR lifted-operation parity
+
+Редактор Core · reviewer Core/FU, HEAD eabc4a0 с рабочими правками C75–C97. `BoundedScalarOperationLowerer.Value` теперь fail-closed для lifted conversion, unary plus, unary bitwise/minus/not и shift forms. Checked non-lifted shifts сохраняют masked emitter route. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/BoundedRoslynHardwareFrontend.cs 136F781C703E5BBAAB915D93509590F5232120721BA8CDE1324607B1E1EF6C75
+```
+
+## C98 · FG-02/03/06 · Core lifted binary parity
+
+Редактор Core · reviewer Core/FU, HEAD eabc4a0 с рабочими правками C75–C98. Common scalar binary dispatch и direct Bounded HWIR comparison/arithmetic/bitwise routes теперь fail-closed для lifted operations. Checked non-lifted shifts сохраняют dedicated masked route. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/BoundedRoslynHardwareFrontend.cs 5B867138DF72E02F53250060E4AE3DD2EAE7542A32D57A4A30771217B2E23832
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 03057A20BBB3EF9EDF43341C06C2EA51B863AADB1E761D03EFFADE70F000ED81
+```
+
+## C99 · FG-02/03/06 · Core common lifted conversion/unary parity
+
+Редактор Core · reviewer Core/FU, HEAD eabc4a0 с рабочими правками C75–C99. `BehavioralScalarExpressionLowerer` теперь fail-closed для lifted default conversion и general unary dispatch. Checked unary identities and checked shifts сохраняют dedicated safe routes. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs EA86EB4FC75F5ADE1C72595A136F44ABB31A8E8CE2238FBB73EF57E16632FB9E
+```
+
+## C100 · FG-03/06 · Core packed-state checked shift parity
+
+Редактор Core · reviewer Core/FU, HEAD eabc4a0 с рабочими правками C75–C100. `PackedStateExecutableGraph.LocalUpdateTarget` теперь использует `SupportsCompoundShift` для checked non-lifted shifts, а checked arithmetic остается под legacy `IsChecked:false` gate. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/PackedStateExecutableGraph.cs 96B56823B4C943B6E80BA0B6A54726C45267E2AD2C0E930D150750A79C24E446
+```
+
+## C101 · FG-03/06 · Core packed-state increment parity
+
+Редактор Core · reviewer Core/FU, HEAD eabc4a0 с рабочими правками C75–C101. `PackedStateExecutableGraph.LocalUpdateTarget` теперь требует built-in unchecked non-lifted increment/decrement, matching packed SSA and local lowering. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/PackedStateExecutableGraph.cs E6CEB611A968C59CFDB479D76030EFCE521252655C6168C0A0C61148DB0CAEFE
+```
+
+## C102 · FG-02/03/06 · Core direct conversion existence admission
+
+Редактор Core · reviewer Core/FU, HEAD eabc4a0 с рабочими правками C75–C102. Direct Bounded conversion lowering теперь требует `Conversion.Exists` alongside existing checked/lifted/user-defined/operator gates. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/BoundedRoslynHardwareFrontend.cs EC2C7BD5CCB35220337046D313A58535FA1B7793EE839DC13F1677229A7E15F8
+```
+
+## C103 · FG-02/03/04 · Core central conversion existence admission
+
+Редактор Core · reviewer Core/FU, HEAD eabc4a0 с рабочими правками C75–C103. `TryGetBuiltInConversion` теперь требует existing numeric conversion and retains non-lifted scalar source/destination gates across common callers. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarOperationRules.cs 2F705C0B8F7A4ABA1337E7272F5B0E7F052A0685B4C8A025AAD30E4F9F4C5DBE
+```
+
+## C104 · FG-02/03/04 · Core implicit literal conversion parity
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C104. `IsImplicitIntegerLiteral` теперь требует non-lifted existing built-in implicit narrowing, and common lowerer/memory callers share the refusal. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarOperationRules.cs B0E74A6270C5F00122F4891BF88538B6082A9B06F93CF1A00647E78151711FF2
+```
+
+## C105 · FG-02/03 · Core guarded signed-word conversion parity
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C105. `IsSignExtendedInt32Return` теперь requires non-lifted outer and inner conversions, aligning guarded division/remainder recognition with central conversion policy. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs 6685C3040ACDC8DE5EF9631CA39C0C948196B7E3CB21C93D073A3A3517891340
+```
+
+## C106 · FG-02/03 · Core scalar dispatch evidence parity
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C106. `ScalarWordDispatchReader` opcode-cast gate теперь rejects lifted conversion at initial admission, matching inline expression evidence. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/ScalarWordDispatchEvidence.cs 94439BD7189CEC4941B3A66DDF2442D3C34BDF9D434D38EA303312C205B86C70
+```
+
+## C107 · FG-02/03 · Core opcode conversion existence parity
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C107. `ScalarWordDispatchReader` initial opcode cast теперь требует `Conversion.Exists`, сохраняя non-checked/non-lifted/no-operator policy without numeric-only enum restriction. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/ScalarWordDispatchEvidence.cs 733C4836F74F33D311C4ACA92E57A4676CFA54C0007027471363ECDB22EB05B6
+```
+
+## C108 · FG-02/03 · Core tuple conversion admission parity
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C108. `TryGetTupleValue` теперь requires existing built-in non-lifted implicit conversion with no operator method before tuple binding. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs 424A2D73D665529239CBE6856B48B9C1156C24980B5541A2206AC319FCAB59E4
+```
+
+## C109 · FG-02/03/04 · Core scalar effect preflight conversion parity
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C109. `RoslynScalarEffectPreflight` general conversion branch теперь requires existing non-lifted unchecked built-in conversion with no operator method, matching central/direct admission. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 448021287F7F417317B46AF2A383F4B6DF6D345BF86A79D4A6B8C5D53CC0407D
+```
+
+## C110 · FG-02/03/04 · Core default conversion preflight parity
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C110. Special default-value conversion early return in `RoslynScalarEffectPreflight` now requires non-lifted conversion, matching general and common lowering gates. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 563A29A29F348E6499F9A98BCF6FE9A604EB81A5763E97D52D13D3B6897DEAF
+```
+
+## C111 · FG-02/03 · Core scalar effect preflight unary parity
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C111. General unary preflight now requires non-lifted operation, while `IsSafeCheckedUnaryIdentity` remains the dedicated checked exception. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs D865186CC6B432E41E7E21B34AF2CCA024C97CB8913FD0F83B06519AC32E292C
+```
+
+## C112 · FG-02/03 · Core scalar effect preflight lifted binary parity
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C112. Preflight equality/relational and generic arithmetic/bitwise binary branches now require non-lifted operations, while checked non-lifted shifts retain helper-backed admission. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 4494A68892B4213F6113C1D769285B3912C1954303D3CF5F9829D43A909F3F65
+```
+
+## C113 · FG-03/05 · Core STA ProgramCounter update admission
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C113. `StaSourceBinding` now fail-closed for lifted/operator-backed PC `+= 3`, preserving exact built-in unchecked UInt16 update contract. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/StaSourceBinding.cs B2811FC677089FF9B1DD823C0143B2B1FF90A8255D8DE465B37B0A289BB5F6F3
+```
+
+## C114 · FG-04/06 · Core transaction bank conversion existence
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C114. `TransactionBoundaryProjector.BankUpdate` now requires existing numeric non-user-defined in/out conversions with existing unchecked/non-lifted gates. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/TransactionBoundaryProjector.cs C95801A436CC71A4954CBA3F678715271BA5923A12E2A37D40701EF14A2B8A67
+```
+
+## C115 · FG-04 · Core wrapped memory address conversion existence
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C115. `TryWrappedUshortAddress` now requires existing numeric conversions for widening and wrapped ushort address bounds. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryAccessAnalysis.cs 4255EDFC877E97CF058733C6157C8F8BC6AF6C84EF945E10F90E12A5A93718E5
+```
+
+## C116 · FG-04 · Core memory index conversion existence
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C116. `RoslynMemoryIndexDataflow` now requires existing conversion metadata before deriving identity/numeric index facts. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs 6F9C7BD81727E9649C00354459D375A09A91D364E9076C2907196959D51FFD7C
+```
+
+## C117 · FG-02/04 · Core ProcessOp address conversion existence
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C117. `ProcessOpSourceBinding` now requires existing numeric implicit address conversion before pinned memory binding. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/ProcessOpSourceBinding.cs 0BE5A2707CB2B9CF524A9667A88C3176CDD87BE708BB90EAB62624CF2A5A5FE0
+```
+
+## C118 · FG-02/04 · Core Step address conversion admission
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C118. `StepSourceBinding` now requires existing non-lifted built-in address conversion with no operator method before pinned Step binding. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/StepSourceBinding.cs A855334DD08E5BD90DD9918273F79D6DDC30FD49463F22C5253333209ED51069
+```
+
+## C119 · FG-03/04 · Core transaction loop-bound conversion existence
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C119. `TransactionFsmBir` masked-bound and formal-range conversion recognizers now require existing implicit conversions. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/TransactionFsmBir.cs B6A6079D8AA5CAB1AFEE7C010C1141895FA7E1EEC0F9174F76D00C22FE6639FB
+```
+
+## C120 · FG-04 · Core memory traversal conversion existence
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C120. Generic memory traversal conversion case now requires existing conversion metadata before lowering. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryAccessAnalysis.cs 391D4E858A737951E94114160A25427D42E5929D0CBCC3DD6B597484033C8E8C
+```
+
+## C121 · FG-04 · Core wrapped address built-in conversion parity
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C121. Wrapped address widening now requires existing non-user-defined numeric conversion metadata. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryAccessAnalysis.cs FAD83F0A64197B20F4ABC93C27DCA66374CC23E61F0C20AF68A2DEF5257515B8
+```
+
+## C122 · FG-02/04 · Core constant lookup conversion admission
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C122. `OwnedConstantLookup` parent filter now requires existing non-user-defined numeric conversion metadata. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.cs 9E58EDB3411F3398382FC5C47D827FF05BD7A6086C2321678A7D172C43E5ADBA
+```
+
+## C123 · FG-02/04 · Core ProcessOp built-in address conversion parity
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C123. ProcessOp address binding now requires existing non-user-defined conversion with no operator method. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/ProcessOpSourceBinding.cs A0043DC05FF9E0227CE90980976DC7D44F070113F5FC2C8ACE92313DE04D989C
+```
+
+## C124 · FG-04 · Core span framework conversion existence
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C124. `FrameworkView` now requires existing conversion metadata while preserving its exact intrinsic/framework operator exception. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/TransactionLocalReceivers.Spans.cs 8F2CC7B15D4AE04BDC55E58B99F015D24595B44CA5A9ACAD5AD09A4D521A9CD2
+```
+
+## C125 · FG-02/03 · Core pure Boolean conversion admission
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C125. `IsPureBooleanValue` now requires existing non-user-defined identity conversion metadata before pure Boolean admission. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs 1FDB054E7333F783B11C0164D4FFA74BE00BF8A548C55A4F1DC9356D3C29F68C
+```
+
+## C126 · FG-02/03 · Core pure Boolean lifted parity
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C126. `IsPureBooleanValue` now requires non-lifted unary and binary Boolean operations before shape admission. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs 9F0F8E514CE3A29B4965FBB19828002FD612BA8F6ADF4D899F806076D9D08534
+```
+
+## C127 · FG-02/03 · Core Boolean selector lifted parity
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C127. Pruned short-circuit and conditional selector recognizers now require non-lifted operations. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs B4F864EDC1DB16FB8CED5084D1D49DA8AC8BE4FCF7A3FB3EFF006032B2940EE9
+```
+
+## C128 · FG-02/03/04 · Core scalar preflight conversion shape parity
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C128. General preflight now admits only identity, numeric or approved implicit literal conversions after existing built-in gates. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs EE1B17B492AE3A0C2515B421C727DEB361CDD9237E805D69558928D214817AD1
+```
+
+## C129 · FG-02/03/04 · Core safe checked numeric conversion admission
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C129. Scalar preflight now delegates checked numeric conversion safety to the existing built-in conversion contract, admitting only conversions proven non-overflowing. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 7753805099D53D965E6BD727B7CE38913545E549A786414982B73E5618D5D448
+```
+
+## C130 · FG-02/03/04 · Core identity conversion admission parity
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C130. Behavioral scalar lowering now requires existing non-user-defined built-in identity metadata before emitting Copy, matching the preflight refusal boundary. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs AB1B5BCFE6A0A6316AC997C420E192ED92DF92CCEF9E9328EF1D25250E7A47B0
+```
+
+## C131 · FG-02/03 · Core checked Boolean bitwise lowering
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C131. Added a narrow no-overflow exception for built-in checked Boolean bitwise operations. Lowerer and preflight share `IsSafeCheckedBooleanBitwise`; numeric checked arithmetic remains refused. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs D91F179CB5AE89050723EBFE4DCCAC6925663797254DF1373D2F09EB46595314
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs C24984BDBBCEC5AE5CAE5D53B36121074B799960D9A1C52E6A3759A0F8313969
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs E7986B7A118607E43BFEC1E8D8D4FB3612753B6D80BF459626F9D39B6BD95730E
+```
+
+## C132 · FG-02/03 · Core checked comparison lowering
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C132. Added a narrow no-overflow exception for built-in checked comparisons over equal scalar operands. Lowerer and preflight share `IsSafeCheckedComparison`; lifted, overloaded and width-changing forms remain refused. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs AB180D741E929590C0FB644415848731AB917D19233797BFE95F7AB718CB678B
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 51DB1FFEC7B842BCCCDE9D01FD2BC0AD404F4AC8E6E03913AF082B12AFD9950E
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 3AB9D34EC55694315C8077C88E712EACA503200D9532CE3FAB3DEB45855481F6
+```
+
+## C133 · FG-02/03 · Core checked Boolean logical-not lowering
+
+Редактор Core · HEAD eabc4a0 с рабочими правками C75–C133. Added a narrow no-overflow exception for built-in checked Boolean logical-not. Lowerer and preflight share `IsSafeCheckedBooleanNot`; other checked unary forms remain refused or use existing safe identity helpers. Status SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs 56FA57CB2AD4261449D531CFEB13AAE57B3F25D4C769E5F5B22B1D5E5E1AC0B1
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs ED2D96230E34728D6C18E55830692405823BF2FFCEB23EF19360316E2D2B513A
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 4D8F528BF97AF1EFB88684F77D9D386CA710E30C37A3A4BDDB792C46DEF7D33A
+```

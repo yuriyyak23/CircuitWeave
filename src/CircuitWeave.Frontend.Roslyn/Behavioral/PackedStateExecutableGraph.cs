@@ -527,7 +527,12 @@ internal static class PackedStateExecutableGraph
 
         static ILocalReferenceOperation? LocalUpdateTarget(IOperation operation) => operation switch
         {
-            IIncrementOrDecrementOperation { Target: ILocalReferenceOperation local } => local,
+            IIncrementOrDecrementOperation { Target: ILocalReferenceOperation local, OperatorMethod: null, IsChecked: false, IsLifted: false } => local,
+            ICompoundAssignmentOperation
+            {
+                Parent: IExpressionStatementOperation, Target: ILocalReferenceOperation local,
+                OperatorMethod: null, IsLifted: false
+            } update when BehavioralScalarExpressionLowerer.SupportsCompoundShift(update) => local,
             ICompoundAssignmentOperation
             {
                 Parent: IExpressionStatementOperation, Target: ILocalReferenceOperation local,

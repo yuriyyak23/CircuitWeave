@@ -972,3 +972,478 @@ Reader-owner inputs still missing: one owner-produced exact Core export byte seq
 - [ ] Проверить lifted identity wrappers in masked address and pure int expression traversal.
 - [ ] Повторить C71–C73 conversion refusal vectors through bounds, alias and span helpers.
 - [ ] Проверить safe non-lifted identity and checked numeric conversions remain admitted where approved. Runtime, HWIR и qualification не подтверждены.
+
+## C75 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c75). Проверки не запускались.
+
+- [ ] Проверить wrapped ushort address constants, variable wrappers and implicit widening through bounds extraction.
+- [ ] Проверить lifted, user-defined and unsupported numeric wrappers refuse before range admission.
+- [ ] Повторить C71–C74 conversion vectors. Runtime, HWIR и qualification не подтверждены.
+
+## C76 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c76). Проверки не запускались.
+
+- [ ] Проверить lifted identity wrappers in scalar CFG return and multi-result tuple return builders.
+- [ ] Повторить C73–C75 conversion refusal vectors through return shape and type gates.
+- [ ] Проверить non-lifted identity wrappers remain unwrapped as before. Runtime, HWIR и qualification не подтверждены.
+
+## C77 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c77). Проверки не запускались.
+
+- [ ] Проверить lifted identity wrappers in pure Boolean predicates and constant-table upper bounds.
+- [ ] Повторить C73–C76 conversion refusal vectors across helper facts and lookup admission.
+- [ ] Проверить non-lifted identities remain admitted. Runtime, HWIR и qualification не подтверждены.
+
+## C78 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c78). Проверки не запускались.
+
+- [ ] Проверить lifted conversion refusal in transaction induction, range, storage identity and span views.
+- [ ] Повторить C72–C77 conversion vectors through transaction callers.
+- [ ] Проверить non-lifted implicit and identity wrappers remain admitted. Runtime, HWIR и qualification не подтверждены.
+
+## C79 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c79). Проверки не запускались.
+
+- [ ] Проверить lifted address conversion refusal in Step and ProcessOp source-edge binding.
+- [ ] Повторить C72–C78 conversion vectors through source-binding paths.
+- [ ] Проверить existing non-lifted STA and ProcessOp edges remain recognized. Runtime, HWIR и qualification не подтверждены.
+
+## C80 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c80). Проверки не запускались.
+
+- [ ] Проверить lifted implicit tuple conversion refusal and non-lifted tuple substitution.
+- [ ] Проверить lifted numeric conversion refusal in constant-table shape filters.
+- [ ] Повторить C72–C79 conversion vectors through tuple and lookup paths. Runtime, HWIR и qualification не подтверждены.
+
+## C81 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c81). Проверки не запускались.
+
+- [ ] Проверить lifted conversion refusal in ScalarWord ALU evidence for base, wide, shift and compare shapes.
+- [ ] Повторить C72–C80 conversion vectors through evidence reader.
+- [ ] Проверить existing non-lifted opcode evidence remains matched. Runtime, HWIR и qualification не подтверждены.
+
+## C82 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c82). Проверки не запускались.
+
+- [ ] Проверить lifted unary `!` refusal in CFG and short-circuit Boolean admission.
+- [ ] Проверить lifted unary lookup shape refusal and non-lifted behavior.
+- [ ] Повторить C72–C81 conversion/unary vectors. Runtime, HWIR и qualification не подтверждены.
+
+## C83 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c83). Проверки не запускались.
+
+- [ ] Проверить lifted, overloaded and checked unary `!` refusal in CFG start matching.
+- [ ] Повторить C82 Boolean admission vectors through CFG shape recognition.
+- [ ] Проверить non-lifted built-in unary `!` remains recognized. Runtime, HWIR и qualification не подтверждены.
+
+## C84 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c84). Проверки не запускались.
+
+- [ ] Проверить lifted short-circuit `&&`/`||` refusal in CFG and bounded Boolean shape admission.
+- [ ] Повторить C82/C83 Boolean vectors and non-lifted built-in positive shapes.
+- [ ] Проверить overloaded and checked short-circuit refusal. Runtime, HWIR и qualification не подтверждены.
+
+## C85 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c85). Проверки не запускались.
+
+- [ ] Проверить lifted unary `!` refusal in memory consumer traversal.
+- [ ] Повторить C82–C84 unary and Boolean vectors through bounds/alias/span analysis.
+- [ ] Проверить non-lifted built-in unary forms remain admitted. Runtime, HWIR и qualification не подтверждены.
+
+## C86 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c86). Проверки не запускались.
+
+- [ ] Проверить lifted, overloaded and checked `&&`/`||` refusal in FindStart recursion.
+- [ ] Повторить C84/C85 Boolean and memory vectors through CFG start selection.
+- [ ] Проверить non-lifted built-in short-circuit branch selection remains recognized. Runtime, HWIR и qualification не подтверждены.
+
+## C87 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c87). Проверки не запускались.
+
+- [ ] Проверить lifted comparison leaf refusal in bounded Boolean admission.
+- [ ] Проверить lifted binary parent refusal in constant lookup analysis.
+- [ ] Повторить C82–C86 Boolean and lookup vectors. Runtime, HWIR и qualification не подтверждены.
+
+## C88 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c88). Проверки не запускались.
+
+- [ ] Проверить lifted low-word and sign-extension conversion refusal in guarded division/remainder facts.
+- [ ] Повторить C72–C87 conversion vectors through guarded arithmetic recognition.
+- [ ] Проверить non-lifted guarded division/remainder shapes remain recognized. Runtime, HWIR и qualification не подтверждены.
+
+## C89 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c89). Проверки не запускались.
+
+- [ ] Проверить duplicate/negative/out-of-range argument ordinals in `BehavioralScalarIrValidator`.
+- [ ] Проверить missing BIR Argument instruction for declared parameter refusal in HWIR materializer.
+- [ ] Проверить missing or stale `OperationMeanings` entries and typed refusal for unsupported overflow/fault semantics. Runtime, RTL, Integrated и qualification не подтверждены.
+
+C89 дополнение. CFG materialization vectors must include missing-argument and duplicate-ordinal refusals alongside expression-body checks. Runtime, RTL, Integrated and qualification remain unconfirmed.
+
+C89 source-review follow-up. Core/FU проверил expression-body и CFG materializer routes, duplicate/range/type/completeness Argument gates и strict OperationMeanings. SourceReviewed, Synthetic/NotRun. Незакрытый вход — owner-approved HWIR profile/digest и runtime evidence.
+
+## C90 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c90). Проверки не запускались.
+
+- [ ] Проверить missing/negative Argument ordinal refusal through every `IsExecutableInstruction` consumer.
+- [ ] Проверить Constant metadata with out-of-width bits and unexpected conversion metadata.
+- [ ] Проверить non-Argument instructions carrying ArgumentOrdinal and non-Constant instructions carrying ConstantBits. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C91 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c91). Проверки не запускались.
+
+- [ ] Проверить noncanonical result type refusal in every `IsExecutableInstruction` consumer.
+- [ ] Проверить noncanonical operand type refusal before HWIR and transaction materialization. Runtime, RTL, Integrated и qualification не подтверждены.
+
+C90/C91 source-review follow-up. Core/FU подтвердил единый metadata и canonical-type gate во всех executable consumers. SourceReviewed, Synthetic/NotRun. Незакрытый вход — focused malformed-metadata и noncanonical-type vectors.
+
+## C92 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c92). Проверки не запускались.
+
+- [ ] Проверить catalog/emitter opcode coverage for executable scalar instructions.
+- [ ] Проверить typed Divide refusal remains before HWIR materialization because of fault profile.
+- [ ] Проверить explicit Argument/Constant/Copy/UnaryPlus dispatch and stale meaning behavior. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C93 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c93). Проверки не запускались.
+
+- [ ] Проверить unknown local index remains conservative after every predecessor join.
+- [ ] Проверить compound and checked identity updates use pre-update target masks.
+- [ ] Проверить path-sensitive alias refusal vectors. Runtime memory-index evidence, RTL, Integrated и qualification не подтверждены.
+
+## C94 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c94). Проверки не запускались.
+
+- [ ] Проверить checked built-in `<<`, `>>`, `>>>` expression lowering.
+- [ ] Проверить checked compound shifts for 8/16/32/64-bit storage widths.
+- [ ] Проверить user-defined and lifted checked shifts remain refused.
+- [ ] Проверить checked shifts remain conservative in memory traversal. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C95 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c95). Проверки не запускались.
+
+- [ ] Проверить checked shift memory traversal and index mask propagation.
+- [ ] Проверить checked compound shifts across supported storage widths.
+- [ ] Проверить checked Add/Sub/Mul/bitwise remain refused in memory analysis. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C96 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c96). Проверки не запускались.
+
+- [ ] Проверить checked non-lifted shift direct HWIR lowering.
+- [ ] Проверить lifted shifts refuse before direct emitter.
+- [ ] Проверить direct Bounded HWIR route matches common scalar shift policy. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C97 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c97). Проверки не запускались.
+
+- [ ] Проверить lifted conversion refusal in direct Bounded HWIR lowering.
+- [ ] Проверить lifted unary plus, bitwise, minus and logical-not refusal.
+- [ ] Проверить direct/common parity for checked non-lifted shifts and lifted shift refusal. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C98 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c98). Проверки не запускались.
+
+- [ ] Проверить lifted binary refusal in common scalar lowering.
+- [ ] Проверить lifted comparison/arithmetic/bitwise refusal in direct Bounded HWIR lowering.
+- [ ] Проверить checked non-lifted shifts remain admitted through the dedicated masked route. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C99 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c99). Проверки не запускались.
+
+- [ ] Проверить lifted default conversion refusal.
+- [ ] Проверить lifted general unary refusal.
+- [ ] Проверить checked unary identity and checked shift dedicated routes remain admitted only under their safe gates. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C100 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c100). Проверки не запускались.
+
+- [ ] Проверить checked non-lifted compound shift target discovery in packed state.
+- [ ] Проверить checked Add/Sub/Mul/bitwise target updates remain refused.
+- [ ] Проверить standalone statement and exact local target requirements. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C101 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c101). Проверки не запускались.
+
+- [ ] Проверить valid unchecked by-value increment/decrement target discovery.
+- [ ] Проверить checked, lifted and overloaded increment refusal before packed-state discovery.
+- [ ] Проверить parity with `LowerLocalIncrement` and `PackedStateSsaBuilder`. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C102 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c102). Проверки не запускались.
+
+- [ ] Проверить nonexistent conversion refusal in direct Bounded HWIR lowering.
+- [ ] Проверить valid built-in conversion still reaches its existing emitter route.
+- [ ] Проверить checked, lifted, user-defined and operator-backed conversions remain refused. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C103 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c103). Проверки не запускались.
+
+- [ ] Проверить nonexistent/non-numeric conversion refusal through `TryGetBuiltInConversion` callers.
+- [ ] Проверить valid numeric non-lifted conversions remain admitted in lowerer, lookup and memory analysis.
+- [ ] Проверить lifted and user-defined conversions remain refused. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C104 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c104). Проверки не запускались.
+
+- [ ] Проверить lifted implicit integer literal narrowing refusal in scalar lowering.
+- [ ] Проверить lifted implicit integer literal narrowing refusal in memory access analysis.
+- [ ] Проверить valid non-lifted implicit literal narrowing remains admitted. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C105 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c105). Проверки не запускались.
+
+- [ ] Проверить lifted outer sign-extension conversion refusal in guarded division/remainder shapes.
+- [ ] Проверить lifted inner sign-extension conversion refusal.
+- [ ] Проверить valid non-lifted sign-extension wrappers remain admitted. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C106 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c106). Проверки не запускались.
+
+- [ ] Проверить lifted opcode-cast refusal at the initial scalar dispatch boundary.
+- [ ] Проверить initial and inline lifted-conversion refusal parity. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C107 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c107). Проверки не запускались.
+
+- [ ] Проверить nonexistent opcode conversion refusal.
+- [ ] Проверить valid enum opcode conversion remains admitted without numeric-only restriction.
+- [ ] Проверить checked/lifted opcode conversion refusal. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C108 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c108). Проверки не запускались.
+
+- [ ] Проверить nonexistent tuple conversion refusal.
+- [ ] Проверить lifted, checked, user-defined and operator-backed tuple conversion refusal.
+- [ ] Проверить valid implicit built-in ValueTuple conversion remains admitted. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C109 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c109). Проверки не запускались.
+
+- [ ] Проверить nonexistent conversion refusal in scalar effect preflight.
+- [ ] Проверить operator-backed conversion refusal before lowering.
+- [ ] Проверить preflight parity with central/direct conversion gates. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C110 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c110). Проверки не запускались.
+
+- [ ] Проверить lifted default-value conversion cannot bypass preflight refusal.
+- [ ] Проверить valid non-lifted default conversion remains admitted. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C111 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c111). Проверки не запускались.
+
+- [ ] Проверить lifted unary refusal in scalar effect preflight.
+- [ ] Проверить checked unary identity remains admitted only through its safe helper. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C112 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c112). Проверки не запускались.
+
+- [ ] Проверить lifted equality/relational refusal in scalar effect preflight.
+- [ ] Проверить lifted arithmetic/bitwise refusal.
+- [ ] Проверить checked non-lifted shifts remain on the dedicated preflight route. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C113 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c113). Проверки не запускались.
+
+- [ ] Проверить lifted STA ProgramCounter `+= 3` refusal.
+- [ ] Проверить operator-backed STA ProgramCounter update refusal.
+- [ ] Проверить valid built-in unchecked UInt16 update remains admitted. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C114 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c114). Проверки не запускались.
+
+- [ ] Проверить nonexistent bank in/out conversion refusal.
+- [ ] Проверить valid numeric byte bank updates remain admitted.
+- [ ] Проверить malformed bank conversion cannot reach memory SSA projection. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C115 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c115). Проверки не запускались.
+
+- [ ] Проверить nonexistent wrapped-address conversion refusal.
+- [ ] Проверить valid numeric widening and checked ushort address bounds remain admitted.
+- [ ] Проверить malformed address conversions cannot influence memory bounds. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C116 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c116). Проверки не запускались.
+
+- [ ] Проверить nonexistent identity/numeric conversion refusal in memory index facts.
+- [ ] Проверить malformed conversions cannot widen `PureIndexValue` or `Mask` results.
+- [ ] Проверить valid existing conversions preserve index bounds. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C117 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c117). Проверки не запускались.
+
+- [ ] Проверить nonexistent ProcessOp address conversion refusal.
+- [ ] Проверить valid non-lifted implicit numeric address conversion remains admitted.
+- [ ] Проверить malformed address cannot reach pinned memory binding. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C118 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c118). Проверки не запускались.
+
+- [ ] Проверить nonexistent Step address conversion refusal.
+- [ ] Проверить operator-backed and lifted address conversion refusal.
+- [ ] Проверить valid existing non-lifted address conversion remains admitted. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C119 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c119). Проверки не запускались.
+
+- [ ] Проверить nonexistent transaction masked-bound conversion refusal.
+- [ ] Проверить nonexistent formal-range conversion refusal.
+- [ ] Проверить valid byte/sbyte implicit bounds remain admitted. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C120 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c120). Проверки не запускались.
+
+- [ ] Проверить nonexistent conversion refusal in generic memory traversal.
+- [ ] Проверить valid existing identity/numeric/literal conversion remains traversable.
+- [ ] Проверить malformed conversion cannot enter memory effect analysis. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C121 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c121). Проверки не запускались.
+
+- [ ] Проверить operator-backed wrapped address widening refusal.
+- [ ] Проверить valid built-in UInt16→Int32 widening remains admitted.
+- [ ] Проверить bounds proof excludes user-defined widening. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C122 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c122). Проверки не запускались.
+
+- [ ] Проверить nonexistent constant lookup conversion refusal.
+- [ ] Проверить operator-backed/user-defined lookup conversion refusal.
+- [ ] Проверить valid built-in numeric lookup conversion remains admitted. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C123 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c123). Проверки не запускались.
+
+- [ ] Проверить operator-backed ProcessOp address conversion refusal.
+- [ ] Проверить user-defined address conversion refusal.
+- [ ] Проверить valid built-in address conversion remains admitted. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C124 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c124). Проверки не запускались.
+
+- [ ] Проверить nonexistent framework span conversion refusal.
+- [ ] Проверить exact intrinsic and `Span<T>.op_Implicit` conversions remain admitted.
+- [ ] Проверить lifted span conversion refusal. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C125 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c125). Проверки не запускались.
+
+- [ ] Проверить nonexistent pure Boolean identity conversion refusal.
+- [ ] Проверить operator-backed/user-defined identity conversion refusal.
+- [ ] Проверить valid built-in identity conversion remains admitted in pure Boolean shape. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C126 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c126). Проверки не запускались.
+
+- [ ] Проверить lifted logical-not refusal in pure Boolean recognition.
+- [ ] Проверить lifted conditional/bitwise/comparison refusal.
+- [ ] Проверить valid non-lifted Boolean shapes remain admitted. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C127 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c127). Проверки не запускались.
+
+- [ ] Проверить lifted constant short-circuit pruning refusal.
+- [ ] Проверить lifted conditional selector binary/unary refusal.
+- [ ] Проверить valid non-lifted selector shapes remain admitted. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C128 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c128). Проверки не запускались.
+
+- [ ] Проверить non-identity/non-numeric conversion refusal in scalar effect preflight.
+- [ ] Проверить approved implicit integer literal narrowing remains admitted.
+- [ ] Проверить identity and numeric conversions remain admitted. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C129 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c129). Проверки не запускались.
+
+- [ ] Проверить checked widening conversion with no-overflow proof reaches scalar lowering.
+- [ ] Проверить checked narrowing or signed-domain overflow conversion refusal.
+- [ ] Проверить non-checked identity/numeric conversion behavior remains unchanged. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C130 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c130). Проверки не запускались.
+
+- [ ] Проверить valid built-in identity conversion remains admitted as Copy.
+- [ ] Проверить checked/lifted identity conversion refusal.
+- [ ] Проверить operator-backed or nonexistent identity metadata refusal. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C131 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c131). Проверки не запускались.
+
+- [ ] Проверить checked built-in Boolean `&`, `|` and `^` reach the common scalar lowerer.
+- [ ] Проверить checked numeric `+`, `-`, `*` remain refused unless covered by an existing safe identity helper.
+- [ ] Проверить overloaded/lifted Boolean bitwise forms remain refused. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C132 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c132). Проверки не запускались.
+
+- [ ] Проверить checked built-in equality and relational comparisons reach common scalar lowering.
+- [ ] Проверить lifted, overloaded and mismatched scalar comparison refusal.
+- [ ] Проверить existing unchecked comparison behavior remains unchanged. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C133 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c133). Проверки не запускались.
+
+- [ ] Проверить checked built-in Boolean `!` reaches common scalar lowering.
+- [ ] Проверить lifted, overloaded and non-Boolean unary refusal.
+- [ ] Проверить checked numeric unary behavior remains on existing refusal or identity-helper paths. Runtime, RTL, Integrated и qualification не подтверждены.

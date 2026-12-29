@@ -71,8 +71,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
         IFieldReferenceOperation { Field.IsConst: true, Instance: null } => true,
         IParenthesizedOperation group => PureIndexValue(group.Operand),
         IConversionOperation { OperatorMethod: null, IsLifted: false } conversion
-            when TryIntegralShape(conversion.Type, out _, out _) &&
-                 TryIntegralShape(conversion.Operand.Type, out _, out _) &&
+            when conversion.Conversion.Exists && TryIntegralShape(conversion.Type, out _, out _) &&
+                         TryIntegralShape(conversion.Operand.Type, out _, out _) &&
                  (conversion.Conversion.IsIdentity || conversion.Conversion.IsNumeric) &&
                  (!conversion.IsChecked || Behavioral.BehavioralScalarOperationRules.TryGetBuiltInConversion(
                      conversion, out _, out _, out _)) =>
@@ -89,12 +89,14 @@ public sealed partial class BoundedRoslynHardwareFrontend
         IBinaryOperation checkedDivision
             when RoslynScalarOperationFacts.IsSafeCheckedConstantDivisionOrRemainder(checkedDivision) =>
             PureIndexValue(checkedDivision.LeftOperand),
+        IBinaryOperation checkedShift
+            when Behavioral.BehavioralScalarExpressionLowerer.SupportsShiftExpression(checkedShift) =>
+            PureIndexValue(checkedShift.LeftOperand) && PureIndexValue(checkedShift.RightOperand),
         IBinaryOperation { OperatorMethod: null, IsChecked: false, IsLifted: false,
             Type.SpecialType: SpecialType.System_Int32 or SpecialType.System_UInt32,
             OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply or
                 BinaryOperatorKind.And or
-                BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr or BinaryOperatorKind.LeftShift or
-                BinaryOperatorKind.RightShift or BinaryOperatorKind.UnsignedRightShift } binary =>
+                BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr } binary =>
             PureIndexValue(binary.LeftOperand) && PureIndexValue(binary.RightOperand),
         _ => false
     };
@@ -251,6 +253,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                                 IParameterReferenceOperation or ILiteralOperation or IParenthesizedOperation or
                                 IBinaryOperation { OperatorMethod: null, IsChecked: false, IsLifted: false } ||
                                 op is IConversionOperation { OperatorMethod: null, IsLifted: false } conversion &&
+                                    conversion.Conversion.Exists &&
                                     (conversion.Conversion.IsIdentity ||
                                      Behavioral.BehavioralScalarOperationRules.TryGetBuiltInConversion(
                                          conversion, out _, out _, out _)))))
@@ -289,7 +292,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     facts.GetValueOrDefault(local.Local, uint.MaxValue),
                 IParenthesizedOperation group => Mask(group.Operand),
                 IConversionOperation { OperatorMethod: null, IsLifted: false } conversion
-                    when TryIntegralShape(conversion.Type, out _, out _) &&
+                    when conversion.Conversion.Exists && TryIntegralShape(conversion.Type, out _, out _) &&
                          TryIntegralShape(conversion.Operand.Type, out _, out _) &&
                          (conversion.Conversion.IsIdentity || conversion.Conversion.IsNumeric) &&
                          (!conversion.IsChecked || Behavioral.BehavioralScalarOperationRules.TryGetBuiltInConversion(
@@ -355,7 +358,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     NormalizeIntegralMask(ProductMask(product.LeftOperand, product.RightOperand, productWidth),
                         product.Type),
                 IBinaryOperation { OperatorKind: BinaryOperatorKind.LeftShift or BinaryOperatorKind.RightShift or
-                    BinaryOperatorKind.UnsignedRightShift, OperatorMethod: null, IsChecked: false, IsLifted: false } shift
+                    BinaryOperatorKind.UnsignedRightShift, OperatorMethod: null, IsLifted: false } shift
                     when TryIntegralShape(shift.Type, out _, out _) &&
                          SymbolEqualityComparer.Default.Equals(shift.Type, shift.LeftOperand.Type) &&
                          TryIntegralShape(shift.RightOperand.Type, out _, out _) =>
@@ -399,7 +402,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         _ => uint.MaxValue
                     }, narrowTarget.Type),
                 ICompoundAssignmentOperation { OperatorKind: BinaryOperatorKind.LeftShift or BinaryOperatorKind.RightShift or
-                    BinaryOperatorKind.UnsignedRightShift, OperatorMethod: null, IsChecked: false, IsLifted: false,
+                    BinaryOperatorKind.UnsignedRightShift, OperatorMethod: null, IsLifted: false,
                     InConversion.IsIdentity: true, OutConversion.IsIdentity: true,
                     Target: ILocalReferenceOperation { Local: { RefKind: RefKind.None } } target,
                     Value: { } updateValue } update when PureIndexValue(update.Value) &&

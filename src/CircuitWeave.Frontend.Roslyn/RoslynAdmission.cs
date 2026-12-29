@@ -608,6 +608,7 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
                     or BinaryOperatorKind.UnsignedRightShift }
                 or IConditionalOperation { Condition.ConstantValue.HasValue: true }
                 or IBinaryOperation { OperatorKind: BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr,
+                    IsLifted: false,
                     LeftOperand.ConstantValue.HasValue: true })
                 return true;
         }
@@ -1601,9 +1602,11 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
         BasicBlock? FindStart(IOperation operation)
         {
             while (operation is IParenthesizedOperation parenthesized) operation = parenthesized.Operand;
-            if (operation is IUnaryOperation { OperatorKind: UnaryOperatorKind.Not, Operand: { } operand })
+            if (operation is IUnaryOperation { OperatorKind: UnaryOperatorKind.Not,
+                OperatorMethod: null, IsLifted: false, IsChecked: false, Operand: { } operand })
                 return FindStart(operand);
-            if (operation is IBinaryOperation binary && binary.OperatorKind is
+            if (operation is IBinaryOperation binary && binary.OperatorMethod is null &&
+                !binary.IsChecked && !binary.IsLifted && binary.OperatorKind is
                 BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr)
                 return FindStart(binary.LeftOperand);
             BasicBlock[] matches = blocks.Where(block => block.Kind == BasicBlockKind.Block &&
@@ -1617,10 +1620,12 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
         {
             while (operation is IParenthesizedOperation parenthesized) operation = parenthesized.Operand;
             if (operation is IUnaryOperation { OperatorKind: UnaryOperatorKind.Not, OperatorMethod: null,
+                    IsLifted: false,
                     IsChecked: false, Operand: { } operand })
                 return MatchCondition(operand, start, whenFalse, whenTrue);
 
-            if (operation is IBinaryOperation binary && binary.OperatorMethod is null && !binary.IsChecked &&
+            if (operation is IBinaryOperation binary && binary.OperatorMethod is null &&
+                !binary.IsChecked && !binary.IsLifted &&
                 binary.OperatorKind is BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr)
             {
                 BasicBlock? rightStart = FindStart(binary.RightOperand);
@@ -1649,9 +1654,10 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
             if (depth > 4) return false;
             while (operation is IParenthesizedOperation parenthesized) operation = parenthesized.Operand;
             if (operation is IUnaryOperation { OperatorKind: UnaryOperatorKind.Not, OperatorMethod: null,
-                    IsChecked: false, Type.SpecialType: SpecialType.System_Boolean, Operand: { } operand })
+                    IsChecked: false, IsLifted: false, Type.SpecialType: SpecialType.System_Boolean, Operand: { } operand })
                 return HasBoundedShortCircuitShape(operand, depth + 1, out leaves);
-            if (operation is IBinaryOperation binary && binary.OperatorMethod is null && !binary.IsChecked &&
+            if (operation is IBinaryOperation binary && binary.OperatorMethod is null &&
+                !binary.IsChecked && !binary.IsLifted &&
                 binary.Type?.SpecialType == SpecialType.System_Boolean &&
                 binary.OperatorKind is BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr)
             {
@@ -1663,7 +1669,8 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
             if (operation.Type?.SpecialType != SpecialType.System_Boolean) return false;
             leaves = 1;
             return operation is IParameterReferenceOperation or ILocalReferenceOperation or ILiteralOperation or
-                IFieldReferenceOperation or IBinaryOperation { OperatorKind: BinaryOperatorKind.Equals or
+                IFieldReferenceOperation or IBinaryOperation { OperatorMethod: null, IsChecked: false, IsLifted: false,
+                    OperatorKind: BinaryOperatorKind.Equals or
                     BinaryOperatorKind.NotEquals or BinaryOperatorKind.LessThan or
                     BinaryOperatorKind.LessThanOrEqual or BinaryOperatorKind.GreaterThan or
                     BinaryOperatorKind.GreaterThanOrEqual };

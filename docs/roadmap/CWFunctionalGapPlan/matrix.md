@@ -1148,3 +1148,684 @@ Schema и consumer API не менялись. Runtime, HWIR и qualification н�
 | C74-03 | FG-04 | Refusal parity | C73 central conversion refusal reaches mask, range and alias/span helpers |
 
 Schema и consumer API не менялись. Runtime, HWIR и qualification не подтверждены.
+
+## C75
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Lifted wrapped-address refusal.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C75-01 | FG-04 | [Ф02](02-control-memory.md#c75), `TryWrappedUshortAddress` | Implicit widening and checked ushort address wrappers require `IsLifted:false` |
+| C75-02 | FG-04 | Bounds extraction | Lifted numeric wrappers cannot bypass wrapped-address range admission |
+| C75-03 | FG-04 | Refusal parity | C72–C74 lifted conversion refusal reaches ushort address path |
+
+Schema и consumer API не менялись. Runtime, HWIR и qualification не подтверждены.
+
+## C76
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Lifted identity refusal in return-value unwrappers.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C76-01 | FG-02/03 | [Ф01](01-identity-calls.md#c76), CFG return builder | Identity conversion unwrapping requires `IsLifted:false` |
+| C76-02 | FG-02/03 | Multi-result builder | Tuple return unwrapping shares C73 refusal parity |
+| C76-03 | FG-02/03 | Refusal | Lifted identity wrappers remain visible and are rejected by downstream type/shape gates |
+
+Schema и consumer API не менялись. Runtime, HWIR и qualification не подтверждены.
+
+## C77
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Lifted identity refusal in Boolean and constant lookup facts.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C77-01 | FG-02/03 | [Ф01](01-identity-calls.md#c77), `IsPureShortCircuitBoolean` | Boolean identity conversions require `IsLifted:false` |
+| C77-02 | FG-04 | `OwnedConstantLookup.TryUpperBound` | Constant-table upper-bound conversion wrappers require `IsLifted:false` |
+| C77-03 | FG-02/04 | Refusal parity | Lifted wrappers remain refused across Boolean and lookup facts |
+
+Schema и consumer API не менялись. Runtime, HWIR и qualification не подтверждены.
+
+## C78
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Lifted conversion refusal in transaction facts.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C78-01 | FG-02/03 | [Ф01](01-identity-calls.md#c78), `TransactionFsmBir` | Induction and range conversion wrappers require `IsLifted:false` |
+| C78-02 | FG-02/03/04 | Transaction identity and span facts | `StripIdentity`, span views and implicit endpoints reject lifted wrappers |
+| C78-03 | FG-02/04 | Refusal parity | Transaction conversion facts follow C72–C77 central lifted refusal |
+
+Schema и consumer API не менялись. Runtime, HWIR и qualification не подтверждены.
+
+## C79
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Lifted source-edge conversion refusal.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C79-01 | FG-02/03 | [Ф01](01-identity-calls.md#c79), `StepSourceBinding` | Pinned STA source edge requires non-lifted address conversion |
+| C79-02 | FG-02/03 | `ProcessOpSourceBinding` | Pinned memory dispatch requires non-lifted implicit address conversion |
+| C79-03 | FG-02/03/04 | Refusal parity | Source-edge binding follows C72–C78 lifted conversion policy |
+
+Schema и consumer API не менялись. Runtime, HWIR и qualification не подтверждены.
+
+## C80
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Lifted conversion refusal in tuple and constant-table facts.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C80-01 | FG-02/03 | [Ф01](01-identity-calls.md#c80), tuple facts | Implicit tuple conversion substitution requires `IsLifted:false` |
+| C80-02 | FG-04 | `OwnedConstantLookup` | Numeric conversion shape filters require `IsLifted:false` |
+| C80-03 | FG-02/04 | Refusal parity | Tuple and lookup facts follow C72–C79 conversion refusal policy |
+
+Schema и consumer API не менялись. Runtime, HWIR и qualification не подтверждены.
+
+## C81
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Lifted conversion refusal in ScalarWord dispatch evidence.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C81-01 | FG-02/03 | [Ф01](01-identity-calls.md#c81), `ScalarWordDispatchEvidence` | Selected ALU operation trees reject any lifted conversion before shape matching |
+| C81-02 | FG-02/03 | Evidence parity | Opcode shape evidence follows central conversion refusal policy |
+| C81-03 | FG-02/03 | Refusal | Lifted wrappers produce typed evidence refusal instead of matching an opcode arm |
+
+Schema и consumer API не менялись. Runtime, HWIR и qualification не подтверждены.
+
+## C82
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Lifted unary Boolean refusal.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C82-01 | FG-02/03 | [Ф01](01-identity-calls.md#c82), `RoslynAdmission` | Short-circuit and CFG Boolean `!` shape recognizers require `IsLifted:false` |
+| C82-02 | FG-04 | `OwnedConstantLookup` | Unary lookup shape filters require `IsLifted:false` |
+| C82-03 | FG-02/04 | Refusal parity | Lifted unary wrappers remain refused across Boolean and lookup facts |
+
+Schema и consumer API не менялись. Runtime, HWIR и qualification не подтверждены.
+
+## C83
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Lifted unary CFG admission refusal.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C83-01 | FG-02/03 | [Ф01](01-identity-calls.md#c83), `RoslynAdmission.FindStart` | CFG Boolean `!` start matching requires built-in unchecked non-lifted unary |
+| C83-02 | FG-02/03 | Admission parity | CFG start shape follows C82 Boolean refusal policy |
+| C83-03 | FG-02/03 | Refusal | Lifted/overloaded/checked unary wrappers do not match branch start shapes |
+
+Schema и consumer API не менялись. Runtime, HWIR и qualification не подтверждены.
+
+## C84
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Lifted short-circuit binary refusal.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C84-01 | FG-02/03 | [Ф01](01-identity-calls.md#c84), `RoslynAdmission` | Conditional `&&` and `||` CFG shape recognizers require `IsLifted:false` |
+| C84-02 | FG-02/03 | Boolean admission parity | Short-circuit binary paths align with C82/C83 gates |
+| C84-03 | FG-02/03 | Refusal | Lifted short-circuit wrappers do not match CFG or bounded Boolean shapes |
+
+Schema и consumer API не менялись. Runtime, HWIR и qualification не подтверждены.
+
+## C85
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Lifted unary refusal in memory consumer traversal.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C85-01 | FG-04 | [Ф02](02-control-memory.md#c85), `RoslynMemoryAccessAnalysis` | Unary visitor requires `IsLifted:false` before generic opcode admission |
+| C85-02 | FG-04 | Consumer parity | Memory traversal follows C82/C83 unary refusal policy |
+| C85-03 | FG-04 | Refusal | Lifted unary `!` cannot enter bounds/alias/span analysis through opcode map |
+
+Schema и consumer API не менялись. Runtime, HWIR и qualification не подтверждены.
+
+## C86
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Lifted short-circuit CFG start refusal.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C86-01 | FG-02/03 | [Ф01](01-identity-calls.md#c86), `RoslynAdmission.FindStart` | Short-circuit binary recursion requires built-in unchecked non-lifted `&&`/`||` |
+| C86-02 | FG-02/03 | CFG parity | Direct start selection aligns with C84 MatchCondition and bounded shape gates |
+| C86-03 | FG-02/03 | Refusal | Lifted/overloaded/checked short-circuit wrappers cannot select a branch start |
+
+Schema и consumer API не менялись. Runtime, HWIR и qualification не подтверждены.
+
+## C87
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Lifted binary shape refusal in admission and lookup facts.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C87-01 | FG-02/03 | [Ф01](01-identity-calls.md#c87), Boolean leaves | Comparison leaves require built-in unchecked non-lifted binary operations |
+| C87-02 | FG-04 | `OwnedConstantLookup` | Binary parent shapes require `IsLifted:false` |
+| C87-03 | FG-02/04 | Refusal parity | Lifted binary wrappers remain refused across admission and lookup paths |
+
+Schema и consumer API не менялись. Runtime, HWIR и qualification не подтверждены.
+
+## C88
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Lifted conversion refusal in guarded division facts.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C88-01 | FG-02/03 | [Ф01](01-identity-calls.md#c88), guarded division/remainder | Low-word parameter and sign-extension conversion helpers require `IsLifted:false` |
+| C88-02 | FG-02/03 | Guarded arithmetic facts | Lifted wrappers cannot match division/remainder source shapes |
+| C88-03 | FG-02/03 | Refusal parity | Guarded division facts follow C72–C87 conversion policy |
+
+Schema и consumer API не менялись. Runtime, HWIR и qualification не подтверждены.
+
+## C89
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Strict BIR argument and HWIR meaning admission.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C89-01 | FG-02/03/06 | [Ф03](03-cpu-schedule.md#c89), `BehavioralScalarIrValidator` | Duplicate argument ordinals are refused before BIR use validation |
+| C89-02 | FG-03/06 | `BehavioralFunctionHwirMaterializer` | Every declared parameter requires one BIR Argument instruction before HWIR materialization |
+| C89-03 | FG-06 | `OperationMeanings` | Nontrivial operations require explicit Wrap/None meaning and no stale meaning IDs |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C90
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Общий metadata admission для scalar operations.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C90-01 | FG-02/03/06 | `BehavioralScalarOperationRules.IsExecutableInstruction` | Missing/negative Argument ordinals are refused before materialization |
+| C90-02 | FG-02/03/06 | Common instruction metadata | Argument-only, Constant-only and Convert-only metadata are enforced consistently |
+| C90-03 | FG-06 | Constant admission | Constant bits must fit declared width before executable HWIR use |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C91
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Canonical scalar-type admission в общем executable helper.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C91-01 | FG-02/03/06 | `BehavioralScalarOperationRules.IsExecutableInstruction` | Result and every operand must use a canonical scalar type |
+| C91-02 | FG-06 | Common executable paths | Noncanonical types refuse before HWIR/state/transaction materialization |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C92
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Сверка scalar opcode catalog с HWIR emitter.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C92-01 | FG-02/03/06 | `BehavioralScalarOperationRules` ↔ `BehavioralFunctionHwirMaterializer.EmitOperation` | Every executable catalog opcode has an emitter route |
+| C92-02 | FG-02/03/06 | Fault/profile admission | `Divide` remains refused because its fault profile is non-executable |
+| C92-03 | FG-06 | Materializer dispatch | Argument, Constant, Copy and UnaryPlus routes remain explicit and consistent with catalog metadata |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C93
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Path-sensitive memory index SSA audit.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C93-01 | FG-04 | `RoslynMemoryIndexDataflow.LocalIndexMasks` | Unknown index facts remain conservative `uint.MaxValue` |
+| C93-02 | FG-04 | Transfer/join loop | Predecessor joins union possible-one bits and never invent a definite value |
+| C93-03 | FG-04 | Compound and checked updates | Target mask is read before update and checked identities require dedicated safe guards |
+
+Source review found no production defect. Runtime memory-index evidence remains unavailable. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C94
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Checked built-in shift lowering.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C94-01 | FG-02/03 | `SupportsShiftExpression` | Built-in checked shifts use the same masked bit semantics as unchecked shifts |
+| C94-02 | FG-02/03/06 | `SupportsCompoundShift` | Checked compound shifts retain exact width, conversion and non-lifted gates |
+| C94-03 | FG-04 | Memory traversal boundary | Checked shifts remain conservatively refused by memory traversal and do not widen index admission |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C95
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Checked shift propagation through memory index analysis.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C95-01 | FG-04 | `RoslynMemoryAccessAnalysis.Visit` | Checked built-in shifts are traversed without admitting checked arithmetic |
+| C95-02 | FG-04 | `RoslynMemoryIndexDataflow.PureIndexValue` and `Mask` | Checked shifts use existing masked semantics and retain conservative bounds |
+| C95-03 | FG-02/03/06 | Compound shift transfer | Checked compound shifts use `SupportsCompoundShift`; non-shift checked updates remain refused |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C96
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Direct Bounded HWIR checked-shift parity.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C96-01 | FG-02/03/06 | `BoundedScalarOperationLowerer` | Checked non-lifted built-in shifts use the existing masked HWIR emitter |
+| C96-02 | FG-02/03/06 | Direct HWIR admission | Lifted shifts remain refused before emission |
+| C96-03 | FG-06 | Cross-route parity | OperatorMethod and IsLifted gates match common scalar lowering policy |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C97
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Direct Bounded HWIR lifted-operation parity.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C97-01 | FG-02/03/06 | `BoundedScalarOperationLowerer.Value` conversion | Lifted conversions refuse before direct HWIR emission |
+| C97-02 | FG-02/03/06 | Direct unary lowering | Lifted unary plus, bitwise negation, minus and logical not refuse |
+| C97-03 | FG-02/03/06 | Cross-route parity | Direct conversion/unary/shift gates match common lowering and preflight |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C98
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Lifted binary operation parity.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C98-01 | FG-02/03/06 | Common scalar binary dispatch | Lifted binary operations refuse before BIR lowering |
+| C98-02 | FG-02/03/06 | Direct Bounded HWIR comparisons | Lifted comparisons refuse before emitter |
+| C98-03 | FG-02/03/06 | Direct Bounded HWIR arithmetic/bitwise | Lifted arithmetic, bitwise and conditional binary forms refuse |
+
+Checked non-lifted shifts remain admitted only through the dedicated masked shift route. Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C99
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Common scalar lifted conversion and unary parity.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C99-01 | FG-02/03 | Default-value conversion | Lifted default conversions refuse before BIR emission |
+| C99-02 | FG-02/03 | General unary dispatch | Lifted unary operations refuse before scalar lowering |
+| C99-03 | FG-02/03/06 | Shift exception | Checked non-lifted shifts remain on the dedicated masked route; checked unary identities remain separately guarded |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C100
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Packed-state checked compound shift target parity.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C100-01 | FG-03/06 | `PackedStateExecutableGraph.LocalUpdateTarget` | Checked non-lifted compound shifts are discovered as standalone local updates |
+| C100-02 | FG-03/06 | Packed-state refusal boundary | Checked Add/Sub/Mul/bitwise updates remain excluded |
+| C100-03 | FG-03/06 | Update identity | Parent statement and exact local target constraints remain enforced |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C101
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Packed-state increment admission parity.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C101-01 | FG-03/06 | `PackedStateExecutableGraph.LocalUpdateTarget` | Increment/decrement discovery requires built-in unchecked non-lifted operations |
+| C101-02 | FG-03/06 | Packed-state refusal boundary | Checked, lifted and overloaded increments refuse before target discovery |
+| C101-03 | FG-03/06 | Cross-route parity | Target discovery matches `LowerLocalIncrement` and packed SSA gates |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C102
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Direct conversion existence admission.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C102-01 | FG-02/03/06 | `BoundedScalarOperationLowerer` conversion | Direct HWIR lowering requires `Conversion.Exists` |
+| C102-02 | FG-02/03/06 | Conversion parity | Checked, lifted, user-defined and operator-backed conversions remain refused |
+| C102-03 | FG-06 | Malformed input boundary | Nonexistent conversion cannot reach emitter or produce a node |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C103
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Central built-in conversion existence admission.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C103-01 | FG-02/03/04 | `TryGetBuiltInConversion` | Built-in conversion requires `Conversion.Exists` and `IsNumeric` |
+| C103-02 | FG-02/03/04 | Common callers | Lowerer, constant lookup and memory analysis share malformed-conversion refusal |
+| C103-03 | FG-06 | Conversion typing | Non-lifted scalar source/destination gates remain intact |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C104
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Implicit integer literal lifted parity.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C104-01 | FG-02/03/04 | `IsImplicitIntegerLiteral` | Implicit literal narrowing requires non-lifted conversion |
+| C104-02 | FG-02/04 | Common callers | Scalar lowerer and memory access analysis share the same lifted refusal |
+| C104-03 | FG-02/03/04 | Literal conversion | Existing, unchecked, built-in nonnumeric narrowing policy remains intact |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C105
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Guarded signed-word conversion parity.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C105-01 | FG-02/03 | `IsSignExtendedInt32Return` | Outer and inner conversions require non-lifted built-in wrappers |
+| C105-02 | FG-02/03 | Guarded division/remainder shapes | Lifted sign-extension wrappers refuse before guarded admission |
+| C105-03 | FG-02/03/06 | Conversion policy | Guarded helper matches C72–C104 non-lifted conversion policy |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C106
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Scalar dispatch evidence lifted-cast parity.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C106-01 | FG-02/03 | `ScalarWordDispatchReader` opcode cast | Captured opcode conversion requires non-checked, non-lifted primitive conversion |
+| C106-02 | FG-02/03 | Inline scalar dispatch | Initial and inline lifted-conversion refusals are consistent |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C107
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Scalar dispatch opcode conversion existence parity.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C107-01 | FG-02/03 | Opcode enum cast | Initial opcode cast requires `Conversion.Exists` without assuming numeric enum conversion |
+| C107-02 | FG-02/03 | Evidence boundary | Checked, lifted and malformed opcode conversions refuse before dispatch evidence |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C108
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Tuple conversion admission parity.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C108-01 | FG-02/03 | `TryGetTupleValue` | Implicit tuple conversion requires `Conversion.Exists` and no operator method |
+| C108-02 | FG-02/03 | Tuple lowering | Lifted, checked and user-defined tuple conversions refuse before tuple binding |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C109
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Scalar effect preflight conversion parity.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C109-01 | FG-02/03/04 | `RoslynScalarEffectPreflight` conversion case | General conversion preflight requires `Conversion.Exists` |
+| C109-02 | FG-02/03/04 | Preflight operator boundary | Operator-backed conversions refuse before lowering |
+| C109-03 | FG-02/03/04 | Cross-route parity | Preflight matches central and direct conversion admission |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C110
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Default conversion preflight parity.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C110-01 | FG-02/03/04 | Default-value preflight early return | Lifted default conversions cannot bypass general refusal |
+| C110-02 | FG-02/03/04 | Conversion policy | Special default branch matches common lowerer non-lifted gate |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C111
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Scalar effect preflight unary lifted parity.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C111-01 | FG-02/03 | General unary preflight | Lifted unary operations refuse before scalar lowering |
+| C111-02 | FG-02/03 | Unary exception boundary | Checked unary identities retain their dedicated safe route |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C112
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Scalar effect preflight lifted binary parity.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C112-01 | FG-02/03 | Equality/relational preflight | Lifted comparisons refuse before lowering |
+| C112-02 | FG-02/03 | Arithmetic/bitwise preflight | Lifted arithmetic and bitwise forms refuse |
+| C112-03 | FG-02/03 | Shift exception | Checked non-lifted shifts retain their dedicated masked preflight route |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C113
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. STA ProgramCounter update admission.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C113-01 | FG-03/05 | `StaSourceBinding` PC update | Compound UInt16 `+= 3` requires built-in non-lifted unchecked operator |
+| C113-02 | FG-03/05 | STA source contract | Lifted or operator-backed PC updates refuse before STA identity admission |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C114
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Transaction bank update conversion existence.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C114-01 | FG-04 | `TransactionBoundaryProjector.BankUpdate` | Byte bank updates require existing numeric in/out conversions |
+| C114-02 | FG-04/06 | Memory effect admission | Malformed bank conversion refuses before memory SSA projection |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C115
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Wrapped memory address conversion existence.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C115-01 | FG-04 | `TryWrappedUshortAddress` | Implicit widening and checked ushort address conversion require existing numeric conversions |
+| C115-02 | FG-04 | Memory bounds admission | Malformed address conversions cannot influence range proof |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C116
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Memory index conversion existence.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C116-01 | FG-04 | `RoslynMemoryIndexDataflow.PureIndexValue` | Index conversions require existing numeric/identity conversions |
+| C116-02 | FG-04 | Mask propagation | Malformed conversions cannot widen local index facts |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C117
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. ProcessOp address conversion existence.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C117-01 | FG-02/04 | `ProcessOpSourceBinding` memory index | Implicit numeric address conversion requires `Conversion.Exists` |
+| C117-02 | FG-02/04 | ProcessOp source seam | Malformed address conversion refuses before pinned memory binding |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C118
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. StepSourceBinding address conversion admission.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C118-01 | FG-02/04 | `StepSourceBinding` memory index | Step index conversion requires existing built-in conversion with no operator method |
+| C118-02 | FG-02/04 | Step source seam | Lifted or malformed address conversion refuses before pinned Step binding |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C119
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Transaction loop-bound conversion existence.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C119-01 | FG-03/04 | `TransactionFsmBir.TryMaskedBound` | Implicit byte/sbyte→Int32 bound conversion requires `Conversion.Exists` |
+| C119-02 | FG-03/04 | `TransactionFsmBir.FormalRange` | Formal range conversion requires existing built-in conversion |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C120
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Memory traversal conversion existence.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C120-01 | FG-04 | `RoslynMemoryAccessAnalysis.Visit` conversion case | Generic scalar traversal requires `Conversion.Exists` |
+| C120-02 | FG-04 | Memory effect seam | Malformed conversion cannot enter memory access traversal |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C121
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Wrapped address built-in conversion parity.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C121-01 | FG-04 | Wrapped address widening | Implicit UInt16→Int32 widening requires non-user-defined conversion |
+| C121-02 | FG-04 | Bounds proof | Operator-backed widening cannot influence wrapped address range |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C122
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Constant lookup conversion admission.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C122-01 | FG-02/04 | `OwnedConstantLookup` parent filter | Numeric conversion requires existing non-user-defined metadata |
+| C122-02 | FG-02/04 | Constant table admission | Operator-backed or malformed conversion cannot qualify immutable lookup |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C123
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. ProcessOp built-in address conversion parity.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C123-01 | FG-02/04 | ProcessOp memory index | Address conversion requires no operator method and non-user-defined metadata |
+| C123-02 | FG-02/04 | ProcessOp source seam | Operator-backed address conversion refuses before binding |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C124
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Span framework conversion existence.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C124-01 | FG-04 | `TransactionLocalReceivers.FrameworkView` | Framework span conversion requires `Conversion.Exists` |
+| C124-02 | FG-04 | Span view admission | Exact intrinsic or `Span<T>.op_Implicit` exception remains preserved |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C125
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Pure Boolean identity conversion admission.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C125-01 | FG-02/03 | `IsPureBooleanValue` | Identity conversion requires existing non-user-defined metadata |
+| C125-02 | FG-02/03 | Boolean admission | Malformed or operator-backed conversion cannot qualify pure short-circuit Boolean shape |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C126
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Pure Boolean operation lifted parity.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C126-01 | FG-02/03 | `IsPureBooleanValue` unary | Lifted logical-not refuses before pure Boolean admission |
+| C126-02 | FG-02/03 | `IsPureBooleanValue` binary | Lifted conditional/bitwise/comparison binaries refuse |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C127
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Boolean selector lifted parity.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C127-01 | FG-02/03 | `TryGetPrunedConstantShortCircuit` | Lifted short-circuit candidates refuse before pruning |
+| C127-02 | FG-02/03 | `IsConditionalSelector` | Lifted binary and unary selectors refuse before CFG shape admission |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C128
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Scalar preflight conversion shape parity.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C128-01 | FG-02/03/04 | General conversion preflight | Only identity, numeric or approved implicit literal conversions reach lowering |
+| C128-02 | FG-02/03/04 | Conversion refusal | Other scalar-looking conversion kinds refuse before semantic lowering |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C129
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Safe checked numeric conversion admission.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C129-01 | FG-02/03/04 | Scalar preflight | Checked numeric conversions are admitted only when `TryGetBuiltInConversion` proves no overflow |
+| C129-02 | FG-02/03/04 | Conversion refusal | Checked narrowing or signed-domain overflow conversions remain typed refusal |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C130
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Identity conversion admission parity.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C130-01 | FG-02/03/04 | Behavioral scalar lowerer | Identity conversion reaches Copy only with existing built-in, non-user-defined, non-lifted and unchecked metadata |
+| C130-02 | FG-02/03/04 | Identity conversion refusal | Checked, lifted, operator-backed or nonexistent identity metadata refuses before lowering |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C131
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Checked Boolean bitwise lowering.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C131-01 | FG-02/03 | Boolean bitwise lowering | Checked built-in `bool &`, `bool |` and `bool ^` lower through the existing bitwise opcode signatures |
+| C131-02 | FG-02/03 | Numeric checked refusal | Checked numeric arithmetic remains outside this no-overflow Boolean exception |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C132
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Checked comparison lowering.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C132-01 | FG-02/03 | Comparison lowering | Built-in checked equality and relational comparisons with equal scalar operands lower through existing comparison opcodes |
+| C132-02 | FG-02/03 | Comparison refusal | Lifted, overloaded, mismatched-width or non-scalar checked comparisons refuse before lowering |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C133
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Checked Boolean logical-not lowering.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C133-01 | FG-02/03 | Logical-not lowering | Built-in checked Boolean `!` lowers through the existing LogicalNot opcode |
+| C133-02 | FG-02/03 | Unary refusal | Lifted, overloaded, non-Boolean or checked numeric unary forms remain refused |
+
+Schema и consumer API не менялись. Runtime, RTL, Integrated и qualification не подтверждены.

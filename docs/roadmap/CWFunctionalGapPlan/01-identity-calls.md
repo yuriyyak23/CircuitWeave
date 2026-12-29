@@ -606,3 +606,155 @@ LoweredArm обрабатывает блок в отдельном кадре. �
 ## C73
 
 Рабочий diff Core · SourceReviewed / Synthetic/NotRun. `BehavioralScalarExpressionLowerer` identity conversion branch теперь требует `IsLifted:false`, а `RoslynScalarEffectPreflight` отказывает lifted conversions до admission. Это выравнивает direct identity, numeric conversion helper and preflight routes. [Матрица C73](matrix.md#c73).
+
+## C76
+
+Рабочий diff Core · SourceReviewed / Synthetic/NotRun. `RoslynBehavioralScalarControlFlowBuilder` и `RoslynBehavioralMultiResultBuilder` теперь снимают identity wrappers только при `IsLifted:false`. Lifted wrappers остаются видимыми для downstream shape/type refusal. [Матрица C76](matrix.md#c76).
+
+## C77
+
+Рабочий diff Core · SourceReviewed / Synthetic/NotRun. `IsPureShortCircuitBoolean` и `OwnedConstantLookup.TryUpperBound` теперь требуют `IsLifted:false` для identity conversion wrappers. Boolean and constant-table facts follow C73/C74 refusal parity. [Матрица C77](matrix.md#c77).
+
+## C78
+
+Рабочий diff Core · SourceReviewed / Synthetic/NotRun. `TransactionFsmBir`, `TransactionStorageIdentity` и `TransactionLocalReceivers.Spans` теперь требуют `IsLifted:false` для conversion wrappers in range, identity and span facts. [Матрица C78](matrix.md#c78).
+
+## C79
+
+Рабочий diff Core · SourceReviewed / Synthetic/NotRun. `StepSourceBinding` и `ProcessOpSourceBinding` теперь требуют `IsLifted:false` в address conversion patterns. Pinned source edges follow the central conversion refusal policy. [Матрица C79](matrix.md#c79).
+
+## C80
+
+Рабочий diff Core · SourceReviewed / Synthetic/NotRun. Tuple substitution facts и `OwnedConstantLookup` numeric shape filters теперь требуют `IsLifted:false`. [Матрица C80](matrix.md#c80).
+
+## C81
+
+Рабочий diff Core · SourceReviewed / Synthetic/NotRun. `ScalarWordDispatchEvidence` теперь отказывает выбранному ALU operation tree при наличии любого lifted conversion до opcode shape matching. [Матрица C81](matrix.md#c81).
+
+## C82
+
+Рабочий diff Core · SourceReviewed / Synthetic/NotRun. `RoslynAdmission` Boolean shape recognizers и `OwnedConstantLookup` unary shape filter теперь требуют `IsLifted:false`. [Матрица C82](matrix.md#c82).
+
+## C83
+
+Рабочий diff Core · SourceReviewed / Synthetic/NotRun. `RoslynAdmission.FindStart` теперь требует `OperatorMethod:null`, `IsLifted:false` и `IsChecked:false` для unary Boolean `!`. [Матрица C83](matrix.md#c83).
+
+## C84
+
+Рабочий diff Core · SourceReviewed / Synthetic/NotRun. `RoslynAdmission` CFG and bounded Boolean `&&`/`||` shape recognizers now require `IsLifted:false`. [Матрица C84](matrix.md#c84).
+
+## C86
+
+Рабочий diff Core · SourceReviewed / Synthetic/NotRun. `RoslynAdmission.FindStart` short-circuit recursion now requires `OperatorMethod:null`, `IsChecked:false` and `IsLifted:false`. [Матрица C86](matrix.md#c86).
+
+## C87
+
+Рабочий diff Core · SourceReviewed / Synthetic/NotRun. `RoslynAdmission` Boolean leaf comparisons и `OwnedConstantLookup` binary parent filters теперь требуют built-in unchecked non-lifted binary operations. [Матрица C87](matrix.md#c87).
+
+## C88
+
+Рабочий diff Core · SourceReviewed / Synthetic/NotRun. Guarded division/remainder helpers теперь требуют `IsLifted:false` для low-word parameter and sign-extension conversion wrappers. [Матрица C88](matrix.md#c88).
+
+### C99 · common scalar lifted conversion and unary parity
+
+Редактор Core `/root`, reviewer Core/FU. `BehavioralScalarExpressionLowerer` default-value conversion теперь требует `IsChecked:false`, `IsLifted:false`, built-in conversion и existing conversion. General unchecked unary dispatch также требует `IsLifted:false`. Checked unary plus/ones-complement остаются в dedicated safe identity route, checked shifts — в masked shift route. SourceReviewed, Synthetic/NotRun.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs EA86EB4FC75F5ADE1C72595A136F44ABB31A8E8CE2238FBB73EF57E16632FB9E
+```
+
+### C103 · central built-in conversion existence admission
+
+Редактор Core `/root`, reviewer Core/FU. `BehavioralScalarOperationRules.TryGetBuiltInConversion` теперь требует `Conversion.Exists` и `IsNumeric` вместе с existing non-lifted scalar source/destination gates. Common lowerer, constant lookup и memory analysis сохраняют согласованный refusal malformed conversions. SourceReviewed, Synthetic/NotRun.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarOperationRules.cs 2F705C0B8F7A4ABA1337E7272F5B0E7F052A0685B4C8A025AAD30E4F9F4C5DBE
+```
+
+### C104 · implicit integer literal lifted parity
+
+Редактор Core `/root`. `BehavioralScalarOperationRules.IsImplicitIntegerLiteral` теперь требует `IsLifted:false` вместе с existing implicit, unchecked, built-in and `Conversion.Exists` gates. Common scalar lowerer и memory access analysis используют этот helper, поэтому lifted literal narrowing получает единый refusal. SourceReviewed, Synthetic/NotRun.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarOperationRules.cs B0E74A6270C5F00122F4891BF88538B6082A9B06F93CF1A00647E78151711FF2
+```
+
+### C105 · guarded signed-word conversion parity
+
+Редактор Core `/root`. `RoslynScalarOperationFacts.IsSignExtendedInt32Return` теперь требует `IsLifted:false` для outer `ulong` conversion и inner `long` conversion. Guarded division/remainder recognition сохраняет non-lifted conversion policy и refuses lifted wrappers. SourceReviewed, Synthetic/NotRun.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs 6685C3040ACDC8DE5EF9631CA39C0C948196B7E3CB21C93D073A3A3517891340
+```
+
+### C106 · scalar dispatch evidence lifted-cast parity
+
+Редактор Core `/root`. `ScalarWordDispatchReader` initial opcode-cast validation теперь требует `IsLifted:false`, matching its existing inline expression conversion refusal. SourceReviewed, Synthetic/NotRun.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/ScalarWordDispatchEvidence.cs 94439BD7189CEC4941B3A66DDF2442D3C34BDF9D434D38EA303312C205B86C70
+```
+
+### C107 · opcode conversion existence parity
+
+Редактор Core `/root`. Initial `ScalarWordDispatchReader` opcode cast теперь требует `Conversion.Exists` вместе с unchecked/non-lifted/no-operator gates. Numeric classification не навязывается, поскольку target — enum conversion. SourceReviewed, Synthetic/NotRun.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/ScalarWordDispatchEvidence.cs 733C4836F74F33D311C4ACA92E57A4676CFA54C0007027471363ECDB22EB05B6
+```
+
+### C108 · tuple conversion admission parity
+
+Редактор Core `/root`. `RoslynScalarOperationFacts.TryGetTupleValue` теперь требует `Conversion.Exists`, `OperatorMethod:null`, `IsLifted:false`, unchecked implicit conversion и non-user-defined conversion before ValueTuple binding. SourceReviewed, Synthetic/NotRun.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs 424A2D73D665529239CBE6856B48B9C1156C24980B5541A2206AC319FCAB59E4
+```
+
+### C117 · ProcessOp address conversion existence
+
+Редактор Core `/root`. `ProcessOpSourceBinding` memory index pattern now requires `Conversion.Exists` for the implicit numeric address conversion, preserving non-lifted source binding before pinned memory admission. SourceReviewed, Synthetic/NotRun.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/ProcessOpSourceBinding.cs 0BE5A2707CB2B9CF524A9667A88C3176CDD87BE708BB90EAB62624CF2A5A5FE0
+```
+
+### C118 · Step address conversion admission
+
+Редактор Core `/root`. `StepSourceBinding` index pattern теперь требует `Conversion.Exists:true`, `OperatorMethod:null` и `IsLifted:false` для address conversion before pinned Step binding. SourceReviewed, Synthetic/NotRun.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/StepSourceBinding.cs A855334DD08E5BD90DD9918273F79D6DDC30FD49463F22C5253333209ED51069
+```
+
+### C123 · ProcessOp built-in address conversion parity
+
+Редактор Core `/root`. ProcessOp memory index conversion now requires `OperatorMethod:null`, `Conversion.IsUserDefined:false`, `Exists:true`, numeric and non-lifted metadata before binding. SourceReviewed, Synthetic/NotRun.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/ProcessOpSourceBinding.cs A0043DC05FF9E0227CE90980976DC7D44F070113F5FC2C8ACE92313DE04D989C
+```
+
+### C125 · pure Boolean identity conversion admission
+
+Редактор Core `/root`. `RoslynScalarOperationFacts.IsPureBooleanValue` identity conversion pattern теперь требует `Conversion.Exists:true`, `IsUserDefined:false`, `IsIdentity:true`, no operator method and non-lifted unchecked semantics. SourceReviewed, Synthetic/NotRun.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs 1FDB054E7333F783B11C0164D4FFA74BE00BF8A548C55A4F1DC9356D3C29F68C
+```
+
+### C126 · pure Boolean operation lifted parity
+
+Редактор Core `/root`. `IsPureBooleanValue` unary-not, conditional/bitwise binary and comparison patterns теперь требуют `IsLifted:false`, matching Boolean lowering admission. SourceReviewed, Synthetic/NotRun.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs 9F0F8E514CE3A29B4965FBB19828002FD612BA8F6ADF4D899F806076D9D08534
+```
+
+### C127 · Boolean selector lifted parity
+
+Редактор Core `/root`. `TryGetPrunedConstantShortCircuit` и `IsConditionalSelector` теперь fail-closed для lifted binaries and unary logical-not before Boolean shape admission. SourceReviewed, Synthetic/NotRun.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs B4F864EDC1DB16FB8CED5084D1D49DA8AC8BE4FCF7A3FB3EFF006032B2940EE9
+```

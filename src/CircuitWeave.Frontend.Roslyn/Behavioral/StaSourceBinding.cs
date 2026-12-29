@@ -105,7 +105,7 @@ internal static class StaSourceBinding
             !SymbolEqualityComparer.Default.Equals(pc.Field.ContainingType, immediate.ContainingType) ||
             update.Target.Type?.SpecialType != SpecialType.System_UInt16 ||
             update.InConversion.IsUserDefined || update.OutConversion.IsUserDefined ||
-            update.IsChecked)
+            update.IsChecked || update.IsLifted || update.OperatorMethod is not null)
             throw Invalid("STA PC update must use the exact unchecked UInt16 addition.");
         IReturnOperation result = body.DescendantsAndSelf().OfType<IReturnOperation>()
             .SingleOrDefault(item => item.ReturnedValue?.ConstantValue is { HasValue: true, Value: 13 }) ??

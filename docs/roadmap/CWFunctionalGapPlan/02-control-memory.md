@@ -713,3 +713,89 @@ Compound +/- принимается только при точном совпа�
 ## C74
 
 Рабочий diff Core · SourceReviewed / Synthetic/NotRun. `TryMaskedAddress` и `IsPureIntExpression` теперь требуют `IsLifted:false` для identity conversion wrappers. Это выравнивает mask/range helper admission с C73. [Матрица C74](matrix.md#c74).
+
+## C75
+
+Рабочий diff Core · SourceReviewed / Synthetic/NotRun. `TryWrappedUshortAddress` теперь требует `IsLifted:false` для implicit widening и checked ushort address wrappers. Bounds extraction сохраняет C72–C74 conversion refusal parity. [Матрица C75](matrix.md#c75).
+
+## C85
+
+Рабочий diff Core · SourceReviewed / Synthetic/NotRun. `RoslynMemoryAccessAnalysis` unary visitor теперь требует `IsLifted:false` перед generic opcode admission. [Матрица C85](matrix.md#c85).
+
+### C93 · memory index SSA source review
+
+Редактор Core `/root`, reviewer Core/FU. Проверены `RoslynMemoryIndexDataflow.LocalIndexMasks`, `Mask`, transfer/join loop, checked identities и compound updates. Unknown остаётся `uint.MaxValue`, predecessor join не сужает возможные one-bits, target compound update вычисляется из pre-update значения. Дефектов production path не найдено, поэтому код не менялся. SourceReviewed, Synthetic/NotRun. Следующий вход — owner-approved memory vectors и runtime evidence.
+
+### C95 · checked shift memory propagation
+
+Редактор Core `/root`, reviewer Core/FU. `RoslynMemoryAccessAnalysis.Visit` принимает checked shift только через `SupportsShiftExpression`. `RoslynMemoryIndexDataflow` получил отдельные checked-shift paths в `PureIndexValue` и `Mask`, а compound shift transfer использует `SupportsCompoundShift`. Checked Add/Sub/Mul/bitwise остаются под `IsChecked:false` gates. SourceReviewed, Synthetic/NotRun.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 99A4BD6BBEAB4BF47EE7C50DBCF1C70EC6E2749A3A277259B798CEB558EF3AD4
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs 0AFA4931EF7D52BACA99E02DBE6EEE90BB2FCE116BB9DE096E0272E1BE9EC130
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryAccessAnalysis.cs D9EAAC42658DBA7479E78DC95170320474BBF59FDA480E4C2EB2B2E6A4308672
+```
+
+### C114 · transaction bank update conversion existence
+
+Редактор Core `/root`. `TransactionBoundaryProjector.BankUpdate` теперь требует `Exists:true` для both numeric non-user-defined in/out conversions, alongside existing unchecked/non-lifted gates. Malformed bank conversions refuse before memory SSA projection. SourceReviewed, Synthetic/NotRun.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/TransactionBoundaryProjector.cs C95801A436CC71A4954CBA3F678715271BA5923A12E2A37D40701EF14A2B8A67
+```
+
+### C115 · wrapped memory address conversion existence
+
+Редактор Core `/root`. `RoslynMemoryAccessAnalysis.TryWrappedUshortAddress` теперь требует `Conversion.Exists` для implicit UInt16→Int32 widening и checked ushort address conversion. Malformed conversions не влияют на bounds proof. SourceReviewed, Synthetic/NotRun.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryAccessAnalysis.cs 4255EDFC877E97CF058733C6157C8F8BC6AF6C84EF945E10F90E12A5A93718E5
+```
+
+### C116 · memory index conversion existence
+
+Редактор Core `/root`. `RoslynMemoryIndexDataflow` conversion paths in `PureIndexValue`, scan filtering and `Mask` now require `Conversion.Exists` before identity/numeric facts are used. Malformed conversions cannot widen local index facts. SourceReviewed, Synthetic/NotRun.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs 6F9C7BD81727E9649C00354459D375A09A91D364E9076C2907196959D51FFD7C
+```
+
+### C119 · transaction loop-bound conversion existence
+
+Редактор Core `/root`. `TransactionFsmBir.TryMaskedBound` и `FormalRange` conversion patterns теперь требуют `Conversion.Exists:true` вместе с existing implicit unchecked non-lifted no-operator policy. SourceReviewed, Synthetic/NotRun.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/TransactionFsmBir.cs B6A6079D8AA5CAB1AFEE7C010C1141895FA7E1EEC0F9174F76D00C22FE6639FB
+```
+
+### C120 · memory traversal conversion existence
+
+Редактор Core `/root`. Generic `IConversionOperation` case in `RoslynMemoryAccessAnalysis.Visit` теперь requires `Conversion.Exists:true` before identity, numeric or implicit literal handling. SourceReviewed, Synthetic/NotRun.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryAccessAnalysis.cs 391D4E858A737951E94114160A25427D42E5929D0CBCC3DD6B597484033C8E8C
+```
+
+### C121 · wrapped address built-in conversion parity
+
+Редактор Core `/root`. Implicit UInt16→Int32 widening in `TryWrappedUshortAddress` теперь требует `Conversion.IsUserDefined:false` alongside existing `Exists`, numeric and non-lifted gates. SourceReviewed, Synthetic/NotRun.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryAccessAnalysis.cs FAD83F0A64197B20F4ABC93C27DCA66374CC23E61F0C20AF68A2DEF5257515B8
+```
+
+### C122 · constant lookup conversion admission
+
+Редактор Core `/root`. `OwnedConstantLookup` immutable parent filter теперь требует `Conversion.Exists:true`, numeric, non-user-defined and non-lifted conversion metadata. SourceReviewed, Synthetic/NotRun.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedConstantLookup.cs 9E58EDB3411F3398382FC5C47D827FF05BD7A6086C2321678A7D172C43E5ADBA
+```
+
+### C124 · span framework conversion existence
+
+Редактор Core `/root`. `TransactionLocalReceivers.FrameworkView` теперь требует `Conversion.Exists:true`, сохраняя exact intrinsic or `Span<T>.op_Implicit` framework exception and non-lifted gate. SourceReviewed, Synthetic/NotRun.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/TransactionLocalReceivers.Spans.cs 8F2CC7B15D4AE04BDC55E58B99F015D24595B44CA5A9ACAD5AD09A4D521A9CD2
+```

@@ -593,6 +593,7 @@ internal sealed class BehavioralScalarIrValidator(int maxInstructions = 256)
         if (instructions.Count is < 1 || instructions.Count > maxInstructions || string.IsNullOrEmpty(returnValue))
             return Fail("Instruction/return budget or return identity is invalid.", out reason);
         Dictionary<string, BehavioralScalarType> values = new Dictionary<string, BehavioralScalarType>(StringComparer.Ordinal);
+        HashSet<int> argumentOrdinals = new HashSet<int>();
         foreach (BehavioralInstruction instruction in instructions)
         {
             if (string.IsNullOrWhiteSpace(instruction.Result) || instruction.Type.Width is < 1 or > 64 ||
@@ -612,8 +613,8 @@ internal sealed class BehavioralScalarIrValidator(int maxInstructions = 256)
                 return Fail("Nonconstant instruction carries constant bits.", out reason);
             if (instruction.Opcode == BehavioralOpcode.Argument)
             {
-                if (instruction.ArgumentOrdinal is not int ordinal || ordinal < 0)
-                    return Fail("Argument ordinal is missing or negative.", out reason);
+                if (instruction.ArgumentOrdinal is not int ordinal || ordinal < 0 || !argumentOrdinals.Add(ordinal))
+                    return Fail("Argument ordinal is missing, negative, or duplicated.", out reason);
             }
             else if (instruction.ArgumentOrdinal is not null)
                 return Fail("Nonargument instruction carries an argument ordinal.", out reason);

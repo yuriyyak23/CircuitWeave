@@ -129,8 +129,8 @@ internal static class RoslynScalarOperationFacts
         static bool TryGetTupleValue(IOperation value, out ITupleOperation? tuple)
         {
             if (value is ITupleOperation direct) { tuple = direct; return true; }
-            if (value is IConversionOperation { IsImplicit: true, IsChecked: false,
-                    Conversion.IsUserDefined: false, Operand: ITupleOperation converted } conversion &&
+            if (value is IConversionOperation { IsImplicit: true, IsChecked: false, IsLifted: false, OperatorMethod: null,
+                    Conversion: { Exists: true, IsUserDefined: false }, Operand: ITupleOperation converted } conversion &&
                 conversion.Type is INamedTypeSymbol target && IsValueTuple2(target) &&
                 IsSupportedTupleType(target))
             { tuple = converted; return true; }
@@ -463,7 +463,7 @@ internal static class RoslynScalarOperationFacts
     private static bool TryLowUnsigned32Parameter(IOperation operation, IParameterSymbol parameter) =>
         operation is IConversionOperation
         {
-            Type.SpecialType: SpecialType.System_UInt32, OperatorMethod: null, IsChecked: false,
+            Type.SpecialType: SpecialType.System_UInt32, OperatorMethod: null, IsChecked: false, IsLifted: false,
             Operand: IParameterReferenceOperation reference
         } && SymbolEqualityComparer.Default.Equals(reference.Parameter, parameter);
 
@@ -496,7 +496,7 @@ internal static class RoslynScalarOperationFacts
             Arguments.Length: 1
         } invocation && target.Parameters[0].Type.SpecialType == SpecialType.System_UInt32 &&
         operation.Type?.SpecialType == SpecialType.System_UInt64 &&
-        invocation.Arguments[0].Value is IConversionOperation
+            invocation.Arguments[0].Value is IConversionOperation { IsLifted: false }
         {
             Type.SpecialType: SpecialType.System_UInt32, OperatorMethod: null, IsChecked: false,
             Operand: ILocalReferenceOperation reference
@@ -505,12 +505,12 @@ internal static class RoslynScalarOperationFacts
         HasExactSignExtensionBody(target);
 
     private static bool TryLowSigned32Parameter(IOperation operation, IParameterSymbol parameter) =>
-        operation is IConversionOperation
+        operation is IConversionOperation { IsLifted: false }
         {
-            Type.SpecialType: SpecialType.System_Int32, OperatorMethod: null, IsChecked: false,
+            Type.SpecialType: SpecialType.System_Int32, OperatorMethod: null, IsChecked: false, IsLifted: false,
             Operand: IConversionOperation
             {
-                Type.SpecialType: SpecialType.System_UInt32, OperatorMethod: null, IsChecked: false,
+            Type.SpecialType: SpecialType.System_UInt32, OperatorMethod: null, IsChecked: false, IsLifted: false,
                 Operand: IParameterReferenceOperation reference
             }
         } && SymbolEqualityComparer.Default.Equals(reference.Parameter, parameter);
@@ -574,10 +574,10 @@ internal static class RoslynScalarOperationFacts
     private static bool IsSignExtendedInt32Return(IOperation operation, ILocalSymbol quotient) =>
         operation is IConversionOperation
         {
-            Type.SpecialType: SpecialType.System_UInt64, OperatorMethod: null, IsChecked: false,
+            Type.SpecialType: SpecialType.System_UInt64, OperatorMethod: null, IsChecked: false, IsLifted: false,
             Operand: IConversionOperation
             {
-                Type.SpecialType: SpecialType.System_Int64, OperatorMethod: null, IsChecked: false,
+                Type.SpecialType: SpecialType.System_Int64, OperatorMethod: null, IsChecked: false, IsLifted: false,
                 Operand: ILocalReferenceOperation reference
             }
         } && SymbolEqualityComparer.Default.Equals(reference.Local, quotient);
@@ -1353,6 +1353,35 @@ internal static class RoslynScalarOperationFacts
             RoslynBehavioralScalarBuilder.ScalarType(operation.Type) is { IsBoolean: false };
     }
 
+    internal static bool IsSafeCheckedBooleanBitwise(IBinaryOperation operation)
+    {
+        return operation.IsChecked && operation.OperatorMethod is null && !operation.IsLifted &&
+            operation.OperatorKind is (BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr) &&
+            operation.LeftOperand.Type?.SpecialType == SpecialType.System_Boolean &&
+            operation.RightOperand.Type?.SpecialType == SpecialType.System_Boolean &&
+            operation.Type?.SpecialType == SpecialType.System_Boolean;
+    }
+
+    internal static bool IsSafeCheckedComparison(IBinaryOperation operation)
+    {
+        return operation.IsChecked && operation.OperatorMethod is null && !operation.IsLifted &&
+            operation.OperatorKind is (BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals or
+                BinaryOperatorKind.LessThan or BinaryOperatorKind.GreaterThan or
+                BinaryOperatorKind.LessThanOrEqual or BinaryOperatorKind.GreaterThanOrEqual) &&
+            operation.Type?.SpecialType == SpecialType.System_Boolean &&
+            operation.LeftOperand.Type is { } leftType && operation.RightOperand.Type is { } rightType &&
+            SymbolEqualityComparer.Default.Equals(leftType, rightType) &&
+            RoslynBehavioralScalarBuilder.ScalarType(leftType) is not null;
+    }
+
+    internal static bool IsSafeCheckedBooleanNot(IUnaryOperation operation)
+    {
+        return operation.IsChecked && operation.OperatorMethod is null && !operation.IsLifted &&
+            operation.OperatorKind == UnaryOperatorKind.Not &&
+            operation.Operand.Type?.SpecialType == SpecialType.System_Boolean &&
+            operation.Type?.SpecialType == SpecialType.System_Boolean;
+    }
+
     public static bool IsPureShortCircuitBoolean(IOperation? operation, bool behavioral = false)
     {
         while (operation is IParenthesizedOperation parenthesized)
@@ -1385,17 +1414,17 @@ internal static class RoslynScalarOperationFacts
                 ILiteralOperation { ConstantValue.HasValue: true } => true,
                 IFieldReferenceOperation { Field.IsConst: true, Field.HasConstantValue: true,
                     Instance: null } => true,
-                IConversionOperation { OperatorMethod: null, IsChecked: false,
-                    Conversion.IsUserDefined: false, Conversion.IsIdentity: true,
+                IConversionOperation { OperatorMethod: null, IsChecked: false, IsLifted: false,
+                    Conversion: { Exists: true, IsUserDefined: false, IsIdentity: true },
                     Operand: { } operand } => IsPureBooleanValue(operand, depth + 1),
                 IUnaryOperation { OperatorKind: UnaryOperatorKind.Not, OperatorMethod: null,
-                    IsChecked: false, Operand: { } operand } => IsPureBooleanValue(operand, depth + 1),
-                IBinaryOperation { OperatorMethod: null, IsChecked: false,
+                    IsChecked: false, IsLifted: false, Operand: { } operand } => IsPureBooleanValue(operand, depth + 1),
+                IBinaryOperation { OperatorMethod: null, IsChecked: false, IsLifted: false,
                     OperatorKind: BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr or
                         BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr,
                     LeftOperand: { } left, RightOperand: { } right } =>
                     IsPureBooleanValue(left, depth + 1) && IsPureBooleanValue(right, depth + 1),
-                IBinaryOperation { OperatorMethod: null, IsChecked: false,
+                IBinaryOperation { OperatorMethod: null, IsChecked: false, IsLifted: false,
                     OperatorKind: BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals or
                         BinaryOperatorKind.LessThan or BinaryOperatorKind.LessThanOrEqual or
                         BinaryOperatorKind.GreaterThan or BinaryOperatorKind.GreaterThanOrEqual,
@@ -1432,7 +1461,7 @@ internal static class RoslynScalarOperationFacts
         while (operation is IParenthesizedOperation parenthesized)
             operation = parenthesized.Operand;
         if (operation is IBinaryOperation candidate && candidate.OperatorMethod is null &&
-            !candidate.IsChecked && candidate.Type?.SpecialType == SpecialType.System_Boolean &&
+            !candidate.IsChecked && !candidate.IsLifted && candidate.Type?.SpecialType == SpecialType.System_Boolean &&
             candidate.LeftOperand.Type?.SpecialType == SpecialType.System_Boolean &&
             candidate.RightOperand.Type?.SpecialType == SpecialType.System_Boolean &&
             (candidate.OperatorKind == BinaryOperatorKind.ConditionalAnd &&
@@ -1463,7 +1492,7 @@ internal static class RoslynScalarOperationFacts
 
         if (operation is IBinaryOperation binary)
         {
-            if (binary.OperatorMethod is not null || binary.IsChecked)
+            if (binary.OperatorMethod is not null || binary.IsChecked || binary.IsLifted)
                 return false;
             if (binary.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals or
                 BinaryOperatorKind.LessThan or BinaryOperatorKind.GreaterThan or
@@ -1479,7 +1508,7 @@ internal static class RoslynScalarOperationFacts
         }
 
         if (operation is IUnaryOperation unary)
-            return unary.OperatorKind == UnaryOperatorKind.Not && unary.OperatorMethod is null && !unary.IsChecked &&
+            return unary.OperatorKind == UnaryOperatorKind.Not && unary.OperatorMethod is null && !unary.IsChecked && !unary.IsLifted &&
                 unary.Operand.Type?.SpecialType == SpecialType.System_Boolean &&
                 IsConditionalSelector(unary.Operand, behavioral);
 

@@ -68,7 +68,8 @@ internal sealed class RoslynBehavioralMultiResultBuilder(int maxInstructions = 2
 
         if (returned is IBlockOperation { Operations: [IReturnOperation { ReturnedValue: { } expressionValue }] })
             returned = expressionValue;
-        while (returned is IConversionOperation { Conversion.IsIdentity: true, OperatorMethod: null } conversion)
+        while (returned is IConversionOperation { IsLifted: false,
+            Conversion.IsIdentity: true, OperatorMethod: null } conversion)
             returned = conversion.Operand;
         if (returned is not ITupleOperation tupleOperation || tupleOperation.Elements.Length != tuple.TupleElements.Length)
             return Refuse("The exact tuple return must expose one direct scalar expression per declared result; observed " +

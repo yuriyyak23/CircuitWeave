@@ -70,7 +70,27 @@ internal static class BehavioralScalarOperationRules
             properties.Faults != BehavioralScalarFaultSemantics.None)
             return false;
 
+        if (!BehavioralScalarTypeRules.IsCanonical(instruction.Type) ||
+            operands.Any(operand => !BehavioralScalarTypeRules.IsCanonical(operand)))
+            return false;
         if (instruction.Opcode != BehavioralOpcode.RomRead && !instruction.RomWords.IsDefaultOrEmpty)
+            return false;
+        if (instruction.Opcode == BehavioralOpcode.Argument)
+        {
+            if (instruction.ArgumentOrdinal is not int ordinal || ordinal < 0 ||
+                instruction.ConstantBits is not null || instruction.ConversionKind is not null)
+                return false;
+        }
+        else if (instruction.ArgumentOrdinal is not null)
+            return false;
+        if (instruction.Opcode == BehavioralOpcode.Constant)
+        {
+            if (instruction.ConstantBits is not { } bits || bits < 0 ||
+                bits >= (System.Numerics.BigInteger.One << instruction.Type.Width) ||
+                instruction.ConversionKind is not null)
+                return false;
+        }
+        else if (instruction.ConstantBits is not null)
             return false;
         if (instruction.Opcode == BehavioralOpcode.Convert)
             return operands.Count == 1 && instruction.ConversionKind is { } conversion &&
@@ -129,7 +149,7 @@ internal static class BehavioralScalarOperationRules
     // Roslyn classifies implicit constant-expression narrowing separately from
     // numeric conversions. Admission and lowering must agree on this exact subset.
     internal static bool IsImplicitIntegerLiteral(IConversionOperation conversion) =>
-        conversion is { IsImplicit: true, IsChecked: false, OperatorMethod: null,
+        conversion is { IsImplicit: true, IsChecked: false, IsLifted: false, OperatorMethod: null,
             Conversion: { Exists: true, IsUserDefined: false, IsNumeric: false },
             ConstantValue: { HasValue: true, Value: not null },
             Operand: ILiteralOperation { Type.SpecialType: SpecialType.System_Int32 }, Type: { } type } &&
@@ -143,7 +163,8 @@ internal static class BehavioralScalarOperationRules
         destination = null!;
         kind = default;
         if (conversion.OperatorMethod is not null || conversion.IsLifted ||
-            !conversion.Conversion.IsNumeric || conversion.Operand.Type is null || conversion.Type is null ||
+            !conversion.Conversion.Exists || !conversion.Conversion.IsNumeric ||
+            conversion.Operand.Type is null || conversion.Type is null ||
             RoslynBehavioralScalarBuilder.ScalarType(conversion.Operand.Type) is not { IsBoolean: false } sourceType ||
             RoslynBehavioralScalarBuilder.ScalarType(conversion.Type) is not { IsBoolean: false } destinationType ||
             !TryGetConversionKind(sourceType, destinationType, out BehavioralConversionKind conversionKind))

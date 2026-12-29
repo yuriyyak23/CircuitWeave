@@ -197,3 +197,131 @@
 **C73 · SourceReviewed / Synthetic/NotRun.** [Lifted identity conversion refusal](matrix.md#c73) closes direct identity branch bypasses.
 
 **C74 · SourceReviewed / Synthetic/NotRun.** [Lifted identity bounds refusal](matrix.md#c74) closes remaining memory helper bypasses.
+
+**C75 · SourceReviewed / Synthetic/NotRun.** [Lifted wrapped-address refusal](matrix.md#c75) closes the remaining ushort bounds wrapper.
+
+**C76 · SourceReviewed / Synthetic/NotRun.** [Lifted return wrapper refusal](matrix.md#c76) aligns CFG and multi-result unwrappers with C73.
+
+**C77 · SourceReviewed / Synthetic/NotRun.** [Boolean and lookup conversion refusal](matrix.md#c77) closes remaining lifted identity fact paths.
+
+**C78 · SourceReviewed / Synthetic/NotRun.** [Transaction lifted conversion refusal](matrix.md#c78) aligns range, identity and span facts with central conversion policy.
+
+**C79 · SourceReviewed / Synthetic/NotRun.** [Source-edge conversion refusal](matrix.md#c79) closes lifted wrappers in pinned Step and ProcessOp bindings.
+
+**C80 · SourceReviewed / Synthetic/NotRun.** [Tuple and lookup conversion refusal](matrix.md#c80) closes remaining lifted shape filters.
+
+**C81 · SourceReviewed / Synthetic/NotRun.** [ScalarWord evidence conversion refusal](matrix.md#c81) rejects lifted conversions before opcode shape matching.
+
+**C82 · SourceReviewed / Synthetic/NotRun.** [Lifted unary refusal](matrix.md#c82) aligns Boolean admission and lookup facts with central policy.
+
+**C83 · SourceReviewed / Synthetic/NotRun.** [CFG unary admission refusal](matrix.md#c83) aligns `FindStart` with C82 Boolean gates.
+
+**C84 · SourceReviewed / Synthetic/NotRun.** [Lifted short-circuit refusal](matrix.md#c84) completes Boolean binary admission parity.
+
+**C85 · SourceReviewed / Synthetic/NotRun.** [Memory unary refusal](matrix.md#c85) closes the lifted generic unary visitor bypass.
+
+**C86 · SourceReviewed / Synthetic/NotRun.** [Short-circuit CFG start refusal](matrix.md#c86) closes the remaining direct recursion bypass.
+
+**C87 · SourceReviewed / Synthetic/NotRun.** [Lifted binary shape refusal](matrix.md#c87) aligns comparison leaves and lookup parents with central policy.
+
+**C88 · SourceReviewed / Synthetic/NotRun.** [Guarded division conversion refusal](matrix.md#c88) aligns low-word and sign-extension facts with central policy.
+
+**C89 · SourceReviewed / Synthetic/NotRun.** [Strict BIR/HWIR admission](matrix.md#c89) closes missing argument coverage and duplicate ordinal gaps.
+
+C90 · Core semantic operation admission. `IsExecutableInstruction` теперь fail-closed проверяет metadata shape для Argument, Constant и Convert, включая nonnegative Argument ordinal и constant width. SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+C91 · Core semantic operation admission. `IsExecutableInstruction` теперь прямо требует canonical result и operand scalar types. SourceReviewed, Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+C92 · Core HWIR opcode consistency. Source review confirms executable catalog entries and `EmitOperation` routes are aligned, while faultful Divide remains refused. SourceReviewed, Synthetic/NotRun.
+
+C93 · Core memory index SSA. Source review confirms conservative unknown masks, path joins and pre-update compound semantics. No production change was needed. SourceReviewed, Synthetic/NotRun.
+
+C94 · Core semantic lowering. Built-in checked shift expressions and compound shifts now lower through the existing shift routes. Memory traversal remains conservative for checked shift indices. SourceReviewed, Synthetic/NotRun.
+
+C95 · Core memory-aware checked shifts. Checked built-in shifts now propagate through memory traversal and index masks while checked arithmetic remains refused. SourceReviewed, Synthetic/NotRun.
+
+C96 · Core direct HWIR parity. Bounded direct lowering now admits checked non-lifted built-in shifts and continues to refuse lifted shifts. SourceReviewed, Synthetic/NotRun.
+
+C97 · Core direct HWIR lifted-operation parity. Bounded direct conversion and unary lowering now refuse lifted forms consistently with common semantic lowering. SourceReviewed, Synthetic/NotRun.
+
+C98 · Core lifted binary parity. Common scalar lowering and direct Bounded HWIR comparison/arithmetic routes now refuse lifted binary operations consistently. Checked non-lifted shifts retain their dedicated route. SourceReviewed, Synthetic/NotRun.
+
+C99 · Core common lifted conversion/unary parity. Default conversions and general unary dispatch now require non-lifted operations while checked unary identities and checked shifts retain dedicated safe routes. SourceReviewed, Synthetic/NotRun.
+
+C100 · Core packed-state shift parity. Packed state target discovery now uses `SupportsCompoundShift`, admitting checked non-lifted shifts while retaining checked arithmetic refusal. SourceReviewed, Synthetic/NotRun.
+
+C101 · Core packed-state increment parity. Increment target discovery now requires built-in unchecked non-lifted operations, matching packed SSA and local lowering. SourceReviewed, Synthetic/NotRun.
+
+C102 · Core direct conversion existence. Bounded direct conversion lowering now requires an existing built-in conversion before HWIR emission. SourceReviewed, Synthetic/NotRun.
+
+C103 · Core central conversion admission. `TryGetBuiltInConversion` now requires an existing numeric conversion, preserving non-lifted scalar typing across lowering, lookup and memory analysis. SourceReviewed, Synthetic/NotRun.
+
+C104 · Core implicit literal conversion parity. Implicit integer literal narrowing now requires non-lifted conversion across scalar lowering and memory analysis. SourceReviewed, Synthetic/NotRun.
+
+C105 · Core guarded signed-word conversion parity. `IsSignExtendedInt32Return` now requires non-lifted outer and inner conversions. SourceReviewed, Synthetic/NotRun.
+
+C106 · Core scalar dispatch evidence parity. Opcode-cast admission now rejects lifted conversions at the initial source-boundary gate. SourceReviewed, Synthetic/NotRun.
+
+C107 · Core opcode conversion existence. Scalar dispatch evidence now rejects nonexistent opcode casts while preserving enum conversion semantics. SourceReviewed, Synthetic/NotRun.
+
+C108 · Core tuple conversion admission. Implicit tuple lowering now requires an existing built-in non-lifted conversion. SourceReviewed, Synthetic/NotRun.
+
+C109 · Core scalar effect preflight conversion parity. General preflight now refuses nonexistent or operator-backed conversions before semantic lowering. SourceReviewed, Synthetic/NotRun.
+
+C110 · Core default conversion preflight parity. The special default-value early-return path now requires non-lifted conversion. SourceReviewed, Synthetic/NotRun.
+
+C111 · Core scalar effect preflight unary parity. General unary preflight now refuses lifted operations while dedicated checked identity routes remain available. SourceReviewed, Synthetic/NotRun.
+
+C112 · Core scalar effect preflight lifted binary parity. Comparison and arithmetic/bitwise preflight branches now refuse lifted binaries while dedicated shifts remain governed by their helper. SourceReviewed, Synthetic/NotRun.
+
+C113 · Core STA ProgramCounter update admission. STA binding now refuses lifted or operator-backed PC compound updates. SourceReviewed, Synthetic/NotRun.
+
+C114 · Core transaction bank conversion admission. Banked byte updates now require existing numeric in/out conversions before memory projection. SourceReviewed, Synthetic/NotRun.
+
+C115 · Core wrapped memory address conversion admission. Wrapped ushort address bounds now require existing numeric conversions. SourceReviewed, Synthetic/NotRun.
+
+C116 · Core memory index conversion existence. Pure-index and mask propagation now require existing conversions before deriving address facts. SourceReviewed, Synthetic/NotRun.
+
+C117 · Core ProcessOp address conversion admission. ProcessOp source binding now requires an existing numeric implicit address conversion. SourceReviewed, Synthetic/NotRun.
+
+C118 · Core Step address conversion admission. Step source binding now requires existing non-lifted built-in address conversion. SourceReviewed, Synthetic/NotRun.
+
+C119 · Core transaction loop-bound conversion admission. Masked-bound and formal-range recognizers now require existing implicit conversions. SourceReviewed, Synthetic/NotRun.
+
+C120 · Core memory traversal conversion existence. Generic memory operation traversal now requires existing conversion metadata. SourceReviewed, Synthetic/NotRun.
+
+C121 · Core wrapped address built-in conversion parity. Wrapped memory widening now requires non-user-defined conversion metadata. SourceReviewed, Synthetic/NotRun.
+
+C122 · Core constant lookup conversion admission. Immutable lookup parent filtering now requires existing non-user-defined numeric conversion. SourceReviewed, Synthetic/NotRun.
+
+C123 · Core ProcessOp built-in address conversion parity. ProcessOp source binding now explicitly rejects operator-backed and user-defined address conversion. SourceReviewed, Synthetic/NotRun.
+
+C124 · Core span framework conversion admission. Span views now require existing conversion metadata while preserving the exact framework intrinsic/operator exception. SourceReviewed, Synthetic/NotRun.
+
+C125 · Core pure Boolean conversion admission. Pure Boolean identity recognition now requires existing conversion metadata. SourceReviewed, Synthetic/NotRun.
+
+C126 · Core pure Boolean lifted parity. Pure Boolean unary, short-circuit, bitwise and comparison recognition now requires non-lifted operations. SourceReviewed, Synthetic/NotRun.
+
+C127 · Core Boolean selector lifted parity. Pruned short-circuit and conditional selector recognition now requires non-lifted operations. SourceReviewed, Synthetic/NotRun.
+
+C128 · Core scalar preflight conversion shape. General preflight now admits only identity, numeric or approved implicit literal conversions. SourceReviewed, Synthetic/NotRun.
+
+## C129 · safe checked numeric conversion gate
+
+Core preflight delegates checked numeric conversion safety to `TryGetBuiltInConversion`. The existing lowerer and memory path therefore share the same no-overflow admission boundary. SourceReviewed / Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C130 · identity conversion lowerer parity
+
+Common scalar lowering now refuses malformed or effectful identity conversion metadata before emitting Copy. SourceReviewed / Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C131 · checked Boolean bitwise semantic slice
+
+Common semantic lowering covers a bounded checked Boolean bitwise subset with no overflow semantics and shared refusal gates. SourceReviewed / Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C132 · checked comparison semantic slice
+
+Common semantic lowering covers a bounded checked comparison subset through existing BIR comparison opcodes. SourceReviewed / Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.
+
+## C133 · checked Boolean logical-not semantic slice
+
+Common semantic lowering covers a bounded checked Boolean logical-not subset with shared preflight and lowerer gates. SourceReviewed / Synthetic/NotRun. Runtime, RTL, Integrated и qualification не подтверждены.

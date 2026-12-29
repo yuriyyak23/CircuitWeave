@@ -431,15 +431,22 @@ public sealed class RoslynScalarEffectPreflight
                     if (tupleLocalCopy && ReferenceEquals(conversion, tupleShape!.ReassignmentValue)) break;
                     if (requireBehavioralCfg && conversion.Operand is IDefaultValueOperation { Type: null } &&
                         conversion.Conversion.Exists && !conversion.Conversion.IsUserDefined &&
-                        conversion.OperatorMethod is null && !conversion.IsChecked && Scalar(conversion.Type))
+                        conversion.OperatorMethod is null && !conversion.IsChecked && !conversion.IsLifted && Scalar(conversion.Type))
                         return;
-                    if (conversion.IsLifted || conversion.Conversion.IsUserDefined ||
+                    bool safeBuiltInConversion = Behavioral.BehavioralScalarOperationRules.TryGetBuiltInConversion(
+                        conversion, out _, out _, out _);
+                    if (conversion.IsLifted || !conversion.Conversion.Exists || conversion.OperatorMethod is not null ||
+                        conversion.Conversion.IsUserDefined ||
+                        !conversion.Conversion.IsIdentity && !conversion.Conversion.IsNumeric &&
+                        !Behavioral.BehavioralScalarOperationRules.IsImplicitIntegerLiteral(conversion) ||
                         !Scalar(conversion.Operand.Type) || !Scalar(conversion.Type) ||
-                        conversion.IsChecked)
+                        conversion.IsChecked && !safeBuiltInConversion)
                         Error("HWR0404", "Checked, non-scalar or user-defined conversion refused.", operation);
                     break;
                 case IUnaryOperation unary:
                     if (RoslynScalarOperationFacts.IsSafeCheckedUnaryIdentity(unary))
+                        break;
+                    if (RoslynScalarOperationFacts.IsSafeCheckedBooleanNot(unary))
                         break;
                     // Only primitive width-preserving integer unary semantics and
                     // built-in bool negation or same-type unary plus; user-defined
@@ -451,7 +458,8 @@ public sealed class RoslynScalarEffectPreflight
                     bool booleanNot = unary.OperatorKind == UnaryOperatorKind.Not &&
                         unary.Operand.Type?.SpecialType == SpecialType.System_Boolean &&
                         unary.Type?.SpecialType == SpecialType.System_Boolean;
-                    if ((!integerUnary && !sameTypeScalarPlus && !booleanNot) || unary.OperatorMethod is not null || unary.IsChecked ||
+                    if ((!integerUnary && !sameTypeScalarPlus && !booleanNot) || unary.OperatorMethod is not null ||
+                        unary.IsChecked || unary.IsLifted ||
                         !SymbolEqualityComparer.Default.Equals(unary.Operand.Type, unary.Type))
                         Error("HWR0408", "Unsupported, checked or width-changing unary operation.", operation);
                     break;
@@ -461,6 +469,10 @@ public sealed class RoslynScalarEffectPreflight
                     if (RoslynScalarOperationFacts.IsSafeCheckedConstantDivisionOrRemainder(binary))
                         break;
                     if (RoslynScalarOperationFacts.TryGetSafeCheckedArithmeticIdentity(binary, out _))
+                        break;
+                    if (RoslynScalarOperationFacts.IsSafeCheckedBooleanBitwise(binary))
+                        break;
+                    if (RoslynScalarOperationFacts.IsSafeCheckedComparison(binary))
                         break;
                     if (Behavioral.BehavioralScalarExpressionLowerer.SupportsShiftExpression(binary))
                         break;
@@ -511,7 +523,7 @@ public sealed class RoslynScalarEffectPreflight
                     }
                     if (binary.OperatorKind is BinaryOperatorKind.Equals or BinaryOperatorKind.NotEquals or BinaryOperatorKind.LessThan or BinaryOperatorKind.GreaterThan or BinaryOperatorKind.LessThanOrEqual or BinaryOperatorKind.GreaterThanOrEqual)
                     {
-                        if (binary.OperatorMethod is not null || binary.IsChecked ||
+                        if (binary.OperatorMethod is not null || binary.IsChecked || binary.IsLifted ||
                             binary.Type?.SpecialType != SpecialType.System_Boolean ||
                             !Scalar(binary.LeftOperand.Type) ||
                             !SymbolEqualityComparer.Default.Equals(binary.LeftOperand.Type, binary.RightOperand.Type))
@@ -527,7 +539,7 @@ public sealed class RoslynScalarEffectPreflight
                             SpecialType.System_Int16 or SpecialType.System_UInt16 or SpecialType.System_Char;
                     bool allowedArithmetic = binary.OperatorKind is (BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply
                         or BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr);
-                    if (binary.OperatorMethod is not null || binary.IsChecked ||
+                    if (binary.OperatorMethod is not null || binary.IsChecked || binary.IsLifted ||
                         !Scalar(binary.LeftOperand.Type) || !Scalar(binary.RightOperand.Type) ||
                         !Scalar(binary.Type) ||
                         !SymbolEqualityComparer.Default.Equals(binary.LeftOperand.Type, binary.Type) ||
