@@ -509,3 +509,17 @@ src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs 2AC8854C07953D1CD
 ### C27 · уточнение входного блока
 
 Редактор Codex Core · 8fa4030203ef03c515332b12c3cf5b0514732f6f. При сверке возник вопрос о типе ExpressionBody. Команда PowerShell `[Microsoft.CodeAnalysis.Operations.IMethodBodyBaseOperation].GetProperty('ExpressionBody').PropertyType.FullName` показала Microsoft.CodeAnalysis.Operations.IBlockOperation в загруженной Microsoft.CodeAnalysis 5.9.0.0. В Ф02 уточнено различие входного блока и результата SubstitutionBody. Это проверка метаданных окружения, без запуска компилятора проекта. Проверка конкретных Roslyn-деревьев остаётся в TEST_TODO.
+
+## C28 · FG-02/03 · Core Frontend
+
+Редактор Codex Core · начало 8fa4030203ef03c515332b12c3cf5b0514732f6f, исходники вошли в 98bc7b821f426518e7f370adf5e2620e8f856666. Сохранены уточнение C27 и параллельные записи TEST_TODO. [Матрица](../CWFunctionalGapPlan/matrix.md#c28). Вход — секции switch с обновлением нескольких локальных переменных. SwitchSections проверяет метки и break, PlanSwitch ограничивает ветви, LowerLocalSwitch сливает версии. Независимая сверка исходников без замечаний. Следующий вход Core — смешанные секции return и break. Схема и HB/Studio без изменений. SourceReviewed, без restore, сборки, тестов, Integrated, runtime и qualification.
+
+`git -C ../CircuitWeave-main diff --check 8fa4030 -- src/CircuitWeave.Frontend.Roslyn docs/roadmap/CWFunctionalGapPlan docs/roadmap/RepairPlan/handoff-core-hb.md docs/TEST_TODO.md` вернул 0. SHA-256 по команде C14 с базой 8fa4030.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 1BDFE3CD726967A4C02FE79E5F09A9A2DEC786FD73ECBE5761305155855DD745
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs A3C2863AAA01F21AF8B247D9213CFA4E4D690B127DD91A22B8FC9A2FE7AABA19
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarBuilder.cs B075DAE52035AEFC831DE42161BB0D69C481839B52118CD2062B00CF7C110350
+src/CircuitWeave.Frontend.Roslyn/RoslynAdmission.cs 674805D3BA365616D19D2C8D72CC41DB6C54208F3F73E012D4E33E822F3B79B5
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 7FD38E3BB2C7E9ECBBDE16AF1E234E67C9B369F3C0956DB6F73AD06ED50A8114
+```

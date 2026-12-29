@@ -228,6 +228,10 @@ Boundary: local source-derived memory behavior vectors. This failure needs owner
 
 `--checkpoint-invalid-json` failed before JSON assertions with `System.Reflection.TargetParameterCountException` at `CheckpointInvalidJsonChecks.cs:19`, on reflection invocation of internal `MemoryBoundaryCheckpointCodec.Decode`. The runner expects the reflected signature to take `(byte[], CancellationToken)`, but the current method arity differs. Test source SHA-256 `6446557ECBEC5AF0168BC75410BA0E3430B90BC7A788C06251EC18A2AD774E6E`. This is a runner/API-shape mismatch; no invalid-JSON evidence was obtained. Test-owner follow-up is required; no test or production change was made.
 
+### SEM2 historical boundary replay · HEAD `98bc7b821f426518e7f370adf5e2620e8f856666` · Pass within boundary
+
+`dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --sem2-historical` exited 0. `HistoricalRamBirChecks.cs` SHA-256 `19398CE41486AD1BDEBDD6A85D2B9A825DD7D2ABF9C3A1E9C09257705206B37E`; runner DLL SHA-256 `B530F05D5ED1E451E2BB32E8D95500B1F24BF40490952669B5BAB6372C89FA79`. Output reports typed v2 boundary replay for `2304b5c` and typed v3 boundary replay for `df4edbc`. Evidence is historical boundary replay only; it does not establish current semantic admission, external pins/custody, runtime, or qualification.
+
 Editor Codex. Core HEAD `9e18755ebe27a765fc617e70087c390db0d43884`. Worktree already contains user changes in this queue, RepairPlan documents and Core production sources; preserve them. No test/build/restore was run for this inventory. The following file hashes identify the present Core scalar/route source slice and apply to C3–C6 entries below:
 
 ```text
@@ -503,3 +507,10 @@ That command does not test the wire. Future cross-reader evidence is limited to 
 - [ ] Для Accept при выключенном enabled ожидать false, при включённом для -1/0/5 ожидать false/true/false. Проверить ||, числовое сравнение со switch, булев selector для ?: и отказ при эффекте либо делении в пропускаемой ветви.
 
 - [ ] Регрессия независимого verifier для корня и helper без switch с телом после =>. Проверить явное и неявное преобразования, внешние скобки и отказ при недопустимом преобразовании в implicit return.
+
+## C28 · Synthetic/NotRun
+
+Редактор Codex Core · 8fa4030 · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c28).
+
+- [ ] Сверить [Mix](roadmap/CWFunctionalGapPlan/01-identity-calls.md#c28) при a=5 для key=0,1,2,3 → 77,77,65,52 как корень и helper. Проверить один селектор, обе формы блоков с break, изоляцию t, одинаковые метки секции и независимость её входа от других секций.
+- [ ] Проверить первое присваивание на всех путях с default, отсутствие входного значения без default, вложенный switch, локальный if, старый single-target CFG и повторную проекцию checkpoint. Проверить границы 4/5 меток, 16/17 шагов, глубину 5/6. Отказы для goto case, неверного выхода, эффекта в невыбранной секции и смешения return с break.
