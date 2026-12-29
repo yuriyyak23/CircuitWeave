@@ -12,6 +12,12 @@ internal sealed class RamInductionAddress
     private readonly Dictionary<int, int> predecessors = new();
     private readonly Dictionary<(int Phase, string Value), RamPhaseOperation> definitions = new();
     private readonly Dictionary<(int Phase, string Value), RamPhaseTransfer> incoming = new();
+    private readonly record struct AddressFootprint(ulong Cells, int First, int Step, bool Known)
+    {
+        // The caller has already checked membership in Cells.
+        internal int TripAt(int cell) => (cell - First) / Step;
+    }
+    private readonly Dictionary<(int Phase, int Order, int Depth), AddressFootprint> footprints = new();
     private readonly CancellationToken token;
 
     internal RamInductionAddress(RamLoopBound loop, ImmutableArray<RamPhaseOperation> operations,
@@ -59,16 +65,16 @@ internal sealed class RamInductionAddress
             HasInductionInput(latch, loop.Increment);
     }
 
-    internal bool TryGetOffset(RamBankAccess access, int depth, out long offset)
+    private bool TryGetProgression(RamBankAccess access, int depth, out int firstCell, out int cellStep)
     {
-        offset = 0;
+        firstCell = cellStep = 0;
         int phase = access.Phase;
         // The header can execute when the loop test fails, so the body trip
         // envelope cannot justify a memory access made by the header itself.
         if (!hasInductionInputs || !predecessors.ContainsKey(phase)) return false;
         string value = access.IndexValue;
         int before = access.Order;
-        Span<long> offsets = stackalloc long[32];
+        Span<(long Scale, long Offset)> transforms = stackalloc (long, long)[32];
         int count = 0;
         while (true)
         {
@@ -85,57 +91,151 @@ internal sealed class RamInductionAddress
                     value = definition.ScalarOperands[0];
                     continue;
                 }
-                if (count == offsets.Length || definition.Opcode is not ("Add" or "Subtract") ||
-                    definition.ScalarOperands.Length != 2) return false;
+                if (count == transforms.Length || definition.ScalarOperands.Length != 2) return false;
                 string left = definition.ScalarOperands[0], right = definition.ScalarOperands[1];
+                if (definition.Opcode is not ("Add" or "Subtract" or "Multiply")) return false;
                 if (TryReadConstant(phase, right, before, out long constant))
                 {
-                    offsets[count++] = definition.Opcode == "Subtract" ? -constant : constant;
                     value = left;
                 }
-                else if (definition.Opcode == "Add" && TryReadConstant(phase, left, before, out constant))
+                else if (definition.Opcode != "Subtract" &&
+                         TryReadConstant(phase, left, before, out constant))
                 {
-                    offsets[count++] = constant;
                     value = right;
                 }
                 else return false;
+                if (definition.Opcode == "Multiply" && constant == 0) return false;
+                transforms[count++] = definition.Opcode switch
+                {
+                    "Multiply" => (constant, 0),
+                    "Subtract" => (1, -constant),
+                    _ => (1, constant)
+                };
             }
-            else if (incoming.TryGetValue((phase, value), out var transfer))
-            {
-                if (definitions.TryGetValue((transfer.ProducerPhase, transfer.IncomingValueId), out var producer)
-                    ? transfer.ProducerOrder != producer.Order
-                    : transfer.ProducerOrder.HasValue) return false;
-                phase = transfer.ProducerPhase;
-                value = transfer.IncomingValueId;
-                before = int.MaxValue;
-            }
-            else return false;
+            else if (!TryFollowTransfer(ref phase, ref value, ref before)) return false;
         }
 
-        long start = loop.Induction?.Start ?? 0;
-        long stride = loop.Induction?.Stride ?? 1;
-        long last = start + (loop.MaximumIterations - 1L) * stride;
-        long lower = Math.Min(start, last), upper = Math.Max(start, last);
-        long displacement = 0;
+        int trips = loop.MaximumIterations;
+        long first = loop.Induction?.Start ?? 0;
+        long last = first + (trips - 1L) * (loop.Induction?.Stride ?? 1);
         while (count != 0)
         {
-            displacement += offsets[--count];
-            if (lower + displacement < int.MinValue || upper + displacement > int.MaxValue)
+            var transform = transforms[--count];
+            first = first * transform.Scale + transform.Offset;
+            last = last * transform.Scale + transform.Offset;
+            if (first < int.MinValue || first > int.MaxValue || last < int.MinValue || last > int.MaxValue)
                 return false;
         }
-        if (lower + displacement < 0 || upper + displacement >= depth) return false;
-        offset = displacement;
+        if (first < 0 || first >= depth || last < 0 || last >= depth) return false;
+        firstCell = (int)first;
+        cellStep = trips == 1 ? 0 : (int)((last - first) / (trips - 1));
         return true;
+    }
+
+    internal bool MayOverlapInPhase(RamBankAccess left, RamBankAccess right, int depth)
+    {
+        token.ThrowIfCancellationRequested();
+        if (left.Phase != right.Phase || depth is < 1 or > 64) return true;
+        var a = Footprint(left, depth);
+        var b = Footprint(right, depth);
+        if ((a.Cells & b.Cells) == 0) return false;
+        if (!a.Known || !b.Known) return true;
+        int delta = a.Step - b.Step, difference = b.First - a.First;
+        if (delta == 0) return difference == 0;
+        int trip = difference / delta;
+        return difference % delta == 0 && trip >= 0 && trip < loop.MaximumIterations;
+    }
+
+    // At fixed positive II, the smallest feasible distance supplies the
+    // strongest separation constraint for this pair of operations.
+    internal int? MinimumPositiveDistance(RamBankAccess producer, RamBankAccess consumer, int depth)
+    {
+        int trips = loop.MaximumIterations;
+        if (trips <= 1 || depth is < 1 or > 64 ||
+            !predecessors.ContainsKey(producer.Phase) || !predecessors.ContainsKey(consumer.Phase))
+            return null;
+
+        var from = Footprint(producer, depth);
+        var to = Footprint(consumer, depth);
+        ulong common = from.Cells & to.Cells;
+        if (!from.Known || !to.Known || common == 0) return null;
+        if (from.Step == 0 && to.Step == 0) return 1;
+
+        int nearest = trips;
+        // A nonconstant progression visits each cell at most once. The
+        // intersection bounds this search by the bank depth, not the loop limit.
+        while (common != 0)
+        {
+            int cell = System.Numerics.BitOperations.TrailingZeroCount(common);
+            common &= common - 1;
+            if (from.Step == 0) return to.TripAt(cell) > 0 ? 1 : null;
+            if (to.Step == 0) return from.TripAt(cell) < trips - 1 ? 1 : null;
+            int distance = to.TripAt(cell) - from.TripAt(cell);
+            if (distance == 1) return 1;
+            if (distance > 0 && distance < nearest) nearest = distance;
+        }
+        return nearest < trips ? nearest : null;
+    }
+
+    private AddressFootprint Footprint(RamBankAccess access, int depth)
+    {
+        var key = (access.Phase, access.Order, depth);
+        if (footprints.TryGetValue(key, out var proof)) return proof;
+        if (TryReadConstant(access.Phase, access.IndexValue, access.Order, out long constant) &&
+            constant >= 0 && constant < depth)
+        {
+            proof = new(1UL << (int)constant, (int)constant, 0, true);
+        }
+        else if (TryGetProgression(access, depth, out int first, out int step))
+        {
+            ulong cells = 0;
+            for (int i = 0; i < loop.MaximumIterations; i++)
+                cells |= 1UL << (first + i * step);
+            proof = new(cells, first, step, true);
+        }
+        else proof = new(ulong.MaxValue, 0, 0, false);
+        footprints.Add(key, proof);
+        return proof;
     }
 
     private bool TryReadConstant(int phase, string value, int before, out long constant)
     {
         constant = 0;
-        if (!definitions.TryGetValue((phase, value), out var definition) || definition.Order >= before ||
-            definition.Opcode != "Constant" || definition.TypeIdentity != "s32" ||
-            definition.ScalarConstantBits is not { } bits || bits < 0 || bits > uint.MaxValue)
-            return false;
-        constant = unchecked((int)(uint)bits);
+        bool negate = false;
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!definitions.TryGetValue((phase, value), out var definition))
+            {
+                if (!TryFollowTransfer(ref phase, ref value, ref before)) return false;
+                continue;
+            }
+            if (definition.Order >= before || definition.TypeIdentity != "s32") return false;
+            if (definition.Opcode is "Copy" or "UnaryPlus" or "Negate" && !definition.ScalarOperands.IsDefault &&
+                definition.ScalarOperands is [var operand])
+            {
+                if (definition.Opcode == "Negate") negate = !negate;
+                value = operand;
+                before = definition.Order;
+                continue;
+            }
+            if (definition.Opcode != "Constant" || definition.ScalarConstantBits is not { } bits ||
+                bits < 0 || bits > uint.MaxValue) return false;
+            int signed = unchecked((int)(uint)bits);
+            constant = negate ? unchecked(-signed) : signed;
+            return true;
+        }
+    }
+
+    private bool TryFollowTransfer(ref int phase, ref string value, ref int before)
+    {
+        if (!incoming.TryGetValue((phase, value), out var transfer)) return false;
+        if (definitions.TryGetValue((transfer.ProducerPhase, transfer.IncomingValueId), out var producer)
+            ? transfer.ProducerOrder != producer.Order
+            : transfer.ProducerOrder.HasValue) return false;
+        phase = transfer.ProducerPhase;
+        value = transfer.IncomingValueId;
+        before = int.MaxValue;
         return true;
     }
 }

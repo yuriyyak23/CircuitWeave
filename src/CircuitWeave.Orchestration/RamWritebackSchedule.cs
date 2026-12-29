@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Collections.Immutable;
 using System.Globalization;
 using CircuitWeave.Frontend;
@@ -614,7 +615,6 @@ internal static class RamWritebackSchedule
                     throw ProfileLimit("Full BIR writeback exceeds the periodic operation bound.");
 
                 string PhaseId(int phase) => FormattableString.Invariant($"phase:{phase}");
-                string BirId(int phase, int order) => FormattableString.Invariant($"bir:{phase}:{order}");
                 Dictionary<int, (int Phase, int Distance, int Separation)> nextPhases = new Dictionary<int, (int Phase, int Distance, int Separation)>();
                 for (int i = 0; i < orderedPhases.Length; i++)
                 {
@@ -860,51 +860,14 @@ internal static class RamWritebackSchedule
                             throw new InvalidDataException("Full BIR writeback header operand lacks a preheader or latch transfer.");
                     }
                 }
+                var addresses = new RamInductionAddress(loop, phaseOperations, phaseTransfers, token);
+                RefinePhaseMemoryOrder(banks, periodicOperations, addresses, edges, token);
+                if (edges.Count > 16384)
+                    throw ProfileLimit("Full BIR writeback exceeds the periodic dependence bound.");
                 if (loop.MaximumIterations > 1)
-                {
-                    int stride = loop.Induction?.Stride ?? 1;
-                    var addresses = new RamInductionAddress(loop, phaseOperations, phaseTransfers, token);
-                    var preciseEdges = new HashSet<ScheduleDependence>();
-                    foreach (RamBankLayout bank in banks)
-                    {
-                        var known = new List<(RamBankAccess Access, long Offset)>();
-                        foreach (RamBankAccess access in bank.Accesses)
-                        {
-                            token.ThrowIfCancellationRequested();
-                            if (nextPhases.ContainsKey(access.Phase) &&
-                                addresses.TryGetOffset(access, bank.Elements, out long offset))
-                                known.Add((access, offset));
-                        }
-
-                        foreach (var from in known)
-                        foreach (var to in known)
-                        {
-                            token.ThrowIfCancellationRequested();
-                            if (!from.Access.IsWrite && !to.Access.IsWrite) continue;
-
-                            // Compare the producer at t with the consumer at
-                            // t + distance. Start and stride*t cancel.
-                            long delta = from.Offset - to.Offset;
-                            if (delta % stride != 0) continue;
-                            long distance = delta / stride;
-                            if (distance <= 0 || distance >= loop.MaximumIterations) continue;
-
-                            // Only body accesses participate. After header fusion,
-                            // capture at II-1 is ready at the first next body phase.
-                            // RAW observes the forwarded pending image. WAW orders
-                            // the live commit before the later write. WAR orders
-                            // the earlier read before the later write intent.
-                            string producer = !from.Access.IsWrite ? BirId(from.Access.Phase, from.Access.Order) :
-                                to.Access.IsWrite ? FormattableString.Invariant($"commit:{bank.Ordinal}") :
-                                FormattableString.Invariant($"capture:{bank.Ordinal}");
-                            var edge = new ScheduleDependence(producer, BirId(to.Access.Phase, to.Access.Order), 1,
-                                (int)distance, ScheduleDependenceKind.EffectOrder);
-                            if (preciseEdges.Add(edge)) edges.Add(edge);
-                            if (edges.Count > 16384)
-                                throw ProfileLimit("Full BIR writeback exceeds the periodic dependence bound.");
-                        }
-                    }
-                }
+                    AddCarriedBankOrders(banks, periodicOperations, readImages, addresses, assignments, edges, token);
+                if (edges.Count > 16384)
+                    throw ProfileLimit("Full BIR writeback exceeds the periodic dependence bound.");
                 string fullSchema = allocation.Units.IsEmpty
                     ? "circuitweave.ram-writeback-full-bir/v5" : "circuitweave.ram-writeback-full-bir/v4";
                 var fullProjection = new { Plan = planPin, Bir = birProjection, Allocation = allocation,
@@ -940,6 +903,142 @@ internal static class RamWritebackSchedule
         ScheduleProblemInput problem = new ScheduleProblemInput(problemIdentity, 0, ii,
             operations.ToImmutable(), edges.ToImmutable(), resources.ToImmutable());
         return (planPin, problem, descriptors, assignments.ToImmutable());
+    }
+
+    private static string BirId(int phase, int order) => FormattableString.Invariant($"bir:{phase}:{order}");
+
+    private static void AddCarriedBankOrders(ImmutableArray<RamBankLayout> banks,
+        Dictionary<(int Phase, int Order), RamPhaseOperation> operations,
+        Dictionary<(int Phase, int Order), string> readImages, RamInductionAddress addresses,
+        ImmutableArray<ScheduleAssignment>.Builder assignments, ImmutableArray<ScheduleDependence>.Builder edges,
+        CancellationToken token)
+    {
+        Dictionary<string, int> starts = new(StringComparer.Ordinal);
+        foreach (ScheduleAssignment assignment in assignments)
+            if (!starts.TryAdd(assignment.OperationId, assignment.StartCycle))
+                throw new InvalidDataException("Ambiguous issue cycle in the bank calendar.");
+        foreach (RamBankLayout bank in banks)
+        {
+            token.ThrowIfCancellationRequested();
+            var accesses = bank.Accesses.Where(a => operations.ContainsKey((a.Phase, a.Order))).ToArray();
+            if (!accesses.Any(a => a.IsWrite)) continue;
+            string capture = FormattableString.Invariant($"capture:{bank.Ordinal}");
+            string commit = FormattableString.Invariant($"commit:{bank.Ordinal}");
+            foreach (RamBankAccess access in accesses)
+            {
+                token.ThrowIfCancellationRequested();
+                string? physical = access.IsWrite ? capture : readImages.GetValueOrDefault((access.Phase, access.Order));
+                if (physical is null || !starts.TryGetValue(physical, out int issue) ||
+                    !starts.TryGetValue(BirId(access.Phase, access.Order), out int logical) || issue != logical)
+                    throw new InvalidDataException("Bank carried order requires the BIR access and its physical issue in the same cycle.");
+            }
+            Dictionary<(string Producer, string Consumer), int> nearest = new();
+            foreach (RamBankAccess from in accesses)
+            foreach (RamBankAccess to in accesses)
+            {
+                token.ThrowIfCancellationRequested();
+                if ((!from.IsWrite && !to.IsWrite) ||
+                    addresses.MinimumPositiveDistance(from, to, bank.Elements) is not int distance) continue;
+
+                // In the required placement every read shares its image issue
+                // cycle, and all writes share the latch cycle with capture.
+                // RAW uses forwarding, WAR targets capture, WAW starts at commit.
+                string producer = !from.IsWrite ? readImages[(from.Phase, from.Order)] :
+                    to.IsWrite ? commit : capture;
+                string consumer = to.IsWrite ? capture : readImages[(to.Phase, to.Order)];
+                var key = (producer, consumer);
+                // With one cycle of separation and positive II, the shortest
+                // distance is the strongest constraint for these endpoints.
+                if (!nearest.TryGetValue(key, out int prior) || distance < prior)
+                    nearest[key] = distance;
+            }
+
+            foreach (var pair in nearest.OrderBy(e => e.Key.Producer, StringComparer.Ordinal)
+                .ThenBy(e => e.Key.Consumer, StringComparer.Ordinal))
+                edges.Add(new(pair.Key.Producer, pair.Key.Consumer, 1, pair.Value, ScheduleDependenceKind.EffectOrder));
+        }
+    }
+
+    private static void RefinePhaseMemoryOrder(ImmutableArray<RamBankLayout> banks,
+        Dictionary<(int Phase, int Order), RamPhaseOperation> operations, RamInductionAddress addresses,
+        ImmutableArray<ScheduleDependence>.Builder edges, CancellationToken token)
+    {
+        HashSet<ScheduleDependence> removed = new();
+        List<ScheduleDependence> restored = new();
+        foreach (RamBankLayout bank in banks)
+        foreach (var phase in bank.Accesses.Where(a => operations.ContainsKey((a.Phase, a.Order))).GroupBy(a => a.Phase))
+        {
+            token.ThrowIfCancellationRequested();
+            RamBankAccess[] rows = phase.OrderBy(a => a.Order).ToArray();
+            string[] ids = rows.Select(a => BirId(a.Phase, a.Order)).ToArray();
+            List<int> reads = new();
+            int lastWrite = -1;
+            bool refined = false;
+            for (int i = 0; i < rows.Length; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                RamBankAccess access = rows[i];
+                void DropIfDisjoint(int previous)
+                {
+                    if (addresses.MayOverlapInPhase(rows[previous], access, bank.Elements)) return;
+                    refined |= removed.Add(new(ids[previous], ids[i], 0, 0, ScheduleDependenceKind.Control));
+                }
+
+                // A write has no SSA result. Its edge into the next bank access
+                // is from the conservative memory order, never a scalar input.
+                if (lastWrite >= 0) DropIfDisjoint(lastWrite);
+                if (!access.IsWrite)
+                {
+                    reads.Add(i);
+                    continue;
+                }
+                foreach (int previous in reads)
+                {
+                    RamBankAccess read = rows[previous];
+                    if (read.DataValue == access.IndexValue || read.DataValue == access.DataValue ||
+                        read.DataValue == access.GuardValueId || access.RequiredReadOrders.IsDefault ||
+                        access.RequiredReadOrders.Contains(read.Order)) continue;
+                    DropIfDisjoint(previous);
+                }
+                reads.Clear();
+                lastWrite = i;
+            }
+            if (!refined) continue;
+
+            // Removing a bank-order edge can expose an older overlapping
+            // access hidden behind a disjoint write. Rebuild that order using
+            // the remaining direct edges and explicitly restore uncovered pairs.
+            Dictionary<int, int> byOrder = Enumerable.Range(0, rows.Length).ToDictionary(i => rows[i].Order);
+            BitArray[] predecessors = new BitArray[rows.Length];
+            for (int i = 0; i < rows.Length; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                RamBankAccess access = rows[i];
+                BitArray covered = new(rows.Length);
+                predecessors[i] = covered;
+                foreach (int input in operations[(access.Phase, access.Order)].InputOrders)
+                {
+                    if (!byOrder.TryGetValue(input, out int from) ||
+                        removed.Contains(new(ids[from], ids[i], 0, 0, ScheduleDependenceKind.Control))) continue;
+                    covered.Or(predecessors[from]);
+                    covered[from] = true;
+                }
+                for (int from = i - 1; from >= 0; from--)
+                {
+                    if (covered[from] || !rows[from].IsWrite && !access.IsWrite ||
+                        !addresses.MayOverlapInPhase(rows[from], access, bank.Elements)) continue;
+                    restored.Add(new(ids[from], ids[i], 0, 0, ScheduleDependenceKind.Control));
+                    covered.Or(predecessors[from]);
+                    covered[from] = true;
+                }
+            }
+        }
+        if (removed.Count == 0) return;
+        int remaining = 0;
+        for (int i = 0; i < edges.Count; i++)
+            if (!removed.Contains(edges[i])) edges[remaining++] = edges[i];
+        edges.Count = remaining;
+        edges.AddRange(restored);
     }
 
     private static void ValidateMemoryVersions(RamLoopBound loop, ImmutableArray<RamBankLayout> banks,

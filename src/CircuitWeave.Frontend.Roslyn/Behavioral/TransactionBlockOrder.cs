@@ -1,12 +1,19 @@
 namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 
 // At most 64 byte cells per transaction bank. Cells covers all iterations;
-// a relative offset can distinguish accesses only within the same iteration.
-internal readonly record struct TransactionAddressRange(ulong Cells, string? InductionPhi, long Offset)
+// progressions tied to the same phi can also be compared within one iteration.
+internal readonly record struct TransactionAddressRange(ulong Cells, string? InductionPhi, long First, long Step, int Trips)
 {
-    internal bool IntersectsInPhase(TransactionAddressRange other) =>
-        (Cells & other.Cells) != 0 &&
-        (InductionPhi is null || InductionPhi != other.InductionPhi || Offset == other.Offset);
+    internal bool IntersectsInPhase(TransactionAddressRange other)
+    {
+        if ((Cells & other.Cells) == 0) return false;
+        if (InductionPhi is null || InductionPhi != other.InductionPhi || Trips != other.Trips) return true;
+        long delta = Step - other.Step;
+        long difference = other.First - First;
+        if (delta == 0) return difference == 0;
+        long trip = difference / delta;
+        return difference % delta == 0 && trip >= 0 && trip < Trips;
+    }
 }
 
 /// <summary>One ordering of scalar instructions and memory effects for both lowering and execution.</summary>

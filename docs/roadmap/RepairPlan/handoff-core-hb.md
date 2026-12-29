@@ -1703,3 +1703,41 @@ FG-02/10. Для локальных `uint` и `ulong` в CFG и помощник
 Для повторной проверки полных сертификатов с новыми рёбрами требуется пересчитать pins. Путь со слиянием заголовка использует прежнюю проекцию. Для физической квалификации FG-06 владельцы профилей цели должны предоставить параметры RAM и FU.
 
 Файлы Core этапа C161 — `RamInductionAddress.cs` и `RamWritebackSchedule.cs`. Команда `git -c core.safecrlf=false diff --check -- src docs/TEST_TODO.md docs/roadmap/RepairPlan/handoff-core-hb.md docs/roadmap/CWFunctionalGapPlan` завершилась с кодом 0. Сборка, restore, тесты, RTL, синтез, проверка частоты и квалификация — NotRun.
+
+## CWFG Functional C162 · FG-03/04/07/11
+
+Редактор Codex Core. Начальная ревизия `21d97530b24baa18d7b0efc9cd67d1f2d9caf58f` с локальными уточнениями C161 в документации. Проверяемый код C162 находится в `2dcba7ff56f3afe6b2ae9cfa23b153d6e943c74b`. Статус SourceReviewed. Межпроектные схемы прежние. Входы и ожидаемые результаты переданы Core QA. [Сценарии C162](../../TEST_TODO.md#c162--fg-03040711--syntheticnotrun)
+
+`RoslynMemoryAccessAnalysis.cs`, `BehavioralStateSnapshotTransitionInterpreter.Addresses.cs` и `RamInductionAddress.cs` проверяют до 32 смещений счётчика. Каждый промежуточный результат должен укладываться в `int`, итоговое значение — в банк. `RamWritebackSchedule.cs` передаёт точные расстояния тела в проверку сертификатов полного BIR со слиянием заголовка и без него. Захват и фиксация полного образа банка остаются обязательными. Для повторной проверки сертификатов с новыми рёбрами требуется пересчитать pins. Целевые параметры RAM и FU по FG-06 остаются входом владельца профиля.
+
+`git -c core.safecrlf=false diff --check 21d97530b24baa18d7b0efc9cd67d1f2d9caf58f -- src docs/TEST_TODO.md docs/roadmap/RepairPlan/handoff-core-hb.md docs/roadmap/CWFunctionalGapPlan` завершился с кодом 0. Сборка, restore, тесты, RTL и квалификация — NotRun.
+
+## CWFG Functional C163 · FG-03/04/07/11
+
+Редактор Codex Core. Core HEAD `2dcba7ff56f3afe6b2ae9cfa23b153d6e943c74b` с локальными уточнениями C162 в документации. Статус SourceReviewed. Межпроектные схемы прежние. [Сценарии Core QA](../../TEST_TODO.md#c163--fg-03040711--syntheticnotrun)
+
+`RamWritebackSchedule.Project` после проверки SSA и исходного порядка вызывает `RefinePhaseMemoryOrder` для полного BIR. `RamInductionAddress` доказывает пересечение по константам, смещениям одного счётчика и множествам ячеек банка глубиной до 64. При неизвестном адресе сохраняется возможный конфликт. После удаления лишних рёбер проверяется достижимость всех пар с возможным конфликтом в затронутой фазе. Зависимости по значениям и расстояния между итерациями сохраняются.
+
+Проекция использует прежние порты, захват и фиксацию полного образа банка. Сертификат требует тот же граф, который восстанавливает проверяющий путь. Если граф изменился, повторная проверка требует нового digest pin. Целевые параметры RAM и FU по FG-06 остаются входом владельца профиля.
+
+`git -c core.safecrlf=false diff --check -- src docs/TEST_TODO.md docs/roadmap/RepairPlan/handoff-core-hb.md docs/roadmap/CWFunctionalGapPlan` завершился с кодом 0. Сборка, restore, тесты, RTL и квалификация — NotRun.
+
+## CWFG Functional C164 · FG-03/04/07/11
+
+Редактор Codex Core. Core HEAD `2dcba7ff56f3afe6b2ae9cfa23b153d6e943c74b` с локальными изменениями C163/C164. SourceReviewed. Межпроектные схемы прежние. [Сценарии Core QA](../../TEST_TODO.md#c164--fg-03040711--syntheticnotrun)
+
+`RamInductionAddress.MinimumPositiveDistance` вычисляет ближайшее положительное расстояние для обращений в теле. Для смешанных пар проверяются кратность знаковому шагу и граница итерации попадания с учётом направления эффекта. Для доказанной константы отслеживаются локальное определение, копии и переносы по подтверждённому предшественнику. Неизвестный адрес не получает точного ребра.
+
+`RamWritebackSchedule.Project` добавляет эти зависимости к календарю полного BIR со слиянием заголовка и без него. Фиксированный II и готовность захваченного образа проверяются существующим сертификатом. Резервирование портов, фиксация и граница retirement сохраняются. Для сертификатов с изменившимся графом требуется новый digest pin. FG-06 ждёт параметров RAM и FU от владельца целевого профиля.
+
+`git -c core.safecrlf=false diff --check -- src docs/TEST_TODO.md docs/roadmap/RepairPlan/handoff-core-hb.md docs/roadmap/CWFunctionalGapPlan` завершился с кодом 0. Сборка, restore, тесты, RTL и квалификация — NotRun.
+
+## CWFG Functional C165 · FG-03/04/07/11
+
+Редактор Codex Core. Core HEAD `2dcba7ff56f3afe6b2ae9cfa23b153d6e943c74b` с локальными изменениями C163–C165. SourceReviewed. Межпроектные схемы прежние. [Сценарии Core QA](../../TEST_TODO.md#c165--fg-03040711--syntheticnotrun)
+
+`RamWritebackSchedule.AddCarriedBankOrders` вызывается из полной проекции BIR. Он сверяет фактические назначения по тактам и заменяет концы доказанных рёбер эквивалентными физическими событиями. RAW идёт от захвата к чтению образа, WAR от чтения образа к захвату, WAW от фиксации к следующему захвату. При положительном II из ограничений `1 − d × II` для одной пары сохраняется наиболее строгое, с наименьшим достижимым расстоянием `d`.
+
+Проверка сертификата требует точного размещения. Несовпадение тактов BIR и банка отклоняется. Порты, переносы SSA, порядок внутри фазы, захват и фиксация сохраняются. Replay изменившегося графа требует нового digest pin. Параметры RAM и FU для FG-06 остаются входом владельца целевого профиля.
+
+`git -c core.safecrlf=false diff --check -- src docs/TEST_TODO.md docs/roadmap/RepairPlan/handoff-core-hb.md docs/roadmap/CWFunctionalGapPlan` завершился с кодом 0. Сборка, restore, тесты, RTL и квалификация — NotRun.

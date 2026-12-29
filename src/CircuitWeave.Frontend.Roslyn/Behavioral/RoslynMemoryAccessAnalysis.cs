@@ -247,7 +247,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
         CancellationToken token, ulong extent, out ulong offset, out ulong length)
     {
         offset = length = 0;
-        Span<long> offsets = stackalloc long[32];
+        Span<(long Scale, long Offset)> steps = stackalloc (long, long)[32];
         int count = 0;
         IOperation counter = address;
         while (true)
@@ -260,34 +260,51 @@ public sealed partial class BoundedRoslynHardwareFrontend
             }
             if (counter is not IBinaryOperation { OperatorMethod: null, IsLifted: false, IsChecked: false,
                 Type.SpecialType: SpecialType.System_Int32,
-                OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract } op) break;
-            if (count == offsets.Length) return false;
+                OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply } op) break;
+            if (count == steps.Length) return false;
+            if (op.OperatorKind == BinaryOperatorKind.Multiply)
+            {
+                if (op.RightOperand.ConstantValue is { HasValue: true, Value: int rightFactor } && rightFactor != 0)
+                {
+                    counter = op.LeftOperand;
+                    steps[count++] = (rightFactor, 0);
+                }
+                else if (op.LeftOperand.ConstantValue is { HasValue: true, Value: int leftFactor } && leftFactor != 0)
+                {
+                    counter = op.RightOperand;
+                    steps[count++] = (leftFactor, 0);
+                }
+                else return false;
+                continue;
+            }
             if (op.RightOperand.ConstantValue is { HasValue: true, Value: int right })
             {
                 counter = op.LeftOperand;
-                offsets[count++] = op.OperatorKind == BinaryOperatorKind.Add ? right : -(long)right;
+                steps[count++] = (1, op.OperatorKind == BinaryOperatorKind.Add ? right : -(long)right);
             }
             else if (op.OperatorKind == BinaryOperatorKind.Add &&
                      op.LeftOperand.ConstantValue is { HasValue: true, Value: int left })
             {
                 counter = op.RightOperand;
-                offsets[count++] = left;
+                steps[count++] = (1, left);
             }
             else return false;
         }
         if (counter is not ILocalReferenceOperation local ||
             !TryInductionExtent(compilation, blocks, local, token, out var bounds)) return false;
-        long first = bounds.Lower, end = bounds.End;
+        long first = bounds.Lower, last = bounds.End - 1L;
         while (count != 0)
         {
-            long delta = offsets[--count];
-            first += delta;
-            end += delta;
-            if (first < int.MinValue || end > int.MaxValue + 1L) return false;
+            var step = steps[--count];
+            first = first * step.Scale + step.Offset;
+            last = last * step.Scale + step.Offset;
+            if (first < int.MinValue || first > int.MaxValue || last < int.MinValue || last > int.MaxValue)
+                return false;
         }
-        if (first < 0 || (ulong)end > extent) return false;
-        offset = (ulong)first;
-        length = (ulong)(end - first);
+        long lower = Math.Min(first, last), upper = Math.Max(first, last);
+        if (lower < 0 || (ulong)upper >= extent) return false;
+        offset = (ulong)lower;
+        length = (ulong)(upper - lower + 1);
         return true;
     }
 

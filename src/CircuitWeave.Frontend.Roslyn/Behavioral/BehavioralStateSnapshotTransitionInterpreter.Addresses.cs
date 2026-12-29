@@ -29,7 +29,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             Schedule(id);
         }
 
-        Dictionary<string, (string Counter, long Offset)> translations = new(StringComparer.Ordinal);
+        Dictionary<string, (string Counter, long Scale, long Offset)> affineSteps = new(StringComparer.Ordinal);
         foreach (BehavioralReadState? read in function.StateCommits.SelectMany(c => c.Reads))
         {
             types.Add(read.Value, read.Type);
@@ -61,15 +61,25 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 constants.Add(id, EvaluateOperation(instruction, i => constants[operands[i]], types));
 
             if (instruction.Type.Width != 32) continue;
-            if (instruction.Type.IsSigned && instruction.Opcode is BehavioralOpcode.Add or BehavioralOpcode.Subtract)
+            if (instruction.Type.IsSigned && operands.Count == 2 &&
+                instruction.Opcode is BehavioralOpcode.Add or BehavioralOpcode.Subtract or BehavioralOpcode.Multiply)
             {
                 if (constants.TryGetValue(operands[1], out ulong right))
                 {
-                    long delta = unchecked((int)right);
-                    translations.Add(id, (operands[0], instruction.Opcode == BehavioralOpcode.Add ? delta : -delta));
+                    long value = unchecked((int)right);
+                    if (instruction.Opcode == BehavioralOpcode.Multiply)
+                    {
+                        if (value != 0) affineSteps.Add(id, (operands[0], value, 0));
+                    }
+                    else affineSteps.Add(id, (operands[0], 1, instruction.Opcode == BehavioralOpcode.Add ? value : -value));
                 }
-                else if (instruction.Opcode == BehavioralOpcode.Add && constants.TryGetValue(operands[0], out ulong left))
-                    translations.Add(id, (operands[1], unchecked((int)left)));
+                else if (constants.TryGetValue(operands[0], out ulong left))
+                {
+                    long value = unchecked((int)left);
+                    if (instruction.Opcode == BehavioralOpcode.Add) affineSteps.Add(id, (operands[1], 1, value));
+                    else if (instruction.Opcode == BehavioralOpcode.Multiply && value != 0)
+                        affineSteps.Add(id, (operands[1], value, 0));
+                }
             }
             if (constants.TryGetValue(id, out ulong constant)) masks.Add(id, ((uint)constant, (uint)constant));
             else if (instruction.Opcode is BehavioralOpcode.BitwiseAnd or BehavioralOpcode.BitwiseOr or
@@ -171,7 +181,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
         // SSA IDs are unique across frames. Refine only the address at its use
         // inside the proved loop body, never the header phi on the exit edge.
         Dictionary<string, TransactionAddressRange> ranges = new(StringComparer.Ordinal);
-        Span<long> offsets = stackalloc long[32];
+        Span<(long Scale, long Offset)> steps = stackalloc (long, long)[32];
         foreach (BehavioralMemoryOperation effect in function.MemoryOperations)
         {
             token.ThrowIfCancellationRequested();
@@ -183,17 +193,18 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 throw new InvalidDataException("Transaction bank exceeds the cell-set width.");
             ulong cells = 0;
             string? induction = null;
-            long displacement = 0;
+            long first = 0, stride = 0;
+            int trips = 0;
             if (address.May >= target.ElementCount)
             {
                 string counter = effect.IndexValueId;
                 int count = 0;
-                while (translations.TryGetValue(counter, out var translation))
+                while (affineSteps.TryGetValue(counter, out var step))
                 {
-                    if (count == offsets.Length)
+                    if (count == steps.Length)
                         throw new InvalidDataException("Transaction induction address exceeds its affine expression limit.");
-                    offsets[count++] = translation.Offset;
-                    counter = translation.Counter;
+                    steps[count++] = (step.Scale, step.Offset);
+                    counter = step.Counter;
                 }
                 root ??= TransactionLoopBound.Derive(function, string.Empty, null);
                 RamLoopBound? loop = root.AllLoops().FirstOrDefault(candidate =>
@@ -201,26 +212,22 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 if (loop is null || loop.MaximumIterations > target.ElementCount)
                     throw new InvalidDataException("Transaction index is not proven within its logical bank.");
                 induction = loop.InductionPhi;
-                long start = loop.Induction?.Start ?? 0;
-                int stride = loop.Induction?.Stride ?? 1;
-                long last = start + (loop.MaximumIterations - 1L) * stride;
-                long minimum = Math.Min(start, last), maximum = Math.Max(start, last);
+                trips = loop.MaximumIterations;
+                first = loop.Induction?.Start ?? 0;
+                long last = first + (trips - 1L) * (loop.Induction?.Stride ?? 1);
                 while (count != 0)
                 {
-                    displacement += offsets[--count];
-                    if (minimum + displacement < int.MinValue || maximum + displacement > int.MaxValue)
+                    var transform = steps[--count];
+                    first = first * transform.Scale + transform.Offset;
+                    last = last * transform.Scale + transform.Offset;
+                    if (first < int.MinValue || first > int.MaxValue || last < int.MinValue || last > int.MaxValue)
                         throw new InvalidDataException("Transaction induction address intermediate overflows Int32.");
                 }
-                long first = start + displacement;
-                // The nonzero stride makes all visited cells distinct. Never wrap
-                // a negative or overflowing source index into a physical bank.
-                for (int trip = 0; trip < loop.MaximumIterations; trip++)
-                {
-                    long cell = first + (long)trip * stride;
-                    if (cell < 0 || cell >= target.ElementCount)
-                        throw new InvalidDataException("Transaction induction address exceeds its logical bank.");
-                    cells |= 1UL << (int)cell;
-                }
+                if (first < 0 || first >= target.ElementCount || last < 0 || last >= target.ElementCount)
+                    throw new InvalidDataException("Transaction induction address exceeds its logical bank.");
+                stride = trips == 1 ? 0 : (last - first) / (trips - 1);
+                for (int trip = 0; trip < trips; trip++)
+                    cells |= 1UL << (int)(first + trip * stride);
             }
             else
             {
@@ -229,7 +236,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                         cells |= 1UL << cell;
             }
             if (cells == 0) throw new InvalidDataException("Inconsistent transaction address facts.");
-            ranges[effect.IndexValueId] = new(cells, induction, displacement);
+            ranges[effect.IndexValueId] = new(cells, induction, first, stride, trips);
         }
         return ranges;
     }
