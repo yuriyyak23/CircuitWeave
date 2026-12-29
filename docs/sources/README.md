@@ -1,4 +1,4 @@
-# Grounded source inventory / provenance
+> **SOURCE CORPUS NOTICE (2026-12-30).** These source matrices and Golden snapshots are provenance/reference material. Their 2026-11 hashes and HLS claims are historical inputs. Current implementation status is governed by [CWFunctionalGapPlan](../roadmap/CWFunctionalGapPlan/README.md), [RepairPlan](../roadmap/RepairPlan/CURRENT.md) and [QualificationTrustPlan](../roadmap/QualificationTrustPlan/README.md).`n`n# Grounded source inventory / provenance
 
 This inventory records the reviewed Golden snapshot below, not an automatically approved input for every compilation. Core's current exact capture and companion contracts, local integration evidence and remaining gates are in the [HLS progress report](../implementation/CW_HLS_Progress_and_Gaps_2026-11-29.md) and [current status](../current/STATUS.md). Golden sources remain unchanged; capture SHA, assembly, overload identity and declaration span bind a selected input.
 

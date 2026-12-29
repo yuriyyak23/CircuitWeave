@@ -56,6 +56,61 @@ public sealed record NopReaderReadyFacadeV1(Guid AttemptId, Compilation Compilat
     ImmutableArray<byte> CanonicalBytes, string CanonicalSha256,
     bool CanScheduleSta = false, bool CanMaterializeHwir = false);
 
+/// <summary>Serializable ReaderReady export that keeps compilation ownership outside the payload.</summary>
+public sealed record NopReaderReadyExportV1(string SchemaVersion, Guid AttemptId, string OwnerId,
+    string CustodyId, ImmutableArray<StepMemorySourceFilePin> SourcePins,
+    ImmutableArray<byte> CanonicalBytes, string CanonicalSha256,
+    bool CanScheduleSta, bool CanMaterializeHwir, string? RefusalCode = null,
+    string? RefusalReason = null)
+{
+    public const string CurrentSchema = "cw.nop-reader-ready/v1";
+}
+
+public static class NopReaderReadyExportCodecV1
+{
+    public static byte[] Serialize(NopReaderReadyExportV1 value)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        Validate(value);
+        return System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(value);
+    }
+
+    public static NopReaderReadyExportV1 Deserialize(ReadOnlySpan<byte> bytes)
+    {
+        NopReaderReadyExportV1 value = System.Text.Json.JsonSerializer.Deserialize<NopReaderReadyExportV1>(bytes)
+            ?? throw new InvalidDataException("ReaderReady export is empty.");
+        Validate(value);
+        if (!bytes.SequenceEqual(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(value)))
+            throw new InvalidDataException("ReaderReady export is not canonical.");
+        return value;
+    }
+
+    public static NopReaderReadyExportV1 FromFacade(NopReaderReadyFacadeV1 facade)
+    {
+        ArgumentNullException.ThrowIfNull(facade);
+        return new(NopReaderReadyExportV1.CurrentSchema, facade.AttemptId, facade.OwnerId, facade.CustodyId,
+            facade.SourcePins, facade.CanonicalBytes, facade.CanonicalSha256,
+            facade.CanScheduleSta, facade.CanMaterializeHwir);
+    }
+
+    private static void Validate(NopReaderReadyExportV1 value)
+    {
+        if (value.SchemaVersion != NopReaderReadyExportV1.CurrentSchema || value.AttemptId == Guid.Empty ||
+            string.IsNullOrWhiteSpace(value.OwnerId) || string.IsNullOrWhiteSpace(value.CustodyId) ||
+            value.SourcePins.IsDefaultOrEmpty || value.SourcePins.Any(pin => pin is null || pin.Bytes.IsDefaultOrEmpty) ||
+            value.CanonicalBytes.IsDefaultOrEmpty || value.CanScheduleSta || value.CanMaterializeHwir ||
+            value.RefusalCode is not null && value.RefusalReason is null ||
+            value.RefusalCode is null && value.RefusalReason is not null ||
+            !Matches(value.CanonicalBytes, value.CanonicalSha256) ||
+            value.SourcePins.Any(pin => !Matches(pin.Bytes, pin.Sha256)))
+            throw new InvalidDataException("ReaderReady export failed its schema, custody, capability or digest checks.");
+    }
+
+    private static bool Matches(ImmutableArray<byte> bytes, string? digest) =>
+        !bytes.IsDefaultOrEmpty && digest is { Length: 64 } &&
+        string.Equals(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes.AsSpan())), digest, StringComparison.Ordinal);
+}
+
 /// <summary>Exclusive result of a version 1 NOP reader invocation.</summary>
 public sealed class NopStepReaderResultV1
 {
@@ -496,24 +551,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
             var boundary = context.Boundary;
             var effects = context.Projection;
             var result = BehavioralStateSnapshotTransitionInterpreter.EvaluateProcessOp(boundary, programCounter, accumulator);
-            if (result.Reads.Length != 3 || result.NextMemory.Length != image.Length)
-                throw new InvalidDataException("Incomplete ProcessOp retirement.");
-            ushort lowAddress = unchecked((ushort)(programCounter + 1));
-            ushort highAddress = unchecked((ushort)(programCounter + 2));
-            if (result.NextPc != unchecked((ushort)(programCounter + 3)) || result.Cycles != 13 ||
-                result.Reads[0] != (programCounter, image[programCounter]) || image[programCounter] != 0x32 ||
-                result.Reads[1] != (lowAddress, image[lowAddress]) ||
-                result.Reads[2] != (highAddress, image[highAddress]))
-                throw new InvalidDataException("ProcessOp retirement has an unexpected PC, cycle count, or read trace.");
-            ushort target = (ushort)(result.Reads[1].Value | (result.Reads[2].Value << 8));
-            if (result.Write != (target, accumulator))
-                throw new InvalidDataException("ProcessOp retirement has an unexpected write.");
-            for (int i = 0; i < image.Length; i++)
-            {
-                if ((i & 4095) == 0) token.ThrowIfCancellationRequested();
-                if (result.NextMemory[i] != (i == target ? accumulator : image[i]))
-                    throw new InvalidDataException("ProcessOp retirement has an unexpected memory image.");
-            }
+            var checkedRetirement = new StepRetirement(result.NextPc, result.Cycles, result.NextMemory, result.Reads, result.Write, effects);
+            if (ValidateStaRetirement(checkedRetirement, programCounter, accumulator, image, token) is { } reason)
+                throw new InvalidDataException(reason);
             string[] operations = ["step.fetch-opcode", "sta.read-low", "sta.read-high", "sta.write-accumulator"];
             if (effects.Effects.IsDefault || effects.Effects.Length != operations.Length)
                 throw new InvalidDataException("ProcessOp retirement has incomplete memory effects.");
@@ -526,7 +566,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     throw new InvalidDataException("ProcessOp retirement has unexpected memory effect ordering or versions.");
             }
             token.ThrowIfCancellationRequested();
-            retirement = new(result.NextPc, result.Cycles, result.NextMemory, result.Reads, result.Write, effects);
+            retirement = checkedRetirement;
             refusal = null;
             return true;
         }
@@ -536,5 +576,29 @@ public sealed partial class BoundedRoslynHardwareFrontend
             refusal = "FG-03 Step: " + error.Message;
             return false;
         }
+    }
+
+    private static string? ValidateStaRetirement(StepRetirement result, ushort programCounter,
+        byte accumulator, ReadOnlySpan<byte> image, CancellationToken token)
+    {
+        if (result.Reads.IsDefault || result.Reads.Length != 3 || result.NextMemory.IsDefault || result.NextMemory.Length != image.Length)
+            return "Incomplete ProcessOp retirement.";
+        ushort lowAddress = unchecked((ushort)(programCounter + 1));
+        ushort highAddress = unchecked((ushort)(programCounter + 2));
+        if (result.NextPc != unchecked((ushort)(programCounter + 3)) || result.Cycles != 13 ||
+            result.Reads[0] != (programCounter, image[programCounter]) || image[programCounter] != 0x32 ||
+            result.Reads[1] != (lowAddress, image[lowAddress]) ||
+            result.Reads[2] != (highAddress, image[highAddress]))
+            return "ProcessOp retirement has an unexpected PC, cycle count, or read trace.";
+        ushort target = (ushort)(result.Reads[1].Value | (result.Reads[2].Value << 8));
+        if (result.Write != (target, accumulator))
+            return "ProcessOp retirement has an unexpected write.";
+        for (int i = 0; i < image.Length; i++)
+        {
+            if ((i & 4095) == 0) token.ThrowIfCancellationRequested();
+            if (result.NextMemory[i] != (i == target ? accumulator : image[i]))
+                return "ProcessOp retirement has an unexpected memory image.";
+        }
+        return null;
     }
 }

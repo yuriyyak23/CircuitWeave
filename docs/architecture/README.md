@@ -1,4 +1,4 @@
-# CircuitWeave architecture
+> **ARCHITECTURE STATUS (2026-12-30).** Dated audits, binding matrices and proof records in this directory are historical/reference documents. Current authority is [CWFunctionalGapPlan](../roadmap/CWFunctionalGapPlan/README.md), [RepairPlan](../roadmap/RepairPlan/CURRENT.md), [QualificationTrustPlan](../roadmap/QualificationTrustPlan/README.md) and the handoffs. Do not transfer old hashes or `Integrated` claims to the current revisions without same-attempt evidence.`n`n# CircuitWeave architecture
 
 **Authority:** reviewed Golden is reference oracle; attributes express intent; manifest binds exact source to contract; lock pins resolved inputs; HWIR defines hardware semantics; independent verification owns acceptance. HardwareBridge and Studio are not hardware authority.
 

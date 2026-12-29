@@ -1,4 +1,4 @@
-# CircuitWeave 4.0 · функциональный RepairPlan
+> **CURRENT BASELINE (2026-12-30).** Active status is governed by [CURRENT.md](CURRENT.md), the Core/HB and Studio handoffs, and [RepairPlanErrorsTask](../RepairPlanErrorsTask/README.md). Core `917faf5e3c1f62ad3e3ad536e1898cc04d2197a2`, Studio Integration `0376e142a9f7635104bd4014ded0eb942082192e`, HB `c603dabee94d6968bdd13f5d2a788d882c6e8bcf`. Historical claims below apply only to their recorded attempt and pins. Current CW-S2 Host custody/export, runtime, `WriterReady`, `Integrated` and qualification remain unconfirmed; WinUI is excluded.`n`n# CircuitWeave 4.0 · функциональный RepairPlan
 
 Начинай с [открытых направлений](CURRENT.md), [реестра ошибок и блокеров](../RepairPlanErrorsTask/README.md) и [единого промпта](../Prompts/RepairPlan-Core-Studio-HWBridge.md). Разделы 01–09 содержат критерии и историю отдельных задач. Handoff используются как журналы доказательств. Ищи в них свежие записи по нужному ID и сверяй применимость к текущей конфигурации.
 

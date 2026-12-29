@@ -1,4 +1,4 @@
-# Whitebook v0.2 — CircuitWeave architecture adaptation
+> **CURRENT STATUS (2026-12-30).** Whitebook chapters describe architecture and intended contracts. Current implementation status is governed by CWFunctionalGapPlan, RepairPlan and QualificationTrustPlan. Core `917faf5e`, Studio Integration `0376e142`, HB `c603dabe`. Historical hashes and chapter claims require current handoff verification.`n`n# Whitebook v0.2 — CircuitWeave architecture adaptation
 
 Current code/qualification status is maintained in [STATUS](../current/STATUS.md); the adaptation does not supersede approved wire contracts or independent evidence rules. Proposed ADRs are not approved by being listed.
 

@@ -14,7 +14,8 @@ internal static class Fg05_06SemCurrentChecks
     public static Task Run(bool stopAfterProcessOp = false, bool stopAfterPreparedStage = false,
         bool stopAfterWrapSelfOverwrite = false, bool stopAfterSnapshotCapability = false,
         bool stopAfterSourceIdCollision = false, bool stopAfterSchedulerDiagnostic = false,
-        bool stopAfterAdmissionPinNulls = false, bool stopAfterOracleBridge = false)
+        bool stopAfterAdmissionPinNulls = false, bool stopAfterOracleBridge = false,
+        bool stopAfterScheduleGuardMutations = false)
     {
         Fg01ProcessEdgeChecks.Run();
         Fg02BoundaryMutationChecks.Run();
@@ -539,6 +540,62 @@ internal static class Fg05_06SemCurrentChecks
                 "prepared stage refused before serial scheduling: " + admission.RefusalCode + " " + admission.RefusalReason);
             return frontend.EvaluateStepScheduleCandidate(stage!, id, pc, accumulator, Sha(snapshot),
                 memoryProfile, 3, 0, "8080-step", 1000, 50, addressProfile, pcProfile, units, default);
+        }
+
+        if (stopAfterScheduleGuardMutations)
+        {
+            byte[] validImage = image.ToArray();
+            var admission = frontend.AdmitStepStage(Guid.NewGuid(), step, process, sta, 0x0100, 0x5a,
+                validImage, out BoundedRoslynHardwareFrontend.AdmittedStepStage? validStage);
+            Require(admission.Accepted && validStage is not null, "valid prepared stage was refused");
+            Guid attempt = validStage!.AttemptId;
+            string imageSha = Sha(validImage);
+            void SetStage(string name, object value) => typeof(BoundedRoslynHardwareFrontend.AdmittedStepStage)
+                .GetField(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                .SetValue(validStage, value);
+            void ExpectRefusal(string label, Action mutate)
+            {
+                SetStage("<Retirement>k__BackingField", validStage.Retirement);
+                SetStage("<Projection>k__BackingField", validStage.Projection);
+                mutate();
+                bool refused = false;
+                try
+                {
+                    _ = frontend.EvaluateStepScheduleCandidate(validStage, attempt, 0x0100, 0x5a, imageSha,
+                        memoryProfile, 3, 0, "8080-step", 1000, 50, addressProfile, pcProfile, units, default);
+                }
+                catch (InvalidDataException) { refused = true; }
+                Require(refused, label + " mutation was accepted");
+            }
+            ExpectRefusal("wrong first read address", () =>
+            {
+                var reads = validStage.Retirement.Reads.ToArray(); reads[0] = ((ushort)0x0101, reads[0].Value);
+                SetStage("<Retirement>k__BackingField", validStage.Retirement with { Reads = reads.ToImmutableArray() });
+            });
+            ExpectRefusal("wrong second read address", () =>
+            {
+                var reads = validStage.Retirement.Reads.ToArray(); reads[1] = ((ushort)0x0103, reads[1].Value);
+                SetStage("<Retirement>k__BackingField", validStage.Retirement with { Reads = reads.ToImmutableArray() });
+            });
+            ExpectRefusal("wrong third read address", () =>
+            {
+                var reads = validStage.Retirement.Reads.ToArray(); reads[2] = ((ushort)0x0104, reads[2].Value);
+                SetStage("<Retirement>k__BackingField", validStage.Retirement with { Reads = reads.ToImmutableArray() });
+            });
+            ExpectRefusal("wrong opcode", () =>
+            {
+                var reads = validStage.Retirement.Reads.ToArray(); reads[0] = (reads[0].Address, (byte)0x00);
+                SetStage("<Retirement>k__BackingField", validStage.Retirement with { Reads = reads.ToImmutableArray() });
+            });
+            ExpectRefusal("wrong accumulator write", () =>
+                SetStage("<Retirement>k__BackingField", validStage.Retirement with { Write = ((ushort)0x0000, (byte)0x00) }));
+            ExpectRefusal("wrong effect order", () =>
+            {
+                var effects = validStage.Projection.Effects.ToArray(); (effects[0], effects[1]) = (effects[1], effects[0]);
+                SetStage("<Projection>k__BackingField", validStage.Projection with { Effects = effects.ToImmutableArray() });
+            });
+            Console.WriteLine("FG05 scheduler guard mutation matrix PASS: valid stage plus six refusals; no schedule candidate asserted.");
+            return Task.CompletedTask;
         }
 
         Guid attemptId = Guid.NewGuid();

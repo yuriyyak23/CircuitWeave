@@ -78,6 +78,12 @@ if (args is ["--fg05-scheduler-diagnostic"])
     return;
 }
 
+if (args is ["--fg05-schedule-guard-mutations"])
+{
+    await Fg05_06SemCurrentChecks.Run(stopAfterScheduleGuardMutations: true);
+    return;
+}
+
 if (args is ["--fg01-public-multiroot-refusal"])
 {
     Fg01MultiRootRefusalChecks.Run();

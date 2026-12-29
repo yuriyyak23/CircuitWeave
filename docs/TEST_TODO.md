@@ -47,6 +47,14 @@ Last cleanup: 2026-12-29. Historical queue and superseded entries are archived u
 6. `ImmediateReadSourceEvidence` multi-declaration `BackingMismatch` remains NotRun because no identity-preserving Roslyn field-symbol seam is available.
 
 Do not mark an open item complete from synthetic or source-only evidence.
+
+## FG05 scheduler guard mutation matrix · `fg05-schedule-guard-mutations-current` · Pass
+
+At repository HEAD `917faf5e3c1f62ad3e3ad536e1898cc04d2197a2`, with production `PinnedStepSchedule.cs` SHA `9EB7EC0BC8F7773C61296FD475BF6605E68EA9F48E0B967408306002E7601E08`, the focused CWINT06 project built Release with `--no-restore` and zero warnings/errors. Runner command `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --fg05-schedule-guard-mutations` exited 0. Test-only hashes were `Program.cs` `4CB61CBBEA674B33A4544AAA4EBBC1189D2F23481D7404F71D85E5B84201B6CD`, `Fg05_06SemCurrentChecks.cs` `58743CFCA20DEA9A09DCEBE2A8BF34618BDDA70F8404118CDB034D1DFF012C34`, DLL `AAF8F798B2251FE18CE729F8C4228952C0ED9BE5120E7C89C32D63BB415D2CC2`. A valid admitted stage and six fail-closed mutations passed for first, second and third read address, opcode, accumulator write and effect order. This exercises the internal scheduler guard only. It does not provide Pair, approved resource rows, runtime BIR, Host custody, RTL or Integrated evidence.
+
+## Synthetic Studio Integration ReaderReady boundary pool
+
+Focused project restore succeeded, but the production Contracts build failed before the runner at `NopReaderReadyExportBoundaryV1.cs:36` with CS1503 because `JsonDocument.Parse(bytes.Span)` does not match the available API. No production or WinUI edits were made. Valid, context, source/canonical pin, malformed JSON and capability checks remain Synthetic/NotRun. Runtime and Integrated are not claimed.
 ## Latest baseline rerun
 
 At source-linked Core revision `a1f17d62c2f26227b9a79a20341f02dbf953eef2`, CWINT06 Release --no-restore build passed with 0 warnings and 0 errors. --fg05-06-sem-current exited 0. DLL SHA DFA7F2EDA24A06F2122127D446BFA6170758C3CC473A24F25FDD846A9D83A265. Local SEM1/SEM2 candidate behavior passed. Independent approval, runtime BIR, Host custody and qualification remain NotRun.
@@ -72,3 +80,29 @@ FG-03 ReaderReady facade review g03-reader-ready-facade-review-current — NotR
 #### FG-03/04 ReaderReady facade re-audit · `fg03-readerready-facade-reaudit-current` · NotRun
 
 Only `PinnedStep.cs` creates `NopReaderReadyFacadeV1`. No Core, Frontend or CLI caller supplies approved OwnerId, CustodyId, one Compilation and the same AttemptId. Future verification requires that caller and preserves typed refusals and the fetch-only capability flags. Runtime, retirement and Host custody remain NotRun.
+
+## Current HEAD targeted refresh
+
+Repository HEAD `ef42f6d81635301e411a8a00da7bec7e38c02070`. `PinnedStep.cs` SHA `D588CC7A5232B8675F4EC717B286ACE4DA310B0B2050DAA002690948C7395BD7`; `HardwareIrStructuralPreflight.cs` SHA `855D3A145EB56745508F9C0418750845B2696129A541CC9B32AE6CF26E106F56`. CWINT06 Release no-restore build passed with 1119 warnings/0 errors. HWIR Smoke Release no-restore build passed with 38 warnings/0 errors and runner exited 0, DLL `F081B9A8F96721741B9D577B4BFCE84D7EDF68F05A7DA1A4CC21987BBFA66B57`. Current `--fg-nop-reader-input-guards` runner exited 0 on DLL `E7F37933F06254DA38E4FB8FD01D3475F231EB35124F153BAF2E6EB83BC3E49`. NOP vectors and HWIR refusal/structural smoke passed. Semantic admission, runtime, Host custody, RTL and qualification remain NotRun.
+
+
+FG-03 ReaderReady export codec review · Core HEAD f42f6d81635301e411a8a00da7bec7e38c02070 · SourceReviewed / BuildConfirmed / Runtime NotRun. NopReaderReadyExportV1 and NopReaderReadyExportCodecV1 use schema cw.nop-reader-ready/v1, carry AttemptId, OwnerId, CustodyId, source pins with bytes/SHA, canonical bytes/SHA, refusal metadata and false STA/HWIR flags. Compilation is excluded. Codec validates schema, custody, AttemptId, digests and canonical reserialization. PinnedStep SHA 7DD95FAE4F04898095F1D91B9D4F237D08B8BC03C9D8D424EAAED8E184738BB4. Release no-restore build passed with 0 errors and 3163 warnings. Next pool is an HB adapter consuming export bytes with owner-held source snapshot and the same AttemptId.
+
+## Synthetic CW-S2 rerun confirmation
+Focused test-only build NopReaderReadyExportReaderV1.Smoke.csproj -c Release --no-restore passed with 0 warnings/errors. Runner exited 0 with positive normalized ReaderReady validation, CUSTODY mismatch, missing/extra SOURCE pin and CAPABILITY refusal checks. Program SHA 9BB9F44BC992D7538D97E7E4FD5CF5C100524693004F135C2B7FB6DC23781B11; DLL SHA 53449023488B5789ABBB5C654AB014E54BFE5B3D1300E8B1A92A686F6BD9CE57. Synthetic/NotRun only, no runtime/Integrated/WinUI claim.
+Synthetic Studio Integration ReaderReady boundary rerun: Core-workspace test project restore/build --no-restore passed with 0 errors. Runner passed valid CandidateOnly/CapabilityAvailable=false, context mismatch, source pin mismatch, canonical pin mismatch, malformed JSON and capability refusal. Program SHA ABBF8A5AECBCA9F1E0D2032C952CEFA35C85617EAC256577C1BE92893CB4F9EA; DLL DEAEFC6268881A426458240F8023634436334A9D09CD5922950EED08BD8575FF. Synthetic normalized payload recomputed canonical SHA because raw HB fixture digest convention does not match Studio boundary. No runtime/Integrated/WinUI claim.
+Synthetic Studio boundary canonical audit rerun passed. Build --no-restore and runner exit 0. Valid HB-derived canonical digest, modified canonical bytes, modified source pin, uppercase digest handling, malformed JSON, context mismatch and capability refusal were exercised through ReadNopReaderReadyCandidate. Program CBFEF2759BB7E84F47B9CFF3EB0044A150336D78A03A0513FBBEE5205C05C8DD; DLL C90443B1B8B47B9A56F1D163850C5561056198B0286FF669F360294A419E53C7. CandidateOnly=true and CapabilityAvailable=false preserved. Synthetic/NotRun only.
+PinnedStepSchedule focused pool: no standalone mutation runner exists. Existing `--fg05-06-sem-current` was run on current source. Build --no-restore passed with 2259 warnings/0 errors, runner exited 0, local SEM1/SEM2 checks passed. `PinnedStepSchedule.cs` SHA `9EB7EC0BC8F7773C61296FD475BF6605E68EA9F48E0B967408306002E7601E08`; DLL `D9D081FBDD9614B8BE5E500FB89EABC456472101CD4D793A4BF06A175F86F8FC`. Existing runner covers valid STA retirement/effect order, but requested wrong address/opcode/accumulator/effect-order mutation matrix remains NotRun. No runtime/Integrated claim.
+
+
+## CW Functional GAP acceptance
+
+### CWFG-C1 · FG-01/03/04 и Ф00 · Synthetic/NotRun
+
+Редактор Codex Turn 2. Запрос владельцу проверок. Ревизии и входные SHA-256 см. [Core/HB, CWFG-C1](roadmap/RepairPlan/handoff-core-hb.md#cwfg-c1--fg-010304-и-ф00--turn-2). Этот цикл не создавал и не запускал тесты.
+
+- Core Identity. Различить одноимённые поля базового и производного типов, повтор одного поля и двух разных владельцев. Сохранить отказ для неподдержанного Pair.
+- Core Semantic. Для AdmitSemanticBir передать самосогласованные байты и SHA чужого Step при исходной Compilation. Ожидать FG04-ADMISSION-STEP-SOURCE. Сравнить подготовленный и явный входы STA, проверить чтения opcode/10h/20h, запись 5Ah в 2010h, PC 0103h, 13 T-states. Проверить перенос PC через FFFFh, запись поверх операнда, лишнее изменение памяти и отказ FG04-ADMISSION-RETIREMENT до публикации stage.
+- HB. Повторно использовать буферы после Validate, проверить сохранность снимка. Отклонить неверный SHA снимка, повторный или нестроковый attemptId. Для TryRead проверить отсутствие внешних pins, повторы SHA, пропуск или null capability, неполную пару refusal.
+- Studio. Отклонить пустые canonicalBytes, sourcePins и bytes отдельного pin даже с совпадающим SHA. Сохранить CandidateOnly без capability.
+- После согласования CWFG-C1-F00-WIRE проверить одни и те же bytes Core в обоих reader, имена полей и кодирование bytes. Реальный Host-вход и runtime проверять отдельно.

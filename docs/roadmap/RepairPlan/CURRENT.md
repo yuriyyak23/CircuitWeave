@@ -1,18 +1,31 @@
-# RepairPlan · открытые направления
+# RepairPlan · текущая очередь
 
-[Реестр ошибок и блокеров](../RepairPlanErrorsTask/README.md) содержит подробности. [Индекс](README.md) задаёт критерии приёмки. Сверяй статус конкретного ID с исходниками и свежими записями [Core/HB](handoff-core-hb.md) и [Studio](handoff-studio.md).
+Активный источник истины для функционального ремонта — этот файл, [Core/HB handoff](handoff-core-hb.md), [Studio handoff](handoff-studio.md) и [RepairPlanErrorsTask](../RepairPlanErrorsTask/README.md). Старый append-only текст сохранён в [архиве](archive/CURRENT-legacy-20261230.md); его claims считаются историческими.
 
-| Направление | Владелец и ближайший результат |
-|---|---|
-| X2 → R1/R2 → U3 | HB/Host, Core, Studio и Deployment. Получить утверждённые SDK DLL и независимый SHA, исходные attempt/lease, scalar approval, ExpectedContext и условия durable ACK. Затем сравнить fresh/resumed и проверить один CAS с восстановлением. |
-| H1–H3 | Studio Integration и HB Capture. Проверить bounds JSON до выделения памяти, согласовать packed v3 SourceLink/embedded и проверить потребление Roslyn при наличии Host inputs. |
-| A1–A3 | Core Orchestration, Host и Studio. Довести bounded journal codec. Для ST03 нужны root resolver, шесть pins и same-commit receipt. Для Source→RTL нужны authoritative hardwareBindings и независимый verdict. |
-| SEM1/SEM2 | Core Verification. Закрыть подтверждённые дефекты bounded serialization и cancellation. Для RAM нужны независимый graph с provenance, binding policy и oracle/stage gates. |
-| V1–V3 | Core CLI, Deployment и Physical. Исправить локальные дефекты reconciliation. Для recovery нужны authority, pointer inventory, FS/ACL и retention. Для promotion нужны отдельные semantic verdicts и physical evidence. |
-| P1/P2 и ST03/05/06/07 | Host, Studio и producers. Привязать refusal и immutable receipts к исходной попытке, согласовать callback outcome, transport и lifetime. |
-| ST09/10 и COST1/COST2 | Host/HB, Studio и Deployment. Согласовать packed admission и диагностический sink, затем измерить закреплённую baseline/follow-up cohort. |
-| AUD-N15–18 | Physical, Host, Studio, DRC/G5, Release и CPU owner. Согласовать ST07 raw length/SHA, chunks, budgets и receipt. Получить routed evidence и независимые verdicts. |
+## Актуальный baseline
 
-Обычный Local, CandidateOnly, независимая верификация, publication и PQ подтверждаются отдельно. Исторический результат применим к зафиксированному контракту и набору pins.
+- Core `917faf5e3c1f62ad3e3ad536e1898cc04d2197a2`: semantic reader, BIR/export и typed refusals.
+- Studio Integration `0376e142a9f7635104bd4014ded0eb942082192e`: consumer boundary `CandidateOnly`.
+- HybridCPU/HB `c603dabee94d6968bdd13f5d2a788d882c6e8bcf`: raw reader/refusal path; полного Host custody bundle нет.
+- `CircuitWeave.Studio.WinUI` исключён из чтения, правок, сборки и запуска.
 
-F41 traceability audit: текущую cross-project границу читать по этой очереди, нижнему срезу `RepairPlanErrorsTask/README.md` и последним записям Core/HB и Studio handoff по ID. P2 ordinary Local `WriterReady`/`Integrated` в `02-policy.md` — исторический attempt-scoped report; последняя сверка не подтверждает его для текущих ревизий. Архивный `INDEX.md` и исходные ID→artifact pins в checkout отсутствуют; не восстанавливать mapping до передачи и проверки точного архива Core RepairPlan owner-ом.
+## Открытые направления и ближайший проверяемый результат
+
+| Пул | Владелец | Ближайший результат |
+|---|---|---|
+| F00/FW · Host custody | HB/Host + Deployment | same-AttemptId bundle с OwnerId, CustodyId, LeaseId, DeadlineUtc, source/canonical artifacts и pins; до этого `Blocked` |
+| P2 · Studio admission | Studio + Core/HB | live ExpectedContext, approved bridge DLL/SHA и durable ACK; reader остаётся CandidateOnly |
+| R1/R2/U3 · retention/recovery | HB/Core/Studio | fresh/resumed comparison и CAS/ACK evidence одной попытки |
+| SEM1/SEM2 · semantic replay | Core | bounded CFG/alias/effects и production replay одной версии BIR |
+| A1–A3 · architecture/Source→RTL | Core/HB | authoritative hardwareBindings, exact HWIR profile и независимый verdict |
+| V1–V3 · variants/replay | Core/Deployment | pinned archive/replay и отдельный semantic verdict |
+| ST09/10, COST1/2 | HB/Studio/Deployment | diagnostic sink и paired pinned cohort после admission |
+| PQ-01…20 | Qualification owner | независимые expected pins, observer, receipts и verdict; не смешивать с Standard/ExtendedLocal |
+
+## Правила статусов
+
+`ReaderReady` предшествует `WriterReady`, а `Integrated` требует проверенного комплекта ревизий, конфигурации и границ проверки. `BuildConfirmed` означает только фактически подтверждённую сборку. При отсутствии обязательного входа сохраняются `Blocked`, `EvidenceUnavailable` или `NotRun`; production admission нельзя ослаблять ради снятия блокера. Обычный Local, CandidateOnly, runtime и PQ — отдельные scopes.
+
+## История
+
+Подробные старые очереди и отчёты оставлены в `archive/` и в тематических разделах RepairPlan. Перед переносом historical pins в текущую запись сверяй их с исходниками и handoff.

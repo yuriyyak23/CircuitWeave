@@ -76,9 +76,12 @@ public sealed record BehavioralScheduleFunctionalUnitCatalog(
             if (!operationIds.Add(operation.OperationId))
                 return BehavioralScheduleCatalogBindingResult.Reject($"FU binding has duplicate operation ID '{operation.OperationId}'.");
             BehavioralScheduleFunctionalUnitSpec[] matches = Units.Where(unit => unit.Matches(operation)).ToArray();
-            if (matches.Length != 1)
+            if (matches.Length == 0)
                 return BehavioralScheduleCatalogBindingResult.Reject(
-                    $"FU catalog has no unique binding for '{operation.Signature}' ({operation.OperationId}).");
+                    $"FU catalog has no binding for '{operation.Signature}' ({operation.OperationId}).");
+            if (matches.Length > 1)
+                return BehavioralScheduleCatalogBindingResult.Reject(
+                    $"FU catalog has ambiguous bindings for '{operation.Signature}' ({operation.OperationId}).");
 
             BehavioralScheduleFunctionalUnitSpec unit = matches[0];
             if (unit.ResultLatencyCycles is null or < 0 || unit.CombinationalDelayPicoseconds is null or < 0 ||

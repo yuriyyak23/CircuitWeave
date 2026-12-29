@@ -120,6 +120,9 @@ internal static class CoreObjectIdentityAnalyzer
         value is IInstanceReferenceOperation { ReferenceKind: InstanceReferenceKind.ContainingTypeInstance } &&
         SymbolEqualityComparer.Default.Equals(value.Type, caller.ContainingType);
 
+    private static string StoragePath(IFieldSymbol field) =>
+        $"{field.ContainingType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}::{field.MetadataName}";
+
     private static bool SameMemory(IMethodSymbol caller, IInvocationOperation call) =>
         caller.Parameters.Length > 0 && caller.Parameters[0] is { RefKind: RefKind.None, Type.TypeKind: TypeKind.Class } memory &&
         call.Arguments.Length > 0 && call.Arguments[0] is
@@ -139,8 +142,8 @@ internal static class CoreObjectIdentityAnalyzer
 
         var memories = facts.Objects.Where(item => item.Kind == CoreObjectKind.Memory).ToArray();
         var receivers = facts.Objects.Where(item => item.Kind == CoreObjectKind.Registers).ToArray();
-        var accumulators = facts.Storage.Where(item => item.FieldPath == accumulator.Field.Name).ToArray();
-        var counters = facts.Storage.Where(item => item.FieldPath == pc.Field.Name).ToArray();
+        var accumulators = facts.Storage.Where(item => item.FieldPath == StoragePath(accumulator.Field)).ToArray();
+        var counters = facts.Storage.Where(item => item.FieldPath == StoragePath(pc.Field)).ToArray();
         if (memories.Length != 1 || receivers.Length != 1 || accumulators.Length != 1 || counters.Length != 1)
             throw new InvalidDataException($"CWID026 at {pc.Syntax.Span}: unresolved single-root identity join.");
         var memory = memories[0];
@@ -369,7 +372,7 @@ internal static class CoreObjectIdentityAnalyzer
                 Refuse("CWID021", "A storage reference has no finite receiver identity.", field);
                 return;
             }
-            AddStorage(owner, field.Field, field.Field.Name, field);
+            AddStorage(owner, field.Field, StoragePath(field.Field), field);
         }
 
     }

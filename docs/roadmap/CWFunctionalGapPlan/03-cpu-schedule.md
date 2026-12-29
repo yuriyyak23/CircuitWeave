@@ -1,8 +1,6 @@
 # P0 · Scheduling с FU и памятью
 
-**Пакет:** FG-05 / GAP-05 и FG-06 / GAP-06. **Статус:** Proposed; implementation runtime and qualification NotRun.  
-**Источник:** `docs/roadmap/CW_FunctionalGAP.md`, audit Core `64eca38a541f6b1f2e9ea0c30eacc3da583309a4`; проверенная ревизия Core HEAD на 2026-12-27. GAP IDs относятся к функциональному аудиту, а не к похожим RepairPlan ID.
-
+**Текущий статус:** FG-05/06 имеют fail-closed scheduler guards для STA effects, PC/PC+1/PC+2, opcode `0x32`, accumulator write, effect order и resource rows включая `step.next-pc`. Focused CWINT06 mutation matrix проходит; positive serial candidate, accepted effectful stage, runtime и qualification остаются `NotRun`. Pair и production admission ведутся отдельно.
 ## FG-05 · GAP-05 — multi-opcode FU и resource sharing
 
 | Поле | План |
@@ -470,3 +468,15 @@ FG-03 Step pipeline review · SourceReviewed / BuildNotRun. Core HEAD `a38c60859
 Core HEAD `ef42f6d81635301e411a8a00da7bec7e38c02070`. Preflight SHA `855D3A145EB56745508F9C0418750845B2696129A541CC9B32AE6CF26E106F56` now converts `InvalidDataException` and `ArgumentException` from banked profile checks into HWI0111. Cancellation remains propagated. HWI0110 still blocks every v0.2 strict result, and v0.1 code is outside this branch. This is source evidence only because the hardening change has no dedicated build or runtime evidence. Next pool is owner review of strict semantic profile and accepted-design digest binding, followed by reader acceptance vectors.
 
 FG-03 Turn 2 review · SourceReviewed / BuildNotRun. Core HEAD `ef42f6d81635301e411a8a00da7bec7e38c02070`, PinnedStep SHA-256 `018A6819ED2C94711548FE5E1DF2AA9F2E82F434B24F466DAACB83D616BDE0AC`. `TryCreateNopReaderReadyFacadeV1` is an additive facade over an already admitted fetch-only result. It checks AttemptId, compilation, owner/custody strings, canonical/source bytes, source pin hashes and canonical byte equality. The facade explicitly carries `CanScheduleSta=false` and `CanMaterializeHwir=false`, so it cannot produce STA retirement or HWIR materialization. No production caller was found. Evidence is source-level only. Build, runtime and qualification remain NotRun. Next: owner of the Core reader consumer must supply one caller and execution AttemptId.
+
+FG-05 scheduler retirement guard · SourceReviewed / Proposed / Blocked
+
+At Core HEAD `917faf5e3c1f62ad3e3ad536e1898cc04d2197a2`, the admitted stage scheduler rejects a write whose value differs from the stage accumulator and rejects any effect sequence other than `step.fetch-opcode`, `sta.read-low`, `sta.read-high`, `sta.write-accumulator`. Existing AttemptId, PC, image, 13-cycle, three-read and canonical digest checks remain. No positive candidate or runtime result is established. The next input is an effectful admitted stage with same-attempt identity and approved resource rows.
+
+FG-05 scheduler guard follow-up · SourceReviewed / Proposed / Blocked
+
+At Core HEAD `917faf5e3c1f62ad3e3ad536e1898cc04d2197a2`, `PinnedStepSchedule.cs` additionally rejects admitted stages whose three read addresses are not `PC`, `PC+1`, `PC+2`, whose opcode read is not `0x32`, whose accumulator write value differs from the stage accumulator, or whose effect IDs are not the exact four-operation order. Existing AttemptId, image SHA, 13-cycle, canonical-boundary, memory-size and retirement checks remain. `git diff --check` passes for the scheduler source and this phase document. This is source evidence only. Positive scheduling, runtime and target acceptance remain NotRun. Next input is an accepted effectful stage with the same AttemptId and approved resource/capacity rows.
+
+FG-05 resource-row hardening review · SourceReviewed / Proposed / Blocked
+
+At Core HEAD `917faf5e3c1f62ad3e3ad536e1898cc04d2197a2`, scheduler construction now requires non-empty `RequiredResourceId` values for both address and `step.next-pc`, exactly one matching `ScheduleResourceCapacity` row per operation, positive capacity, and issue interval `1..32`. No rows are synthesized. Source SHA is `F7DF7D9212133960024ADE409277D1F33E7C2F922E4DD4404BA603B1D2C65615`; `git diff --check` passes. Positive serial candidate, runtime and Integrated remain NotRun. Next input is an accepted effectful stage with the same AttemptId and an approved `step.next-pc` capacity row.

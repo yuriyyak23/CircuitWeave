@@ -1,9 +1,8 @@
 # Фаза 00 · фактические входы, контракт и Studio
 
-Статус планирования `Proposed`. Код не менялся, сборки и runtime не выполнялись. Фактические входы на начало плана: Core `64eca38a541f6b1f2e9ea0c30eacc3da583309a4`, Studio `76ffca4459ac417b072cc06288601538a0dad062`, HybridCPU Compilers/HWBridge `9b71dd854d34f220998249558c5d5509a8cdf93c`. В исходных репозиториях сохранены незакоммиченные правки. Core `CSharpHlsCompileService.Reopen.cs`, Studio `StudioPackedTransitionCandidateV1Reader.cs` и HB `CoreHlsSdkProjectCaptureAdapterV1.cs` требуют повторной сверки перед реализацией. WinUI вне границ проекта.
+**Текущий статус:** Core имеет versioned export `cw.nop-reader-ready/v1`; HB имеет raw-byte reader и typed refusal; Studio Integration имеет CandidateOnly import boundary и read-only caller. F00 остаётся `Proposed/Blocked`: реальный Host custody bundle и approved external authority отсутствуют. LocalHost/CandidateOnly пакеты не являются production evidence. WinUI исключён.
 
-Фаза 00 подготавливает минимальный маршрут Standard/ExtendedLocal запуска и его диагностик. Она может завершиться на существующих producer-артефактах и явных capability/refusal. Новые FG-01…16 не включаются в контракт как доступные возможности. После появления producer каждой семантической возможности читатель принимается отдельно, затем producer активируется по версионированному контракту. Так устраняется цикл «Studio ждёт Core, Core ждёт Studio».
-
+Фаза 00 описывает reader-first переходы. Writer не активируется до ReaderReady и owner/version approval. Capture, authority, lease и digest pins проверяются по конкретному AttemptId; отсутствие capability даёт typed refusal.
 ## Условия входа и выхода
 
 Вход: сверены три HEAD, локальные изменения, применимые `AGENTS.md`, архитектурные документы, RepairPlan `CURRENT.md`/`README.md`, оба handoff-журнала, QualificationTrustPlan и ADR-0031. Критерии относятся к конкретной версии и attempt. Новые схемы payload и authority в этой фазе не утверждаются.
@@ -14,7 +13,7 @@
 
 ### FG-HB · capture фактической попытки
 
-- Источник и ревизия: аудит §10 S01 и §§2–4, 9; Core `64eca38a`, HB `9b71dd8`, свежие H1–H3 в Core/HB handoff (27.12.2026), очередь RepairPlan H1–H3.
+- Источник и ревизия: аудит §10 S01 и §§2–4, 9; historical baseline Core `64eca38a`/HB `9b71dd8`; current evidence is Core `917faf5e`, HB `c603dab`, свежие H1–H3 в Core/HB handoff (27.12.2026), очередь RepairPlan H1–H3.
 - Владелец: HybridCPU Compilers, `Compilers/HybridCPU_Compiler/HardwareBridge`; Core владеет семантикой C# и экспортным контрактом. Приёмщик capture — Core/Host consumer, Studio Integration потребляет только принятый пакет.
 - Приоритет: P0 для достоверной диагностики CPU; инфраструктура входов сама по себе не расширяет C# lowering.
 - Текущее состояние: H1/H2/H3 имеют свежие аудиты с `Blocked/NotRun` на полноту или утверждённые внешние входы; локальная HB сборка в handoff отмечена `BuildConfirmed` только для default graph. Совпадающее имя F02/H1 RepairPlan не является аудиторским GAP-02.
@@ -24,7 +23,7 @@
 - Диагностика: причина refusal с attempt, отсутствующим полем/scope, версией и владельцем недостающего входа. Недостаток данных нельзя превращать в подтверждение исходного контекста.
 - Приёмка: соответствующие existing readers проверяют границы до аллокаций, wire version, exact bytes/length/SHA и same-attempt fields там, где они определены; missing/mismatch/stale tuple отказывает. Любой новый transport сначала получает Draft owner spec, затем reader review и только после этого producer activation. Тестовые сценарии внесены в `docs/TEST_TODO.md` как `NotRun`.
 - Evidence: [RepairPlan CURRENT](../RepairPlan/CURRENT.md), H1–H3 в [Core/HB handoff](../RepairPlan/handoff-core-hb.md), [Studio handoff](../RepairPlan/handoff-studio.md), [HB Capture handoff](../../current/HB_CAPTURE_HANDOFF.md), [capture adapter](<C:/Users/Yuriy/Desktop/HybridCPU Compilers/Compilers/HybridCPU_Compiler/HardwareBridge/SourceSnapshot/CoreHlsSdkProjectCaptureAdapterV1.cs>).
-- Статус: `Blocked/NotRun` для H1–H3 complete capture. Блокеры: Deployment — approved binary/inventory tuple; Host — same-attempt authority и live lease; Core — reader согласованного transport. Ближайший результат 00-base — существующий локальный путь и consumer/refusal inventory по исходникам; он не требует живого cross-project runtime и не переводит H1–H3 в Integrated.
+- Статус: `Blocked/NotRun` для H1–H3 complete capture. Блокеры: Deployment — approved binary/inventory tuple; Host — same-attempt authority и live lease; Host — same-attempt custody и approved authority. Ближайший результат 00-base — существующий локальный путь и consumer/refusal inventory по исходникам; он не требует живого cross-project runtime и не переводит H1–H3 в Integrated.
 
 <a id="contracts"></a>
 ## Реестр межрепозиторных переходов
@@ -163,6 +162,18 @@ StrictIndependent — отдельная ось Qualification. Кандидат 
 
 Порядок handoff для будущих writers: (1) Core публикует versioned DTO и отказ на неизвестную capability; (2) Studio Integration reader подтверждает identity, limits и refusal; (3) HB producer и Core exporter активируются под эту версию с same-attempt context; (4) UIv2 после read-side интеграции включает соответствующие controls/visualization. Смена producer schema требует нового reader acceptance, не implicit reuse.
 
+## Сверка cw.nop-reader-ready/v1 · Turn 2
+
+**Ревизии и редактор.** Проверка исходников выполнена при Core HEAD 917faf5e3c1f62ad3e3ad536e1898cc04d2197a2, HybridCPU Compilers HEAD 263d395c3fdb44eeff78cc4d0113f7331197fa54 и Studio HEAD ff83945b6e04d2b06ef5e2c5cefded4e07851c3e. Редактор записи — Turn 2 (/root/oracle). HB worktree содержит локальные правки в HostAuthorityTransportV1.cs и NopReaderReadyExportReaderV1.cs; Core worktree содержит локальную правку PinnedStep.cs; Studio worktree содержит локальную правку NopReaderReadyExportBoundaryV1.cs. SHA-256 текущих файлов: HB transport 194A29579CE055F7CCAD67F9A0FEB032C1034BF83FB7C688A063EA05B350AEE6, HB reader 3C14BEA5688AC1D005050F5F98F33332C25533490DF47C0CF10F591A82EBE90F, Core codec/DTO 432AFE5C68826DA54BCFF669430694B1B33D44D321EFF5D336919858F128F422, Studio boundary C73BE25F0947ECF5FB2102D1BF751404B7D24EA2ABC678FE952DC3FD1C55A9A1.
+
+**Несовпадение wire блокирует общий reader.** Core NopReaderReadyExportCodecV1 использует JsonSerializer.SerializeToUtf8Bytes(value) без camelCase options или явных JsonPropertyName. Поэтому текущая сериализация имён полей остаётся PascalCase. HB NopReaderReadyExportReaderV1 требует camelCase и case-sensitive deserialization; Studio boundary обращается к camelCase именам через JsonDocument. Текущие потребители не читают Core bytes. Имена отказа тоже различаются: Core и Studio используют refusalReason, HB wire-модель ждёт refusalDetail. Core является владельцем экспортного wire; reader-first статус и общий round-trip не подтверждены.
+
+**Разная проверка source pins.** HB reader требует оба capability flags явно равными false, отклоняет повторные JSON properties, требует независимо ожидаемое множество SHA, сверяет точное количество и отклоняет повторяющиеся digest. В parsed result HB оставляет лишь SHA values, игнорируя path и bytes после их наличия в wire. Studio проверяет path, bytes и SHA каждого переданного pin и требует непустой список, но expectation содержит только AttemptId/OwnerId/CustodyId. Поэтому Studio пока проверяет payload pins, но не сравнивает их с независимо удерживаемым ожидаемым набором. Core codec проверяет digest предоставленных source bytes и canonical serialization, но не задаёт matching policy для consumer-owned pins.
+
+**Текущая граница HB authority transport.** HostAuthorityTransportV1 копирует Canonical BIR и approved export buffers до дальнейшей проверки, проверяет форму expected source SHA и ровно одно строковое поле attemptId в export. Эта функция не сверяет schema, OwnerId/CustodyId и canonical BIR pin внутри export с authority bundle. Она подтверждает только свой локальный transport gate и не доказывает external Host authority, custody, consumer acceptance или admission. Реальный same-AttemptId Host bundle всё ещё отсутствует.
+
+**Статус и следующий проверяемый результат.** SourceReviewed / Proposed / Blocked. HB изменения не поднимают F00 до ReaderReady, WriterReady или Integrated. Следующий owner — Core export codec для точного wire naming/serialization; затем HB и Studio readers должны независимо сверить один зафиксированный export, source paths/pins, отказ и false capability flags. Требуемые внешние Host custody входы и runtime evidence остаются отдельными блокерами. Сборка, restore, тесты и runtime здесь не запускались.
+
 ## Плановые ограничения исполнения
 
-Код не менялся. Тесты, сборки, restore, runtime simulation и qualification не запускались, их текущий статус `NotRun`. Для будущей реализации владельцы фиксируют сценарии в `docs/TEST_TODO.md` со статусом `NotRun`. Разрешённые выборочные `dotnet build <проект> -c Release --no-restore` допустимы только после проверки SDK, references, assets, RID и flags. `CircuitWeave.Studio.WinUI` полностью исключён и не входит в чтение или транзитивный граф.
+В рамках Turn 2 production-код не редактировался; сверены указанные в этом разделе текущие локальные правки Core, HB и Studio. Тесты, сборки, restore, runtime simulation и qualification не запускались, их текущий статус `NotRun`. Для будущей реализации владельцы фиксируют сценарии в `docs/TEST_TODO.md` со статусом `NotRun`. Разрешённые выборочные `dotnet build <проект> -c Release --no-restore` допустимы только после проверки SDK, references, assets, RID и flags. `CircuitWeave.Studio.WinUI` полностью исключён и не входит в чтение или транзитивный граф.

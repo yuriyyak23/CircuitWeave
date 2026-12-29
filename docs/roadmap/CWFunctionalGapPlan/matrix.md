@@ -1,10 +1,8 @@
-# Матрица покрытия внешнего аудита
+# Матрица текущего покрытия CWFunctionalGapPlan
 
-FG-04 имеет частичный in-process Core slice для точного pinned `Registers.ReadImmediate(Memory)` в [Ф02](02-control-memory.md). Он строит BIR с двумя упорядоченными byte reads и `UInt16` result при 64 KiB initial image. Build/runtime/RTL status фиксируются только после фактической проверки. Срез не является полным CPU или сохранённым RAM materializer.
+## Актуальный статус реализации (2026-12-30)
 
-Для O05, O12 и GAP-01/02 отметка Partial · BuildConfirmed относится только к сборке Core Roslyn Release с поддержкой скалярного результата вызова в [Ф01](01-identity-calls.md). Исполнение вызова, трасса STA и qualification остаются NotRun.
-
-Каждая строка имеет одну ведущую задачу. Для совместных работ это точка приёмки, а дополнительные зависимости приведены в фазовом документе. Номер после §7 или §8 обозначает позицию в исходной таблице сверху вниз. Колонка «Срез аудита» сохраняет исходную оценку CW (для таблиц с двумя оценками приведена оценка Core). Проверенная граница текущей реализации, входы, evidence и условия отказа указаны в фазе. Proposed относится к плану действий. Runtime и qualification для всех новых сценариев имеют статус NotRun. [Исходный аудит](../CW_FunctionalGAP.md) · [Ревизии и критический путь](README.md)
+Матрица ниже сохраняется как справочник будущих capability. Текущий production evidence сведен в [README](README.md): Core reader/export, HB raw-byte reader, Studio CandidateOnly boundary и scheduler guards существуют; runtime, Host custody, qualification и Integrated остаются NotRun. Исторические оценки и Proposed строки нельзя читать как реализованные возможности. Authoritative sources: HEAD/diff, [Core/HB handoff](../RepairPlan/handoff-core-hb.md), [Studio handoff](../RepairPlan/handoff-studio.md), phase docs и TEST_TODO.
 
 | Позиция аудита | Предмет | Срез аудита | Решение | Задача | Фаза | Владелец | Статус задачи |
 |---|---|---|---|---|---|---|---|
@@ -251,3 +249,14 @@ FG-03/04 NOP production caller review · SourceReviewed / BuildConfirmed for the
 FG-02 reader contract verification · Core HEAD `ef42f6d81635301e411a8a00da7bec7e38c02070` · SourceReviewed / BuildNotRun / Runtime NotRun. The reviewed ProcessOp seam preserves typed refusal and one Compilation identity. The reader rejects mismatched call and immediate compilations with `FG04-PROOF-CALL`. No production change was needed in this review. A real semantic admission invocation and runtime result remain open.
 
 FG-06 profile exception hardening · SourceReviewed / BuildNotRun. Preflight SHA 855D3A145EB56745508F9C0418750845B2696129A541CC9B32AE6CF26E106F56 maps profile InvalidDataException and ArgumentException to HWI0111 while preserving cancellation and HWI0110. See [Ф03](03-cpu-schedule.md). Next semantic profile and accepted digest owner review.
+
+## CWFG-C1 · срез первого цикла
+
+Редактор Codex Turn 2. Ревизии, полные SHA-256, команды и входы записаны в [Core/HB, CWFG-C1](../RepairPlan/handoff-core-hb.md#cwfg-c1--fg-010304-и-ф00--turn-2). Статус изменений SourceReviewed. Сборка и выполнение не проверялись.
+
+| Область | Изменение в рабочем дереве | Граница |
+|---|---|---|
+| FG-01 | Storage привязан к владельцу, объявляющему типу и имени поля | Один CPU, Pair отдельно |
+| FG-03/04 | Один reader проверяет raw Step pin в контексте. Общая проверка retirement до выдачи результата | STA, 64 КиБ, три чтения, одна запись, PC+3, 13 T-states |
+| Ф00 | HB фиксирует байты транспорта и проверяет входы reader. Studio отклоняет пустые артефакты | CandidateOnly. Совместимость wire и Host custody открыты |
+| FG-05/06, Oracle, HWIR | Только обзор входов | Нужны effectful stage, строки ресурсов, независимые pins и утверждённый профиль |

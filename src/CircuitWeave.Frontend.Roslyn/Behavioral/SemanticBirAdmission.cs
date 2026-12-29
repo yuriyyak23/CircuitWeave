@@ -109,8 +109,6 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 return SemanticBirAdmissionResult.Refuse("FG04-ADMISSION-IMAGE", "The admitted image shape is invalid.");
             byte[] image = memory.ToArray();
             var context = frontend.BuildIdentityBoundStepMemoryContext(stepSource, processOpSource, staSource, programCounter, image, token);
-            if (!string.Equals(pins.SourceSha256, context.StepRawSourceSha256, StringComparison.Ordinal))
-                return SemanticBirAdmissionResult.Refuse("FG04-ADMISSION-STEP-SOURCE", "Step captured source digest differs from the raw source pin.");
             var result = frontend.AdmitSemanticBirCore(processOpSource, staSource, programCounter, accumulator, image,
                 canonicalBirBytes, sourceBytes, effectMapBytes, context.Boundary, context.Projection, pins,
                 out var accepted, token, context);
@@ -216,6 +214,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
             ArgumentNullException.ThrowIfNull(boundary);
             ArgumentNullException.ThrowIfNull(projection);
             ArgumentNullException.ThrowIfNull(pins);
+            if (context is not null && !string.Equals(pins.SourceSha256, context.StepRawSourceSha256, StringComparison.Ordinal))
+                return SemanticBirAdmissionResult.Refuse("FG04-ADMISSION-STEP-SOURCE", "Step captured source digest differs from the raw source pin.");
             static bool Hash(string? value) => value is { Length: 64 } && value.All(c =>
                 c is >= '0' and <= '9' or >= 'a' and <= 'f');
             if (!Hash(pins.BoundarySha256) || !Hash(pins.CanonicalBirSha256 ?? string.Empty) ||
@@ -304,8 +304,11 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 return SemanticBirAdmissionResult.Refuse(reader.RefusalCode ?? "FG04-ADMISSION-READER",
                     reader.RefusalReason ?? "The semantic reader refused the approved artifacts.");
             token.ThrowIfCancellationRequested();
-            accepted = new(admittedBoundary, reader.Projection, mapping,
-                new StepRetirement(success.NextPc, success.Cycles, success.NextMemory, success.Reads, success.Write, reader.Projection),
+            var retirement = new StepRetirement(success.NextPc, success.Cycles, success.NextMemory,
+                success.Reads, success.Write, reader.Projection);
+            if (ValidateStaRetirement(retirement, programCounter, accumulator, memory.Span, token) is { } reason)
+                return SemanticBirAdmissionResult.Refuse("FG04-ADMISSION-RETIREMENT", reason);
+            accepted = new(admittedBoundary, reader.Projection, mapping, retirement,
                 canonicalSha, sourceSha, new AdmittedStepArtifactBundle(
                     System.Collections.Immutable.ImmutableArray.CreateRange(canonicalSnapshot), canonicalSha,
                     System.Collections.Immutable.ImmutableArray.CreateRange(sourceSnapshot), sourceSha,

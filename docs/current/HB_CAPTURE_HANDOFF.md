@@ -1,4 +1,4 @@
-# Core and HardwareBridge capture handoff
+> **CURRENT STATUS (2026-12-30).** This handoff is a reference snapshot. Current HB status is governed by [RepairPlan Core/HB handoff](../roadmap/RepairPlan/handoff-core-hb.md). Current HB revision is `c603dabee94d6968bdd13f5d2a788d882c6e8bcf`; older revisions below are historical. CW-S2 still lacks a complete same-AttemptId Host custody/export bundle, so runtime and Integrated are not claimed.`n`n# Core and HardwareBridge capture handoff
 
 Checked against local Core `5aec648dc5d2e0e14c9624ef875088b8b7b98e00`, Studio `26a623d0c58883d49168e2bbe391a2650b3b2b7b`, and HardwareBridge `d2e9871334cf59ca9b6e1f134223b60fd28d45ac` on 2026-12-17. This records current interfaces and follow-up producer work. It does not claim fresh capture or qualification.
 

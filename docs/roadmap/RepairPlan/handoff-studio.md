@@ -1,3 +1,4 @@
+> **CURRENT BASELINE (2026-12-30).** This banner supersedes older entries below for current status. Studio Integration `0376e142a9f7635104bd4014ded0eb942082192e` consumes the F00 boundary as `CandidateOnly` with typed refusal. No live Core facade caller, Host custody bundle, independent ExpectedContext, approved bridge DLL/SHA or durable ACK is available for CW-S2. Therefore `ReaderReady` is limited to the bounded consumer seam; `WriterReady`, `Integrated`, runtime and qualification are not claimed. Older Studio/Core hashes and statuses are historical. `CircuitWeave.Studio.WinUI` is excluded.
 # RepairPlan handoff · Studio
 
 ## QA continuation · current consumer boundary · 2026-12-23
@@ -10,7 +11,7 @@ U3 остаётся Blocked: доступные `CircuitWeave.Studio.CandidatePu
 
 Проверки A3 и U3 повторно не запускались: новый проектный тест не добавлен, так как существующие доступные проверки покрывают synthetic consumer contract, а сквозные утверждённые входы отсутствуют. Предыдущие результаты и ограничения приведены в [TEST_TODO](../../TEST_TODO.md); full suite NotRun.
 
-Владелец передачи — Studio. Ответы поставщика ведутся в [журнале Core/HB](handoff-core-hb.md). Срез Studio `58d3b4f8d4248c0fe8cc3c6a784f262da8901030`. Текущие HEAD и конфигурации сборок закреплены в [индексе](README.md#build).
+Владелец передачи — Studio. Ответы поставщика ведутся в [журнале Core/HB](handoff-core-hb.md). Срез Studio `58d3b4f8d4248c0fe8cc3c6a784f262da8901030`. Текущие HEAD и конфигурации сборок закреплены в [индексе](README.md).
 
 <a id="studio-recheck"></a>
 <a id="h3-x2-v4"></a>
@@ -4163,3 +4164,25 @@ Studio can consume the proposed v1 profile only after Core HWIR and codec owners
 Studio HEAD remains `cd0ba5261b49f9a9725ce891a37a2a181b590685`. Turn 1 made no Studio production changes. Current Integration sources still expose no v0.2 consumer, and the existing F00 and FG-06 proposals remain blocked pending approved Core/HB/Deployment dependency and pins, validator-owned accepted-design digest/serializer, and Host custody. No tests, build or restore ran in this review. WinUI was excluded.
 
 Next open pool is Core/HB/Deployment agreement on the F00 version and pins plus Core HWIR validator completion. Studio reader implementation follows once those inputs are approved.
+
+### F00 candidate consumer path · `cw.nop-reader-ready/v1` · Studio review · SourceReviewed / Blocked
+
+Editor Studio Integration. Studio repository HEAD `ff83945b6e04d2b06ef5e2c5cefded4e07851c3e`; Core HEAD `917faf5e3c1f62ad3e3ad536e1898cc04d2197a2`; HybridCPU Compilers HEAD `263d395c3fdb44eeff78cc4d0113f7331197fa54`. Studio worktree has pre-existing documentation changes; the two reviewed production files and UIv2 source tree have no local diff. No production file was changed in this hop.
+
+Reviewed `src/CircuitWeave.Studio.Contracts/NopReaderReadyExportBoundaryV1.cs` SHA-256 `1A23EAD6567BBBF1F2FE3867F92A3BD469FD46B1A133687B6E357395C2B1C58A` and `src/CircuitWeave.Studio.Integration/CircuitWeaveArtifactBridge.cs` SHA-256 `94065FADE1DEA562F4D9E9AC86A09930C21196DDC24DEA4A7AF29337FBCC086B`. The bridge calls `StudioNopReaderReadyExportBoundaryV1.TryRead` and returns a candidate; the candidate pins `CandidateOnly=true` and `CapabilityAvailable=false`. Reader checks schema, expected AttemptId/OwnerId/CustodyId, capability flags and source/canonical SHA pins, and returns typed refusal strings on invalid data. Scoped source search found no caller of `ReadNopReaderReadyCandidate` in UIv2 or ToolProviders.
+
+The consumer seam is source-reviewed. UIv2 consumption is Blocked because no supplied export bytes, independently held expected context or approved durable consumer input exists. Host owns same-AttemptId custody and independent context. Core/HB/consumer owners must provide the agreed F00 dependency and input contract before any UI consumer can be wired. This review does not change schema `cw.nop-reader-ready/v1`, activate capability, or claim `Integrated`, runtime or qualification.
+
+Commands: `git -C C:\Users\Yuriy\Desktop\CircuitWeave-Studio-main rev-parse HEAD`; `git -C C:\Users\Yuriy\Desktop\CircuitWeave-Studio-main status --short -- src/CircuitWeave.Studio.Contracts/NopReaderReadyExportBoundaryV1.cs src/CircuitWeave.Studio.Integration/CircuitWeaveArtifactBridge.cs src/CircuitWeave.Studio.UIv2`; `rg -n --glob '!CircuitWeave.Studio.WinUI/**' 'ReadNopReaderReadyCandidate' C:\Users\Yuriy\Desktop\CircuitWeave-Studio-main\src\CircuitWeave.Studio.UIv2 C:\Users\Yuriy\Desktop\CircuitWeave-Studio-main\src\CircuitWeave.Studio.ToolProviders C:\Users\Yuriy\Desktop\CircuitWeave-Studio-main\src\CircuitWeave.Studio.Integration`. No build, restore or tests ran. WinUI was excluded.
+
+Next result: after the F00 consumer input and expected-context owner are supplied, connect a UIv2 reader to the existing Integration seam while preserving typed refusals and CandidateOnly display.
+
+### F00 empty payload and identity rejection · `cw.nop-reader-ready/v1` · Studio correction · SourceReviewed / Proposed
+
+Editor Studio Integration. Studio HEAD `ff83945b6e04d2b06ef5e2c5cefded4e07851c3e`, Core HEAD `917faf5e3c1f62ad3e3ad536e1898cc04d2197a2`, HybridCPU Compilers HEAD `263d395c3fdb44eeff78cc4d0113f7331197fa54`. Updated only `src/CircuitWeave.Studio.Contracts/NopReaderReadyExportBoundaryV1.cs`, SHA-256 `C73BE25F0947ECF5FB2102D1BF751404B7D24EA2ABC678FE952DC3FD1C55A9A1`.
+
+The existing reader already rejected absent or blank expected identity with `F00-EXPECTED-CONTEXT`, and mismatched parsed identity with `F00-CONTEXT-MISMATCH`. It did not explicitly reject parsed empty identity, empty canonical bytes with the matching empty-content digest, empty source bytes with matching digest, or an empty sourcePins array. The reader now explicitly rejects these with existing `F00-CONTEXT-MISMATCH`, `F00-CANONICAL-PIN`, and `F00-SOURCE-PIN` codes. Schema, DTO, flags and consumer wiring are unchanged.
+
+Check: `git -C C:\Users\Yuriy\Desktop\CircuitWeave-Studio-main diff --check -- src/CircuitWeave.Studio.Contracts/NopReaderReadyExportBoundaryV1.cs` passed. No tests, build or restore ran. WinUI excluded. This is source-level validation only; no `BuildConfirmed`, `Integrated`, runtime or qualification claim.
+
+Next result remains blocked on the approved F00 consumer input and Host-owned independent same-AttemptId context. Studio UIv2 consumer connection waits for those inputs.

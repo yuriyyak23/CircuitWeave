@@ -1,10 +1,6 @@
 # P0 · Управление Cpu.Step и память процессора
 
-FG-AUD-34, Core HEAD 198c85197cdff866c204d2b894fb54ea04edba0e. Source length is bounded before copying. The snapshot is compared with the pin, hashed and passed to the reader. Raw SHA includes BOM, strict decoding permits removal of one leading BOM. Existing image snapshot is retained. Core Release `--no-restore` passed with SDK 11.0.101, net11.0, host RID win-x64, 0 errors and 1085 warnings. WinUI is absent from the graph. Runtime mutation, BOM, normal STA and Host custody remain NotRun.
-
-**Пакет:** FG-03 / GAP-03 и FG-04 / GAP-04. **Статус:** FG-04 имеет локальные срезы Core `ReadImmediate` и `Ops.STA` в BIR; BuildConfirmed только для Core Roslyn Release --no-restore, SDK 11.0.101, net11.0, 0 ошибок и 1024 предупреждения. Runtime и qualification NotRun.  
-**Источник:** `docs/roadmap/CW_FunctionalGAP.md`, аудит Core `64eca38a541f6b1f2e9ea0c30eacc3da583309a4`; проверено по этому Core HEAD на 2026-12-27. GAP ID относятся к аудиту, не к RepairPlan.
-
+**Текущий статус:** FG-03/04 имеют source/build evidence для bounded ReadImmediate/STA reader path, ordered memory effects, source/image pins и typed refusals. Core ReaderReady export и HB/Studio CandidateOnly consumers существуют. Runtime STA, retirement, Host custody и qualification остаются `NotRun`.
 ## FG-03 · GAP-03 — CFG, runtime control и sequencer
 
 | Поле | План |
@@ -437,3 +433,6 @@ FG-03/04 NOP facade review · SourceReviewed. Existing Core and CLI APIs expose 
 FG-03/04 ReaderReady caller audit · SourceReviewed. `TryCreateNopReaderReadyFacadeV1` requires one Compilation, approved OwnerId, CustodyId, source pins, canonical bytes and one AttemptId. No Core, Frontend or CLI production caller supplies these inputs. The facade retains `CanScheduleSta=false` and `CanMaterializeHwir=false`. Runtime, retirement and Host custody remain NotRun. Next owner is Core/CLI with the approved caller and custody evidence.
 
 FG-03/04 ReaderReady facade re-audit · SourceReviewed. `PinnedStep.cs` remains the only production file containing `NopReaderReadyFacadeV1` creation. No Core, Frontend or CLI caller supplies approved OwnerId, CustodyId, one Compilation and the same AttemptId. Typed refusals and `CanScheduleSta=false` / `CanMaterializeHwir=false` remain intact. Runtime, retirement and Host custody remain NotRun. Next owner is Core/CLI with the approved caller inputs.
+FG-03/04 STA retirement recheck · Core HEAD `917faf5e3c1f62ad3e3ad536e1898cc04d2197a2` · editor Turn 2 · SourceReviewed. The current diff centralizes STA retirement checks in `ValidateStaRetirement`, called by both `TryEvaluateStep` and proof-bearing `AdmitSemanticBirCore`. It checks the three ordered reads (opcode, low address, high address), STA opcode `0x32`, PC+3, 13 T-states, accumulator write to the address formed from the low/high reads, and equality of the resulting image to the expected single write. Admission maps mismatch to `FG04-ADMISSION-RETIREMENT` before publishing `AcceptedCore`; cancellation propagates. The source-digest equality check is now inside `AdmitSemanticBirCore` when an identity-bound context is supplied. Legacy no-context admission does not gain that Step-source pin check. No source path here proves a caller invocation or runtime retirement.
+
+Current full-file SHA-256 values are `SemanticBirAdmission.cs` `17824CE0E59648E25E39FC8670D3B73F24488CE6A4504DA6A1ADDBF39551EF23` and `PinnedStep.cs` `432AFE5C68826DA54BCFF669430694B1B33D44D321EFF5D336919858F128F422`. The PinnedStep hash covers the full file, including pre-existing NOP changes outside this review's retirement slice. Build, tests, production invocation, runtime, Host custody and qualification remain NotRun.

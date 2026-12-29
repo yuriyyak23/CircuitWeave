@@ -175,7 +175,14 @@ public sealed partial class BoundedRoslynHardwareFrontend
             !string.Equals(stage.ImageSha256, expectedImageSha256, StringComparison.Ordinal) ||
             stage.Retirement.Cycles != StepStaScheduleV1.ExpectedRetirementCycle ||
             stage.Retirement.Reads.Length != 3 ||
+            stage.Retirement.Reads[0].Address != expectedProgramCounter ||
+            stage.Retirement.Reads[1].Address != unchecked((ushort)(expectedProgramCounter + 1)) ||
+            stage.Retirement.Reads[2].Address != unchecked((ushort)(expectedProgramCounter + 2)) ||
+            stage.Retirement.Reads[0].Value != 0x32 ||
+            stage.Retirement.Write.Value != stage.Accumulator ||
             stage.Projection.Effects.Length != 4 ||
+            !stage.Projection.Effects.Select(effect => effect.OperationId).SequenceEqual(
+                ["step.fetch-opcode", "sta.read-low", "sta.read-high", "sta.write-accumulator"]) ||
             stage.Retirement.NextMemory.Length != 65_536)
             throw new InvalidDataException("The admitted stage differs from the expected attempt inputs.");
         string admittedBoundarySha = Convert.ToHexStringLower(SHA256.HashData(
@@ -212,6 +219,18 @@ public sealed partial class BoundedRoslynHardwareFrontend
         digest.AppendData(SHA256.HashData(mappingBytes));
         var intent = new ScheduleBirIntent(exactSymbol, symbolDigest, birSha,
             Convert.ToHexStringLower(digest.GetHashAndReset()));
+        static void RequireCapacity(ScheduleOperationProfile profile,
+            ImmutableArray<ScheduleResourceCapacity> capacities, string operation)
+        {
+            if (string.IsNullOrWhiteSpace(profile.RequiredResourceId) ||
+                capacities.Count(row => row is not null && row.Id == profile.RequiredResourceId) != 1)
+                throw new InvalidDataException($"Operation '{operation}' requires exactly one approved resource row.");
+            var row = capacities.Single(row => row is not null && row.Id == profile.RequiredResourceId);
+            if (row.Capacity <= 0 || row.IssueIntervalCycles is < 1 or > 32)
+                throw new InvalidDataException($"Operation '{operation}' has an invalid resource capacity row.");
+        }
+        RequireCapacity(address, units, address.Id);
+        RequireCapacity(nextPc, units, nextPc.Id);
         var schedule = StepStaScheduleV1.CreateSerial(intent, memoryTiming, issueIntervalCycles, maximumWaitCycles,
             clockDomain, periodPicoseconds, memoryDelayPicoseconds, address, nextPc, units);
         ScheduleCertificateCheck calendarCheck = schedule.CheckMemoryCalendar(intent, memoryTiming,
