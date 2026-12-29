@@ -56,13 +56,38 @@ internal static class OwnedScalarExpressions
     internal sealed record LocalStep(IOperation Operation, LocalChoice? Nested = null, LocalSwitch? Switch = null);
     internal sealed record SwitchSection(IReadOnlyList<ICaseClauseOperation> Labels, bool HasDefault,
         IOperation Exit, IReadOnlyList<IOperation> Statements);
+    internal abstract record SectionPoint(PartialArm Prefix, IConditionalOperation Guard);
+    internal sealed record BreakPoint(PartialArm Prefix, IConditionalOperation Guard, bool OnTrue,
+        IReadOnlyList<LocalStep> Taken, IReadOnlyList<LocalStep> Continuing) : SectionPoint(Prefix, Guard);
+    internal sealed record NestedBreakPoint(PartialArm Prefix, IConditionalOperation Guard,
+        SectionBody Yes, SectionBody No) : SectionPoint(Prefix, Guard);
+    internal sealed record SectionBody(IReadOnlyList<SectionPoint> Breaks, PartialArm Tail,
+        bool EndsInBreak = false, IOperation? ReturnedValue = null)
+    {
+        // A nested point can close every path without a direct break in this body.
+        internal bool CanContinue => !EndsInBreak && ReturnedValue is null && Breaks.All(point => point is not NestedBreakPoint nested ||
+            nested.Yes.CanContinue || nested.No.CanContinue);
+        internal bool HasBreak => EndsInBreak || Breaks.Any(point => point is BreakPoint ||
+            point is NestedBreakPoint nested && (nested.Yes.HasBreak || nested.No.HasBreak));
+        internal int Depth => Breaks.Sum(point => point.Prefix.GuardCount + 1 + (point is NestedBreakPoint nested
+            ? Math.Max(nested.Yes.Depth, nested.No.Depth) : 0)) + Tail.GuardCount;
+    }
     internal sealed record LocalSwitch(ISwitchOperation Selection,
-        IReadOnlyList<(SwitchSection Section, PartialArm Body)> Arms)
+        IReadOnlyList<(SwitchSection Section, SectionBody Body)> Arms)
     {
         internal bool IsTerminal => Arms.Any(arm => arm.Section.HasDefault) &&
-            Arms.All(arm => arm.Section.Exit is IReturnOperation);
-        internal int ContinuingDepth => Arms.Where(arm => arm.Section.Exit is IBranchOperation)
-            .Select(arm => arm.Body.GuardCount).DefaultIfEmpty().Max();
+            Arms.All(arm => !arm.Body.HasBreak && (arm.Section.Exit is IReturnOperation ||
+                arm.Section.Exit is IConditionalOperation && !arm.Body.CanContinue));
+        internal int ContinuingDepth => Arms.Where(arm => arm.Section.Exit is IBranchOperation or IConditionalOperation ||
+                arm.Body.Breaks.Count != 0)
+            .Select(arm => arm.Body.Depth).DefaultIfEmpty().Max();
+    }
+
+    internal static IBranchOperation? CaseBreak(IOperation? arm, ISwitchOperation selection)
+    {
+        var last = arm is IBlockOperation { Operations: [.., var end] } ? end : arm;
+        return last is IBranchOperation { BranchKind: BranchKind.Break } branch &&
+            SymbolEqualityComparer.Default.Equals(branch.Target, selection.ExitLabel) ? branch : null;
     }
 
     internal static bool HasSwitchReturn(ISwitchOperation selection) =>
@@ -105,6 +130,12 @@ internal static class OwnedScalarExpressions
             var body = section.Body is [IBlockOperation block] ? block.Operations : section.Body;
             if (body.IsDefaultOrEmpty || body.Length > MaxLocalSteps + 1) return null;
             var exit = body[^1];
+            // Both branches may exit, leaving no direct trailing return or break operation.
+            if (exit is IConditionalOperation terminal && EndsInSectionExit(terminal, selection))
+            {
+                sections.Add(new(labels, hasDefault, terminal, body.ToArray()));
+                continue;
+            }
             if (exit is not IReturnOperation { ReturnedValue: not null } &&
                 (exit is not IBranchOperation { BranchKind: BranchKind.Break } branch ||
                  !SymbolEqualityComparer.Default.Equals(branch.Target, selection.ExitLabel))) return null;
@@ -119,6 +150,27 @@ internal static class OwnedScalarExpressions
         return labelCount == 0 ? null : sections;
     }
 
+    private static bool EndsInSectionExit(IOperation? operation, ISwitchOperation selection)
+    {
+        if (operation is IBlockOperation block)
+            return !block.Operations.IsDefaultOrEmpty && EndsInSectionExit(block.Operations[^1], selection);
+        if (operation is IReturnOperation { ReturnedValue: not null }) return true;
+        if (operation is IBranchOperation { BranchKind: BranchKind.Break } branch)
+            return SymbolEqualityComparer.Default.Equals(branch.Target, selection.ExitLabel);
+        return operation is IConditionalOperation { Syntax: IfStatementSyntax, IsRef: false,
+            WhenFalse: { } no } choice && EndsInSectionExit(choice.WhenTrue, selection) &&
+            EndsInSectionExit(no, selection);
+    }
+
+    private static bool EndsInSectionReturn(IOperation? operation)
+    {
+        if (operation is IBlockOperation block)
+            return !block.Operations.IsDefaultOrEmpty && EndsInSectionReturn(block.Operations[^1]);
+        return operation is IReturnOperation { ReturnedValue: not null } ||
+            operation is IConditionalOperation { Syntax: IfStatementSyntax, IsRef: false,
+                WhenFalse: { } no } choice && EndsInSectionReturn(choice.WhenTrue) && EndsInSectionReturn(no);
+    }
+
     internal static LocalSwitch? PlanSwitch(ISwitchOperation selection, IMethodSymbol owner,
         HashSet<ILocalSymbol> declared, ref int remaining, int depth)
     {
@@ -131,18 +183,172 @@ internal static class OwnedScalarExpressions
     {
         if (depth > RoslynScalarOperationFacts.MaxDirectIfReturnDepth || --remaining < 0 ||
             SwitchSections(selection) is not { } sections) return null;
-        List<(SwitchSection, PartialArm)> arms = [];
+        List<(SwitchSection, SectionBody)> arms = [];
+        int breaksLeft = RoslynScalarOperationFacts.MaxEarlyReturnGuards;
         foreach (var section in sections)
         {
             if (section.Exit is IReturnOperation result &&
                 (!allowReturns || --remaining < 0 || result.ReturnedValue is not { } value ||
                  !SymbolEqualityComparer.Default.Equals(value.Type, owner.ReturnType) || !Total(value))) return null;
-            var path = PlanPartialStatements(section.Statements, owner, declared,
-                ref remaining, ref guardsLeft, depth + 1);
-            if (path is null || (!allowReturns && path.Exits.Count != 0)) return null;
-            arms.Add((section, path));
+            var body = PlanSectionSequence(section.Statements, selection, owner, declared,
+                ref remaining, ref guardsLeft, ref breaksLeft, depth + 1, allowReturns, endsInBreak: false);
+            if (body is null || section.Exit is IConditionalOperation && body.CanContinue) return null;
+            arms.Add((section, body));
         }
         return new(selection, arms);
+    }
+
+    private static SectionBody? PlanSectionSequence(IReadOnlyList<IOperation> statements,
+        ISwitchOperation selection, IMethodSymbol owner, HashSet<ILocalSymbol> declared,
+        ref int remaining, ref int guardsLeft, ref int breaksLeft, int depth, bool allowReturns,
+        bool endsInBreak, IOperation? returnedValue = null)
+    {
+        var scope = new HashSet<ILocalSymbol>(declared, SymbolEqualityComparer.Default);
+        List<IOperation> pending = [];
+        List<SectionPoint> points = [];
+        int currentDepth = depth;
+        for (int i = 0; i < statements.Count; i++)
+        {
+            IOperation statement = statements[i];
+            if (statement is not IConditionalOperation guard ||
+                (!ContainsSectionBreak(statement, selection) && !EndsInSectionReturn(statement)))
+            {
+                pending.Add(statement);
+                continue;
+            }
+
+            if (guard.Syntax is not IfStatementSyntax || guard.IsRef ||
+                guard.Condition.Type?.SpecialType != SpecialType.System_Boolean || !Total(guard.Condition) ||
+                --breaksLeft < 0 || --remaining < 0) return null;
+            var before = PlanPartialStatements(pending, owner, scope, ref remaining, ref guardsLeft, currentDepth);
+            if (before is null || (!allowReturns && before.Exits.Count != 0)) return null;
+            currentDepth += before.GuardCount;
+            if (currentDepth > RoslynScalarOperationFacts.MaxDirectIfReturnDepth) return null;
+            int branchDepth = currentDepth + 1;
+            bool onTrue = CaseBreak(guard.WhenTrue, selection) is not null;
+            bool onFalse = CaseBreak(guard.WhenFalse, selection) is not null;
+            IOperation? opposite = onTrue ? guard.WhenFalse : guard.WhenTrue;
+            if (onTrue != onFalse && !EndsInSectionExit(opposite, selection) &&
+                (opposite is null || !ContainsSectionBreak(opposite, selection)) &&
+                !ContainsNestedSectionBreak(onTrue ? guard.WhenTrue : guard.WhenFalse, selection))
+            {
+                var taken = PlanBreakSide(onTrue ? guard.WhenTrue : guard.WhenFalse, true, owner, scope,
+                    ref remaining, branchDepth);
+                var continuing = PlanBreakSide(onTrue ? guard.WhenFalse : guard.WhenTrue, false, owner, scope,
+                    ref remaining, branchDepth);
+                if (taken is null || continuing is null) return null;
+                points.Add(new BreakPoint(before, guard, onTrue, taken, continuing));
+                currentDepth = branchDepth;
+            }
+            else
+            {
+                var yes = PlanSectionBranch(guard.WhenTrue, selection, owner, scope,
+                    ref remaining, ref guardsLeft, ref breaksLeft, branchDepth, allowReturns);
+                var no = PlanSectionBranch(guard.WhenFalse, selection, owner, scope,
+                    ref remaining, ref guardsLeft, ref breaksLeft, branchDepth, allowReturns);
+                if (yes is null || no is null) return null;
+                points.Add(new NestedBreakPoint(before, guard, yes, no));
+                bool yesContinues = yes.CanContinue;
+                bool noContinues = no.CanContinue;
+                if (!yesContinues && !noContinues)
+                {
+                    if (i != statements.Count - 1 || endsInBreak || returnedValue is not null) return null;
+                    return new(points, new([], [], 0));
+                }
+                currentDepth = branchDepth + Math.Max(yesContinues ? yes.Depth : 0,
+                    noContinues ? no.Depth : 0);
+                if (currentDepth > RoslynScalarOperationFacts.MaxDirectIfReturnDepth) return null;
+            }
+            pending.Clear();
+        }
+
+        var tail = PlanPartialStatements(pending, owner, scope, ref remaining, ref guardsLeft, currentDepth);
+        if (tail is null || (!allowReturns && tail.Exits.Count != 0)) return null;
+        return new(points, tail, endsInBreak, returnedValue);
+    }
+
+    private static SectionBody? PlanSectionBranch(IOperation? branch, ISwitchOperation selection,
+        IMethodSymbol owner, HashSet<ILocalSymbol> declared, ref int remaining, ref int guardsLeft,
+        ref int breaksLeft, int depth, bool allowReturns)
+    {
+        if (branch is null) return new([], new([], [], 0));
+        if (branch is IBlockOperation block)
+        {
+            bool terminalBreak = block.Operations.LastOrDefault() is IBranchOperation
+                { BranchKind: BranchKind.Break } end &&
+                SymbolEqualityComparer.Default.Equals(end.Target, selection.ExitLabel);
+            IOperation? returned = null;
+            bool terminalReturn = block.Operations.LastOrDefault() is IReturnOperation;
+            if (terminalReturn && !TryPlanSectionReturn((IReturnOperation)block.Operations[^1], owner,
+                    ref remaining, allowReturns, out returned)) return null;
+            return PlanSectionSequence(block.Operations.Take(block.Operations.Length - (terminalBreak || terminalReturn ? 1 : 0)).ToArray(),
+                selection, owner, declared, ref remaining, ref guardsLeft, ref breaksLeft, depth,
+                allowReturns, terminalBreak, returned);
+        }
+        if (branch is IBranchOperation { BranchKind: BranchKind.Break } exit &&
+            SymbolEqualityComparer.Default.Equals(exit.Target, selection.ExitLabel))
+            return new([], new([], [], 0), EndsInBreak: true);
+        if (branch is IReturnOperation result)
+            return TryPlanSectionReturn(result, owner, ref remaining, allowReturns, out IOperation? value)
+                ? new([], new([], [], 0), ReturnedValue: value) : null;
+        if (branch is IConditionalOperation conditional &&
+            (ContainsSectionBreak(conditional, selection) || EndsInSectionReturn(conditional)))
+            return PlanSectionSequence([conditional], selection, owner, declared,
+                ref remaining, ref guardsLeft, ref breaksLeft, depth, allowReturns, endsInBreak: false);
+
+        var scope = new HashSet<ILocalSymbol>(declared, SymbolEqualityComparer.Default);
+        var tail = PlanPartialArm(branch, owner, scope, ref remaining, ref guardsLeft, depth);
+        return tail is null || (!allowReturns && tail.Exits.Count != 0) ? null : new([], tail);
+    }
+
+    private static bool TryPlanSectionReturn(IReturnOperation result, IMethodSymbol owner,
+        ref int remaining, bool allowReturns, out IOperation? value)
+    {
+        value = result.ReturnedValue;
+        return allowReturns && --remaining >= 0 && value is not null &&
+            SymbolEqualityComparer.Default.Equals(value.Type, owner.ReturnType) && Total(value);
+    }
+
+    private static bool ContainsSectionBreak(IOperation operation, ISwitchOperation selection)
+    {
+        if (CaseBreak(operation, selection) is not null) return true;
+        return operation switch
+        {
+            IConditionalOperation { Syntax: IfStatementSyntax } conditional =>
+                conditional.WhenTrue is { } yes && ContainsSectionBreak(yes, selection) ||
+                conditional.WhenFalse is { } no && ContainsSectionBreak(no, selection),
+            IBlockOperation block => block.Operations.Any(child => ContainsSectionBreak(child, selection)),
+            _ => false
+        };
+    }
+
+    private static bool ContainsNestedSectionBreak(IOperation? operation, ISwitchOperation selection)
+    {
+        if (operation is null) return false;
+        if (operation is IBlockOperation block)
+        {
+            int terminalBreak = CaseBreak(block, selection) is null ? 0 : 1;
+            return block.Operations.Take(block.Operations.Length - terminalBreak)
+                .Any(child => ContainsSectionBreak(child, selection));
+        }
+        return CaseBreak(operation, selection) is null && ContainsSectionBreak(operation, selection);
+    }
+
+    private static List<LocalStep>? PlanBreakSide(IOperation? side, bool endsInBreak, IMethodSymbol owner,
+        HashSet<ILocalSymbol> declared, ref int remaining, int depth)
+    {
+        List<LocalStep> steps = [];
+        if (side is null) return steps;
+        var scope = new HashSet<ILocalSymbol>(declared, SymbolEqualityComparer.Default);
+        if (side is IBlockOperation block)
+        {
+            int count = block.Operations.Length - (endsInBreak ? 1 : 0);
+            if (count > remaining) return null;
+            for (int i = 0; i < count; i++)
+                if (!PlanStep(block.Operations[i], owner, scope, ref remaining, depth, steps)) return null;
+        }
+        else if (!endsInBreak && !PlanStep(side, owner, scope, ref remaining, depth, steps)) return null;
+        return steps;
     }
 
     private static bool DeclareGroup(IOperation statement, IMethodSymbol method,
@@ -268,7 +474,10 @@ internal static class OwnedScalarExpressions
         // A single returning child still leaves a path to the common suffix.
         return terminal is IReturnOperation { ReturnedValue: not null } ||
             (terminal is ISwitchOperation selection && SwitchSections(selection) is { } sections &&
-             sections.Any(section => section.HasDefault) && sections.All(section => section.Exit is IReturnOperation)) ||
+             sections.Any(section => section.HasDefault) && sections.All(section => EndsInSectionReturn(section.Exit)) &&
+             !selection.DescendantsAndSelf().Any(op => op is IBranchOperation
+                 { BranchKind: BranchKind.Break } branch &&
+                 SymbolEqualityComparer.Default.Equals(branch.Target, selection.ExitLabel))) ||
             (depth <= RoslynScalarOperationFacts.MaxDirectIfReturnDepth &&
              terminal is IConditionalOperation { WhenFalse: { } other } choice &&
              HasReturnTail(choice.WhenTrue, depth + 1) && HasReturnTail(other, depth + 1));
@@ -346,14 +555,14 @@ internal static class OwnedScalarExpressions
         if (body is null) return new([], [], 0);
         if (body is IBlockOperation group && group.Operations.Length > remaining) return null;
         IOperation[] statements = body is IBlockOperation block ? block.Operations.ToArray() : [body];
-        return PlanPartialStatements(statements, owner, declared, ref remaining, ref guardsLeft, depth);
+        var scope = new HashSet<ILocalSymbol>(declared, SymbolEqualityComparer.Default);
+        return PlanPartialStatements(statements, owner, scope, ref remaining, ref guardsLeft, depth);
     }
 
     private static PartialArm? PlanPartialStatements(IReadOnlyList<IOperation> statements, IMethodSymbol owner,
-        HashSet<ILocalSymbol> declared, ref int remaining, ref int guardsLeft, int depth)
+        HashSet<ILocalSymbol> scope, ref int remaining, ref int guardsLeft, int depth)
     {
         int entryDepth = depth;
-        var scope = new HashSet<ILocalSymbol>(declared, SymbolEqualityComparer.Default);
         List<LocalStep> pending = [];
         List<PartialBranch> exits = [];
         foreach (var statement in statements)

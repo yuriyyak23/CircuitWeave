@@ -626,3 +626,54 @@ C3-01…04 относятся к behavioral lowering. Отдельная про�
 | C31-03 | FG-03 | HasDefault, Resolve | Произвольная позиция default, общая секция с case, один результат секции и корректное распознавание полного возврата |
 
 Следующий вход Core Frontend — условный break внутри секции с последующими локальными обновлениями. Требуется собрать версии на всех путях выхода из switch до вычисления общего продолжения.
+
+## C32
+
+Редактор Codex Core · diff от `73de4af` · SourceReviewed / Synthetic/NotRun. Ограниченный условный `break` внутри секции switch statement.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C32-01 | FG-02 | [Ф01](01-identity-calls.md#c32), LowerLocalSwitch | Сохранение SSA-версий до guard, на выходящей ветви и после guard на продолжающейся ветви; присваивания перед break учитываются |
+| C32-02 | FG-03 · C01/C07 | [Ф02](02-control-memory.md#c32), PlanSwitch / CaseBreak | Только прямой section break к ExitLabel в одном плече top-level `if`; обе полярности поддерживаются, break в обоих плечах и вложенный conditional break не поддерживаются |
+| C32-03 | FG-02/03 | LoweredBreak / SectionResult | Несколько последовательных условных выходов сводятся в обратном порядке так, чтобы первый достигнутый guard сохранял приоритет; ранние return остаются перед общим продолжением |
+| C32-04 | FG-03 | RoslynScalarEffectPreflight | Preflight признаёт только найденные conditional break branches; посторонние переходы продолжают получать `HWR0401` |
+
+Source diff проверен без запуска проверок. Build, runtime и qualification не подтверждены.
+
+## C33
+
+Редактор Core · bounded nested break · SourceReviewed / Synthetic/NotRun. Вложенные if/block допускают break текущего switch в одном пути и локальные продолжения в остальных. Source planner, preflight и lowerer согласованы статической сверкой.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C33-01 | FG-03 | [Ф02](02-control-memory.md#c33), PlanSectionSequence / PlanSectionBranch | Ограниченный обход nested if/block, break привязан к текущему `ExitLabel`, соседние ветви сохраняют свои continuation paths |
+| C33-02 | FG-02 | [Ф01](01-identity-calls.md#c33), LowerLocalSwitch | SSA join nested branches перед единственным общим хвостом; проверки: expected values `1`, `11`, `21`, `0` |
+| C33-03 | FG-02/03 | [Ф01](01-identity-calls.md#c33), Branch-local break snapshots | Вложенный выход одной ветви не прерывает sibling; второй вектор различает `1`, `11`, `2`, `21` |
+
+Планировщик и lowerer не запускались. Не присваивать BuildConfirmed или Integrated.
+
+## C34
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. SwitchSections принимает завершающий `if`, если все его ветви заканчиваются break текущего switch. Смешанный терминальный return/break не входит в этот профиль.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C34-01 | FG-03 | [Ф02](02-control-memory.md#c34), EndsInSectionBreak / CanContinue | Рекурсивное завершение обеих ветвей с точным ExitLabel, без явного последнего break |
+| C34-02 | FG-02 | [Ф01](01-identity-calls.md#c34), LowerBody | Первые присваивания внешней переменной объединяются из реальных выходов, без фиктивного снимка хвоста |
+| C34-03 | FG-02/03 | LoweredSection / Resolve | Выходы сохраняют свои версии и условия достижения, частные объявления остаются в своих ветвях |
+| C34-04 | FG-03 | PlanSectionSequence | Код после полностью завершающего nested if отклоняется; mixed return/break без завершающего break пока вне профиля |
+
+Векторы и повторная проекция checkpoint ожидают проверки. Build, runtime и qualification не подтверждены.
+
+## C35
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. Последний if в секции может завершать все пути возвратом значения или break текущего switch. Профиль C34 с двумя break сохраняется.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C35-01 | FG-03 | [Ф02](02-control-memory.md#c35), EndsInSectionExit / TryPlanSectionReturn | Рекурсивный terminal if с return/break и return/return, точный тип и чистое значение |
+| C35-02 | FG-02 | [Ф01](01-identity-calls.md#c35), LowerBody | Возврат использует свою версию, к общему продолжению поступают только реальные break-пути |
+| C35-03 | FG-02/03 | LocalSwitch.IsTerminal / HasReturnTail | Полностью возвращающий switch с default не требует общего хвоста |
+| C35-04 | FG-03 | SectionBody.CanContinue / HasBreak | Ранний return сохраняет приоритет; default без break не участвует в SSA-слиянии продолжения |
+
+Векторы и checkpoint ожидают проверки. Build, runtime и qualification не подтверждены.

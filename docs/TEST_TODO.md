@@ -275,6 +275,14 @@ Current FG-02…FG-06/F00 implementation source hashes were rechecked at the sam
 
 Assets existed; restore was not run. `dotnet build tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-restore` exited 0 with 4276 warnings and 0 errors. `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --fg05-06-sem-current` exited 0. `Program.cs` SHA-256 `4CB61CBBEA674B33A4544AAA4EBBC1189D2F23481D7404F71D85E5B84201B6CD`; newly built DLL SHA-256 `E791FB10308B3BCEBF1B4B9D5C26413C0C8B3A2E1A1829561949B7F294F0CFA7`. Dirty production files in this relevant scalar slice: `BehavioralScalarExpressionLowerer.cs` `E45B44716F015968CA58ACAFEDFA59ED2A94686962D29EFB914461C59B06EAF9`; `OwnedScalarExpressions.cs` `A5DCD6B0C24CBECE52BEDDD44E2E643032D638159D9C74F50CFB20E08B97691D`; `RoslynScalarEffectPreflight.cs` `6FAE331FCED83984B6415DFB2B7AC95D194E1F4AEEDA1B734584D247F5B3E2CD`. Output includes local FG01/CWID025/FG02 boundary consumer checks and local SEM1/SEM2 candidate behavior. It does not establish independent approval/receipt, C3–C6 full vectors, Host custody, runtime, RTL or qualification.
 
+### Current FG-04 pin refusal and SourceEffectId collision · HEAD `73de4af608c9ea47f264d3a3fe93424d474b9fdd` · BuildConfirmed / local vectors
+
+At this HEAD, CWINT06 Release `--no-restore` build exited 0 with 4276 warnings and 0 errors. Then `--fg04-admission-null-pins` and `--fg04-source-id-collision` each exited 0 with `--no-build --no-restore`. Production `SemanticBirAdmission.cs` SHA-256 `17824CE0E59648E25E39FC8670D3B73F24488CE6A4504DA6A1ADDBF39551EF23`; test source `Fg05_06SemCurrentChecks.cs` SHA-256 `58743CFCA20DEA9A09DCEBE2A8BF34618BDDA70F8404118CDB034D1DFF012C34`; newly built DLL SHA-256 `DF54B66DEA7E1434E833F12FDB1F1B882B210E12C763AA522627F89CF142178F`. Evidence: six null digest/text pins return `FG04-ADMISSION-PIN` without reader result/projection; cross-path SourceEffectId collision is reproduced and per-path syntax pins distinguish it. Consumer admission and external source custody remain untested.
+
+At HEAD `73de4af608c9ea47f264d3a3fe93424d474b9fdd`, the same freshly built DLL `DF54B66DEA7E1434E833F12FDB1F1B882B210E12C763AA522627F89CF142178F` ran `--fg05-06-sem-current` with `--no-build --no-restore` and exited 0. Output confirms local FG01/CWID025/FG02 boundary consumer vectors and local SEM1/SEM2 candidate behavior. Independent approval/receipt, approved scheduler resources, Host custody, runtime and qualification remain absent.
+
+At HEAD `73de4af608c9ea47f264d3a3fe93424d474b9fdd`, the fresh DLL `DF54B66DEA7E1434E833F12FDB1F1B882B210E12C763AA522627F89CF142178F` also ran `--fg04-source-syntax-pins` and `--fg03-step-source-edge`; both exited 0 with `--no-build --no-restore`. Production hashes: `ImmediateReadProjection.cs` `2065D707002E6497BA7FD4B9080756571A4202533624DFF9237A7F42B07C2781`, `StepSourceBinding.cs` `F9E2CD357D84BDC567EEBF2FF6051907884046A16B78EEAB3E2BC0D3E0C0EAC2`; tests: `Fg04SourceSyntaxPinChecks.cs` `1308BC8C28DD80242F9D434F57F5FDFCE53C18433FA66C3233CD69EA99810A95`, `Fg03StepSourceEdgeChecks.cs` `5B491AC3895624C492082A7E69A3AB28C27F9C589CCB9FDBC1C19A102E18636C`. Evidence remains per-path syntax pins and source-edge/mutation refusal only.
+
 ### CW-C3 · FG-02/03 scalar default, SSA/CFG, pattern and shifts · NotRun
 
 Owner: Core Behavioral/Frontend. The queue's existing C3 vectors remain the requested scope: default bit patterns and widths; separate prefix/postfix `++`/`--`, subsequent reads, phi and refusals; bounded pattern CFG and behavioral/direct/source-verifier route comparison; `<<=`/`>>=` scalar and packed promotion/sign/truncation cases. No corresponding current CWINT06 focused runner switch was found. `--packed-helper-alias` and `--sem1-conditional-helpers` are adjacent checks and do not cover this pool.
@@ -565,3 +573,98 @@ That command does not test the wire. Future cross-reader evidence is limited to 
 - [ ] Проверить отдельный default первым, в середине, последним и отсутствие default. Проверить полный возврат, повторяющуюся константу с разными when, регрессию C25/C28–30, 4/5 меток, глубину образца 16/17, отказ при привязке, эффекте или делении в when. Сравнить повторную проекцию checkpoint.
 
 C31 использует [три SHA-256 из handoff](roadmap/RepairPlan/handoff-core-hb.md#c31--fg-0203--core-frontend) после расширения default. Инвентаризация C3–C6 на a3aebbe описывает более ранний снимок.
+
+## C32 · Synthetic/NotRun
+
+Редактор Codex Core · рабочий diff от HEAD `73de4af` · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c32). Изменены `BehavioralScalarExpressionLowerer.cs`, `OwnedScalarExpressions.cs` и `RoslynScalarEffectPreflight.cs`. Runner и ожидаемые векторы не запускались.
+
+- [ ] Проверить `switch`-секцию с несколькими последовательными условными break и локальными присваиваниями до и после каждого guard. Покрыть break по true и по false, включая присваивания внутри выходящей ветви. Проверить SSA-версии после switch, секцию default, отсутствие default и общий хвост. Ожидаемые значения должны различать выходящую и продолжающуюся ветви.
+- [ ] Проверить early return в префиксе до conditional break и конечную секцию с `return`. Убедиться, что ранний return остаётся приоритетным, break продолжает общее продолжение, а возвращающие метки его обходят. Проверить тот же профиль в корневом scalar пути и подставляемом helper, если имеющийся runner это позволяет.
+- [ ] Проверить общий бюджет `breaksLeft=4` по секциям одного PlanSwitch, независимый счётчик вложенного switch, общий бюджет 16 шагов и предел глубины 5. Отказы для пятого conditional break, превышенных шагов или глубины, обоих плеч с break, вложенного conditional break, неверного ExitLabel / `goto case`, ref, нетотального или неподдержанного условия и неподдержанного scalar шага. Для незарегистрированного branch проверить `HWR0401`.
+
+Нет команды focused runner, привязанной к этим новым векторам. Нет build, runtime, RTL или qualification evidence.
+
+## C33 · Synthetic/NotRun
+
+Редактор Turn 2 · Core working diff от HEAD `73de4af` · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c33). Planner API виден в рабочем diff; lowerer diff ждёт сверки. Не запускались build, tests или runner.
+
+- [ ] Проверить `x=1; case 0: if(p) { if(q) break; x=10; } else x=20; x++; break; default: x=0; break;`. Ожидания для `key=0`: `p,q → 1`, `p,!q → 11`, `!p → 21`; для default `0`. Проверить, что nested break завершает лишь свой путь, `x++` исполняется один раз для продолжающихся ветвей, а SSA join предшествует общему хвосту.
+- [ ] Проверить sibling isolation: `case 0: if(p) { if(q) break; x=10; } else { if(r) { x=2; break; } x=20; } x++; break;`. Ожидания `p,q → 1`, `p,!q → 11`, `!p,r → 2`, `!p,!r → 21`. Ни один nested break не должен подавить продолжение соседней ветви.
+- [ ] Проверить вложенные блоки, два продолжающихся пути, break к текущему `ExitLabel`, отдельный counter вложенного switch и общий бюджет локальных шагов. Отказы для break другого switch / `goto case`, standalone block с break без enclosing if-join, неподдержанного nested statement, превышения бюджета, unsupported scalar operations и неверного условия. Сверить CandidateOnly/refusal boundary и повторную проекцию checkpoint.
+- [ ] Регрессия: повторить C29 `Route` и C30 `Choose` с `int x;`, сохранив текущие ожидаемые результаты и изоляцию локальных объявлений. Добавить локальную переменную, объявленную в секции до nested if и читаемую после nested join, чтобы проверить область видимости и доступную версию.
+- [ ] Повторно спроецировать checkpoint для прежних C32 direct-break векторов и сравнить канонические байты до/после C33 gate lowering. Зафиксировать ожидаемое изменение digest отдельно от семантического сравнения, если новый guard изменяет BIR.
+
+Planner и lowerer исходники проверены статически, но acceptance-векторы выше ещё не запускались. Не выдавать BuildConfirmed, Integrated, runtime или qualification.
+
+## Owner intake refresh · current Core HEAD `73de4af608c9ea47f264d3a3fe93424d474b9fdd` · separate NotRun pools
+
+Editor: Core queue inventory. Existing C3–C6 and FG-02/03/04/05/06/F00 entries above remain the source of detailed requested vectors. This refresh records their source pins and owner inputs without duplicating those entries. Worktree had pre-existing documentation and production edits at intake; no test/build/restore was run. Hashes below describe the working-tree snapshot at refresh time, including local production edits; concurrent edits may change them. The RepairPlan test owner has now rechecked this pool read-only at the same HEAD and confirmed the listed vectors, exact runner gaps and external inputs are still missing. Existing local commands remain bounded as described below; this owner recheck is inventory only, not approval or test evidence. A separate request for owner routing/answers is pending in the active Core Functional GAP coordinating thread.
+
+### Pool C3–C6 · Core Frontend/Behavioral and Capture · NotRun
+
+Current production SHA-256:
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs C98007673119F57B9316D85116175283D03B26E6A296193603EBAB864476C095
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs 60305DBBD5800ED338F0BC5183456086FDA1AC3C8AFF1856F6BFFC575B071AED
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs D68FB1460E6D7549E4D0531DBB2CA71BF411EB0A6F5FAD1C1FB5C44642B88F45
+```
+
+Owner input not present in the inspected queue/handoffs: accepted focused vectors with typed expected BIR/refusal outcomes, captured `hwp-scalar-v1` roots and packed layout where required, plus the existing runner entrypoint/switch. CWINT06 `Program.cs` has no C3–C6 switch. Future exact runner command is therefore unavailable pending owner input; the existing compile-only command is `dotnet build src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj -c Release --no-restore -v:q` and is not vector evidence. Evidence boundary after input: only explicitly supplied scalar/packed lowering, route, helper isolation, initializer order and refusal vectors. Runtime, RTL and qualification stay NotRun.
+
+### Pool FG-02/03/04 · Core Semantic + Host inputs · NotRun
+
+Current production SHA-256:
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/ProcessOpSourceBinding.cs B081C5F0C876ABF8E2C8A75DEC623A84B45A3DAFBDFB66EA9F133D8309DAB418
+src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedStep.cs FD70D58446C4A4670CF58D9F3FC7B463EC061CD7101156CBA482A59C203FCA65
+src/CircuitWeave.Frontend.Roslyn/Behavioral/StepMemoryBirProjection.cs E427806FA59CC6B3F966209FA981D476BE2F4E7FBDF066C6576AFEA8D869FEA5
+src/CircuitWeave.Frontend.Roslyn/Behavioral/ImmediateReadProjection.cs 2065D707002E6497BA7FD4B9080756571A4202533624DFF9237A7F42B07C2781
+src/CircuitWeave.Frontend.Roslyn/Behavioral/SemanticBirAdmission.cs 17824CE0E59648E25E39FC8670D3B73F24488CE6A4504DA6A1ADDBF39551EF23
+```
+
+Owner input not present: Host-held immutable same-AttemptId source/CPU/image snapshot and independent pins for FG-02/03; identity-preserving Roslyn field-symbol seam for FG-04 multi-declaration `BackingMismatch`; approved caller/expected outcomes for the admitted retirement join. Existing local runner commands are the exact scoped commands already listed under FG-02/03/04 above, but they cover only canonical SHA, source-edge/snapshot refusals, null pins, prepared local stage and collision. The next owner-input run command is unavailable for the external join and BackingMismatch seam. Evidence boundary remains local pins/refusals and named synthetic vectors only; no custody, actual admitted retirement, runtime or qualification.
+
+### Pool FG-05/06 · Core Semantic scheduler and HWIR validator/codec · NotRun
+
+Current production SHA-256:
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedStepSchedule.cs F7DF7D9212133960024ADE409277D1F33E7C2F922E4DD4404BA603B1D2C65615
+src/CircuitWeave.HWIR/HardwareIrStructuralPreflight.cs 855D3A145EB56745508F9C0418750845B2696129A541CC9B32AE6CF26E106F56
+src/CircuitWeave.HWIR/BankedRamDesignCodecV2.cs F0CCC5A9A79550D8EFCC498E8BD510172A180DCC7561D95C1969A4C7252EF159
+```
+
+Owner inputs not present: accepted same-AttemptId effectful stage plus approved `step.next-pc` resource/capacity rows; validator-owned banked-RAM v0.2 transition/read-enable/collision/initialization/NoChange contract; accepted-design serializer/digest rules and consumer agreement. Exact existing bounded commands remain the FG-05 scheduler diagnostic and schedule-guard mutation commands, `--fg05-06-sem-current`, and the HWIR Preflight Smoke build/run recorded in the existing entries. These can only evidence their local vectors. Evidence cannot imply approved resources, v0.2 semantic acceptance, synthesis, equivalence, runtime, RTL or qualification.
+
+### Pool F00 · Core Export, HB reader, Studio Contracts reader, Host · NotRun
+
+Current Core production SHA-256:
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedStep.cs FD70D58446C4A4670CF58D9F3FC7B463EC061CD7101156CBA482A59C203FCA65
+src/CircuitWeave.Frontend.Roslyn/Behavioral/StepSourceBinding.cs F9E2CD357D84BDC567EEBF2FF6051907884046A16B78EEAB3E2BC0D3E0C0EAC2
+src/CircuitWeave.Frontend.Roslyn/Behavioral/NopReaderReadyExportCodecV1.cs 0F0B0764E91CEFE8B20C64536A0031C59B9341CEAC1437495F2CC85F687FBBE2
+```
+
+Reader-owner inputs still missing: one owner-produced exact Core export byte sequence and focused runner that feeds those identical bytes through both existing readers; independently held AttemptId/OwnerId/CustodyId, canonical and path→SHA expectations; Host lease/retain link for the same attempt. Scoped reader revisions/hashes are in the earlier F00 entry. Exact cross-reader command remains unavailable until those owners provide the runner and expected-context bundle. The Core-only compile command already listed there does not exercise the wire. Evidence boundary is exact candidate/refusal bytes, context/pin joins and false capabilities only; Host authority/custody, publication, runtime and qualification remain NotRun. Studio WinUI remains excluded.
+
+## C34 · Synthetic/NotRun
+
+Редактор Turn 2 · Core working diff от HEAD 73de4af · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c34). Проверки не запускались.
+
+- [ ] Проверить int x; case 0: if(p) { int t=10; x=t; break; } else { int u=20; x=u; break; } default: return -1; после switch return x+1. Ожидать 11/21 для true/false и -1 для default. Проверить первое присваивание x на обоих путях, отсутствие t/u вне ветвей, SSA и отсутствие фиктивного снимка хвоста.
+- [ ] Проверить рекурсивный terminal if с break в обеих ветвях и вложенным if, точный ExitLabel. Для смешанного terminal return/break без явного финального выхода ожидать отказ. Проверить отказ при операторах после полностью завершающего nested if или дополнительном break после него.
+- [ ] Повторить C32/C33 векторы и C29 Route/C30 Choose с int x;. Сравнить повторную проекцию checkpoint и канонические байты. Отдельно оценить изменение digest от новых условий достижения.
+
+## C35 · Synthetic/NotRun
+
+Редактор Turn 2 · Core working diff от HEAD 73de4af · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c35). Проверки не запускались.
+
+- [ ] Проверить int x; case 0: if(p) return 7; else { x=10; break; } default: return -1; после switch return x+1. Ожидать 7/11/-1. Повторить с обратной полярностью. Первое присваивание x доступно только на break-пути.
+- [ ] Проверить ранний if(q) return 5; перед терминальным if(p) return 7; else { x=10; break; }. При q=true ожидать 5 независимо от p; при q=false — 7 или 11. Проверить default, который возвращает значение и не участвует в SSA общего хвоста.
+- [ ] Проверить полностью возвращающий switch с default: case 0: if(p) return 1; else return 2; default: return 3; без общего хвоста. Ожидать 1/2/3. Проверить вложенный terminal if и обе полярности смешанного выхода.
+- [ ] Проверить отказ при неполном terminal if, чужом ExitLabel, goto case, неверном типе или нетотальном return, превышении бюджета и коде после полного выхода. Повторить C32–C34 и сравнить канонические байты checkpoint.
+- [ ] Проверить полностью возвращающий default с вложенным if и без общего хвоста. Отдельно проверить case с первым присваиванием x перед break и default, который возвращает по обеим ветвям. Только case передаёт x общему хвосту.
+- [ ] Проверить возврат после локальных обновлений в ветви, например if(p) { int t=a+1; return t*2; } else { x=a; break; }. Повторить с return в false-ветви и с ранним return перед терминальным if.

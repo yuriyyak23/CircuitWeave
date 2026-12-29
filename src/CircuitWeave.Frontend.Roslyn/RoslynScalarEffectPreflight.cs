@@ -171,6 +171,27 @@ public sealed class RoslynScalarEffectPreflight
         HashSet<ISwitchOperation> assignedLocalSwitchMerges = new(ReferenceEqualityComparer.Instance);
         HashSet<IBranchOperation> assignedLocalSwitchBreaks = new(ReferenceEqualityComparer.Instance);
         HashSet<IPatternCaseClauseOperation> scalarCasePatterns = new(ReferenceEqualityComparer.Instance);
+        void RegisterConditionalSwitchBreaks(IOperation? operation, ISwitchOperation selection, int depth)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (depth > RoslynScalarOperationFacts.MaxDirectIfReturnDepth ||
+                operation is not IConditionalOperation { Syntax: IfStatementSyntax, IsRef: false } condition)
+                return;
+            RegisterArm(condition.WhenTrue);
+            RegisterArm(condition.WhenFalse);
+
+            void RegisterArm(IOperation? arm)
+            {
+                if (Behavioral.OwnedScalarExpressions.CaseBreak(arm, selection) is { } branch)
+                    assignedLocalSwitchBreaks.Add(branch);
+                if (arm is IBlockOperation block)
+                {
+                    foreach (var statement in block.Operations)
+                        RegisterConditionalSwitchBreaks(statement, selection, depth + 1);
+                }
+                else RegisterConditionalSwitchBreaks(arm, selection, depth + 1);
+            }
+        }
         bool IsExactAssignedLocalSwitchMerge()
         {
             if (!RoslynScalarOperationFacts.TryGetAssignedLocalSwitchMerge(body, method.ReturnType,
@@ -211,7 +232,7 @@ public sealed class RoslynScalarEffectPreflight
                     break;
                 case IBranchOperation branch:
                     if (!assignedLocalSwitchBreaks.Contains(branch))
-                        Error("HWR0401", "Expected a terminal break targeting the admitted scalar switch.", operation);
+                        Error("HWR0401", "Expected a section or conditional exit targeting the admitted scalar switch.", operation);
                     break;
                 case IForLoopOperation loop:
                     if (!ReferenceEquals(loop, boundedForLoop))
@@ -257,6 +278,8 @@ public sealed class RoslynScalarEffectPreflight
                         {
                             foreach (var label in section.Labels.OfType<IPatternCaseClauseOperation>())
                                 scalarCasePatterns.Add(label);
+                            foreach (var statement in section.Statements)
+                                RegisterConditionalSwitchBreaks(statement, switchStatement, 2);
                             if (section.Exit is IBranchOperation exit) assignedLocalSwitchBreaks.Add(exit);
                         }
                         break;

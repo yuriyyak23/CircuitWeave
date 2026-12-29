@@ -29,6 +29,33 @@ internal sealed class BehavioralScalarExpressionLowerer(
     // Linear bodies alone track declarations. CFG callers supply their own incoming SSA map.
     private HashSet<ILocalSymbol>? declaredLocals;
 
+    private static readonly BehavioralScalarType BooleanType = new("bool", 1, false, true);
+
+    private string BooleanConstant(bool value, IOperation source) =>
+        emit(BehavioralOpcode.Constant, [], BooleanType, source, value ? BigInteger.One : BigInteger.Zero,
+            null, null);
+
+    private string BooleanNot(string value, IOperation source) =>
+        emit(BehavioralOpcode.LogicalNot, [value], BooleanType, source, null, null, null);
+
+    private string? BooleanAnd(string? left, string? right, IOperation source) => left is null ? right : right is null ? left :
+        left == right ? left : emit(BehavioralOpcode.BitwiseAnd, [left, right], BooleanType, source, null, null, null);
+
+    private string? BooleanOr(string? left, string? right, IOperation source) => left is null || right is null ? null :
+        left == right ? left : emit(BehavioralOpcode.BitwiseOr, [left, right], BooleanType, source, null, null, null);
+
+    private string BooleanValue(string? value, IOperation source) => value ?? BooleanConstant(true, source);
+
+    private string? SelectCondition(string condition, string? whenTrue, string? whenFalse, IOperation source)
+    {
+        if (whenTrue is null && whenFalse is null) return null;
+        return Select(condition, BooleanValue(whenTrue, source), BooleanValue(whenFalse, source), BooleanType, source);
+    }
+
+    private string Select(string condition, string whenTrue, string whenFalse,
+        BehavioralScalarType type, IOperation source) => whenTrue == whenFalse ? whenTrue :
+        emit(BehavioralOpcode.Select, [condition, whenTrue, whenFalse], type, source, null, null, null);
+
     public string Lower(IOperation operation)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -399,8 +426,13 @@ internal sealed class BehavioralScalarExpressionLowerer(
     }
 
     private sealed record LoweredArm(BehavioralScalarExpressionLowerer Frame,
-        Dictionary<ILocalSymbol, string> Values, List<Func<string, string>> Exits);
-    private sealed record SectionResult(string? Returned, List<Func<string, string>> Exits);
+        Dictionary<ILocalSymbol, string> Values, List<Func<string, string>> Exits, string? ContinuesWhen);
+    private sealed record LoweredBreak(IOperation Source, string? Test, Dictionary<ILocalSymbol, string> Values);
+    private sealed record LoweredSection(BehavioralScalarExpressionLowerer Frame,
+        Dictionary<ILocalSymbol, string> Values, string? ContinuesWhen, List<LoweredBreak> Breaks,
+        Func<string?, string?, string> Resolve);
+    private sealed record SectionResult(string? Returned, List<LoweredBreak> Breaks,
+        Func<string?, string?, string> Resolve);
 
     internal string LowerReturnChoice(IBlockOperation block, int index, IMethodSymbol owner)
     {
@@ -445,23 +477,28 @@ internal sealed class BehavioralScalarExpressionLowerer(
         }
 
         LoweredArm Arm(
-            OwnedScalarExpressions.PartialArm arm, BehavioralScalarExpressionLowerer frame)
+            OwnedScalarExpressions.PartialArm arm, BehavioralScalarExpressionLowerer frame,
+            bool captureContinuation = false)
         {
             var path = frame;
             List<Func<string, string>> exits = [];
+            string? continues = null;
             foreach (var branch in arm.Exits)
             {
                 path = path.ForkAndApply(branch.Before, owner, out _);
                 string test = path.Lower(branch.Guard.Condition);
                 if (branch is OwnedScalarExpressions.NestedJoin join)
                 {
-                    var left = Arm(join.Left, path);
-                    var right = Arm(join.Right, path);
+                    var left = Arm(join.Left, path, captureContinuation);
+                    var right = Arm(join.Right, path, captureContinuation);
                     path = Merge(path, join.Guard, test, left.Values, right.Values);
                     // Both arms resume the same already-lowered suffix, with their own exits.
                     exits.Add(shared => emit(BehavioralOpcode.Select,
                         [test, Resume(left.Exits, shared), Resume(right.Exits, shared)],
                         type, join.Guard, null, null, null));
+                    if (captureContinuation)
+                        continues = BooleanAnd(continues,
+                            SelectCondition(test, left.ContinuesWhen, right.ContinuesWhen, join.Guard), join.Guard);
                     continue;
                 }
                 if (branch is not OwnedScalarExpressions.PartialExit exit)
@@ -470,13 +507,27 @@ internal sealed class BehavioralScalarExpressionLowerer(
                 exits.Add(shared => emit(BehavioralOpcode.Select,
                     [test, exit.ReturnsOnTrue ? result : shared, exit.ReturnsOnTrue ? shared : result],
                     type, exit.Guard, null, null, null));
-                if (exit.Continuing is { Exits.Count: 0, Tail.Count: 0 }) continue;
-                var nested = Arm(exit.Continuing, path);
+                if (exit.Continuing is { Exits.Count: 0, Tail.Count: 0 })
+                {
+                    if (captureContinuation)
+                    {
+                        string continueTest = exit.ReturnsOnTrue ? BooleanNot(test, exit.Guard) : test;
+                        continues = BooleanAnd(continues, continueTest, exit.Guard);
+                    }
+                    continue;
+                }
+                var nested = Arm(exit.Continuing, path, captureContinuation);
                 exits.AddRange(nested.Exits);
+                if (captureContinuation)
+                {
+                    string continueTest = exit.ReturnsOnTrue ? BooleanNot(test, exit.Guard) : test;
+                    continues = BooleanAnd(continues,
+                        BooleanAnd(continueTest, nested.ContinuesWhen, exit.Guard), exit.Guard);
+                }
                 path = Project(path, nested.Values);
             }
             var tail = path.ForkAndApply(arm.Tail, owner, out var continuing);
-            return new(tail, continuing, exits);
+            return new(tail, continuing, exits, continues);
         }
 
         static string Resume(List<Func<string, string>> exits, string shared)
@@ -505,14 +556,15 @@ internal sealed class BehavioralScalarExpressionLowerer(
             if (node.Switch is { } dispatch)
             {
                 var next = frame.ForkAndApply([], owner, out _);
-                var exits = next.LowerLocalSwitch(dispatch.Plan, owner, Arm);
+                var exits = next.LowerLocalSwitch(dispatch.Plan, owner,
+                    (segment, start, capture) => Arm(segment, start, capture));
                 string? shared = dispatch.Suffix is null ? null : Visit(dispatch.Suffix, next);
                 // Resume only within the selected section. Its last edge either returns or breaks.
                 string Resolve(SectionResult? section)
                 {
-                    string end = section?.Returned ?? shared ??
+                    if (section is null) return shared ??
                         throw new BehavioralExpressionRefusalException("Switch lacks a result or continuation.");
-                    return section is null ? end : Resume(section.Exits, end);
+                    return section.Resolve(shared, section.Returned ?? shared);
                 }
                 string unmatched = Resolve(exits.Default);
                 string result = unmatched;
@@ -562,12 +614,14 @@ internal sealed class BehavioralScalarExpressionLowerer(
 
     private (List<(string Test, SectionResult Result)> Cases, SectionResult? Default) LowerLocalSwitch(
         OwnedScalarExpressions.LocalSwitch plan, IMethodSymbol owner,
-        Func<OwnedScalarExpressions.PartialArm, BehavioralScalarExpressionLowerer, LoweredArm>? lowerArm = null)
+        Func<OwnedScalarExpressions.PartialArm, BehavioralScalarExpressionLowerer, bool, LoweredArm>? lowerArm = null)
     {
         var selection = plan.Selection;
         if (RoslynBehavioralScalarBuilder.ScalarType(selection.Value.Type) is not { } input)
             throw new BehavioralExpressionRefusalException("Expected a declared scalar switch frame.");
-        BehavioralScalarType boolean = new("bool", 1, false, true);
+        if (RoslynBehavioralScalarBuilder.ScalarType(owner.ReturnType) is not { } returnType)
+            throw new BehavioralExpressionRefusalException("Switch continuation requires a scalar method result.");
+        BehavioralScalarType boolean = BooleanType;
         string selector = Lower(selection.Value);
         List<(string Test, Dictionary<ILocalSymbol, string> Values)> arms = [];
         List<(string Test, SectionResult Result)> cases = [];
@@ -598,26 +652,168 @@ internal sealed class BehavioralScalarExpressionLowerer(
                 test = test is null ? match :
                     emit(BehavioralOpcode.BitwiseOr, [test, match], boolean, origin, null, null, null);
             }
-            LoweredArm path;
-            if (lowerArm is not null) path = lowerArm(body, this);
-            else
+            LoweredArm Segment(OwnedScalarExpressions.PartialArm segment, BehavioralScalarExpressionLowerer start,
+                bool captureContinuation)
             {
-                if (body.Exits.Count != 0 || section.Exit is IReturnOperation)
+                if (lowerArm is not null) return lowerArm(segment, start, captureContinuation);
+                if (segment.Exits.Count != 0)
                     throw new BehavioralExpressionRefusalException("Switch return requires a result continuation.");
-                var frame = ForkAndApply(body.Tail, owner, out var bindings);
-                path = new(frame, bindings, []);
+                var frame = start.ForkAndApply(segment.Tail, owner, out var bindings);
+                return new(frame, bindings, [], null);
             }
+
+            LoweredSection LowerBody(OwnedScalarExpressions.SectionBody sectionBody,
+                BehavioralScalarExpressionLowerer start, string? incomingGate, IOperation breakSource)
+            {
+                var current = start;
+                string? active = incomingGate;
+                List<LoweredBreak> breaks = [];
+                List<Func<string?, string?, string>> resolutions = [];
+                foreach (OwnedScalarExpressions.SectionPoint point in sectionBody.Breaks)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    string? before = active;
+                    bool capture = sectionBody.Breaks.Count != 0 || sectionBody.EndsInBreak;
+                    var prefix = Segment(point.Prefix, current, capture);
+                    string? reachable = BooleanAnd(active, prefix.ContinuesWhen, point.Guard);
+                    string condition = prefix.Frame.Lower(point.Guard.Condition);
+                    if (point is OwnedScalarExpressions.BreakPoint direct)
+                    {
+                        string breakCondition = direct.OnTrue ? condition : BooleanNot(condition, point.Guard);
+                        string? effectiveBreak = BooleanAnd(reachable, breakCondition, point.Guard);
+                        prefix.Frame.ForkAndApply(direct.Taken, owner, out var taken);
+                        breaks.Add(new(point.Guard, effectiveBreak, taken));
+                        string keepCondition = direct.OnTrue ? BooleanNot(condition, point.Guard) : condition;
+                        active = BooleanAnd(reachable, keepCondition, point.Guard);
+                        current = prefix.Frame.ForkAndApply(direct.Continuing, owner, out _);
+                        resolutions.Add((shared, next) =>
+                        {
+                            string selected = Select(BooleanValue(effectiveBreak, point.Guard),
+                                shared ?? throw new BehavioralExpressionRefusalException("Break lacks a switch continuation."),
+                                next ?? throw new BehavioralExpressionRefusalException("Break guard lacks a continuing result."),
+                                returnType, point.Guard);
+                            selected = Resume(prefix.Exits, selected);
+                            return before is null || next is null ? selected : Select(BooleanValue(before, point.Guard), selected,
+                                next, returnType, point.Guard);
+                        });
+                        continue;
+                    }
+                    if (point is not OwnedScalarExpressions.NestedBreakPoint nested)
+                        throw new BehavioralExpressionRefusalException("Unsupported switch section point.");
+                    string yesGate = BooleanValue(BooleanAnd(reachable, condition, point.Guard), point.Guard);
+                    string noGate = BooleanValue(BooleanAnd(reachable, BooleanNot(condition, point.Guard), point.Guard), point.Guard);
+                    var yes = LowerBody(nested.Yes, prefix.Frame.ForkAndApply([], owner, out _), yesGate, nested.Guard);
+                    var no = LowerBody(nested.No, prefix.Frame.ForkAndApply([], owner, out _), noGate, nested.Guard);
+                    breaks.AddRange(yes.Breaks);
+                    breaks.AddRange(no.Breaks);
+                    bool yesContinues = nested.Yes.CanContinue;
+                    bool noContinues = nested.No.CanContinue;
+                    active = yesContinues && noContinues
+                        ? BooleanOr(yes.ContinuesWhen, no.ContinuesWhen, nested.Guard)
+                        : yesContinues ? yes.ContinuesWhen
+                        : noContinues ? no.ContinuesWhen
+                        : BooleanConstant(false, nested.Guard);
+                    current = prefix.Frame.ForkAndApply([], owner, out var values);
+                    IEnumerable<ILocalSymbol> joinSymbols = values.Keys.Concat(yes.Values.Keys)
+                        .Concat(no.Values.Keys).Distinct<ILocalSymbol>(SymbolEqualityComparer.Default);
+                    foreach (ILocalSymbol symbol in joinSymbols.ToArray())
+                    {
+                        if (prefix.Frame.declaredLocals?.Contains(symbol) != true) continue;
+                        string? onTrue = null, onFalse = null;
+                        bool hasTrue = yesContinues && yes.Values.TryGetValue(symbol, out onTrue);
+                        bool hasFalse = noContinues && no.Values.TryGetValue(symbol, out onFalse);
+                        if (yesContinues && noContinues)
+                        {
+                            if (hasTrue != hasFalse) continue;
+                            if (!hasTrue) continue;
+                            values[symbol] = onTrue == onFalse ? onTrue! :
+                                RoslynBehavioralScalarBuilder.ScalarType(symbol.Type) is { } scalar
+                                    ? Select(condition, onTrue!, onFalse!, scalar, nested.Guard)
+                                    : throw new BehavioralExpressionRefusalException("Unsupported nested switch local type.");
+                        }
+                        else if (yesContinues && hasTrue) values[symbol] = onTrue!;
+                        else if (noContinues && hasFalse) values[symbol] = onFalse!;
+                    }
+                    resolutions.Add((shared, next) =>
+                    {
+                        string onTrue = yes.Resolve(shared, next);
+                        string onFalse = no.Resolve(shared, next);
+                        string selected = Select(condition, onTrue, onFalse, returnType, nested.Guard);
+                        selected = Resume(prefix.Exits, selected);
+                        return before is null || next is null ? selected : Select(BooleanValue(before, nested.Guard), selected,
+                            next, returnType, nested.Guard);
+                    });
+                }
+
+                bool captureTail = sectionBody.Breaks.Count != 0 || sectionBody.EndsInBreak;
+                string? beforeTail = active;
+                var path = Segment(sectionBody.Tail, current, captureTail);
+                string? reachableTail = BooleanAnd(active, path.ContinuesWhen, breakSource);
+                if (sectionBody.EndsInBreak)
+                    breaks.Add(new(breakSource, reachableTail, path.Values));
+                string? returned = sectionBody.ReturnedValue is { } value ? path.Frame.Lower(value) : null;
+
+                string Resolve(string? shared, string? continuation)
+                {
+                    string? selected = returned ?? (sectionBody.EndsInBreak ? shared : continuation);
+                    if (path.Exits.Count != 0)
+                        selected = Resume(path.Exits, selected ?? throw new BehavioralExpressionRefusalException(
+                            "Partial return lacks a continuation."));
+                    if (beforeTail is not null && continuation is not null && selected is not null)
+                        selected = Select(BooleanValue(beforeTail, breakSource), selected, continuation,
+                            returnType, breakSource);
+                    for (int i = resolutions.Count - 1; i >= 0; i--)
+                        selected = resolutions[i](shared, selected);
+                    return selected ?? throw new BehavioralExpressionRefusalException("Switch path lacks a return or continuation.");
+                }
+
+                string? continues = sectionBody.EndsInBreak || returned is not null
+                    ? BooleanConstant(false, breakSource) : reachableTail;
+                return new(path.Frame, path.Values, continues, breaks, Resolve);
+            }
+
+            LoweredSection lowered = LowerBody(body, this, null, section.Exit);
             string? returned = section.Exit is IReturnOperation { ReturnedValue: { } valueToReturn }
-                ? path.Frame.Lower(valueToReturn) : null;
-            var result = new SectionResult(returned, path.Exits);
+                ? lowered.Frame.Lower(valueToReturn) : null;
+            if (section.Exit is IBranchOperation)
+                lowered.Breaks.Add(new(section.Exit, lowered.ContinuesWhen, lowered.Values));
+            var result = new SectionResult(returned, lowered.Breaks,
+                (shared, continuation) => lowered.Resolve(shared, returned ?? continuation));
             // A section can own both a source-ordered case and the unmatched default edge.
             if (section.HasDefault) defaultResult = result;
             if (test is not null) cases.Add((test, result));
-            if (returned is not null) continue;
-            if (section.HasDefault) fallback = path.Values;
-            if (test is not null) arms.Add((test, path.Values));
+            if (result.Breaks.Count == 0) continue;
+            Dictionary<ILocalSymbol, string> values = new(locals, SymbolEqualityComparer.Default);
+            foreach (ILocalSymbol symbol in result.Breaks[0].Values.Keys.ToArray())
+            {
+                if (declaredLocals?.Contains(symbol) != true) continue;
+                if (result.Breaks.Any(point => !point.Values.ContainsKey(symbol))) continue;
+                string selected = result.Breaks[^1].Values[symbol];
+                for (int i = result.Breaks.Count - 2; i >= 0; i--)
+                {
+                    var point = result.Breaks[i];
+                    if (point.Test is null)
+                    {
+                        selected = point.Values[symbol];
+                        continue;
+                    }
+                    if (RoslynBehavioralScalarBuilder.ScalarType(symbol.Type) is not { } scalar ||
+                        !BehavioralScalarOperationRules.HasValidSignature(BehavioralOpcode.Select,
+                            [boolean, scalar, scalar], scalar))
+                        throw new BehavioralExpressionRefusalException("Invalid conditional break value type.");
+                    selected = Select(point.Test, point.Values[symbol], selected, scalar, point.Source);
+                }
+                values[symbol] = selected;
+            }
+            if (section.HasDefault) fallback = values;
+            if (test is not null) arms.Add((test, values));
         }
-        if (defaultResult?.Returned is not null)
+        static string Resume(List<Func<string, string>> exits, string shared)
+        {
+            for (int i = exits.Count - 1; i >= 0; i--) shared = exits[i](shared);
+            return shared;
+        }
+        if (defaultResult is { Breaks.Count: 0 })
         {
             // No unmatched edge reaches the suffix. Seed the merge with a real break path.
             if (arms.Count == 0) return (cases, defaultResult);

@@ -560,3 +560,51 @@ src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs
 src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs A5DCD6B0C24CBECE52BEDDD44E2E643032D638159D9C74F50CFB20E08B97691D
 src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 6FAE331FCED83984B6415DFB2B7AC95D194E1F4AEEDA1B734584D247F5B3E2CD
 ```
+
+## C32 · FG-02/03 · Core Frontend
+
+Редактор Codex Core · начало a3aebbe с рабочими правками C31, база C32 73de4af608c9ea47f264d3a3fe93424d474b9fdd. [Матрица](../CWFunctionalGapPlan/matrix.md#c32). Вход — секция с условным break к ExitLabel текущего switch. PlanSwitch ограничивает ранние выходы и сохраняет область секции. LowerLocalSwitch выбирает версии внешних локальных переменных на состоявшемся break, а Resolve сохраняет порядок return и break. Следующий вход Core — вложенный условный break с путями, которые сходятся внутри секции. Ближайший результат — план слияния продолжающихся путей и версий на выходах без дублирования общего хвоста. SourceReviewed. Проверки исполнения в TEST_TODO имеют статус Synthetic/NotRun.
+
+`git -C ../CircuitWeave-main diff --check 73de4af -- src/CircuitWeave.Frontend.Roslyn docs/roadmap/CWFunctionalGapPlan docs/roadmap/RepairPlan/handoff-core-hb.md docs/TEST_TODO.md` вернул 0. SHA-256 исходников C32.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs C98007673119F57B9316D85116175283D03B26E6A296193603EBAB864476C095
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs C017C0F68A9950DFBA3DF5E9146A4B7BD60688E041F667CFB8D8AF79ADF377A4
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 2120775794F99F05D2259EE6FEB6088EA6BFA4FD7DA1B62691EF217E75BA9D78
+```
+
+## C33 · FG-02/03 · Core Frontend
+
+Редактор Codex Core · HEAD 73de4af608c9ea47f264d3a3fe93424d474b9fdd + C32 рабочие правки. Planner OwnedScalarExpressions, LowerLocalSwitch и RoslynScalarEffectPreflight согласованы по вложенным условным выходам текущего switch. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c33). Субагенты проверили исходники, включая SSA, точный ExitLabel и приоритет ранних возвратов. Изменения условий достижения могут менять канонические байты C32, проверка replay в TEST_TODO. Следующий владелец Core Frontend, вход — switch-секции с вложенным return/break и завершением обоих плеч без явного последнего оператора секции, ближайший результат — полный выход без фиктивного хвоста и отдельные versions только для продолжающихся путей.
+
+`git -C ../CircuitWeave-main diff --check 73de4af -- src/CircuitWeave.Frontend.Roslyn docs/roadmap/CWFunctionalGapPlan docs/roadmap/RepairPlan/handoff-core-hb.md docs/TEST_TODO.md` вернул 0. SHA-256 исходников C33 (включают предыдущий рабочий diff C32).
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 26217B6FB6F53B218621642EE55A59510696B34D3B6107BFE6AD1A9356915D08
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs F3C3E7A66F02DFC872952A4F58ECEB22EA85B2A84ED334FE01363F8C48270028
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs D68FB1460E6D7549E4D0531DBB2CA71BF411EB0A6F5FAD1C1FB5C44642B88F45
+```
+
+## C34 · FG-02/03 · Core Frontend
+
+Редактор Codex Core · HEAD 73de4af608c9ea47f264d3a3fe93424d474b9fdd + C32/C33 рабочие правки. SwitchSections принимает завершающий if с обоими break текущего ExitLabel. PlanSectionSequence и LowerBody используют CanContinue для закрытых вложенных ветвей, сохраняя реальные снимки. [Матрица](../CWFunctionalGapPlan/matrix.md#c34). Независимая сверка исходников подтвердила preflight registration, первую запись и прежний маршрут C33 в scope source review. Следующий владелец Core Frontend, вход — терминальный if со смешанными return/break, ближайший результат — разделение результата return и продолжающегося снимка break в рекурсивном плане. SourceReviewed, Synthetic/NotRun.
+
+`git -C ../CircuitWeave-main diff --check 73de4af -- src/CircuitWeave.Frontend.Roslyn docs/roadmap/CWFunctionalGapPlan docs/roadmap/RepairPlan/handoff-core-hb.md docs/TEST_TODO.md` вернул 0. SHA-256 исходников (рабочий комплект C32–C34).
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 79F77076EF1B327656B09730CAE1AFBBBFB0C9123102A68D4C297CDBAAE3ADEF
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs 313258DA35287AC1372F8DBCD6886C534B78634D76073E7E0A6808E8E9D9C45C
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs D68FB1460E6D7549E4D0531DBB2CA71BF411EB0A6F5FAD1C1FB5C44642B88F45
+```
+
+## C35 · FG-02/03 · Core Frontend
+
+Редактор Codex Core · HEAD 73de4af608c9ea47f264d3a3fe93424d474b9fdd + C32–C34 рабочие правки. SectionBody.ReturnedValue, CanContinue и HasBreak разделяют выходы, EndsInSectionExit/EndsInSectionReturn распознают терминальный if. LowerBody.Resolve допускает полностью возвращающуюся секцию без общего хвоста и сливает версии по реальным break. Независимая сверка исходников подтвердила приоритет, exact ExitLabel, проверки вида результата и отсутствие SSA-снимка return. [Матрица](../CWFunctionalGapPlan/matrix.md#c35). SourceReviewed, Synthetic/NotRun. Следующий владелец Core Frontend, вход — самостоятельный лексический блок внутри секции с условным выходом, ближайший результат — сохранение частных объявлений, внешних версий и одного общего хвоста без повторного планирования.
+
+`git -C ../CircuitWeave-main diff --check 73de4af -- src/CircuitWeave.Frontend.Roslyn docs/roadmap/CWFunctionalGapPlan docs/roadmap/RepairPlan/handoff-core-hb.md docs/TEST_TODO.md` вернул 0. SHA-256 исходников (рабочий комплект C32–C35).
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs E29EE3A9C7DDCAC6DB5C456F75F95D78ED203E5E19C2FC3DABF0AA6AA0FBFC23
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs 7E43372EAC3FBE8A0D5060AB7E0FCF29830C94E91814164CE260DCB596ACC3E6
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs D68FB1460E6D7549E4D0531DBB2CA71BF411EB0A6F5FAD1C1FB5C44642B88F45
+```
