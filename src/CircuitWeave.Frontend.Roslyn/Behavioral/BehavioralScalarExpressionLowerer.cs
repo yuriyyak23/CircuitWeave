@@ -341,25 +341,35 @@ internal sealed class BehavioralScalarExpressionLowerer(
         locals.Add(symbol, Lower(initializer.Value));
     }
 
-    internal string LowerReturnChoice(IConditionalOperation branch, ITypeSymbol resultType)
+    internal string LowerReturnChoice(IBlockOperation block, int index, IMethodSymbol owner)
     {
         int remaining = OwnedScalarExpressions.MaxLocalSteps;
-        var plan = OwnedScalarExpressions.PlanReturn(branch, resultType, ref remaining);
-        if (plan is null || RoslynBehavioralScalarBuilder.ScalarType(resultType) is not { } type)
+        HashSet<ILocalSymbol> declared = new(SymbolEqualityComparer.Default);
+        if (declaredLocals is not null) declared.UnionWith(declaredLocals);
+        var plan = OwnedScalarExpressions.PlanGuardSequence(block, index, owner, declared, ref remaining);
+        if (plan is null || RoslynBehavioralScalarBuilder.ScalarType(owner.ReturnType) is not { } type)
             throw new BehavioralExpressionRefusalException("Expected bounded pure returns of the method type on every path.");
 
-        string Visit(OwnedScalarExpressions.ReturnTree node)
+        string Visit(OwnedScalarExpressions.ReturnTree node, BehavioralScalarExpressionLowerer frame)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (node.Yes is null && node.No is null) return Lower(node.Value);
+            if (node.Prefix is { Count: > 0 } prefix)
+                frame = frame.ForkAndApply(prefix, owner, out _);
+            if (node.Yes is null && node.No is null) return frame.Lower(node.Value);
             if (node.Value is not IConditionalOperation choice || node.Yes is null || node.No is null ||
                 RoslynBehavioralScalarBuilder.ScalarType(choice.Condition.Type) is not { } selector ||
                 !BehavioralScalarOperationRules.HasValidSignature(BehavioralOpcode.Select, [selector, type, type], type))
                 throw new BehavioralExpressionRefusalException("Invalid conditional return signature.");
-            return emit(BehavioralOpcode.Select, [Lower(choice.Condition), Visit(node.Yes), Visit(node.No)],
+            string condition = frame.Lower(choice.Condition);
+            string accepted = Visit(node.Yes, frame);
+            // The accepted result is already bound. Only the false edge sees later writes.
+            var next = node.OnFalse is { Count: > 0 } steps
+                ? frame.ForkAndApply(steps, owner, out _) : frame;
+            string fallback = Visit(node.No, next);
+            return emit(BehavioralOpcode.Select, [condition, accepted, fallback],
                 type, choice, null, null, null);
         }
-        return Visit(plan);
+        return Visit(plan, this);
     }
 
     internal void LowerLocalChoice(IConditionalOperation branch, IMethodSymbol owner)
@@ -379,28 +389,9 @@ internal sealed class BehavioralScalarExpressionLowerer(
             RoslynBehavioralScalarBuilder.ScalarType(branch.Condition.Type) is not { } selector)
             throw new BehavioralExpressionRefusalException("Expected bounded pure updates to declared scalar locals.");
         string condition = Lower(branch.Condition);
-        Dictionary<ILocalSymbol, string> Arm(IReadOnlyList<OwnedScalarExpressions.LocalStep> updates)
-        {
-            var values = new Dictionary<ILocalSymbol, string>(locals, SymbolEqualityComparer.Default);
-            var arm = new BehavioralScalarExpressionLowerer(emit, values, arguments, cancellationToken,
-                ownedExpressions: ownedExpressions, expansionDepth: expansionDepth,
-                activeMethods: activeMethods, chargeExpansion: chargeExpansion)
-                { declaredLocals = new HashSet<ILocalSymbol>(incomingDeclarations, SymbolEqualityComparer.Default) };
-            foreach (var step in updates)
-            {
-                if (step.Nested is { } nested) arm.LowerLocalChoice(nested, owner);
-                else if (step.Operation is IVariableDeclarationGroupOperation group)
-                {
-                    foreach (var variable in group.Declarations[0].Declarators)
-                        arm.DeclareLocal(variable, owner);
-                }
-                else arm.LowerLocalUpdate(step.Operation);
-            }
-            return values;
-        }
         // Both arms start from the same incoming frame. Each sees its own preceding writes.
-        var left = Arm(choice.Yes);
-        var right = Arm(choice.No);
+        ForkAndApply(choice.Yes, owner, out var left);
+        ForkAndApply(choice.No, owner, out var right);
         foreach (var local in choice.Targets)
         {
             if (!left.TryGetValue(local, out var onTrue) || !right.TryGetValue(local, out var onFalse))
@@ -410,6 +401,29 @@ internal sealed class BehavioralScalarExpressionLowerer(
                 throw new BehavioralExpressionRefusalException("Unsupported conditional local type.");
             locals[local] = emit(BehavioralOpcode.Select, [condition, onTrue, onFalse], type, branch, null, null, null);
         }
+    }
+
+    private BehavioralScalarExpressionLowerer ForkAndApply(IReadOnlyList<OwnedScalarExpressions.LocalStep> updates,
+        IMethodSymbol owner, out Dictionary<ILocalSymbol, string> values)
+    {
+        values = new(locals, SymbolEqualityComparer.Default);
+        var arm = new BehavioralScalarExpressionLowerer(emit, values, arguments, cancellationToken,
+            ownedExpressions: ownedExpressions, expansionDepth: expansionDepth,
+            activeMethods: activeMethods, chargeExpansion: chargeExpansion);
+        if (declaredLocals is not null)
+            arm.declaredLocals = new(declaredLocals, SymbolEqualityComparer.Default);
+        foreach (var step in updates)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (step.Nested is { } nested) arm.LowerLocalChoice(nested, owner);
+            else if (step.Operation is IVariableDeclarationGroupOperation group)
+            {
+                foreach (var variable in group.Declarations[0].Declarators)
+                    arm.DeclareLocal(variable, owner);
+            }
+            else arm.LowerLocalUpdate(step.Operation);
+        }
+        return arm;
     }
 
     internal void LowerLocalUpdate(IOperation operation)
@@ -586,6 +600,8 @@ internal sealed class BehavioralScalarExpressionLowerer(
                     cancellationToken.ThrowIfCancellationRequested();
                     if (block.Operations[i] is IConditionalOperation branch)
                     {
+                        if (OwnedScalarExpressions.IsReturnGuard(branch))
+                            return nested.LowerReturnChoice(block, i, method);
                         nested.LowerLocalChoice(branch, method);
                         continue;
                     }
@@ -601,7 +617,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
                 return block.Operations[^1] switch
                 {
                     IReturnOperation { ReturnedValue: { } value } => nested.Lower(value),
-                    IConditionalOperation terminal => nested.LowerReturnChoice(terminal, method.ReturnType),
+                    IConditionalOperation => nested.LowerReturnChoice(block, block.Operations.Length - 1, method),
                     _ => throw new BehavioralExpressionRefusalException("Missing terminal helper return.")
                 };
             }

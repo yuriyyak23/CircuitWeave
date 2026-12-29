@@ -23,6 +23,8 @@ internal static class OwnedScalarExpressions
         {
             if (block.Operations[i] is IConditionalOperation branch)
             {
+                if (IsReturnGuard(branch))
+                    return PlanGuardSequence(block, i, method, declared, ref remaining) is not null ? block : null;
                 if (PlanChoice(branch, method, ref remaining) is not { } choice ||
                     choice.Targets.Any(local => !declared.Contains(local))) return null;
                 continue;
@@ -38,7 +40,7 @@ internal static class OwnedScalarExpressions
         if (block.Operations[^1] is IReturnOperation { ReturnedValue: { } result })
             return SymbolEqualityComparer.Default.Equals(result.Type, method.ReturnType) ? block : null;
         return block.Operations[^1] is IConditionalOperation terminal &&
-            PlanReturn(terminal, method.ReturnType, ref remaining) is not null ? block : null;
+            PlanReturn(terminal, method, declared, ref remaining) is not null ? block : null;
     }
 
     internal sealed record LocalChoice(IConditionalOperation Branch, IReadOnlyList<ILocalSymbol> Targets,
@@ -142,24 +144,89 @@ internal static class OwnedScalarExpressions
         _ => null
     };
 
-    internal sealed record ReturnTree(IOperation Value, ReturnTree? Yes = null, ReturnTree? No = null);
+    internal sealed record ReturnTree(IOperation Value, ReturnTree? Yes = null, ReturnTree? No = null,
+        IReadOnlyList<LocalStep>? OnFalse = null, IReadOnlyList<LocalStep>? Prefix = null);
 
-    internal static ReturnTree? PlanReturn(IOperation operation, ITypeSymbol resultType,
+    internal static bool IsReturnGuard(IConditionalOperation branch) =>
+        branch.Syntax is IfStatementSyntax && !branch.IsRef && branch.WhenFalse is null &&
+        (branch.WhenTrue is IReturnOperation { ReturnedValue: not null } ||
+         branch.WhenTrue is IBlockOperation { Operations: [.., IReturnOperation { ReturnedValue: not null }] });
+
+    // The false edge continues with the remaining suffix. Never skip an intervening statement.
+    internal static ReturnTree? PlanGuardSequence(IBlockOperation block, int index, IMethodSymbol owner,
+        HashSet<ILocalSymbol> declared, ref int remaining, int guards = 0)
+    {
+        if (index == block.Operations.Length - 1)
+            return PlanReturn(block.Operations[index], owner, declared, ref remaining, guards + 1);
+        if (guards >= RoslynScalarOperationFacts.MaxEarlyReturnGuards || --remaining < 0 ||
+            block.Operations[index] is not IConditionalOperation guard || !IsReturnGuard(guard) ||
+            guard.Condition.Type?.SpecialType != SpecialType.System_Boolean || !Total(guard.Condition))
+            return null;
+        var yes = PlanReturn(guard.WhenTrue, owner, declared, ref remaining, guards + 2);
+        if (yes is null) return null;
+        List<LocalStep> continuation = [];
+        index++;
+        if (!PlanSteps(block, ref index, owner, declared, ref remaining, guards + 2, continuation)) return null;
+        var no = PlanGuardSequence(block, index, owner, declared, ref remaining, guards + 1);
+        return no is null ? null : new ReturnTree(guard, yes, no, continuation);
+    }
+
+    private static bool PlanSteps(IBlockOperation block, ref int index, IMethodSymbol owner,
+        HashSet<ILocalSymbol> declared, ref int remaining, int depth, List<LocalStep> steps)
+    {
+        for (; index < block.Operations.Length - 1; index++)
+        {
+            var statement = block.Operations[index];
+            if (statement is IConditionalOperation branch)
+            {
+                if (IsReturnGuard(branch)) break;
+                if (PlanChoice(branch, owner, ref remaining, depth) is not { } choice ||
+                    choice.Targets.Any(local => !declared.Contains(local))) return false;
+                steps.Add(new(branch, choice));
+            }
+            else if (statement is IVariableDeclarationGroupOperation)
+            {
+                if (!DeclareGroup(statement, owner, declared, ref remaining, true)) return false;
+                steps.Add(new(statement));
+            }
+            else if (statement is IExpressionStatementOperation { Operation: var update } &&
+                UpdateTarget(update) is { } target && declared.Contains(target.Local) &&
+                (update is not IAssignmentOperation assignment || Total(assignment.Value)) &&
+                --remaining >= 0)
+                steps.Add(new(update));
+            else return false;
+        }
+        return true;
+    }
+
+    private static ReturnTree? PlanReturn(IOperation operation, IMethodSymbol owner, HashSet<ILocalSymbol> declared,
         ref int remaining, int depth = 1)
     {
+        // A returning arm may update outer locals, but its final frame cannot reach its sibling.
+        if (operation is IBlockOperation block)
+        {
+            if (block.Operations.IsDefaultOrEmpty || block.Operations.Length > remaining) return null;
+            var scope = new HashSet<ILocalSymbol>(declared, SymbolEqualityComparer.Default);
+            List<LocalStep> prefix = [];
+            int index = 0;
+            if (!PlanSteps(block, ref index, owner, scope, ref remaining, depth, prefix) ||
+                index != block.Operations.Length - 1 || block.Operations[index] is IBlockOperation)
+                return null;
+            var terminal = PlanReturn(block.Operations[index], owner, scope, ref remaining, depth);
+            return terminal is null ? null : terminal with { Prefix = prefix };
+        }
         if (--remaining < 0) return null;
-        if (operation is IBlockOperation { Operations: [var only] }) operation = only;
         if (operation is IReturnOperation { ReturnedValue: { } value })
-            return SymbolEqualityComparer.Default.Equals(value.Type, resultType) && Total(value)
+            return SymbolEqualityComparer.Default.Equals(value.Type, owner.ReturnType) && Total(value)
                 ? new ReturnTree(value) : null;
         if (depth > RoslynScalarOperationFacts.MaxDirectIfReturnDepth ||
             operation is not IConditionalOperation { Syntax: IfStatementSyntax, IsRef: false,
                 WhenFalse: { } alternative } branch ||
             branch.Condition.Type?.SpecialType != SpecialType.System_Boolean ||
             !Total(branch.Condition)) return null;
-        var yes = PlanReturn(branch.WhenTrue, resultType, ref remaining, depth + 1);
+        var yes = PlanReturn(branch.WhenTrue, owner, declared, ref remaining, depth + 1);
         if (yes is null) return null;
-        var no = PlanReturn(alternative, resultType, ref remaining, depth + 1);
+        var no = PlanReturn(alternative, owner, declared, ref remaining, depth + 1);
         return no is null ? null : new ReturnTree(branch, yes, no);
     }
 

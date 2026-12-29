@@ -79,9 +79,10 @@ internal sealed class RoslynBehavioralScalarBuilder(int maxInstructions = 256, i
             }
             else
             {
-                foreach (IOperation statement in block.Operations)
+                for (int index = 0; index < block.Operations.Length; index++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
+                    var statement = block.Operations[index];
                     switch (statement)
                     {
                         case IVariableDeclarationGroupOperation declarations when returned is null:
@@ -89,8 +90,9 @@ internal sealed class RoslynBehavioralScalarBuilder(int maxInstructions = 256, i
                                 expressionLowerer.DeclareLocal(declarator, method);
                             break;
                         case IConditionalOperation terminal when returned is null &&
-                            ReferenceEquals(statement, block.Operations[^1]):
-                            returned = expressionLowerer.LowerReturnChoice(terminal, method.ReturnType);
+                            (index == block.Operations.Length - 1 || OwnedScalarExpressions.IsReturnGuard(terminal)):
+                            returned = expressionLowerer.LowerReturnChoice(block, index, method);
+                            index = block.Operations.Length - 1;
                             break;
                         case IConditionalOperation branch when returned is null:
                             expressionLowerer.LowerLocalChoice(branch, method);

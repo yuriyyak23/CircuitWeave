@@ -339,3 +339,42 @@ src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarBuilder.cs 337
 src/CircuitWeave.Frontend.Roslyn/RoslynAdmission.cs FDE875025816354C90C90D0C02AAD4575BE2F09702CE3E7E4E3411E39BE0BD62
 src/CircuitWeave.Frontend.Roslyn/RoslynIndependentBindingSourceVerifier.cs 47D04B568944DA18F0C2235F74FE09C3909426EA8997E74AC79B23C898501904
 ```
+
+## C14 · FG-02/03 · последовательные ранние возвраты
+
+Редактор Codex Core. HEAD d760d1fab1049bdec3bc8fa810f8c3e6f567ea87. Целевые файлы при входе чистые. [Матрица C14](../CWFunctionalGapPlan/matrix.md#c14) · SourceReviewed. Вход — до четырёх последовательных if с return и обязательным завершающим результатом. PlanGuardSequence проверяет весь остаток блока. LowerReturnChoice сохраняет приоритет первого истинного условия. Независимый обзор исходников выполнен. Владелец следующего среза Core Frontend, вход — обновление локальной версии между ранними выходами. Ближайший результат — ранее выбранный результат сохраняет старую версию. Без изменения контракта BIR. TEST_TODO Synthetic/NotRun. Без restore, build, тестов, runtime и qualification.
+
+SHA-256 C14 и команды из HybridCPU Compilers. git diff --check вернул 0.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 03B75A2FD5D437556193E28FF9C86F43A5BB599E9BF1B50C59F57385031DC6C8
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs 76DBC23116B41968B3741398638C19EE17B86BED118CB4879E0912966E6D10C9
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarBuilder.cs AD3005C773F37134B2FC12F972A922F3217071841C7F42CCC64904B520B00BD0
+```
+```powershell
+git -C ../CircuitWeave-main diff --name-only -- src/CircuitWeave.Frontend.Roslyn 2>$null | ForEach-Object { "$_ $((Get-FileHash -LiteralPath "../CircuitWeave-main/$_" -Algorithm SHA256).Hash)" }
+git -C ../CircuitWeave-main diff --check -- src/CircuitWeave.Frontend.Roslyn docs/roadmap/CWFunctionalGapPlan docs/roadmap/RepairPlan/handoff-core-hb.md docs/TEST_TODO.md
+```
+
+## C15 · FG-02/03 · обновления между ранними выходами
+
+Редактор Codex Core. HEAD d760d1fab1049bdec3bc8fa810f8c3e6f567ea87 поверх C14. [Матрица C15](../CWFunctionalGapPlan/matrix.md#c15) · SourceReviewed. Вход — локальные шаги между ранними выходами. PlanGuardSequence учитывает шаги ложного пути, ForkAndApply отделяет SSA-версии. Независимый обзор исходников выполнен. Сверена граница маршрутов. Behavioral preflight рассматривает if через requireBehavioralCfg, для helper применяется AnalyzeCore. В direct прежний TryGetEarlyReturnGuardSequence строже. Сквозной допуск не доказан. Владелец следующего среза Core Frontend, вход — локальные шаги перед return внутри истинной ветви. Ближайший результат — изолированный расчёт возвращаемого значения. BIR без изменения схемы. TEST_TODO Synthetic/NotRun, без restore, build, тестов, runtime и qualification.
+
+Команды из C14, git diff --check вернул 0. SHA-256 C15
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 9F2202B413974B34E0F7F0CCC94BA846364B4F22B4D254B835B497165E9ECBA6
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs B161AF5E157752C6FA6D3BBEE5B7487D6A5083D2486C4B459C98E5573FD964B2
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarBuilder.cs 6591AB6628C872C65FB18B92BC1889012489190B6F48687CB38CD762F4D9EE37
+```
+
+## C16 · FG-02/03 · подготовка результата внутри ветви
+
+Редактор Codex Core. HEAD d760d1fab1049bdec3bc8fa810f8c3e6f567ea87 поверх C14–C15. [Матрица C16](../CWFunctionalGapPlan/matrix.md#c16) · SourceReviewed. Вход — блок с локальными операторами перед return. PlanSteps и ReturnTree.Prefix изолируют подготовку от продолжения OnFalse. Независимый обзор исходников выполнен. В RoslynAdmission специализированные TryGetDirectIfReturnTree и TryGetEarlyReturnGuardSequence находятся внутри !useBehavioral. Общий behavioral путь вызывает BuildPureAssignmentCfgCore. Подтверждена связь с подстановкой и линейным builder, сквозной допуск произвольного корня не установлен. Владелец следующего среза Core Frontend, вход — ранний возврат внутри возвращающего блока. Ближайший результат — ограниченное дерево приоритетов с независимыми версиями. BIR без изменения схемы. TEST_TODO Synthetic/NotRun, без restore, build, тестов, runtime и qualification.
+
+Команды из C14, git diff --check вернул 0. SHA-256 C16
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs AC87FAC5E2AEB7AAD1AAFEBF981FB53887A366EF10520994F34AAB6D6252DA77
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs F9115050AED689FCF7DACA09C2C22465B4E3E65E8A570EEF234350A07261D8D8
+```
