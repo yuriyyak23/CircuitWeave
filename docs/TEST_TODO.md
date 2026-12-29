@@ -766,3 +766,12 @@ Reader-owner inputs still missing: one owner-produced exact Core export byte seq
 - [ ] На одной pinned input compilation пройти обычный root candidate route BuildPureAssignmentCfgCore. Сравнить candidate checkpoint с прежним результатом.
 - [ ] Проверить непустые block operations, pure scalar declarations/assignments, join и прямой return в reachable DAG в пределах 64 CFG blocks и 128 edges. Проверить typed refusal для недопустимой операции или выхода за пределы.
 - [ ] Зафиксировать только source route/checkpoint результат. Не трактовать его как execution, runtime или qualification evidence.
+
+## C46 · Synthetic/NotRun
+
+Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c46). Проверки не запускались.
+
+- [ ] Проверить ((i & 7) * 3) и ожидать максимум 21, extent до 32; проверить ((i & 7) * 4) с possible mask не выше бита 28 и сохранением нулевого результата.
+- [ ] Проверить unchecked Int32/UInt32 same-type *, identity *= и promoted narrow *= для byte/sbyte. Проверить truncate/sign extension при narrow storage.
+- [ ] Проверить отрицательные signed operands, wrap, ноль, неизвестные operands, pure/effectful RHS и превышение 32×32 operation budget и расход бюджета анализа на каждую строку. Unsupported cases не должны получать узкий product bound.
+- [ ] Проверить прямой memory index и индекс через local. Сборка, runtime и qualification не подтверждены.

@@ -300,6 +300,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 {
                     uint flag = 1u << shift;
                     if ((rightMay & flag) == 0) continue;
+                    remaining -= width;
+                    if (remaining < 0)
+                        throw new InvalidOperationException("Memory index dataflow budget exhausted.");
                     uint rowMay = leftMay << shift;
                     uint rowMust = (rightMust & flag) != 0 ? leftMust << shift : 0;
                     (resultMay, resultMust) = AddAbstractMasks(resultMay, resultMust, rowMay, rowMust, width);

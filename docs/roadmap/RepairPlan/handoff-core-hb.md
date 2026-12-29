@@ -721,3 +721,13 @@ src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarBuilder.cs 4E3
 ## C47 · FG-02/03 · Core Frontend
 
 Редактор Codex Core · HEAD 90c5dec + рабочие правки C44–C45. Вход — обычный корневой метод со скалярным лексическим блоком и частичным возвратом. Независимая сверка установила, что штатный AnalyzeOwnedBody использует BuildPureAssignmentCfgCore, обрабатывающий непустые блоки и SSA-слияния. Ранний возврат и общий хвост описываются обычными достижимыми ациклическими CFG-рёбрами. Границы профиля — до 64 исходных блоков и 128 рёбер, поддерживаемые скалярные операции и допустимые терминаторы. Маршрут и каноническое сравнение checkpoint сохранены. SourceReviewed, Synthetic/NotRun. Следующий владелец Core Frontend, вход — pinned root с таким блоком, ожидаемые результаты и каноническая проекция для повторного чтения. [Матрица](../CWFunctionalGapPlan/matrix.md#c47).
+
+## C46 · FG-04 · Core Memory SSA
+
+Редактор Codex Core · HEAD 90c5dec с рабочим C44. Вход — чистое unchecked произведение Int32 или UInt32 и составное присваивание, включая узкий тип с подтверждённым продвижением. ProductMask учитывает возможные частичные произведения и переносы. Для неотрицательных операндов уточнение по числовой верхней границе применяется только при доказанном отсутствии переполнения в разрядности маски. Каждая строка расходует общий бюджет анализа. Источники и потребитель индекса сохранены. Независимая сверка исходников подтвердила консервативность переноса. Следующий владелец Core Memory SSA, вход — условные индексные значения и слияние доказательств на реальном CFG. Ближайший результат — доказательство границ после выбора между двумя поддерживаемыми значениями. SourceReviewed, Synthetic/NotRun. [Матрица](../CWFunctionalGapPlan/matrix.md#c46).
+
+`git -C ../CircuitWeave-main diff --check 90c5dec -- src/CircuitWeave.Frontend.Roslyn docs/roadmap/CWFunctionalGapPlan docs/roadmap/RepairPlan/handoff-core-hb.md docs/TEST_TODO.md` вернул 0. SHA-256 исходника.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs 8C2ECC6118DC9EFCD8A66761236A3594BB4B09DAC68428BF0E767A0F11D94C92
+```

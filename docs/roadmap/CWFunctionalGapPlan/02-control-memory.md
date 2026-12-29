@@ -667,3 +667,11 @@ Compound +/- принимается только при точном совпа�
 Рабочий diff Core · SourceReviewed / Synthetic/NotRun. LocalIndexMasks использует SupportsNarrowCompoundAssignment для pure narrow +=, -=, &=, |=, ^= и SupportsCompoundShift для pure narrow <<=, >>=, >>>=. Промотируемые вычисления выполняются с семантикой Int32, затем маска нормализуется к типу хранения и при signed типе расширяется согласно возможному sign bit.
 
 Умножение не получает точного переноса, так как текущая mask transfer функция не вычисляет произведение. RHS с побочными эффектами и неподдержанные формы не получают точного переноса сверх ограничения, известного только из ширины типа. Compiler effect/profile gate остаётся отдельным условием. Проверить byte/sbyte/short/ushort/char, переполнение, truncation/sign-extension, сдвиги, включая >>>= после promotion signed narrow к Int32, и pure/effectful RHS. Build/runtime/qualification не подтверждены. [Матрица C44](matrix.md#c44).
+
+## C46
+
+Рабочий diff Core · SourceReviewed / Synthetic/NotRun. ProductMask добавляет перенос для unchecked чистых Int32/UInt32 одинакового типа multiplication, identity *= и promoted narrow *=, если существующий helper признаёт операцию. Possible/must rows учитывают только возможные и гарантированные биты множителя, затем объединяют частичные произведения с bounded mask addition. Бюджет одной операции ограничен 32×32, а стоимость каждой строки списывается с существующего анализа. Исчерпание бюджета даёт типизированный refusal.
+
+Для двух точно неотрицательных operands добавляется плотная верхняя граница, когда unsigned product не переполняет ширину. При sign possibility или wrap остаётся консервативная маска rows. Например ((i & 7) * 3) имеет максимум 21 и extent до 32. Для ((i & 7) * 4) possible mask отсекает биты выше 28, сохраняя значение 0. Signed negative values и переполнение не получают узкого upper bound.
+
+Проверить ноль, знаковые значения и overflow, byte/sbyte truncation, pure и effectful RHS, прямой индекс и локальную переменную. Векторы остаются Synthetic/NotRun. [Матрица C46](matrix.md#c46).

@@ -4,6 +4,8 @@
 
 ## Текущая граница доказательств
 
+**C46 · SourceReviewed / Synthetic/NotRun.** [Маски индексов с умножением](matrix.md#c46) поддерживают ограниченный набор чистых unchecked integral products.
+
 **C47 · SourceReviewed / Synthetic/NotRun.** [Обычный root candidate route](matrix.md#c47) проходит через BuildPureAssignmentCfgCore в пределах bounded CFG.
 
 **C45 · SourceReviewed / Synthetic/NotRun.** [Standalone block с partial return](matrix.md#c45) продолжает через outer suffix с проекцией локальных версий.

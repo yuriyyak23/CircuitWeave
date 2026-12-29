@@ -812,3 +812,15 @@ Vectors remain Synthetic/NotRun. Memory lowering coverage remains bounded by its
 | C47-03 | FG-02 | Candidate checkpoint | Сравнить прежний pinned input с тем же результатом без заявления runtime |
 
 Это source route audit, нового перенаправления production нет. Проверки остаются Synthetic/NotRun.
+
+## C46
+
+Редактор Core · SourceReviewed / Synthetic/NotRun. ProductMask анализирует unchecked pure Int32/UInt32 multiplication и supported compound multiplication в typed index dataflow.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C46-01 | FG-04 | [Ф02](02-control-memory.md#c46), ProductMask | Possible/must rows на базе частичных произведений и сложения масок |
+| C46-02 | FG-04 | Product bound | Dense envelope применяется только для nonnegative operands без unsigned wrap |
+| C46-03 | FG-04 | LocalIndexMasks | Per-product budget до 32×32, unsupported effects остаются вне точного переноса |
+
+Векторы Synthetic/NotRun. Использование маски ограничено существующей проверкой границ памяти.
