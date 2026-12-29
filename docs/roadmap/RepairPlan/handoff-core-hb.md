@@ -548,3 +548,15 @@ src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 963C0880E6BCAB01
 src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 2F467984017A7A7FAD688B0DB073B63947F4EB6D12F54C141C60AEDC6BF2626B
 src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs A8CCEB48A76821F95C8567FCC5CED839476A6C20D98CF90CBD9B48B364390311
 ```
+
+## C31 · FG-02/03 · Core Frontend
+
+Редактор Codex Core · начало e020bf8f1a491a74d5d1567ecfd6450617fe4d8d с правками C29–30. Первые изменения C31 вошли в a3aebbef1751970cd441c1d311dfb73cee140bc1, затем расширен default. Параллельные записи TEST_TODO сохранены. [Матрица](../CWFunctionalGapPlan/matrix.md#c31). Вход — пересекающиеся метки case с when и общим default. SupportsGuardedPattern, LowerGuardedPattern и SwitchSections согласуют проверку и выбор секции. Следующий вход Core — условный break до конца секции. Без изменения схемы и HB/Studio. SourceReviewed, без restore, сборки, тестов, Integrated, runtime и qualification.
+
+`git -C ../CircuitWeave-main diff --check e020bf8 -- src/CircuitWeave.Frontend.Roslyn docs/roadmap/CWFunctionalGapPlan docs/roadmap/RepairPlan/handoff-core-hb.md docs/TEST_TODO.md` вернул 0. SHA-256 трёх файлов C31 по команде C14 с базой e020bf8.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs E45B44716F015968CA58ACAFEDFA59ED2A94686962D29EFB914461C59B06EAF9
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs A5DCD6B0C24CBECE52BEDDD44E2E643032D638159D9C74F50CFB20E08B97691D
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 6FAE331FCED83984B6415DFB2B7AC95D194E1F4AEEDA1B734584D247F5B3E2CD
+```

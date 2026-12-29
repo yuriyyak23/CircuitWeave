@@ -54,12 +54,12 @@ internal static class OwnedScalarExpressions
     internal sealed record LocalChoice(IConditionalOperation Branch, IReadOnlyList<ILocalSymbol> Targets,
         IReadOnlyList<LocalStep> Yes, IReadOnlyList<LocalStep> No);
     internal sealed record LocalStep(IOperation Operation, LocalChoice? Nested = null, LocalSwitch? Switch = null);
-    internal sealed record SwitchSection(IReadOnlyList<ICaseClauseOperation> Labels, IOperation Exit,
-        IReadOnlyList<IOperation> Statements);
+    internal sealed record SwitchSection(IReadOnlyList<ICaseClauseOperation> Labels, bool HasDefault,
+        IOperation Exit, IReadOnlyList<IOperation> Statements);
     internal sealed record LocalSwitch(ISwitchOperation Selection,
         IReadOnlyList<(SwitchSection Section, PartialArm Body)> Arms)
     {
-        internal bool IsTerminal => Arms[^1].Section.Labels.Count == 0 &&
+        internal bool IsTerminal => Arms.Any(arm => arm.Section.HasDefault) &&
             Arms.All(arm => arm.Section.Exit is IReturnOperation);
         internal int ContinuingDepth => Arms.Where(arm => arm.Section.Exit is IBranchOperation)
             .Select(arm => arm.Body.GuardCount).DefaultIfEmpty().Max();
@@ -75,15 +75,21 @@ internal static class OwnedScalarExpressions
             return null;
         HashSet<object> constants = [];
         int labelCount = 0;
+        bool seenDefault = false;
         List<SwitchSection> sections = [];
         foreach (var section in selection.Cases)
         {
             if (section.Clauses.IsDefaultOrEmpty || section.Body.IsDefaultOrEmpty) return null;
             List<ICaseClauseOperation> labels = [];
+            bool hasDefault = false;
             foreach (var clause in section.Clauses)
             {
-                if (clause is IDefaultCaseClauseOperation && section.Clauses.Length == 1 &&
-                    ReferenceEquals(section, selection.Cases[^1])) break;
+                if (clause is IDefaultCaseClauseOperation)
+                {
+                    if (seenDefault) return null;
+                    seenDefault = hasDefault = true;
+                    continue;
+                }
                 if (++labelCount > 4) return null;
                 if (clause is IPatternCaseClauseOperation pattern)
                 {
@@ -106,9 +112,9 @@ internal static class OwnedScalarExpressions
             if (body is [IBlockOperation scope, IBranchOperation])
             {
                 if (scope.Operations.Length > MaxLocalSteps) return null;
-                sections.Add(new(labels, exit, scope.Operations));
+                sections.Add(new(labels, hasDefault, exit, scope.Operations));
             }
-            else sections.Add(new(labels, exit, body.Take(body.Length - 1).ToArray()));
+            else sections.Add(new(labels, hasDefault, exit, body.Take(body.Length - 1).ToArray()));
         }
         return labelCount == 0 ? null : sections;
     }
@@ -262,7 +268,7 @@ internal static class OwnedScalarExpressions
         // A single returning child still leaves a path to the common suffix.
         return terminal is IReturnOperation { ReturnedValue: not null } ||
             (terminal is ISwitchOperation selection && SwitchSections(selection) is { } sections &&
-             sections[^1].Labels.Count == 0 && sections.All(section => section.Exit is IReturnOperation)) ||
+             sections.Any(section => section.HasDefault) && sections.All(section => section.Exit is IReturnOperation)) ||
             (depth <= RoslynScalarOperationFacts.MaxDirectIfReturnDepth &&
              terminal is IConditionalOperation { WhenFalse: { } other } choice &&
              HasReturnTail(choice.WhenTrue, depth + 1) && HasReturnTail(other, depth + 1));

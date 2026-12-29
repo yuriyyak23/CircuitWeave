@@ -514,11 +514,12 @@ internal sealed class BehavioralScalarExpressionLowerer(
                         throw new BehavioralExpressionRefusalException("Switch lacks a result or continuation.");
                     return section is null ? end : Resume(section.Exits, end);
                 }
-                string result = Resolve(exits.Default);
+                string unmatched = Resolve(exits.Default);
+                string result = unmatched;
                 for (int i = exits.Cases.Count - 1; i >= 0; i--)
                 {
                     var (test, section) = exits.Cases[i];
-                    string selected = Resolve(section);
+                    string selected = ReferenceEquals(section, exits.Default) ? unmatched : Resolve(section);
                     if (selected != result)
                         result = emit(BehavioralOpcode.Select, [test, selected, result],
                             type, dispatch.Plan.Selection, null, null, null);
@@ -609,11 +610,12 @@ internal sealed class BehavioralScalarExpressionLowerer(
             string? returned = section.Exit is IReturnOperation { ReturnedValue: { } valueToReturn }
                 ? path.Frame.Lower(valueToReturn) : null;
             var result = new SectionResult(returned, path.Exits);
-            if (test is null) defaultResult = result;
-            else cases.Add((test, result));
+            // A section can own both a source-ordered case and the unmatched default edge.
+            if (section.HasDefault) defaultResult = result;
+            if (test is not null) cases.Add((test, result));
             if (returned is not null) continue;
-            if (test is null) fallback = path.Values;
-            else arms.Add((test, path.Values));
+            if (section.HasDefault) fallback = path.Values;
+            if (test is not null) arms.Add((test, path.Values));
         }
         if (defaultResult?.Returned is not null)
         {

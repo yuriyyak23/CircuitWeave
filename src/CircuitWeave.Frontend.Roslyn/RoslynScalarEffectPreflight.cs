@@ -266,7 +266,7 @@ public sealed class RoslynScalarEffectPreflight
                         !assignedLocalSwitchMerges.Contains(switchStatement))
                         Error("HWR0409",
                             requireBehavioralCfg
-                                ? "Expected one to four scalar labels without bindings, pure guards, optional final default and terminal break or scalar return."
+                                ? "Expected one to four scalar labels without bindings, pure guards, at most one default and terminal break or scalar return."
                                 : "Expected a bounded integral direct-return or single-local switch with a final default.",
                             operation);
                     break;

@@ -254,20 +254,26 @@ At HEAD `e020bf8f1a491a74d5d1567ecfd6450617fe4d8d`, `--fg04-source-syntax-pins`,
 
 At HEAD `e020bf8f1a491a74d5d1567ecfd6450617fe4d8d`, `--ram-bir-replay` and `--sem1-conditional-helpers` each exited 0 with `--no-build --no-restore`. Test hashes remain `RamVariantPipelineChecks.cs` `C76BF62F8409172D2544B4DA9014EA4E3C90E22ACC5E861B06ABA6717DFC57C3` and `Sem1ConditionalHelperChecks.cs` `F73C2EC1B426F091899F3D1FDA4F987C2A559A82988A85072181BD6C223D065F`; DLL `B530F05D5ED1E451E2BB32E8D95500B1F24BF40490952669B5BAB6372C89FA79`. Boundaries remain local SEM2 snapshot replay/R1 retained ownership and SEM1 conditional receiver/RAM alias-disjoint/count vectors, respectively; neither supplies independent Host custody or closes all C3–C6 vectors.
 
-Editor Codex. Core HEAD `9e18755ebe27a765fc617e70087c390db0d43884`. Worktree already contains user changes in this queue, RepairPlan documents and Core production sources; preserve them. No test/build/restore was run for this inventory. The following file hashes identify the present Core scalar/route source slice and apply to C3–C6 entries below:
+Editor Codex. Current Core HEAD `a3aebbef1751970cd441c1d311dfb73cee140bc1`. The worktree contains pre-existing documentation and Core changes; preserve them. No test/build/restore was run for this inventory refresh. These hashes supersede the earlier C3–C6 source inventory and identify the current scalar/route slice:
 
 ```text
-src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs BB1A437077C2398C931DCFFB851DF5E4AA0FEBE34B1D5E2001364710A34626E2
-src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs 3EA4EABCD3495FA2C245DA87F96130F47CDB9B2D31629A4654BA38B74637E8AA
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 5077F049E3DC8D736DE59C81B6B2D438E69324F6FC81843CD743164446C4D5A5
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs C9AD6CFACF6ADDCE568C3FB025E85618AA048E8B90A6F454AB6C066AFDDCBC6F
 src/CircuitWeave.Frontend.Roslyn/Behavioral/PackedStateExecutableGraph.cs 891D7F2C1031A40BB0396848521E0B3DA8218140FE130D9B3BC876ADC194D1F0
 src/CircuitWeave.Frontend.Roslyn/Behavioral/PackedStateSsaBuilder.cs 6537429C70495969944BADB8AEBB8B96F03C03FD87F5B70B7661DE2892D9AB87
-src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarBuilder.cs 62BB2273F9AEA55E62DA6DDC7B4AFEC5A2906FC6898EF5A9A726B414B41B93B8
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarBuilder.cs 813868BF13B49B43E78FFCF69229CFDF692315796E29A2FCE9E1D26593B25AAB
 src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarControlFlowBuilder.cs 4BE1DC3C83C7B1B201673EC6379E3E7B0AE5C57D854A87DB6638AF39F7ED8147
-src/CircuitWeave.Frontend.Roslyn/RoslynAdmission.cs 140A55536E21B2F08C09CBC2DC6BC5DC1CBD56D66B0D104E34B0A74A8B475C07
-src/CircuitWeave.Frontend.Roslyn/RoslynIndependentBindingSourceVerifier.cs FA8E1AA17359A06874BEDECD81C76251E694DCE86FBA08DD7C50E25E2CD79012
-src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs D65127B5D1AA5ECAF6EB092E0216666DA92614A879BFA6ABEF221C32E4646EBD
-src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs C1C3AE0E56A76BE15CBD771B28BDA3E82EEA6132329ED8E26DA36D0D9F079BA9
+src/CircuitWeave.Frontend.Roslyn/RoslynAdmission.cs BAC69B4F8DD43C59AF624110A4C14E767A2889395EF1EDF20B46914F3DA7103C
+src/CircuitWeave.Frontend.Roslyn/RoslynIndependentBindingSourceVerifier.cs 5A7E4B45E53706BD11232722208AFDA19AABE55FB359E98A73D49F2D7AE438FE
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 78BCF6B0DD72E9E127BEF078778A8FFC6149DC9B224CD3DC271A72A7A0767C8E
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs 2AC8854C07953D1CDB16F9360439A8DDDC0D42D11C255092BB2F6868CFB11C94
 ```
+
+Current FG-02…FG-06/F00 implementation source hashes were rechecked at the same HEAD and match the earlier pool inventory: `ProcessOpSourceBinding.cs` `B081C5F0C876ABF8E2C8A75DEC623A84B45A3DAFBDFB66EA9F133D8309DAB418`; `PinnedStep.cs` `FD70D58446C4A4670CF58D9F3FC7B463EC061CD7101156CBA482A59C203FCA65`; `StepMemoryBirProjection.cs` `E427806FA59CC6B3F966209FA981D476BE2F4E7FBDF066C6576AFEA8D869FEA5`; `ImmediateReadProjection.cs` `2065D707002E6497BA7FD4B9080756571A4202533624DFF9237A7F42B07C2781`; `PinnedStepSchedule.cs` `F7DF7D9212133960024ADE409277D1F33E7C2F922E4DD4404BA603B1D2C65615`; `HardwareIrStructuralPreflight.cs` `855D3A145EB56745508F9C0418750845B2696129A541CC9B32AE6CF26E106F56`; `BankedRamDesignCodecV2.cs` `F0CCC5A9A79550D8EFCC498E8BD510172A180DCC7561D95C1969A4C7252EF159`; `NopReaderReadyExportCodecV1.cs` `0F0B0764E91CEFE8B20C64536A0031C59B9341CEAC1437495F2CC85F687FBBE2`. Existing runner outputs remain tied to their individually recorded HEAD/DLL tuples; this hash recheck alone does not promote them to a new run.
+
+### Current Core semantic build and local SEM1/SEM2 check · HEAD `a3aebbef1751970cd441c1d311dfb73cee140bc1` · BuildConfirmed / local candidate vectors
+
+Assets existed; restore was not run. `dotnet build tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-restore` exited 0 with 4276 warnings and 0 errors. `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --fg05-06-sem-current` exited 0. `Program.cs` SHA-256 `4CB61CBBEA674B33A4544AAA4EBBC1189D2F23481D7404F71D85E5B84201B6CD`; newly built DLL SHA-256 `E791FB10308B3BCEBF1B4B9D5C26413C0C8B3A2E1A1829561949B7F294F0CFA7`. Dirty production files in this relevant scalar slice: `BehavioralScalarExpressionLowerer.cs` `E45B44716F015968CA58ACAFEDFA59ED2A94686962D29EFB914461C59B06EAF9`; `OwnedScalarExpressions.cs` `A5DCD6B0C24CBECE52BEDDD44E2E643032D638159D9C74F50CFB20E08B97691D`; `RoslynScalarEffectPreflight.cs` `6FAE331FCED83984B6415DFB2B7AC95D194E1F4AEEDA1B734584D247F5B3E2CD`. Output includes local FG01/CWID025/FG02 boundary consumer checks and local SEM1/SEM2 candidate behavior. It does not establish independent approval/receipt, C3–C6 full vectors, Host custody, runtime, RTL or qualification.
 
 ### CW-C3 · FG-02/03 scalar default, SSA/CFG, pattern and shifts · NotRun
 
@@ -550,3 +556,12 @@ That command does not test the wire. Future cross-reader evidence is limited to 
 
 - [ ] Сверить 12 комбинаций [Choose](roadmap/CWFunctionalGapPlan/01-identity-calls.md#c30) при a=5, key=0/1/2 и всех p,q. Для 0 ожидается p ? 6 : 14, для 1 — q ? 30 : 31, для 2 — p ? 40 : 10. Проверить как корень и helper, один общий хвост и отсутствие влияния чужих условий.
 - [ ] Проверить цепочки ранних выходов в одной секции, обновление перед финальным return, условие с выходом по false, отсутствие default и вложенное слияние. Сверить 4/5 ранних выборов суммарно по секциям, глубину 5/6 по продолжающимся путям, 16/17 шагов, отказы при эффекте и внутреннем условном break.
+
+## C31 · Synthetic/NotRun
+
+Редактор Codex Core · a3aebbe + рабочие правки · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c31).
+
+- [ ] Сверить [ClassifyKey](roadmap/CWFunctionalGapPlan/01-identity-calls.md#c31) как корень и helper. Для key=5 при enabled ожидать 11 независимо от stop, иначе stop ? 70 : 12. Для key=11 ожидать 13, для -1 — 40, для 13 — stop ? 70 : 12. При key=7 проверить оба перекрывающихся диапазона, enabled ? 11 : 13. Сопоставить приоритет SSA и результата, одно вычисление селектора и общей секции.
+- [ ] Проверить отдельный default первым, в середине, последним и отсутствие default. Проверить полный возврат, повторяющуюся константу с разными when, регрессию C25/C28–30, 4/5 меток, глубину образца 16/17, отказ при привязке, эффекте или делении в when. Сравнить повторную проекцию checkpoint.
+
+C31 использует [три SHA-256 из handoff](roadmap/RepairPlan/handoff-core-hb.md#c31--fg-0203--core-frontend) после расширения default. Инвентаризация C3–C6 на a3aebbe описывает более ранний снимок.
