@@ -491,3 +491,17 @@ src/CircuitWeave.Frontend.Roslyn/BoundedRoslynHardwareFrontend.cs B327913FAFC798
 src/CircuitWeave.Frontend.Roslyn/RoslynAdmission.cs 70BC6231DF77449CEAF153B3DAF442BB1B61E735AB4B8C0B2C13A5AF5FC41611
 src/CircuitWeave.Frontend.Roslyn/RoslynIndependentBindingSourceVerifier.cs 6F1AABF942FFFDE8B3A80DF21300B361620FA3E51BB5DA7D1D8DE48DE578A957
 ```
+
+## C27 · FG-02/03 · Core Frontend
+
+Редактор Codex Core · HEAD 8e4c6737f7656dc189ab65daa2a1b28aaf03d41c. На входе параллельные записи TEST_TODO сохранены. [Матрица](../CWFunctionalGapPlan/matrix.md#c27). Вход — составные return и тела после =>. RequiresSourceSwitch отделяет одиночный direct switch. BuildSourceSwitchBoundary использует C26. Независимый verifier берёт BlockBody или ExpressionBody вместе с implicit return для корня и helper, в том числе без switch. Оба передаются как блоки, см. также BoundedRoslynHardwareFrontend. Следующий вход Core — switch statement с локальными обновлениями и break. Без изменения схемы и HB/Studio. SourceReviewed, без restore, сборки, тестов, Integrated, runtime и qualification.
+
+`git -C ../CircuitWeave-main diff --check -- src/CircuitWeave.Frontend.Roslyn docs/roadmap/CWFunctionalGapPlan docs/roadmap/RepairPlan/handoff-core-hb.md docs/TEST_TODO.md` вернул 0. SHA-256 изменённых исходников по команде C14.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 68297B03EC6C92BB2851DBE05DA78F4A6786C332545771072F27F143ED3A4CFE
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarBuilder.cs 75DA19E6114300FC580EFC57B0A9D50156683EA29E5218DD882F6EF567363251
+src/CircuitWeave.Frontend.Roslyn/RoslynAdmission.cs FE615A5EBB6D7193EAF11F87B5E629986342DAADC8D51816F2CEDC6AF29EB8EB
+src/CircuitWeave.Frontend.Roslyn/RoslynIndependentBindingSourceVerifier.cs 5A7E4B45E53706BD11232722208AFDA19AABE55FB359E98A73D49F2D7AE438FE
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs 2AC8854C07953D1CDB16F9360439A8DDDC0D42D11C255092BB2F6868CFB11C94
+```

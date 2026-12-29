@@ -4,6 +4,8 @@
 
 ## Текущая граница доказательств
 
+**C27 · SourceReviewed.** [Составные switch-выражения](matrix.md#c27) в return и телах после => используют тот же профиль BIR, что локальный switch. Прежний одиночный switch с точными целыми константами остаётся на direct.
+
 **C26 · SourceReviewed.** [Локальный switch в корневом методе](matrix.md#c26) использует scalar BIR и общее сравнение checkpoint. Для одиночного return со switch сохраняется direct.
 
 **C25 · SourceReviewed.** [Скалярные switch-выражения](matrix.md#c25) в подставляемых методах и scalar builder сохраняют приоритет образцов и чистых when. Корневой CFG сохраняет direct-маршрут для switch.

@@ -22,7 +22,8 @@ internal sealed class BehavioralScalarExpressionLowerer(
     IReadOnlyDictionary<ILocalSymbol, IArrayCreationOperation>? constantTables = null,
     Func<string, BehavioralScalarType, IOperation, ImmutableArray<BigInteger>, string>? emitRom = null,
     Func<IArrayElementReferenceOperation, string>? loadMemory = null,
-    Func<IOperation, string?>? effectExpression = null)
+    Func<IOperation, string?>? effectExpression = null,
+    bool sourceScalarBody = false)
 {
     private const int MaxOwnedHelperDepth = 8;
     // Linear bodies alone track declarations. CFG callers supply their own incoming SSA map.
@@ -132,17 +133,17 @@ internal sealed class BehavioralScalarExpressionLowerer(
                     ConstantBits(constant.ConstantValue.Value!, type), null, null);
             case IInvocationOperation invocation:
                 return LowerOwnedPureHelper(invocation);
-            case IBinaryOperation predicate when expansionDepth > 0 && stateValues is null &&
+            case IBinaryOperation predicate when (expansionDepth > 0 || sourceScalarBody) && stateValues is null &&
                 predicate.OperatorKind is (BinaryOperatorKind.ConditionalAnd or BinaryOperatorKind.ConditionalOr) &&
                 !predicate.IsLifted && RoslynScalarOperationFacts.IsPureShortCircuitBoolean(predicate, behavioral: true):
             {
-                // Inlined static expressions have no separate CFG. Only total predicates
+                // Source scalar expressions have no separate CFG. Only total predicates
                 // over scalar leaves may compute the RHS without a control-flow edge.
                 if (!type.IsBoolean ||
                     RoslynBehavioralScalarBuilder.ScalarType(predicate.LeftOperand.Type) != type ||
                     RoslynBehavioralScalarBuilder.ScalarType(predicate.RightOperand.Type) != type ||
                     !BehavioralScalarOperationRules.HasValidSignature(BehavioralOpcode.Select, [type, type, type], type))
-                    throw new BehavioralExpressionRefusalException("Expected a pure Boolean helper predicate.");
+                    throw new BehavioralExpressionRefusalException("Expected a pure Boolean scalar predicate.");
                 string condition = Lower(predicate.LeftOperand);
                 string other = Lower(predicate.RightOperand);
                 bool conjunction = predicate.OperatorKind == BinaryOperatorKind.ConditionalAnd;
@@ -551,7 +552,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
         values = new(locals, SymbolEqualityComparer.Default);
         var arm = new BehavioralScalarExpressionLowerer(emit, values, arguments, cancellationToken,
             ownedExpressions: ownedExpressions, expansionDepth: expansionDepth,
-            activeMethods: activeMethods, chargeExpansion: chargeExpansion);
+            activeMethods: activeMethods, chargeExpansion: chargeExpansion, sourceScalarBody: sourceScalarBody);
         if (declaredLocals is not null)
             arm.declaredLocals = new(declaredLocals, SymbolEqualityComparer.Default);
         foreach (var step in updates)

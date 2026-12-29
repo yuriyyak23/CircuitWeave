@@ -188,6 +188,22 @@ Additional current runs: `--fg04-source-syntax-pins` exited 0 with per-path synt
 
 Additional current runs: `--fg03-oracle-bridge-refusal` exited 0 for local supplied-expectation match and missing-pin/attempt/artifact/retirement/cancellation checks; oracle expectations are locally supplied and not independently approved. `--fg04-source-id-collision` exited 0 and reproduced the cross-path collision refusal; consumer admission remains unexercised. External same-AttemptId Host context/custody and independent oracle receipt are still absent.
 
+### FG-01 Pair refusal · HEAD `8e4c6737f7656dc189ab65daa2a1b28aaf03d41c` · Pass within boundary
+
+`dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --fg01-public-multiroot-refusal` exited 0. Production `CoreObjectIdentity.cs` SHA-256 `207D63BF0A34281073214F59A81685910CF841EFB00072F03675772EA13E9D42`; runner DLL SHA-256 `B530F05D5ED1E451E2BB32E8D95500B1F24BF40490952669B5BAB6372C89FA79`. Output reports public multi-root Pair refusal, candidate-only. Boundary: refusal only; no BIR, HWIR or retirement evidence.
+
+### FG-02/03 NOP ProcessOp call-edge pins · HEAD `8e4c6737f7656dc189ab65daa2a1b28aaf03d41c` · Pass within boundary
+
+`dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --fg-nop-call-edge-source-pins` exited 0. `ProcessOpSourceBinding.cs` SHA-256 `B081C5F0C876ABF8E2C8A75DEC623A84B45A3DAFBDFB66EA9F133D8309DAB418`; runner DLL SHA-256 `B530F05D5ED1E451E2BB32E8D95500B1F24BF40490952669B5BAB6372C89FA79`. Boundary: source binding/call-edge candidate vectors only; no reader admission, BIR, runtime or retirement.
+
+### FG-03/04 source checks · HEAD `8e4c6737f7656dc189ab65daa2a1b28aaf03d41c` · Pass within boundary
+
+`--fg04-source-syntax-pins` and `--fg03-step-source-edge` each exited 0 with `--no-build --no-restore`. `ImmediateReadProjection.cs` SHA-256 `2065D707002E6497BA7FD4B9080756571A4202533624DFF9237A7F42B07C2781`; `StepSourceBinding.cs` SHA-256 `F9E2CD357D84BDC567EEBF2FF6051907884046A16B78EEAB3E2BC0D3E0C0EAC2`. The first establishes per-path syntax pin vectors only; the second establishes Actual8080 Step source edge and mutation refusal only. No semantic admission, coherent runtime snapshot, Host custody or retirement is established.
+
+### Existing packed helper alias check · HEAD `8e4c6737f7656dc189ab65daa2a1b28aaf03d41c` · Pass within boundary
+
+`dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --packed-helper-alias` exited 0. `PackedHelperAliasChecks.cs` SHA-256 `C939E1F4BB597C1B5F94D8B92DB2559CB598CF214321344C0A93F492D8FA4CA5`; `PackedStateSsaBuilder.cs` SHA-256 `6537429C70495969944BADB8AEBB8B96F03C03FD87F5B70B7661DE2892D9AB87`; runner DLL SHA-256 `B530F05D5ED1E451E2BB32E8D95500B1F24BF40490952669B5BAB6372C89FA79`. Boundary: existing packed helper alias/effect checks only. This does not cover the enumerated C3–C6 full vectors, helper substitution isolation, declaration limits or route/refusal matrix.
+
 Editor Codex. Core HEAD `9e18755ebe27a765fc617e70087c390db0d43884`. Worktree already contains user changes in this queue, RepairPlan documents and Core production sources; preserve them. No test/build/restore was run for this inventory. The following file hashes identify the present Core scalar/route source slice and apply to C3–C6 entries below:
 
 ```text
@@ -454,3 +470,12 @@ That command does not test the wire. Future cross-reader evidence is limited to 
 
 - [ ] Подать Classify из Ф01 C25 как корень, затем заменить инициализатор на отдельное присваивание. Сверить результаты, единственный блок, порядок Select, отсутствие эффектов и поведение независимого verifier. Проверить helper из второго pinned файла до switch и его Origin. Проверить отказ на недопустимой ветви, 17 шагах и превышении бюджета раскрытия.
 - [ ] Проверить Local replay для нового корня и обычного scalar CFG с различными documentation ID и FullyQualifiedFormat. При тех же pins ожидать полное совпадение канонических байтов. Отдельно изменить символ, digest, допустимую константу BIR и источник. Проверить отказ, включая валидную по форме подмену. Перепроверить direct return-switch без локальной переменной.
+
+## C27 · Synthetic/NotRun
+
+Редактор Codex Core · 8e4c673 · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c27).
+
+- [ ] Сверить [Score](roadmap/CWFunctionalGapPlan/01-identity-calls.md#c27) для (-1,0), (0,1), (0,2), (1,0) → 1, 6, 7, 8. Сопоставить => и блок с return, преобразование int в long, повторную проекцию и отказ при подмене вложенной ветви. Проверить сохранение direct для одиночного точного integral switch.
+- [ ] Для Accept при выключенном enabled ожидать false, при включённом для -1/0/5 ожидать false/true/false. Проверить ||, числовое сравнение со switch, булев selector для ?: и отказ при эффекте либо делении в пропускаемой ветви.
+
+- [ ] Регрессия независимого verifier для корня и helper без switch с телом после =>. Проверить явное и неявное преобразования, внешние скобки и отказ при недопустимом преобразовании в implicit return.

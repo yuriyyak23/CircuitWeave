@@ -374,3 +374,17 @@ static int Classify(int a, bool enabled)
 Редактор Codex Core · 142de2ed + C25 · SourceReviewed. FG-02. Корневым входом служит [Classify из C25](#c25). HasLocalSwitch распознаёт switch внутри инициализатора или простого присваивания локальной переменной. Проверка полного тела и замыкания предшествует построению. RoslynIndependentBindingSourceVerifier требует behavioral boundary для такого корня даже при успешном старом preflight. RoslynBehavioralScalarBuilder получает таблицу подстановок по IMethodSymbol и общий счётчик раскрытий. Origin использует путь дерева операции вместе с её span, включая helper из другого файла той же Compilation.
 
 ScalarExportSymbol вычисляет documentation ID с резервным CSharpErrorMessageFormat для декодирования, экспорта и повторной проекции. Раньше повторная проекция кодировала FullyQualifiedFormat самого builder. Изменение касается общего scalar checkpoint. Значение для сравнения выводится из выбранного метода независимо от полученных байтов. [Матрица C26](matrix.md#c26).
+
+## C27
+
+Редактор Codex Core · 8e4c673 · SourceReviewed. FG-02. В admission и независимом verifier RequiresSourceSwitch получает полный блок метода. Для тела после => verifier использует ExpressionBody с неявным return и преобразованием к типу результата. Если единственный switch совпадает с возвращаемой операцией и проходит TryGetBoundedIntegralConstantSwitch, сохраняется прежняя маршрутизация direct. Вложенный switch, внешнее вычисление, локальные операторы и новые образцы требуют проекции исходного дерева при выполнении остальных условий C25–26.
+
+```csharp
+static int Score(int x, int y) =>
+    2 + (x switch { < 0 => -1, 0 => y switch { 1 => 4, _ => 5 }, _ => 6 });
+
+static bool Accept(bool enabled, int x) =>
+    enabled && (x switch { < 0 => false, 5 => false, _ => true });
+```
+
+[Матрица C27](matrix.md#c27).

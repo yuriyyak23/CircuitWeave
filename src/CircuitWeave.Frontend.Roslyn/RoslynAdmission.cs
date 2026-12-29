@@ -152,7 +152,7 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
             return matches.Length == 1 ? matches[0].OriginalDefinition : null;
         }
 
-        bool sourceSwitch = HasLocalSwitch(body);
+        bool sourceSwitch = RequiresSourceSwitch(body, method);
         bool useBehavioral = !RequiresDirectLowering(body, cancellationToken, retainSwitchTree: sourceSwitch);
         Dictionary<IMethodSymbol, IOperation> ownedExpressions = new Dictionary<IMethodSymbol, IOperation>(SymbolEqualityComparer.Default);
         RoslynScalarEffectResult effects = new RoslynScalarEffectPreflight()
@@ -333,7 +333,7 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
             else
             {
                 BehavioralFunctionBoundaryBuildResult built = sourceSwitch
-                    ? BuildLocalSwitchBoundary(model.Compilation, method, body, graph, ownedExpressions, cancellationToken)
+                    ? BuildSourceSwitchBoundary(model.Compilation, method, body, graph, ownedExpressions, cancellationToken)
                     : new RoslynBehavioralScalarControlFlowBuilder()
                         .BuildPureAssignmentCfgCore(model.Compilation, method, false, cancellationToken, graph,
                             ownedExpressions);
@@ -547,20 +547,27 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
     internal static string ScalarExportSymbol(IMethodSymbol method) =>
         method.GetDocumentationCommentId() ?? method.ToDisplayString(SymbolDisplayFormat.CSharpErrorMessageFormat);
 
-    internal static bool HasLocalSwitch(IOperation body) =>
-        body is IBlockOperation && body.DescendantsAndSelf().Any(op =>
-            (op is IVariableInitializerOperation or ISimpleAssignmentOperation { Target: ILocalReferenceOperation }) &&
-            op.DescendantsAndSelf().Any(child => child is ISwitchExpressionOperation));
+    internal static bool RequiresSourceSwitch(IOperation body, IMethodSymbol method)
+    {
+        // Keep only the original single-switch return on its direct topology.
+        // Nested switches require their own selector and cannot share that topology.
+        var single = OwnedScalarExpressions.ReturnedValue(body);
+        foreach (var selection in body.DescendantsAndSelf().OfType<ISwitchExpressionOperation>())
+            if (!ReferenceEquals(single, selection) ||
+                !RoslynScalarOperationFacts.TryGetBoundedIntegralConstantSwitch(selection, method.ReturnType, out _))
+                return true;
+        return false;
+    }
 
     // Called only after owned closure, effects, compilation and reachability checks.
-    private static BehavioralFunctionBoundaryBuildResult BuildLocalSwitchBoundary(Compilation compilation,
+    private static BehavioralFunctionBoundaryBuildResult BuildSourceSwitchBoundary(Compilation compilation,
         IMethodSymbol method, IOperation body, ControlFlowGraph graph,
         IReadOnlyDictionary<IMethodSymbol, IOperation> ownedExpressions, CancellationToken token)
     {
         if (graph.Blocks.Length > 66 || method.ReturnsByRef || method.ReturnsByRefReadonly ||
-            !ReferenceEquals(OwnedScalarExpressions.SubstitutionBody(body, method), body))
+            body is not IBlockOperation || OwnedScalarExpressions.SubstitutionBody(body, method) is null)
             return BehavioralFunctionBoundaryBuildResult.Refuse("BIRCFG0001",
-                "Expected a bounded scalar block with local switch values and typed returns.");
+                "Expected a bounded scalar body with switch expressions and typed returns.");
         var built = new RoslynBehavioralScalarBuilder().Build(compilation, method, token, ownedExpressions);
         if (built.Function is not { } scalar)
             return new(null, built.RefusalCode, built.RefusalReason);
@@ -571,7 +578,7 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
                 properties is not { Effects: BehavioralScalarEffectKind.None, Faults: BehavioralScalarFaultSemantics.None } ||
                 properties.OperandCount != instruction.Operands.Count)
                 return BehavioralFunctionBoundaryBuildResult.Refuse("BIRCFG0001",
-                    "Local switch projection requires pure fault-free scalar instructions.");
+                    "Switch projection requires pure fault-free scalar instructions.");
         }
         var boundary = BehavioralFunctionBoundaryAdapter.FromScalarExpression(scalar);
         return new(boundary with { Body = boundary.Body with
@@ -585,7 +592,7 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
         foreach (IOperation op in body.DescendantsAndSelf())
         {
             cancellationToken.ThrowIfCancellationRequested();
-            // Local switches and substituted helpers retain the original pattern tree.
+            // Source projections and substituted helpers retain the original pattern tree.
             if (retainSwitchTree && op is ISwitchExpressionOperation selection &&
                 BehavioralScalarExpressionLowerer.SupportsScalarSwitch(selection)) continue;
             if (op is ILoopOperation or ITupleOperation or IFieldReferenceOperation

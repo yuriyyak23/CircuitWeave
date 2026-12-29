@@ -1246,6 +1246,8 @@ internal static class RoslynScalarOperationFacts
             if (value.Type?.SpecialType != SpecialType.System_Boolean) return false;
             return value switch
             {
+                ISwitchExpressionOperation selection when behavioral =>
+                    Behavioral.BehavioralScalarExpressionLowerer.SupportsScalarSwitch(selection),
                 IIsPatternOperation match when behavioral =>
                     IsPureScalarLeaf(match.Value) &&
                     Behavioral.BehavioralScalarExpressionLowerer.SupportsScalarPattern(match),
@@ -1277,13 +1279,15 @@ internal static class RoslynScalarOperationFacts
             };
         }
 
-        static bool IsPureScalarLeaf(IOperation value)
+        bool IsPureScalarLeaf(IOperation value)
         {
             while (value is IParenthesizedOperation parenthesized)
                 value = parenthesized.Operand;
             if (!IsScalar(value.Type)) return false;
             return value switch
             {
+                ISwitchExpressionOperation selection when behavioral =>
+                    Behavioral.BehavioralScalarExpressionLowerer.SupportsScalarSwitch(selection),
                 IParameterReferenceOperation { Parameter.RefKind: RefKind.None } => true,
                 ILocalReferenceOperation { Local.RefKind: RefKind.None } => true,
                 ILiteralOperation { ConstantValue.HasValue: true } => true,
@@ -1324,6 +1328,8 @@ internal static class RoslynScalarOperationFacts
         if (operation?.Type?.SpecialType != SpecialType.System_Boolean)
             return false;
 
+        if (behavioral && operation is ISwitchExpressionOperation selection)
+            return Behavioral.BehavioralScalarExpressionLowerer.SupportsScalarSwitch(selection);
         if (behavioral && operation is IIsPatternOperation match)
             return Behavioral.BehavioralScalarExpressionLowerer.SupportsScalarPattern(match);
 

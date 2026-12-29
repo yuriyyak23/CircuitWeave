@@ -316,27 +316,24 @@ public sealed class RoslynIndependentBindingSourceVerifier(
                 MethodDeclarationSyntax syntax = method.DeclaringSyntaxReferences
                     .Select(r => r.GetSyntax(cancellationToken)).OfType<MethodDeclarationSyntax>().Single();
                 SemanticModel model = compilation.GetSemanticModel(syntax.SyntaxTree);
-                IOperation? bodyOperation = syntax.Body is not null
-                    ? model.GetOperation(syntax.Body, cancellationToken)
-                    : model.GetOperation(syntax.ExpressionBody!.Expression, cancellationToken);
-                if (bodyOperation is null)
+                // Use the same implicit return (including conversions) as admission for arrow bodies.
+                var methodBody = model.GetOperation(syntax, cancellationToken) as IMethodBodyOperation;
+                var block = methodBody?.BlockBody ?? methodBody?.ExpressionBody;
+                if (block is null)
                     Refuse(IndependentBindingSourceDiagnosticCodes.OwnedGraphMismatch,
-                        "Root or owned helper has no source operation.");
-                // Root local switches require full admission and a behavioral boundary below.
+                        "Missing owned block or implicit expression-body return.");
                 if (SymbolEqualityComparer.Default.Equals(method, exact.Method) &&
-                    RoslynHardwareBodyInspector.HasLocalSwitch(bodyOperation))
+                    RoslynHardwareBodyInspector.RequiresSourceSwitch(block, method))
                     needsBehavioralBoundary = true;
-                else if (!new RoslynScalarEffectPreflight().Analyze(method, bodyOperation,
+                else if (!new RoslynScalarEffectPreflight().Analyze(method, block,
                         cancellationToken).SafeSubset)
                 {
                     // A helper cannot be admitted in isolation. Verify its complete
                     // linear body and then the entire substituted root below.
                     if (!SymbolEqualityComparer.Default.Equals(method, exact.Method))
                     {
-                        var helperBody = model.GetOperation(syntax, cancellationToken) as IMethodBodyOperation;
-                        var block = helperBody?.BlockBody ?? helperBody?.ExpressionBody;
                         var substitution = Behavioral.OwnedScalarExpressions.SubstitutionBody(block, method);
-                        if (block is null || substitution is null ||
+                        if (substitution is null ||
                             !new RoslynScalarEffectPreflight().AnalyzeCore(method, block,
                                 cancellationToken, null, requireBehavioralCfg: true).SafeSubset)
                             Refuse(IndependentBindingSourceDiagnosticCodes.OwnedGraphMismatch,

@@ -72,7 +72,8 @@ internal sealed class RoslynBehavioralScalarBuilder(int maxInstructions = 256, i
                 throw new BehavioralExpressionRefusalException("Owned helper expansion exceeded the function budget.");
         }
         BehavioralScalarExpressionLowerer expressionLowerer = new BehavioralScalarExpressionLowerer(Emit, locals, arguments,
-            cancellationToken, ownedExpressions: ownedExpressions, chargeExpansion: ChargeExpansion, emitRom: EmitRom);
+            cancellationToken, ownedExpressions: ownedExpressions, chargeExpansion: ChargeExpansion, emitRom: EmitRom,
+            sourceScalarBody: true);
         string Lower(IOperation operation) => expressionLowerer.Lower(operation);
 
         try

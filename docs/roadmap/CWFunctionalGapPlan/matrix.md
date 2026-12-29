@@ -564,3 +564,15 @@ C3-01…04 относятся к behavioral lowering. Отдельная про�
 | C26-04 | FG-02 | RoslynIndependentBindingSourceVerifier | Корень с локальным switch требует проверенной behavioral boundary |
 
 Следующий вход Core Frontend — switch в возвращаемом составном выражении без локальной переменной. Требуется выбрать behavioral для новых форм, сохранив прежний direct для поддержанных одиночных switch.
+
+## C27
+
+Редактор Codex Core · 8e4c673 · SourceReviewed. Составные switch-выражения в общем scalar BIR.
+
+| ID | Покрытие | Участок | Проверяемая граница |
+|---|---|---|---|
+| C27-01 | FG-02 | [Ф01](01-identity-calls.md#c27), RequiresSourceSwitch | Единый выбор маршрута для явного и неявного return с сохранением преобразований и прежнего direct-профиля |
+| C27-02 | FG-03 · C01/C07 | [Ф02](02-control-memory.md#c27), BuildSourceSwitchBoundary | Арифметика вокруг switch, вложенный switch, возвращаемые диапазоны и when в пределах профиля C25 |
+| C27-03 | FG-03 | IsPureShortCircuitBoolean, IsConditionalSelector | Чистый switch в условии, сравнении и булевой композиции, отказ при неподдерживаемом эффекте |
+
+Следующий вход Core Frontend — switch statement с присваиваниями локальных переменных и break. Нужен ограниченный план ветвей, сохраняющий входные версии, область объявлений и общую точку продолжения.
