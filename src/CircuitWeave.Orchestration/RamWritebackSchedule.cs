@@ -860,7 +860,7 @@ internal static class RamWritebackSchedule
                             throw new InvalidDataException("Full BIR writeback header operand lacks a preheader or latch transfer.");
                     }
                 }
-                if (!foldHeader && loop.MaximumIterations > 1)
+                if (loop.MaximumIterations > 1)
                 {
                     int stride = loop.Induction?.Stride ?? 1;
                     var addresses = new RamInductionAddress(loop, phaseOperations, phaseTransfers, token);
@@ -889,6 +889,8 @@ internal static class RamWritebackSchedule
                             long distance = delta / stride;
                             if (distance <= 0 || distance >= loop.MaximumIterations) continue;
 
+                            // Only body accesses participate. After header fusion,
+                            // capture at II-1 is ready at the first next body phase.
                             // RAW observes the forwarded pending image. WAW orders
                             // the live commit before the later write. WAR orders
                             // the earlier read before the later write intent.

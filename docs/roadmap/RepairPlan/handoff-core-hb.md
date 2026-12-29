@@ -1700,4 +1700,6 @@ FG-02/10. Для локальных `uint` и `ulong` в CFG и помощник
 
 `RamInductionAddress` восстанавливает только одно signed offset для unfolded full-BIR из checked phase-local SSA. Для default stride +1 пара write `A[i+2]` → read `A[i]` даёт RAW distance 2. Аналогичные доказанные отношения добавляются как explicit-distance RAW/WAR/WAW edges в certificate. Неизвестный адрес сохраняет fallback, backing serialization не меняется. Whole-image capture и commit edges остаются.
 
-Для replay certificate после добавления C161 edges нужны заново вычисленные exact certificate digest pins. Это отдельная потребность от FG-06 target RAM/FU pins, которые остаются blocker физической qualification. Изменения Core ограничены `RamInductionAddress.cs` и `RamWritebackSchedule.cs`. Runtime, synthesis, RTL, timing closure и qualification — NotRun.
+Для повторной проверки полных сертификатов с новыми рёбрами требуется пересчитать pins. Путь со слиянием заголовка использует прежнюю проекцию. Для физической квалификации FG-06 владельцы профилей цели должны предоставить параметры RAM и FU.
+
+Файлы Core этапа C161 — `RamInductionAddress.cs` и `RamWritebackSchedule.cs`. Команда `git -c core.safecrlf=false diff --check -- src docs/TEST_TODO.md docs/roadmap/RepairPlan/handoff-core-hb.md docs/roadmap/CWFunctionalGapPlan` завершилась с кодом 0. Сборка, restore, тесты, RTL, синтез, проверка частоты и квалификация — NotRun.

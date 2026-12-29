@@ -59,7 +59,7 @@
 | M17 | Синтез ограниченной динамической кучи | Открыто | Эксперимент с фиксированным бюджетом | FG-16 | [Ф09](09-bounded-runtime.md) | Core Memory SSA |
 | M18 | Аппаратная реализация стековых структур | Ограничено Можно описать вручную | Ограниченный стек и отказ переполнения | FG-15 | [Ф09](09-bounded-runtime.md) | Core Semantic |
 | C01 | `if`, `else`, `switch` | Ветвления и слияние SSA. В чистых сравнениях для `&&` и `||` допустим один уровень `/` или `%` на 2^k без знака | Сохранить наблюдаемую ветвь и switch target | FG-03 | [Ф02](02-control-memory.md) | Core CFG/FSM |
-| C02 | `for` с константной границей | Ограниченный транзакционный subset допускает отрицательный constant stride корневого цикла | Сохранить принятую границу и проверять диапазон итераций | FG-03 | [Ф02](02-control-memory.md) | Core CFG/FSM |
+| C02 | `for` с константной границей | В ограниченном транзакционном профиле корневой цикл принимает отрицательный постоянный шаг | Сохранить принятую границу и проверять диапазон итераций | FG-03 | [Ф02](02-control-memory.md) | Core CFG/FSM |
 | C03 | Runtime `for` | Ограничено | Счётчик и условие в FSM | FG-03 | [Ф02](02-control-memory.md) | Core CFG/FSM |
 | C04 | Runtime `while` | Ограничено | Проверять условие на входе | FG-03 | [Ф02](02-control-memory.md) | Core CFG/FSM |
 | C05 | `do/while` | Ограничено Не общий профиль | Сохранить первый безусловный проход | FG-03 | [Ф02](02-control-memory.md) | Core CFG/FSM |
@@ -68,7 +68,7 @@
 | C08 | Бесконечный управляющий цикл | Ограничено Явный clocked transition | Явный clocked service с reset | FG-03 | [Ф02](02-control-memory.md) | Core CFG/FSM |
 | C09 | Генерация FSM из программного CFG | Ограничено Bounded RAM/FSM | Построить состояния из допущенного CFG | FG-03 | [Ф02](02-control-memory.md) | Core CFG/FSM |
 | C10 | Loop-carried scalar dependencies | Ограничено | Phi по фактическим предшественникам | FG-03 | [Ф02](02-control-memory.md) | Core CFG/FSM |
-| C11 | Loop-carried memory dependencies | Unfolded full-BIR writeback добавляет certificate distance edges для доказанных signed address offsets; сохраняет RAW/WAR/WAW, phi, capture и commit | Не выводить distance при неизвестном адресе; replay ждёт FG-06 pins | FG-04 | [Ф02](02-control-memory.md) | Core Memory SSA |
+| C11 | Межитерационные зависимости памяти | Полная проекция BIR без слияния заголовка проверяет расстояния RAW/WAR/WAW для доказанных смещений одного счётчика | Проверить видимость записи и переносы phi | FG-04 | [Ф02](02-control-memory.md) | Core Memory SSA |
 | C12 | Произвольный межпроцедурный CFG | Встраивание скалярных выражений и локальных `/=`, `%=` на степени двойки в пределах одной Compilation | Расширять допустимые графы вызовов и возвратов | FG-02 | [Ф01](01-identity-calls.md) | Core BIR |
 | C13 | Аппаратный watchdog для runtime-loop | Ограничено Ограниченные timing bounds | Явный счётчик и событие timeout | FG-03 | [Ф02](02-control-memory.md) | Core CFG/FSM |
 | C14 | Runtime-рекурсия с заданной глубиной | Открыто | Ограничить глубину кадров | FG-15 | [Ф09](09-bounded-runtime.md) | Core Semantic |
@@ -84,12 +84,12 @@
 | A09 | Планирование с несколькими RAM-портами | Ограничено | Назначить независимые reservations портов | FG-06 | [Ф03](03-cpu-schedule.md) | Core Scheduling |
 | A10 | Register colouring / переиспользование временных регистров | Уточнить Общий механизм | Сначала установить наличие общего алгоритма, затем проверить live ranges | FG-05 | [Ф03](03-cpu-schedule.md) | Core Allocation |
 | A11 | Обычный fixed pipeline | Ограничено В поддерживаемом профиле | Сохранить профиль фиксированной задержки | FG-07 | [Ф04](04-loop-banking.md) | Core Scheduling |
-| A12 | Modulo scheduling циклов | Аналитический recurrence minimum II проверяет SCC циклы | Отделить легальность сертификата от materialization | FG-07 | [Ф04](04-loop-banking.md) | Core Scheduling |
+| A12 | Modulo scheduling циклов | Проверка сертификата учитывает точные расстояния зависимостей RAM и нижнюю границу II по компонентам сильной связности | Сверить размещение и циклические зависимости | FG-07 | [Ф04](04-loop-banking.md) | Core Scheduling |
 | A13 | Физический loop pipeline с несколькими активными итерациями | Открыто Общая реализация | Версии значений для активных итераций | FG-07 | [Ф04](04-loop-banking.md) | Core Scheduling |
 | A14 | Автоматические elastic pipelines | Ограничено Fixed pipeline wrapper | Поддержать удержание токенов | FG-09 | [Ф05](05-hierarchy-channels.md) | Core Architecture |
 | A15 | Независимый backpressure отдельных стадий | Ограничено Не общий механизм | Проверить независимый stall стадий | FG-09 | [Ф05](05-hierarchy-channels.md) | Core Architecture |
 | A16 | Rate-driven DSP/dataflow scheduling | Открыто Общий механизм | P2, явные скорости и ёмкости | FG-09 | [Ф05](05-hierarchy-channels.md) | Core Architecture |
-| A17 | Scheduling с автоматическим размещением данных в памяти | Full-BIR certificate получает distance edge только при доказанном signed address offset; backing serialization и fallback сохраняются | Совместить размещение и ограничения календаря; replay ждёт FG-06 pins | FG-11 | [Ф04](04-loop-banking.md) | Core Memory Allocation |
+| A17 | Scheduling с автоматическим размещением данных в памяти | Календарь банков учитывает доказанные расстояния и сохраняет резервирование портов и фиксацию полного образа | Расширить анализ для профилей с другим размещением памяти | FG-11 | [Ф04](04-loop-banking.md) | Core Memory Allocation |
 | A18 | Target-dependent resource binding | Ограничено | Закрепить целевую библиотеку и binding | FG-06 | [Ф03](03-cpu-schedule.md) | Core Scheduling |
 | A19 | Прогнозирование достижимой производительности | Ограничено Структурные оценки | Калибровать прогноз по наблюдениям | FG-13 | [Ф08](08-ppa-backends.md) | Core DSE + Physical |
 | A20 | Автоматический поиск по измеренным PPA | Ограничено Структурный DSE | Сравнить измерения вариантов, перспектива CW | FG-13 | [Ф08](08-ppa-backends.md) | Core DSE + Physical |

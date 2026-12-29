@@ -3,7 +3,7 @@ using CircuitWeave.Frontend;
 
 namespace CircuitWeave.Orchestration;
 
-/// <summary>Reconstructs a single signed offset from checked phase-local SSA.</summary>
+/// <summary>Reconstructs a bounded signed offset from checked phase-local SSA.</summary>
 internal sealed class RamInductionAddress
 {
     private readonly RamLoopBound loop;
@@ -68,8 +68,8 @@ internal sealed class RamInductionAddress
         if (!hasInductionInputs || !predecessors.ContainsKey(phase)) return false;
         string value = access.IndexValue;
         int before = access.Order;
-        bool translated = false;
-        long displacement = 0;
+        Span<long> offsets = stackalloc long[32];
+        int count = 0;
         while (true)
         {
             token.ThrowIfCancellationRequested();
@@ -85,21 +85,20 @@ internal sealed class RamInductionAddress
                     value = definition.ScalarOperands[0];
                     continue;
                 }
-                if (translated || definition.Opcode is not ("Add" or "Subtract") ||
+                if (count == offsets.Length || definition.Opcode is not ("Add" or "Subtract") ||
                     definition.ScalarOperands.Length != 2) return false;
                 string left = definition.ScalarOperands[0], right = definition.ScalarOperands[1];
                 if (TryReadConstant(phase, right, before, out long constant))
                 {
-                    displacement = definition.Opcode == "Subtract" ? -constant : constant;
+                    offsets[count++] = definition.Opcode == "Subtract" ? -constant : constant;
                     value = left;
                 }
                 else if (definition.Opcode == "Add" && TryReadConstant(phase, left, before, out constant))
                 {
-                    displacement = constant;
+                    offsets[count++] = constant;
                     value = right;
                 }
                 else return false;
-                translated = true;
             }
             else if (incoming.TryGetValue((phase, value), out var transfer))
             {
@@ -113,9 +112,18 @@ internal sealed class RamInductionAddress
             else return false;
         }
 
-        long first = (loop.Induction?.Start ?? 0) + displacement;
-        long last = first + (loop.MaximumIterations - 1L) * (loop.Induction?.Stride ?? 1);
-        if (first < 0 || first >= depth || last < 0 || last >= depth) return false;
+        long start = loop.Induction?.Start ?? 0;
+        long stride = loop.Induction?.Stride ?? 1;
+        long last = start + (loop.MaximumIterations - 1L) * stride;
+        long lower = Math.Min(start, last), upper = Math.Max(start, last);
+        long displacement = 0;
+        while (count != 0)
+        {
+            displacement += offsets[--count];
+            if (lower + displacement < int.MinValue || upper + displacement > int.MaxValue)
+                return false;
+        }
+        if (lower + displacement < 0 || upper + displacement >= depth) return false;
         offset = displacement;
         return true;
     }

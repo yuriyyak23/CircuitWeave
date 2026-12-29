@@ -171,6 +171,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
         // SSA IDs are unique across frames. Refine only the address at its use
         // inside the proved loop body, never the header phi on the exit edge.
         Dictionary<string, TransactionAddressRange> ranges = new(StringComparer.Ordinal);
+        Span<long> offsets = stackalloc long[32];
         foreach (BehavioralMemoryOperation effect in function.MemoryOperations)
         {
             token.ThrowIfCancellationRequested();
@@ -185,16 +186,32 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             long displacement = 0;
             if (address.May >= target.ElementCount)
             {
-                var (counter, delta) = translations.GetValueOrDefault(effect.IndexValueId, (effect.IndexValueId, 0L));
+                string counter = effect.IndexValueId;
+                int count = 0;
+                while (translations.TryGetValue(counter, out var translation))
+                {
+                    if (count == offsets.Length)
+                        throw new InvalidDataException("Transaction induction address exceeds its affine expression limit.");
+                    offsets[count++] = translation.Offset;
+                    counter = translation.Counter;
+                }
                 root ??= TransactionLoopBound.Derive(function, string.Empty, null);
                 RamLoopBound? loop = root.AllLoops().FirstOrDefault(candidate =>
                     MatchesCounter(candidate, effect.BlockId, counter));
                 if (loop is null || loop.MaximumIterations > target.ElementCount)
                     throw new InvalidDataException("Transaction index is not proven within its logical bank.");
                 induction = loop.InductionPhi;
-                displacement = delta;
-                long first = (loop.Induction?.Start ?? 0) + displacement;
+                long start = loop.Induction?.Start ?? 0;
                 int stride = loop.Induction?.Stride ?? 1;
+                long last = start + (loop.MaximumIterations - 1L) * stride;
+                long minimum = Math.Min(start, last), maximum = Math.Max(start, last);
+                while (count != 0)
+                {
+                    displacement += offsets[--count];
+                    if (minimum + displacement < int.MinValue || maximum + displacement > int.MaxValue)
+                        throw new InvalidDataException("Transaction induction address intermediate overflows Int32.");
+                }
+                long first = start + displacement;
                 // The nonzero stride makes all visited cells distinct. Never wrap
                 // a negative or overflowing source index into a physical bank.
                 for (int trip = 0; trip < loop.MaximumIterations; trip++)

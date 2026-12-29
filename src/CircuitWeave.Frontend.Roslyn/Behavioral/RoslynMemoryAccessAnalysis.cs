@@ -247,27 +247,45 @@ public sealed partial class BoundedRoslynHardwareFrontend
         CancellationToken token, ulong extent, out ulong offset, out ulong length)
     {
         offset = length = 0;
-        long displacement = 0;
+        Span<long> offsets = stackalloc long[32];
+        int count = 0;
         IOperation counter = address;
-        if (address is IBinaryOperation { OperatorMethod: null, IsLifted: false, IsChecked: false,
-            Type.SpecialType: SpecialType.System_Int32, OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract } op)
+        while (true)
         {
+            token.ThrowIfCancellationRequested();
+            if (counter is IParenthesizedOperation parentheses)
+            {
+                counter = parentheses.Operand;
+                continue;
+            }
+            if (counter is not IBinaryOperation { OperatorMethod: null, IsLifted: false, IsChecked: false,
+                Type.SpecialType: SpecialType.System_Int32,
+                OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract } op) break;
+            if (count == offsets.Length) return false;
             if (op.RightOperand.ConstantValue is { HasValue: true, Value: int right })
             {
                 counter = op.LeftOperand;
-                displacement = op.OperatorKind == BinaryOperatorKind.Add ? right : -(long)right;
+                offsets[count++] = op.OperatorKind == BinaryOperatorKind.Add ? right : -(long)right;
             }
             else if (op.OperatorKind == BinaryOperatorKind.Add &&
                      op.LeftOperand.ConstantValue is { HasValue: true, Value: int left })
             {
                 counter = op.RightOperand;
-                displacement = left;
+                offsets[count++] = left;
             }
+            else return false;
         }
         if (counter is not ILocalReferenceOperation local ||
             !TryInductionExtent(compilation, blocks, local, token, out var bounds)) return false;
-        long first = bounds.Lower + displacement, end = bounds.End + displacement;
-        if (first < 0 || end > int.MaxValue + 1L || (ulong)end > extent) return false;
+        long first = bounds.Lower, end = bounds.End;
+        while (count != 0)
+        {
+            long delta = offsets[--count];
+            first += delta;
+            end += delta;
+            if (first < int.MinValue || end > int.MaxValue + 1L) return false;
+        }
+        if (first < 0 || (ulong)end > extent) return false;
         offset = (ulong)first;
         length = (ulong)(end - first);
         return true;
