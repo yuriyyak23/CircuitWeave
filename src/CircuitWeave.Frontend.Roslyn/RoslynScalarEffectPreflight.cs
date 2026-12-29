@@ -174,9 +174,16 @@ public sealed class RoslynScalarEffectPreflight
         void RegisterConditionalSwitchBreaks(IOperation? operation, ISwitchOperation selection, int depth)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (depth > RoslynScalarOperationFacts.MaxDirectIfReturnDepth ||
-                operation is not IConditionalOperation { Syntax: IfStatementSyntax, IsRef: false } condition)
+            if (depth > RoslynScalarOperationFacts.MaxDirectIfReturnDepth) return;
+            if (operation is IBlockOperation lexical)
+            {
+                if (Behavioral.OwnedScalarExpressions.CaseBreak(lexical, selection) is { } terminal)
+                    assignedLocalSwitchBreaks.Add(terminal);
+                foreach (var statement in lexical.Operations)
+                    RegisterConditionalSwitchBreaks(statement, selection, depth + 1);
                 return;
+            }
+            if (operation is not IConditionalOperation { Syntax: IfStatementSyntax, IsRef: false } condition) return;
             RegisterArm(condition.WhenTrue);
             RegisterArm(condition.WhenFalse);
 
