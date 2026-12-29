@@ -685,3 +685,13 @@ src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs
 src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs F883579BD1C87FDF01EEF0F6E7E4C62FE4650CA9C386C3149CA568A86D4AB6FC
 src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarBuilder.cs 7A3F342457B65ABE5126B521DFC2D8F4271545218AFDC8F325EAFDDFA0E84FFE
 ```
+
+## C42 · FG-04 · Core Memory SSA
+
+Редактор Codex Core · начало 47d8713 с рабочим C40, текущая база 5a006f8. LocalIndexMasks учитывает факты 8/16/32-битных локалов, встроенные unchecked integral casts и signedness при вычислении индекса. Нормализация применяет ширину операнда перед преобразованием и ширину назначения после него. Поддержаны чистые операции с точными типами, включая compound add/sub с identity conversions и соответствующие сдвиги. Неявное обратное преобразование результата promoted compound в узкое хранилище остаётся без точной маски. SourceReviewed, Synthetic/NotRun. Следующий владелец Core Memory SSA, вход — promoted narrow compound с известным типом операции и преобразованиями. Ближайший результат — доказательство границ после сохранения с усечением. [Матрица](../CWFunctionalGapPlan/matrix.md#c42).
+
+`git -C ../CircuitWeave-main diff --check 5a006f8 -- src/CircuitWeave.Frontend.Roslyn docs/roadmap/CWFunctionalGapPlan docs/roadmap/RepairPlan/handoff-core-hb.md docs/TEST_TODO.md` вернул 0. SHA-256 исходника C42.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs 6F97047AFA89CD3C225CE860FB0C8C32107BD3AF5FAE188647653963F75BFB19
+```

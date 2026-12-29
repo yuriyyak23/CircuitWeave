@@ -737,7 +737,7 @@ Reader-owner inputs still missing: one owner-produced exact Core export byte seq
 
 Редактор Codex Core · [матрица](roadmap/CWFunctionalGapPlan/matrix.md#c42). Проверки не запускались.
 
-- [ ] Проверить (int)(byte)input с полным extent 256 и (int)(sbyte)input, когда sign bit возможен. Проверить обрезание при store в byte/sbyte/short/ushort/char и signed extension при чтении.
+- [ ] Проверить (int)(byte)input с полным extent 256 и (int)(sbyte)input с возможной полной sign-extension маской. Проверить обрезание при store в byte/sbyte/short/ushort/char и signed extension при чтении.
 - [ ] Проверить uint → int с возможным старшим битом, signed/unsigned константы и unchecked cast шириной до 32 бит. Checked conversion не должна получать узкую маску.
-- [ ] Проверить compound updates на typed locals только при совпадающем типе target, update и RHS и identity in/out conversions. Не выводить безопасную узкую семантику из одной ширины хранения.
+- [ ] Проверить compound +/- только при одинаковом типе target/update/RHS и identity in/out. Проверить compound shifts с integral RHS count и identity in/out, включая uint >>. Узкий promoted compound +/- должен оставаться неизвестным.
 - [ ] Проверить ветвевые merges, циклы, RHS side effects и ref/out invalidation для узких типов. Сравнить прямые casts и локальные typed stores. Build/runtime/qualification не подтверждены.

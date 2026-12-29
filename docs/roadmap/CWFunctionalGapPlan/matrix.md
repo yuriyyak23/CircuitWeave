@@ -771,8 +771,8 @@ Source diff проверен без запуска проверок. Build, runt
 
 | ID | Покрытие | Участок | Проверяемая граница |
 |---|---|---|---|
-| C42-01 | FG-03 | [Ф02](02-control-memory.md#c42), NormalizeIntegralMask | Narrow store truncates to destination width and extends possible sign bit for signed types |
-| C42-02 | FG-03 | Mask / TryConstantMask | Integral constants and unchecked numeric conversions preserve typed width |
-| C42-03 | FG-03 | Compound updates / ArithmeticMask | Updates require matching target, expression, and RHS type with identity conversions |
+| C42-01 | FG-04 | [Ф02](02-control-memory.md#c42), NormalizeIntegralMask | Narrow store truncates to destination width and extends possible sign bit for signed types |
+| C42-02 | FG-04 | Mask / TryConstantMask | Integral constants and unchecked numeric conversions preserve typed width |
+| C42-03 | FG-04 | Compound updates / ArithmeticMask | Updates require matching target, expression, and RHS type with identity conversions |
 
 Vectors remain Synthetic/NotRun. Memory lowering coverage remains bounded by its existing profile.
