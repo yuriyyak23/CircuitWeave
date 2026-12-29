@@ -551,6 +551,6 @@ PlanPartialArm принимает одну внутреннюю проверку
 
 ## C27
 
-Редактор Codex Core · 8e4c673 · SourceReviewed. FG-03. BuildSourceSwitchBoundary принимает как проверенный блок, так и одиночное выражение из SubstitutionBody при точном типе возврата. В обоих случаях builder заново читает полное тело по символу. Ограничения C26, сверка checkpoint и запрет повторного выбора direct после отказа BIR сохраняются.
+Редактор Codex Core · 8e4c673 · SourceReviewed. FG-03. BuildSourceSwitchBoundary принимает только полный IBlockOperation. Для тела после => это ExpressionBody с неявным return. SubstitutionBody может вернуть сам блок или значение единственного return с точным типом результата. Builder заново читает полное тело по символу. Ограничения C26, сверка checkpoint и запрет повторного выбора direct после отказа BIR сохраняются.
 
 В scalar builder и его ветвях sourceScalarBody разрешает понижение чистых && и || через Select. IsPureShortCircuitBoolean допускает проверенный switch как булев операнд или значение в сравнении. IsConditionalSelector допускает булев switch перед ?: . Правая часть вычисляется заранее только для поддержанных чистых предикатов, проверки Total и свойств каждой инструкции обязательны на новом пути. [Матрица C27](matrix.md#c27).

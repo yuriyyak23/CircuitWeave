@@ -204,6 +204,24 @@ Additional current runs: `--fg03-oracle-bridge-refusal` exited 0 for local suppl
 
 `dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --packed-helper-alias` exited 0. `PackedHelperAliasChecks.cs` SHA-256 `C939E1F4BB597C1B5F94D8B92DB2559CB598CF214321344C0A93F492D8FA4CA5`; `PackedStateSsaBuilder.cs` SHA-256 `6537429C70495969944BADB8AEBB8B96F03C03FD87F5B70B7661DE2892D9AB87`; runner DLL SHA-256 `B530F05D5ED1E451E2BB32E8D95500B1F24BF40490952669B5BAB6372C89FA79`. Boundary: existing packed helper alias/effect checks only. This does not cover the enumerated C3–C6 full vectors, helper substitution isolation, declaration limits or route/refusal matrix.
 
+### Existing SEM1 conditional helper check · HEAD `8fa4030203ef03c515332b12c3cf5b0514732f6f` · Pass within boundary
+
+`dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --sem1-conditional-helpers` exited 0. `Sem1ConditionalHelperChecks.cs` SHA-256 `F73C2EC1B426F091899F3D1FDA4F987C2A559A82988A85072181BD6C223D065F`; runner DLL SHA-256 `B530F05D5ED1E451E2BB32E8D95500B1F24BF40490952669B5BAB6372C89FA79`. Output covers SEM1 conditional receiver and RAM alias/disjoint for/while and count boundaries. This is a separate existing SEM1 vector set; it does not cover all C3 pattern/SSA/shift vectors or C5 helper substitution cases.
+
+### Existing RAM evidence malformed-input check · HEAD `8fa4030203ef03c515332b12c3cf5b0514732f6f` · Pass within boundary
+
+`dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --ram-evidence-malformed` exited 0. `RamEvidenceMalformedChecks.cs` SHA-256 `4EED45CA15EE9C7D1323D3FE77291899C3415EB5B7F051879B10B484227F3454`; runner DLL SHA-256 `B530F05D5ED1E451E2BB32E8D95500B1F24BF40490952669B5BAB6372C89FA79`. Boundary: v2 malformed binding, pin mismatch and cancellation refusal vectors only; this does not establish the accepted banked-RAM transition/NoChange contract, semantic design acceptance, synthesis or equivalence.
+
+### Existing RAM projection/wiring/memory analysis · HEAD `8fa4030203ef03c515332b12c3cf5b0514732f6f` · mixed results
+
+`--ram-straight-projection` and `--ram-wiring` each exited 0 with `--no-build --no-restore`. `RamVariantPipelineChecks.cs` SHA-256 `C76BF62F8409172D2544B4DA9014EA4E3C90E22ACC5E861B06ABA6717DFC57C3`; `RoslynMemoryAccessAnalysisChecks.cs` SHA-256 `DBC273C5A65B267089F8E669F452E88009D442CA885B9475CA9E41F4785A3E25`; DLL SHA-256 `B530F05D5ED1E451E2BB32E8D95500B1F24BF40490952669B5BAB6372C89FA79`. `--memory-access-analysis` failed in `CheckSourceDerivedMemoryExecution` at the masked RAM read/write same-address assertion: accepted result/read value or post-write memory snapshot/version did not match the test's expected collision policy. Exact command:
+
+```powershell
+dotnet run --project tests/CircuitWeave.CWINT06.PublicFrontend.Tests/CircuitWeave.CWINT06.PublicFrontend.Tests.csproj -c Release --no-build --no-restore -- --memory-access-analysis
+```
+
+Boundary: local source-derived memory behavior vectors. This failure needs owner review of the test expectation and current behavior; no production fix or test modification was made. It does not by itself establish the separate validator-owned banked-RAM v0.2 transition contract, synthesis or equivalence.
+
 Editor Codex. Core HEAD `9e18755ebe27a765fc617e70087c390db0d43884`. Worktree already contains user changes in this queue, RepairPlan documents and Core production sources; preserve them. No test/build/restore was run for this inventory. The following file hashes identify the present Core scalar/route source slice and apply to C3–C6 entries below:
 
 ```text

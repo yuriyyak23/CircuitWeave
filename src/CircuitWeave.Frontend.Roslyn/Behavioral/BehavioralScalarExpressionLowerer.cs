@@ -515,6 +515,60 @@ internal sealed class BehavioralScalarExpressionLowerer(
         return Visit(plan, this);
     }
 
+    internal void LowerLocalSwitch(ISwitchOperation selection, IMethodSymbol owner)
+    {
+        int remaining = OwnedScalarExpressions.MaxLocalSteps;
+        if (declaredLocals is null ||
+            OwnedScalarExpressions.PlanSwitch(selection, owner, declaredLocals, ref remaining, 1) is not { } plan)
+            throw new BehavioralExpressionRefusalException("Expected bounded scalar switch sections ending in break.");
+        LowerLocalSwitch(plan, owner);
+    }
+
+    private void LowerLocalSwitch(OwnedScalarExpressions.LocalSwitch plan, IMethodSymbol owner)
+    {
+        var selection = plan.Selection;
+        if (declaredLocals is not { } declared ||
+            RoslynBehavioralScalarBuilder.ScalarType(selection.Value.Type) is not { } input)
+            throw new BehavioralExpressionRefusalException("Expected a declared scalar switch frame.");
+        BehavioralScalarType boolean = new("bool", 1, false, true);
+        string selector = Lower(selection.Value);
+        List<(string Test, Dictionary<ILocalSymbol, string> Values)> arms = [];
+        // Without default the unmatched path retains exactly the incoming bindings.
+        var fallback = new Dictionary<ILocalSymbol, string>(locals, SymbolEqualityComparer.Default);
+        foreach (var (section, steps) in plan.Arms)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            string? test = null;
+            foreach (var label in section.Labels)
+            {
+                string constant = emit(BehavioralOpcode.Constant, [], input, label,
+                    ConstantBits(label.ConstantValue.Value!, input), null, null);
+                string equal = emit(BehavioralOpcode.Equal, [selector, constant], boolean, label, null, null, null);
+                test = test is null ? equal :
+                    emit(BehavioralOpcode.BitwiseOr, [test, equal], boolean, label, null, null, null);
+            }
+            ForkAndApply(steps, owner, out var values);
+            if (test is null) fallback = values;
+            else arms.Add((test, values));
+        }
+        // Iterate frame insertion order. Private section symbols never cross the join.
+        foreach (var (symbol, initial) in fallback)
+        {
+            if (!declared.Contains(symbol) || arms.Any(a => !a.Values.ContainsKey(symbol))) continue;
+            if (RoslynBehavioralScalarBuilder.ScalarType(symbol.Type) is not { } type ||
+                !BehavioralScalarOperationRules.HasValidSignature(BehavioralOpcode.Select, [boolean, type, type], type))
+                throw new BehavioralExpressionRefusalException("Unsupported switch local type.");
+            string merged = initial;
+            for (int i = arms.Count - 1; i >= 0; i--)
+            {
+                string value = arms[i].Values[symbol];
+                if (value != merged)
+                    merged = emit(BehavioralOpcode.Select, [arms[i].Test, value, merged], type, selection, null, null, null);
+            }
+            locals[symbol] = merged;
+        }
+    }
+
     internal void LowerLocalChoice(IConditionalOperation branch, IMethodSymbol owner)
     {
         int remaining = OwnedScalarExpressions.MaxLocalSteps;
@@ -559,6 +613,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (step.Nested is { } nested) arm.LowerLocalChoice(nested, owner);
+            else if (step.Switch is { } selection) arm.LowerLocalSwitch(selection, owner);
             else if (step.Operation is IVariableDeclarationGroupOperation group)
             {
                 foreach (var variable in group.Declarations[0].Declarators)
@@ -741,6 +796,11 @@ internal sealed class BehavioralScalarExpressionLowerer(
                 for (int i = 0; i < block.Operations.Length - 1; i++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
+                    if (block.Operations[i] is ISwitchOperation selection)
+                    {
+                        nested.LowerLocalSwitch(selection, method);
+                        continue;
+                    }
                     if (block.Operations[i] is IConditionalOperation branch)
                     {
                         if (OwnedScalarExpressions.IsReturnGuard(branch))

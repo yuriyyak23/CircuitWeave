@@ -21,6 +21,11 @@ internal static class OwnedScalarExpressions
         int remaining = MaxLocalSteps;
         for (int i = 0; i < block.Operations.Length - 1; i++)
         {
+            if (block.Operations[i] is ISwitchOperation selection)
+            {
+                if (PlanSwitch(selection, method, declared, ref remaining, 1) is null) return null;
+                continue;
+            }
             if (block.Operations[i] is IConditionalOperation branch)
             {
                 if (IsReturnGuard(branch))
@@ -46,7 +51,64 @@ internal static class OwnedScalarExpressions
 
     internal sealed record LocalChoice(IConditionalOperation Branch, IReadOnlyList<ILocalSymbol> Targets,
         IReadOnlyList<LocalStep> Yes, IReadOnlyList<LocalStep> No);
-    internal sealed record LocalStep(IOperation Operation, LocalChoice? Nested = null);
+    internal sealed record LocalStep(IOperation Operation, LocalChoice? Nested = null, LocalSwitch? Switch = null);
+    internal sealed record SwitchSection(IReadOnlyList<IOperation> Labels, IBranchOperation Exit,
+        IReadOnlyList<IOperation> Statements);
+    internal sealed record LocalSwitch(ISwitchOperation Selection,
+        IReadOnlyList<(SwitchSection Section, IReadOnlyList<LocalStep> Steps)> Arms);
+
+    internal static IReadOnlyList<SwitchSection>? SwitchSections(ISwitchOperation selection)
+    {
+        if (selection.Syntax is not SwitchStatementSyntax || selection.Cases.Length is < 1 or > 5 ||
+            RoslynBehavioralScalarBuilder.ScalarType(selection.Value.Type) is null || !Total(selection.Value))
+            return null;
+        HashSet<object> constants = [];
+        List<SwitchSection> sections = [];
+        foreach (var section in selection.Cases)
+        {
+            if (section.Clauses.IsDefaultOrEmpty || section.Body.IsDefaultOrEmpty) return null;
+            List<IOperation> labels = [];
+            foreach (var clause in section.Clauses)
+            {
+                if (clause is IDefaultCaseClauseOperation && section.Clauses.Length == 1 &&
+                    ReferenceEquals(section, selection.Cases[^1])) break;
+                if (clause is not ISingleValueCaseClauseOperation { Value: var value } ||
+                    value.ConstantValue is not { HasValue: true, Value: { } key } ||
+                    !SymbolEqualityComparer.Default.Equals(value.Type, selection.Value.Type) ||
+                    !constants.Add(key) || constants.Count > 4) return null;
+                labels.Add(value);
+            }
+            var body = section.Body is [IBlockOperation block] ? block.Operations : section.Body;
+            if (body.IsDefaultOrEmpty || body.Length > MaxLocalSteps + 1 ||
+                body[^1] is not IBranchOperation { BranchKind: BranchKind.Break } exit ||
+                !SymbolEqualityComparer.Default.Equals(exit.Target, selection.ExitLabel)) return null;
+            // Both "case n: { ... break; }" and "case n: { ... } break;" close the same frame.
+            if (body is [IBlockOperation scope, IBranchOperation])
+            {
+                if (scope.Operations.Length > MaxLocalSteps) return null;
+                sections.Add(new(labels, exit, scope.Operations));
+            }
+            else sections.Add(new(labels, exit, body.Take(body.Length - 1).ToArray()));
+        }
+        return constants.Count == 0 ? null : sections;
+    }
+
+    internal static LocalSwitch? PlanSwitch(ISwitchOperation selection, IMethodSymbol owner,
+        HashSet<ILocalSymbol> declared, ref int remaining, int depth)
+    {
+        if (depth > RoslynScalarOperationFacts.MaxDirectIfReturnDepth || --remaining < 0 ||
+            SwitchSections(selection) is not { } sections) return null;
+        List<(SwitchSection, IReadOnlyList<LocalStep>)> arms = [];
+        foreach (var section in sections)
+        {
+            var scope = new HashSet<ILocalSymbol>(declared, SymbolEqualityComparer.Default);
+            List<LocalStep> steps = [];
+            foreach (var statement in section.Statements)
+                if (!PlanStep(statement, owner, scope, ref remaining, depth + 1, steps)) return null;
+            arms.Add((section, steps));
+        }
+        return new(selection, arms);
+    }
 
     private static bool DeclareGroup(IOperation statement, IMethodSymbol method,
         HashSet<ILocalSymbol> declared, ref int budget, bool speculative)
@@ -285,7 +347,12 @@ internal static class OwnedScalarExpressions
     private static bool PlanStep(IOperation statement, IMethodSymbol owner, HashSet<ILocalSymbol> declared,
         ref int remaining, int depth, List<LocalStep> steps)
     {
-        if (statement is IConditionalOperation branch)
+        if (statement is ISwitchOperation selection)
+        {
+            if (PlanSwitch(selection, owner, declared, ref remaining, depth) is not { } plan) return false;
+            steps.Add(new(selection, Switch: plan));
+        }
+        else if (statement is IConditionalOperation branch)
         {
             if (PlanChoice(branch, owner, ref remaining, depth) is not { } choice ||
                 choice.Targets.Any(local => !declared.Contains(local))) return false;

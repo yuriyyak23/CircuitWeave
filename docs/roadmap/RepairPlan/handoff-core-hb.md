@@ -505,3 +505,7 @@ src/CircuitWeave.Frontend.Roslyn/RoslynAdmission.cs FE615A5EBB6D7193EAF11F87B5E6
 src/CircuitWeave.Frontend.Roslyn/RoslynIndependentBindingSourceVerifier.cs 5A7E4B45E53706BD11232722208AFDA19AABE55FB359E98A73D49F2D7AE438FE
 src/CircuitWeave.Frontend.Roslyn/RoslynScalarOperationFacts.cs 2AC8854C07953D1CDB16F9360439A8DDDC0D42D11C255092BB2F6868CFB11C94
 ```
+
+### C27 · уточнение входного блока
+
+Редактор Codex Core · 8fa4030203ef03c515332b12c3cf5b0514732f6f. При сверке возник вопрос о типе ExpressionBody. Команда PowerShell `[Microsoft.CodeAnalysis.Operations.IMethodBodyBaseOperation].GetProperty('ExpressionBody').PropertyType.FullName` показала Microsoft.CodeAnalysis.Operations.IBlockOperation в загруженной Microsoft.CodeAnalysis 5.9.0.0. В Ф02 уточнено различие входного блока и результата SubstitutionBody. Это проверка метаданных окружения, без запуска компилятора проекта. Проверка конкретных Roslyn-деревьев остаётся в TEST_TODO.

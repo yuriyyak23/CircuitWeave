@@ -210,7 +210,7 @@ public sealed class RoslynScalarEffectPreflight
                     break;
                 case IBranchOperation branch:
                     if (!assignedLocalSwitchBreaks.Contains(branch))
-                        Error("HWR0401", "Only the exact case-exit break in a proven assigned-local switch merge is supported.", operation);
+                        Error("HWR0401", "Expected a terminal break targeting the admitted scalar switch.", operation);
                     break;
                 case IForLoopOperation loop:
                     if (!ReferenceEquals(loop, boundedForLoop))
@@ -249,11 +249,19 @@ public sealed class RoslynScalarEffectPreflight
                             operation);
                     break;
                 case ISwitchOperation switchStatement:
+                    if (requireBehavioralCfg &&
+                        Behavioral.OwnedScalarExpressions.SwitchSections(switchStatement) is { } sections)
+                    {
+                        foreach (var section in sections) assignedLocalSwitchBreaks.Add(section.Exit);
+                        break;
+                    }
                     if (!RoslynScalarOperationFacts.TryGetBoundedIntegralConstantSwitchStatement(
                             switchStatement, method.ReturnType, out _, out _) &&
                         !assignedLocalSwitchMerges.Contains(switchStatement))
                         Error("HWR0409",
-                            "Only an unguarded integral switch statement with one to four distinct exact-type scalar direct-return cases, or one exact assigned-local arm per case, and one final default is supported.",
+                            requireBehavioralCfg
+                                ? "Expected one to four exact scalar labels, optional final default and terminal switch breaks, or a supported return switch."
+                                : "Expected a bounded integral direct-return or single-local switch with a final default.",
                             operation);
                     break;
                 case ISwitchCaseOperation:
