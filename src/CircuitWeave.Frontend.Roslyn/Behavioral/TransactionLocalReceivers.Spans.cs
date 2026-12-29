@@ -171,8 +171,7 @@ internal sealed partial class TransactionLocalReceivers
             if (local.Parent is IInvocationOperation sliceCall && spanSlices.Contains(sliceCall) &&
                     ReferenceEquals(sliceCall.Instance, local) ||
                 local.Parent is IPropertyReferenceOperation access && IsSpanIndex(access) ||
-                local.Parent is IConversionOperation { IsImplicit: true, Conversion.,
-                    Parent: IVariableInitializerOperation { Parent: IVariableDeclaratorOperation convertedCopy } } converted
+                local.Parent is IConversionOperation { IsImplicit: true, Parent: IVariableInitializerOperation { Parent: IVariableDeclaratorOperation convertedCopy } } converted
                     && FrameworkView(converted) && spans.ContainsKey(convertedCopy.Symbol) ||
                 local.Parent is IVariableInitializerOperation { Parent: IVariableDeclaratorOperation copy }
                     && spans.ContainsKey(copy.Symbol) ||

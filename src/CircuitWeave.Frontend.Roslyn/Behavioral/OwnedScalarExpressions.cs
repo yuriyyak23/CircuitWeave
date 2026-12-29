@@ -623,9 +623,9 @@ internal static class OwnedScalarExpressions
             List<LocalStep> after = [];
             index++;
             if (!PlanSteps(block, ref index, owner, declared, ref remaining, suffixDepth, after)) return null;
-            var suffix = PlanSuffix(block, index, owner, declared, ref remaining, ref guardsLeft, suffixDepth);
-            return suffix is null ? null : new ReturnTree(lexical,
-                ScopedContinuation: new ScopedContinuation(lexical, body, suffix, after));
+            var scopedSuffix = PlanSuffix(block, index, owner, declared, ref remaining, ref guardsLeft, suffixDepth);
+            return scopedSuffix is null ? null : new ReturnTree(lexical,
+                ScopedContinuation: new ScopedContinuation(lexical, body, scopedSuffix, after));
         }
         if (block.Operations[index] is ISwitchOperation selection && HasSwitchReturn(selection))
         {

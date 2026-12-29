@@ -117,13 +117,13 @@ internal sealed class BehavioralScalarExpressionLowerer(
                 return emit(BehavioralOpcode.Constant, [], type, defaultValue, BigInteger.Zero, null, null);
             case IConversionOperation defaultConversion when
                 defaultConversion.Operand is IDefaultValueOperation &&
-                !defaultConversion.IsChecked && !defaultConversion.IsLifted &&
+                !defaultConversion.IsChecked &&
                 defaultConversion.OperatorMethod is null && defaultConversion.Conversion.Exists &&
                 !defaultConversion.Conversion.IsUserDefined &&
                 (defaultConversion.Operand.Type is null ||
                  RoslynBehavioralScalarBuilder.ScalarType(defaultConversion.Operand.Type) is not null):
                 return emit(BehavioralOpcode.Constant, [], type, defaultConversion, BigInteger.Zero, null, null);
-            case IConversionOperation conversion when !conversion.IsChecked && !false &&
+            case IConversionOperation conversion when !conversion.IsChecked &&
                 conversion.Conversion.Exists && !conversion.Conversion.IsUserDefined &&
                 conversion.OperatorMethod is null && conversion.Conversion.IsIdentity &&
                 SymbolEqualityComparer.Default.Equals(conversion.Operand.Type, conversion.Type):
@@ -1153,7 +1153,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
                 arm.ForkAndApply(scope, owner, out var childValues);
                 if (outerDeclared is not null)
                     foreach (var (symbol, value) in childValues)
-                        if (outerDeclared.Contains(symbol)) arm.locals[symbol] = value;
+                        if (outerDeclared.Contains(symbol)) values[symbol] = value;
                 continue;
             }
             if (step.Nested is { } nested) arm.LowerLocalChoice(nested, owner);

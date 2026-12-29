@@ -144,7 +144,7 @@ internal static class OwnedConstantLookup
                 OperatorMethod: null, IsLifted: false } mask &&
             (IntegerConstant(mask.RightOperand, out bound) || IntegerConstant(mask.LeftOperand, out bound)))
             return bound < (BigInteger.One << (type.Width - (type.IsSigned ? 1 : 0)));
-        if (operation is IConversionOperation { OperatorMethod: null, Conversion. } conversion &&
+        if (operation is IConversionOperation { OperatorMethod: null } conversion &&
             (conversion.Conversion.IsIdentity ||
              BehavioralScalarOperationRules.TryGetBuiltInConversion(conversion, out _, out _, out _)) &&
             TryUpperBound(conversion.Operand, out BigInteger inner, depth + 1) &&

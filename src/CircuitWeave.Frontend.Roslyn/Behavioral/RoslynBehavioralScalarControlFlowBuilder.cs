@@ -1194,8 +1194,7 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
         public bool TryGetValues(IOperation operation, out IOperation[] values,
             out CfgReturnValueFailure failure)
         {
-            while (operation is IConversionOperation { Conversion.,
-                Conversion.IsIdentity: true, OperatorMethod: null } identity)
+            while (operation is IConversionOperation { Conversion.IsIdentity: true, OperatorMethod: null } identity)
                 operation = identity.Operand;
 
             if (!_allowMultiResult)

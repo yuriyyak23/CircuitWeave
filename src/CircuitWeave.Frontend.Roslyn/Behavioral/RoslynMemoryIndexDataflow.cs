@@ -70,7 +70,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
         IParameterReferenceOperation { Parameter.RefKind: RefKind.None } => true,
         IFieldReferenceOperation { Field.IsConst: true, Instance: null } => true,
         IParenthesizedOperation group => PureIndexValue(group.Operand),
-        IConversionOperation { OperatorMethod: null, Conversion. } conversion
+        IConversionOperation { OperatorMethod: null } conversion
             when conversion.Conversion.Exists && TryIntegralShape(conversion.Type, out _, out _) &&
                          TryIntegralShape(conversion.Operand.Type, out _, out _) &&
                  (conversion.Conversion.IsIdentity || conversion.Conversion.IsNumeric) &&
@@ -252,7 +252,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                             (PureIndexValue(indexedValue) || indexedValue.DescendantsAndSelf().All(op => op is ILocalReferenceOperation or
                                 IParameterReferenceOperation or ILiteralOperation or IParenthesizedOperation or
                                 IBinaryOperation { OperatorMethod: null, IsChecked: false, IsLifted: false } ||
-                                op is IConversionOperation { OperatorMethod: null, Conversion. } conversion &&
+                                op is IConversionOperation { OperatorMethod: null } conversion &&
                                     conversion.Conversion.Exists &&
                                     ((!conversion.IsChecked && conversion.Conversion.IsIdentity) ||
                                      Behavioral.BehavioralScalarOperationRules.TryGetBuiltInConversion(
@@ -291,7 +291,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 ILocalReferenceOperation { Local.RefKind: RefKind.None } local =>
                     facts.GetValueOrDefault(local.Local, uint.MaxValue),
                 IParenthesizedOperation group => Mask(group.Operand),
-                IConversionOperation { OperatorMethod: null, Conversion. } conversion
+                IConversionOperation { OperatorMethod: null } conversion
                     when conversion.Conversion.Exists && TryIntegralShape(conversion.Type, out _, out _) &&
                          TryIntegralShape(conversion.Operand.Type, out _, out _) &&
                          (conversion.Conversion.IsIdentity || conversion.Conversion.IsNumeric) &&
@@ -389,7 +389,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     BinaryOperatorKind.Multiply or BinaryOperatorKind.And or BinaryOperatorKind.Or or
                     BinaryOperatorKind.ExclusiveOr,
                     Target: ILocalReferenceOperation { Local: { RefKind: RefKind.None } } narrowTarget } narrow
-                    when BehavioralScalarExpressionLowerer.SupportsNarrowCompoundAssignment(narrow) &&
+                    when Behavioral.BehavioralScalarExpressionLowerer.SupportsNarrowCompoundAssignment(narrow) &&
                          PureIndexValue(narrow.Value) =>
                     NormalizeIntegralMask(narrow.OperatorKind switch
                     {
@@ -413,7 +413,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 ICompoundAssignmentOperation { OperatorKind: BinaryOperatorKind.LeftShift or BinaryOperatorKind.RightShift or
                     BinaryOperatorKind.UnsignedRightShift,
                     Target: ILocalReferenceOperation { Local: { RefKind: RefKind.None } } narrowTarget } narrowShift
-                    when BehavioralScalarExpressionLowerer.SupportsCompoundShift(narrowShift) &&
+                    when Behavioral.BehavioralScalarExpressionLowerer.SupportsCompoundShift(narrowShift) &&
                          PureIndexValue(narrowShift.Value) =>
                     NormalizeIntegralMask(ShiftMask(narrowTarget, narrowShift.Value, narrowShift.OperatorKind),
                         narrowTarget.Type),

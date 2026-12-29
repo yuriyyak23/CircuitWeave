@@ -526,8 +526,8 @@ public static class ScalarWordDispatchReader
 
                 IOperation? operation = model.GetOperation(actualExpression);
                 if (operation is null || operation.DescendantsAndSelf().OfType<IConversionOperation>().Any(conversion =>
-                        false))
-                    throw new InvalidDataException("Selected inline base ALU expression contains a lifted conversion.");
+                        conversion.Conversion.IsNullable))
+                    throw new InvalidDataException("Selected inline base ALU expression contains a nullable conversion.");
                 bool shapeMatches = target switch
                 {
                     "base:ADDI" => operation is IBinaryOperation { OperatorKind: BinaryOperatorKind.Add, Type.SpecialType: SpecialType.System_UInt64 },

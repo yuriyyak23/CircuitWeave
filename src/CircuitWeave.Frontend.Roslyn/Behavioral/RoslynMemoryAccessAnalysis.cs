@@ -105,14 +105,14 @@ public sealed partial class BoundedRoslynHardwareFrontend
         // Strip only the built-in widening so the inner checked flag stays visible.
         if (operation is IConversionOperation
             {
-                IsImplicit: true, OperatorMethod: null, IsLifted: false, Conversion: { Exists: true, IsNumeric: true, IsUserDefined: false },
+                IsImplicit: true, OperatorMethod: null, Conversion: { Exists: true, IsNumeric: true, IsUserDefined: false },
                 Type.SpecialType: SpecialType.System_Int32,
                 Operand.Type.SpecialType: SpecialType.System_UInt16
             } widening)
             operation = widening.Operand;
         if (extent != ushort.MaxValue + 1UL || operation is not IConversionOperation
             {
-                IsChecked: false, IsLifted: false,
+                IsChecked: false,
                 Conversion: { Exists: true, IsNumeric: true, IsUserDefined: false },
                 Type.SpecialType: SpecialType.System_UInt16
             }) return false;
@@ -813,8 +813,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
         while (true)
         {
             if (index is IParenthesizedOperation group) { index = group.Operand; continue; }
-            if (index is IConversionOperation { OperatorMethod: null, Conversion.,
-                Conversion.IsIdentity: true } identity)
+            if (index is IConversionOperation { OperatorMethod: null, Conversion.IsIdentity: true } identity)
             {
                 index = identity.Operand;
                 continue;
@@ -865,8 +864,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 ILocalReferenceOperation { Local.RefKind: RefKind.None } => true,
                 IParameterReferenceOperation { Parameter.RefKind: RefKind.None } => true,
                 IParenthesizedOperation group => Visit(group.Operand, depth + 1),
-                IConversionOperation { OperatorMethod: null, IsChecked: false, Conversion.,
-                    Conversion: { Exists: true, IsIdentity: true, IsUserDefined: false } } copy =>
+                IConversionOperation { OperatorMethod: null, IsChecked: false, Conversion: { Exists: true, IsIdentity: true, IsUserDefined: false } } copy =>
                     Visit(copy.Operand, depth + 1),
                 IBinaryOperation shift when
                     Behavioral.BehavioralScalarExpressionLowerer.SupportsShiftExpression(shift) =>

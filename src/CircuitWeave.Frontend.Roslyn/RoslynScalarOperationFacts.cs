@@ -463,7 +463,7 @@ internal static class RoslynScalarOperationFacts
     private static bool TryLowUnsigned32Parameter(IOperation operation, IParameterSymbol parameter) =>
         operation is IConversionOperation
         {
-            Type.SpecialType: SpecialType.System_UInt32, OperatorMethod: null, IsChecked: false, IsLifted: false,
+            Type.SpecialType: SpecialType.System_UInt32, OperatorMethod: null, IsChecked: false,
             Operand: IParameterReferenceOperation reference
         } && SymbolEqualityComparer.Default.Equals(reference.Parameter, parameter);
 
@@ -498,7 +498,6 @@ internal static class RoslynScalarOperationFacts
         operation.Type?.SpecialType == SpecialType.System_UInt64 &&
             invocation.Arguments[0].Value is IConversionOperation
         {
-            Conversion.IsLifted: false,
             Type.SpecialType: SpecialType.System_UInt32, OperatorMethod: null, IsChecked: false,
             Operand: ILocalReferenceOperation reference
         } && reference.Type?.SpecialType == SpecialType.System_Int32 &&
@@ -508,11 +507,9 @@ internal static class RoslynScalarOperationFacts
     private static bool TryLowSigned32Parameter(IOperation operation, IParameterSymbol parameter) =>
         operation is IConversionOperation
         {
-            Conversion.IsLifted: false,
             Type.SpecialType: SpecialType.System_Int32, OperatorMethod: null, IsChecked: false,
             Operand: IConversionOperation
             {
-                Conversion.IsLifted: false,
                 Type.SpecialType: SpecialType.System_UInt32, OperatorMethod: null, IsChecked: false,
                 Operand: IParameterReferenceOperation reference
             }
@@ -577,10 +574,10 @@ internal static class RoslynScalarOperationFacts
     private static bool IsSignExtendedInt32Return(IOperation operation, ILocalSymbol quotient) =>
         operation is IConversionOperation
         {
-            Type.SpecialType: SpecialType.System_UInt64, OperatorMethod: null, IsChecked: false, IsLifted: false,
+            Type.SpecialType: SpecialType.System_UInt64, OperatorMethod: null, IsChecked: false,
             Operand: IConversionOperation
             {
-                Type.SpecialType: SpecialType.System_Int64, OperatorMethod: null, IsChecked: false, IsLifted: false,
+                Type.SpecialType: SpecialType.System_Int64, OperatorMethod: null, IsChecked: false,
                 Operand: ILocalReferenceOperation reference
             }
         } && SymbolEqualityComparer.Default.Equals(reference.Local, quotient);
@@ -1442,8 +1439,7 @@ internal static class RoslynScalarOperationFacts
                 ILiteralOperation { ConstantValue.HasValue: true } => true,
                 IFieldReferenceOperation { Field.IsConst: true, Field.HasConstantValue: true,
                     Instance: null } => true,
-                IConversionOperation { OperatorMethod: null, IsChecked: false, Conversion.,
-                    Conversion: { Exists: true, IsUserDefined: false, IsIdentity: true },
+                IConversionOperation { OperatorMethod: null, IsChecked: false, Conversion: { Exists: true, IsUserDefined: false, IsIdentity: true },
                     Operand: { } operand } => IsPureBooleanValue(operand, depth + 1),
                 IUnaryOperation { OperatorKind: UnaryOperatorKind.Not, OperatorMethod: null,
                     IsChecked: false, IsLifted: false, Operand: { } operand } => IsPureBooleanValue(operand, depth + 1),
