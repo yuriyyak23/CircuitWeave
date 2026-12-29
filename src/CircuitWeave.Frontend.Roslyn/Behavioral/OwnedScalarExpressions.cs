@@ -23,6 +23,8 @@ internal static class OwnedScalarExpressions
         {
             if (block.Operations[i] is ISwitchOperation selection)
             {
+                if (HasSwitchReturn(selection))
+                    return PlanGuardSequence(block, i, method, declared, ref remaining) is not null ? block : null;
                 if (PlanSwitch(selection, method, declared, ref remaining, 1) is null) return null;
                 continue;
             }
@@ -44,7 +46,7 @@ internal static class OwnedScalarExpressions
         }
         if (block.Operations[^1] is IReturnOperation { ReturnedValue: { } result })
             return SymbolEqualityComparer.Default.Equals(result.Type, method.ReturnType) ? block : null;
-        return block.Operations[^1] is IConditionalOperation &&
+        return (block.Operations[^1] is IConditionalOperation or ISwitchOperation) &&
             PlanGuardSequence(block, block.Operations.Length - 1, method, declared, ref remaining) is not null
             ? block : null;
     }
@@ -52,10 +54,19 @@ internal static class OwnedScalarExpressions
     internal sealed record LocalChoice(IConditionalOperation Branch, IReadOnlyList<ILocalSymbol> Targets,
         IReadOnlyList<LocalStep> Yes, IReadOnlyList<LocalStep> No);
     internal sealed record LocalStep(IOperation Operation, LocalChoice? Nested = null, LocalSwitch? Switch = null);
-    internal sealed record SwitchSection(IReadOnlyList<IOperation> Labels, IBranchOperation Exit,
+    internal sealed record SwitchSection(IReadOnlyList<ICaseClauseOperation> Labels, IOperation Exit,
         IReadOnlyList<IOperation> Statements);
     internal sealed record LocalSwitch(ISwitchOperation Selection,
-        IReadOnlyList<(SwitchSection Section, IReadOnlyList<LocalStep> Steps)> Arms);
+        IReadOnlyList<(SwitchSection Section, PartialArm Body)> Arms)
+    {
+        internal bool IsTerminal => Arms[^1].Section.Labels.Count == 0 &&
+            Arms.All(arm => arm.Section.Exit is IReturnOperation);
+        internal int ContinuingDepth => Arms.Where(arm => arm.Section.Exit is IBranchOperation)
+            .Select(arm => arm.Body.GuardCount).DefaultIfEmpty().Max();
+    }
+
+    internal static bool HasSwitchReturn(ISwitchOperation selection) =>
+        selection.DescendantsAndSelf().Any(op => op is IReturnOperation);
 
     internal static IReadOnlyList<SwitchSection>? SwitchSections(ISwitchOperation selection)
     {
@@ -63,25 +74,34 @@ internal static class OwnedScalarExpressions
             RoslynBehavioralScalarBuilder.ScalarType(selection.Value.Type) is null || !Total(selection.Value))
             return null;
         HashSet<object> constants = [];
+        int labelCount = 0;
         List<SwitchSection> sections = [];
         foreach (var section in selection.Cases)
         {
             if (section.Clauses.IsDefaultOrEmpty || section.Body.IsDefaultOrEmpty) return null;
-            List<IOperation> labels = [];
+            List<ICaseClauseOperation> labels = [];
             foreach (var clause in section.Clauses)
             {
                 if (clause is IDefaultCaseClauseOperation && section.Clauses.Length == 1 &&
                     ReferenceEquals(section, selection.Cases[^1])) break;
-                if (clause is not ISingleValueCaseClauseOperation { Value: var value } ||
+                if (++labelCount > 4) return null;
+                if (clause is IPatternCaseClauseOperation pattern)
+                {
+                    if (!BehavioralScalarExpressionLowerer.SupportsGuardedPattern(
+                            pattern.Pattern, pattern.Guard, selection.Value.Type)) return null;
+                }
+                else if (clause is not ISingleValueCaseClauseOperation { Value: var value } ||
                     value.ConstantValue is not { HasValue: true, Value: { } key } ||
                     !SymbolEqualityComparer.Default.Equals(value.Type, selection.Value.Type) ||
-                    !constants.Add(key) || constants.Count > 4) return null;
-                labels.Add(value);
+                    !constants.Add(key)) return null;
+                labels.Add(clause);
             }
             var body = section.Body is [IBlockOperation block] ? block.Operations : section.Body;
-            if (body.IsDefaultOrEmpty || body.Length > MaxLocalSteps + 1 ||
-                body[^1] is not IBranchOperation { BranchKind: BranchKind.Break } exit ||
-                !SymbolEqualityComparer.Default.Equals(exit.Target, selection.ExitLabel)) return null;
+            if (body.IsDefaultOrEmpty || body.Length > MaxLocalSteps + 1) return null;
+            var exit = body[^1];
+            if (exit is not IReturnOperation { ReturnedValue: not null } &&
+                (exit is not IBranchOperation { BranchKind: BranchKind.Break } branch ||
+                 !SymbolEqualityComparer.Default.Equals(branch.Target, selection.ExitLabel))) return null;
             // Both "case n: { ... break; }" and "case n: { ... } break;" close the same frame.
             if (body is [IBlockOperation scope, IBranchOperation])
             {
@@ -90,22 +110,31 @@ internal static class OwnedScalarExpressions
             }
             else sections.Add(new(labels, exit, body.Take(body.Length - 1).ToArray()));
         }
-        return constants.Count == 0 ? null : sections;
+        return labelCount == 0 ? null : sections;
     }
 
     internal static LocalSwitch? PlanSwitch(ISwitchOperation selection, IMethodSymbol owner,
         HashSet<ILocalSymbol> declared, ref int remaining, int depth)
     {
+        int noReturns = 0;
+        return PlanSwitch(selection, owner, declared, ref remaining, ref noReturns, depth, allowReturns: false);
+    }
+
+    private static LocalSwitch? PlanSwitch(ISwitchOperation selection, IMethodSymbol owner,
+        HashSet<ILocalSymbol> declared, ref int remaining, ref int guardsLeft, int depth, bool allowReturns)
+    {
         if (depth > RoslynScalarOperationFacts.MaxDirectIfReturnDepth || --remaining < 0 ||
             SwitchSections(selection) is not { } sections) return null;
-        List<(SwitchSection, IReadOnlyList<LocalStep>)> arms = [];
+        List<(SwitchSection, PartialArm)> arms = [];
         foreach (var section in sections)
         {
-            var scope = new HashSet<ILocalSymbol>(declared, SymbolEqualityComparer.Default);
-            List<LocalStep> steps = [];
-            foreach (var statement in section.Statements)
-                if (!PlanStep(statement, owner, scope, ref remaining, depth + 1, steps)) return null;
-            arms.Add((section, steps));
+            if (section.Exit is IReturnOperation result &&
+                (!allowReturns || --remaining < 0 || result.ReturnedValue is not { } value ||
+                 !SymbolEqualityComparer.Default.Equals(value.Type, owner.ReturnType) || !Total(value))) return null;
+            var path = PlanPartialStatements(section.Statements, owner, declared,
+                ref remaining, ref guardsLeft, depth + 1);
+            if (path is null || (!allowReturns && path.Exits.Count != 0)) return null;
+            arms.Add((section, path));
         }
         return new(selection, arms);
     }
@@ -209,7 +238,9 @@ internal static class OwnedScalarExpressions
 
     internal sealed record ReturnTree(IOperation Value, ReturnTree? Yes = null, ReturnTree? No = null,
         IReadOnlyList<LocalStep>? Prefix = null, PartialArm? ContinuingArm = null,
-        IReadOnlyList<LocalStep>? AfterBranch = null, PartialJoin? Join = null);
+        IReadOnlyList<LocalStep>? AfterBranch = null, PartialJoin? Join = null, SwitchJoin? Switch = null);
+
+    internal sealed record SwitchJoin(LocalSwitch Plan, ReturnTree? Suffix);
 
     internal abstract record PartialBranch(IReadOnlyList<LocalStep> Before, IConditionalOperation Guard);
     internal sealed record PartialExit(IReadOnlyList<LocalStep> Before, IConditionalOperation Guard,
@@ -230,6 +261,8 @@ internal static class OwnedScalarExpressions
         var terminal = arm is IBlockOperation { Operations: [.., var last] } ? last : arm;
         // A single returning child still leaves a path to the common suffix.
         return terminal is IReturnOperation { ReturnedValue: not null } ||
+            (terminal is ISwitchOperation selection && SwitchSections(selection) is { } sections &&
+             sections[^1].Labels.Count == 0 && sections.All(section => section.Exit is IReturnOperation)) ||
             (depth <= RoslynScalarOperationFacts.MaxDirectIfReturnDepth &&
              terminal is IConditionalOperation { WhenFalse: { } other } choice &&
              HasReturnTail(choice.WhenTrue, depth + 1) && HasReturnTail(other, depth + 1));
@@ -247,6 +280,22 @@ internal static class OwnedScalarExpressions
     private static ReturnTree? PlanSuffix(IBlockOperation block, int index, IMethodSymbol owner,
         HashSet<ILocalSymbol> declared, ref int remaining, ref int guardsLeft, int depth)
     {
+        if (block.Operations[index] is ISwitchOperation selection && HasSwitchReturn(selection))
+        {
+            if (--guardsLeft < 0 ||
+                PlanSwitch(selection, owner, declared, ref remaining, ref guardsLeft, depth, allowReturns: true) is not { } plan)
+                return null;
+            if (index == block.Operations.Length - 1)
+                return plan.IsTerminal ? new ReturnTree(selection, Switch: new SwitchJoin(plan, null)) : null;
+            if (plan.IsTerminal) return null;
+            List<LocalStep> after = [];
+            index++;
+            int afterDepth = depth + 1 + plan.ContinuingDepth;
+            if (!PlanSteps(block, ref index, owner, declared, ref remaining, afterDepth, after)) return null;
+            var next = PlanSuffix(block, index, owner, declared, ref remaining, ref guardsLeft, afterDepth);
+            return next is null ? null : new ReturnTree(selection,
+                Switch: new SwitchJoin(plan, next with { AfterBranch = after }));
+        }
         if (index == block.Operations.Length - 1)
             return PlanReturn(block.Operations[index], owner, declared, ref remaining, ref guardsLeft, depth);
         if (depth > RoslynScalarOperationFacts.MaxDirectIfReturnDepth || --guardsLeft < 0 || --remaining < 0 ||
@@ -289,9 +338,15 @@ internal static class OwnedScalarExpressions
         HashSet<ILocalSymbol> declared, ref int remaining, ref int guardsLeft, int depth)
     {
         if (body is null) return new([], [], 0);
-        int entryDepth = depth;
         if (body is IBlockOperation group && group.Operations.Length > remaining) return null;
         IOperation[] statements = body is IBlockOperation block ? block.Operations.ToArray() : [body];
+        return PlanPartialStatements(statements, owner, declared, ref remaining, ref guardsLeft, depth);
+    }
+
+    private static PartialArm? PlanPartialStatements(IReadOnlyList<IOperation> statements, IMethodSymbol owner,
+        HashSet<ILocalSymbol> declared, ref int remaining, ref int guardsLeft, int depth)
+    {
+        int entryDepth = depth;
         var scope = new HashSet<ILocalSymbol>(declared, SymbolEqualityComparer.Default);
         List<LocalStep> pending = [];
         List<PartialBranch> exits = [];
@@ -338,7 +393,8 @@ internal static class OwnedScalarExpressions
         for (; index < block.Operations.Length - 1; index++)
         {
             var statement = block.Operations[index];
-            if (statement is IConditionalOperation branch && IsReturnGuard(branch)) break;
+            if ((statement is IConditionalOperation branch && IsReturnGuard(branch)) ||
+                (statement is ISwitchOperation selection && HasSwitchReturn(selection))) break;
             if (!PlanStep(statement, owner, declared, ref remaining, depth, steps)) return false;
         }
         return true;
@@ -376,6 +432,12 @@ internal static class OwnedScalarExpressions
         ref int remaining, ref int guardsLeft, int depth)
     {
         // A returning arm may update outer locals, but its final frame cannot reach its sibling.
+        if (operation is ISwitchOperation selection)
+        {
+            if (--guardsLeft < 0 || PlanSwitch(selection, owner, declared, ref remaining, ref guardsLeft, depth,
+                    allowReturns: true) is not { IsTerminal: true } plan) return null;
+            return new ReturnTree(selection, Switch: new SwitchJoin(plan, null));
+        }
         if (operation is IBlockOperation block)
         {
             if (block.Operations.IsDefaultOrEmpty || block.Operations.Length > remaining) return null;

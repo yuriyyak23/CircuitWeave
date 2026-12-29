@@ -556,7 +556,10 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
             if (!ReferenceEquals(single, selection) ||
                 !RoslynScalarOperationFacts.TryGetBoundedIntegralConstantSwitch(selection, method.ReturnType, out _))
                 return true;
-        // Preserve the established single-target CFG profile and its checkpoint representation.
+        // Preserve the established direct-return and single-target CFG profiles.
+        if (body is IBlockOperation { Operations: [ISwitchOperation direct] } &&
+            RoslynScalarOperationFacts.TryGetBoundedIntegralConstantSwitchStatement(direct, method.ReturnType,
+                out _, out _)) return false;
         return body.DescendantsAndSelf().OfType<ISwitchOperation>().Any(statement =>
             OwnedScalarExpressions.SwitchSections(statement) is not null) &&
             !RoslynScalarOperationFacts.TryGetAssignedLocalSwitchMerge(body, method.ReturnType,

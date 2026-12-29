@@ -523,3 +523,28 @@ src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarBuilder.cs B07
 src/CircuitWeave.Frontend.Roslyn/RoslynAdmission.cs 674805D3BA365616D19D2C8D72CC41DB6C54208F3F73E012D4E33E822F3B79B5
 src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 7FD38E3BB2C7E9ECBBDE16AF1E234E67C9B369F3C0956DB6F73AD06ED50A8114
 ```
+
+## C29 · FG-02/03 · Core Frontend
+
+Редактор Codex Core · начало 98bc7b8 с документами C28, база проверки e020bf8f1a491a74d5d1567ecfd6450617fe4d8d. Параллельные записи TEST_TODO сохранены. [Матрица](../CWFunctionalGapPlan/matrix.md#c29). Вход — switch с выходами return и break. PlanSuffix и PlanReturn ограничивают дерево, LowerLocalSwitch разделяет результаты и продолжающиеся пути. Независимая сверка исходников без замечаний. Следующий вход Core — условный return внутри секции до break. Схема и HB/Studio без изменений. SourceReviewed, без restore, сборки, тестов, Integrated, runtime и qualification.
+
+`git -C ../CircuitWeave-main diff --check e020bf8 -- src/CircuitWeave.Frontend.Roslyn docs/roadmap/CWFunctionalGapPlan docs/roadmap/RepairPlan/handoff-core-hb.md docs/TEST_TODO.md` вернул 0. SHA-256 по команде C14 с базой e020bf8.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 2856CB6218F1FE9BD9AAE6092218BA8434757BC336799015552B1E30DAC846AE
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs 069264CFE3AF55E2DD881CEDE196405D6310086DE5779C555AC16393E2270D34
+src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarBuilder.cs 813868BF13B49B43E78FFCF69229CFDF692315796E29A2FCE9E1D26593B25AAB
+src/CircuitWeave.Frontend.Roslyn/RoslynAdmission.cs BAC69B4F8DD43C59AF624110A4C14E767A2889395EF1EDF20B46914F3DA7103C
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 963C0880E6BCAB017103DB4E147098C9C01E7953216A0A812D74CDF4909073B2
+```
+
+## C30 · FG-02/03 · Core Frontend
+
+Редактор Codex Core · e020bf8f1a491a74d5d1567ecfd6450617fe4d8d + рабочие правки C29. [Матрица](../CWFunctionalGapPlan/matrix.md#c30). Вход — условные возвраты перед break и return в секциях switch. PlanPartialStatements переиспользует план ветвей. LoweredArm сохраняет версии секции, SectionResult разделяет её выходы и продолжение. Следующий вход Core — реляционные метки case с чистым when и приоритетом первой подходящей секции. Схема и HB/Studio без изменений. SourceReviewed, без restore, сборки, тестов, Integrated, runtime и qualification.
+
+`git -C ../CircuitWeave-main diff --check e020bf8 -- src/CircuitWeave.Frontend.Roslyn docs/roadmap/CWFunctionalGapPlan docs/roadmap/RepairPlan/handoff-core-hb.md docs/TEST_TODO.md` вернул 0. SHA-256 изменённых в C30 файлов по команде C14 с базой e020bf8.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 2F467984017A7A7FAD688B0DB073B63947F4EB6D12F54C141C60AEDC6BF2626B
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs A8CCEB48A76821F95C8567FCC5CED839476A6C20D98CF90CBD9B48B364390311
+```

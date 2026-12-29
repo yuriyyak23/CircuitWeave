@@ -170,6 +170,7 @@ public sealed class RoslynScalarEffectPreflight
         if (!IsExactTwoLocalAssignedBranchMerge()) twoLocalAssignedBranchMergeConditionals.Clear();
         HashSet<ISwitchOperation> assignedLocalSwitchMerges = new(ReferenceEqualityComparer.Instance);
         HashSet<IBranchOperation> assignedLocalSwitchBreaks = new(ReferenceEqualityComparer.Instance);
+        HashSet<IPatternCaseClauseOperation> scalarCasePatterns = new(ReferenceEqualityComparer.Instance);
         bool IsExactAssignedLocalSwitchMerge()
         {
             if (!RoslynScalarOperationFacts.TryGetAssignedLocalSwitchMerge(body, method.ReturnType,
@@ -252,7 +253,12 @@ public sealed class RoslynScalarEffectPreflight
                     if (requireBehavioralCfg &&
                         Behavioral.OwnedScalarExpressions.SwitchSections(switchStatement) is { } sections)
                     {
-                        foreach (var section in sections) assignedLocalSwitchBreaks.Add(section.Exit);
+                        foreach (var section in sections)
+                        {
+                            foreach (var label in section.Labels.OfType<IPatternCaseClauseOperation>())
+                                scalarCasePatterns.Add(label);
+                            if (section.Exit is IBranchOperation exit) assignedLocalSwitchBreaks.Add(exit);
+                        }
                         break;
                     }
                     if (!RoslynScalarOperationFacts.TryGetBoundedIntegralConstantSwitchStatement(
@@ -260,10 +266,15 @@ public sealed class RoslynScalarEffectPreflight
                         !assignedLocalSwitchMerges.Contains(switchStatement))
                         Error("HWR0409",
                             requireBehavioralCfg
-                                ? "Expected one to four exact scalar labels, optional final default and terminal switch breaks, or a supported return switch."
+                                ? "Expected one to four scalar labels without bindings, pure guards, optional final default and terminal break or scalar return."
                                 : "Expected a bounded integral direct-return or single-local switch with a final default.",
                             operation);
                     break;
+                case IPatternCaseClauseOperation patternCase when scalarCasePatterns.Contains(patternCase):
+                    // SwitchSections validated the constant-only pattern against the selector type.
+                    // The guard is executable and must pass the ordinary effect checks.
+                    if (patternCase.Guard is { } caseGuard) Visit(caseGuard);
+                    return;
                 case ISwitchCaseOperation:
                 case ICaseClauseOperation:
                 case ISwitchExpressionArmOperation:
