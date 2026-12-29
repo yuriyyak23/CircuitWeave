@@ -378,3 +378,35 @@ src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynBehavioralScalarBuilder.cs 659
 src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs AC87FAC5E2AEB7AAD1AAFEBF981FB53887A366EF10520994F34AAB6D6252DA77
 src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs F9115050AED689FCF7DACA09C2C22465B4E3E65E8A570EEF234350A07261D8D8
 ```
+
+## C17 · FG-02/03 · вложенные ранние выходы
+
+Редактор Codex Core. HEAD a0281916ad7624be744fff395c7976a00b71f4a1. Целевой файл при входе чистый. [Матрица C17](../CWFunctionalGapPlan/matrix.md#c17) · SourceReviewed. Вход — возвращающий блок с собственными проверками и конечным результатом. PlanSuffix и PlanReturn разделяют бюджеты дерева, глубина учитывается по пути. Независимый обзор исходников выполнен. Владелец следующего среза Core Frontend, вход — частичный выход и общее продолжение. Ближайший результат — сохранение обновлённой версии только на продолжающемся пути. Без изменений BIR и внешних контрактов. TEST_TODO Synthetic/NotRun, без restore, build, тестов, runtime и qualification.
+
+SHA-256 C17. Команды из C14, git diff --check вернул 0.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs 7E2F0FBD67369EC48F4801BADEB1BB8B04D40939B9A35AF0122D6AFC736A7DE1
+```
+
+## C18 · FG-02/03 · возврат из одной ветви
+
+Редактор Codex Core. HEAD a0281916ad7624be744fff395c7976a00b71f4a1 поверх C17. [Матрица C18](../CWFunctionalGapPlan/matrix.md#c18) · SourceReviewed. Вход — if/else с полным возвратом одной ветви и локальными операторами второй. PlanSuffix ставит продолжение на нужную сторону Select. ForkAndApply удаляет локальные символы ветви до применения AfterBranch. Независимый обзор исходников выполнен. Владелец следующего среза Core Frontend, вход — вложенный частичный возврат. Ближайший результат — разделение выходов и продолжающихся путей с корректным внешним слиянием. BIR и внешние контракты прежние. TEST_TODO Synthetic/NotRun, без restore, build, тестов, runtime и qualification.
+
+SHA-256 C18. Команды из C14, git diff --check вернул 0.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs AD22CD9EAA962B19AB7BCED2855739E516CE8AA1B4A1ADF48024B84607F2F404
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs 1B4F1414313B3C52BDD8DA0E7595D0963708D87C542795240F6763566430EF22
+```
+
+## C19 · FG-02/03 · частичные выходы и общее продолжение
+
+Редактор Codex Core. HEAD a0281916ad7624be744fff395c7976a00b71f4a1 поверх C17–C18. [Матрица C19](../CWFunctionalGapPlan/matrix.md#c19) · SourceReviewed. Вход — две продолжающиеся ветви и до одной внутренней проверки с возвратом в каждой. PlanPartialArm отделяет ранний результат от последующих локальных обновлений. PartialJoin объединяет версии для одной проекции общего продолжения. Независимая сверка исходников выполнена. Следующий владелец Core Frontend, вход — несколько ранних проверок одной ветви. Ближайший результат — сохранение приоритета при единой проекции продолжения. BIR и внешние контракты прежние. TEST_TODO Synthetic/NotRun, без restore, build, тестов, runtime и qualification.
+
+SHA-256 C19. Команды из C14, git diff --check вернул 0.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 5B80FD1DA8D2FEC103973B1EAD4031E7975690CD2C604B6B5D1B6DCBB905C8BB
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs B8BA9C108E49F3C276F579CB13EF8BF4A1516A006BBF4575062AF12B801D78E5
+```
