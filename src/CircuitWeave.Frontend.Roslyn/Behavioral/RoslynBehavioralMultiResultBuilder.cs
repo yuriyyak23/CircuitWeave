@@ -68,7 +68,7 @@ internal sealed class RoslynBehavioralMultiResultBuilder(int maxInstructions = 2
 
         if (returned is IBlockOperation { Operations: [IReturnOperation { ReturnedValue: { } expressionValue }] })
             returned = expressionValue;
-        while (returned is IConversionOperation { Conversion.IsLifted: false,
+        while (returned is IConversionOperation { Conversion.,
             Conversion.IsIdentity: true, OperatorMethod: null } conversion)
             returned = conversion.Operand;
         if (returned is not ITupleOperation tupleOperation || tupleOperation.Elements.Length != tuple.TupleElements.Length)

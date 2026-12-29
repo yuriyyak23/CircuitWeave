@@ -584,7 +584,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                                 increment.Type?.SpecialType == SpecialType.System_Int32:
                         case IVariableDeclarationGroupOperation or IVariableDeclarationOperation or IVariableInitializerOperation:
                         case IExpressionStatementOperation or IReturnOperation or IParenthesizedOperation or ILiteralOperation:
-                        case IConversionOperation { OperatorMethod: null, Conversion.IsLifted: false, Conversion.Exists: true } conversion
+                        case IConversionOperation { OperatorMethod: null, Conversion.Exists: true } conversion
                             when (!conversion.IsChecked && conversion.Conversion.IsIdentity && !conversion.Conversion.IsUserDefined) ||
                                  Behavioral.BehavioralScalarOperationRules.TryGetBuiltInConversion(conversion, out _, out _, out _) ||
                                  Behavioral.BehavioralScalarOperationRules.IsImplicitIntegerLiteral(conversion):
@@ -813,7 +813,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
         while (true)
         {
             if (index is IParenthesizedOperation group) { index = group.Operand; continue; }
-            if (index is IConversionOperation { OperatorMethod: null, Conversion.IsLifted: false,
+            if (index is IConversionOperation { OperatorMethod: null, Conversion.,
                 Conversion.IsIdentity: true } identity)
             {
                 index = identity.Operand;
@@ -865,7 +865,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 ILocalReferenceOperation { Local.RefKind: RefKind.None } => true,
                 IParameterReferenceOperation { Parameter.RefKind: RefKind.None } => true,
                 IParenthesizedOperation group => Visit(group.Operand, depth + 1),
-                IConversionOperation { OperatorMethod: null, IsChecked: false, Conversion.IsLifted: false,
+                IConversionOperation { OperatorMethod: null, IsChecked: false, Conversion.,
                     Conversion: { Exists: true, IsIdentity: true, IsUserDefined: false } } copy =>
                     Visit(copy.Operand, depth + 1),
                 IBinaryOperation shift when

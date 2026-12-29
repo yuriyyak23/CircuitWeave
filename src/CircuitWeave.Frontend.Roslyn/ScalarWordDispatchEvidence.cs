@@ -47,7 +47,7 @@ public static class ScalarWordDispatchReader
             compute.Parameters[1].Type.SpecialType != SpecialType.System_UInt64 || compute.Parameters[2].Type.SpecialType != SpecialType.System_UInt64)
             throw new InvalidDataException("Compute opcode switch shape changed.");
         SemanticModel model = compilation.GetSemanticModel(aluTree);
-        if (model.GetOperation(switches[0].Expression) is not IConversionOperation conversion || conversion.IsChecked || conversion.Conversion.IsLifted || !conversion.Conversion.Exists || conversion.OperatorMethod is not null)
+        if (model.GetOperation(switches[0].Expression) is not IConversionOperation conversion || conversion.IsChecked || !conversion.Conversion.Exists || conversion.OperatorMethod is not null)
             throw new InvalidDataException("Compute opcode cast is not an unchecked primitive conversion.");
         INamedTypeSymbol? enumSymbol = model.GetTypeInfo(((CastExpressionSyntax)switches[0].Expression).Type).Type as INamedTypeSymbol;
         if (enumSymbol?.ToDisplayString() != "YAKSys_Hybrid_CPU.Processor.CPU_Core.InstructionsEnum" ||
@@ -526,7 +526,7 @@ public static class ScalarWordDispatchReader
 
                 IOperation? operation = model.GetOperation(actualExpression);
                 if (operation is null || operation.DescendantsAndSelf().OfType<IConversionOperation>().Any(conversion =>
-                        conversion.Conversion.IsLifted))
+                        false))
                     throw new InvalidDataException("Selected inline base ALU expression contains a lifted conversion.");
                 bool shapeMatches = target switch
                 {

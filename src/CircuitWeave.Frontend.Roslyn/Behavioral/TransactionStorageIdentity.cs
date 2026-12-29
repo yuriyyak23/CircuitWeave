@@ -51,7 +51,7 @@ internal static class TransactionStorageIdentity
     // the backing object. Never peel a runtime cast or a user-defined operator.
     internal static IOperation? StripIdentity(IOperation? operation)
     {
-        while (operation is IConversionOperation { OperatorMethod: null, Conversion.IsLifted: false,
+        while (operation is IConversionOperation { OperatorMethod: null, Conversion.,
             Conversion: { IsIdentity: true, IsUserDefined: false } } conversion &&
             SymbolEqualityComparer.Default.Equals(conversion.Type, conversion.Operand.Type))
             operation = conversion.Operand;

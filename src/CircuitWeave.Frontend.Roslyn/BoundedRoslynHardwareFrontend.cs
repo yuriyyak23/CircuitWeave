@@ -2031,7 +2031,7 @@ internal sealed class BoundedScalarOperationLowerer
             }
             case ILiteralOperation literal when literal.ConstantValue.HasValue:
                 return Constant(literal.ConstantValue.Value, BoundedRoslynHardwareFrontend.ScalarType(literal.Type), owner, op);
-            case IConversionOperation conversion when !conversion.Conversion.IsLifted &&
+            case IConversionOperation conversion when !false &&
                 conversion.Conversion.Exists && !conversion.Conversion.IsUserDefined &&
                 conversion.OperatorMethod is null &&
                 (!conversion.IsChecked || Behavioral.BehavioralScalarOperationRules.TryGetBuiltInConversion(

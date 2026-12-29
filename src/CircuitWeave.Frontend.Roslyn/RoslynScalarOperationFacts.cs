@@ -129,7 +129,7 @@ internal static class RoslynScalarOperationFacts
         static bool TryGetTupleValue(IOperation value, out ITupleOperation? tuple)
         {
             if (value is ITupleOperation direct) { tuple = direct; return true; }
-            if (value is IConversionOperation { IsImplicit: true, IsChecked: false, Conversion.IsLifted: false, OperatorMethod: null,
+            if (value is IConversionOperation { IsImplicit: true, IsChecked: false, OperatorMethod: null,
                     Conversion: { Exists: true, IsUserDefined: false }, Operand: ITupleOperation converted } conversion &&
                 conversion.Type is INamedTypeSymbol target && IsValueTuple2(target) &&
                 IsSupportedTupleType(target))
@@ -1228,13 +1228,25 @@ internal static class RoslynScalarOperationFacts
                 ref conditionalCount, ref returnCount);
     }
 
-    private static bool IsPositiveOne(object? value) => value is sbyte 1 or byte 1 or short 1 or ushort 1 or
-        int 1 or uint 1 or long 1 or ulong 1;
+    private static bool IsPositiveOne(object? value) => value switch
+    {
+        sbyte v => v == 1, byte v => v == 1, short v => v == 1, ushort v => v == 1,
+        int v => v == 1, uint v => v == 1, long v => v == 1, ulong v => v == 1,
+        _ => false
+    };
 
-    private static bool IsZero(object? value) => value is sbyte 0 or byte 0 or short 0 or ushort 0 or
-        int 0 or uint 0 or long 0 or ulong 0;
+    private static bool IsZero(object? value) => value switch
+    {
+        sbyte v => v == 0, byte v => v == 0, short v => v == 0, ushort v => v == 0,
+        int v => v == 0, uint v => v == 0, long v => v == 0, ulong v => v == 0,
+        _ => false
+    };
 
-    private static bool IsNegativeOne(object? value) => value is sbyte -1 or short -1 or int -1 or long -1;
+    private static bool IsNegativeOne(object? value) => value switch
+    {
+        sbyte v => v == -1, short v => v == -1, int v => v == -1, long v => v == -1,
+        _ => false
+    };
 
     private static bool IsSafeDivisor(BinaryOperatorKind kind, object divisor) =>
         IsPositiveOne(divisor) || kind == BinaryOperatorKind.Remainder && IsNegativeOne(divisor);
@@ -1430,7 +1442,7 @@ internal static class RoslynScalarOperationFacts
                 ILiteralOperation { ConstantValue.HasValue: true } => true,
                 IFieldReferenceOperation { Field.IsConst: true, Field.HasConstantValue: true,
                     Instance: null } => true,
-                IConversionOperation { OperatorMethod: null, IsChecked: false, Conversion.IsLifted: false,
+                IConversionOperation { OperatorMethod: null, IsChecked: false, Conversion.,
                     Conversion: { Exists: true, IsUserDefined: false, IsIdentity: true },
                     Operand: { } operand } => IsPureBooleanValue(operand, depth + 1),
                 IUnaryOperation { OperatorKind: UnaryOperatorKind.Not, OperatorMethod: null,

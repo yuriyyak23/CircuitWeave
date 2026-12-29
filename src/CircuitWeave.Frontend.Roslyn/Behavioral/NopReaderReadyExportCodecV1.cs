@@ -220,8 +220,8 @@ public static class NopReaderReadyExportCodecV1
         }
         Dictionary<string, string> expectedSha = new(expected.SourcePathSha256, StringComparer.Ordinal);
         Dictionary<string, ImmutableArray<byte>> expectedBytes = expected.SourcePathBytes.ToDictionary(
-            pair => pair.Key, pair => ImmutableArray.CreateRange(pair.Value.AsSpan()), StringComparer.Ordinal);
-        ImmutableArray<byte> canonicalExpected = ImmutableArray.CreateRange(expected.CanonicalBytes.AsSpan());
+            pair => pair.Key, pair => ImmutableArray.CreateRange<byte>(pair.Value.AsSpan()), StringComparer.Ordinal);
+        ImmutableArray<byte> canonicalExpected = ImmutableArray.CreateRange<byte>(expected.CanonicalBytes.AsSpan());
         if (expected.AttemptId == Guid.Empty ||
             !ValidText(expected.OwnerId) || !ValidText(expected.CustodyId) ||
             expected.CanonicalSha256 is not { Length: 64 } ||

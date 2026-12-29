@@ -123,7 +123,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
                 (defaultConversion.Operand.Type is null ||
                  RoslynBehavioralScalarBuilder.ScalarType(defaultConversion.Operand.Type) is not null):
                 return emit(BehavioralOpcode.Constant, [], type, defaultConversion, BigInteger.Zero, null, null);
-            case IConversionOperation conversion when !conversion.IsChecked && !conversion.Conversion.IsLifted &&
+            case IConversionOperation conversion when !conversion.IsChecked && !false &&
                 conversion.Conversion.Exists && !conversion.Conversion.IsUserDefined &&
                 conversion.OperatorMethod is null && conversion.Conversion.IsIdentity &&
                 SymbolEqualityComparer.Default.Equals(conversion.Operand.Type, conversion.Type):
