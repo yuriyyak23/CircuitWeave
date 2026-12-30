@@ -9,13 +9,16 @@ internal sealed class RamInductionAddress
     private readonly RamLoopBound loop;
     private readonly int header;
     private readonly bool hasInductionInputs;
+    private readonly int preheader;
+    private readonly int latch;
+    private readonly ImmutableArray<RamPhaseTransfer> headerInputs;
     private readonly Dictionary<int, int> predecessors = new();
     private readonly Dictionary<(int Phase, string Value), RamPhaseOperation> definitions = new();
     private readonly Dictionary<(int Phase, string Value), RamPhaseTransfer> incoming = new();
-    private readonly record struct AddressFootprint(ulong Cells, int First, int Step, bool Known)
+    private readonly record struct AddressFootprint(ulong Cells, ulong TailCells, int First, int Tail, int Step, bool Known)
     {
         // The caller has already checked membership in Cells.
-        internal int TripAt(int cell) => (cell - First) / Step;
+        internal int TailTrip(int cell) => 1 + (cell - Tail) / Step;
     }
     private readonly Dictionary<(int Phase, int Order, int Depth), AddressFootprint> footprints = new();
     private readonly CancellationToken token;
@@ -27,8 +30,8 @@ internal sealed class RamInductionAddress
         this.token = token;
         var phases = loop.Phases.ToDictionary(phase => phase.Block, StringComparer.Ordinal);
         header = phases[loop.Header].Phase;
-        int preheader = phases[loop.Preheader].Phase;
-        int latch = phases[loop.Latch].Phase;
+        preheader = phases[loop.Preheader].Phase;
+        latch = phases[loop.Latch].Phase;
         var controlInputs = loop.Phases.SelectMany(phase => new[] { phase.TrueTarget, phase.FalseTarget }
             .OfType<string>().Distinct().Select(target => (Target: target, phase.Phase))).ToLookup(edge => edge.Target);
         var current = phases[loop.Header];
@@ -56,6 +59,7 @@ internal sealed class RamInductionAddress
                 !incoming.TryAdd((transfer.ConsumerPhase, transfer.ArgumentId), transfer))
                 throw new InvalidDataException("Ambiguous RAM address transfer.");
         }
+        headerInputs = transfers.Where(transfer => transfer.ConsumerPhase == header).ToImmutableArray();
         bool HasInductionInput(int producer, string value) =>
             definitions.TryGetValue((producer, value), out var definition) && definition.TypeIdentity == "s32" &&
             transfers.Any(transfer => transfer.ProducerPhase == producer && transfer.ConsumerPhase == header &&
@@ -65,71 +69,222 @@ internal sealed class RamInductionAddress
             HasInductionInput(latch, loop.Increment);
     }
 
-    private bool TryGetProgression(RamBankAccess access, int depth, out int firstCell, out int cellStep)
+    private bool TryGetProgression(RamBankAccess access, int depth, out int firstCell, out int tailCell, out int cellStep)
     {
-        firstCell = cellStep = 0;
+        firstCell = tailCell = cellStep = 0;
         int phase = access.Phase;
         // The header can execute when the loop test fails, so the body trip
         // envelope cannot justify a memory access made by the header itself.
         if (!hasInductionInputs || !predecessors.ContainsKey(phase)) return false;
-        string value = access.IndexValue;
-        int before = access.Order;
-        Span<(long Scale, long Offset)> transforms = stackalloc (long, long)[32];
-        int count = 0;
-        while (true)
+        int trips = loop.MaximumIterations;
+        if (trips < 1) return false;
+        var memo = new Dictionary<(int Phase, string Value, int Before), (long First, long Tail, long Last)>();
+        int remaining = 256;
+        if (!TryResolve(phase, access.IndexValue, access.Order, 0, out long first, out long tail, out long last)) return false;
+        if (first < 0 || first >= depth || tail < 0 || tail >= depth || last < 0 || last >= depth) return false;
+        firstCell = (int)first;
+        tailCell = (int)tail;
+        cellStep = trips <= 2 ? 0 : (int)((last - tail) / (trips - 2));
+        return true;
+
+        bool TryResolve(int at, string value, int before, int depthLevel, out long start, out long second, out long end)
         {
             token.ThrowIfCancellationRequested();
-            if (phase == header && value == loop.InductionPhi &&
-                !definitions.ContainsKey((phase, value))) break;
-            if (definitions.TryGetValue((phase, value), out var definition))
+            start = second = end = 0;
+            var key = (at, value, before);
+            if (memo.TryGetValue(key, out var cached))
+            {
+                (start, second, end) = cached;
+                return true;
+            }
+            // Bound stack depth and total work for malformed or very large SSA graphs.
+            if (depthLevel >= 64 || --remaining < 0) return false;
+            if (at == header && !definitions.ContainsKey((at, value)))
+            {
+                long step;
+                if (value == loop.InductionPhi)
+                {
+                    start = loop.Induction?.Start ?? 0;
+                    step = loop.Induction?.Stride ?? 1;
+                    second = start + step;
+                }
+                else if (!TryGetPhiProgression(value, new(StringComparer.Ordinal), out start, out second, out step)) return false;
+                if (trips == 1) second = start;
+                end = second + Math.Max(0, trips - 2L) * step;
+            }
+            else if (TryReadConstant(at, value, before, out long constant)) start = second = end = constant;
+            else if (definitions.TryGetValue((at, value), out var definition))
             {
                 if (definition.Order >= before || definition.TypeIdentity != "s32" ||
                     definition.ScalarOperands.IsDefault) return false;
-                before = definition.Order;
-                if (definition.Opcode is "Copy" or "UnaryPlus" && definition.ScalarOperands.Length == 1)
+                var operands = definition.ScalarOperands;
+                if (definition.Opcode is "Copy" or "UnaryPlus" && operands.Length == 1)
                 {
+                    if (!TryResolve(at, operands[0], definition.Order, depthLevel + 1, out start, out second, out end)) return false;
+                }
+                else
+                {
+                    if (operands.Length != 2 || definition.Opcode is not ("Add" or "Subtract" or "Multiply")) return false;
+                    if (definition.Opcode == "Multiply" &&
+                        !TryReadConstant(at, operands[0], definition.Order, out _) &&
+                        !TryReadConstant(at, operands[1], definition.Order, out _)) return false;
+                    if (!TryResolve(at, operands[0], definition.Order, depthLevel + 1, out long a, out long a2, out long b) ||
+                        !TryResolve(at, operands[1], definition.Order, depthLevel + 1, out long c, out long c2, out long d)) return false;
+                    (start, second, end) = definition.Opcode switch
+                    {
+                        "Add" => (a + c, a2 + c2, b + d),
+                        "Subtract" => (a - c, a2 - c2, b - d),
+                        _ => (a * c, a2 * c2, b * d)
+                    };
+                }
+            }
+            else
+            {
+                if (!TryFollowTransfer(ref at, ref value, ref before) ||
+                    !TryResolve(at, value, before, depthLevel + 1, out start, out second, out end)) return false;
+            }
+            // Every intermediate must remain signed Int32 over the full affine envelope.
+            if (start < int.MinValue || start > int.MaxValue || second < int.MinValue || second > int.MaxValue || end < int.MinValue || end > int.MaxValue) return false;
+            memo[key] = (start, second, end);
+            return true;
+        }
+    }
+
+    private bool TryGetPhiProgression(string phi, HashSet<string> chain,
+        out long first, out long tail, out long step)
+    {
+        first = tail = step = 0;
+        // Each update has at most one source phi. The chain is never backtracked.
+        if (phi == loop.InductionPhi || chain.Count >= 8 || !chain.Add(phi)) return false;
+        RamPhaseTransfer[] inputs = headerInputs.Where(transfer => transfer.ArgumentId == phi).ToArray();
+        if (inputs.Length != 2 || inputs[0].ArgumentOrdinal is not >= 0 ||
+            inputs[0].ArgumentOrdinal != inputs[1].ArgumentOrdinal ||
+            headerInputs.Any(transfer => transfer.ArgumentOrdinal == inputs[0].ArgumentOrdinal &&
+                transfer.ArgumentId != phi))
+            return false;
+        bool initialFirst = inputs[0].ProducerPhase == preheader;
+        RamPhaseTransfer initial = initialFirst ? inputs[0] : inputs[1];
+        RamPhaseTransfer update = initialFirst ? inputs[1] : inputs[0];
+        if (initial.ProducerPhase != preheader || update.ProducerPhase != latch ||
+            !definitions.TryGetValue((preheader, initial.IncomingValueId), out var initialDefinition) ||
+            initial.ProducerOrder != initialDefinition.Order || initialDefinition.TypeIdentity != "s32" ||
+            !TryReadConstant(preheader, initial.IncomingValueId, int.MaxValue, out long start)) return false;
+
+        bool hasRecurrence = definitions.TryGetValue((latch, update.IncomingValueId), out var recurrence);
+        if (hasRecurrence ? update.ProducerOrder != recurrence!.Order : update.ProducerOrder.HasValue) return false;
+        if (TryResolveHeaderPhi(update.IncomingValueId, int.MaxValue, out string? copiedPhi))
+            return copiedPhi != phi && TryDependent(copiedPhi!, 1, 0, out first, out tail, out step);
+        if (!hasRecurrence || recurrence!.TypeIdentity != "s32" || recurrence.ScalarOperands.IsDefault ||
+            recurrence.ScalarOperands.Length != 2 || recurrence.Opcode is not ("Add" or "Subtract")) return false;
+
+        string left = recurrence.ScalarOperands[0];
+        string right = recurrence.ScalarOperands[1];
+        long stride;
+        if (ResolvesToHeaderPhi(left, recurrence.Order) &&
+            TryReadConstant(latch, right, recurrence.Order, out long rightConstant))
+            stride = recurrence.Opcode == "Add" ? rightConstant : -rightConstant;
+        else if (recurrence.Opcode == "Add" && ResolvesToHeaderPhi(right, recurrence.Order) &&
+                 TryReadConstant(latch, left, recurrence.Order, out long leftConstant))
+            stride = leftConstant;
+        else if (TryResolveDependentTransform(left, right, recurrence, out string? source, out long scale, out long offset))
+            return TryDependent(source!, scale, offset, out first, out tail, out step);
+        else return false;
+
+        int trips = loop.MaximumIterations;
+        long last = start + (trips - 1L) * stride;
+        // The last executed latch still computes the value for the next header.
+        long next = start + (long)trips * stride;
+        if (start < int.MinValue || start > int.MaxValue || last < int.MinValue ||
+            last > int.MaxValue || next < int.MinValue || next > int.MaxValue) return false;
+        first = start;
+        tail = start + stride;
+        step = stride;
+        return true;
+
+        bool TryDependent(string sourcePhi, long scale, long offset, out long resultFirst, out long resultTail, out long resultStep)
+        {
+            resultFirst = resultTail = resultStep = 0;
+            long sourceFirst, sourceStep;
+            if (sourcePhi == loop.InductionPhi)
+            {
+                if (!hasInductionInputs) return false;
+                sourceFirst = loop.Induction?.Start ?? 0;
+                sourceStep = loop.Induction?.Stride ?? 1;
+            }
+            else if (!TryGetPhiProgression(sourcePhi, chain, out sourceFirst, out long sourceTail, out sourceStep) ||
+                     sourceTail != sourceFirst + sourceStep) return false;
+            // A transfer computes this phi's next value from the source phi's current value.
+            long firstUpdate = scale * sourceFirst + offset;
+            long finalUpdate = scale * (sourceFirst + (loop.MaximumIterations - 1L) * sourceStep) + offset;
+            if (firstUpdate < int.MinValue || firstUpdate > int.MaxValue ||
+                finalUpdate < int.MinValue || finalUpdate > int.MaxValue) return false;
+            resultTail = firstUpdate;
+            resultFirst = start;
+            resultStep = scale * sourceStep;
+            return true;
+        }
+
+        bool TryResolveDependentTransform(string leftOperand, string rightOperand, RamPhaseOperation definition,
+            out string? sourcePhi, out long scale, out long offset)
+        {
+            sourcePhi = null; scale = offset = 0;
+            // Preserve source order and require exactly one phi source and one constant.
+            if (TryResolveHeaderPhi(leftOperand, definition.Order, out string? leftPhi) && leftPhi != phi &&
+                TryReadConstant(latch, rightOperand, definition.Order, out long rightConstant))
+            {
+                sourcePhi = leftPhi;
+                scale = 1;
+                offset = definition.Opcode == "Subtract" ? -rightConstant : rightConstant;
+                return true;
+            }
+            if (definition.Opcode == "Add" && TryResolveHeaderPhi(rightOperand, definition.Order, out string? rightPhi) && rightPhi != phi &&
+                TryReadConstant(latch, leftOperand, definition.Order, out long leftConstant))
+            {
+                sourcePhi = rightPhi; scale = 1; offset = leftConstant;
+                return true;
+            }
+            if (definition.Opcode == "Subtract" && TryReadConstant(latch, leftOperand, definition.Order, out long leadingConstant) &&
+                TryResolveHeaderPhi(rightOperand, definition.Order, out string? reversedPhi) && reversedPhi != phi)
+            {
+                sourcePhi = reversedPhi; scale = -1; offset = leadingConstant;
+                return true;
+            }
+            return false;
+        }
+
+        bool TryResolveHeaderPhi(string operand, int producerOrder, out string? target)
+        {
+            target = null;
+            int phase = latch;
+            string value = operand;
+            int before = producerOrder;
+            while (true)
+            {
+                token.ThrowIfCancellationRequested();
+                if (phase == header && !definitions.ContainsKey((header, value)))
+                {
+                    if (!headerInputs.Any(transfer => transfer.ArgumentId == value)) return false;
+                    target = value;
+                    return true;
+                }
+                if (definitions.TryGetValue((phase, value), out var definition))
+                {
+                    if (definition.Order >= before || definition.TypeIdentity != "s32" ||
+                        definition.ScalarOperands.IsDefault || definition.ScalarOperands.Length != 1 ||
+                        definition.Opcode is not ("Copy" or "UnaryPlus")) return false;
+                    before = definition.Order;
                     value = definition.ScalarOperands[0];
                     continue;
                 }
-                if (count == transforms.Length || definition.ScalarOperands.Length != 2) return false;
-                string left = definition.ScalarOperands[0], right = definition.ScalarOperands[1];
-                if (definition.Opcode is not ("Add" or "Subtract" or "Multiply")) return false;
-                bool constantOnRight = TryReadConstant(phase, right, before, out long constant);
-                if (constantOnRight)
-                {
-                    value = left;
-                }
-                else if (TryReadConstant(phase, left, before, out constant))
-                {
-                    value = right;
-                }
-                else return false;
-                if (definition.Opcode == "Multiply" && constant == 0) return false;
-                transforms[count++] = definition.Opcode switch
-                {
-                    "Multiply" => (constant, 0),
-                    "Subtract" => constantOnRight ? (1, -constant) : (-1, constant),
-                    _ => (1, constant)
-                };
+                if (!TryFollowTransfer(ref phase, ref value, ref before)) return false;
             }
-            else if (!TryFollowTransfer(ref phase, ref value, ref before)) return false;
         }
 
-        int trips = loop.MaximumIterations;
-        long first = loop.Induction?.Start ?? 0;
-        long last = first + (trips - 1L) * (loop.Induction?.Stride ?? 1);
-        while (count != 0)
+        bool ResolvesToHeaderPhi(string operand, int producerOrder, string? target = null)
         {
-            var transform = transforms[--count];
-            first = first * transform.Scale + transform.Offset;
-            last = last * transform.Scale + transform.Offset;
-            if (first < int.MinValue || first > int.MaxValue || last < int.MinValue || last > int.MaxValue)
-                return false;
+            target ??= phi;
+            return TryResolveHeaderPhi(operand, producerOrder, out string? resolved) && resolved == target;
         }
-        if (first < 0 || first >= depth || last < 0 || last >= depth) return false;
-        firstCell = (int)first;
-        cellStep = trips == 1 ? 0 : (int)((last - first) / (trips - 1));
-        return true;
     }
 
     internal bool MayOverlapInPhase(RamBankAccess left, RamBankAccess right, int depth)
@@ -140,10 +295,12 @@ internal sealed class RamInductionAddress
         var b = Footprint(right, depth);
         if ((a.Cells & b.Cells) == 0) return false;
         if (!a.Known || !b.Known) return true;
-        int delta = a.Step - b.Step, difference = b.First - a.First;
+        if (a.First == b.First) return true;
+        if (loop.MaximumIterations == 1) return false;
+        int delta = a.Step - b.Step, difference = b.Tail - a.Tail;
         if (delta == 0) return difference == 0;
         int trip = difference / delta;
-        return difference % delta == 0 && trip >= 0 && trip < loop.MaximumIterations;
+        return difference % delta == 0 && trip >= 0 && trip < loop.MaximumIterations - 1;
     }
 
     // At fixed positive II, the smallest feasible distance supplies the
@@ -159,20 +316,24 @@ internal sealed class RamInductionAddress
         var to = Footprint(consumer, depth);
         ulong common = from.Cells & to.Cells;
         if (!from.Known || !to.Known || common == 0) return null;
-        if (from.Step == 0 && to.Step == 0) return 1;
-
         int nearest = trips;
-        // A nonconstant progression visits each cell at most once. The
-        // intersection bounds this search by the bank depth, not the loop limit.
+        // A consumer seed cannot follow a producer. A producer seed can
+        // precede a repeated visit to the same cell in the consumer tail.
         while (common != 0)
         {
             int cell = System.Numerics.BitOperations.TrailingZeroCount(common);
             common &= common - 1;
-            if (from.Step == 0) return to.TripAt(cell) > 0 ? 1 : null;
-            if (to.Step == 0) return from.TripAt(cell) < trips - 1 ? 1 : null;
-            int distance = to.TripAt(cell) - from.TripAt(cell);
-            if (distance == 1) return 1;
-            if (distance > 0 && distance < nearest) nearest = distance;
+            if ((to.TailCells & (1UL << cell)) == 0) continue;
+            int destination = to.Step == 0 ? 1 : to.TailTrip(cell);
+            if (cell == from.First) nearest = Math.Min(nearest, destination);
+            if ((from.TailCells & (1UL << cell)) != 0)
+            {
+                int origin = from.Step == 0 ? 1 : from.TailTrip(cell);
+                if (to.Step == 0 && origin < trips - 1 || from.Step == 0 && destination > 1)
+                    return 1;
+                if (destination > origin) nearest = Math.Min(nearest, destination - origin);
+            }
+            if (nearest == 1) return 1;
         }
         return nearest < trips ? nearest : null;
     }
@@ -184,16 +345,18 @@ internal sealed class RamInductionAddress
         if (TryReadConstant(access.Phase, access.IndexValue, access.Order, out long constant) &&
             constant >= 0 && constant < depth)
         {
-            proof = new(1UL << (int)constant, (int)constant, 0, true);
+            ulong cell = 1UL << (int)constant;
+            proof = new(cell, cell, (int)constant, (int)constant, 0, true);
         }
-        else if (TryGetProgression(access, depth, out int first, out int step))
+        else if (TryGetProgression(access, depth, out int first, out int tail, out int step))
         {
-            ulong cells = 0;
-            for (int i = 0; i < loop.MaximumIterations; i++)
-                cells |= 1UL << (first + i * step);
-            proof = new(cells, first, step, true);
+            ulong tailCells = loop.MaximumIterations > 1 ? 1UL << tail : 0;
+            if (step != 0)
+                for (int i = 2; i < loop.MaximumIterations; i++)
+                    tailCells |= 1UL << (tail + (i - 1) * step);
+            proof = new(tailCells | (1UL << first), tailCells, first, tail, step, true);
         }
-        else proof = new(ulong.MaxValue, 0, 0, false);
+        else proof = new(ulong.MaxValue, 0, 0, 0, 0, false);
         footprints.Add(key, proof);
         return proof;
     }
@@ -222,6 +385,8 @@ internal sealed class RamInductionAddress
             if (definition.Opcode != "Constant" || definition.ScalarConstantBits is not { } bits ||
                 bits < 0 || bits > uint.MaxValue) return false;
             int signed = unchecked((int)(uint)bits);
+            // Negate is a wrapping scalar opcode. Fold literal chains exactly;
+            // dynamic affine operations are separately checked for nonwrapping.
             constant = negate ? unchecked(-signed) : signed;
             return true;
         }

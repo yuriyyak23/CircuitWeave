@@ -425,7 +425,15 @@ internal sealed class BehavioralScalarExpressionLowerer(
             ? BehavioralOpcode.ShiftLeft : BehavioralOpcode.ShiftRight;
         if (!BehavioralScalarOperationRules.HasValidSignature(opcode, [operand, count], operand))
             throw new BehavioralExpressionRefusalException("Shift expression has no defined scalar signature.");
-        string shifted = emit(opcode, [left, Lower(shift.RightOperand)], operand, shift, null, null, null);
+        // A negative literal may arrive as unary minus. Preserve the signed
+        // count bits so the shift and its bound verifier see the same constant.
+        string countValue = shift.RightOperand is IUnaryOperation
+            { OperatorKind: UnaryOperatorKind.Minus, OperatorMethod: null, IsLifted: false,
+              Operand: ILiteralOperation, ConstantValue: { HasValue: true, Value: int literalCount } }
+            ? emit(BehavioralOpcode.Constant, [], count, shift.RightOperand,
+                ConstantBits(literalCount, count), null, null)
+            : Lower(shift.RightOperand);
+        string shifted = emit(opcode, [left, countValue], operand, shift, null, null, null);
         return operand == type ? shifted :
             emit(BehavioralOpcode.Convert, [shifted], type, shift, null, null,
                 BehavioralConversionKind.Reinterpret);

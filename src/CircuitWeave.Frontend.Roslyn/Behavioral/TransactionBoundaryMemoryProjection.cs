@@ -153,6 +153,93 @@ internal sealed class TransactionBoundaryMemoryProjection
         };
     }
 
+    // Source memory versions are checked against the original CFG before adding
+    // the common exit. Each former return now transfers its own final frame.
+    internal static BehavioralFunctionBoundary NormalizeReturns(BehavioralFunctionBoundary boundary, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        BehavioralFunctionBody body = boundary.Body;
+        BehavioralFunctionBodyBlock[] returns = body.Blocks
+            .Where(block => block.TerminatorKind == BehavioralTerminatorKind.Return).ToArray();
+        if (returns.Length == 1) return boundary;
+        const string exit = "tx_epilogue";
+        const string result = "epilogue_result";
+        if (returns.Length < 2 || body.Blocks.Count >= 32 || body.Blocks.Any(block => block.Id == exit) ||
+            boundary.Results is not [{ Ordinal: 0 } resultType] ||
+            boundary.Selectors.Count != returns.Length ||
+            returns.Any(block => block.ReturnValues.Count != 1) ||
+            boundary.StateCommits.Count != checked(returns.Length * boundary.StateTargets.Count))
+            throw new InvalidDataException("Multiple transaction returns exceed the shared epilogue profile.");
+
+        Dictionary<string, BehavioralFunctionResultSelector> selectors = boundary.Selectors
+            .ToDictionary(selector => selector.BlockId ?? throw new InvalidDataException("Return lacks a block identity."),
+                StringComparer.Ordinal);
+        if (returns.Any(block => !selectors.TryGetValue(block.Id, out var selector) ||
+            selector.ResultOrdinal != 0 || selector.Value != block.ReturnValues[0]))
+            throw new InvalidDataException("Transaction return selector differs from its source block.");
+
+        List<BehavioralBlockArgument> arguments = [.. body.BlockArguments];
+        arguments.Add(new(result, exit, resultType.Type, returns.ToImmutableDictionary(
+            block => block.Id, block => block.ReturnValues[0], StringComparer.Ordinal)));
+        List<BehavioralStateEffects> commits = [];
+        for (int i = 0; i < boundary.StateTargets.Count; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            BehavioralStateTarget target = boundary.StateTargets[i];
+            BehavioralStateEffects[] writes = boundary.StateCommits.Where(commit => commit.Write.State == target.Id).ToArray();
+            if (writes.Length != returns.Length || writes.Any(commit => commit.Target != target ||
+                commit.Reads is not [var read] || read.State != target.Id ||
+                commit.Write.Type != target.Type || commit.Write.Version != target.NextVersion ||
+                commit.Write.Incoming is not [var incoming] || incoming.BlockId is null))
+                throw new InvalidDataException("Transaction return has an invalid state commit.");
+            var incoming = writes.Select(commit => commit.Write.Incoming[0]).ToDictionary(
+                selector => selector.BlockId!, selector => selector.Value, StringComparer.Ordinal);
+            if (!incoming.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(returns.Select(block => block.Id)) ||
+                writes.Any(commit => commit.Reads[0] != writes[0].Reads[0]))
+                throw new InvalidDataException("Transaction return state does not bind each exact predecessor.");
+            string value = "epilogue_state_" + i.ToString(CultureInfo.InvariantCulture);
+            arguments.Add(new(value, exit, target.Type, incoming.ToImmutableDictionary(StringComparer.Ordinal)));
+            commits.Add(new(writes[0].Reads, new(target.Id, target.NextVersion, target.Type,
+                [new(i, exit, value)])) { Target = target });
+        }
+
+        List<BehavioralMemoryBlockVersion> memoryStates = [.. boundary.MemoryBlockVersions];
+        List<BehavioralMemoryPhi> memoryPhis = [.. boundary.MemoryPhis];
+        List<BehavioralMemoryVersionIdentity> identities = [.. boundary.MemoryVersionIdentities];
+        Dictionary<(string Block, string Target), BehavioralMemoryBlockVersion> states = memoryStates
+            .ToDictionary(state => (state.BlockId, state.TargetId));
+        foreach (BehavioralMemoryRegionTarget target in boundary.MemoryTargets)
+        {
+            token.ThrowIfCancellationRequested();
+            var incoming = returns.ToImmutableDictionary(block => block.Id, block =>
+                states.TryGetValue((block.Id, target.Id), out var state) ? state.ExitVersion :
+                    throw new InvalidDataException("Return lacks its exact memory exit version."), StringComparer.Ordinal);
+            int version = incoming.Values.First();
+            if (incoming.Values.Any(value => value != version))
+            {
+                version = checked(identities.Where(identity => identity.TargetId == target.Id)
+                    .Max(identity => identity.Version) + 1);
+                memoryPhis.Add(new(exit, target.Id, version, incoming));
+                identities.Add(new(target.Id, version, "mem_phi_" + exit));
+            }
+            memoryStates.Add(new(exit, target.Id, version, version));
+        }
+
+        HashSet<string> returnIds = returns.Select(block => block.Id).ToHashSet(StringComparer.Ordinal);
+        BehavioralFunctionBodyBlock[] blocks = body.Blocks.Select(block => returnIds.Contains(block.Id)
+            ? block with { TerminatorKind = BehavioralTerminatorKind.Branch, TrueTarget = exit, ReturnValues = [] }
+            : block).Append(new(exit, [], BehavioralTerminatorKind.Return, null, null, null, [result])).ToArray();
+        return boundary with
+        {
+            Body = body with { Blocks = Array.AsReadOnly(blocks), BlockArguments = arguments.AsReadOnly() },
+            Selectors = [new(0, exit, result)],
+            StateCommits = commits.AsReadOnly(),
+            MemoryBlockVersions = memoryStates.AsReadOnly(),
+            MemoryPhis = memoryPhis.AsReadOnly(),
+            MemoryVersionIdentities = identities.AsReadOnly()
+        };
+    }
+
     private sealed class Region
     {
         internal Region(TransactionMemoryRegion source)

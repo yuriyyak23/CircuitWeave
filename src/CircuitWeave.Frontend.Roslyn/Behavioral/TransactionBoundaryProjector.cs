@@ -428,12 +428,13 @@ internal static class TransactionBoundaryProjector
             }
             semanticSha = Convert.ToHexStringLower(SHA256.HashData(bytes.ToArray()));
         }
-        return memory.Attach(new BehavioralFunctionBoundary(
+        BehavioralFunctionBoundary boundary = memory.Attach(new BehavioralFunctionBoundary(
             selectedRoot.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat), semanticSha,
             Array.AsReadOnly(parameters.Select((p, i) => new BehavioralFunctionParameter(i, Scalar(p.Type))).ToArray()),
             [new(0, "return", Scalar(method.ReturnType))], selectors.AsReadOnly(),
             new("entry", blocks.AsReadOnly(), blockArguments.AsReadOnly(), BehavioralFunctionEffectStatus.ExplicitStateTransition))
             { StateTargets = targets.AsReadOnly(), StateCommits = commits.AsReadOnly() });
+        return TransactionBoundaryMemoryProjection.NormalizeReturns(boundary, ct);
     }
 
     private static BehavioralScalarType Scalar(ITypeSymbol? type) =>

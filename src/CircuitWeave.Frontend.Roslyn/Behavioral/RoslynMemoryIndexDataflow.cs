@@ -62,46 +62,53 @@ public sealed partial class BoundedRoslynHardwareFrontend
 
     // Re-evaluating an expression from the post-scan facts is valid only when
     // none of its operands can change a local during evaluation.
-    private static bool PureIndexValue(IOperation? value) => value switch
+    private static bool PureIndexValue(IOperation? value, Func<IInvocationOperation, bool>? pureCall = null) => value switch
     {
         { ConstantValue: { HasValue: true, Value: sbyte or byte or short or ushort or char or int or uint } } => true,
         ILiteralOperation => true,
         ILocalReferenceOperation { Local.RefKind: RefKind.None } => true,
         IParameterReferenceOperation { Parameter.RefKind: RefKind.None } => true,
         IFieldReferenceOperation { Field.IsConst: true, Instance: null } => true,
-        IParenthesizedOperation group => PureIndexValue(group.Operand),
+        IParenthesizedOperation group => PureIndexValue(group.Operand, pureCall),
         IConversionOperation { OperatorMethod: null } conversion
             when conversion.Conversion.Exists && TryIntegralShape(conversion.Type, out _, out _) &&
                          TryIntegralShape(conversion.Operand.Type, out _, out _) &&
                  (conversion.Conversion.IsIdentity || conversion.Conversion.IsNumeric) &&
                  (!conversion.IsChecked || Behavioral.BehavioralScalarOperationRules.TryGetBuiltInConversion(
                      conversion, out _, out _, out _)) =>
-            PureIndexValue(conversion.Operand),
+            PureIndexValue(conversion.Operand, pureCall),
         IUnaryOperation { OperatorMethod: null, IsLifted: false,
             OperatorKind: UnaryOperatorKind.Plus or UnaryOperatorKind.BitwiseNegation } unary
             when (!unary.IsChecked || RoslynScalarOperationFacts.IsSafeCheckedUnaryIdentity(unary)) &&
                  TryIntegralShape(unary.Type, out _, out _) &&
                  SymbolEqualityComparer.Default.Equals(unary.Operand.Type, unary.Type) =>
-            PureIndexValue(unary.Operand),
+            PureIndexValue(unary.Operand, pureCall),
         IBinaryOperation checkedIdentity
             when RoslynScalarOperationFacts.TryGetSafeCheckedArithmeticIdentity(checkedIdentity, out _) =>
-            PureIndexValue(checkedIdentity.LeftOperand),
+            PureIndexValue(checkedIdentity.LeftOperand, pureCall),
         IBinaryOperation unsignedPowerOfTwoDivision
             when RoslynScalarOperationFacts.TryUnsignedPowerOfTwoDivisor(unsignedPowerOfTwoDivision, out _) =>
-            PureIndexValue(unsignedPowerOfTwoDivision.LeftOperand) &&
-            PureIndexValue(unsignedPowerOfTwoDivision.RightOperand),
+            PureIndexValue(unsignedPowerOfTwoDivision.LeftOperand, pureCall) &&
+            PureIndexValue(unsignedPowerOfTwoDivision.RightOperand, pureCall),
         IBinaryOperation checkedDivision
             when RoslynScalarOperationFacts.IsSafeCheckedConstantDivisionOrRemainder(checkedDivision) =>
-            PureIndexValue(checkedDivision.LeftOperand),
+            PureIndexValue(checkedDivision.LeftOperand, pureCall),
         IBinaryOperation checkedShift
             when Behavioral.BehavioralScalarExpressionLowerer.SupportsShiftExpression(checkedShift) =>
-            PureIndexValue(checkedShift.LeftOperand) && PureIndexValue(checkedShift.RightOperand),
+            PureIndexValue(checkedShift.LeftOperand, pureCall) && PureIndexValue(checkedShift.RightOperand, pureCall),
         IBinaryOperation { OperatorMethod: null, IsChecked: false, IsLifted: false,
             Type.SpecialType: SpecialType.System_Int32 or SpecialType.System_UInt32,
             OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply or
                 BinaryOperatorKind.And or
                 BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr } binary =>
-            PureIndexValue(binary.LeftOperand) && PureIndexValue(binary.RightOperand),
+            PureIndexValue(binary.LeftOperand, pureCall) && PureIndexValue(binary.RightOperand, pureCall),
+        IInvocationOperation call when pureCall?.Invoke(call) == true =>
+            call.Arguments.All(argument => PureIndexValue(argument.Value, pureCall)),
+        IConditionalOperation { IsRef: false, WhenTrue: { } yes, WhenFalse: { } no } choice
+            when pureCall is not null &&
+                 Behavioral.BehavioralScalarExpressionLowerer.ConditionalArmsMatch(choice) &&
+                 Behavioral.OwnedScalarExpressions.Total(choice.Condition) =>
+            PureIndexValue(yes, pureCall) && PureIndexValue(no, pureCall),
         _ => false
     };
 
@@ -109,11 +116,21 @@ public sealed partial class BoundedRoslynHardwareFrontend
     // Each bit in a fact may be one. OR joins all incoming paths, including the latch.
     private static Dictionary<IOperation, uint> LocalIndexMasks(BasicBlock[] blocks, BasicBlock entry,
         Dictionary<BasicBlock, HashSet<BasicBlock>> successors, CancellationToken token, Compilation compilation,
+        IReadOnlyDictionary<IMethodSymbol, IOperation>? helpers,
         out Dictionary<IOperation, int> upperBounds)
     {
+        IOperation? HelperBody(IInvocationOperation call) =>
+            call.Instance is null && call.TargetMethod is { IsStatic: true, IsGenericMethod: false } method &&
+            SymbolEqualityComparer.Default.Equals(method.ContainingAssembly, compilation.Assembly) &&
+            SymbolEqualityComparer.Default.Equals(call.Type, method.ReturnType) &&
+            helpers is not null && helpers.TryGetValue(method, out var body) &&
+            (body is IBlockOperation || SymbolEqualityComparer.Default.Equals(body.Type, method.ReturnType))
+                ? body : null;
+        bool IsOwnedHelper(IInvocationOperation call) => HelperBody(call) is not null;
+
         Dictionary<IOperation, uint> uses = new Dictionary<IOperation, uint>(ReferenceEqualityComparer.Instance);
         upperBounds = new Dictionary<IOperation, int>(ReferenceEqualityComparer.Instance);
-        Dictionary<BasicBlock, List<(ILocalSymbol? Local, IOperation? Value, bool Read)>> transfers = new Dictionary<BasicBlock, List<(ILocalSymbol? Local, IOperation? Value, bool Read)>>();
+        Dictionary<BasicBlock, List<(ILocalSymbol? Local, IOperation? Value, bool Read, bool Update)>> transfers = new();
         Dictionary<CaptureId, List<(BasicBlock Block, ControlFlowRegion Region, IOperation Value, int SpanStart)>> captureDefinitions = new();
         Dictionary<BasicBlock, List<int>> captureAliasWriteStarts = new();
         Dictionary<BasicBlock, HashSet<BasicBlock>> predecessors = blocks.ToDictionary(
@@ -201,10 +218,11 @@ public sealed partial class BoundedRoslynHardwareFrontend
             return latest?.Value;
         }
         int budget = 8192;
+        bool needsNumericCopyBounds = false;
         foreach (BasicBlock block in blocks)
         {
             token.ThrowIfCancellationRequested();
-            List<(ILocalSymbol? Local, IOperation? Value, bool Read)> actions = transfers[block] = [];
+            List<(ILocalSymbol? Local, IOperation? Value, bool Read, bool Update)> actions = transfers[block] = [];
             void Scan(IOperation operation, int depth)
             {
                 if (--budget < 0 || depth > 64)
@@ -216,33 +234,34 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         break;
                     case ISimpleAssignmentOperation { Target: ILocalReferenceOperation target } assignment:
                         Scan(assignment.Value, depth + 1);
-                        actions.Add((target.Local, assignment.Value, false));
+                        actions.Add((target.Local, assignment.Value, false, false));
                         break;
                     case IVariableDeclaratorOperation variable:
                         if (variable.Initializer is { } initializer) Scan(initializer.Value, depth + 1);
-                        actions.Add((variable.Symbol, variable.Initializer?.Value, false));
+                        actions.Add((variable.Symbol, variable.Initializer?.Value, false, false));
                         break;
                     case IIncrementOrDecrementOperation { Target: ILocalReferenceOperation increment }:
-                        actions.Add((increment.Local, null, false));
+                        actions.Add((increment.Local, null, false, false));
                         break;
                     case ICompoundAssignmentOperation { Target: ILocalReferenceOperation target } compound:
                         Scan(compound.Value, depth + 1);
                         // The old target value is read before the RHS. Only retain a
                         // transfer when the RHS cannot modify it or another local.
-                        actions.Add((target.Local, PureIndexValue(compound.Value) ? compound : null, false));
+                        actions.Add((target.Local, PureIndexValue(compound.Value) ? compound : null, false, true));
                         break;
                     case IArgumentOperation { Parameter.RefKind: not RefKind.None,
                         Value: ILocalReferenceOperation argument }:
-                        actions.Add((argument.Local, null, false));
+                        actions.Add((argument.Local, null, false, false));
                         break;
                     case IInvocationOperation copyCall when Behavioral.TransactionArrayCopy.TryBind(copyCall, compilation, out var copy):
+                        needsNumericCopyBounds |= copy.Count < 0;
                         foreach (var (_, index) in copy.ScalarArguments(copyCall))
                         {
                             Scan(index, depth + 1);
                             // Count controls which lanes execute but is not an address.
                             // Snapshot its reaching local mask at this exact argument
                             // position, after earlier actuals and before later actuals.
-                            if (PureIndexValue(index)) actions.Add((null, index, true));
+                            if (PureIndexValue(index, IsOwnedHelper)) actions.Add((null, index, true, false));
                         }
                         break;
                     case IInvocationOperation invocation:
@@ -251,7 +270,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         foreach (var actual in invocation.Arguments)
                             if (actual.Parameter is { RefKind: not RefKind.None } &&
                                 actual.Value is ILocalReferenceOperation aliased)
-                                actions.Add((aliased.Local, null, false));
+                                actions.Add((aliased.Local, null, false, false));
                         break;
                     case IArrayElementReferenceOperation { Indices: [var index] } access:
                         Scan(access.ArrayReference, depth + 1);
@@ -273,7 +292,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                                     ((!conversion.IsChecked && conversion.Conversion.IsIdentity) ||
                                      Behavioral.BehavioralScalarOperationRules.TryGetBuiltInConversion(
                                          conversion, out _, out _, out _)))))
-                            actions.Add((null, indexedValue, true));
+                            actions.Add((null, indexedValue, true, false));
                         break;
                     default:
                         foreach (IOperation child in operation.ChildOperations) Scan(child, depth + 1);
@@ -463,33 +482,540 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         narrowTarget.Type),
                 _ => uint.MaxValue
             };
-            int? UpperBound(IOperation? value)
+            static int? BinaryUpperBound(BinaryOperatorKind kind, int? left, int? right)
             {
-                if (value is null || !PureIndexValue(value)) return null;
-                if (value is IOperation constant && TryConstantMask(constant, out _))
+                if (kind == BinaryOperatorKind.And && (left.HasValue || right.HasValue))
+                    return Math.Min(left ?? int.MaxValue, right ?? int.MaxValue);
+                if (kind is BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr &&
+                    left is int leftUpper && right is int rightUpper)
                 {
-                    int? exact = constant.ConstantValue.Value switch
-                    {
-                        sbyte n when n >= 0 => n,
-                        byte n => n,
-                        short n when n >= 0 => n,
-                        ushort n => n,
-                        char n => n,
-                        int n when n >= 0 => n,
-                        uint n when n <= 16 => (int)n,
-                        _ => null
-                    };
-                    if (exact is { } exactValue && exactValue <= 16) return exactValue;
-                    return null;
+                    // A bound is a numeric interval, so include all lower bits.
+                    uint envelope = System.Numerics.BitOperations.RoundUpToPowerOf2(
+                        (uint)Math.Max(leftUpper, rightUpper) + 1) - 1;
+                    return envelope <= 16 ? (int)envelope : null;
                 }
-                if (value is ILocalReferenceOperation { Local.RefKind: RefKind.None } local &&
-                    numericFacts.TryGetValue(local.Local, out int localUpper))
-                    return localUpper;
-                if (value is IParenthesizedOperation group) return UpperBound(group.Operand);
+                if (kind is not (BinaryOperatorKind.Add or BinaryOperatorKind.Multiply) ||
+                    left is not int a || right is not int b) return null;
+                // Both operands lie in 0..16, so neither operation can wrap.
+                int upper = kind == BinaryOperatorKind.Add ? a + b : a * b;
+                return upper <= 16 ? upper : null;
+            }
+
+            static int? PowerOfTwoUpperBound(BinaryOperatorKind kind, int shift, int? operand)
+            {
+                if (kind == BinaryOperatorKind.Divide)
+                    return operand is int upper ? upper >> shift : null;
+                uint remainder = (1u << shift) - 1;
+                uint maximum = operand is int bound ? Math.Min((uint)bound, remainder) : remainder;
+                return maximum <= 16 ? (int)maximum : null;
+            }
+
+            // Missing means the value may be outside the bounded copy profile.
+            HashSet<IMethodSymbol> activeHelpers = new(SymbolEqualityComparer.Default);
+            int? HelperBlockUpperBound(IBlockOperation block, IMethodSymbol method, int depth,
+                Dictionary<ISymbol, int> frame)
+            {
+                HashSet<ILocalSymbol> declared = new(SymbolEqualityComparer.Default);
+                for (int i = 0; i < block.Operations.Length; i++)
+                {
+                    IOperation statement = block.Operations[i];
+                    if (statement is IReturnOperation { ReturnedValue: { } result })
+                        return i == block.Operations.Length - 1 &&
+                            SymbolEqualityComparer.Default.Equals(result.Type, method.ReturnType)
+                            ? UpperBound(result, depth + 1, frame) : null;
+
+                    int planBudget = Behavioral.OwnedScalarExpressions.MaxLocalSteps;
+                    if ((statement is IConditionalOperation guard && Behavioral.OwnedScalarExpressions.IsReturnGuard(guard)) ||
+                        (statement is IBlockOperation scope && Behavioral.OwnedScalarExpressions.IsScopedReturnGuard(scope)) ||
+                        (statement is ISwitchOperation dispatch && Behavioral.OwnedScalarExpressions.HasSwitchReturn(dispatch)))
+                    {
+                        var plan = Behavioral.OwnedScalarExpressions.PlanGuardSequence(block, i, method,
+                            new(declared, SymbolEqualityComparer.Default), ref planBudget);
+                        return plan is null ? null : ReturnUpperBound(plan, frame, declared);
+                    }
+                    if (statement is IConditionalOperation branch)
+                    {
+                        if (Behavioral.OwnedScalarExpressions.PlanChoice(branch, method, ref planBudget) is not { } choice ||
+                            !ApplyChoice(choice, frame, declared)) return null;
+                    }
+                    else if (statement is ISwitchOperation selection)
+                    {
+                        if (Behavioral.OwnedScalarExpressions.PlanSwitch(selection, method, declared, ref planBudget, 1)
+                                is not { IsTerminal: false } switchPlan ||
+                            !ApplySwitch(switchPlan, frame, declared, out _)) return null;
+                    }
+                    else if (statement is IBlockOperation lexical)
+                    {
+                        if (Behavioral.OwnedScalarExpressions.PlanLocalScope(lexical, method, declared, ref planBudget)
+                                is not { } steps ||
+                            !ApplyLocalScope(steps, frame, declared)) return null;
+                    }
+                    else if (!ApplyLocal(statement is IExpressionStatementOperation expression ? expression.Operation : statement,
+                                 frame, declared)) return null;
+                }
+                return null;
+
+                int? ReturnUpperBound(Behavioral.OwnedScalarExpressions.ReturnTree node,
+                    Dictionary<ISymbol, int> incoming, HashSet<ILocalSymbol> incomingLocals)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (--remaining < 0) throw new InvalidOperationException("Memory index dataflow budget exhausted.");
+                    Dictionary<ISymbol, int> values = new(incoming, SymbolEqualityComparer.Default);
+                    HashSet<ILocalSymbol> locals = new(incomingLocals, SymbolEqualityComparer.Default);
+                    int early = 0;
+                    if (node.ContinuingArm is { } continuing && !ApplyScopedArm(continuing, values, locals, out early) ||
+                        node.AfterBranch is { } after && !ApplySteps(after, values, locals) ||
+                        node.Prefix is { } prefix && !ApplySteps(prefix, values, locals)) return null;
+
+                    int? body;
+                    if (node.Switch is { } dispatch)
+                    {
+                        if (!ApplySwitch(dispatch.Plan, values, locals, out int exit) ||
+                            dispatch.Plan.IsTerminal != (dispatch.Suffix is null)) return null;
+                        early = Math.Max(early, exit);
+                        body = dispatch.Suffix is { } suffix ? ReturnUpperBound(suffix, values, locals) : exit;
+                    }
+                    else if (node.ScopedContinuation is { } continuation)
+                    {
+                        if (!ApplyScopedArm(continuation.Body, values, locals, out int exit) ||
+                            !ApplySteps(continuation.AfterBlock, values, locals)) return null;
+                        early = Math.Max(early, exit);
+                        body = ReturnUpperBound(continuation.Suffix, values, locals);
+                    }
+                    else if (node.ScopedReturn is { } scoped)
+                        body = ReturnUpperBound(scoped, values, locals);
+                    else if (node.Join is { } join)
+                    {
+                        if (node.Value is not IConditionalOperation guard ||
+                            !Behavioral.OwnedScalarExpressions.Total(guard.Condition) ||
+                            !ApplyJoinedArms(join.Left, join.Right, values, locals, out int exit)) return null;
+                        early = Math.Max(early, exit);
+                        body = ReturnUpperBound(join.Suffix, values, locals);
+                    }
+                    else if (node.Yes is null && node.No is null)
+                        body = UpperBound(node.Value, depth + 1, values);
+                    else if (node.Yes is { } yes && node.No is { } no &&
+                             node.Value is IConditionalOperation choice &&
+                             Behavioral.OwnedScalarExpressions.Total(choice.Condition) &&
+                             ReturnUpperBound(yes, values, locals) is int onTrue &&
+                             ReturnUpperBound(no, values, locals) is int onFalse)
+                        body = Math.Max(onTrue, onFalse);
+                    else return null;
+                    return body is int bound ? Math.Max(early, bound) : null;
+                }
+
+                bool ApplyScopedArm(Behavioral.OwnedScalarExpressions.PartialArm arm,
+                    Dictionary<ISymbol, int> values, HashSet<ILocalSymbol> locals, out int early)
+                {
+                    Dictionary<ISymbol, int> scoped = new(values, SymbolEqualityComparer.Default);
+                    if (!ApplyPartialArm(arm, scoped, new(locals, SymbolEqualityComparer.Default), out early))
+                        return false;
+                    ProjectLocals(scoped, values, locals);
+                    return true;
+                }
+
+                bool ApplyJoinedArms(Behavioral.OwnedScalarExpressions.PartialArm left,
+                    Behavioral.OwnedScalarExpressions.PartialArm right, Dictionary<ISymbol, int> values,
+                    HashSet<ILocalSymbol> locals, out int early)
+                {
+                    early = 0;
+                    Dictionary<ISymbol, int> yes = new(values, SymbolEqualityComparer.Default);
+                    Dictionary<ISymbol, int> no = new(values, SymbolEqualityComparer.Default);
+                    if (!ApplyPartialArm(left, yes, new(locals, SymbolEqualityComparer.Default), out int leftExit) ||
+                        !ApplyPartialArm(right, no, new(locals, SymbolEqualityComparer.Default), out int rightExit))
+                        return false;
+                    early = Math.Max(leftExit, rightExit);
+                    MergeLocals(yes, no, values, locals);
+                    return true;
+                }
+
+                // Keep the continuing frame separate from early return results.
+                // All proved results are nonnegative, so zero is the neutral maximum.
+                bool ApplyPartialArm(Behavioral.OwnedScalarExpressions.PartialArm arm,
+                    Dictionary<ISymbol, int> values, HashSet<ILocalSymbol> locals, out int early)
+                {
+                    early = 0;
+                    foreach (var branch in arm.Exits)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (--remaining < 0) throw new InvalidOperationException("Memory index dataflow budget exhausted.");
+                        if (!ApplySteps(branch.Before, values, locals)) return false;
+                        int exit;
+                        switch (branch)
+                        {
+                            case Behavioral.OwnedScalarExpressions.PartialScope scope:
+                                if (!ApplyScopedArm(scope.Body, values, locals, out exit)) return false;
+                                break;
+                            case Behavioral.OwnedScalarExpressions.PartialSwitch dispatch:
+                                if (dispatch.Plan.IsTerminal || !ApplySwitch(dispatch.Plan, values, locals, out exit))
+                                    return false;
+                                break;
+                            case Behavioral.OwnedScalarExpressions.NestedJoin join:
+                                if (!Behavioral.OwnedScalarExpressions.Total(join.Guard.Condition) ||
+                                    !ApplyJoinedArms(join.Left, join.Right, values, locals, out exit)) return false;
+                                break;
+                            case Behavioral.OwnedScalarExpressions.PartialExit returning:
+                                if (!Behavioral.OwnedScalarExpressions.Total(returning.Guard.Condition) ||
+                                    ReturnUpperBound(returning.Result, values, locals) is not int returned ||
+                                    !ApplyScopedArm(returning.Continuing, values, locals, out int nestedExit)) return false;
+                                exit = Math.Max(returned, nestedExit);
+                                break;
+                            default: return false;
+                        }
+                        early = Math.Max(early, exit);
+                    }
+                    return ApplySteps(arm.Tail, values, locals);
+                }
+
+                static void ProjectLocals(Dictionary<ISymbol, int> source, Dictionary<ISymbol, int> destination,
+                    HashSet<ILocalSymbol> locals)
+                {
+                    foreach (ILocalSymbol local in locals)
+                    {
+                        if (source.TryGetValue(local, out int bound)) destination[local] = bound;
+                        else destination.Remove(local);
+                    }
+                }
+
+                bool ApplySwitch(Behavioral.OwnedScalarExpressions.LocalSwitch plan,
+                    Dictionary<ISymbol, int> values, HashSet<ILocalSymbol> locals, out int early)
+                {
+                    early = 0;
+                    int returned = 0;
+                    // A missing default leaves the incoming frame available on no-match.
+                    Dictionary<ISymbol, int>? continuation = null;
+                    if (!plan.Arms.Any(arm => arm.Section.HasDefault)) RecordBreak(values);
+                    foreach (var (section, body) in plan.Arms)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (--remaining < 0) throw new InvalidOperationException("Memory index dataflow budget exhausted.");
+                        Dictionary<ISymbol, int> selected = new(values, SymbolEqualityComparer.Default);
+                        if (!ApplySection(body, selected, new(locals, SymbolEqualityComparer.Default))) return false;
+                        if (!body.CanContinue) continue;
+                        if (section.Exit is IBranchOperation { BranchKind: BranchKind.Break })
+                            RecordBreak(selected);
+                        else if (section.Exit is IReturnOperation { ReturnedValue: { } result })
+                        {
+                            if (!RecordReturn(result, selected)) return false;
+                        }
+                        else return false;
+                    }
+                    if (plan.IsTerminal != (continuation is null)) return false;
+                    if (continuation is not null) ProjectLocals(continuation, values, locals);
+                    early = returned;
+                    return true;
+
+                    void RecordBreak(Dictionary<ISymbol, int> from)
+                    {
+                        if (continuation is null)
+                        {
+                            continuation = new(SymbolEqualityComparer.Default);
+                            ProjectLocals(from, continuation, locals);
+                        }
+                        else MergeLocals(continuation, from, continuation, locals);
+                    }
+
+                    bool RecordReturn(IOperation value, Dictionary<ISymbol, int> from)
+                    {
+                        if (UpperBound(value, depth + 1, from) is not int bound) return false;
+                        returned = Math.Max(returned, bound);
+                        return true;
+                    }
+
+                    bool ApplySection(Behavioral.OwnedScalarExpressions.SectionBody body,
+                        Dictionary<ISymbol, int> current, HashSet<ILocalSymbol> declaredInSection)
+                    {
+                        foreach (var point in body.Breaks)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            if (--remaining < 0) throw new InvalidOperationException("Memory index dataflow budget exhausted.");
+                            if (!ApplySegment(point.Prefix)) return false;
+                            switch (point)
+                            {
+                                case Behavioral.OwnedScalarExpressions.BreakPoint direct:
+                                    Dictionary<ISymbol, int> taken = new(current, SymbolEqualityComparer.Default);
+                                    Dictionary<ISymbol, int> next = new(current, SymbolEqualityComparer.Default);
+                                    if (!ApplySteps(direct.Taken, taken, new(declaredInSection, SymbolEqualityComparer.Default)) ||
+                                        !ApplySteps(direct.Continuing, next, new(declaredInSection, SymbolEqualityComparer.Default)))
+                                        return false;
+                                    RecordBreak(taken);
+                                    ProjectLocals(next, current, declaredInSection);
+                                    break;
+                                case Behavioral.OwnedScalarExpressions.NestedBreakPoint nested:
+                                    Dictionary<ISymbol, int> yes = new(current, SymbolEqualityComparer.Default);
+                                    Dictionary<ISymbol, int> no = new(current, SymbolEqualityComparer.Default);
+                                    if (!ApplySection(nested.Yes, yes, new(declaredInSection, SymbolEqualityComparer.Default)) ||
+                                        !ApplySection(nested.No, no, new(declaredInSection, SymbolEqualityComparer.Default)))
+                                        return false;
+                                    if (!nested.Yes.CanContinue && !nested.No.CanContinue) return true;
+                                    if (nested.Yes.CanContinue && nested.No.CanContinue)
+                                        MergeLocals(yes, no, current, declaredInSection);
+                                    else ProjectLocals(nested.Yes.CanContinue ? yes : no, current, declaredInSection);
+                                    break;
+                                case Behavioral.OwnedScalarExpressions.ScopedSectionPoint scoped:
+                                    Dictionary<ISymbol, int> child = new(current, SymbolEqualityComparer.Default);
+                                    if (!ApplySection(scoped.Body, child, new(declaredInSection, SymbolEqualityComparer.Default)))
+                                        return false;
+                                    if (!scoped.Body.CanContinue) return true;
+                                    ProjectLocals(child, current, declaredInSection);
+                                    break;
+                                case Behavioral.OwnedScalarExpressions.NestedSwitchPoint innerSwitch:
+                                    if (!ApplySwitch(innerSwitch.Plan, current, declaredInSection, out int nestedReturn))
+                                        return false;
+                                    returned = Math.Max(returned, nestedReturn);
+                                    if (innerSwitch.Plan.IsTerminal) return true;
+                                    break;
+                                default: return false;
+                            }
+                        }
+                        if (!ApplySegment(body.Tail)) return false;
+                        if (body.EndsInBreak) RecordBreak(current);
+                        return body.ReturnedValue is not { } result || RecordReturn(result, current);
+
+                        bool ApplySegment(Behavioral.OwnedScalarExpressions.PartialArm segment)
+                        {
+                            if (!ApplyPartialArm(segment, current, declaredInSection, out int exit)) return false;
+                            returned = Math.Max(returned, exit);
+                            return true;
+                        }
+                    }
+                }
+
+                bool ApplyChoice(Behavioral.OwnedScalarExpressions.LocalChoice choice,
+                    Dictionary<ISymbol, int> values, HashSet<ILocalSymbol> locals)
+                {
+                    if (!Behavioral.OwnedScalarExpressions.Total(choice.Branch.Condition) ||
+                        choice.Targets.Any(local => !locals.Contains(local))) return false;
+                    Dictionary<ISymbol, int> yes = new(values, SymbolEqualityComparer.Default);
+                    Dictionary<ISymbol, int> no = new(values, SymbolEqualityComparer.Default);
+                    if (!ApplySteps(choice.Yes, yes, new(locals, SymbolEqualityComparer.Default)) ||
+                        !ApplySteps(choice.No, no, new(locals, SymbolEqualityComparer.Default))) return false;
+
+                    MergeLocals(yes, no, values, choice.Targets);
+                    return true;
+                }
+
+                static void MergeLocals(Dictionary<ISymbol, int> yes, Dictionary<ISymbol, int> no,
+                    Dictionary<ISymbol, int> values, IEnumerable<ILocalSymbol> locals)
+                {
+                    foreach (ILocalSymbol local in locals)
+                    {
+                        if (yes.TryGetValue(local, out int onTrue) && no.TryGetValue(local, out int onFalse))
+                            values[local] = Math.Max(onTrue, onFalse);
+                        else values.Remove(local);
+                    }
+                }
+
+                bool ApplySteps(IReadOnlyList<Behavioral.OwnedScalarExpressions.LocalStep> steps,
+                    Dictionary<ISymbol, int> values, HashSet<ILocalSymbol> locals)
+                {
+                    foreach (var step in steps)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (--remaining < 0) throw new InvalidOperationException("Memory index dataflow budget exhausted.");
+                        if (step.Switch is { } dispatch)
+                        {
+                            // LocalStep switches are planned with returns disabled.
+                            if (dispatch.IsTerminal || !ApplySwitch(dispatch, values, locals, out _)) return false;
+                        }
+                        else if (step.Nested is { } nested)
+                        {
+                            if (!ApplyChoice(nested, values, locals)) return false;
+                        }
+                        else if (step.Scope is { } scope)
+                        {
+                            if (!ApplyLocalScope(scope, values, locals)) return false;
+                        }
+                        else if (!ApplyLocal(step.Operation, values, locals)) return false;
+                    }
+                    return true;
+                }
+
+                bool ApplyLocalScope(IReadOnlyList<Behavioral.OwnedScalarExpressions.LocalStep> steps,
+                    Dictionary<ISymbol, int> values, HashSet<ILocalSymbol> locals)
+                {
+                    Dictionary<ISymbol, int> scoped = new(values, SymbolEqualityComparer.Default);
+                    if (!ApplySteps(steps, scoped, new(locals, SymbolEqualityComparer.Default))) return false;
+                    ProjectLocals(scoped, values, locals);
+                    return true;
+                }
+
+                bool ApplyLocal(IOperation statement, Dictionary<ISymbol, int> values, HashSet<ILocalSymbol> locals)
+                {
+                    if (--remaining < 0) throw new InvalidOperationException("Memory index dataflow budget exhausted.");
+                    if (statement is IVariableDeclarationGroupOperation
+                        { Declarations: [{ Initializer: null, Declarators: var variables }] })
+                    {
+                        foreach (IVariableDeclaratorOperation variable in variables)
+                        {
+                            ILocalSymbol local = variable.Symbol;
+                            if (local.RefKind != RefKind.None || local.IsConst ||
+                                !SymbolEqualityComparer.Default.Equals(local.ContainingSymbol, method) ||
+                                !locals.Add(local))
+                                return false;
+                            if (variable.Initializer?.Value is not { } initializer) continue;
+                            if (!SetBound(local, initializer, values)) return false;
+                        }
+                        return true;
+                    }
+                    if (Behavioral.OwnedScalarExpressions.UpdateTarget(statement) is not { } target ||
+                        target.Local.RefKind != RefKind.None || target.Local.IsConst ||
+                        !locals.Contains(target.Local)) return false;
+                    if (statement is ISimpleAssignmentOperation { IsRef: false, Value: var rhs })
+                        return SetBound(target.Local, rhs, values);
+                    if (statement is ICompoundAssignmentOperation compound &&
+                        !PureIndexValue(compound.Value, IsOwnedHelper)) return false;
+                    if (statement is not (ICompoundAssignmentOperation or IIncrementOrDecrementOperation))
+                        return false;
+
+                    // The update reads the old local before evaluating its pure RHS.
+                    // Analyze against the old frame before replacing the local fact.
+                    int? updated = UpperBound(statement, depth + 1, values, update: true);
+                    if (updated is int upper) values[target.Local] = upper;
+                    else values.Remove(target.Local);
+                    return true;
+                }
+
+                bool SetBound(ILocalSymbol local, IOperation rhs, Dictionary<ISymbol, int> values)
+                {
+                    if (!SymbolEqualityComparer.Default.Equals(rhs.Type, local.Type) ||
+                        !PureIndexValue(rhs, IsOwnedHelper)) return false;
+                    if (UpperBound(rhs, depth + 1, values) is int bound) values[local] = bound;
+                    else values.Remove(local);
+                    return true;
+                }
+            }
+
+            int? UpperBound(IOperation? value, int depth = 0, IReadOnlyDictionary<ISymbol, int>? frame = null,
+                bool update = false)
+            {
+                if (--remaining < 0) throw new InvalidOperationException("Memory index dataflow budget exhausted.");
+                if (value is null || depth >= 32) return null;
+                int? Bound(IOperation operand) => UpperBound(operand, depth + 1, frame);
+                if (update && value is IIncrementOrDecrementOperation increment &&
+                    Behavioral.OwnedScalarExpressions.UpdateTarget(increment) is { } incrementTarget &&
+                    incrementTarget.Type?.SpecialType is SpecialType.System_Int32 or SpecialType.System_UInt32 &&
+                    SymbolEqualityComparer.Default.Equals(increment.Type, incrementTarget.Type))
+                {
+                    // An upper bound alone cannot prove a decrement stays nonnegative.
+                    return increment.Kind == OperationKind.Increment && Bound(incrementTarget) is int prior && prior < 16
+                        ? prior + 1 : null;
+                }
+                if (update && value is ICompoundAssignmentOperation divisionUpdate &&
+                    divisionUpdate.Type?.SpecialType == SpecialType.System_UInt32 &&
+                    Behavioral.BehavioralScalarExpressionLowerer.SupportsUnsignedPowerOfTwoCompoundDivision(divisionUpdate) &&
+                    RoslynScalarOperationFacts.TryUnsignedPowerOfTwoDivisor(divisionUpdate, out int updateShift))
+                    return PowerOfTwoUpperBound(divisionUpdate.OperatorKind, updateShift,
+                        Bound(divisionUpdate.Target));
+                if (update && value is ICompoundAssignmentOperation compoundUpdate && PureIndexValue(compoundUpdate.Value, IsOwnedHelper) &&
+                    Behavioral.TransactionBoundaryProjector.LocalUpdate(compoundUpdate) is not null &&
+                    compoundUpdate.OperatorKind is BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or
+                        BinaryOperatorKind.Multiply or BinaryOperatorKind.And or BinaryOperatorKind.Or or
+                        BinaryOperatorKind.ExclusiveOr)
+                {
+                    if (compoundUpdate.OperatorKind == BinaryOperatorKind.Subtract)
+                        return TryConstantMask(compoundUpdate.Value, out uint subtrahend) && subtrahend == 0
+                            ? Bound(compoundUpdate.Target) : null;
+                    return BinaryUpperBound(compoundUpdate.OperatorKind, Bound(compoundUpdate.Target), Bound(compoundUpdate.Value));
+                }
+                if (update && value is ICompoundAssignmentOperation shiftUpdate &&
+                    Behavioral.BehavioralScalarExpressionLowerer.SupportsCompoundShift(shiftUpdate) &&
+                    PureIndexValue(shiftUpdate.Value, IsOwnedHelper) &&
+                    Bound(shiftUpdate.Target) is int shiftInput)
+                {
+                    if (TryConstantMask(shiftUpdate.Value, out uint rawCount))
+                    {
+                        int amount = (int)(rawCount & 31);
+                        if (shiftUpdate.OperatorKind != BinaryOperatorKind.LeftShift) return shiftInput >> amount;
+                        long maximum = (long)shiftInput << amount;
+                        return maximum <= 16 ? (int)maximum : null;
+                    }
+                    return shiftUpdate.OperatorKind != BinaryOperatorKind.LeftShift ? shiftInput : null;
+                }
+                if (!PureIndexValue(value, IsOwnedHelper)) return null;
+                if (value is IConditionalOperation { WhenTrue: { } yes, WhenFalse: { } no })
+                    return Bound(yes) is int onTrue && Bound(no) is int onFalse ? Math.Max(onTrue, onFalse) : null;
+                if (value is IParameterReferenceOperation parameter && frame is not null &&
+                    frame.TryGetValue(parameter.Parameter, out int parameterUpper))
+                    return parameterUpper;
+                if (value is IInvocationOperation call && HelperBody(call) is { } expression)
+                {
+                    IMethodSymbol method = call.TargetMethod;
+                    if (call.Arguments.Length != method.Parameters.Length || activeHelpers.Count >= 8) return null;
+                    Dictionary<ISymbol, int> arguments = new(SymbolEqualityComparer.Default);
+                    HashSet<IParameterSymbol> seen = new(SymbolEqualityComparer.Default);
+                    foreach (IArgumentOperation actual in Behavioral.TransactionHelperFlow.Actuals(call))
+                    {
+                        if (actual is not { ArgumentKind: ArgumentKind.Explicit,
+                                Parameter: { RefKind: RefKind.None } formal } ||
+                            (uint)formal.Ordinal >= (uint)method.Parameters.Length ||
+                            !SymbolEqualityComparer.Default.Equals(method.Parameters[formal.Ordinal], formal) ||
+                            !SymbolEqualityComparer.Default.Equals(actual.Value.Type, formal.Type) ||
+                            !seen.Add(formal)) return null;
+                        if (Bound(actual.Value) is int bound) arguments.Add(formal, bound);
+                    }
+                    // Bound actuals in the caller's frame, then analyze the result
+                    // using only the callee's exact formal symbols.
+                    if (!activeHelpers.Add(method)) return null;
+                    try
+                    {
+                        return expression is IBlockOperation block
+                            ? HelperBlockUpperBound(block, method, depth + 1, arguments)
+                            : UpperBound(expression, depth + 1, arguments);
+                    }
+                    finally { activeHelpers.Remove(method); }
+                }
+                if (value is ILocalReferenceOperation { Local.RefKind: RefKind.None } local)
+                {
+                    if (frame is not null)
+                        return frame.TryGetValue(local.Local, out int helperUpper) ? helperUpper : null;
+                    if (numericFacts.TryGetValue(local.Local, out int localUpper)) return localUpper;
+                }
+                if (value is IParenthesizedOperation group) return Bound(group.Operand);
+                if (value is IConversionOperation { OperatorMethod: null,
+                        Conversion: { Exists: true, IsUserDefined: false } } conversion &&
+                    (conversion.Conversion.IsIdentity || conversion.Conversion.IsNumeric) &&
+                    TryIntegralShape(conversion.Type, out _, out _) &&
+                    TryIntegralShape(conversion.Operand.Type, out _, out _) &&
+                    Bound(conversion.Operand) is int converted)
+                    return converted; // Every supported integral destination represents 0..16.
+
+                if (value is IBinaryOperation division && division.Type?.SpecialType == SpecialType.System_UInt32 &&
+                    RoslynScalarOperationFacts.TryUnsignedPowerOfTwoDivisor(division, out int divisorShift) &&
+                    PowerOfTwoUpperBound(division.OperatorKind, divisorShift,
+                        Bound(division.LeftOperand)) is int divisionBound)
+                    return divisionBound;
+
+                if (value is IBinaryOperation shift &&
+                    shift.Type?.SpecialType is SpecialType.System_Int32 or SpecialType.System_UInt32 &&
+                    Behavioral.BehavioralScalarExpressionLowerer.SupportsShiftExpression(shift) &&
+                    Bound(shift.LeftOperand) is int shiftedUpper)
+                {
+                    if (TryConstantMask(shift.RightOperand, out uint rawCount))
+                    {
+                        int amount = (int)(rawCount & 31);
+                        if (shift.OperatorKind != BinaryOperatorKind.LeftShift) return shiftedUpper >> amount;
+                        long maximum = (long)shiftedUpper << amount;
+                        if (maximum <= 16) return (int)maximum;
+                    }
+                    else if (shift.OperatorKind != BinaryOperatorKind.LeftShift)
+                        return shiftedUpper; // The effective count may be zero.
+                }
+
+                if (value is IBinaryOperation { OperatorMethod: null, IsLifted: false, IsChecked: false,
+                        Type.SpecialType: SpecialType.System_Int32 or SpecialType.System_UInt32,
+                        OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Multiply or BinaryOperatorKind.And } binary &&
+                    SymbolEqualityComparer.Default.Equals(binary.LeftOperand.Type, binary.Type) &&
+                    SymbolEqualityComparer.Default.Equals(binary.RightOperand.Type, binary.Type))
+                {
+                    if (BinaryUpperBound(binary.OperatorKind, Bound(binary.LeftOperand),
+                            Bound(binary.RightOperand)) is int upper)
+                        return upper;
+                }
                 // MayBits is a conservative envelope. A clear sign bit proves every
                 // represented signed value nonnegative; the mask itself bounds its maximum.
                 uint possible = Mask(value);
-                return (possible & 0x80000000u) == 0 && possible <= 16 ? (int)possible : null;
+                return possible <= 16 ? (int)possible : null;
             }
             uint ShiftMask(IOperation left, IOperation right, BinaryOperatorKind kind)
             {
@@ -618,24 +1144,31 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 }
                 return NormalizeIntegralMask(result, left.Type);
             }
-            remaining -= transfers[block].Count + facts.Count + 1;
+            remaining -= transfers[block].Count + facts.Count + numericFacts.Count + 1;
             if (remaining < 0) throw new InvalidOperationException("Memory index dataflow budget exhausted.");
-            foreach ((ILocalSymbol? local, IOperation? value, bool read) in transfers[block])
+            foreach ((ILocalSymbol? local, IOperation? value, bool read, bool update) in transfers[block])
             {
                 if (read)
                 {
                     uses[value!] = Mask(value);
-                    if (UpperBound(value) is { } upper) upperBounds[value!] = upper;
-                    else upperBounds.Remove(value!);
+                    if (needsNumericCopyBounds)
+                    {
+                        if (UpperBound(value) is { } upper) upperBounds[value!] = upper;
+                        else upperBounds.Remove(value!);
+                    }
                 }
                 else if (local is { RefKind: RefKind.None } && TryIntegralShape(local.Type, out _, out _))
                 {
-                    uint bits = value is null ? uint.MaxValue : NormalizeIntegralMask(Mask(value), local.Type);
+                    // A nested mutation already had its own transfer. Do not
+                    // evaluate its expression again against post-update facts.
+                    bool available = value is not null && (update || PureIndexValue(value, IsOwnedHelper));
+                    uint bits = !available ? uint.MaxValue : NormalizeIntegralMask(Mask(value), local.Type);
+                    int? upper = needsNumericCopyBounds && available && value is not null &&
+                        SymbolEqualityComparer.Default.Equals(local.Type, value.Type)
+                        ? UpperBound(value, update: update) : null;
                     if (bits == uint.MaxValue) facts.Remove(local);
                     else facts[local] = bits;
-                    int? upper = value is not null && SymbolEqualityComparer.Default.Equals(local.Type, value.Type)
-                        ? UpperBound(value) : null;
-                    if (upper is { } knownUpper && knownUpper <= 16) numericFacts[local] = knownUpper;
+                    if (upper is { } knownUpper) numericFacts[local] = knownUpper;
                     else numericFacts.Remove(local);
                 }
             }

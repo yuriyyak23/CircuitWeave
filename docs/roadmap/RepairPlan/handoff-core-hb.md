@@ -1801,3 +1801,184 @@ FG-02/10. Для локальных `uint` и `ulong` в CFG и помощник
 `RoslynMemoryIndexDataflow.cs` фиксирует возможные биты длины в исходной позиции аргумента. `TransactionArrayCopy.cs` проверяет максимум 16. `RoslynMemoryAccessAnalysis.cs` проверяет диапазон каждого банка по этому максимуму. `RoslynBoundedRamMaterializer.cs` передаёт общий CFG и таблицу границ, ключом которой служит объект вызова Roslyn. `TransactionBoundaryProjector.cs` требует совпадающую границу и формирует условные чтения и записи. Порты и фиксация сохраняются.
 
 `git -c core.safecrlf=false diff --check -- src docs/TEST_TODO.md docs/roadmap/RepairPlan/handoff-core-hb.md docs/roadmap/CWFunctionalGapPlan` завершился с кодом 0. Новый исходник отдельно проверен на пробелы в конце строк. Сборка, restore, тесты, runtime и квалификация — NotRun.
+
+## CWFG Functional C173 · FG-04 · M08
+
+Редактор Codex Core. Core `1be695d8634f2449c4db915860065c867899975a` с локальным уточнением в `RoslynMemoryIndexDataflow.cs`. SourceReviewed. Межпроектные схемы прежние. [Сценарии Core QA](../../TEST_TODO.md#c173--fg-04--m08--syntheticnotrun)
+
+`LocalIndexMasks` сохраняет числовую границу от 0 до 16 для локальных значений того же типа и объединяет известные границы максимумом. При неизвестном входе факт удаляется. `RoslynMemoryAccessAnalysis.ArrayCopy` передаёт наиболее точную доказанную границу в `TransactionArrayCopy.TryResolveCount`. Оба банка проверяются в штатном маршруте по одному максимуму. Условные чтения по-прежнему предшествуют записям. Версии SSA, порты и правила фиксации сохраняются.
+
+`git -c core.safecrlf=false diff --check -- src docs/TEST_TODO.md docs/roadmap/RepairPlan/handoff-core-hb.md docs/roadmap/CWFunctionalGapPlan` завершился с кодом 0. Сборка, restore, тесты, runtime и квалификация — NotRun.
+
+## CWFG Functional C180 · FG-04 · M08
+
+Редактор Codex Core. Core `1be695d8634f2449c4db915860065c867899975a` с локальными C173–C180. SourceReviewed. Межпроектные схемы прежние. [Сценарии Core QA](../../TEST_TODO.md#c180--fg-04--m08--syntheticnotrun).
+
+`RoslynMemoryIndexDataflow` обрабатывает частичные выходы, вложенные слияния и лексические области в штатном дереве возвратов. Анализ проводит максимум ранних возвратов отдельно от фактов продолжающегося пути. В общем суффиксе сохраняется максимум только для внешних локальных переменных с доказанной границей на каждом продолжающемся пути. Неизвестный результат любого возврата снимает доказательство. Ветви `switch` пока остаются вне этого анализа. Проверки обоих банков, порты и правила фиксации сохраняются.
+
+`git -c core.safecrlf=false diff --check -- src docs/TEST_TODO.md docs/roadmap/RepairPlan/handoff-core-hb.md docs/roadmap/CWFunctionalGapPlan` завершился с кодом 0. Сборка, restore, тесты, runtime и квалификация — NotRun.
+
+## CWFG Functional C179 · FG-04 · M08
+
+Редактор Codex Core. Core `1be695d8634f2449c4db915860065c867899975a` с локальными C173–C179. SourceReviewed. Межпроектные схемы прежние. [Сценарии Core QA](../../TEST_TODO.md#c179--fg-04--m08--syntheticnotrun).
+
+`RoslynMemoryIndexDataflow.ReturnUpperBound` анализирует двоичные деревья возвратов из `OwnedScalarExpressions.PlanGuardSequence`. Порядок совпадает со штатным lowering. Сначала обрабатывается продолжающаяся ветвь с переносом фактов внешних локальных переменных, затем общий суффикс и префикс узла. Отдельные выходы получают независимые наборы фактов. Неизвестный результат хотя бы одного выхода снимает числовую границу. Частичные слияния, `switch` и продолжения с вложенными выходами пока остаются вне этого доказательства.
+
+`git -c core.safecrlf=false diff --check -- src docs/TEST_TODO.md docs/roadmap/RepairPlan/handoff-core-hb.md docs/roadmap/CWFunctionalGapPlan` завершился с кодом 0. Сборка, restore, тесты, runtime и квалификация — NotRun.
+
+## CWFG Functional C178 · FG-04 · M08
+
+Редактор Codex Core. Core `1be695d8634f2449c4db915860065c867899975a` с локальными C173–C178. SourceReviewed. Межпроектные схемы прежние. [Сценарии Core QA](../../TEST_TODO.md#c178--fg-04--m08--syntheticnotrun).
+
+`RoslynMemoryIndexDataflow.HelperBlockUpperBound` использует `OwnedScalarExpressions.PlanChoice` для продолжающихся ветвей с простыми локальными присваиваниями и условием, прошедшим `Total`. Анализ начинает обе ветви с общей копии входных фактов и объединяет только внешние затронутые переменные максимумом. Отсутствие границы на одном пути удаляет факт. Тот же максимум используется для совместимых результатов `?:` с условием, прошедшим `Total`. Деревья раннего возврата и `switch` пока остаются вне этого доказательства. Проверки банков, порядок чтений и записей, порты и правила фиксации сохраняются.
+
+`git -c core.safecrlf=false diff --check -- src docs/TEST_TODO.md docs/roadmap/RepairPlan/handoff-core-hb.md docs/roadmap/CWFunctionalGapPlan` завершился с кодом 0. Сборка, restore, тесты, runtime и квалификация — NotRun.
+
+## CWFG Functional C177 · FG-04 · M08
+
+Редактор Codex Core. Core `1be695d8634f2449c4db915860065c867899975a` с локальными C173–C177. SourceReviewed. Межпроектные схемы прежние. [Сценарии Core QA](../../TEST_TODO.md#c177--fg-04--m08--syntheticnotrun).
+
+`RoslynMemoryIndexDataflow.HelperBlockUpperBound` анализирует прямолинейное тело из допущенного набора исходных функций. Локальные объявления, чистые типизированные инициализаторы и простые присваивания обрабатываются в исходном порядке до единственного завершающего `return`. Факты параметров и локальных значений привязаны к точным символам в отдельном наборе каждого вызова. При неизвестном результате присваивания прежний факт удаляется. Для условного управления и других неподдержанных операторов тело не даёт доказательства длины. Штатный lowering, проверка обоих банков, порты и правила фиксации сохраняются.
+
+`git -c core.safecrlf=false diff --check -- src docs/TEST_TODO.md docs/roadmap/RepairPlan/handoff-core-hb.md docs/roadmap/CWFunctionalGapPlan` завершился с кодом 0. Сборка, restore, тесты, runtime и квалификация — NotRun.
+
+## CWFG Functional C174 · FG-04 · M08
+
+Редактор Codex Core. Core HEAD `1be695d8634f2449c4db915860065c867899975a` с локальными C173/C174 изменениями; SourceReviewed. Межпроектный контракт и DTO не менялись. [Сценарии Core QA](../../TEST_TODO.md#c174--fg-04--m08--syntheticnotrun).
+
+`RoslynMemoryIndexDataflow.LocalIndexMasks` сохраняет числовые границы 0..16 отдельно от masks и передаёт их в `upperBounds` на фактической позиции аргумента. `UpperBound` прослеживает чистые локалы и parentheses, identity/numeric integral conversions, unchecked built-in `int`/`uint` `+`, `*`, `&`, а также compound `+=`, `*=`, `&=` только если `TransactionBoundaryProjector.LocalUpdate` принимает точный `int` target и чистый RHS. Addition/multiplication требуют обе числовые границы и результат не выше 16; `&` ограничивается любой доказанной стороной. Значения 4/8 после join и `2*n` дают 16, 2/4 и `n+1` дают 5. Narrowing/widening сохраняет proof только при допустимых source/destination integral shapes. PureIndexValue и общий transfer budget остаются gate; неизвестные/отрицательные входы, checked/lifted/user-defined формы и >16 не получают числового proof. Существующий mask fallback остаётся отдельным консервативным путём.
+
+`RoslynMemoryAccessAnalysis.ArrayCopy` и projector сохраняют один worst-case count для обоих банков, аргументы вычисляются по source order, все reads идут до writes, а retirement/SSA и RAM reservations не меняются. Синтетические QA случаи помечены Synthetic/NotRun; actual capture, runtime, build, restore, production admission и qualification не подтверждены. No target pins required; no schema changed.
+
+## CWFG Functional C175 · FG-04 · M08
+
+Редактор Codex Core. Core `1be695d8634f2449c4db915860065c867899975a` с локальными C173–C175. SourceReviewed. Межпроектные схемы прежние. [Сценарии Core QA](../../TEST_TODO.md#c175--fg-04--m08--syntheticnotrun).
+
+`RoslynMemoryIndexDataflow.UpperBound` использует существующие правила lowering для сдвигов и беззнаковых степеней двойки. Деление уменьшает доказанный максимум, остаток ограничивается меньшим из максимума операнда и делителя минус один. Для `int` и `uint` сдвиг вправо не увеличивает доказанный неотрицательный максимум. При константном счётчике учитываются младшие пять бит. Сдвиг влево уточняет диапазон при результате до 16. `Array.Copy` проверяет оба банка по общей границе и сохраняет порядок аргументов, чтение до записи, порты и правила фиксации.
+
+Команда `git -c core.safecrlf=false diff --check -- src docs/TEST_TODO.md docs/roadmap/RepairPlan/handoff-core-hb.md docs/roadmap/CWFunctionalGapPlan` завершилась с кодом 0. Сборка, restore, тесты, runtime и квалификация — NotRun.
+
+## CWFG Functional C176 · FG-04 · M08
+
+Редактор Codex Core. Core `1be695d8634f2449c4db915860065c867899975a` с локальными C173–C176. SourceReviewed. Межпроектные схемы прежние. [Сценарии Core QA](../../TEST_TODO.md#c176--fg-04--m08--syntheticnotrun).
+
+`RoslynMemoryAccessAnalysis` передаёт в `LocalIndexMasks` набор допущенных исходных функций. Числовой анализ принимает точные статические вызовы из той же `Compilation` с одним возвращаемым выражением. Аргументы проверяются в исходном порядке и связываются с точными формальными параметрами по символу и типу. Вызовы получают отдельные факты, рекурсивный обход ограничен. При неизвестной границе действует существующий отказ профиля. Проверки обоих банков, порты и правила фиксации сохраняются.
+
+`git -c core.safecrlf=false diff --check -- src docs/TEST_TODO.md docs/roadmap/RepairPlan/handoff-core-hb.md docs/roadmap/CWFunctionalGapPlan` завершился с кодом 0. Сборка, restore, тесты, runtime и квалификация — NotRun.
+
+## CWFG Functional C181 · FG-04 · M08
+
+Редактор Codex Core. Core `1be695d8634f2449c4db915860065c867899975a` с локальными изменениями C173–C181. SourceReviewed. Межпроектные схемы и владельцы не менялись. Вход — `RoslynMemoryIndexDataflow.cs`, `RoslynMemoryAccessAnalysis.cs` и план `OwnedScalarExpressions.PlanSwitch`; target pins для bounded semantic lowering не требуются. [Сценарии Core QA](../../TEST_TODO.md#c181--fg-04--m08--syntheticnotrun).
+
+`HelperBlockUpperBound` направляет switch с return через `PlanGuardSequence`. `ReturnUpperBound` анализирует допустимые arms. `ApplySwitch` собирает доказанные значения возвратов, сливает только продолжающиеся `break` пути, учитывает no-match при отсутствии `default` и переносит лишь общий диапазон внешних локалов. Вложенные секционные ветви и lexical scopes проходят через ограниченный план. `RoslynMemoryAccessAnalysis.ArrayCopy` сохраняет отказ `InvalidDataException`, если count не доказан до 16. Обычная точка потребления проверяет доказанный count для обоих банков. Snapshot reads-before-writes, visible write и retirement не переопределялись.
+
+Проверки ожидаемых BIR/refusal, обоих банков, перекрывающегося copy и retirement переданы Core QA. Build, restore, tests, runtime, qualification и фактический обмен не выполнены, статус для них NotRun.
+
+## CWFG Functional C182 · FG-03/07/11 · M13/A17
+
+Редактор Codex Core. Core `1be695d8634f2449c4db915860065c867899975a` с локальными изменениями C173–C182. SourceReviewed. Межпроектные схемы и pins не менялись. Вход — `RamInductionAddress.cs`, существующие `RamPhaseTransfer` из одного preheader, header и canonical primary latch. [Сценарии Core QA](../../TEST_TODO.md#c182--fg-030711--m13a17--syntheticnotrun).
+
+`TryGetProgression` теперь может вывести signed scalar progression для дополнительного s32 header phi по константному preheader start и direct latch `Add`/`Subtract`. Phi inputs требуют одну проверенную пару одинакового non-null ordinal без конфликта входов других phi. Latch operand разрешается через ordered phase transfers и цепочки `Copy`/`UnaryPlus`. Финальный post-body update тоже проверяется на s32 overflow. Несколько latch входов, цепная recurrence и неподдержанные формы оставляют footprint unknown, сохраняя консервативные bank conflicts.
+
+Вход C# проверяется в `TrySecondaryInductionExtent` через первичный CFG proof, две записи локальной переменной и отсутствие escape. Поддержан один невложенный цикл с прямым ходом от header к единственному безусловному latch, ненулевым unchecked шагом и использованием до обновления. Для BIR `CheckTransactionAddresses` заново восстанавливает progression из header phi и проверенного latch update, в том числе через входы локальных аргументов блоков. Корреляция внутри итерации использует общий домен заголовка после проверки каждого phi; если маска уже доказывает адрес, сохраняется её консервативный диапазон. При неподдержанном исходном или BIR входе сохраняется отказ допуска адреса.
+
+Штатный downstream путь остаётся `Footprint` → `MayOverlapInPhase` / `MinimumPositiveDistance` → `RamWritebackSchedule.Create`. Для доказанного пересечения календарь использует существующие RAW/WAR/WAW edges и физические endpoints. QA должен отдельно сверить same-cycle placement, capture/forwarding и retirement. Изменений DTO или межпроектного формата нет. Build, restore, tests, runtime, qualification и pins не подтверждены. C182 QA — Synthetic/NotRun.
+
+## CWFG Functional C183 · FG-03 · C07
+
+Редактор Codex Core. Core `1be695d8634f2449c4db915860065c867899975a` с локальными C173–C183. SourceReviewed. Межпроектные схемы и pins не менялись. [Сценарии Core QA](../../TEST_TODO.md#c183--fg-03--c07--syntheticnotrun).
+
+`TransactionBoundaryProjector` сначала привязывает исходные отчёты памяти к точным CFG блокам, затем `NormalizeReturns` соединяет обычные раздельные возвраты общим синтетическим эпилогом. Результат и каждый persistent state slot получают входы по исходным блокам. Для каждого банка проверяются выходные версии всех возвратов. Одинаковая версия наследуется, разные версии соединяются memory phi. Ограничение 32 блока включает эпилог. Несогласованные selectors, state commits, memory exits и превышение лимита дают отказ проекции.
+
+`RoslynBoundedRamMaterializer` пересчитывает `EdgeCeiling` по размеру нормализованного тела для capture, отложенного FSM и прямого построения. Исходные эффекты остаются в исходных блоках. Core QA должен сверить видимость памяти и state retirement, а также replay после восстановления. Build, restore, tests, runtime и qualification — NotRun. QA — Synthetic/NotRun.
+
+Для C181–C183 на указанном HEAD и локальном diff команда `git -c core.safecrlf=false diff --check -- src docs` завершилась с кодом 0. Сверка исходников выполнена ведущим агентом и субагентами, проверки исполнения остаются NotRun.
+
+## CWFG Functional C184 · FG-03/04/07/11 · M13/A17
+
+Редактор Codex Core. Core `1be695d8634f2449c4db915860065c867899975a` с локальными C173–C184. SourceReviewed. Межпроектные схемы и pins прежние. [Сценарии Core QA](../../TEST_TODO.md#c184--fg-03040711--m13a17--syntheticnotrun).
+
+`TrySecondaryInductionExtent` проверяет один невложенный CFG цикл с несколькими безусловными latch. Для вторичного s32 локала требуется единственное начальное значение и одинаковый ненулевой unchecked шаг на каждом latch, без дополнительных записей и escape. Обращение должно предшествовать обновлению. Проверяется отсутствие переполнения последнего шага.
+
+`CheckTransactionAddresses` независимо восстанавливает прогрессию из точных входов header phi и ordered обновлений всех latch. Общий домен итераций связывает доказанные адреса при проверке конфликтов. Портовый планировщик и FSM используют диапазоны и `RequiredReadOrders`. Фиксированная writeback-проекция по-прежнему требует один latch. Проверка физической видимости и retirement передана Core QA. Build, restore, tests, runtime и qualification — NotRun.
+
+## CWFG Functional C185 · FG-04 · M08
+
+Редактор Codex Core. Core `1be695d8634f2449c4db915860065c867899975a` с локальными C173–C185. SourceReviewed. Межпроектные схемы и pins прежние. [Сценарии Core QA](../../TEST_TODO.md#c185--fg-04--m08--syntheticnotrun).
+
+`RoslynMemoryIndexDataflow` учитывает поддержанные составные обновления локалов исходных функций при доказательстве длины `Array.Copy`. Для встроенных unchecked Int32 операций применяются Add, Multiply, And, Or, Xor и Subtract с нулевым правым операндом. Сдвиги и беззнаковые деление и остаток на степень двойки сверяются с правилами lowering. Инкремент требует доказанной границы меньше 16. Декремент и неизвестное обновление снимают числовой факт. Битовый диапазон остаётся консервативным.
+
+Штатный вызов проверяет оба банка по доказанной общей границе. При неизвестном count или выходе за 16 действует существующий отказ. Проверки BIR, перекрывающегося копирования и retirement переданы Core QA. Build, restore, tests, runtime и qualification — NotRun.
+
+Передача результата мутации отличена от вычисления обычного выражения. Вложенное или postfix-обновление не применяется повторно к уже обновлённому локалу. При неизвестном эффекте снимаются битовый и числовой факты. QA включает вложенное деление и postfix-форму.
+
+## CWFG Functional C186 · FG-03/07 · C06
+
+Редактор Codex Core. Core `1be695d8634f2449c4db915860065c867899975a` с локальными C173–C186. SourceReviewed. Межпроектная схема и pins прежние. [Сценарии Core QA](../../TEST_TODO.md#c186--fg-0307--c06--syntheticnotrun).
+
+`TransactionFsmBir.SourceLimit` принимает ограниченный Add/Sub с константой над маской одного формального входа или расширенным byte/sbyte. Проверяется диапазон без переполнения signed Int32. Для Add поддержаны оба порядка операндов. `TransactionLoopBound.Derive` восстанавливает точный ordinal, тип и порядок из BIR. `RamControlBinding` независимо сверяет фактическую операцию HWIR и вычисленный максимум. `BoundInput` сохраняет ordinal единственного входа. Динамический убывающий цикл сохраняет прежний отказ.
+
+Штатный путь проходит исходный CFG, BIR и проверку физического контроллера. Изменений DTO нет. QA должна сверить границы, число проходов и отказ при несогласованных входах. Build, restore, tests, runtime и qualification — NotRun.
+Для C184–C186 на указанном HEAD с локальными изменениями команда `git -c core.safecrlf=false diff --check -- src docs` завершилась с кодом 0. Статус SourceReviewed, проверки исполнения остаются Synthetic/NotRun.
+
+## CWFG Functional C187 · FG-03/04/07/11 · M13/A17
+
+Редактор Codex Core. HEAD `1be695d8634f2449c4db915860065c867899975a` с локальными C173–C187. SourceReviewed. Изменений межпроектных DTO, схем и pins нет. [Core QA](../../TEST_TODO.md#c187--fg-03040711--m13a17--syntheticnotrun).
+
+Исходный CFG доказывает первичный и дополнительный signed Int32 счётчики одного заголовка. BIR независимо восстанавливает упорядоченные Add/Sub, умножение на литерал и Copy/UnaryPlus. Проверка крайних значений каждого узла исключает скрытое переполнение. `RamInductionAddress` передаёт прогрессии в анализ пересечений и минимального положительного расстояния. Staged поддерживает согласованные безусловные latch, fixed-II сохраняет один latch. Физические issue/capture и retirement определяют порядок видимости и forwarding.
+
+При разных циклах, переменном множителе и недоказанном промежуточном диапазоне составное доказательство отсутствует. QA проверяет RAW/WAR/WAW и противоположные шаги. Build, restore, tests, runtime и qualification — NotRun.
+
+## CWFG Functional C188 · FG-03/07 · C06
+
+Редактор Codex Core. HEAD `1be695d8634f2449c4db915860065c867899975a` с локальными C173–C188. SourceReviewed. Схема BoundInput и pins прежние. [Core QA](../../TEST_TODO.md#c188--fg-0307--c06--syntheticnotrun).
+
+Штатный путь исходного CFG, BIR и комбинаторного HWIR независимо проверяет цепочку до восьми Add/Sub/Mul с константой над одним маскированным или расширенным узким входом. Проверяются интервалы каждого узла и конечный предел, порядок операндов и ordinal. Динамическое убывание и неподдержанные физические формы сохраняют отказ. Build, restore, tests, runtime и qualification — NotRun.
+
+Для C187–C188 на указанном HEAD и локальном diff команда `git -c core.safecrlf=false diff --check -- src docs` завершилась с кодом 0. Исходники сверены ведущим агентом и субагентами, проверки исполнения остаются Synthetic/NotRun.
+
+## C189 · FG-03/04/07/11 · M13/A17
+
+Редактор Codex Core. HEAD `1be695d8634f2449c4db915860065c867899975a`, локальные C173–C190. SourceReviewed. Исходный CFG, BIR и календарь проверяют j_next=i+c, i−c, c−i или i, точный заголовок и j0=T(i0−stride). Проверяются порядок первичного обновления и signed Int32 границы последнего latch. Staged требует согласованности всех latch, fixed-II требует один latch. Физические issue/capture, forwarding и retirement определяют видимость. Отказы сохраняются для несовпадающего seed, post-update, overflow, alias и преобразования latch. [QA](../../TEST_TODO.md#c189--fg-03040711--m13a17--syntheticnotrun).
+
+## C190 · FG-03/07 · C06
+
+Редактор Codex Core. Тот же HEAD и локальные изменения. SourceReviewed. SourceLimit раскрывает ранее вычисленный уникальный standalone Int32 локал того же блока в цепочку C188. Мутация, ref escape, compound assignment, ветвление и другой блок сохраняют отказ. BIR/HWIR сохраняют независимые проверки формы и ordinal. [QA](../../TEST_TODO.md#c190--fg-0307--c06--syntheticnotrun).
+
+## C191 · Proposed / Blocked · multi-formal runtime bound
+
+Редактор Core Orchestration/Frontend. Core HEAD `1be695d8634f2449c4db915860065c867899975a`, локальные C173–C190. Studio HEAD `af339ae12977c6fcb56a3b25c65c63a3f19c9373`, Integration/Contracts чисты. HB HEAD `4668d3c5d703f5174e45fc088645304fa18f500d`, HardwareBridge чист, прямого loop reader нет.
+
+V1 `RamLoopBound.BoundInput int?` и `RamControlBinding` со схемой `circuitweave.ram-loop-bound/v1` представляют один ordinal. Studio `CSharpHlsRamLoopReader.Read` требует v1, `CSharpHlsRamStructuralReport.ReadLoopWitness` читает типизированный LoopWitness с UnmappedMemberHandling.Disallow. Предлагаемый v2 ещё не реализован. Нужен точный отсортированный набор различных bound input ordinals, независимая проверка диапазона BIR/HWIR по точным идентичностям и сохранение доменов digest request/snapshot/BIR/HWIR/RTL/allocation/lineage. Лимиты остаются 65536 логических шагов, 32–64 фазы и 1 MiB reader. Предлагаемый профиль содержит ограниченные выражения двух формальных входов.
+
+Core владеет RamLoopBound.cs, TransactionFsmBir.cs, TransactionLoopBound.cs, RamControlBinding.cs и применимой схемой exporter/structural report. Studio Integration владеет указанными reader и structural report. Прямые вызовы Read(witnessBytes,allocationBytes,lineageBytes,maximumEnabledEdges) и structural Read. Недостающий вход Studio — ReaderReady для v2 и решение по совместимости/capability structural result. До согласования writer и новые флаги не активируются, v1 и типизированный отказ сохранены. C191 отделён от target pins FG-06.
+
+Проверки C189–C190 — Synthetic/NotRun. Build, restore, tests, runtime и qualification — NotRun.
+
+## CWFG Functional C192 · FG-03/07 · C06
+
+Редактор Codex Core. HEAD `1be695d8634f2449c4db915860065c867899975a`, локальные C173–C190 и C192. SourceReviewed. [Core QA](../../TEST_TODO.md#c192--fg-0307--c06--syntheticnotrun).
+
+`TransactionFsmBir.SourceLimit`, `TransactionLoopBound.Derive` и `RamControlBinding.ValidatePhysical` проверяют Add/Sub двух выражений от одного формального входа. На каждом уровне проверяются границы Int32 и принадлежность обеих ветвей одному параметру. Схема v1 сохраняет единственный ordinal. Несовпадающие входы, переменное умножение и недоказанная форма дают штатный отказ. C191 ожидает решения Studio Integration по reader v2. Проверки исполнения Synthetic/NotRun.
+
+Для C189, C190 и C192 команда `git -c core.safecrlf=false diff --check -- src docs` завершилась с кодом 0. Сборка, restore, тесты, runtime и квалификация — NotRun.
+
+## CWFG Functional C193 · FG-03/04/07/11 · M13/A17
+
+Редактор Codex Core. HEAD `1be695d8634f2449c4db915860065c867899975a`, локальные C193 source/BIR/calendar. SourceReviewed; `Synthetic/NotRun`. Независимые исходный анализ, BIR и календарь расширяют связанное recurrence до цепочки из максимум 8 вторичных phi. Точный заголовок, seed, transfer identity, порядок latch и signed Int32 границы остаются обязательными; циклы, overflow, невалидный seed и неоднозначное latch завершаются отказом. Профильный пример: `i=0..3`, `j0=4; j_next=i+5`, `k0=3; k_next=j`, обновление `k` → `j` → `i`. Календарь учитывает зависимости старых значений, положительное расстояние адресного конфликта, физические issue/capture, forwarding, видимость записи и retirement. [Core QA](../../TEST_TODO.md#c193--fg-03040711--m13a17--syntheticnotrun). Build, restore, tests, runtime и qualification — NotRun.
+
+## CWFG Functional C194 · FG-03/07 · C06
+
+Редактор Codex Core. HEAD `1be695d8634f2449c4db915860065c867899975a`, локальные C194 source/BIR/HWIR. SourceReviewed; `Synthetic/NotRun`. Один formal input и вложенная внешняя `& literal` допускаются только после доказательства полного внутреннего выражения и всех signed Int32 промежуточных диапазонов; после этого результат ограничен `[0, mask]`. Direct masks остаются поддержаны; multiple formal inputs, unsupported operation, overflow и неподходящая физическая форма сохраняют типизированный отказ. Прямой вызов проходит через source `SourceLimit`, BIR `TransactionLoopBound.Derive` и `RamControlBinding.ValidatePhysical`; schema v1 и единственный BoundInput ordinal не меняются. [Core QA](../../TEST_TODO.md#c194--fg-0307--c06--syntheticnotrun). Build, restore, tests, runtime и qualification — NotRun.
+
+Для C193–C194 на указанном HEAD и локальном diff команда `git -c core.safecrlf=false diff --check -- src docs` завершилась с кодом 0. Независимая сверка исходников выполнена. Для C193 при отсутствии доказательства сохраняется консервативный конфликт либо отказ допуска адреса, если нет независимого доказательства маской.
+
+## CWFG Functional C195 · FG-03/04/07/11 · M13/A17
+
+Редактор Codex Core. Core HEAD `1be695d8634f2449c4db915860065c867899975a`; локальные изменения C173–C196 включают C195 source/BIR/calendar. SourceReviewed; `Synthetic/NotRun`. Межпроектный DTO и schema не менялись. Source analysis допускает отдельный trip-0 seed и affine tail, связанный с точным заголовком и latch через aligned source. `TransactionBlockOrder.TailFirst` хранит tail отдельно от `First`; calendar вычисляет точные address overlap и минимальную положительную distance. QA vectors: `j0=2, j=i, i=0..3` → `2,0,1,2`, self `d=3`; `j0=0` → `0,0,1,2`, `d=1`; one trip seed 3, latch 5, depth 4 → only cell 3. Cross vector `j=3,5,6,7`, `k=2,3,4,5` has `j[0]=k[1]=3`, `d=1`. In-bank exceptional seed is valid when source alignment is proven; out-of-bank seed, wrong latch order, overflow or a separate recurrence without alignment proof fall back conservatively. Staged requires proof for each latch; fixed-II remains single-latch. Direct path is source CFG analysis → BIR calendar → bank-conflict/dependence scheduling and retirement. Core QA inputs are recorded in [TEST_TODO C195](../../TEST_TODO.md#c195--fg-03040711--m13a17--syntheticnotrun). Build, restore, tests, runtime, qualification and physical pins remain NotRun/not required for this source-level proof.
+
+## CWFG Functional C196 · FG-03/07 · C06
+
+Редактор Codex Core. Тот же Core HEAD, локальные изменения включают C196 source/BIR/HWIR. SourceReviewed; `Synthetic/NotRun`. Contracts and schema unchanged. Signed Int32 `>>` preserves arithmetic semantics; a negative literal shift count is lowered as its exact signed constant, and physical validation uses `ashr32_mask5` with low five count bits. Expected bounds: `(input & 255) >> 33` → max 127; `((input & 7) >> -1) + 1` → max 1. Variable shift count, invalid signedness/type/width or opcode mismatch retains typed refusal. Direct path is `BehavioralScalarExpressionLowerer` → `TransactionLoopBound.Derive` → `RamControlBinding.ValidatePhysical`. Core QA vectors and refusals are in [TEST_TODO C196](../../TEST_TODO.md#c196--fg-0307--c06--syntheticnotrun). Build, restore, tests, runtime and qualification remain NotRun.
+
+Для C195–C196 команда `git -c core.safecrlf=false diff --check -- src docs` завершилась с кодом 0. Проверены исходники и документация.

@@ -255,16 +255,128 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
                         (masked || upper == sbyte.MaxValue),
                     _ => false
                 };
-                bool Masked(string first, string second)
+                bool Literal(string id, out int value)
                 {
-                    string a = Select(first, $"cw_pc_{boundPhase}"), b = Select(second, $"cw_pc_{boundPhase}");
-                    return PromotedArgument(a, true) && Constant(b, upper) ||
-                        PromotedArgument(b, true) && Constant(a, upper);
+                    value = 0;
+                    if (nodes.GetValueOrDefault(id) is not HwConstantNode
+                        { Type: { Width: 32, Signedness: HwSignedness.Signed } } literal ||
+                        literal.BitPattern.Length != 32 || literal.BitPattern.Any(c => c is not ('0' or '1')))
+                        return false;
+                    value = unchecked((int)Convert.ToUInt32(literal.BitPattern, 2));
+                    return true;
+                }
+                bool AffineBound()
+                {
+                    int remaining = 256;
+                    var affineRange = Range(bound, 0);
+                    return affineRange is { } result && result.Maximum == upper;
+
+                    (int Minimum, int Maximum)? Range(string id, int depth)
+                    {
+                        if (depth > 8 || --remaining < 0) return null;
+                        id = Select(id, $"cw_pc_{boundPhase}");
+                        if (nodes.GetValueOrDefault(id) is not HwOperationNode operation) return null;
+                        if (operation.ResultType is not { Width: 32, Signedness: HwSignedness.Signed } ||
+                            operation.Overflow != HwOverflowMode.Wrap || operation.Faults != HwFaultSemantics.None)
+                            return null;
+                        if (operation.Opcode == "bitcast" && operation.Operands is [var shiftedId] &&
+                            nodes.GetValueOrDefault(shiftedId) is HwOperationNode
+                            {
+                                Opcode: "ashr32_mask5", ResultType: { Width: 32, Signedness: HwSignedness.Unsigned },
+                                Overflow: HwOverflowMode.Wrap, Faults: HwFaultSemantics.None,
+                                Operands: [var lhsBitsId, var rhsBitsId]
+                            } shifted)
+                        {
+                            if (nodes.GetValueOrDefault(lhsBitsId) is not HwOperationNode
+                                {
+                                    Opcode: "bitcast", ResultType: { Width: 32, Signedness: HwSignedness.Unsigned },
+                                    Overflow: HwOverflowMode.Wrap, Faults: HwFaultSemantics.None,
+                                    Operands: [var signedValueId]
+                                } ||
+                                nodes.GetValueOrDefault(signedValueId) is not HwOperationNode
+                                {
+                                    ResultType: { Width: 32, Signedness: HwSignedness.Signed },
+                                    Overflow: HwOverflowMode.Wrap, Faults: HwFaultSemantics.None
+                                } ||
+                                nodes.GetValueOrDefault(rhsBitsId) is not HwOperationNode
+                                {
+                                    Opcode: "bitcast", ResultType: { Width: 32, Signedness: HwSignedness.Unsigned },
+                                    Overflow: HwOverflowMode.Wrap, Faults: HwFaultSemantics.None,
+                                    Operands: [var signedCountId]
+                                } ||
+                                nodes.GetValueOrDefault(signedCountId) is not HwConstantNode
+                                { Type: { Width: 32, Signedness: HwSignedness.Signed } } ||
+                                !Literal(signedCountId, out int shiftCount)) return null;
+                            if (shifted.ResultType != new HwBitVectorType(32, HwSignedness.Unsigned) ||
+                                Range(signedValueId, depth + 1) is not { } signedRange) return null;
+                            int amount = shiftCount & 31;
+                            return (signedRange.Minimum >> amount, signedRange.Maximum >> amount);
+                        }
+                        if (operation.Opcode == "and" && operation.Operands is [var firstMask, var secondMask])
+                        {
+                            string a = Select(firstMask, $"cw_pc_{boundPhase}"), b = Select(secondMask, $"cw_pc_{boundPhase}");
+                            if (!Literal(b, out int mask))
+                            {
+                                if (!Literal(a, out mask)) return null;
+                                (a, b) = (b, a);
+                            }
+                            if (mask < 0 || mask > RamLoopBound.IterationLimit) return null;
+                            if (!AffineFormal(a, true) && Range(a, depth + 1) is null) return null;
+                            return (0, mask);
+                        }
+                        if (operation.Opcode is "sext" or "bitcast")
+                        {
+                            if (!AffineFormal(id, false)) return null;
+                            return operation.Opcode == "sext" ? (sbyte.MinValue, sbyte.MaxValue) : (byte.MinValue, byte.MaxValue);
+                        }
+                        if (operation.Opcode is not ("add" or "sub" or "mul") ||
+                            operation.Operands is not [var first, var second]) return null;
+                        string left = Select(first, $"cw_pc_{boundPhase}"), right = Select(second, $"cw_pc_{boundPhase}");
+                        bool constantLeft = Literal(left, out int amount);
+                        if (!constantLeft && !Literal(right, out amount))
+                        {
+                            // Both leaves must resolve to the witness ordinal through AffineFormal.
+                            if (operation.Opcode == "mul" || Range(left, depth + 1) is not { } a ||
+                                Range(right, depth + 1) is not { } b) return null;
+                            long low = operation.Opcode == "add"
+                                ? (long)a.Minimum + b.Minimum : (long)a.Minimum - b.Maximum;
+                            long high = operation.Opcode == "add"
+                                ? (long)a.Maximum + b.Maximum : (long)a.Maximum - b.Minimum;
+                            return low >= int.MinValue && high <= int.MaxValue ? ((int)low, (int)high) : null;
+                        }
+                        var source = Range(constantLeft ? right : left, depth + 1);
+                        if (source is not { } operand) return null;
+                        long min = operand.Minimum, max = operand.Maximum;
+                        (long lower, long maximum) = operation.Opcode switch
+                        {
+                            "add" => (min + amount, max + amount),
+                            "sub" when constantLeft => (amount - max, amount - min),
+                            "sub" => (min - amount, max - amount),
+                            "mul" => (Math.Min(min * amount, max * amount), Math.Max(min * amount, max * amount)),
+                            _ => throw Invalid()
+                        };
+                        return lower >= int.MinValue && maximum <= int.MaxValue ? ((int)lower, (int)maximum) : null;
+                    }
+
+                    bool AffineFormal(string id, bool masked)
+                    {
+                        if (!PromotedArgument(id, true)) return false;
+                        if (nodes[id] is not HwOperationNode conversion) return masked;
+                        if (conversion.ResultType is not { Width: 32, Signedness: HwSignedness.Signed } ||
+                            conversion.Overflow != HwOverflowMode.Wrap || conversion.Faults != HwFaultSemantics.None)
+                            return false;
+                        if (conversion.Opcode == "sext") return true;
+                        return conversion.Opcode == "bitcast" && conversion.Operands is [var extended] &&
+                            nodes[extended] is HwOperationNode
+                            {
+                                Opcode: "zext", ResultType: { Width: 32, Signedness: HwSignedness.Unsigned },
+                                Overflow: HwOverflowMode.Wrap, Faults: HwFaultSemantics.None
+                            };
+                    }
                 }
                 bool matches = nodes[bound] switch
                 {
-                    HwOperationNode { Opcode: "and", Operands: [var value, var mask] } =>
-                        Masked(value, mask),
+                    HwOperationNode { Opcode: "and" or "add" or "sub" or "mul" or "bitcast" } => AffineBound(),
                     _ => PromotedArgument(bound, false)
                 };
                 if (!matches) throw Invalid();

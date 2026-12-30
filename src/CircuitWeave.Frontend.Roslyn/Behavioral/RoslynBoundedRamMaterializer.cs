@@ -271,6 +271,7 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                 BehavioralFunctionBoundary cyclicBoundary = Behavioral.TransactionBoundaryProjector.Build(
                     bir, method, owner.Compilation, cancellationToken, helpers, receivers, sources, exact.Method,
                     forwardedCall, continuationStart, copyBounds);
+                int maximumEdges = RamLoopBound.EdgeCeiling(bir.IterationBound, cyclicBoundary.Body.Blocks.Count);
                 string[] orderedInputPorts = method.Parameters
                     .Where(parameter => !admittedMemoryParameters.Contains(parameter) && !receivers.Locations.ContainsKey(parameter))
                     .OrderBy(parameter => parameter.Ordinal)
@@ -278,21 +279,21 @@ public sealed partial class BoundedRoslynHardwareFrontend : IHardwareRamAnalysis
                     .ToArray();
                 if (deferMaterialization)
                 {
-                    cyclicCapture = new(cyclicBoundary, orderedInputPorts, bir.MaximumEdges, cyclicOrigin);
+                    cyclicCapture = new(cyclicBoundary, orderedInputPorts, maximumEdges, cyclicOrigin);
                     projectedBoundary = cyclicBoundary;
                     return new(true, null, []);
                 }
                 if (deferFsm)
                 {
-                    cyclicCapture = new(cyclicBoundary, orderedInputPorts, bir.MaximumEdges, cyclicOrigin);
+                    cyclicCapture = new(cyclicBoundary, orderedInputPorts, maximumEdges, cyclicOrigin);
                     string birPin = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(
                         MemoryBoundaryCheckpointCodec.Encode(cyclicBoundary, cancellationToken)));
-                    fsmPlan = BindTransaction(cyclicBoundary, birPin, orderedInputPorts.ToArray(), bir.MaximumEdges,
+                    fsmPlan = BindTransaction(cyclicBoundary, birPin, orderedInputPorts.ToArray(), maximumEdges,
                         moduleName, semanticId, clockPort, readDataPort, toolchain, cyclicOrigin, cancellationToken);
                     return new(true, null, []);
                 }
                 HwDesign cyclicDesign = Behavioral.TransactionFsmMaterializer.Build(cyclicBoundary,
-                    orderedInputPorts, bir.MaximumEdges, moduleName, semanticId, clockPort, readDataPort,
+                    orderedInputPorts, maximumEdges, moduleName, semanticId, clockPort, readDataPort,
                     toolchain, cyclicOrigin, cancellationToken);
                 HwValidationResult cyclicValidation = new FailClosedHardwareIrValidator()
                     .Validate(cyclicDesign, cancellationToken);

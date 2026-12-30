@@ -127,10 +127,11 @@ public sealed partial class BoundedRoslynHardwareFrontend
     }
 
     private static bool TryInductionExtent(Compilation compilation, BasicBlock[] blocks, ILocalReferenceOperation address,
-        CancellationToken token, out (int Lower, int End) bounds, IOperation? update = null)
+        CancellationToken token, out (int Lower, int End) bounds, IOperation? update = null,
+        ILocalSymbol? primary = null)
     {
         bounds = default;
-        ILocalSymbol local = address.Local;
+        ILocalSymbol local = primary ?? address.Local;
         if (local.Type.SpecialType != SpecialType.System_Int32 || local.RefKind != RefKind.None)
             return false;
         static IEnumerable<IOperation> Walk(IOperation op)
@@ -242,8 +243,339 @@ public sealed partial class BoundedRoslynHardwareFrontend
         return true;
     }
 
+    private static bool TrySecondaryInductionExtent(Compilation compilation, BasicBlock[] blocks,
+        ILocalReferenceOperation address, CancellationToken token, out (int Lower, int End) bounds,
+        out long signedStride, out int firstAddress, out int tailFirstAddress, out int tailLastAddress,
+        out bool hasExceptionalSeed, HashSet<ILocalSymbol> chain, int depth)
+    {
+        bounds = default;
+        signedStride = 0;
+        firstAddress = tailFirstAddress = tailLastAddress = 0;
+        hasExceptionalSeed = false;
+        ILocalSymbol secondary = address.Local;
+        if (depth >= 8 || !chain.Add(secondary) || secondary.Type.SpecialType != SpecialType.System_Int32 ||
+            secondary.RefKind != RefKind.None)
+            return false;
+
+        static IEnumerable<IOperation> Walk(IOperation operation)
+        {
+            yield return operation;
+            foreach (IOperation child in operation.ChildOperations)
+                foreach (IOperation nested in Walk(child)) yield return nested;
+        }
+
+        bool IsSecondary(IOperation operation) => operation is ILocalReferenceOperation reference &&
+            SymbolEqualityComparer.Default.Equals(reference.Local, secondary);
+        foreach (BasicBlock block in blocks)
+        {
+            token.ThrowIfCancellationRequested();
+            IEnumerable<IOperation> operations = block.Operations.SelectMany(Walk)
+                .Concat(block.BranchValue is { } branch ? Walk(branch) : []);
+            if (operations.OfType<ILocalReferenceOperation>().Any(reference =>
+                IsSecondary(reference) && Behavioral.TransactionFsmBir.EscapesLocal(reference))) return false;
+        }
+
+        var backEdges = blocks.SelectMany(block => new[] { block.FallThroughSuccessor, block.ConditionalSuccessor })
+            .Where(edge => edge?.Destination is { } destination && destination.Ordinal <= edge.Source.Ordinal)
+            .ToArray();
+        if (backEdges.Length == 0 || backEdges[0]?.Destination is not { } header ||
+            backEdges.Any(edge => edge is null || edge.Destination != header ||
+                edge.Semantics != ControlFlowBranchSemantics.Regular || edge.Source == header ||
+                edge.Source.ConditionKind != ControlFlowConditionKind.None ||
+                edge.Source.FallThroughSuccessor?.Destination != header ||
+                edge.Source.ConditionalSuccessor?.Destination is not null)) return false;
+
+        token.ThrowIfCancellationRequested();
+        if (Behavioral.TransactionFsmBir.Comparison(header.BranchValue) is not
+            { Counter: ILocalReferenceOperation primary } ||
+            SymbolEqualityComparer.Default.Equals(primary.Local, secondary)) return false;
+        ControlFlowBranch[] back = header.Predecessors.Where(edge => edge.Source.Ordinal >= header.Ordinal).ToArray();
+        ControlFlowBranch[] pre = header.Predecessors.Where(edge => edge.Source.Ordinal < header.Ordinal).ToArray();
+        if (back.Length != backEdges.Length || pre is not [var predecessor] ||
+            !TryInductionExtent(compilation, blocks, address, token, out var primaryBounds,
+                primary: primary.Local)) return false;
+
+        ControlFlowBranch? continuing = header.ConditionKind == ControlFlowConditionKind.WhenTrue
+            ? header.ConditionalSuccessor : header.FallThroughSuccessor;
+        ControlFlowBranch? exiting = header.ConditionKind == ControlFlowConditionKind.WhenTrue
+            ? header.FallThroughSuccessor : header.ConditionalSuccessor;
+        if (continuing?.Destination is not { } body || exiting?.Destination is not { } exit ||
+            body == exit) return false;
+        // Walk only the continuing region, stopping at the header and the exit.
+        // The primary proof separately excludes paths to the use that bypass
+        // the continuing edge, including paths after a latch.
+        HashSet<BasicBlock> path = [header, exit, predecessor.Source];
+        HashSet<BasicBlock> loopBody = new();
+        Stack<BasicBlock> pending = new();
+        pending.Push(body);
+        while (pending.TryPop(out BasicBlock? current))
+        {
+            token.ThrowIfCancellationRequested();
+            if (path.Contains(current) || !loopBody.Add(current)) continue;
+            foreach (ControlFlowBranch? edge in new[] { current.FallThroughSuccessor, current.ConditionalSuccessor })
+                if (edge?.Destination is { Kind: BasicBlockKind.Block } destination)
+                    pending.Push(destination);
+        }
+        if (back.Any(edge => !loopBody.Contains(edge.Source))) return false;
+
+        var writes = blocks.SelectMany(block => block.Operations.SelectMany(Walk)
+            .Concat(block.BranchValue is { } branch ? Walk(branch) : [])
+            .Where(operation => operation is IAssignmentOperation assignment && IsSecondary(assignment.Target) ||
+                operation is IIncrementOrDecrementOperation increment && IsSecondary(increment.Target) ||
+                operation is IVariableDeclaratorOperation declaration &&
+                    SymbolEqualityComparer.Default.Equals(declaration.Symbol, secondary))
+            .Select(operation => (Block: block, Operation: operation))).ToArray();
+        if (writes.Length != 1 + back.Length) return false;
+        var initial = writes.Where(write => write.Block == predecessor.Source).ToArray();
+        if (initial is not [var init]) return false;
+        int? start = init.Operation switch
+        {
+            IVariableDeclaratorOperation { Initializer.Value: { ConstantValue: { HasValue: true, Value: int n } } } => n,
+            ISimpleAssignmentOperation { IsRef: false, Value.ConstantValue: { HasValue: true, Value: int n } } => n,
+            _ => null
+        };
+        bool SupportedUpdate(IOperation operation) => operation switch
+        {
+            ICompoundAssignmentOperation compound => Behavioral.TransactionBoundaryProjector.LocalUpdate(compound)
+                is Behavioral.BehavioralOpcode.Add or Behavioral.BehavioralOpcode.Subtract,
+            ISimpleAssignmentOperation { IsRef: false, Value: IBinaryOperation
+                { IsChecked: false, IsLifted: false, OperatorMethod: null,
+                  OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract } } => true,
+            _ => false
+        };
+        if (start is not int first) return false;
+        int stride = 0;
+        (ILocalSymbol Source, int Sign, long Offset)? transform = null;
+        bool self = false;
+        bool dependent = false;
+        static int? IntConstant(IOperation op) =>
+            op.Type?.SpecialType == SpecialType.System_Int32 &&
+            op.ConstantValue is { HasValue: true, Value: int value } ? value : null;
+        bool SameTransform((ILocalSymbol Source, int Sign, long Offset)? left,
+            (ILocalSymbol Source, int Sign, long Offset)? right) => left is { } a && right is { } b &&
+            SymbolEqualityComparer.Default.Equals(a.Source, b.Source) && a.Sign == b.Sign && a.Offset == b.Offset;
+        (ILocalSymbol Source, int Sign, long Offset)? DependentTransform(IOperation operation)
+        {
+            if (operation is not ISimpleAssignmentOperation { IsRef: false, Value: var value }) return null;
+            if (value is ILocalReferenceOperation direct && direct.Type?.SpecialType == SpecialType.System_Int32 &&
+                direct.Local.RefKind == RefKind.None) return (direct.Local, 1, 0);
+            if (value is not IBinaryOperation { IsChecked: false, IsLifted: false,
+                OperatorMethod: null, Type.SpecialType: SpecialType.System_Int32 } binary) return null;
+            if (binary.LeftOperand is ILocalReferenceOperation leftLocal &&
+                leftLocal.Type?.SpecialType == SpecialType.System_Int32 && leftLocal.Local.RefKind == RefKind.None &&
+                IntConstant(binary.RightOperand) is int right)
+                return binary.OperatorKind switch
+                {
+                    BinaryOperatorKind.Add => (leftLocal.Local, 1, right),
+                    BinaryOperatorKind.Subtract => (leftLocal.Local, 1, -(long)right),
+                    _ => null
+                };
+            if (IntConstant(binary.LeftOperand) is int left && binary.RightOperand is ILocalReferenceOperation rightLocal &&
+                rightLocal.Type?.SpecialType == SpecialType.System_Int32 && rightLocal.Local.RefKind == RefKind.None)
+                return binary.OperatorKind switch
+                {
+                    BinaryOperatorKind.Add => (rightLocal.Local, 1, left),
+                    BinaryOperatorKind.Subtract => (rightLocal.Local, -1, left),
+                    _ => null
+                };
+            return null;
+        }
+        foreach (ControlFlowBranch latch in back)
+        {
+            var updates = writes.Where(write => write.Block == latch.Source).ToArray();
+            if (updates is not [var update] || update.Operation.Parent is not IExpressionStatementOperation) return false;
+            int currentStride = Behavioral.TransactionFsmBir.SignedStride(update.Operation, secondary);
+            if (SupportedUpdate(update.Operation) && currentStride != 0)
+            {
+                if (dependent || self && currentStride != stride) return false;
+                self = true;
+                stride = currentStride;
+            }
+            else
+            {
+                var currentTransform = DependentTransform(update.Operation);
+                if (self || currentTransform is null || dependent && !SameTransform(transform, currentTransform)) return false;
+                // The old dependency value must be read before that dependency's
+                // update on every latch; source order is part of this proof.
+                var dependencyUpdates = latch.Source.Operations.SelectMany(Walk)
+                    .Concat(latch.Source.BranchValue is { } branch ? Walk(branch) : [])
+                    .Where(operation => Behavioral.TransactionFsmBir.StepTarget(operation) is { } target &&
+                        SymbolEqualityComparer.Default.Equals(target.Local, currentTransform.Value.Source))
+                    .ToArray();
+                if (dependencyUpdates is not [var dependencyUpdate] ||
+                    dependencyUpdate.Parent is not IExpressionStatementOperation) return false;
+                int secondaryIndex = Array.FindIndex(latch.Source.Operations.ToArray(),
+                    op => ReferenceEquals(op, update.Operation.Parent));
+                int dependencyIndex = Array.FindIndex(latch.Source.Operations.ToArray(),
+                    op => ReferenceEquals(op, dependencyUpdate.Parent));
+                if (secondaryIndex < 0 || dependencyIndex <= secondaryIndex) return false;
+                dependent = true;
+                transform = currentTransform;
+            }
+        }
+
+        BasicBlock? addressBlock = blocks.FirstOrDefault(block => block.Operations.SelectMany(Walk)
+            .Concat(block.BranchValue is { } branch ? Walk(branch) : []).Any(operation =>
+                operation.Syntax.SyntaxTree == address.Syntax.SyntaxTree && operation.Syntax.Span == address.Syntax.Span));
+        if (addressBlock is null || !loopBody.Contains(addressBlock)) return false;
+        foreach (var update in writes.Where(write => write.Block == addressBlock && write.Block != predecessor.Source))
+            if (!addressBlock.Operations.TakeWhile(operation => !ReferenceEquals(operation, update.Operation.Parent))
+                    .SelectMany(Walk).Any(operation => operation.Syntax.SyntaxTree == address.Syntax.SyntaxTree &&
+                        operation.Syntax.Span == address.Syntax.Span)) return false;
+
+        var primarySteps = blocks.SelectMany(block => block.Operations.SelectMany(Walk))
+            .Where(operation => Behavioral.TransactionFsmBir.SignedStride(operation, primary.Local) != 0).ToArray();
+        if (primarySteps.Length != back.Length) return false;
+        IOperation primaryStep = primarySteps[0];
+        int signedPrimaryStride = Behavioral.TransactionFsmBir.SignedStride(primaryStep, primary.Local);
+        long primaryStride = Math.Abs((long)signedPrimaryStride);
+        long trips = ((long)primaryBounds.End - 1 - primaryBounds.Lower) / primaryStride + 1;
+        if (dependent && transform is { } mapping)
+        {
+            long sourceStride = signedPrimaryStride;
+            (int Lower, int End) sourceBounds = primaryBounds;
+            if (!SymbolEqualityComparer.Default.Equals(mapping.Source, primary.Local))
+            {
+                ILocalReferenceOperation? sourceReference = writes.Where(write => write.Block != predecessor.Source)
+                    .SelectMany(write => Walk(write.Operation))
+                    .OfType<ILocalReferenceOperation>()
+                    .FirstOrDefault(reference => SymbolEqualityComparer.Default.Equals(reference.Local, mapping.Source));
+                if (sourceReference is null || !TrySecondaryInductionExtent(compilation, blocks, sourceReference,
+                    token, out sourceBounds, out sourceStride, out _, out _, out _, out bool sourceHasExceptionalSeed,
+                    chain, depth + 1) || sourceHasExceptionalSeed) return false;
+                if (sourceBounds.End <= sourceBounds.Lower || sourceStride == 0) return false;
+            }
+            long sourceFirst = sourceStride > 0 ? sourceBounds.Lower : (long)sourceBounds.End - 1;
+            long sourceLast = sourceFirst + (trips - 1) * sourceStride;
+            long initialMapped = first;
+            long finalMapped = mapping.Sign * sourceLast + mapping.Offset;
+            long tailFirstMapped = trips > 1 ? mapping.Sign * sourceFirst + mapping.Offset : initialMapped;
+            long tailLastMapped = trips > 1
+                ? mapping.Sign * (sourceFirst + (trips - 2) * sourceStride) + mapping.Offset
+                : initialMapped;
+            // Check the actual final RHS as well as all values used by the
+            // address. Monotonic affine expressions attain extrema at endpoints.
+            if (initialMapped < int.MinValue || initialMapped > int.MaxValue ||
+                finalMapped < int.MinValue || finalMapped > int.MaxValue ||
+                tailFirstMapped < int.MinValue || tailFirstMapped > int.MaxValue ||
+                tailLastMapped < int.MinValue || tailLastMapped > int.MaxValue ||
+                Math.Max(initialMapped, Math.Max(tailFirstMapped, tailLastMapped)) >= int.MaxValue) return false;
+            firstAddress = first;
+            tailFirstAddress = (int)tailFirstMapped;
+            tailLastAddress = (int)tailLastMapped;
+            hasExceptionalSeed = first != mapping.Sign * (sourceFirst - sourceStride) + mapping.Offset;
+            long low = Math.Min(initialMapped, Math.Min(tailFirstMapped, tailLastMapped));
+            long high = Math.Max(initialMapped, Math.Max(tailFirstMapped, tailLastMapped));
+            bounds = ((int)low, checked((int)high + 1));
+            signedStride = mapping.Sign * sourceStride;
+            return true;
+        }
+        long last = first + (trips - 1L) * stride;
+        long next = first + (long)trips * stride;
+        if (last < int.MinValue || last >= int.MaxValue || next < int.MinValue || next > int.MaxValue ||
+            first == int.MaxValue) return false;
+        bounds = (Math.Min(first, (int)last), checked(Math.Max(first, (int)last) + 1));
+        signedStride = stride;
+        firstAddress = first;
+        tailFirstAddress = trips > 1 ? checked(first + stride) : first;
+        tailLastAddress = trips > 1 ? checked((int)(first + (trips - 1L) * stride)) : first;
+        return true;
+    }
+
     // Keep the original SSA operand and its evaluation site. Only the range is translated.
     private static bool TryInductionAddress(Compilation compilation, BasicBlock[] blocks, IOperation address,
+        CancellationToken token, ulong extent, out ulong offset, out ulong length)
+    {
+        if (TrySingleInductionAddress(compilation, blocks, address, token, extent, out offset, out length))
+            return true;
+
+        offset = length = 0;
+        // Correlation is valid only for a single loop header. The individual
+        // extent proofs also establish initialization, updates and access order.
+        var headers = blocks.SelectMany(b => new[] { b.FallThroughSuccessor, b.ConditionalSuccessor })
+            .Where(e => e?.Destination is { } d && d.Ordinal <= e.Source.Ordinal)
+            .Select(e => e!.Destination).Distinct().ToArray();
+        if (headers is not [var header] || header is null ||
+            Behavioral.TransactionFsmBir.Comparison(header.BranchValue) is not { Counter: ILocalReferenceOperation primary })
+            return false;
+
+        int remaining = 32;
+        bool Evaluate(IOperation op, out long first, out long tailFirst, out long tailLast)
+        {
+            first = tailFirst = tailLast = 0;
+            token.ThrowIfCancellationRequested();
+            if (--remaining < 0 || op.Type?.SpecialType != SpecialType.System_Int32) return false;
+            if (op is IParenthesizedOperation parens)
+                return Evaluate(parens.Operand, out first, out tailFirst, out tailLast);
+            if (op is IUnaryOperation { OperatorKind: UnaryOperatorKind.Plus, OperatorMethod: null,
+                    IsLifted: false, IsChecked: false } identity)
+                return Evaluate(identity.Operand, out first, out tailFirst, out tailLast);
+            if (op.ConstantValue is { HasValue: true, Value: int constant })
+            {
+                first = tailFirst = tailLast = constant;
+                return true;
+            }
+            if (op is ILocalReferenceOperation local)
+            {
+                bool isPrimary = SymbolEqualityComparer.Default.Equals(local.Local, primary.Local);
+                (int Lower, int End) bounds;
+                long stride;
+                if (isPrimary)
+                {
+                    if (!TryInductionExtent(compilation, blocks, local, token, out bounds)) return false;
+                    stride = Behavioral.TransactionFsmBir.SignedStride(
+                        blocks.SelectMany(b => b.Operations).SelectMany(Flatten)
+                            .First(o => Behavioral.TransactionFsmBir.SignedStride(o, local.Local) != 0), local.Local);
+                    first = stride > 0 ? bounds.Lower : bounds.End - 1L;
+                    long trips = ((long)bounds.End - 1 - bounds.Lower) / Math.Abs(stride) + 1;
+                    tailFirst = trips > 1 ? first + stride : first;
+                    tailLast = trips > 1 ? first + (trips - 1) * stride : first;
+                }
+                else if (!TrySecondaryInductionExtent(compilation, blocks, local, token, out bounds, out stride,
+                    out int secondaryFirst, out int secondaryTailFirst, out int secondaryTailLast,
+                    out _, new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default), 0)) return false;
+                else
+                {
+                    first = secondaryFirst;
+                    tailFirst = secondaryTailFirst;
+                    tailLast = secondaryTailLast;
+                }
+                return true;
+            }
+            if (op is not IBinaryOperation { OperatorMethod: null, IsLifted: false, IsChecked: false,
+                OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply } binary)
+                return false;
+            if (binary.OperatorKind == BinaryOperatorKind.Multiply &&
+                !binary.LeftOperand.ConstantValue.HasValue && !binary.RightOperand.ConstantValue.HasValue) return false;
+            if (!Evaluate(binary.LeftOperand, out long lf, out long ltf, out long ltl) ||
+                !Evaluate(binary.RightOperand, out long rf, out long rtf, out long rtl)) return false;
+            // Preserve the exceptional first use independently from the affine tail.
+            first = binary.OperatorKind switch { BinaryOperatorKind.Add => lf + rf,
+                BinaryOperatorKind.Subtract => lf - rf, _ => lf * rf };
+            tailFirst = binary.OperatorKind switch { BinaryOperatorKind.Add => ltf + rtf,
+                BinaryOperatorKind.Subtract => ltf - rtf, _ => ltf * rtf };
+            tailLast = binary.OperatorKind switch { BinaryOperatorKind.Add => ltl + rtl,
+                BinaryOperatorKind.Subtract => ltl - rtl, _ => ltl * rtl };
+            return first >= int.MinValue && first <= int.MaxValue &&
+                tailFirst >= int.MinValue && tailFirst <= int.MaxValue &&
+                tailLast >= int.MinValue && tailLast <= int.MaxValue;
+        }
+        static IEnumerable<IOperation> Flatten(IOperation op)
+        {
+            yield return op;
+            foreach (IOperation child in op.ChildOperations)
+                foreach (IOperation nested in Flatten(child)) yield return nested;
+        }
+        if (!Evaluate(address, out long start, out long tailStart, out long tailFinish)) return false;
+        long lower = Math.Min(start, Math.Min(tailStart, tailFinish));
+        long upper = Math.Max(start, Math.Max(tailStart, tailFinish));
+        if (lower < 0 || (ulong)upper >= extent) return false;
+        offset = (ulong)lower;
+        length = (ulong)(upper - lower + 1);
+        return true;
+    }
+
+    private static bool TrySingleInductionAddress(Compilation compilation, BasicBlock[] blocks, IOperation address,
         CancellationToken token, ulong extent, out ulong offset, out ulong length)
     {
         offset = length = 0;
@@ -289,8 +621,11 @@ public sealed partial class BoundedRoslynHardwareFrontend
             }
             else return false;
         }
-        if (counter is not ILocalReferenceOperation local ||
-            !TryInductionExtent(compilation, blocks, local, token, out var bounds)) return false;
+        if (counter is not ILocalReferenceOperation local) return false;
+        bool primary = TryInductionExtent(compilation, blocks, local, token, out var bounds);
+        if (!primary && (!TrySecondaryInductionExtent(compilation, blocks, local, token, out bounds,
+                out _, out _, out _, out _, out bool exceptionalSeed,
+                new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default), 0) || exceptionalSeed)) return false;
         long first = bounds.Lower, last = bounds.End - 1L;
         while (count != 0)
         {
@@ -416,7 +751,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 return Refuse("The explicit memory CFG exceeds its block budget.");
             if (explicitEntry) blocks.Add(new("entry", [], [ids[first]], []));
             Dictionary<IOperation, uint> localMasks = LocalIndexMasks(sourceBlocks, first, successors,
-                cancellationToken, compilation, out var localUpperBounds);
+                cancellationToken, compilation, helpers, out var localUpperBounds);
             int budget = 8192;
             foreach (BasicBlock block in sourceBlocks)
             {

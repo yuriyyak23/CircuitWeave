@@ -95,6 +95,86 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
         return true;
     }
 
+    private static (int Minimum, int Maximum)? AffineFormalRange(IOperation value,
+        Func<ILocalReferenceOperation, IOperation?> resolveLocal)
+    {
+        static IOperation Ungroup(IOperation operation)
+        {
+            while (operation is IParenthesizedOperation group) operation = group.Operand;
+            return operation;
+        }
+
+        IParameterSymbol? formal = null;
+        int remaining = 256;
+        (int Minimum, int Maximum)? Range(IOperation operation, int depth)
+        {
+            operation = Ungroup(operation);
+            if (depth > 8 || --remaining < 0) return null;
+            if (operation is ILocalReferenceOperation local)
+                return resolveLocal(local) is { } definition ? Range(definition, depth + 1) : null;
+            if (operation is IBinaryOperation { OperatorKind: BinaryOperatorKind.RightShift,
+                    OperatorMethod: null, IsChecked: false, IsLifted: false,
+                    Type.SpecialType: SpecialType.System_Int32 } shift)
+            {
+                IOperation count = Ungroup(shift.RightOperand);
+                if (count.ConstantValue is not { HasValue: true, Value: int shiftCount } ||
+                    Range(shift.LeftOperand, depth + 1) is not { } shifted) return null;
+                int amount = shiftCount & 31;
+                return (shifted.Minimum >> amount, shifted.Maximum >> amount);
+            }
+            if (operation is IBinaryOperation { OperatorKind: BinaryOperatorKind.And,
+                    OperatorMethod: null, IsLifted: false, Type.SpecialType: SpecialType.System_Int32 } masked &&
+                !TryMaskedBound(masked, out _))
+            {
+                IOperation operand = Ungroup(masked.LeftOperand), literalMask = Ungroup(masked.RightOperand);
+                if (operand.ConstantValue.HasValue) (operand, literalMask) = (literalMask, operand);
+                if (literalMask.ConstantValue is not { HasValue: true, Value: int bits } ||
+                    bits < 0 || bits > RamLoopBound.IterationLimit || Range(operand, depth + 1) is null)
+                    return null;
+                return (0, bits);
+            }
+            if (operation is not IBinaryOperation { OperatorMethod: null, IsChecked: false, IsLifted: false,
+                    Type.SpecialType: SpecialType.System_Int32,
+                    OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply } binary)
+            {
+                if (TryMaskedBound(operation, out int mask) && mask > RamLoopBound.IterationLimit) return null;
+                if (FormalRange(operation) is not { } primitive ||
+                    operation.DescendantsAndSelf().OfType<IParameterReferenceOperation>().SingleOrDefault() is not { } leaf ||
+                    formal is not null && !SymbolEqualityComparer.Default.Equals(formal, leaf.Parameter)) return null;
+                formal = leaf.Parameter;
+                return primitive;
+            }
+            IOperation left = Ungroup(binary.LeftOperand), right = Ungroup(binary.RightOperand);
+            bool constantLeft = left.ConstantValue is { HasValue: true, Value: int };
+            IOperation literal = constantLeft ? left : right;
+            if (literal.ConstantValue is not { HasValue: true, Value: int amount })
+            {
+                if (binary.OperatorKind == BinaryOperatorKind.Multiply ||
+                    Range(left, depth + 1) is not { } a || Range(right, depth + 1) is not { } b) return null;
+                long low = binary.OperatorKind == BinaryOperatorKind.Add
+                    ? (long)a.Minimum + b.Minimum : (long)a.Minimum - b.Maximum;
+                long high = binary.OperatorKind == BinaryOperatorKind.Add
+                    ? (long)a.Maximum + b.Maximum : (long)a.Maximum - b.Minimum;
+                return low >= int.MinValue && high <= int.MaxValue ? ((int)low, (int)high) : null;
+            }
+            var range = Range(constantLeft ? right : left, depth + 1);
+            if (range is not { } operand) return null;
+            long lo = operand.Minimum, hi = operand.Maximum;
+            (long lower, long upper) = binary.OperatorKind switch
+            {
+                BinaryOperatorKind.Add => (lo + amount, hi + amount),
+                BinaryOperatorKind.Subtract when constantLeft => (amount - hi, amount - lo),
+                BinaryOperatorKind.Subtract => (lo - amount, hi - amount),
+                BinaryOperatorKind.Multiply => (Math.Min(lo * amount, hi * amount), Math.Max(lo * amount, hi * amount)),
+                _ => throw new InvalidOperationException()
+            };
+            return lower >= int.MinValue && upper <= int.MaxValue ? ((int)lower, (int)upper) : null;
+        }
+
+        var result = Range(value, 0);
+        return result is { Maximum: >= 0 and <= RamLoopBound.IterationLimit } ? result : null;
+    }
+
     internal static (int Minimum, int Maximum)? FormalRange(IOperation value)
     {
         if (TryMaskedBound(value, out int mask)) return (0, mask);
@@ -188,10 +268,48 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
             }
             limit = definition.Value;
         }
+        // Nested affine operands may refer to a local only when its sole
+        // definition is an earlier standalone operation in the same block.
+        // The independent BIR proof resolves operands within that owner block.
+        IOperation? ResolveNestedLocal(ILocalReferenceOperation reference)
+        {
+            ILocalSymbol local = reference.Local;
+            if (local.RefKind != RefKind.None || local.Type.SpecialType != SpecialType.System_Int32 ||
+                branchWrites.Contains(local)) return null;
+            (BasicBlock Block, int Index, ISimpleAssignmentOperation Assignment)? definition = null;
+            (BasicBlock Block, int Index)? use = null;
+            foreach (BasicBlock block in blocks)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                for (int index = 0; index <= block.Operations.Length; index++)
+                {
+                    IOperation? root = index == block.Operations.Length ? block.BranchValue : block.Operations[index];
+                    if (root is null) continue;
+                    foreach (IOperation op in root.DescendantsAndSelf())
+                    {
+                        if (ReferenceEquals(op, reference)) use = (block, index);
+                        if (op is ILocalReferenceOperation r && SymbolEqualityComparer.Default.Equals(r.Local, local) && EscapesLocal(r))
+                            return null;
+                        if (op is IAssignmentOperation assignmentTarget && assignmentTarget.Target.DescendantsAndSelf()
+                            .OfType<ILocalReferenceOperation>().Any(r => SymbolEqualityComparer.Default.Equals(r.Local, local)) &&
+                            StepTarget(op) is null) return null;
+                        if (StepTarget(op) is not { } target || !SymbolEqualityComparer.Default.Equals(target.Local, local)) continue;
+                        if (definition is not null || op is not ISimpleAssignmentOperation { IsRef: false } assignment ||
+                            !(ReferenceEquals(root, op) || root is IExpressionStatementOperation statement &&
+                                ReferenceEquals(statement.Operation, op)) || index == block.Operations.Length) return null;
+                        definition = (block, index, assignment);
+                    }
+                }
+            }
+            return definition is { } d && use is { } u && d.Block == u.Block && d.Index < u.Index
+                ? d.Assignment.Value : null;
+        }
+
         int upper = limit switch
         {
             { ConstantValue: { HasValue: true, Value: int n } } when n is >= 0 and <= RamLoopBound.IterationLimit => n,
             _ when FormalRange(limit) is { Maximum: <= RamLoopBound.IterationLimit } range => range.Maximum,
+            _ when AffineFormalRange(limit, ResolveNestedLocal) is { Maximum: <= RamLoopBound.IterationLimit } range => range.Maximum,
             _ => -1
         };
         return upper;

@@ -189,27 +189,119 @@ internal static class TransactionLoopBound
                 input = signedOrdinal;
                 iterations = sbyte.MaxValue;
             }
-            else if (bound is { Opcode: BehavioralOpcode.BitwiseAnd, Operands: [var first, var second] })
+            else if (bound.Opcode is BehavioralOpcode.Add or BehavioralOpcode.Subtract or
+                     BehavioralOpcode.Multiply or BehavioralOpcode.BitwiseAnd or BehavioralOpcode.ShiftRight)
             {
-                BehavioralInstruction masked = Definition(owner, first);
-                BehavioralInstruction literal = Definition(owner, second);
-                if (masked.Opcode == BehavioralOpcode.Constant) (masked, literal) = (literal, masked);
-                if (masked.Type != induction.Type) throw Invalid();
-                if (masked is { Opcode: BehavioralOpcode.Convert, Operands: [var operand] })
+                int remaining = 256;
+                var (sourceOrdinal, _, sourceMaximum) = Range(bound, 0);
+                if (sourceMaximum < 0 || sourceMaximum > RamLoopBound.IterationLimit) throw Invalid();
+                input = sourceOrdinal;
+                iterations = sourceMaximum;
+
+                (int, int, int) Range(BehavioralInstruction instruction, int depth)
                 {
-                    BehavioralInstruction narrow = Definition(owner, operand);
-                    if (narrow.Type.Width != 8 || masked.ConversionKind != (narrow.Type.IsSigned
-                            ? BehavioralConversionKind.SignExtend : BehavioralConversionKind.ZeroExtend))
+                    if (depth > 8 || --remaining < 0 || instruction.Type != induction.Type || instruction.EffectOrder is not int order)
                         throw Invalid();
-                    masked = narrow;
+                    if (instruction.Opcode == BehavioralOpcode.ShiftRight)
+                    {
+                        if (instruction.Operands is not [var value, var count]) throw Invalid();
+                        BehavioralInstruction source = Definition(owner, value), shiftCount = Definition(owner, count);
+                        if (source.Type != induction.Type || shiftCount.Type != induction.Type ||
+                            source.EffectOrder is not int sourceOrder || shiftCount.EffectOrder is not int countOrder ||
+                            sourceOrder >= order || countOrder >= order ||
+                            shiftCount is not { Opcode: BehavioralOpcode.Constant, ConstantBits: { } countBits } ||
+                            countBits < 0 || countBits > uint.MaxValue) throw Invalid();
+                        int amount = (int)((uint)countBits & 31);
+                        var (ordinal, minimum, maximum) = Range(source, depth + 1);
+                        return (ordinal, minimum >> amount, maximum >> amount);
+                    }
+                    if (instruction.Opcode is not (BehavioralOpcode.Add or BehavioralOpcode.Subtract or BehavioralOpcode.Multiply))
+                        return FormalOperand(instruction, depth, order);
+                    if (instruction.Operands is not [var a, var b]) throw Invalid();
+                    BehavioralInstruction left = Definition(owner, a), right = Definition(owner, b);
+                    if (left.Type != induction.Type || right.Type != induction.Type ||
+                        left.EffectOrder is not int lo || right.EffectOrder is not int ro || lo >= order || ro >= order)
+                        throw Invalid();
+                    bool constantLeft = left.Opcode == BehavioralOpcode.Constant;
+                    if (!constantLeft && right.Opcode != BehavioralOpcode.Constant)
+                    {
+                        if (instruction.Opcode == BehavioralOpcode.Multiply) throw Invalid();
+                        var (leftOrdinal, leftMin, leftMax) = Range(left, depth + 1);
+                        var (rightOrdinal, rightMin, rightMax) = Range(right, depth + 1);
+                        if (leftOrdinal != rightOrdinal) throw Invalid();
+                        long low = instruction.Opcode == BehavioralOpcode.Add
+                            ? (long)leftMin + rightMin : (long)leftMin - rightMax;
+                        long high = instruction.Opcode == BehavioralOpcode.Add
+                            ? (long)leftMax + rightMax : (long)leftMax - rightMin;
+                        if (low < int.MinValue || high > int.MaxValue) throw Invalid();
+                        return (leftOrdinal, (int)low, (int)high);
+                    }
+                    BehavioralInstruction literal = constantLeft ? left : right;
+                    if (literal is not { Opcode: BehavioralOpcode.Constant, ConstantBits: { } literalBits } ||
+                        literalBits < 0 || literalBits > uint.MaxValue) throw Invalid();
+                    int amount = unchecked((int)(uint)literalBits);
+                    (int innerOrdinal, int innerMin, int innerMax) = Range(constantLeft ? right : left, depth + 1);
+                    long min = innerMin, max = innerMax;
+                    (long lower, long upper) = instruction.Opcode switch
+                    {
+                        BehavioralOpcode.Add => (min + amount, max + amount),
+                        BehavioralOpcode.Subtract when constantLeft => (amount - max, amount - min),
+                        BehavioralOpcode.Subtract => (min - amount, max - amount),
+                        BehavioralOpcode.Multiply => (Math.Min(min * amount, max * amount), Math.Max(min * amount, max * amount)),
+                        _ => throw Invalid()
+                    };
+                    if (lower < int.MinValue || upper > int.MaxValue) throw Invalid();
+                    return (innerOrdinal, (int)lower, (int)upper);
                 }
-                if (masked is not { Opcode: BehavioralOpcode.Argument, ArgumentOrdinal: int parameter } ||
-                    (uint)parameter >= (uint)boundary.Parameters.Count ||
-                    boundary.Parameters[parameter].Ordinal != parameter || boundary.Parameters[parameter].Type != masked.Type ||
-                    literal is not { Opcode: BehavioralOpcode.Constant, ConstantBits: { } mask } ||
-                    literal.Type != induction.Type || mask < 0 || mask > RamLoopBound.IterationLimit) throw Invalid();
-                input = parameter;
-                iterations = (int)mask;
+
+                (int, int, int) FormalOperand(BehavioralInstruction operand, int depth, int operandOrder)
+                {
+                    if (operand is { Opcode: BehavioralOpcode.BitwiseAnd, Operands: [var a, var b] })
+                    {
+                        BehavioralInstruction formal = Definition(owner, a);
+                        BehavioralInstruction mask = Definition(owner, b);
+                        if (formal.Opcode == BehavioralOpcode.Constant) (formal, mask) = (mask, formal);
+                        if (mask is not { Opcode: BehavioralOpcode.Constant, ConstantBits: { } maskBits } ||
+                            mask.Type != induction.Type || maskBits < 0 || maskBits > RamLoopBound.IterationLimit ||
+                            mask.EffectOrder is not int maskOrder || maskOrder >= operandOrder ||
+                            formal.EffectOrder is not int sourceOrder || sourceOrder >= operandOrder)
+                            throw Invalid();
+                        if (formal.Opcode is BehavioralOpcode.Add or BehavioralOpcode.Subtract or
+                            BehavioralOpcode.Multiply or BehavioralOpcode.BitwiseAnd or BehavioralOpcode.ShiftRight)
+                        {
+                            var (maskedOrdinal, _, _) = Range(formal, depth + 1);
+                            return (maskedOrdinal, 0, (int)maskBits);
+                        }
+                        formal = PromotedFormal(formal, allowInt: true, operandOrder);
+                        return (formal.ArgumentOrdinal!.Value, 0, (int)maskBits);
+                    }
+                    BehavioralInstruction narrowArgument = PromotedFormal(operand, allowInt: false, null);
+                    return (narrowArgument.ArgumentOrdinal!.Value,
+                        narrowArgument.Type.IsSigned ? sbyte.MinValue : byte.MinValue,
+                        narrowArgument.Type.IsSigned ? sbyte.MaxValue : byte.MaxValue);
+                }
+
+                BehavioralInstruction PromotedFormal(BehavioralInstruction operand, bool allowInt, int? beforeOrder)
+                {
+                    if (operand.Type != induction.Type || operand.EffectOrder is not int formalOrder ||
+                        beforeOrder is int limit && formalOrder >= limit) throw Invalid();
+                    BehavioralInstruction formalArgument = operand;
+                    if (operand is { Opcode: BehavioralOpcode.Convert, Operands: [var conversionSource] })
+                    {
+                        formalArgument = Definition(owner, conversionSource);
+                        if (formalArgument.EffectOrder is not int argumentOrder || argumentOrder >= formalOrder ||
+                            formalArgument.Type.Width != 8 || operand.ConversionKind != (formalArgument.Type.IsSigned
+                                ? BehavioralConversionKind.SignExtend : BehavioralConversionKind.ZeroExtend))
+                            throw Invalid();
+                    }
+                    else if (!allowInt) throw Invalid();
+                    if (formalArgument is not { Opcode: BehavioralOpcode.Argument, ArgumentOrdinal: int formalOrdinal } ||
+                        (uint)formalOrdinal >= (uint)boundary.Parameters.Count ||
+                        boundary.Parameters[formalOrdinal].Ordinal != formalOrdinal || boundary.Parameters[formalOrdinal].Type != formalArgument.Type ||
+                        formalArgument.Type.Width is not (8 or 32) || formalArgument.Type.Width == 32 && !formalArgument.Type.IsSigned)
+                        throw Invalid();
+                    return formalArgument;
+                }
             }
             else throw Invalid();
             if (descending && (owner != header || bound.Opcode != BehavioralOpcode.Constant)) throw Invalid();
