@@ -797,13 +797,302 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
         bool ForwardJoin(string block) => predecessors[block].Count is > 0 and <= 8 &&
             predecessors[block].All(parent => blockOrder[parent] < blockOrder[block]);
 
+        Dictionary<string, (TransactionSelector Test, string Yes, string No)> diamonds = new(StringComparer.Ordinal);
+        Dictionary<string, (TransactionSelector Test, bool Inverted)> pathSelectors = new(StringComparer.Ordinal);
+
+        bool BooleanArm(string parent, string value, BehavioralScalarType type, out ulong bit)
+        {
+            bit = 0;
+            return definitions.TryGetValue(value, out var source) && source.Block == parent &&
+                source.Instruction.Type == type && source.Instruction.EffectOrder.HasValue &&
+                constants.TryGetValue(value, out bit) && bit <= 1;
+        }
+
+        // A comparison and its selected address must agree on the original
+        // parameter, type and translation from parameter rank to word rank.
+        (int Id, BehavioralScalarType Type, ulong Offset)? NumericOperand(string scope, string id, int limit,
+            BehavioralScalarType expected, ref int visits)
+        {
+            var stored = expected;
+            ulong offset = 0;
+
+            while (true)
+            {
+                if (--visits < 0) return null;
+                if (arguments.TryGetValue(id, out var phi))
+                {
+                    if (scope == function.Body.EntryBlock || phi.BlockId != scope || phi.Type != stored ||
+                        !ForwardJoin(scope) || !predecessors[scope].SetEquals(phi.IncomingByPredecessor.Keys))
+                        return null;
+                    (int Id, BehavioralScalarType Type, ulong Offset)? common = null;
+                    foreach (var (parent, incoming) in phi.IncomingByPredecessor)
+                    {
+                        if (NumericOperand(parent, incoming, int.MaxValue, stored, ref visits) is not { } arm ||
+                            (common.HasValue && common.Value != arm)) return null;
+                        common = arm;
+                    }
+                    if (common is not { } agreed) return null;
+                    return (agreed.Id, agreed.Type, offset + agreed.Offset);
+                }
+                if (!definitions.TryGetValue(id, out var link) || link.Block != scope ||
+                    link.Instruction.Type != stored || link.Instruction.EffectOrder is not int order || order >= limit)
+                    return null;
+                if (link.Instruction is { Opcode: BehavioralOpcode.Argument, ArgumentOrdinal: int index,
+                        Operands.Count: 0 } && (uint)index < (uint)function.Parameters.Count &&
+                    function.Parameters[index].Ordinal == index && function.Parameters[index].Type == stored)
+                {
+                    return (index, stored, offset);
+                }
+                var node = link.Instruction;
+                if (node.Opcode is BehavioralOpcode.Add or BehavioralOpcode.Subtract &&
+                    node.Operands is [var first, var second])
+                {
+                    if (node.Opcode == BehavioralOpcode.Add && constants.ContainsKey(first))
+                        (first, second) = (second, first);
+                    if (!constants.TryGetValue(second, out ulong bits) || bits > Mask(stored.Width) ||
+                        !definitions.TryGetValue(second, out var literal) || literal.Block != scope ||
+                        literal.Instruction.Type != stored || literal.Instruction.EffectOrder is not int defined ||
+                        defined >= order || NumericOperand(scope, first, order, stored, ref visits) is not { } input) return null;
+                    Int128 delta = stored.IsSigned ? (Int128)Signed(bits, stored.Width) : (Int128)bits;
+                    Int128 start = (Int128)input.Offset + (node.Opcode == BehavioralOpcode.Add ? delta : -delta);
+                    // A later operation cannot justify an earlier wrap.
+                    if (start < 0 || start + Mask(input.Type.Width) > Mask(stored.Width)) return null;
+                    return (input.Id, input.Type, offset + (ulong)start);
+                }
+                if (link.Instruction.Operands is not [var source]) return null;
+                if (link.Instruction.Opcode == BehavioralOpcode.Convert)
+                {
+                    if (!types.TryGetValue(source, out var narrow) || narrow.IsBoolean ||
+                        narrow.Width < 1 || narrow.Width >= stored.Width) return null;
+                    // Value-preserving integer promotion translates the
+                    // rank interval without splitting it at the sign bit.
+                    if (narrow.IsSigned)
+                    {
+                        if (!stored.IsSigned || link.Instruction.ConversionKind != BehavioralConversionKind.SignExtend)
+                            return null;
+                        offset += (1UL << (stored.Width - 1)) - (1UL << (narrow.Width - 1));
+                    }
+                    else
+                    {
+                        if (link.Instruction.ConversionKind != BehavioralConversionKind.ZeroExtend) return null;
+                        if (stored.IsSigned) offset += 1UL << (stored.Width - 1);
+                    }
+                    stored = narrow;
+                }
+                else if (link.Instruction.Opcode is not (BehavioralOpcode.Copy or BehavioralOpcode.UnaryPlus))
+                    return null;
+                id = source;
+                limit = order;
+            }
+        }
+
         // Stop at the first unproved link. A Boolean copy or inversion is
         // transparent only when its input is already available in this frame.
+        Dictionary<(string Block, string Id, int Before), (TransactionSelector Test, bool Inverted)> predicates = new();
         (TransactionSelector Test, bool Inverted) SelectorRoot(string block, string test, int before)
+        {
+            var key = (block, test, before);
+            if (predicates.TryGetValue(key, out var saved)) return saved;
+            int selectorBudget = 32;
+            var direct = ResolveSelector(block, test, before, ref selectorBudget);
+            if (direct.Test.Stable) return direct;
+            List<TransactionAtom> inputs = new(3);
+            int visits = 32;
+            var result = Evaluate(test, before) is int table
+                ? TransactionTruth.Normalize(inputs, table) : direct;
+            if (predicates.Count < 4096) predicates.Add(key, result);
+            return result;
+
+            int? CompareInput(BehavioralInstruction comparison, int at, string lhs, string rhs,
+                BehavioralScalarType type)
+            {
+                bool Available(string value) =>
+                    definitions.TryGetValue(value, out var definition)
+                        ? definition.Block == block && definition.Instruction.EffectOrder is int order && order < at
+                        : arguments.TryGetValue(value, out var argument) && argument.BlockId == block;
+                if (type.Width is < 1 or > 64 || !types.TryGetValue(rhs, out var other) || other != type ||
+                    !Available(lhs) || !Available(rhs)) return null;
+
+                int? Bind(TransactionAtom atom, bool inverted)
+                {
+                    if (!inputs.Contains(atom))
+                    {
+                        if (inputs.Count == 3) return null;
+                        inputs.Add(atom);
+                    }
+                    return TransactionAtom.Column(inputs.IndexOf(atom)) ^ (inverted ? 255 : 0);
+                }
+
+                bool reverse = constants.TryGetValue(lhs, out ulong raw);
+                if (!reverse && !constants.TryGetValue(rhs, out raw))
+                {
+                    if (NumericOperand(block, lhs, at, type, ref visits) is not { } x ||
+                        NumericOperand(block, rhs, at, type, ref visits) is not { } y) return null;
+                    bool equality = comparison.Opcode is BehavioralOpcode.Equal or BehavioralOpcode.NotEqual;
+                    bool negated = comparison.Opcode is BehavioralOpcode.NotEqual or
+                        BehavioralOpcode.LessThanOrEqual or BehavioralOpcode.GreaterThanOrEqual;
+                    bool swap = equality ? x.Id > y.Id :
+                        comparison.Opcode is BehavioralOpcode.GreaterThan or BehavioralOpcode.LessThanOrEqual;
+                    if (!equality && comparison.Opcode is not (BehavioralOpcode.LessThan or BehavioralOpcode.GreaterThan
+                        or BehavioralOpcode.LessThanOrEqual or BehavioralOpcode.GreaterThanOrEqual)) return null;
+                    if (swap) (x, y) = (y, x);
+                    if (x.Id == y.Id)
+                    {
+                        bool same = equality ? x.Offset == y.Offset : x.Offset < y.Offset;
+                        return (same ^ negated) ? 255 : 0;
+                    }
+                    return Bind(new TransactionAtom(x.Id, x.Type.Width, x.Type.IsSigned, equality,
+                        Right: y.Id, RightWidth: y.Type.Width, RightSigned: y.Type.IsSigned,
+                        Difference: (Int128)y.Offset - x.Offset), negated);
+                }
+                ulong max = Mask(type.Width);
+                string variable = reverse ? rhs : lhs;
+                int variableLimit = at;
+                Int128 scale = 1;
+                if (type.Width == 32 && definitions.TryGetValue(variable, out var product) &&
+                    product.Instruction is { Opcode: BehavioralOpcode.Multiply, Operands: [var m, var n],
+                        EffectOrder: int productOrder })
+                {
+                    if (constants.ContainsKey(m)) (m, n) = (n, m);
+                    if (!constants.TryGetValue(n, out ulong multiplier) || multiplier > max ||
+                        !definitions.TryGetValue(n, out var factor) || factor.Block != block ||
+                        factor.Instruction.Type != type || factor.Instruction.EffectOrder is not int position ||
+                        position >= productOrder) return null;
+                    scale = type.IsSigned ? (Int128)Signed(multiplier, 32) : (Int128)multiplier;
+                    variable = m;
+                    variableLimit = productOrder;
+                }
+                if (raw > max || NumericOperand(block, variable, variableLimit, type, ref visits) is not { } parameter)
+                    return null;
+                var stored = parameter.Type;
+                ulong offset = parameter.Offset;
+                Int128 bias = type.IsSigned ? (Int128)1 << (type.Width - 1) : 0;
+                Int128 start = ((Int128)offset - bias) * scale + bias;
+                Int128 end = start + (Int128)Mask(stored.Width) * scale;
+                if (start < 0 || start > max || end < 0 || end > max) return null;
+                // Flipping the sign bit maps the entire signed domain to
+                // unsigned rank order, including Int64.MinValue.
+                ulong rank = type.IsSigned ? raw ^ (1UL << (type.Width - 1)) : raw;
+                var op = comparison.Opcode;
+                bool equal = op is BehavioralOpcode.Equal or BehavioralOpcode.NotEqual;
+                bool invert = op == BehavioralOpcode.NotEqual;
+                if (!equal)
+                {
+                    if (op is not (BehavioralOpcode.LessThan or BehavioralOpcode.LessThanOrEqual or
+                        BehavioralOpcode.GreaterThan or BehavioralOpcode.GreaterThanOrEqual)) return null;
+                    bool greater = (op is BehavioralOpcode.GreaterThan or BehavioralOpcode.GreaterThanOrEqual) ^ reverse;
+                    bool inclusive = op is BehavioralOpcode.LessThanOrEqual or BehavioralOpcode.GreaterThanOrEqual;
+                    invert = greater;
+                    if (greater != inclusive)
+                    {
+                        if (rank == max) return invert ? 0 : 255;
+                        rank++;
+                    }
+                    if (rank == 0) return invert ? 255 : 0;
+                }
+                // Invert the monotone map in rank space. Equality needs
+                // exact divisibility, whereas a strict bound rounds up.
+                if (scale == 0)
+                {
+                    bool match = equal ? start == rank : start < rank;
+                    return (match ^ invert) ? 255 : 0;
+                }
+                bool decreasing = scale < 0;
+                Int128 stride = decreasing ? -scale : scale;
+                Int128 distance = (Int128)rank - (decreasing ? end : start);
+                Int128 last = Mask(stored.Width);
+                if (distance < 0 || distance > last * stride || (equal && distance % stride != 0))
+                {
+                    bool match = !equal && distance > last * stride;
+                    return (match ^ invert) ? 255 : 0;
+                }
+                Int128 cut = (distance + stride - 1) / stride;
+                if (!equal && cut == 0) return invert ? 255 : 0;
+                if (decreasing)
+                {
+                    cut = equal ? last - cut : last - cut + 1;
+                    if (!equal) invert = !invert;
+                }
+                return Bind(new(parameter.Id, stored.Width, stored.IsSigned, equal, (ulong)cut), invert);
+            }
+
+            int? Evaluate(string id, int limit)
+            {
+                token.ThrowIfCancellationRequested();
+                if (--visits < 0 || !types.TryGetValue(id, out var type) || !type.IsBoolean) return null;
+                if (!definitions.TryGetValue(id, out var link) || link.Instruction.Opcode == BehavioralOpcode.Argument)
+                {
+                    int remaining = 32;
+                    var leaf = ResolveSelector(block, id, limit, ref remaining);
+                    if (leaf.Test.Models(inputs) is not int value) return null;
+                    return leaf.Inverted ? value ^ 255 : value;
+                }
+                var op = link.Instruction;
+                if (link.Block != block || op.EffectOrder is not int at || at >= limit) return null;
+                if (op.Opcode == BehavioralOpcode.Constant && op.Operands.Count == 0 &&
+                    constants.TryGetValue(id, out ulong literal) && literal <= 1) return literal == 0 ? 0 : 255;
+                if (op.Operands is [var lhs, var rhs] && types.TryGetValue(lhs, out var numeric) && !numeric.IsBoolean)
+                    return CompareInput(op, at, lhs, rhs, numeric);
+                if (op.Operands.Count is < 1 or > 3 ||
+                    op.Operands.Any(x => !types.TryGetValue(x, out var operandType) || operandType != type) ||
+                    Evaluate(op.Operands[0], at) is not int first) return null;
+                if (op.Operands.Count == 1)
+                    return op.Opcode switch
+                    {
+                        BehavioralOpcode.Copy => first,
+                        BehavioralOpcode.LogicalNot => first ^ 255,
+                        _ => null
+                    };
+                if (Evaluate(op.Operands[1], at) is not int second) return null;
+                if (op.Operands.Count == 3)
+                    return op.Opcode == BehavioralOpcode.Select && Evaluate(op.Operands[2], at) is int third
+                        ? (first & second) | (~first & third) : null;
+                return op.Opcode switch
+                {
+                    BehavioralOpcode.BitwiseAnd => first & second,
+                    BehavioralOpcode.BitwiseOr => first | second,
+                    BehavioralOpcode.BitwiseXor or BehavioralOpcode.NotEqual => first ^ second,
+                    BehavioralOpcode.Equal => first ^ second ^ 255,
+                    _ => null
+                };
+            }
+        }
+
+        (TransactionSelector Test, bool Inverted) ResolveSelector(string block, string test, int before, ref int budget)
         {
             bool inverted = false;
             for (int depth = 0; depth < 8; depth++)
             {
+                token.ThrowIfCancellationRequested();
+                if (--budget < 0) break;
+                if (arguments.TryGetValue(test, out var phi) && phi.BlockId == block && phi.Type.IsBoolean &&
+                    ForwardJoin(block) && predecessors[block].SetEquals(phi.IncomingByPredecessor.Keys))
+                {
+                    if (pathSelectors.TryGetValue(test, out var pathSelector))
+                        return (pathSelector.Test, inverted ^ pathSelector.Inverted);
+                    // A materialized branch result can encode the selector
+                    // itself or its complement. Yes/No already include the
+                    // polarity of the original conditional terminator.
+                    if (diamonds.TryGetValue(block, out var split) &&
+                        BooleanArm(split.Yes, phi.IncomingByPredecessor[split.Yes], phi.Type, out ulong yesBit) &&
+                        BooleanArm(split.No, phi.IncomingByPredecessor[split.No], phi.Type, out ulong noBit) &&
+                        yesBit != noBit)
+                        return (split.Test, inverted ^ (yesBit == 0));
+                    // Across blocks use only latched inputs or proven
+                    // functions of them. Every path must agree on polarity.
+                    (TransactionSelector Test, bool Inverted)? common = null;
+                    foreach (var (parent, value) in phi.IncomingByPredecessor)
+                    {
+                        if (!types.TryGetValue(value, out var incomingType) || incomingType != phi.Type)
+                            return (new(test, null), inverted);
+                        var inputRoot = ResolveSelector(parent, value, int.MaxValue, ref budget);
+                        if (!inputRoot.Test.Stable || (common.HasValue && common.Value != inputRoot))
+                            return (new(test, null), inverted);
+                        common = inputRoot;
+                    }
+                    if (common is { } agreed) return (agreed.Test, inverted ^ agreed.Inverted);
+                    break;
+                }
                 if (!definitions.TryGetValue(test, out var link) || link.Block != block ||
                     link.Instruction is not { Type.IsBoolean: true, EffectOrder: int order } || order >= before)
                     break;
@@ -845,25 +1134,213 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
 
         // A latched input is stable for the transaction. Reconstruct the
         // polarity of a complete forward diamond from its actual CFG edges.
-        Dictionary<string, (TransactionSelector Test, string Yes, string No)> diamonds = new(StringComparer.Ordinal);
+        // Stop at the first merge. Only a strictly forward, single-entry
+        // chain of unconditional jumps can preserve the split's polarity.
+        (string Join, string Parent)? TraceArm(string parent, string target)
+        {
+            for (int length = 0; length <= 16; length++)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!ForwardJoin(target) || !predecessors[target].Contains(parent)) return null;
+                if (predecessors[target].Count == 2) return (target, parent);
+                if (predecessors[target].Count != 1 ||
+                    function.Body.Blocks[blockOrder[target]] is not
+                        { TerminatorKind: BehavioralTerminatorKind.Branch, TrueTarget: { } next, FalseTarget: null })
+                    return null;
+                parent = target;
+                target = next;
+            }
+            return null;
+        }
+
         foreach (var split in function.Body.Blocks)
         {
             token.ThrowIfCancellationRequested();
             if (split is not { TerminatorKind: BehavioralTerminatorKind.ConditionalBranch,
                     Condition: { } condition, TrueTarget: { } yes, FalseTarget: { } no } || yes == no ||
-                predecessors[yes].Count != 1 || predecessors[no].Count != 1 ||
-                !ForwardJoin(yes) || !ForwardJoin(no)) continue;
-            var yesArm = function.Body.Blocks[blockOrder[yes]];
-            var noArm = function.Body.Blocks[blockOrder[no]];
-            if (yesArm is not { TerminatorKind: BehavioralTerminatorKind.Branch, TrueTarget: { } join, FalseTarget: null } ||
-                noArm.TerminatorKind != BehavioralTerminatorKind.Branch || noArm.TrueTarget != join ||
-                noArm.FalseTarget is not null || !ForwardJoin(join) || predecessors[join].Count != 2) continue;
+                TraceArm(split.Id, yes) is not { } onTrue || TraceArm(split.Id, no) is not { } onFalse ||
+                onTrue.Join != onFalse.Join || onTrue.Parent == onFalse.Parent) continue;
             var selector = SelectorRoot(split.Id, condition, int.MaxValue);
-            if (selector.Test.Parameter.HasValue)
-                diamonds.Add(join, (selector.Test, selector.Inverted ? no : yes, selector.Inverted ? yes : no));
+            if (selector.Test.Stable)
+                diamonds.Add(onTrue.Join, (selector.Test,
+                    selector.Inverted ? onFalse.Parent : onTrue.Parent,
+                    selector.Inverted ? onTrue.Parent : onFalse.Parent));
+        }
+
+        // The first pass did not have the forward path summaries yet.
+        predicates.Clear();
+        // A latched input can constrain several nested branches. Retain
+        // only facts shared by every path entering a block. Back edges and
+        // incomplete joins restart the analysis with no inherited facts.
+        Dictionary<(string Parent, string Child), TransactionGuard[]> edgeFacts = new();
+        Dictionary<string, TransactionGuard[]> entryFacts = new(StringComparer.Ordinal);
+        Dictionary<string, TransactionSelector[]> joinTests = new(StringComparer.Ordinal);
+        var booleanJoins = arguments.Values.Where(arg => arg.Type.IsBoolean)
+            .ToLookup(arg => arg.BlockId, StringComparer.Ordinal);
+        foreach (var block in function.Body.Blocks)
+        {
+            token.ThrowIfCancellationRequested();
+            TransactionGuard[] inherited = [];
+            if (block.Id != function.Body.EntryBlock && ForwardJoin(block.Id))
+            {
+                var paths = predecessors[block.Id].Order(StringComparer.Ordinal)
+                    .Select(parent => edgeFacts.GetValueOrDefault((parent, block.Id)) ?? Array.Empty<TransactionGuard>())
+                    .ToArray();
+                inherited = paths.Aggregate((left, right) => left.Intersect(right).ToArray());
+                // Reconstruct a Boolean phi from independently proved input
+                // formulas. Edge facts are necessary, not sufficient: two
+                // possible parents must agree wherever their domains overlap.
+                foreach (var phi in booleanJoins[block.Id])
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (!predecessors[block.Id].SetEquals(phi.IncomingByPredecessor.Keys)) continue;
+                    List<TransactionAtom> inputs = new(3);
+                    int coveredRows = 0, trueRows = 0;
+                    bool complete = true;
+                    foreach (var (parent, value) in phi.IncomingByPredecessor.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+                    {
+                        if (!types.TryGetValue(value, out var type) || type != phi.Type)
+                        {
+                            complete = false;
+                            break;
+                        }
+                        var source = SelectorRoot(parent, value, int.MaxValue);
+                        if (source.Test.Models(inputs) is not int values)
+                        {
+                            complete = false;
+                            break;
+                        }
+                        if (source.Inverted) values ^= 255;
+                        int possible = 255;
+                        if (edgeFacts.TryGetValue((parent, block.Id), out var conditions))
+                            foreach (var guard in conditions)
+                                if (guard.Test.Models(inputs) is int models)
+                                    possible &= guard.Required ? models : models ^ 255;
+                        if (((trueRows ^ values) & coveredRows & possible & TransactionAtom.Feasible(inputs)) != 0)
+                        {
+                            complete = false;
+                            break;
+                        }
+                        coveredRows |= possible;
+                        trueRows |= values & possible;
+                    }
+                    if (complete && (TransactionAtom.Feasible(inputs) & ~coveredRows) == 0)
+                        pathSelectors.Add(phi.Id, TransactionTruth.Normalize(inputs, trueRows));
+                }
+                if (paths.Length > 1)
+                {
+                    // A condition shared by all arms cannot distinguish them.
+                    // Prefer tests whose opposite polarities both occur.
+                    var varying = paths.SelectMany(path => path).Distinct().Except(inherited).ToHashSet();
+                    joinTests.Add(block.Id, varying
+                        .OrderByDescending(fact => varying.Contains(new(fact.Test, !fact.Required)))
+                        .ThenBy(fact => fact.Test.Parameter)
+                        .ThenBy(fact => fact.Test.Formula?.A)
+                        .ThenBy(fact => fact.Test.Formula?.B)
+                        .ThenBy(fact => fact.Test.Formula?.C)
+                        .ThenBy(fact => fact.Test.Formula?.Bits)
+                        .Select(fact => fact.Test).Distinct().Take(3).ToArray());
+
+                    // A join can materialize one stable selector as constants.
+                    // Require the same relation on every edge, in both states.
+                    foreach (var phi in booleanJoins[block.Id])
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (pathSelectors.ContainsKey(phi.Id) ||
+                            !predecessors[block.Id].SetEquals(phi.IncomingByPredecessor.Keys)) continue;
+                        foreach (var candidate in joinTests[block.Id])
+                        {
+                            bool? polarity = null;
+                            int covered = 0, states = 0;
+                            foreach (var (parent, value) in phi.IncomingByPredecessor)
+                            {
+                                if (!BooleanArm(parent, value, phi.Type, out ulong bit) ||
+                                    !edgeFacts.TryGetValue((parent, block.Id), out var facts)) break;
+                                int index = Array.FindIndex(facts, fact => fact.Test == candidate);
+                                if (index < 0) break;
+                                bool inverted = facts[index].Required != (bit != 0);
+                                if (polarity.HasValue && polarity.Value != inverted) break;
+                                polarity = inverted;
+                                states |= 1 << (int)bit;
+                                covered++;
+                            }
+                            if (covered != paths.Length || states != 3 || polarity is not bool flip) continue;
+                            pathSelectors.Add(phi.Id, (candidate, flip));
+                            break;
+                        }
+                    }
+                }
+            }
+            if (inherited.Length != 0) entryFacts.Add(block.Id, inherited);
+            if (block is { TerminatorKind: BehavioralTerminatorKind.ConditionalBranch,
+                    Condition: { } condition, TrueTarget: { } yes, FalseTarget: { } no } && yes != no)
+            {
+                var predicate = SelectorRoot(block.Id, condition, int.MaxValue);
+                TransactionGuard[] Arm(bool taken)
+                {
+                    if (!predicate.Test.Stable) return inherited;
+                    // Drop older facts at the limit, never assume a value
+                    // for a selector whose path information was discarded.
+                    return inherited.Where(fact => fact.Test != predicate.Test).TakeLast(7)
+                        .Append(new TransactionGuard(predicate.Test, taken ^ predicate.Inverted)).ToArray();
+                }
+                edgeFacts[(block.Id, yes)] = Arm(true);
+                edgeFacts[(block.Id, no)] = Arm(false);
+            }
+            else if (block is { TerminatorKind: BehavioralTerminatorKind.Branch, TrueTarget: { } target })
+                edgeFacts[(block.Id, target)] = inherited;
+        }
+
+        static int BindRow(ImmutableArray<TransactionSelector> tests, int assignment, List<TransactionAtom> inputs)
+        {
+            int row = 255;
+            for (int i = 0; i < tests.Length; i++)
+                if (tests[i].Models(inputs) is int models)
+                    row &= (assignment & (1 << i)) != 0 ? models : models ^ 255;
+            return row;
+        }
+
+        static bool? ImpliedChoice(TransactionSelector predicate, ImmutableArray<TransactionSelector> tests, int assignment)
+        {
+            int bit = tests.IndexOf(predicate);
+            if (bit >= 0) return (assignment & (1 << bit)) != 0;
+            if (!predicate.Stable) return null;
+            // Reserve the predicate first: dropping an unrelated constraint
+            // only enlarges the row and cannot force a spurious result.
+            List<TransactionAtom> inputs = new(3);
+            if (predicate.Models(inputs) is not int values) return null;
+            int row = BindRow(tests, assignment, inputs) & TransactionAtom.Feasible(inputs);
+            if (row == 0) return null;
+            if ((row & values) == 0) return false;
+            return (row & values) == row ? true : null;
+        }
+
+        bool AllowsEdge(string parent, string child, ImmutableArray<TransactionSelector> tests, int assignment)
+        {
+            if (!edgeFacts.TryGetValue((parent, child), out var facts)) return true;
+            List<TransactionAtom>? inputs = null;
+            int row = 255, possible = 255;
+            foreach (var fact in facts)
+            {
+                int position = tests.IndexOf(fact.Test);
+                if (position >= 0 && ((assignment & (1 << position)) != 0) != fact.Required) return false;
+                if (position >= 0 || !fact.Test.Formula.HasValue) continue;
+                if (inputs is null)
+                {
+                    inputs = new(3);
+                    row = BindRow(tests, assignment, inputs);
+                }
+                possible &= TransactionGuard.Active(fact, inputs);
+            }
+            // A contradictory table row is unreachable, not evidence that
+            // one particular incoming edge is impossible. Keep its union.
+            if (inputs is null) return true;
+            row &= TransactionAtom.Feasible(inputs);
+            return row == 0 || (possible & row) != 0;
         }
 
         void FindSelectors(string block, string id, int before, ref int remaining, List<TransactionSelector> tests,
+            List<TransactionSelector> pathTests,
             bool inputsOnly = false)
         {
             if (tests.Count == 3 || --remaining < 0) return;
@@ -871,8 +1348,11 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             {
                 if (diamonds.TryGetValue(block, out var diamond) && !tests.Contains(diamond.Test))
                     tests.Add(diamond.Test);
+                if (joinTests.TryGetValue(block, out var candidates))
+                    foreach (var candidate in candidates)
+                        if (pathTests.Count < 3 && !pathTests.Contains(candidate)) pathTests.Add(candidate);
                 foreach (var (parent, incoming) in phi.IncomingByPredecessor.OrderBy(pair => pair.Key, StringComparer.Ordinal))
-                    FindSelectors(parent, incoming, int.MaxValue, ref remaining, tests, inputsOnly: true);
+                    FindSelectors(parent, incoming, int.MaxValue, ref remaining, tests, pathTests, inputsOnly: true);
                 return;
             }
             if (!definitions.TryGetValue(id, out var definition) || definition.Block != block ||
@@ -881,13 +1361,79 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             if (instruction.Opcode == BehavioralOpcode.Select && instruction.Operands is [var test, var yes, var no])
             {
                 var rootTest = SelectorRoot(block, test, order).Test;
-                if ((!inputsOnly || rootTest.Parameter.HasValue) && !tests.Contains(rootTest)) tests.Add(rootTest);
-                FindSelectors(block, yes, order, ref remaining, tests, inputsOnly);
-                FindSelectors(block, no, order, ref remaining, tests, inputsOnly);
+                if ((!inputsOnly || rootTest.Stable) && !tests.Contains(rootTest)) tests.Add(rootTest);
+                FindSelectors(block, yes, order, ref remaining, tests, pathTests, inputsOnly);
+                FindSelectors(block, no, order, ref remaining, tests, pathTests, inputsOnly);
             }
             else if (instruction.Operands.Count is 1 or 2)
                 foreach (string input in instruction.Operands)
-                    FindSelectors(block, input, order, ref remaining, tests, inputsOnly);
+                    FindSelectors(block, input, order, ref remaining, tests, pathTests, inputsOnly);
+        }
+
+        // Independent of the existing convolution budget: an unsuccessful
+        // joint projection must not exhaust the older address proof.
+        int remainingAssignments = 0;
+        ulong ProjectExpression(string block, string id, int before, BehavioralScalarType type,
+            List<TransactionAtom> atoms, int rows, int elementCount)
+        {
+            if (atoms.Count == 0 || remainingAssignments <= 0) return 0;
+            List<(int Id, int Width, bool Signed)> sources = new(2);
+            int visits = 32;
+            Func<Int128, Int128, Int128?>? Build(string value, int limit)
+            {
+                if (--visits < 0 || !types.TryGetValue(value, out var actual) || actual != type) return null;
+                if (definitions.TryGetValue(value, out var link))
+                {
+                    if (link.Block != block || link.Instruction.EffectOrder is not int at || at >= limit)
+                        return null;
+                    var node = link.Instruction;
+                    if (constants.TryGetValue(value, out ulong bits) && bits <= uint.MaxValue)
+                    {
+                        Int128 literal = type.IsSigned ? (Int128)Signed(bits, 32) : (Int128)bits;
+                        return (_, _) => literal;
+                    }
+                    if (node.Opcode is BehavioralOpcode.Copy or BehavioralOpcode.UnaryPlus &&
+                        node.Operands is [var input]) return Build(input, at);
+                    if (node.Opcode is BehavioralOpcode.Add or BehavioralOpcode.Subtract or BehavioralOpcode.Multiply &&
+                        node.Operands is [var lhs, var rhs])
+                    {
+                        if (Build(lhs, at) is not { } left || Build(rhs, at) is not { } right) return null;
+                        return (x, y) =>
+                        {
+                            if (left(x, y) is not Int128 a || right(x, y) is not Int128 b) return null;
+                            Int128 result = node.Opcode switch
+                            {
+                                BehavioralOpcode.Add => a + b,
+                                BehavioralOpcode.Subtract => a - b,
+                                _ => a * b
+                            };
+                            // No intermediate wrap, even if a later
+                            // operation would bring it back into the bank.
+                            if (type.IsSigned ? result < int.MinValue || result > int.MaxValue :
+                                result < 0 || result > uint.MaxValue) return null;
+                            return result;
+                        };
+                    }
+                }
+                if (NumericOperand(block, value, limit, type, ref visits) is not { } leaf) return null;
+                var key = (leaf.Id, leaf.Type.Width, leaf.Type.IsSigned);
+                if (!sources.Contains(key))
+                {
+                    if (sources.Count == 2) return null;
+                    sources.Add(key);
+                }
+                bool first = sources[0] == key;
+                Int128 adjustment = (Int128)leaf.Offset - (type.IsSigned ? (Int128)1 << 31 : 0);
+                return (x, y) => (first ? x : y) + adjustment;
+            }
+
+            if (Build(id, before) is not { } evaluate || sources.Count == 0) return 0;
+            var expression = new TransactionCellExpression(evaluate, remainingAssignments, token);
+            var rootInput = sources[0];
+            ulong cells = TransactionAtom.ProjectCells(atoms, rows, rootInput.Id, rootInput.Width,
+                rootInput.Signed, 0, false, elementCount, sources.Count == 2 ? sources[1] : null, expression);
+            remainingAssignments = expression.Remaining;
+            return cells;
         }
 
         bool TryBoundedSelection(string block, string? incomingBlock, int elementCount, string id, int before, int depth,
@@ -914,6 +1460,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                     foreach (var (parent, value) in phi.IncomingByPredecessor)
                     {
                         if (incomingBlock is not null && parent != incomingBlock) continue;
+                        if (binding is { } row && !AllowsEdge(parent, block, row.Tests, row.Assignment)) continue;
                         token.ThrowIfCancellationRequested();
                         if (!TryBoundedSelection(parent, null, elementCount, value, int.MaxValue, depth + 1,
                             ref remaining, ref pairs, active, out ulong arm, out bool nested, shiftCount, binding)) return false;
@@ -929,6 +1476,86 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                     BehavioralInstruction instruction = definition.Instruction;
                     if (definition.Block != block || instruction.EffectOrder is not int order || order >= before ||
                         instruction.Type is not { Width: 32, IsBoolean: false }) return false;
+                    // Bound the actual address expression under the current
+                    // Select/phi row. Never use an effect enable to justify
+                    // the physical bank range, even for a disabled read.
+                    if (!shiftCount && (binding.HasValue || entryFacts.ContainsKey(block)) &&
+                        instruction.Opcode is BehavioralOpcode.Argument or BehavioralOpcode.Convert or
+                            BehavioralOpcode.Add or BehavioralOpcode.Subtract or BehavioralOpcode.Multiply)
+                    {
+                        int projectionBudget = 32;
+                        string inputId = id;
+                        int inputLimit = before;
+                        bool reverse = false;
+                        Int128 adjustment = 0;
+                        (int Id, int Width, bool Signed)? subtract = null;
+                        // The final translation may be safe only inside the
+                        // selected arm. Require its mathematical result to fit
+                        // the bank; never reduce an overflowing result modulo 32 bits.
+                        if (instruction.Opcode is BehavioralOpcode.Add or BehavioralOpcode.Subtract &&
+                            instruction.Operands is [var a, var b])
+                        {
+                            bool literalFirst = constants.ContainsKey(a);
+                            string literalId = literalFirst ? a : b;
+                            if (constants.TryGetValue(literalId, out ulong raw) && raw <= uint.MaxValue &&
+                                definitions.TryGetValue(literalId, out var literal) && literal.Block == block &&
+                                literal.Instruction.Type == instruction.Type &&
+                                literal.Instruction.EffectOrder is int defined && defined < order)
+                            {
+                                inputId = literalFirst ? b : a;
+                                inputLimit = order;
+                                adjustment = instruction.Type.IsSigned ? (Int128)Signed(raw, 32) : (Int128)raw;
+                                reverse = literalFirst && instruction.Opcode == BehavioralOpcode.Subtract;
+                                if (!literalFirst && instruction.Opcode == BehavioralOpcode.Subtract)
+                                    adjustment = -adjustment;
+                            }
+                            else if (instruction.Opcode == BehavioralOpcode.Subtract && !literalFirst &&
+                                NumericOperand(block, b, order, instruction.Type, ref projectionBudget) is { } subtrahend)
+                            {
+                                inputId = a;
+                                inputLimit = order;
+                                subtract = (subtrahend.Id, subtrahend.Type.Width, subtrahend.Type.IsSigned);
+                                adjustment = (instruction.Type.IsSigned ? (Int128)1 << 31 : 0) - subtrahend.Offset;
+                            }
+                        }
+                        List<TransactionAtom> atoms = new(3);
+                        int rows = 255;
+                        if (binding is { } bound)
+                            rows = BindRow(bound.Tests, bound.Assignment, atoms);
+                        // Unlike an effect enable, these conditions are
+                        // necessary on every path reaching the definition.
+                        if (entryFacts.TryGetValue(block, out var necessary))
+                            foreach (var fact in necessary)
+                                rows &= TransactionGuard.Active(fact, atoms);
+                        if (binding is { } use && use.Scope != block &&
+                            entryFacts.TryGetValue(use.Scope, out var atUse))
+                            foreach (var fact in atUse)
+                                rows &= TransactionGuard.Active(fact, atoms);
+                        if (NumericOperand(block, inputId, inputLimit, instruction.Type, ref projectionBudget) is { } source)
+                        {
+                            Int128 displacement = (Int128)source.Offset -
+                                (instruction.Type.IsSigned ? (Int128)1 << 31 : 0);
+                            displacement = adjustment + (reverse ? -displacement : displacement);
+                            ulong projected = TransactionAtom.ProjectCells(atoms, rows, source.Id, source.Type.Width,
+                                source.Type.IsSigned, displacement, reverse, elementCount, subtract);
+                            if (projected != 0)
+                            {
+                                selectedCells = projected;
+                                sawSelect = true;
+                                return true;
+                            }
+                        }
+                        if (instruction.Opcode is BehavioralOpcode.Add or BehavioralOpcode.Subtract or BehavioralOpcode.Multiply)
+                        {
+                            ulong image = ProjectExpression(block, id, before, instruction.Type, atoms, rows, elementCount);
+                            if (image != 0)
+                            {
+                                selectedCells = image;
+                                sawSelect = true;
+                                return true;
+                            }
+                        }
+                    }
                     // Only the count consumes low bits. Never truncate an address or a data operand.
                     if (shiftCount && constants.TryGetValue(id, out ulong countBits))
                     {
@@ -956,10 +1583,10 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                         if (binding is { } choice)
                         {
                             var predicate = SelectorRoot(block, test, order);
-                            int bit = choice.Tests.IndexOf(predicate.Test);
-                            if (bit >= 0 && (choice.Scope == block || predicate.Test.Parameter.HasValue))
+                            if ((choice.Scope == block || predicate.Test.Stable) &&
+                                ImpliedChoice(predicate.Test, choice.Tests, choice.Assignment) is bool selected)
                             {
-                                bool takeTrue = ((choice.Assignment & (1 << bit)) != 0) ^ predicate.Inverted;
+                                bool takeTrue = selected ^ predicate.Inverted;
                                 sawSelect = true;
                                 return TryBoundedSelection(block, incomingBlock, elementCount,
                                     takeTrue ? whenTrue : whenFalse, order, depth + 1, ref remaining, ref pairs,
@@ -1098,6 +1725,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             long? tailFirst = null;
             int trips = 0;
             int selectedBudget = 64, pairBudget = 4096;
+            remainingAssignments = 4096;
             bool selectedAddress = false;
             ImmutableDictionary<string, ulong>? cellsByParent = null;
             // Bind all block arguments to the same predecessor. For example,
@@ -1125,16 +1753,21 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 pairBudget = 4096;
                 selectedAddress = TryBoundedSelection(effect.BlockId, null, target.ElementCount, effect.IndexValueId,
                     effect.Order, 0, ref selectedBudget, ref pairBudget, new(StringComparer.Ordinal),
-                    out ulong selectedCells, out bool selectedHasBranch) && selectedHasBranch;
+                    out ulong selectedCells, out bool selectedHasBranch,
+                    binding: entryFacts.ContainsKey(effect.BlockId)
+                        ? (ImmutableArray<TransactionSelector>.Empty, 0, effect.BlockId) : null) && selectedHasBranch;
                 if (selectedAddress) cells = selectedCells;
             }
             TransactionAddressPartition? byCondition = null;
             int searchBudget = 32;
             List<TransactionSelector> tests = new(3);
-            FindSelectors(effect.BlockId, effect.IndexValueId, effect.Order, ref searchBudget, tests);
-            // Require a complete table. If the wider proof runs out of budget,
-            // retry the original single-selector split, unioning unbound arms.
-            for (int width = tests.Count; width > 0; width = width > 1 ? 1 : 0)
+            List<TransactionSelector> pathTests = new(3);
+            FindSelectors(effect.BlockId, effect.IndexValueId, effect.Order, ref searchBudget, tests, pathTests);
+            // Preserve the original selector order. Retry every shorter
+            // prefix so an expensive extra split cannot hide a valid table.
+            foreach (var candidate in pathTests)
+                if (tests.Count < 3 && !tests.Contains(candidate)) tests.Add(candidate);
+            for (int width = tests.Count; width > 0; width--)
             {
                 ImmutableArray<TransactionSelector> selectors = [.. tests.Take(width)];
                 ulong[] rows = new ulong[1 << width];
@@ -1144,13 +1777,21 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 for (; assignment < rows.Length; assignment++)
                 {
                     token.ThrowIfCancellationRequested();
+                    // A nested test may contradict its outer bound. Avoid
+                    // evaluating an unreachable address arm, but do not use
+                    // an empty cell set as a forwarding exclusion.
+                    List<TransactionAtom> rowInputs = new(3);
+                    int rowModels = BindRow(selectors, assignment, rowInputs);
+                    if ((rowModels & TransactionAtom.Feasible(rowInputs)) == 0) continue;
                     if (!TryBoundedSelection(effect.BlockId, null, target.ElementCount, effect.IndexValueId, effect.Order, 0,
                             ref visits, ref products, new(StringComparer.Ordinal), out ulong row, out bool selected,
                             binding: (selectors, assignment, effect.BlockId)) || !selected || row == 0) break;
                     rows[assignment] = row;
                     combined |= row;
                 }
-                if (assignment != rows.Length) continue;
+                if (assignment != rows.Length || combined == 0) continue;
+                for (int i = 0; i < rows.Length; i++)
+                    if (rows[i] == 0) rows[i] = combined;
                 byCondition = new(effect.BlockId, selectors, [.. rows]);
                 cells = selectedAddress ? cells & combined : combined;
                 selectedAddress = true;

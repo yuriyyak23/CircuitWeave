@@ -678,7 +678,7 @@ internal sealed partial class RamInductionAddress
                     !definitions.TryGetValue((from, edge.IncomingValueId), out var source) ||
                     source.Order != edge.ProducerOrder) return null;
                 string value = edge.IncomingValueId;
-                int before = edge.ProducerOrder;
+                if (edge.ProducerOrder is not int before) return null;
                 for (int remaining = 16; remaining-- > 0;)
                 {
                     if (source.ScalarOperands.IsDefault) return null;

@@ -2,13 +2,380 @@ using System.Collections.Immutable;
 
 namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 
-// Repeated Argument instructions read one latched input. All other
-// predicates are identified by their exact SSA definition.
-internal readonly record struct TransactionSelector(string? Value, int? Parameter);
-internal readonly record struct TransactionGuard(TransactionSelector Test, bool Required);
+// Evaluate a checked address tree on a joint assignment, so repeated
+// occurrences of an input cannot silently choose different values.
+internal sealed class TransactionCellExpression(
+    Func<Int128, Int128, Int128?> evaluate, int budget, CancellationToken token)
+{
+    internal int Remaining { get; private set; } = budget;
 
-// Each bit of an assignment indexes a distinct Boolean SSA value. A pair
-// of rows is feasible unless a shared predicate has opposite values.
+    internal bool Include(Int128 x, Int128 y, int depth, ref ulong cells)
+    {
+        if (Remaining <= 0) return false;
+        if ((Remaining-- & 63) == 0) token.ThrowIfCancellationRequested();
+        if (evaluate(x, y) is not Int128 cell || cell < 0 || cell >= depth) return false;
+        cells |= 1UL << (int)cell;
+        return true;
+    }
+}
+
+// Width zero denotes a Boolean input. Numeric atoms compare x - y to
+// a constant in rank space. A missing right operand denotes zero.
+internal readonly record struct TransactionAtom(int Ordinal, int Width = 0, bool Signed = false,
+    bool Equal = false, ulong Rank = 0, int Right = -1, int RightWidth = 0,
+    bool RightSigned = false, Int128 Difference = default) : IComparable<TransactionAtom>
+{
+    public int CompareTo(TransactionAtom other) =>
+        (Ordinal, Width, Signed, Equal, Rank, Right, RightWidth, RightSigned, Difference).CompareTo(
+            (other.Ordinal, other.Width, other.Signed, other.Equal, other.Rank,
+                other.Right, other.RightWidth, other.RightSigned, other.Difference));
+
+    internal static int Feasible(List<TransactionAtom> inputs)
+    {
+        if (inputs.Count > 3) return 255;
+        if (inputs.Exists(static test => test.Right >= 0))
+            return FeasibleRelations(inputs, 255, null, out _);
+        int allowed = 255;
+        for (int i = 0; i < inputs.Count; i++)
+        {
+            var input = inputs[i];
+            if (input.Width == 0) continue;
+            bool Same(TransactionAtom test) => test.Ordinal == input.Ordinal &&
+                test.Width == input.Width && test.Signed == input.Signed;
+            // At most three columns. Each parameter domain is projected
+            // once, even if all predicates compare the same parameter.
+            if ((i > 0 && Same(inputs[0])) || (i > 1 && Same(inputs[1]))) continue;
+            int At(ulong value)
+            {
+                int rows = 255;
+                for (int j = 0; j < inputs.Count; j++)
+                {
+                    var test = inputs[j];
+                    if (!Same(test)) continue;
+                    int column = Column(j);
+                    bool match = test.Equal ? value == test.Rank : value < test.Rank;
+                    rows &= match ? column : column ^ 255;
+                }
+                return rows;
+            }
+            // Truth values are constant between cuts. Equality adds a
+            // second cut at the successor, unless k is the maximum.
+            int possible = At(0);
+            ulong max = ulong.MaxValue >> (64 - input.Width);
+            for (int j = 0; j < inputs.Count; j++)
+            {
+                var test = inputs[j];
+                if (!Same(test)) continue;
+                possible |= At(test.Rank);
+                if (test.Equal && test.Rank < max) possible |= At(test.Rank + 1);
+            }
+            allowed &= possible;
+        }
+        return allowed;
+    }
+
+    // Zero denotes an unavailable proof, never a proven empty bank.
+    internal static ulong ProjectCells(List<TransactionAtom> inputs, int rows, int ordinal, int width,
+        bool signed, Int128 displacement, bool reverse, int depth,
+        (int Id, int Width, bool Signed)? second = null, TransactionCellExpression? expression = null)
+    {
+        if (inputs.Count is < 1 or > 3 || rows == 0 || depth is < 1 or > 64) return 0;
+        FeasibleRelations(inputs, rows, (ordinal, width, signed, displacement, reverse, depth, second, expression), out ulong cells);
+        return cells;
+    }
+
+    // At most six parameters and the fixed origin. A lower-bound edge
+    // u -> v with weight k requires v >= u + k. Starting at the minimum
+    // rank gives the least solution unless a bound or positive cycle fails.
+    private static int FeasibleRelations(List<TransactionAtom> inputs, int rows,
+        (int Id, int Width, bool Signed, Int128 Displacement, bool Reverse, int Depth,
+            (int Id, int Width, bool Signed)? Second, TransactionCellExpression? Expression)? projection, out ulong cells)
+    {
+        cells = 0;
+        Span<(int Id, int Width, bool Signed)> keys = stackalloc (int, int, bool)[7];
+        Span<Int128> upper = stackalloc Int128[7];
+        upper[0] = 0;
+        int count = 1;
+        Span<int> left = stackalloc int[3], right = stackalloc int[3];
+        static int Slot(Span<(int Id, int Width, bool Signed)> keys, Span<Int128> upper,
+            ref int count, int id, int width, bool signed)
+        {
+            if (id < 0) return 0;
+            for (int i = 1; i < count; i++)
+                if (keys[i] == (id, width, signed)) return i;
+            keys[count] = (id, width, signed);
+            upper[count] = ((Int128)1 << width) - 1;
+            return count++;
+        }
+        int equalities = 0;
+        for (int i = 0; i < inputs.Count; i++)
+        {
+            var test = inputs[i];
+            if (test.Width == 0) continue;
+            left[i] = Slot(keys, upper, ref count, test.Ordinal, test.Width, test.Signed);
+            right[i] = Slot(keys, upper, ref count, test.Right, test.RightWidth, test.RightSigned);
+            if (test.Equal) equalities |= 1 << i;
+        }
+        int target = 0, subtract = 0;
+        if (projection is { } query)
+        {
+            for (int i = 1; i < count; i++)
+                if (keys[i] == (query.Id, query.Width, query.Signed)) target = i;
+            if (target == 0) return 0;
+            if (query.Second is { } other)
+            {
+                for (int i = 1; i < count; i++)
+                    if (keys[i] == other) subtract = i;
+                if (subtract == 0) return 0;
+            }
+        }
+        Span<(int From, int To, Int128 Weight)> edges = stackalloc (int, int, Int128)[6];
+        Span<Int128> lower = stackalloc Int128[7];
+        Span<Int128> ceiling = stackalloc Int128[7];
+        int allowed = 0;
+        int combinations = 1 << inputs.Count;
+        for (int row = 0; row < combinations; row++)
+        {
+            if ((rows & (1 << row)) == 0) continue;
+            // Each disequality admits either strict ordering.
+            int split = equalities & ~row;
+            for (int choice = split; ; choice = (choice - 1) & split)
+            {
+                int n = 0;
+                for (int i = 0; i < inputs.Count; i++)
+                {
+                    var test = inputs[i];
+                    if (test.Width == 0) continue;
+                    Int128 k = test.Right < 0 ? (Int128)test.Rank : test.Difference;
+                    bool positive = (row & (1 << i)) != 0;
+                    if (test.Equal && positive)
+                    {
+                        edges[n++] = (right[i], left[i], k);
+                        edges[n++] = (left[i], right[i], -k);
+                    }
+                    else
+                    {
+                        // x - y < k implies y >= x + 1 - k. The opposite
+                        // bound is inclusive except for the x != y + k split.
+                        bool less = test.Equal ? (choice & (1 << i)) != 0 : positive;
+                        if (less) edges[n++] = (left[i], right[i], 1 - k);
+                        else edges[n++] = (right[i], left[i], test.Equal ? k + 1 : k);
+                    }
+                }
+                lower.Clear();
+                if (Consistent(edges[..n], upper[..count], lower))
+                {
+                    for (int r = row; r < 8; r += combinations) allowed |= 1 << r;
+                    if (projection is not { } address) break;
+                    // Propagate upper bounds backwards. Every feasible
+                    // orientation of a disequality must fit the bank.
+                    upper[..count].CopyTo(ceiling);
+                    for (int pass = 1; pass < count; pass++)
+                    {
+                        bool changed = false;
+                        foreach (var (from, to, weight) in edges[..n])
+                        {
+                            Int128 limit = ceiling[to] - weight;
+                            if (limit >= ceiling[from]) continue;
+                            ceiling[from] = limit;
+                            changed = true;
+                        }
+                        if (!changed) break;
+                    }
+                    if (address.Expression is { } expression)
+                    {
+                        // Prune pairs with both directions of the proved
+                        // difference. Independent bounds alone lose x == y.
+                        Int128 minDelta = DifferenceLower(edges[..n], lower[..count], ceiling, target, subtract);
+                        Int128 maxDelta = -DifferenceLower(edges[..n], lower[..count], ceiling, subtract, target);
+                        if (ceiling[target] - lower[target] >= expression.Remaining)
+                        {
+                            cells = 0;
+                            return 0;
+                        }
+                        for (Int128 x = lower[target]; x <= ceiling[target]; x++)
+                        {
+                            Int128 start = Int128.Max(lower[subtract], x + minDelta);
+                            Int128 end = Int128.Min(ceiling[subtract], x + maxDelta);
+                            for (Int128 y = start; y <= end; y++)
+                                if (!expression.Include(x, y, address.Depth, ref cells))
+                                {
+                                    cells = 0;
+                                    return 0;
+                                }
+                        }
+                        if (choice == 0) break;
+                        continue;
+                    }
+                    Int128 first = address.Displacement + (address.Reverse ? -ceiling[target] : lower[target]);
+                    Int128 last = address.Displacement + (address.Reverse ? -lower[target] : ceiling[target]);
+                    if (subtract != 0)
+                    {
+                        // The operands need not fit the bank individually.
+                        // A path y -> x bounds x-y directly, even when both
+                        // absolute intervals span the entire input domain.
+                        first = address.Displacement + DifferenceLower(edges[..n], lower[..count], ceiling, subtract, target);
+                        last = address.Displacement - DifferenceLower(edges[..n], lower[..count], ceiling, target, subtract);
+                    }
+                    if (first < 0 || last < first || last >= address.Depth)
+                    {
+                        cells = 0;
+                        return 0;
+                    }
+                    cells |= (ulong.MaxValue << (int)first) & (ulong.MaxValue >> (63 - (int)last));
+                }
+                if (choice == 0) break;
+            }
+        }
+        return allowed;
+
+        static Int128 DifferenceLower(ReadOnlySpan<(int From, int To, Int128 Weight)> edges,
+            ReadOnlySpan<Int128> lower, ReadOnlySpan<Int128> ceiling, int origin, int target)
+        {
+            Span<Int128> distance = stackalloc Int128[7];
+            for (int i = 0; i < lower.Length; i++) distance[i] = lower[i] - ceiling[origin];
+            distance[origin] = 0;
+            for (int pass = 1; pass < lower.Length; pass++)
+            {
+                bool changed = false;
+                foreach (var (from, to, weight) in edges)
+                {
+                    Int128 next = distance[from] + weight;
+                    if (next <= distance[to]) continue;
+                    distance[to] = next;
+                    changed = true;
+                }
+                if (!changed) break;
+            }
+            return distance[target];
+        }
+
+        static bool Consistent(ReadOnlySpan<(int From, int To, Int128 Weight)> edges,
+            ReadOnlySpan<Int128> upper, Span<Int128> lower)
+        {
+            for (int pass = 0; pass < upper.Length; pass++)
+            {
+                bool changed = false;
+                foreach (var (from, to, weight) in edges)
+                {
+                    Int128 next = lower[from] + weight;
+                    if (next <= lower[to]) continue;
+                    if (next > upper[to]) return false;
+                    lower[to] = next;
+                    changed = true;
+                }
+                if (!changed) return true;
+            }
+            return false;
+        }
+    }
+
+    internal static int Column(int index) => index switch { 0 => 0xAA, 1 => 0xCC, _ => 0xF0 };
+}
+
+// Only latched inputs and proven functions of them can cross blocks.
+// Other predicates retain the identity of their exact SSA definition.
+internal readonly record struct TransactionSelector(string? Value, int? Parameter)
+{
+    internal TransactionTruth? Formula { get; init; }
+    internal bool Stable => Parameter.HasValue || Formula.HasValue;
+
+    // Allocate input positions monotonically. Earlier masks repeat over
+    // unused positions, so they remain valid as more inputs are bound.
+    internal int? Models(List<TransactionAtom> inputs)
+    {
+        bool Bind(TransactionAtom id)
+        {
+            if (id.Ordinal < 0 || inputs.Contains(id)) return true;
+            if (inputs.Count == 3) return false;
+            inputs.Add(id);
+            return true;
+        }
+        if (Parameter is int ordinal && ordinal >= 0 && Bind(new(ordinal)))
+            return TransactionAtom.Column(inputs.IndexOf(new(ordinal)));
+        if (Formula is not { } formula || !Bind(formula.A) || !Bind(formula.B) || !Bind(formula.C))
+            return null;
+        return formula.Expand(inputs);
+    }
+}
+
+// Each bit is the result for one assignment to sorted typed predicates.
+// The all-false assignment is normalized to zero; guards carry inversion.
+internal readonly record struct TransactionTruth(TransactionAtom A, TransactionAtom B, TransactionAtom C, int Bits)
+{
+    internal static (TransactionSelector Test, bool Inverted) Normalize(List<TransactionAtom> inputs, int bits)
+    {
+        int feasible = TransactionAtom.Feasible(inputs);
+        if (feasible != 255)
+        {
+            // Correlated comparisons can force a constant or reduce a
+            // compound condition to a single existing comparison.
+            if ((bits & feasible) == 0) bits = 0;
+            else if ((bits & feasible) == feasible) bits = 255;
+            else
+            {
+                foreach (var atom in inputs.Order())
+                {
+                    int column = TransactionAtom.Column(inputs.IndexOf(atom));
+                    int difference = (bits ^ column) & feasible;
+                    if (difference != 0 && difference != feasible) continue;
+                    bits = difference == 0 ? column : column ^ 255;
+                    break;
+                }
+            }
+        }
+        TransactionAtom[] support = inputs.Where((_, i) =>
+        {
+            for (int row = 0; row < 8; row++)
+                if (((bits >> row) & 1) != ((bits >> (row ^ (1 << i))) & 1)) return true;
+            return false;
+        }).Order().ToArray();
+        bool inverted = (bits & 1) != 0;
+        if (support.Length == 1 && support[0].Width == 0) return (new(null, support[0].Ordinal), inverted);
+        int normalized = 0;
+        for (int row = 0; row < 8; row++)
+        {
+            int original = 0;
+            for (int i = 0; i < support.Length; i++)
+                original |= ((row >> i) & 1) << inputs.IndexOf(support[i]);
+            normalized |= (((bits >> original) ^ bits) & 1) << row;
+        }
+        TransactionAtom Slot(int i) => i < support.Length ? support[i] : new(-1);
+        return (new TransactionSelector(null, null)
+            { Formula = new TransactionTruth(Slot(0), Slot(1), Slot(2), normalized) }, inverted);
+    }
+
+    internal int Expand(List<TransactionAtom> inputs)
+    {
+        int values = 0;
+        for (int row = 0; row < 8; row++)
+        {
+            int Bit(TransactionAtom atom) => atom.Ordinal < 0 ? 0 : (row >> inputs.IndexOf(atom)) & 1;
+            int index = Bit(A) | (Bit(B) << 1) | (Bit(C) << 2);
+            values |= ((Bits >> index) & 1) << row;
+        }
+        return values;
+    }
+}
+internal readonly record struct TransactionGuard(TransactionSelector Test, bool Required)
+{
+    internal static int Active(TransactionGuard? guard, List<TransactionAtom> inputs)
+    {
+        if (guard is not { } g || g.Test.Models(inputs) is not int models) return 255;
+        return g.Required ? models : models ^ 255;
+    }
+
+    internal static bool Exclusive(TransactionGuard? write, TransactionGuard? read)
+    {
+        if (write is { } w && read is { } r && w.Test == r.Test && w.Required != r.Required) return true;
+        if (write?.Test.Formula == null && read?.Test.Formula == null) return false;
+        List<TransactionAtom> inputs = new(3);
+        return (Active(write, inputs) & Active(read, inputs) & TransactionAtom.Feasible(inputs)) == 0;
+    }
+}
+
+// Each bit of an assignment indexes a selector. Shared selectors must
+// agree, and distinct tests on one parameter must be jointly feasible.
 internal sealed record TransactionAddressPartition(string Block, ImmutableArray<TransactionSelector> Tests, ImmutableArray<ulong> Rows)
 {
     private bool Valid => !Tests.IsDefaultOrEmpty && Tests.Length <= 3 &&
@@ -35,11 +402,34 @@ internal sealed record TransactionAddressPartition(string Block, ImmutableArray<
     {
         if (!Valid) return ulong.MaxValue;
         int enabled = EnabledRows(write, read);
+        // The opposite address can be a literal with no partition at all.
+        // Restrict this table independently using the two effect guards.
+        if (write?.Test.Formula != null || read?.Test.Formula != null ||
+            Tests.Any(test => test.Formula.HasValue))
+        {
+            Span<int> models = stackalloc int[8];
+            List<TransactionAtom> inputs = new(3);
+            FillModels(inputs, write, read, models);
+            int feasible = TransactionAtom.Feasible(inputs);
+            for (int i = 0; i < Rows.Length; i++)
+                if ((models[i] & feasible) == 0) enabled &= ~(1 << i);
+        }
         if (enabled == -1) return ulong.MaxValue;
         ulong cells = 0;
         for (int i = 0; i < Rows.Length; i++)
             if ((enabled & (1 << i)) != 0) cells |= Rows[i];
         return cells;
+    }
+
+    private void FillModels(List<TransactionAtom> inputs, TransactionGuard? write, TransactionGuard? read, Span<int> rows)
+    {
+        rows.Fill(TransactionGuard.Active(write, inputs) & TransactionGuard.Active(read, inputs));
+        for (int bit = 0; bit < Tests.Length; bit++)
+        {
+            if (Tests[bit].Models(inputs) is not int models) continue;
+            for (int row = 0; row < rows.Length; row++)
+                rows[row] &= (row & (1 << bit)) != 0 ? models : models ^ 255;
+        }
     }
 
     internal bool Disjoint(TransactionAddressPartition other, TransactionGuard? write = null, TransactionGuard? read = null)
@@ -53,7 +443,22 @@ internal sealed record TransactionAddressPartition(string Block, ImmutableArray<
             positions[bit] = other.Tests.IndexOf(Tests[bit]);
             if (positions[bit] >= 0) common |= 1 << bit;
         }
-        if (common == 0) return false;
+        // Distinct formulas can share inputs without being equal. Compare
+        // both rows under the same assignment of the latched parameters.
+        // An unrepresented input leaves that constraint unconstrained.
+        bool correlated = write?.Test.Formula != null || read?.Test.Formula != null ||
+            Tests.Any(test => test.Formula.HasValue) || other.Tests.Any(test => test.Formula.HasValue);
+        if (common == 0 && !correlated) return false;
+        Span<int> leftModels = stackalloc int[8];
+        Span<int> rightModels = stackalloc int[8];
+        int feasible = 255;
+        if (correlated)
+        {
+            List<TransactionAtom> inputs = new(3);
+            FillModels(inputs, write, read, leftModels);
+            other.FillModels(inputs, write, read, rightModels);
+            feasible = TransactionAtom.Feasible(inputs);
+        }
         for (int j = 0; j < other.Rows.Length; j++)
         {
             if ((right & (1 << j)) == 0) continue;
@@ -62,6 +467,7 @@ internal sealed record TransactionAddressPartition(string Block, ImmutableArray<
                 if (positions[bit] >= 0 && (j & (1 << positions[bit])) != 0) aligned |= 1 << bit;
             for (int i = 0; i < Rows.Length; i++)
                 if ((left & (1 << i)) != 0 && (i & common) == aligned &&
+                    (!correlated || (leftModels[i] & rightModels[j] & feasible) != 0) &&
                     (Rows[i] & other.Rows[j]) != 0) return false;
         }
         return true;
@@ -153,7 +559,7 @@ internal sealed record TransactionBlockOrder(
                 id is not null && selectors.TryGetValue(id, out var guard) ? guard : null;
             var w = Guard(write.GuardValueId);
             var r = Guard(read.GuardValueId);
-            if (w is { } wg && r is { } rg && wg.Test == rg.Test && wg.Required != rg.Required) return false;
+            if (TransactionGuard.Exclusive(w, r)) return false;
             ulong ActiveCells(string address)
             {
                 if (AddressRanges is not { } ranges || !ranges.TryGetValue(address, out var range)) return ulong.MaxValue;
