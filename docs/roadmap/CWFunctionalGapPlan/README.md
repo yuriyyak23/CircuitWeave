@@ -19,7 +19,7 @@
 
 ## Текущая граница доказательств
 
-В Core HEAD `4620abaf9ea7eb022c0dab6111505d30ec4bcbc0` вошли C393–C410 и промежуточный код C411–C414. Для C411–C417 учитывай локальные исправления и расширения поверх HEAD. Статус SourceReviewed, входы Synthetic, проверки поведения NotRun. Границы профилей приведены в матрице и фазах.
+В Core HEAD `a375727973296d4a40d01b477c8cae18a067e36d` входят C393–C417 и промежуточный `RomDecisionPlan`. Локальные изменения C418–C423 проверены по исходникам, статус SourceReviewed, входы Synthetic, проверки NotRun. ROM expansion применяется в CIRCT export и не меняет scheduled HWIR.
 
 - [Скалярный lowering](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs) и [анализ индексов](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryIndexDataflow.cs) дают точки расширения общей семантики. Проверяй согласованность прямого пути, вызовов и индексов памяти.
 - [Идентичность](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/CoreObjectIdentity.cs) и [проекция эффектов](../../../src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralStateTransitionEventProjector.cs) задают границы работы с состоянием. Сохраняй различие между ссылкой, местом хранения и копией значения.

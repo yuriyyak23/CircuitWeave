@@ -18,7 +18,8 @@ public sealed class HierarchicalCirctMlirLowerer : IHardwareMlirLowerer
         if (!checkedDesign.Accepted || checkedDesign.Validated?.CanonicalDigest != candidate.CanonicalDigest)
             throw new CirctScalarCandidateException("HWC0711", "Hierarchy failed validation or canonical identity changed.");
         Dictionary<string, HwModule> modules = candidate.Design.Modules
-            .Select(RomHwirExpansion.Expand).ToDictionary(m => m.Id, StringComparer.Ordinal);
+            .Select(m => RomHwirExpansion.Expand(m, FailClosedHardwareIrValidator.MaximumModuleNodesAndInstances - m.Instances.Count,
+                "HWC0712", cancellationToken)).ToDictionary(m => m.Id, StringComparer.Ordinal);
         if (modules.Count > 81 || modules.Values.Any(m => m.Ports.Count > 1024 || m.Nodes.Count > FailClosedHardwareIrValidator.MaximumModuleNodesAndInstances || m.Instances.Count > 80 ||
             m.Ports.Any(p => p.Type.Width > 64 || !ScalarCirctMlirLowerer.SafeName(p.Name)) ||
             m.Nodes.Any(n => !ScalarCirctMlirLowerer.SafeName(n.Id)) || !ScalarCirctMlirLowerer.SafeName(m.Name) ||

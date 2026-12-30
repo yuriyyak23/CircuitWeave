@@ -285,14 +285,31 @@ public sealed class ClockedRegisterSystemVerilogEmitter
             int width = node is HwMuxNode mux ? mux.ResultType.Width : ((HwOperationNode)node).ResultType.Width;
             logic.AppendLine($"  {keep}wire [{width - 1}:0] {node.Id};");
         }
-        foreach (HwRomReadNode? rom in module.Nodes.OfType<HwRomReadNode>().OrderBy(n => n.Id, StringComparer.Ordinal))
+        // A data ROM may be addressed by another ROM (e.g. row offsets).
+        // Declare all the signals before any procedural use, regardless of id order.
+        var roms = module.Nodes.OfType<HwRomReadNode>().OrderBy(n => n.Id, StringComparer.Ordinal).ToArray();
+        foreach (var rom in roms)
+            logic.AppendLine($"  logic [{rom.ResultType.Width - 1}:0] {rom.Id};");
+        foreach (var rom in roms)
         {
             int width = rom.ResultType.Width;
-            logic.AppendLine($"  logic [{width - 1}:0] {rom.Id};");
+            // Exact case labels preserve default-zero for every unmatched
+            // address. No wildcard matches or additional clocked state.
+            var groups = Enumerable.Range(0, rom.Words.Length)
+                .Where(i => rom.Words[i].Contains('1'))
+                .GroupBy(i => rom.Words[i], StringComparer.Ordinal).ToArray();
+            if (groups.Length == 0)
+            {
+                logic.AppendLine($"  assign {rom.Id} = '0;");
+                continue;
+            }
             logic.AppendLine("  always_comb begin");
             logic.AppendLine($"    case (64'($unsigned({rom.Address})))");
-            for (int address = 0; address < rom.Words.Length; address++)
-                logic.AppendLine(FormattableString.Invariant($"      64'd{address}: {rom.Id} = {width}'b{rom.Words[address]};"));
+            foreach (var group in groups)
+            {
+                string labels = string.Join(", ", group.Select(i => FormattableString.Invariant($"64'd{i}")));
+                logic.AppendLine(FormattableString.Invariant($"      {labels}: {rom.Id} = {width}'b{group.Key};"));
+            }
             logic.AppendLine($"      default: {rom.Id} = '0;");
             logic.AppendLine("    endcase");
             logic.AppendLine("  end");

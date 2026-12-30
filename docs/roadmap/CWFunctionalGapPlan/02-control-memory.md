@@ -718,9 +718,9 @@ Signed or unsigned word recurrence seeds may be literals or closed preheader exp
 
 `ObservablePeriod` сокращает период до наименьшего делителя, для которого совпадают наблюдаемые биты на всём доказанном цикле. После преобразований проверяются все слова готовой таблицы. Совпадения нескольких первых адресов недостаточно. SourceReviewed. Входы Synthetic, проверки NotRun. Full-BIR A12/A17 остаётся CandidateOnly.
 
-## C393–C417 · FG-02/04/07/11 · Core Roslyn и Scheduling
+## C393–C423 · FG-02/04/07/11/14 · Core Roslyn, Scheduling и CIRCT
 
-Редактор Codex Core. HEAD `4620abaf9ea7eb022c0dab6111505d30ec4bcbc0` содержит C393–C410 и промежуточную реализацию C411–C414. Для C411–C417 нужны также локальные изменения. SourceReviewed. Входы Synthetic. Сборка, restore, тесты, runtime и qualification — NotRun. Для full-BIR A12/A17 сохраняется CandidateOnly.
+Редактор Codex Core. HEAD `a375727973296d4a40d01b477c8cae18a067e36d` содержит C393–C417 и промежуточный `RomDecisionPlan`; локальные изменения C418–C423. SourceReviewed. Входы Synthetic. Сборка, restore, тесты, runtime и qualification — NotRun. Для full-BIR A12/A17 сохраняется CandidateOnly.
 
 Для штатной транзакции `RamLoopBound.TripCapacity(phases)` ограничивает число итераций величиной `floor(65535 / phases) − 1`. При четырёх фазах это 16382 итерации. Предел 65536 относится к внутреннему анализу. Прежние сценарии с большими горизонтами проверяют только алгоритм на синтетических входах. Они не подтверждают допуск транзакции.
 
@@ -779,3 +779,19 @@ C413 вычисляет `table[r].Length` и `Rank`. C416 поддерживае
 Если все слова в доказанном интервале совпадают, `LowerJagged` возвращает `Constant`, сохраняя вычисление динамических индексов в исходном порядке. При постоянном шаге от нулевой до последней достижимой строки смещение равно индексу для шага 1, вычисляется через `ShiftLeft` для степени двойки и через `Multiply` в остальных случаях. Длина последней строки на её начало не влияет. При разных шагах используются `RomRead` или `Select`. Выбор физического ресурса по бюджету цели остаётся открытым.
 
 Для C411–C417 просмотрены Core `OwnedConstantLookup.Jagged.cs`, `OwnedConstantLookup.Shape.cs`, `OwnedConstantLookup.cs`, `BehavioralScalarExpressionLowerer.cs` и потребители preflight, owned closure, packed projection/lowering. HEAD `4620abaf9ea7eb022c0dab6111505d30ec4bcbc0` содержит C393–C410; локальный diff включает проверки escape/null, C415–C416 и C417 lowering selection. Редактор Codex Core. Входы Synthetic; проверки поведения NotRun. Выполнены `git rev-parse HEAD`, `git status --short`, `git diff --stat HEAD`, просмотр исходного diff и `git diff --check HEAD`. Контрактов и межпроектных передач нет.
+
+### C418–C421 · FG-04 · M05 · bounded CIRCT ROM decisions
+
+`RomDecisionPlan.Choose` сначала строит дерево диапазонов соседних одинаковых слов. Ненулевой последний range получает явную границу длины, а нулевой default покрывает адреса за таблицей. Для более сложного образа (`starts.Count > 2`) пробуются bit-decision trees с проверкой битов от старшего и от младшего; interned одинаковые branches/tests сокращают точное число HWIR узлов. Среди кандидатов выбирается строго более дешёвый по этому счёту.
+
+C421 пробует `base + index`, `base - index` или `base XOR index` только если оценённая стоимость меньше лучшего дерева и вычисленная связь подтверждена для каждого слова, не по сэмплам. Для неполного адресного домена guard проверяет исходный unsigned address до сужения; вне таблицы остаётся ноль. Width casts и signed result conversion входят в стоимость. Любая непроверенная форма сохраняет decision tree.
+
+C420 считает фактически создаваемые HWIR nodes, включая casts/guards и совместные predicates. Scalar CIRCT expansion укладывается в общий предел 257 nodes, включая остальные узлы, иначе отказывает `HWC0702`. Иерархический lowering сохраняет общий предел `nodes + instances <= 4096`; на раскрытие ROM остаётся 4096 минус число instances, иначе отказывает `HWC0712`. Если expansion не укладывается, CIRCT candidate не проходит. Это combinational export над уже построенным HWIR: schedule, latency, физическая RAM, timing closure и PPA этим не подтверждены.
+
+### C422–C423 · FG-14 · §8.01/M05 · RTL ROM export
+
+Clocked SystemVerilog emitter сначала объявляет все ROM result signals, затем пишет их `always_comb case` blocks. Это поддерживает ROM, чей адрес является выходом другой ROM, независимо от порядка узлов. Одинаковые ненулевые слова группируются в несколько точных address labels, `default` всегда равен нулю, полностью нулевая ROM превращается в `assign result = '0`. Тактируемое состояние не добавляется и scheduled HWIR не переписывается.
+
+`RomHwirExpansion` обрабатывает ROM по ordinal ID независимо от порядка module list. C423 делит producer только при полном совпадении address signal, exact result type и image всех слов. Для каждого повторного результата сохраняется его ID отдельным одноузловым `bitcast`. Разные адреса, типы, длина или любое слово запрещают sharing. CIRCT expansion относится к export; physical RAM mapping, clock timing, area и PPA остаются NotRun.
+
+Для C418–C423 просмотрены `RomDecisionPlan.cs`, `RomHwirExpansion.cs`, `ScalarCirctMlirLowerer.cs`, `HierarchicalCirctMlirLowerer.cs` и `ClockedRegisterSystemVerilogEmitter.cs`. HEAD `a375727973296d4a40d01b477c8cae18a067e36d` содержит промежуточный план; локальный diff включает уплотнение ranges, node budgets, arithmetic alternatives, RTL case grouping и exact sharing. Редактор Codex Core. Входы Synthetic, проверки поведения NotRun. Команды: `git rev-parse HEAD`, `git status --short`, `git diff --stat HEAD`, просмотр исходного diff и `git diff --check HEAD`. Build/restore/tests/runtime/qualification не запускались. Contract, pins и interproject exchange не менялись.

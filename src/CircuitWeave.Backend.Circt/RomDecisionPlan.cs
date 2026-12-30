@@ -14,6 +14,8 @@ internal sealed class RomDecisionPlan
     private readonly HashSet<int> tests = [];
     internal IReadOnlyList<Step> Steps => steps;
     internal int Root { get; private set; }
+    internal string? AddressOpcode { get; private set; }
+    internal int AddressCost { get; private set; }
     internal int NodeCount => steps.Count + tests.Sum(test => test > 0 ? 2 : 3)
         + (tests.Any(test => test < 0) ? 1 : 0);
 
@@ -34,7 +36,8 @@ internal sealed class RomDecisionPlan
         return Intern(new(null, test, low, high));
     }
 
-    internal static RomDecisionPlan Choose(ImmutableArray<string> words, int addressWidth, int resultWidth)
+    internal static RomDecisionPlan Choose(ImmutableArray<string> words, int addressWidth, int resultWidth,
+        bool signedResult)
     {
         if (words.IsDefaultOrEmpty || words.Length > 256 || addressWidth is < 1 or > 64 ||
             resultWidth is < 1 or > 64 || addressWidth < 8 && words.Length > 1 << addressWidth ||
@@ -56,7 +59,7 @@ internal sealed class RomDecisionPlan
             return ranges.Branch(starts[mid], Split(begin, mid), Split(mid, end));
         }
         ranges.Root = Split(0, starts.Count);
-        if (starts.Count <= 2) return ranges;
+        if (starts.Count == 1) return ranges;
 
         // Zero-pad only the low-bit domain (at most 256 entries). A separate
         // guard rejects all nonzero high bits, including signed negatives.
@@ -80,6 +83,29 @@ internal sealed class RomDecisionPlan
         {
             var candidate = Bits(lowFirst);
             if (candidate.NodeCount < best.NodeCount) best = candidate;
+        }
+
+        // A width-preserving add, subtract or XOR may encode the entire image.
+        // Prove the relation for every entry, never by sampling a prefix.
+        // Count the literal, operation, conversions, and optional zero guard.
+        int cost = 2 + (addressWidth == resultWidth ? 0 : 1) + (signedResult ? 1 : 0) + (full ? 0 : 4);
+        if (cost < best.NodeCount)
+        {
+            ulong mask = ulong.MaxValue >> (64 - resultWidth);
+            ulong basis = Convert.ToUInt64(words[0], 2);
+            bool add = true, subtract = true, xor = true;
+            for (int i = 1; i < words.Length && (add || subtract || xor); i++)
+            {
+                ulong expected = Convert.ToUInt64(words[i], 2);
+                add &= (unchecked(basis + (ulong)i) & mask) == expected;
+                subtract &= (unchecked(basis - (ulong)i) & mask) == expected;
+                xor &= ((basis ^ (ulong)i) & mask) == expected;
+            }
+            if (add || subtract || xor)
+            {
+                best.AddressOpcode = add ? "add" : subtract ? "sub" : "xor";
+                best.AddressCost = cost;
+            }
         }
         return best;
     }
