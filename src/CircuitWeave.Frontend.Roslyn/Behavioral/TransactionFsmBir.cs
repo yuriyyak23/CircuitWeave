@@ -106,7 +106,10 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
 
         IParameterSymbol? formal = null;
         int remaining = 256;
-        (int Minimum, int Maximum)? Range(IOperation operation, int depth, bool allowFullSignedInput = false)
+        static uint PossibleBits(uint? mask, int maximum) => mask ?? (maximum == 0 ? 0u :
+            uint.MaxValue >> System.Numerics.BitOperations.LeadingZeroCount((uint)maximum));
+
+        (int Minimum, int Maximum, uint? MayBits)? Range(IOperation operation, int depth, bool allowFullSignedInput = false)
         {
             operation = Ungroup(operation);
             if (depth > 8 || --remaining < 0) return null;
@@ -117,7 +120,7 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
             {
                 if (formal is not null && !SymbolEqualityComparer.Default.Equals(formal, parameter)) return null;
                 formal = parameter;
-                return (int.MinValue, int.MaxValue);
+                return (int.MinValue, int.MaxValue, null);
             }
             if (operation is IUnaryOperation { OperatorMethod: null, IsLifted: false, IsChecked: false,
                     Type.SpecialType: SpecialType.System_Int32 } unary &&
@@ -127,9 +130,9 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                         allowFullSignedInput: unary.OperatorKind == UnaryOperatorKind.BitwiseNegation) is not { } unarySource)
                     return null;
                 if (unary.OperatorKind == UnaryOperatorKind.BitwiseNegation)
-                    return (~unarySource.Maximum, ~unarySource.Minimum);
+                    return (~unarySource.Maximum, ~unarySource.Minimum, null);
                 return unarySource.Minimum == int.MinValue
-                    ? null : (-unarySource.Maximum, -unarySource.Minimum);
+                    ? null : (-unarySource.Maximum, -unarySource.Minimum, null);
             }
             if (operation is IBinaryOperation { OperatorKind: BinaryOperatorKind.UnsignedRightShift,
                     OperatorMethod: null, IsLifted: false, Type.SpecialType: SpecialType.System_Int32 } logicalShift)
@@ -141,9 +144,10 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                     return null;
                 if (amount == 0) return source;
                 uint minimum = unchecked((uint)source.Minimum), maximum = unchecked((uint)source.Maximum);
+                uint? logicalBits = source.MayBits >> amount;
                 if (source.Minimum < 0 && source.Maximum >= 0)
-                    return (0, (int)(uint.MaxValue >> amount));
-                return ((int)(minimum >> amount), (int)(maximum >> amount));
+                    return (0, (int)(uint.MaxValue >> amount), logicalBits);
+                return ((int)(minimum >> amount), (int)(maximum >> amount), logicalBits);
             }
             if (operation is IBinaryOperation { OperatorKind: BinaryOperatorKind.RightShift or BinaryOperatorKind.LeftShift,
                     OperatorMethod: null, IsLifted: false,
@@ -153,42 +157,53 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                 if (count.ConstantValue is not { HasValue: true, Value: int shiftCount } ||
                     Range(shift.LeftOperand, depth + 1) is not { } shifted) return null;
                 int amount = shiftCount & 31;
+                if (amount == 0) return shifted;
+                uint? nonnegativeBits = shifted.MayBits is <= int.MaxValue ? shifted.MayBits : null;
                 if (shift.OperatorKind == BinaryOperatorKind.RightShift)
-                    return (shifted.Minimum >> amount, shifted.Maximum >> amount);
+                    return (shifted.Minimum >> amount, shifted.Maximum >> amount, nonnegativeBits >> amount);
                 long minimum = (long)shifted.Minimum << amount;
                 long maximum = (long)shifted.Maximum << amount;
                 return minimum >= int.MinValue && maximum <= int.MaxValue
-                    ? ((int)minimum, (int)maximum) : null;
+                    ? ((int)minimum, (int)maximum, nonnegativeBits << amount) : null;
             }
-            if (operation is IBinaryOperation { OperatorKind: BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr,
-                    OperatorMethod: null, IsLifted: false, Type.SpecialType: SpecialType.System_Int32 } bitwise)
+            if (operation is IBinaryOperation
+                { OperatorKind: BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr,
+                  OperatorMethod: null, IsLifted: false, Type.SpecialType: SpecialType.System_Int32 } bitwise &&
+                (bitwise.OperatorKind != BinaryOperatorKind.And ||
+                    (!Ungroup(bitwise.LeftOperand).ConstantValue.HasValue && !Ungroup(bitwise.RightOperand).ConstantValue.HasValue)))
             {
                 IOperation bitwiseLeft = Ungroup(bitwise.LeftOperand), bitwiseRight = Ungroup(bitwise.RightOperand);
                 bool bitwiseConstantLeft = bitwiseLeft.ConstantValue is { HasValue: true, Value: int };
                 bool bitwiseConstantRight = bitwiseRight.ConstantValue is { HasValue: true, Value: int };
                 if (!bitwiseConstantLeft && !bitwiseConstantRight)
                 {
-                    if (Range(bitwiseLeft, depth + 1) is not { Minimum: >= 0 } leftRange ||
-                        Range(bitwiseRight, depth + 1) is not { Minimum: >= 0 } rightRange) return null;
-                    uint leftBits = leftRange.Maximum == 0 ? 0u :
-                        uint.MaxValue >> System.Numerics.BitOperations.LeadingZeroCount((uint)leftRange.Maximum);
-                    uint rightBits = rightRange.Maximum == 0 ? 0u :
-                        uint.MaxValue >> System.Numerics.BitOperations.LeadingZeroCount((uint)rightRange.Maximum);
-                    long upper = leftBits | rightBits;
-                    if (upper > int.MaxValue) return null;
-                    int lower = bitwise.OperatorKind == BinaryOperatorKind.Or
+                    if (Range(bitwiseLeft, depth + 1) is not { } leftRange ||
+                        Range(bitwiseRight, depth + 1) is not { } rightRange) return null;
+                    bool intersection = bitwise.OperatorKind == BinaryOperatorKind.And;
+                    bool leftNonnegative = leftRange.Minimum >= 0, rightNonnegative = rightRange.Minimum >= 0;
+                    if (intersection ? !leftNonnegative && !rightNonnegative : !leftNonnegative || !rightNonnegative)
+                        return null;
+                    uint leftBits = leftNonnegative ? PossibleBits(leftRange.MayBits, leftRange.Maximum) :
+                        leftRange.MayBits ?? uint.MaxValue;
+                    uint rightBits = rightNonnegative ? PossibleBits(rightRange.MayBits, rightRange.Maximum) :
+                        rightRange.MayBits ?? uint.MaxValue;
+                    uint combinedBits = intersection ? leftBits & rightBits : leftBits | rightBits;
+                    if (combinedBits > int.MaxValue) return null;
+                    int combinedUpper = intersection
+                        ? Math.Min(Math.Min(leftNonnegative ? leftRange.Maximum : int.MaxValue,
+                            rightNonnegative ? rightRange.Maximum : int.MaxValue), (int)combinedBits)
+                        : (int)combinedBits;
+                    int combinedLower = bitwise.OperatorKind == BinaryOperatorKind.Or
                         ? Math.Max(leftRange.Minimum, rightRange.Minimum) : 0;
-                    return (lower, (int)upper);
+                    return (combinedLower, combinedUpper, combinedBits);
                 }
                 IOperation bitwiseLiteral = bitwiseConstantLeft ? bitwiseLeft : bitwiseRight;
                 IOperation bitwiseSource = bitwiseConstantLeft ? bitwiseRight : bitwiseLeft;
                 if (bitwiseLiteral.ConstantValue is not { HasValue: true, Value: int bitwiseBits } || bitwiseBits < 0 ||
                     Range(bitwiseSource, depth + 1) is not { Minimum: >= 0 } sourceRange) return null;
-                uint possibleBits = sourceRange.Maximum == 0 ? 0u :
-                    uint.MaxValue >> System.Numerics.BitOperations.LeadingZeroCount((uint)sourceRange.Maximum);
-                long bitwiseUpper = possibleBits | (uint)bitwiseBits;
+                uint bitwiseUpper = PossibleBits(sourceRange.MayBits, sourceRange.Maximum) | (uint)bitwiseBits;
                 return bitwiseUpper <= int.MaxValue
-                    ? (bitwise.OperatorKind == BinaryOperatorKind.Or ? bitwiseBits : 0, (int)bitwiseUpper) : null;
+                    ? (bitwise.OperatorKind == BinaryOperatorKind.Or ? bitwiseBits : 0, (int)bitwiseUpper, bitwiseUpper) : null;
             }
             if (operation is IBinaryOperation { OperatorKind: BinaryOperatorKind.And,
                     OperatorMethod: null, IsLifted: false, Type.SpecialType: SpecialType.System_Int32 } masked &&
@@ -200,18 +215,19 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                     bits < 0 || bits > RamLoopBound.IterationLimit ||
                     Range(operand, depth + 1, allowFullSignedInput: true) is null)
                     return null;
-                return (0, bits);
+                return (0, bits, (uint)bits);
             }
             if (operation is not IBinaryOperation { OperatorMethod: null, IsChecked: false, IsLifted: false,
                     Type.SpecialType: SpecialType.System_Int32,
                     OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply } binary)
             {
-                if (TryMaskedBound(operation, out int mask) && mask > RamLoopBound.IterationLimit) return null;
+                bool hasMask = TryMaskedBound(operation, out int mask);
+                if (hasMask && mask > RamLoopBound.IterationLimit) return null;
                 if (FormalRange(operation) is not { } primitive ||
                     operation.DescendantsAndSelf().OfType<IParameterReferenceOperation>().SingleOrDefault() is not { } leaf ||
                     formal is not null && !SymbolEqualityComparer.Default.Equals(formal, leaf.Parameter)) return null;
                 formal = leaf.Parameter;
-                return primitive;
+                return (primitive.Minimum, primitive.Maximum, hasMask ? (uint)mask : null);
             }
             IOperation left = Ungroup(binary.LeftOperand), right = Ungroup(binary.RightOperand);
             bool constantLeft = left.ConstantValue is { HasValue: true, Value: int };
@@ -224,7 +240,7 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                     ? (long)a.Minimum + b.Minimum : (long)a.Minimum - b.Maximum;
                 long high = binary.OperatorKind == BinaryOperatorKind.Add
                     ? (long)a.Maximum + b.Maximum : (long)a.Maximum - b.Minimum;
-                return low >= int.MinValue && high <= int.MaxValue ? ((int)low, (int)high) : null;
+                return low >= int.MinValue && high <= int.MaxValue ? ((int)low, (int)high, null) : null;
             }
             var range = Range(constantLeft ? right : left, depth + 1);
             if (range is not { } operand) return null;
@@ -237,11 +253,12 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                 BinaryOperatorKind.Multiply => (Math.Min(lo * amount, hi * amount), Math.Max(lo * amount, hi * amount)),
                 _ => throw new InvalidOperationException()
             };
-            return lower >= int.MinValue && upper <= int.MaxValue ? ((int)lower, (int)upper) : null;
+            return lower >= int.MinValue && upper <= int.MaxValue ? ((int)lower, (int)upper, null) : null;
         }
 
         var result = Range(value, 0);
-        return result is { Maximum: >= 0 and <= RamLoopBound.IterationLimit } ? result : null;
+        return result is { Maximum: >= 0 and <= RamLoopBound.IterationLimit } rangeResult
+            ? (rangeResult.Minimum, rangeResult.Maximum) : null;
     }
 
     internal static (int Minimum, int Maximum)? FormalRange(IOperation value)

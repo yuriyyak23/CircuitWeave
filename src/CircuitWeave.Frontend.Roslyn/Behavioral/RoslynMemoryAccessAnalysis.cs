@@ -346,43 +346,54 @@ public sealed partial class BoundedRoslynHardwareFrontend
         if (start is not int first) return false;
         int stride = 0;
         const int maxTransformSteps = 8;
-        (ILocalSymbol Source, List<(long Scale, long Offset)> Steps)? transform = null;
+        (List<ILocalSymbol> Sources, List<InductionTransformStep> Steps)? transform = null;
         bool self = false;
-        bool dependent = false;
-        static int? IntConstant(IOperation op) =>
-            op.Type?.SpecialType == SpecialType.System_Int32 &&
-            op.ConstantValue is { HasValue: true, Value: int value } ? value : null;
-        (ILocalSymbol Source, List<(long Scale, long Offset)> Steps)? DependentTransform(IOperation operation)
+        (List<ILocalSymbol> Sources, List<InductionTransformStep> Steps)? DependentTransform(IOperation operation)
         {
             if (operation is not ISimpleAssignmentOperation { IsRef: false, Value: var value }) return null;
-            List<(long Scale, long Offset)> steps = [];
-            while (true)
+            List<ILocalSymbol> sources = [];
+            List<InductionTransformStep> steps = [];
+            int remaining = maxTransformSteps;
+            if (!Read(value) || sources.Count == 0) return null;
+            return (sources, steps);
+
+            bool Read(IOperation expression)
             {
-                value = OwnedConstantLookup.Unwrap(value);
-                if (value is ILocalReferenceOperation { Type.SpecialType: SpecialType.System_Int32,
-                    Local.RefKind: RefKind.None } local)
+                token.ThrowIfCancellationRequested();
+                expression = OwnedConstantLookup.Unwrap(expression);
+                if (expression.Type?.SpecialType != SpecialType.System_Int32) return false;
+                if (expression.ConstantValue is { HasValue: true, Value: int literal })
                 {
-                    steps.Reverse();
-                    return (local.Local, steps);
+                    steps.Add(new(BinaryOperatorKind.None, Constant: literal));
+                    return true;
                 }
-                if (steps.Count == maxTransformSteps || value is not IBinaryOperation
-                    { IsChecked: false, IsLifted: false, OperatorMethod: null,
-                      Type.SpecialType: SpecialType.System_Int32,
-                      OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply } binary)
-                    return null;
-                int? left = IntConstant(binary.LeftOperand), right = IntConstant(binary.RightOperand);
-                if (left.HasValue == right.HasValue) return null;
-                bool constantLeft = left.HasValue;
-                int constant = left ?? right.GetValueOrDefault();
-                if (binary.OperatorKind == BinaryOperatorKind.Multiply && constant == 0) return null;
-                steps.Add(binary.OperatorKind switch
+                if (expression is ILocalReferenceOperation { Local.RefKind: RefKind.None } reference)
                 {
-                    BinaryOperatorKind.Multiply => (constant, 0),
-                    BinaryOperatorKind.Subtract when constantLeft => (-1, constant),
-                    BinaryOperatorKind.Subtract => (1, -(long)constant),
-                    _ => (1, constant)
-                });
-                value = constantLeft ? binary.RightOperand : binary.LeftOperand;
+                    if (SymbolEqualityComparer.Default.Equals(reference.Local, secondary)) return false;
+                    int slot = sources.FindIndex(source => SymbolEqualityComparer.Default.Equals(source, reference.Local));
+                    if (slot < 0)
+                    {
+                        if (sources.Count == 2) return false;
+                        slot = sources.Count;
+                        sources.Add(reference.Local);
+                    }
+                    steps.Add(new(BinaryOperatorKind.None, Dependency: slot));
+                    return true;
+                }
+                if (--remaining < 0 || expression is not IBinaryOperation
+                    { IsChecked: false, IsLifted: false, OperatorMethod: null,
+                      OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply } binary)
+                    return false;
+                IOperation left = binary.LeftOperand, right = binary.RightOperand;
+                bool leftConstant = left.ConstantValue is { HasValue: true, Value: int };
+                bool rightConstant = right.ConstantValue is { HasValue: true, Value: int };
+                if (binary.OperatorKind == BinaryOperatorKind.Multiply &&
+                    (leftConstant == rightConstant || (leftConstant ? left : right).ConstantValue.Value is 0)) return false;
+                if (leftConstant && (binary.OperatorKind is BinaryOperatorKind.Add or BinaryOperatorKind.Multiply))
+                    (left, right) = (right, left);
+                if (!Read(left) || !Read(right)) return false;
+                steps.Add(new(binary.OperatorKind));
+                return true;
             }
         }
         foreach (ControlFlowBranch latch in back)
@@ -392,7 +403,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
             int currentStride = Behavioral.TransactionFsmBir.SignedStride(update.Operation, secondary);
             if (SupportedUpdate(update.Operation) && currentStride != 0)
             {
-                if (dependent || self && currentStride != stride) return false;
+                if (transform is not null || self && currentStride != stride) return false;
                 self = true;
                 stride = currentStride;
             }
@@ -401,23 +412,23 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 var currentTransform = DependentTransform(update.Operation);
                 if (self || currentTransform is not { } current ||
                     (transform is { } prior &&
-                        (!SymbolEqualityComparer.Default.Equals(prior.Source, current.Source) ||
+                        (!prior.Sources.SequenceEqual(current.Sources, SymbolEqualityComparer.Default) ||
                          !prior.Steps.SequenceEqual(current.Steps)))) return false;
-                // The old dependency value must be read before that dependency's
-                // update on every latch; source order is part of this proof.
-                var dependencyUpdates = latch.Source.Operations.SelectMany(Walk)
-                    .Concat(latch.Source.BranchValue is { } branch ? Walk(branch) : [])
-                    .Where(operation => Behavioral.TransactionFsmBir.StepTarget(operation) is { } target &&
-                        SymbolEqualityComparer.Default.Equals(target.Local, current.Source))
-                    .ToArray();
-                if (dependencyUpdates is not [var dependencyUpdate] ||
-                    dependencyUpdate.Parent is not IExpressionStatementOperation) return false;
-                int secondaryIndex = Array.FindIndex(latch.Source.Operations.ToArray(),
-                    op => ReferenceEquals(op, update.Operation.Parent));
-                int dependencyIndex = Array.FindIndex(latch.Source.Operations.ToArray(),
-                    op => ReferenceEquals(op, dependencyUpdate.Parent));
-                if (secondaryIndex < 0 || dependencyIndex <= secondaryIndex) return false;
-                dependent = true;
+                // Every operand reads its old header value on every latch.
+                IOperation[] latchOperations = latch.Source.Operations.ToArray();
+                int secondaryIndex = Array.FindIndex(latchOperations, op => ReferenceEquals(op, update.Operation.Parent));
+                if (secondaryIndex < 0) return false;
+                foreach (ILocalSymbol dependency in current.Sources)
+                {
+                    var dependencyUpdates = latchOperations.SelectMany(Walk)
+                        .Concat(latch.Source.BranchValue is { } branch ? Walk(branch) : [])
+                        .Where(operation => Behavioral.TransactionFsmBir.StepTarget(operation) is { } target &&
+                            SymbolEqualityComparer.Default.Equals(target.Local, dependency)).ToArray();
+                    if (dependencyUpdates is not [var dependencyUpdate] ||
+                        dependencyUpdate.Parent is not IExpressionStatementOperation ||
+                        Array.FindIndex(latchOperations, op => ReferenceEquals(op, dependencyUpdate.Parent)) <= secondaryIndex)
+                        return false;
+                }
                 transform = currentTransform;
             }
         }
@@ -438,76 +449,66 @@ public sealed partial class BoundedRoslynHardwareFrontend
         int signedPrimaryStride = Behavioral.TransactionFsmBir.SignedStride(primaryStep, primary.Local);
         long primaryStride = Math.Abs((long)signedPrimaryStride);
         long trips = ((long)primaryBounds.End - 1 - primaryBounds.Lower) / primaryStride + 1;
-        if (dependent && transform is { } mapping)
+        if (transform is { } mapping)
         {
-            long MapChecked(long source)
+            Span<long> firstInputs = stackalloc long[2];
+            Span<long> secondInputs = stackalloc long[2];
+            Span<long> penultimateInputs = stackalloc long[2];
+            Span<long> lastInputs = stackalloc long[2];
+            Span<long> slopes = stackalloc long[2];
+            bool hasExceptionalSource = false;
+            for (int slot = 0; slot < mapping.Sources.Count; slot++)
             {
-                Int128 value = source;
-                // The next stage may bring an out-of-range value back into Int32.
-                // Check the result of each actual operation before continuing.
-                foreach (var (scale, offset) in mapping.Steps)
+                ILocalSymbol source = mapping.Sources[slot];
+                long sourceStride = signedPrimaryStride;
+                long sourceFirst = sourceStride > 0 ? primaryBounds.Lower : (long)primaryBounds.End - 1;
+                long sourceSecond = trips > 1 ? sourceFirst + sourceStride : sourceFirst;
+                long sourceLast = sourceFirst + (trips - 1) * sourceStride;
+                int sourcePrefix = 0;
+                if (!SymbolEqualityComparer.Default.Equals(source, primary.Local))
                 {
-                    value = value * scale + offset;
-                    if (value < int.MinValue || value > int.MaxValue) return long.MinValue;
+                    ILocalReferenceOperation? reference = writes.Where(write => write.Block != predecessor.Source)
+                        .SelectMany(write => Walk(write.Operation)).OfType<ILocalReferenceOperation>()
+                        .FirstOrDefault(candidate => SymbolEqualityComparer.Default.Equals(candidate.Local, source));
+                    if (reference is null || !TrySecondaryInductionExtent(compilation, blocks, reference,
+                        token, out _, out sourceStride, out int sourceFirstAddress,
+                        out int sourceSecondAddress, out _, out int sourceLastAddress, out sourcePrefix,
+                        new HashSet<ILocalSymbol>(chain, SymbolEqualityComparer.Default), depth + 1) || sourcePrefix > 1)
+                        return false;
+                    sourceFirst = sourceFirstAddress;
+                    sourceSecond = sourceSecondAddress;
+                    sourceLast = sourceLastAddress;
                 }
-                return (long)value;
+                hasExceptionalSource |= sourcePrefix != 0;
+                firstInputs[slot] = sourceFirst;
+                secondInputs[slot] = sourceSecond;
+                penultimateInputs[slot] = trips > 2 ? sourceLast - sourceStride : sourceFirst;
+                lastInputs[slot] = sourceLast;
+                slopes[slot] = sourceStride;
             }
-            long sourceStride = signedPrimaryStride;
-            (int Lower, int End) sourceBounds = primaryBounds;
-            long sourceFirst = sourceStride > 0 ? sourceBounds.Lower : (long)sourceBounds.End - 1;
-            long sourceTrip1 = trips > 1 ? sourceFirst + sourceStride : sourceFirst;
-            long sourceLast = sourceFirst + (trips - 1) * sourceStride;
-            int sourceExceptionalPrefix = 0;
-            if (!SymbolEqualityComparer.Default.Equals(mapping.Source, primary.Local))
-            {
-                ILocalReferenceOperation? sourceReference = writes.Where(write => write.Block != predecessor.Source)
-                    .SelectMany(write => Walk(write.Operation))
-                    .OfType<ILocalReferenceOperation>()
-                    .FirstOrDefault(reference => SymbolEqualityComparer.Default.Equals(reference.Local, mapping.Source));
-                if (sourceReference is null || !TrySecondaryInductionExtent(compilation, blocks, sourceReference,
-                    token, out sourceBounds, out sourceStride, out int sourceFirstAddress,
-                    out int sourceTailFirstAddress, out _, out int sourceTailLastAddress,
-                    out sourceExceptionalPrefix, chain, depth + 1) || sourceExceptionalPrefix > 1) return false;
-                if (sourceBounds.End <= sourceBounds.Lower || sourceStride == 0) return false;
-                sourceFirst = sourceFirstAddress;
-                sourceTrip1 = trips > 1 ? sourceTailFirstAddress : sourceFirst;
-                sourceLast = sourceExceptionalPrefix == 0
-                    ? sourceFirst + (trips - 1) * sourceStride
-                    : sourceTailLastAddress;
-            }
-            long initialMapped = first;
-            Int128 mappedStride = sourceStride;
-            foreach (var (scale, _) in mapping.Steps)
-            {
-                mappedStride *= scale;
-                if (mappedStride < -(long)uint.MaxValue || mappedStride > uint.MaxValue) return false;
-            }
-            long finalMapped = MapChecked(sourceLast);
-            long tailFirstMapped = trips > 1 ? MapChecked(sourceFirst) : initialMapped;
-            long tailSecondMapped = trips > 2 ? MapChecked(sourceTrip1) : tailFirstMapped;
-            long tailLastMapped = trips > 1
-                ? MapChecked(sourceExceptionalPrefix == 0
-                    ? sourceFirst + (trips - 2) * sourceStride
-                    : trips > 2 ? sourceTrip1 + (trips - 3) * sourceStride : sourceFirst)
-                : initialMapped;
-            // Check the actual final RHS as well as all values used by the
-            // address. Monotonic affine expressions attain extrema at endpoints.
-            if (initialMapped < int.MinValue || initialMapped > int.MaxValue ||
-                finalMapped < int.MinValue || finalMapped > int.MaxValue ||
-                tailFirstMapped < int.MinValue || tailFirstMapped > int.MaxValue ||
-                tailSecondMapped < int.MinValue || tailSecondMapped > int.MaxValue ||
-                tailLastMapped < int.MinValue || tailLastMapped > int.MaxValue ||
-                Math.Max(Math.Max(initialMapped, tailFirstMapped), Math.Max(tailSecondMapped, tailLastMapped)) >= int.MaxValue) return false;
+
+            // After the exceptional source sample, every intermediate is affine.
+            // Check each stage at the first two samples and the actual tail endpoints.
+            if (!TryEvaluateInductionTransform(mapping.Steps, firstInputs, false, out long firstUpdate) ||
+                !TryEvaluateInductionTransform(mapping.Steps, secondInputs, false, out long secondUpdate) ||
+                !TryEvaluateInductionTransform(mapping.Steps, penultimateInputs, false, out long penultimateUpdate) ||
+                !TryEvaluateInductionTransform(mapping.Steps, lastInputs, false, out _) ||
+                !TryEvaluateInductionTransform(mapping.Steps, slopes, true, out long mappedStride)) return false;
+
+            long tailFirstMapped = trips > 1 ? firstUpdate : first;
+            long tailSecondMapped = trips > 2 ? secondUpdate : tailFirstMapped;
+            long tailLastMapped = trips > 1 ? penultimateUpdate : first;
+            long low = Math.Min(Math.Min(first, tailFirstMapped), Math.Min(tailSecondMapped, tailLastMapped));
+            long high = Math.Max(Math.Max(first, tailFirstMapped), Math.Max(tailSecondMapped, tailLastMapped));
+            if (high == int.MaxValue) return false;
             firstAddress = first;
             tailFirstAddress = (int)tailFirstMapped;
             tailSecondAddress = (int)tailSecondMapped;
             tailLastAddress = (int)tailLastMapped;
-            exceptionalPrefix = trips <= 1 ? 0 : sourceExceptionalPrefix > 0 ? 2 :
-                first == (Int128)tailFirstMapped - mappedStride ? 0 : 1;
-            long low = Math.Min(Math.Min(initialMapped, tailFirstMapped), Math.Min(tailSecondMapped, tailLastMapped));
-            long high = Math.Max(Math.Max(initialMapped, tailFirstMapped), Math.Max(tailSecondMapped, tailLastMapped));
-            bounds = ((int)low, checked((int)high + 1));
-            signedStride = (long)mappedStride;
+            exceptionalPrefix = trips <= 1 ? 0 : hasExceptionalSource ? 2 :
+                first == (Int128)firstUpdate - mappedStride ? 0 : 1;
+            bounds = ((int)low, (int)high + 1);
+            signedStride = mappedStride;
             return true;
         }
         long last = first + (trips - 1L) * stride;
@@ -520,6 +521,45 @@ public sealed partial class BoundedRoslynHardwareFrontend
         tailFirstAddress = trips > 1 ? checked(first + stride) : first;
         tailSecondAddress = trips > 2 ? checked((int)(first + 2L * stride)) : tailFirstAddress;
         tailLastAddress = trips > 1 ? checked((int)(first + (trips - 1L) * stride)) : first;
+        return true;
+    }
+
+    private readonly record struct InductionTransformStep(
+        BinaryOperatorKind Operator, int? Constant = null, int? Dependency = null);
+
+    private static bool TryEvaluateInductionTransform(List<InductionTransformStep> steps,
+        ReadOnlySpan<long> inputs, bool slope, out long result)
+    {
+        result = 0;
+        Span<(Int128 Value, int Literal)> stack = stackalloc (Int128, int)[9];
+        int count = 0;
+        foreach (var step in steps)
+        {
+            if (step.Dependency is int slot)
+            {
+                stack[count++] = (inputs[slot], 0);
+                continue;
+            }
+            if (step.Constant is int literal)
+            {
+                stack[count++] = (slope ? 0 : literal, literal);
+                continue;
+            }
+            var right = stack[--count];
+            var left = stack[--count];
+            Int128 value = step.Operator switch
+            {
+                BinaryOperatorKind.Add => left.Value + right.Value,
+                BinaryOperatorKind.Subtract => left.Value - right.Value,
+                _ when !slope => left.Value * right.Value,
+                _ => left.Value * right.Literal
+            };
+            long minimum = slope ? -(long)uint.MaxValue : int.MinValue;
+            long maximum = slope ? uint.MaxValue : int.MaxValue;
+            if (value < minimum || value > maximum) return false;
+            stack[count++] = (value, 0);
+        }
+        result = (long)stack[0].Value;
         return true;
     }
 

@@ -195,12 +195,15 @@ internal static class TransactionLoopBound
                      BehavioralOpcode.Negate or BehavioralOpcode.OnesComplement)
             {
                 int remaining = 256;
-                var (sourceOrdinal, _, sourceMaximum) = Range(bound, 0);
+                var (sourceOrdinal, _, sourceMaximum, _) = Range(bound, 0);
                 if (sourceMaximum < 0 || sourceMaximum > RamLoopBound.IterationLimit) throw Invalid();
                 input = sourceOrdinal;
                 iterations = sourceMaximum;
 
-                (int, int, int) Range(BehavioralInstruction instruction, int depth)
+                static uint PossibleBits(uint? mask, int maximum) => mask ?? (maximum == 0 ? 0u :
+                    uint.MaxValue >> System.Numerics.BitOperations.LeadingZeroCount((uint)maximum));
+
+                (int Ordinal, int Minimum, int Maximum, uint? MayBits) Range(BehavioralInstruction instruction, int depth)
                 {
                     if (depth > 8 || --remaining < 0 || instruction.Type != induction.Type || instruction.EffectOrder is not int order)
                         throw Invalid();
@@ -221,16 +224,18 @@ internal static class TransactionLoopBound
                             throw Invalid();
                         int amount = (int)((uint)logicalBits & 31);
                         if (amount == 0) return Range(signedInput, depth + 1);
-                        (int ordinal, int minimum, int maximum) = signedInput is { Opcode: BehavioralOpcode.Argument,
+                        var inputRange = signedInput is { Opcode: BehavioralOpcode.Argument,
                             ArgumentOrdinal: int formalOrdinal, Type: { Width: 32, IsSigned: true } } &&
                             (uint)formalOrdinal < (uint)boundary.Parameters.Count && boundary.Parameters[formalOrdinal].Ordinal == formalOrdinal &&
                             boundary.Parameters[formalOrdinal].Type == signedInput.Type
-                            ? (formalOrdinal, int.MinValue, int.MaxValue)
+                            ? (formalOrdinal, int.MinValue, int.MaxValue, (uint?)null)
                             : Range(signedInput, depth + 1);
+                        (int ordinal, int minimum, int maximum, uint? inputMayBits) = inputRange;
                         uint unsignedMinimum = unchecked((uint)minimum), unsignedMaximum = unchecked((uint)maximum);
+                        uint? shiftedMayBits = inputMayBits >> amount;
                         return minimum < 0 && maximum >= 0
-                            ? (ordinal, 0, (int)(uint.MaxValue >> amount))
-                            : (ordinal, (int)(unsignedMinimum >> amount), (int)(unsignedMaximum >> amount));
+                            ? (ordinal, 0, (int)(uint.MaxValue >> amount), shiftedMayBits)
+                            : (ordinal, (int)(unsignedMinimum >> amount), (int)(unsignedMaximum >> amount), shiftedMayBits);
                     }
                     if (instruction.Opcode is BehavioralOpcode.ShiftRight or BehavioralOpcode.ShiftLeft)
                     {
@@ -242,13 +247,15 @@ internal static class TransactionLoopBound
                             shiftCount is not { Opcode: BehavioralOpcode.Constant, ConstantBits: { } countBits } ||
                             countBits < 0 || countBits > uint.MaxValue) throw Invalid();
                         int amount = (int)((uint)countBits & 31);
-                        var (ordinal, minimum, maximum) = Range(source, depth + 1);
+                        var (ordinal, minimum, maximum, mayBits) = Range(source, depth + 1);
+                        if (amount == 0) return (ordinal, minimum, maximum, mayBits);
+                        uint? nonnegativeBits = mayBits is <= int.MaxValue ? mayBits : null;
                         if (instruction.Opcode == BehavioralOpcode.ShiftRight)
-                            return (ordinal, minimum >> amount, maximum >> amount);
+                            return (ordinal, minimum >> amount, maximum >> amount, nonnegativeBits >> amount);
                         long shiftedMinimum = (long)minimum << amount;
                         long shiftedMaximum = (long)maximum << amount;
                         if (shiftedMinimum < int.MinValue || shiftedMaximum > int.MaxValue) throw Invalid();
-                        return (ordinal, (int)shiftedMinimum, (int)shiftedMaximum);
+                        return (ordinal, (int)shiftedMinimum, (int)shiftedMaximum, nonnegativeBits << amount);
                     }
                     if (instruction.Opcode is BehavioralOpcode.Negate or BehavioralOpcode.OnesComplement)
                     {
@@ -257,17 +264,40 @@ internal static class TransactionLoopBound
                         if (unarySource.Type != induction.Type || unarySource.Type is not { Width: 32, IsSigned: true } ||
                             unarySource.EffectOrder is not int unarySourceOrder || unarySourceOrder >= order)
                             throw Invalid();
-                        var (unaryOrdinal, unaryMinimum, unaryMaximum) =
+                        var (unaryOrdinal, unaryMinimum, unaryMaximum, _) =
                             instruction.Opcode == BehavioralOpcode.OnesComplement && unarySource is
                                 { Opcode: BehavioralOpcode.Argument, ArgumentOrdinal: int complementOrdinal } &&
                             (uint)complementOrdinal < (uint)boundary.Parameters.Count &&
                             boundary.Parameters[complementOrdinal].Ordinal == complementOrdinal &&
                             boundary.Parameters[complementOrdinal].Type == unarySource.Type
-                                ? (complementOrdinal, int.MinValue, int.MaxValue) : Range(unarySource, depth + 1);
+                                ? (complementOrdinal, int.MinValue, int.MaxValue, (uint?)null) : Range(unarySource, depth + 1);
                         if (instruction.Opcode == BehavioralOpcode.OnesComplement)
-                            return (unaryOrdinal, ~unaryMaximum, ~unaryMinimum);
+                            return (unaryOrdinal, ~unaryMaximum, ~unaryMinimum, null);
                         if (unaryMinimum == int.MinValue) throw Invalid();
-                        return (unaryOrdinal, -unaryMaximum, -unaryMinimum);
+                        return (unaryOrdinal, -unaryMaximum, -unaryMinimum, null);
+                    }
+                    if (instruction.Opcode == BehavioralOpcode.BitwiseAnd && instruction.Operands is [var andLeftId, var andRightId])
+                    {
+                        BehavioralInstruction andLeft = Definition(owner, andLeftId);
+                        BehavioralInstruction andRight = Definition(owner, andRightId);
+                        if (andLeft.Opcode != BehavioralOpcode.Constant && andRight.Opcode != BehavioralOpcode.Constant)
+                        {
+                            if (andLeft.Type != induction.Type || andRight.Type != induction.Type ||
+                                andLeft.EffectOrder is not int andLeftOrder || andRight.EffectOrder is not int andRightOrder ||
+                                andLeftOrder >= order || andRightOrder >= order) throw Invalid();
+                            var (leftOrdinal, leftMinimum, leftMaximum, leftMayBits) = Range(andLeft, depth + 1);
+                            var (rightOrdinal, rightMinimum, rightMaximum, rightMayBits) = Range(andRight, depth + 1);
+                            if (leftOrdinal != rightOrdinal || leftMinimum < 0 && rightMinimum < 0) throw Invalid();
+                            uint leftBits = leftMinimum < 0 && leftMayBits is null
+                                ? uint.MaxValue : PossibleBits(leftMayBits, leftMaximum);
+                            uint rightBits = rightMinimum < 0 && rightMayBits is null
+                                ? uint.MaxValue : PossibleBits(rightMayBits, rightMaximum);
+                            uint combinedBits = leftBits & rightBits;
+                            int combinedUpper = (int)Math.Min(combinedBits, (uint)int.MaxValue);
+                            if (leftMinimum >= 0) combinedUpper = Math.Min(combinedUpper, leftMaximum);
+                            if (rightMinimum >= 0) combinedUpper = Math.Min(combinedUpper, rightMaximum);
+                            return (leftOrdinal, 0, combinedUpper, combinedBits);
+                        }
                     }
                     if (instruction.Opcode is BehavioralOpcode.BitwiseOr or BehavioralOpcode.BitwiseXor)
                     {
@@ -284,27 +314,23 @@ internal static class TransactionLoopBound
                             ? bitwiseRight : bitwiseLeft;
                         if (bitwiseLeft.Opcode != BehavioralOpcode.Constant && bitwiseRight.Opcode != BehavioralOpcode.Constant)
                         {
-                            var (leftOrdinal, leftMinimum, leftMaximum) = Range(bitwiseLeft, depth + 1);
-                            var (rightOrdinal, rightMinimum, rightMaximum) = Range(bitwiseRight, depth + 1);
+                            var (leftOrdinal, leftMinimum, leftMaximum, leftMayBits) = Range(bitwiseLeft, depth + 1);
+                            var (rightOrdinal, rightMinimum, rightMaximum, rightMayBits) = Range(bitwiseRight, depth + 1);
                             if (leftOrdinal != rightOrdinal || leftMinimum < 0 || rightMinimum < 0) throw Invalid();
-                            uint leftBits = leftMaximum == 0 ? 0u :
-                                uint.MaxValue >> System.Numerics.BitOperations.LeadingZeroCount((uint)leftMaximum);
-                            uint rightBits = rightMaximum == 0 ? 0u :
-                                uint.MaxValue >> System.Numerics.BitOperations.LeadingZeroCount((uint)rightMaximum);
-                            int bitwiseUpper = checked((int)(leftBits | rightBits));
-                            int bitwiseLower = instruction.Opcode == BehavioralOpcode.BitwiseOr
+                            uint combinedMask = PossibleBits(leftMayBits, leftMaximum) | PossibleBits(rightMayBits, rightMaximum);
+                            if (combinedMask > int.MaxValue) throw Invalid();
+                            int combinedLower = instruction.Opcode == BehavioralOpcode.BitwiseOr
                                 ? Math.Max(leftMinimum, rightMinimum) : 0;
-                            return (leftOrdinal, bitwiseLower, bitwiseUpper);
+                            return (leftOrdinal, combinedLower, (int)combinedMask, combinedMask);
                         }
                         if (bitwiseLiteral is not { Opcode: BehavioralOpcode.Constant, ConstantBits: { } bitwiseBits } ||
                             bitwiseBits < 0 || bitwiseBits > int.MaxValue) throw Invalid();
-                        var (bitwiseOrdinal, bitwiseMinimum, bitwiseMaximum) = Range(bitwiseSource, depth + 1);
+                        var (bitwiseOrdinal, bitwiseMinimum, bitwiseMaximum, sourceMayBits) = Range(bitwiseSource, depth + 1);
                         if (bitwiseMinimum < 0) throw Invalid();
-                        uint possibleBits = bitwiseMaximum == 0 ? 0u :
-                            uint.MaxValue >> System.Numerics.BitOperations.LeadingZeroCount((uint)bitwiseMaximum);
-                        int bitwiseUpper = checked((int)(possibleBits | (uint)bitwiseBits));
+                        uint combinedBits = PossibleBits(sourceMayBits, bitwiseMaximum) | (uint)bitwiseBits;
+                        if (combinedBits > int.MaxValue) throw Invalid();
                         int bitwiseLower = instruction.Opcode == BehavioralOpcode.BitwiseOr ? (int)bitwiseBits : 0;
-                        return (bitwiseOrdinal, bitwiseLower, bitwiseUpper);
+                        return (bitwiseOrdinal, bitwiseLower, (int)combinedBits, combinedBits);
                     }
                     if (instruction.Opcode is not (BehavioralOpcode.Add or BehavioralOpcode.Subtract or BehavioralOpcode.Multiply))
                         return FormalOperand(instruction, depth, order);
@@ -317,21 +343,21 @@ internal static class TransactionLoopBound
                     if (!constantLeft && right.Opcode != BehavioralOpcode.Constant)
                     {
                         if (instruction.Opcode == BehavioralOpcode.Multiply) throw Invalid();
-                        var (leftOrdinal, leftMin, leftMax) = Range(left, depth + 1);
-                        var (rightOrdinal, rightMin, rightMax) = Range(right, depth + 1);
+                        var (leftOrdinal, leftMin, leftMax, _) = Range(left, depth + 1);
+                        var (rightOrdinal, rightMin, rightMax, _) = Range(right, depth + 1);
                         if (leftOrdinal != rightOrdinal) throw Invalid();
                         long low = instruction.Opcode == BehavioralOpcode.Add
                             ? (long)leftMin + rightMin : (long)leftMin - rightMax;
                         long high = instruction.Opcode == BehavioralOpcode.Add
                             ? (long)leftMax + rightMax : (long)leftMax - rightMin;
                         if (low < int.MinValue || high > int.MaxValue) throw Invalid();
-                        return (leftOrdinal, (int)low, (int)high);
+                        return (leftOrdinal, (int)low, (int)high, null);
                     }
                     BehavioralInstruction literal = constantLeft ? left : right;
                     if (literal is not { Opcode: BehavioralOpcode.Constant, ConstantBits: { } literalBits } ||
                         literalBits < 0 || literalBits > uint.MaxValue) throw Invalid();
                     int amount = unchecked((int)(uint)literalBits);
-                    (int innerOrdinal, int innerMin, int innerMax) = Range(constantLeft ? right : left, depth + 1);
+                    (int innerOrdinal, int innerMin, int innerMax, _) = Range(constantLeft ? right : left, depth + 1);
                     long min = innerMin, max = innerMax;
                     (long lower, long upper) = instruction.Opcode switch
                     {
@@ -342,10 +368,10 @@ internal static class TransactionLoopBound
                         _ => throw Invalid()
                     };
                     if (lower < int.MinValue || upper > int.MaxValue) throw Invalid();
-                    return (innerOrdinal, (int)lower, (int)upper);
+                    return (innerOrdinal, (int)lower, (int)upper, null);
                 }
 
-                (int, int, int) FormalOperand(BehavioralInstruction operand, int depth, int operandOrder)
+                (int Ordinal, int Minimum, int Maximum, uint? MayBits) FormalOperand(BehavioralInstruction operand, int depth, int operandOrder)
                 {
                     if (operand is { Opcode: BehavioralOpcode.BitwiseAnd, Operands: [var a, var b] })
                     {
@@ -363,16 +389,16 @@ internal static class TransactionLoopBound
                             BehavioralOpcode.Negate or BehavioralOpcode.OnesComplement ||
                             formal is { Opcode: BehavioralOpcode.Convert, ConversionKind: BehavioralConversionKind.Reinterpret })
                         {
-                            var (maskedOrdinal, _, _) = Range(formal, depth + 1);
-                            return (maskedOrdinal, 0, (int)maskBits);
+                            var (maskedOrdinal, _, _, _) = Range(formal, depth + 1);
+                            return (maskedOrdinal, 0, (int)maskBits, (uint)maskBits);
                         }
                         formal = PromotedFormal(formal, allowInt: true, operandOrder);
-                        return (formal.ArgumentOrdinal!.Value, 0, (int)maskBits);
+                        return (formal.ArgumentOrdinal!.Value, 0, (int)maskBits, (uint)maskBits);
                     }
                     BehavioralInstruction narrowArgument = PromotedFormal(operand, allowInt: false, null);
                     return (narrowArgument.ArgumentOrdinal!.Value,
                         narrowArgument.Type.IsSigned ? sbyte.MinValue : byte.MinValue,
-                        narrowArgument.Type.IsSigned ? sbyte.MaxValue : byte.MaxValue);
+                        narrowArgument.Type.IsSigned ? sbyte.MaxValue : byte.MaxValue, null);
                 }
 
                 BehavioralInstruction PromotedFormal(BehavioralInstruction operand, bool allowInt, int? beforeOrder)

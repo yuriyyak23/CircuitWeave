@@ -271,13 +271,16 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
                     var affineRange = Range(bound, 0);
                     return affineRange is { } result && result.Maximum == upper;
 
-                    (int Minimum, int Maximum)? Range(string id, int depth)
+                    static uint PossibleBits(uint? mask, int maximum) => mask ?? (maximum == 0 ? 0u :
+                        uint.MaxValue >> System.Numerics.BitOperations.LeadingZeroCount((uint)maximum));
+
+                    (int Minimum, int Maximum, uint? MayBits)? Range(string id, int depth)
                     {
                         if (depth > 8 || --remaining < 0) return null;
                         id = Select(id, $"cw_pc_{boundPhase}");
                         if (id == argument && nodes.GetValueOrDefault(id) is HwRegisterNode
                             { Type: { Width: 32, Signedness: HwSignedness.Signed } })
-                            return (int.MinValue, int.MaxValue);
+                            return (int.MinValue, int.MaxValue, null);
                         if (nodes.GetValueOrDefault(id) is not HwOperationNode operation) return null;
                         if (operation.ResultType is not { Width: 32, Signedness: HwSignedness.Signed } ||
                             operation.Overflow != HwOverflowMode.Wrap || operation.Faults != HwFaultSemantics.None)
@@ -309,45 +312,59 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
                             bool fullSignedArgument = shifted.Opcode == "lshr32_mask5" && amount != 0 &&
                                 signedValueId == argument && nodes.GetValueOrDefault(signedValueId) is HwRegisterNode
                                     { Type: { Width: 32, Signedness: HwSignedness.Signed } };
-                            (int Minimum, int Maximum)? operandRange = fullSignedArgument
-                                ? (int.MinValue, int.MaxValue) : Range(signedValueId, depth + 1);
+                            (int Minimum, int Maximum, uint? MayBits)? operandRange = fullSignedArgument
+                                ? (int.MinValue, int.MaxValue, null) : Range(signedValueId, depth + 1);
                             if (operandRange is not { } signedRange) return null;
+                            if (amount == 0) return signedRange;
+                            uint? nonnegativeBits = signedRange.MayBits is <= int.MaxValue ? signedRange.MayBits : null;
                             if (shifted.Opcode == "ashr32_mask5")
-                                return (signedRange.Minimum >> amount, signedRange.Maximum >> amount);
+                                return (signedRange.Minimum >> amount, signedRange.Maximum >> amount, nonnegativeBits >> amount);
                             if (shifted.Opcode == "lshr32_mask5")
                             {
-                                if (amount == 0) return signedRange;
+                                uint? shiftedBits = signedRange.MayBits >> amount;
                                 uint minimum = unchecked((uint)signedRange.Minimum), maximum = unchecked((uint)signedRange.Maximum);
                                 return signedRange.Minimum < 0 && signedRange.Maximum >= 0
-                                    ? (0, (int)(uint.MaxValue >> amount))
-                                    : ((int)(minimum >> amount), (int)(maximum >> amount));
+                                    ? (0, (int)(uint.MaxValue >> amount), shiftedBits)
+                                    : ((int)(minimum >> amount), (int)(maximum >> amount), shiftedBits);
                             }
                             long shiftedMinimum = (long)signedRange.Minimum << amount;
                             long shiftedMaximum = (long)signedRange.Maximum << amount;
                             return shiftedMinimum >= int.MinValue && shiftedMaximum <= int.MaxValue
-                                ? ((int)shiftedMinimum, (int)shiftedMaximum) : null;
+                                ? ((int)shiftedMinimum, (int)shiftedMaximum, nonnegativeBits << amount) : null;
                         }
                         if (operation.Opcode == "not" && operation.Operands is [var unaryOperand])
                         {
                             unaryOperand = Select(unaryOperand, $"cw_pc_{boundPhase}");
-                            (int Minimum, int Maximum)? operand = unaryOperand == argument &&
+                            (int Minimum, int Maximum, uint? MayBits)? unaryRange = unaryOperand == argument &&
                                 nodes.GetValueOrDefault(unaryOperand) is HwRegisterNode
                                     { Type: { Width: 32, Signedness: HwSignedness.Signed } }
-                                ? (int.MinValue, int.MaxValue) : Range(unaryOperand, depth + 1);
-                            if (operand is not { } complementRange) return null;
-                            return (~complementRange.Maximum, ~complementRange.Minimum);
+                                ? (int.MinValue, int.MaxValue, null) : Range(unaryOperand, depth + 1);
+                            if (unaryRange is not { } complementRange) return null;
+                            return (~complementRange.Maximum, ~complementRange.Minimum, null);
                         }
                         if (operation.Opcode == "and" && operation.Operands is [var firstMask, var secondMask])
                         {
                             string a = Select(firstMask, $"cw_pc_{boundPhase}"), b = Select(secondMask, $"cw_pc_{boundPhase}");
-                            if (!Literal(b, out int mask))
+                            bool constantA = Literal(a, out int maskA);
+                            bool constantB = Literal(b, out int maskB);
+                            if (!constantA && !constantB)
                             {
-                                if (!Literal(a, out mask)) return null;
-                                (a, b) = (b, a);
+                                if (Range(a, depth + 1) is not { } leftRange ||
+                                    Range(b, depth + 1) is not { } rightRange ||
+                                    leftRange.Minimum < 0 && rightRange.Minimum < 0) return null;
+                                uint combinedMask = PossibleBits(leftRange.MayBits, leftRange.Maximum) &
+                                    PossibleBits(rightRange.MayBits, rightRange.Maximum);
+                                if (combinedMask > int.MaxValue) return null;
+                                int upperBound = (int)combinedMask;
+                                if (leftRange.Minimum >= 0) upperBound = Math.Min(upperBound, leftRange.Maximum);
+                                if (rightRange.Minimum >= 0) upperBound = Math.Min(upperBound, rightRange.Maximum);
+                                return (0, upperBound, combinedMask);
                             }
+                            int mask = constantB ? maskB : maskA;
+                            string maskedValue = constantB ? a : b;
                             if (mask < 0 || mask > RamLoopBound.IterationLimit) return null;
-                            if (!AffineFormal(a, true) && Range(a, depth + 1) is null) return null;
-                            return (0, mask);
+                            if (!AffineFormal(maskedValue, true) && Range(maskedValue, depth + 1) is null) return null;
+                            return (0, mask, (uint)mask);
                         }
                         if ((operation.Opcode is "or" or "xor") &&
                             operation.Operands is [var firstBitwise, var secondBitwise])
@@ -360,29 +377,27 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
                             {
                                 if (Range(bitwiseLeft, depth + 1) is not { Minimum: >= 0 } leftRange ||
                                     Range(bitwiseRight, depth + 1) is not { Minimum: >= 0 } rightRange) return null;
-                                uint leftBits = leftRange.Maximum == 0 ? 0u :
-                                    uint.MaxValue >> System.Numerics.BitOperations.LeadingZeroCount((uint)leftRange.Maximum);
-                                uint rightBits = rightRange.Maximum == 0 ? 0u :
-                                    uint.MaxValue >> System.Numerics.BitOperations.LeadingZeroCount((uint)rightRange.Maximum);
-                                long upperBound = leftBits | rightBits;
+                                uint upperBound = PossibleBits(leftRange.MayBits, leftRange.Maximum) |
+                                    PossibleBits(rightRange.MayBits, rightRange.Maximum);
                                 if (upperBound > int.MaxValue) return null;
                                 int lowerBound = operation.Opcode == "or"
                                     ? Math.Max(leftRange.Minimum, rightRange.Minimum) : 0;
-                                return (lowerBound, (int)upperBound);
+                                return (lowerBound, (int)upperBound, upperBound);
                             }
                             if (!bitwiseConstantLeft && !Literal(bitwiseRight, out bits)) return null;
                             string bitwiseSource = bitwiseConstantLeft ? bitwiseRight : bitwiseLeft;
                             if (bits < 0 || Range(bitwiseSource, depth + 1) is not { Minimum: >= 0 } sourceRange)
                                 return null;
-                            uint possibleBits = sourceRange.Maximum == 0 ? 0u :
-                                uint.MaxValue >> System.Numerics.BitOperations.LeadingZeroCount((uint)sourceRange.Maximum);
-                            int bitwiseUpper = checked((int)(possibleBits | (uint)bits));
-                            return (operation.Opcode == "or" ? bits : 0, bitwiseUpper);
+                            uint combinedBits = PossibleBits(sourceRange.MayBits, sourceRange.Maximum) | (uint)bits;
+                            if (combinedBits > int.MaxValue) return null;
+                            return (operation.Opcode == "or" ? bits : 0, (int)combinedBits, combinedBits);
                         }
                         if (operation.Opcode is "sext" or "bitcast")
                         {
                             if (!AffineFormal(id, false)) return null;
-                            return operation.Opcode == "sext" ? (sbyte.MinValue, sbyte.MaxValue) : (byte.MinValue, byte.MaxValue);
+                            return operation.Opcode == "sext"
+                                ? (sbyte.MinValue, sbyte.MaxValue, null)
+                                : (byte.MinValue, byte.MaxValue, null);
                         }
                         if (operation.Opcode is not ("add" or "sub" or "mul") ||
                             operation.Operands is not [var first, var second]) return null;
@@ -397,7 +412,7 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
                                 ? (long)a.Minimum + b.Minimum : (long)a.Minimum - b.Maximum;
                             long high = operation.Opcode == "add"
                                 ? (long)a.Maximum + b.Maximum : (long)a.Maximum - b.Minimum;
-                            return low >= int.MinValue && high <= int.MaxValue ? ((int)low, (int)high) : null;
+                            return low >= int.MinValue && high <= int.MaxValue ? ((int)low, (int)high, null) : null;
                         }
                         var source = Range(constantLeft ? right : left, depth + 1);
                         if (source is not { } operand) return null;
@@ -410,7 +425,7 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
                             "mul" => (Math.Min(min * amount, max * amount), Math.Max(min * amount, max * amount)),
                             _ => throw Invalid()
                         };
-                        return lower >= int.MinValue && maximum <= int.MaxValue ? ((int)lower, (int)maximum) : null;
+                        return lower >= int.MinValue && maximum <= int.MaxValue ? ((int)lower, (int)maximum, null) : null;
                     }
 
                     bool AffineFormal(string id, bool masked)

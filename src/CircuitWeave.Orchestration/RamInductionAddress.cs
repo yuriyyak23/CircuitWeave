@@ -155,7 +155,7 @@ internal sealed class RamInductionAddress
         out long first, out long second, out long tail, out long step)
     {
         first = second = tail = step = 0;
-        // Each update has at most one source phi. The chain is never backtracked.
+        // Each branch carries its own active path for cycle and depth checks.
         if (phi == loop.InductionPhi || chain.Count >= 8 || !chain.Add(phi)) return false;
         RamPhaseTransfer[] inputs = headerInputs.Where(transfer => transfer.ArgumentId == phi).ToArray();
         if (inputs.Length != 2 || inputs[0].ArgumentOrdinal is not >= 0 ||
@@ -171,10 +171,11 @@ internal sealed class RamInductionAddress
             initial.ProducerOrder != initialDefinition.Order || initialDefinition.TypeIdentity != "s32" ||
             !TryReadConstant(preheader, initial.IncomingValueId, int.MaxValue, out long start)) return false;
 
+        int trips = loop.MaximumIterations;
         bool hasRecurrence = definitions.TryGetValue((latch, update.IncomingValueId), out var recurrence);
         if (hasRecurrence ? update.ProducerOrder != recurrence!.Order : update.ProducerOrder.HasValue) return false;
         if (TryResolveHeaderPhi(update.IncomingValueId, int.MaxValue, out string? copiedPhi))
-            return copiedPhi != phi && TryDependent(copiedPhi!, new(), out first, out second, out tail, out step);
+            return copiedPhi != phi && TryDependent([copiedPhi!], [new(Dependency: 0)], out first, out second, out tail, out step);
         if (!hasRecurrence || recurrence!.TypeIdentity != "s32" || recurrence.ScalarOperands.IsDefault ||
             recurrence.ScalarOperands.Length != 2 || recurrence.Opcode is not ("Add" or "Subtract" or "Multiply")) return false;
 
@@ -187,11 +188,10 @@ internal sealed class RamInductionAddress
         else if (recurrence.Opcode == "Add" && ResolvesToHeaderPhi(right, recurrence.Order) &&
                  TryReadConstant(latch, left, recurrence.Order, out long leftConstant))
             stride = leftConstant;
-        else if (TryResolveDependentTransform(update.IncomingValueId, out string? source, out var stages))
-            return TryDependent(source!, stages, out first, out second, out tail, out step);
+        else if (TryResolveDependentTransform(update.IncomingValueId, out var sources, out var stages))
+            return TryDependent(sources, stages, out first, out second, out tail, out step);
         else return false;
 
-        int trips = loop.MaximumIterations;
         long last = start + (trips - 1L) * stride;
         // The last executed latch still computes the value for the next header.
         long next = start + (long)trips * stride;
@@ -203,97 +203,96 @@ internal sealed class RamInductionAddress
         step = stride;
         return true;
 
-        bool TryDependent(string sourcePhi, List<(string Opcode, long Constant, bool ConstantLeft)> stages,
+        bool TryDependent(IReadOnlyList<string> sources, IReadOnlyList<TransformStep> stages,
             out long resultFirst, out long resultSecond, out long resultTail, out long resultStep)
         {
             resultFirst = resultSecond = resultTail = resultStep = 0;
-            long sourceFirst, sourceSecond, sourceTail, sourceStep;
-            if (sourcePhi == loop.InductionPhi)
+            Span<long> firstInputs = stackalloc long[2];
+            Span<long> secondInputs = stackalloc long[2];
+            Span<long> penultimateInputs = stackalloc long[2];
+            Span<long> lastInputs = stackalloc long[2];
+            Span<long> slopes = stackalloc long[2];
+            for (int slot = 0; slot < sources.Count; slot++)
             {
-                if (!hasInductionInputs) return false;
-                sourceFirst = loop.Induction?.Start ?? 0;
-                sourceStep = loop.Induction?.Stride ?? 1;
-                sourceSecond = loop.MaximumIterations > 1 ? sourceFirst + sourceStep : sourceFirst;
-                sourceTail = loop.MaximumIterations > 2 ? sourceFirst + 2 * sourceStep : sourceSecond;
-            }
-            else if (!TryGetPhiProgression(sourcePhi, chain, out sourceFirst, out sourceSecond, out sourceTail, out sourceStep) ||
-                     (loop.MaximumIterations > 2 && sourceTail != sourceSecond + sourceStep)) return false;
-            // A transfer computes this phi's next value from the source phi's current value.
-            bool TryMap(long input, out long mapped)
-            {
-                Int128 value = input;
-                foreach (var stage in stages)
+                string sourcePhi = sources[slot];
+                long sourceFirst, sourceSecond, sourceTail, sourceStep;
+                if (sourcePhi == loop.InductionPhi)
                 {
-                    Int128 constant = stage.Constant;
-                    value = stage.Opcode switch
-                    {
-                        "Add" => value + constant,
-                        "Subtract" => stage.ConstantLeft ? constant - value : value - constant,
-                        "Multiply" => value * constant,
-                        _ => (Int128)long.MaxValue + 1
-                    };
-                    if (value < int.MinValue || value > int.MaxValue) { mapped = 0; return false; }
+                    if (!hasInductionInputs) return false;
+                    sourceFirst = loop.Induction?.Start ?? 0;
+                    sourceStep = loop.Induction?.Stride ?? 1;
+                    sourceSecond = trips > 1 ? sourceFirst + sourceStep : sourceFirst;
+                    sourceTail = trips > 2 ? sourceSecond + sourceStep : sourceSecond;
                 }
-                mapped = (long)value;
-                return true;
+                else if (!TryGetPhiProgression(sourcePhi, new HashSet<string>(chain, StringComparer.Ordinal),
+                             out sourceFirst, out sourceSecond, out sourceTail, out sourceStep) ||
+                         (trips > 2 && sourceTail != sourceSecond + sourceStep)) return false;
+                // This equality extends the proved affine tail back to trip 1.
+                // Trip 0 is checked separately, since it can be exceptional.
+                long sourceLast = trips > 2 ? sourceTail + (trips - 3L) * sourceStep :
+                    trips == 2 ? sourceSecond : sourceFirst;
+                firstInputs[slot] = sourceFirst;
+                secondInputs[slot] = sourceSecond;
+                penultimateInputs[slot] = trips > 2 ? sourceLast - sourceStep : sourceFirst;
+                lastInputs[slot] = sourceLast;
+                slopes[slot] = sourceStep;
             }
-            int trips = loop.MaximumIterations;
-            long sourceLast = trips > 2 ? sourceTail + (trips - 3L) * sourceStep : trips == 2 ? sourceSecond : sourceFirst;
-            if (!TryMap(sourceFirst, out long firstUpdate) || !TryMap(sourceSecond, out long secondUpdate) ||
-                !TryMap(sourceTail, out _) ||
-                !TryMap(sourceLast, out _)) return false;
+            if (!TryEvaluateTransform(stages, firstInputs, false, out long firstUpdate) ||
+                !TryEvaluateTransform(stages, secondInputs, false, out long secondUpdate) ||
+                !TryEvaluateTransform(stages, penultimateInputs, false, out _) ||
+                !TryEvaluateTransform(stages, lastInputs, false, out _) ||
+                !TryEvaluateTransform(stages, slopes, true, out resultStep)) return false;
             resultFirst = start;
-            resultSecond = loop.MaximumIterations > 1 ? firstUpdate : start;
-            resultTail = loop.MaximumIterations > 2 ? secondUpdate : resultSecond;
-            Int128 wideStep = sourceStep;
-            foreach (var stage in stages)
-            {
-                if (stage.Opcode == "Multiply") wideStep *= stage.Constant;
-                else if (stage.Opcode == "Subtract" && stage.ConstantLeft) wideStep = -wideStep;
-                if (wideStep < -(long)uint.MaxValue || wideStep > uint.MaxValue) return false;
-            }
-            resultStep = (long)wideStep;
+            resultSecond = trips > 1 ? firstUpdate : start;
+            resultTail = trips > 2 ? secondUpdate : resultSecond;
             return true;
         }
 
-        bool TryResolveDependentTransform(string resultValue,
-            out string? sourcePhi, out List<(string Opcode, long Constant, bool ConstantLeft)> stages)
+        bool TryResolveDependentTransform(string resultValue, out List<string> sources, out List<TransformStep> stages)
         {
-            sourcePhi = null; stages = new();
-            string value = resultValue;
-            int before = int.MaxValue;
-            int remainingDefinitions = 32;
-            while (true)
+            List<string> dependencies = [];
+            List<TransformStep> ordered = [];
+            int remainingStages = 8, remainingDefinitions = 32;
+            bool valid = Read(resultValue, int.MaxValue) && dependencies.Count > 0;
+            sources = dependencies;
+            stages = ordered;
+            return valid;
+
+            bool Read(string value, int before)
             {
                 token.ThrowIfCancellationRequested();
+                if (TryReadConstant(latch, value, before, out long literal))
+                {
+                    ordered.Add(new(Constant: (int)literal));
+                    return true;
+                }
                 if (TryResolveHeaderPhi(value, before, out string? resolved))
                 {
-                    if (resolved == phi) return false;
-                    sourcePhi = resolved;
-                    stages.Reverse();
-                    return stages.Count > 0;
+                    if (resolved is null || resolved == phi) return false;
+                    int slot = dependencies.IndexOf(resolved);
+                    if (slot < 0)
+                    {
+                        if (dependencies.Count == 2) return false;
+                        slot = dependencies.Count;
+                        dependencies.Add(resolved);
+                    }
+                    ordered.Add(new(Dependency: slot));
+                    return true;
                 }
-                if (--remainingDefinitions < 0 || !definitions.TryGetValue((latch, value), out var node) || node.Order >= before ||
-                    node.TypeIdentity != "s32" || node.ScalarOperands.IsDefault) return false;
-                if ((node.Opcode is "Copy" or "UnaryPlus") && node.ScalarOperands is [var copied])
-                {
-                    value = copied;
-                    before = node.Order;
-                    continue;
-                }
-                if (stages.Count >= 8 || node.Opcode is not ("Add" or "Subtract" or "Multiply") ||
+                if (--remainingDefinitions < 0 || !definitions.TryGetValue((latch, value), out var node) ||
+                    node.Order >= before || node.TypeIdentity != "s32" || node.ScalarOperands.IsDefault) return false;
+                if (node.Opcode is "Copy" or "UnaryPlus" && node.ScalarOperands is [var copied])
+                    return Read(copied, node.Order);
+                if (--remainingStages < 0 || node.Opcode is not ("Add" or "Subtract" or "Multiply") ||
                     node.ScalarOperands is not [var a, var b]) return false;
                 bool aConstant = TryReadConstant(latch, a, node.Order, out long aValue);
                 bool bConstant = TryReadConstant(latch, b, node.Order, out long bValue);
-                if (aConstant == bConstant) return false;
-                bool constantLeft = aConstant;
-                string chain = aConstant ? b : a;
-                long constant = aConstant ? aValue : bValue;
-                if (constant < int.MinValue || constant > int.MaxValue ||
-                    (node.Opcode == "Multiply" && constant == 0)) return false;
-                stages.Add((node.Opcode, constant, constantLeft));
-                value = chain;
-                before = node.Order;
+                if (node.Opcode == "Multiply" && (aConstant == bConstant || (aConstant ? aValue : bValue) == 0))
+                    return false;
+                if (aConstant && node.Opcode is ("Add" or "Multiply")) (a, b) = (b, a);
+                if (!Read(a, node.Order) || !Read(b, node.Order)) return false;
+                ordered.Add(new(node.Opcode));
+                return true;
             }
         }
 
@@ -330,6 +329,44 @@ internal sealed class RamInductionAddress
             target ??= phi;
             return TryResolveHeaderPhi(operand, producerOrder, out string? resolved) && resolved == target;
         }
+    }
+
+    private readonly record struct TransformStep(string? Opcode = null, int? Constant = null, int? Dependency = null);
+
+    private static bool TryEvaluateTransform(IReadOnlyList<TransformStep> stages, ReadOnlySpan<long> inputs,
+        bool slope, out long result)
+    {
+        result = 0;
+        Span<(Int128 Value, int Literal)> stack = stackalloc (Int128, int)[9];
+        int count = 0;
+        foreach (var stage in stages)
+        {
+            if (stage.Dependency is int slot)
+            {
+                stack[count++] = (inputs[slot], 0);
+                continue;
+            }
+            if (stage.Constant is int literal)
+            {
+                stack[count++] = (slope ? 0 : literal, literal);
+                continue;
+            }
+            var right = stack[--count];
+            var left = stack[--count];
+            Int128 value = stage.Opcode switch
+            {
+                "Add" => left.Value + right.Value,
+                "Subtract" => left.Value - right.Value,
+                _ when !slope => left.Value * right.Value,
+                _ => left.Value * right.Literal
+            };
+            long minimum = slope ? -(long)uint.MaxValue : int.MinValue;
+            long maximum = slope ? uint.MaxValue : int.MaxValue;
+            if (value < minimum || value > maximum) return false;
+            stack[count++] = (value, 0);
+        }
+        result = (long)stack[0].Value;
+        return true;
     }
 
     internal bool MayOverlapInPhase(RamBankAccess left, RamBankAccess right, int depth)

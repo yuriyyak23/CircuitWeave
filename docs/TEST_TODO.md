@@ -2036,6 +2036,49 @@ The F00 exact bytes/runner and Host context/custody requirements remain Blocked/
 
 Build, restore, tests, runtime and qualification remain `NotRun`.
 
+## C208 · FG-03/07 · C06 · Synthetic/NotRun
+
+Редактор Codex Core. Core HEAD `85e400633489891c8343d78c5da06d0d2221265f` plus local cleanup; source changes are in `TransactionFsmBir.cs`, `TransactionLoopBound.cs` and `RamControlBinding.cs`. `SourceReviewed`; vectors below `Synthetic/NotRun`. Focused runner not identified. [Передача C208](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c208--fg-03-07--c06).
+
+- [ ] With one exact signed Int32 formal, check `(input & 3) | ((input & 3) << 3)` and the corresponding XOR; expected conservative result interval `[0,31]`. Compare against existing single-literal forms and confirm those retain their tighter bound.
+- [ ] Require both dynamic operands to be recursively proven nonnegative from the same formal ordinal. Mixed formal ordinals, possibly negative operand, mismatched type/width/signedness, unsupported expression or cap excess must retain typed refusal.
+- [ ] Verify source CFG, ordered BIR and physical HWIR independently derive the all-bits-below-highest-plausible-bit mask envelope and agree on the maximum. Physical operation identity/order mismatch must refuse.
+
+Build, restore, tests, runtime and qualification remain `NotRun`.
+
+## C209 · FG-03/07 · C06 · Synthetic/NotRun
+
+Редактор Codex Core. Core HEAD `85e400633489891c8343d78c5da06d0d2221265f` plus local proofs in `TransactionFsmBir.cs`, `TransactionLoopBound.cs` and `RamControlBinding.cs`. Status `SourceReviewed`; expected cases below `Synthetic/NotRun`. Focused runner not identified. [Передача C209](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c209--fg-03-07--c06).
+
+- [ ] Check optional possible-bit positions propagate from nonnegative literal `&` through certified signed Int32 `<<`, `>>`, and `>>>`, including masked counts and effective zero. Check OR/XOR union known positions and contiguous-mask fallback when positional evidence is missing.
+- [ ] For `(input & 3) | ((input & 3) << 3)` and XOR counterpart, expect positions `0b00011 ∪ 0b11000` and exact maximum 27 (`[0,27]`), refining the prior contiguous envelope `[0,31]`. For `((input & 2) << 33) | 1`, count masks to 1 and upper bound is 5.
+- [ ] Verify arithmetic operations and complement drop positional information. Preserve sign, evaluation order, intermediate overflow and exact witness `Maximum`. If the result changes a saved wider bound, require a regenerated report/certificate under the applicable pins; schema and admission policy remain unchanged.
+- [ ] Mismatched shift envelope, wrong operation order, overflow or mismatched witness maximum must refuse. Runtime and qualification remain unverified.
+
+Build, restore, tests, runtime and qualification remain `NotRun`.
+
+## C210 · FG-03/07 · C06 · Synthetic/NotRun
+
+Редактор Codex Core. Core HEAD `85e400633489891c8343d78c5da06d0d2221265f` plus local C209/C210 source proof changes in `TransactionFsmBir.cs`, `TransactionLoopBound.cs` and `RamControlBinding.cs`. Status `SourceReviewed`; vectors below `Synthetic/NotRun`. Focused runner not identified. [Передача C210](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c210--fg-03-07--c06).
+
+- [ ] With signed Int32 dynamic AND operands independently proven nonnegative from one exact formal, check `(input & 13) & ((input & 7) << 1)`; the masks are 13 and 14, their intersection is 12, and expected maximum is 12.
+- [ ] Check literal AND operand order `(input & 13)` and `(13 & input)` through C#, BIR and HWIR. Check `((input & 13) & ((input & 7) << 1)) | 2` gives maximum 14.
+- [ ] Possibly negative operand, mixed formal ordinals, type/width/signedness mismatch or mismatched physical maximum must retain typed refusal. Preserve source order and the existing conservative fallback when MayBits are absent.
+
+Build, restore, tests, runtime and qualification remain `NotRun`.
+
+## C207 · FG-03/04/07/11 · M13/A17 · Synthetic/NotRun
+
+Редактор Codex Core. Core HEAD `85e400633489891c8343d78c5da06d0d2221265f` plus local source/BIR/calendar changes in `RoslynMemoryAccessAnalysis.cs`, `BehavioralStateSnapshotTransitionInterpreter.Addresses.cs` and `RamInductionAddress.cs`. Status `SourceReviewed`; vectors below `Synthetic/NotRun`. Focused runner/command not identified. [Передача C207](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c207--fg-03-04-07-11--m13a17).
+
+- [ ] Check at most two distinct signed Int32 old phi in one header and at most eight ordered Add/Sub/Mul stages total. Multiplication must be by a nonzero literal; reverse subtraction is allowed. Check per-path recursion depth 8, slope-stage cap ±`uint.MaxValue`, and signed Int32 at actual first/second/penultimate/last input samples; the last sample is the RHS for the final latch.
+- [ ] For `i=0..4; k0=3; k_next=i; j0=1; j_next=2*k+i` ordered before both updates, expect `k=[3,0,1,2,3]`, `j=[1,6,1,4,7]`, footprint `{1,4,6,7}`, final j latch 10 outside the footprint and j self distance 2. Check reverse subtraction `j_next=7-(2*k+i)` for sign.
+- [ ] Companion `q=3*i+1` yields `[1,4,7,10,13]`, overlaps `j` at `t=0`, has `q→j` minimum positive distance 2 and no positive `j→q` dependence. BIR must compare computed prefix samples across staged latches as well as stage/input structure.
+- [ ] Require at most one exceptional source sample and two destination samples. Third phi, variable/zero factor, two-prefix source, signed overflow, reordered old phi, reassociated expression or unequal staged latch transform must refuse or preserve conservative conflict. Fixed-II remains single-latch.
+- [ ] Check source IDs and ordered transform identity across staged latches, delayed latch/writeback visibility, forwarding and retirement. Runtime/scheduling qualification remains unverified.
+
+Build, restore, tests, runtime and qualification remain `NotRun`.
+
 ## C203 · FG-03/04/07/11 · M13/A17 · Synthetic/NotRun
 
 Редактор Codex Core. Core HEAD `d51ffc3f30c570c6e8fe3d39fa0d58ac8a00507d`; source changes in `RoslynMemoryAccessAnalysis.cs`, `BehavioralStateSnapshotTransitionInterpreter.Addresses.cs` and `RamInductionAddress.cs`. Status `SourceReviewed`; vectors below `Synthetic/NotRun`. Focused runner/command not identified. [Передача C203](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c203--fg-03-04-07-11--m13a17).
