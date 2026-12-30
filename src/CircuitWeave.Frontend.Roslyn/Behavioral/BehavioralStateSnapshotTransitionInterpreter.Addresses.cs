@@ -285,26 +285,31 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 token.ThrowIfCancellationRequested();
                 if (!MatchesCounter(loop, block, id, candidate.Id, beforeOrder)) continue;
                 // Cache only within this chain so an earlier proof cannot bypass the depth limit.
-                if (!TrySecondary(candidate, out long originStart, out long originStep, out long? originTailFirst,
+                if (!TrySecondary(candidate, out long originStart, out long originStep, out long? originSecondSeed,
+                        out long? originTailFirst,
                         new(StringComparer.Ordinal), new(StringComparer.Ordinal), 0)) return false;
                 // Both progressions use this loop's iteration domain.
                 phiId = loop.InductionPhi;
                 start = originStart;
                 step = originStep;
+                secondSeed = originSecondSeed;
                 tailFirst = originTailFirst;
                 return true;
             }
             return false;
 
-            bool TrySecondary(BehavioralBlockArgument candidate, out long initialValue, out long delta, out long? affineTailFirst,
-                HashSet<string> active, Dictionary<string, (long Start, long Step, long? TailFirst)> cache, int depth)
+            bool TrySecondary(BehavioralBlockArgument candidate, out long initialValue, out long delta,
+                out long? affineSecondSeed, out long? affineTailFirst,
+                HashSet<string> active,
+                Dictionary<string, (long Start, long Step, long? SecondSeed, long? TailFirst)> cache, int depth)
             {
                 initialValue = delta = 0;
+                affineSecondSeed = null;
                 affineTailFirst = null;
                 if (depth >= 8) return false;
                 if (cache.TryGetValue(candidate.Id, out var cached))
                 {
-                    (initialValue, delta, affineTailFirst) = cached;
+                    (initialValue, delta, affineSecondSeed, affineTailFirst) = cached;
                     return true;
                 }
                 if (!active.Add(candidate.Id)) return false;
@@ -318,6 +323,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                     initial.Instruction.EffectOrder is null) return false;
 
                 long? commonDelta = null;
+                long? commonSecondSeed = null;
                 long? commonTailFirst = null;
                 (int Scale, long Offset)? commonTransform = null;
                 string? commonSource = null;
@@ -375,22 +381,44 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                         commonSource = dependency.Id;
                         long sourceStart = loop.Induction?.Start ?? 0;
                         long sourceStep = loop.Induction?.Stride ?? 1;
+                        long? sourceSecondSeed = null;
+                        long? sourceTail = null;
                         if (dependency.Id != loop.InductionPhi &&
-                            (!TrySecondary(dependency, out sourceStart, out sourceStep, out long? sourceTail,
-                                active, cache, depth + 1) || sourceTail is not null))
+                            !TrySecondary(dependency, out sourceStart, out sourceStep, out sourceSecondSeed,
+                                out sourceTail, active, cache, depth + 1))
                             return false;
+                        // A two-prefix source would need a third exceptional destination value.
+                        if (sourceSecondSeed is not null) return false;
                         long expectedInitial = scale * (sourceStart - sourceStep) + offset;
                         long seed = unchecked((int)(uint)initialBits);
-                        if (expectedInitial != seed)
+                        long candidateSecond = scale * sourceStart + offset;
+                        long candidateTail = sourceTail is long exceptionalSource
+                            ? scale * exceptionalSource + offset
+                            : candidateSecond + scale * sourceStep;
+                        if (sourceTail is not null)
                         {
-                            long candidateTail = scale * sourceStart + offset;
+                            if (commonSecondSeed is long priorSecond && priorSecond != candidateSecond) return false;
                             if (commonTailFirst is long priorTail && priorTail != candidateTail) return false;
+                            commonSecondSeed = candidateSecond;
                             commonTailFirst = candidateTail;
                         }
-                        long firstUpdate = scale * sourceStart + offset;
-                        long lastUpdate = scale * (sourceStart + (loop.MaximumIterations - 1L) * sourceStep) + offset;
+                        else if (expectedInitial != seed)
+                        {
+                            if (commonTailFirst is long priorTail && priorTail != candidateSecond) return false;
+                            commonTailFirst = candidateSecond;
+                        }
+                        long firstUpdate = candidateSecond;
+                        long secondUpdate = sourceTail is long sourceAtOne ? scale * sourceAtOne + offset
+                            : firstUpdate + scale * sourceStep;
+                        long lastSource = sourceStart + (long)Math.Max(0, loop.MaximumIterations - 1) * sourceStep;
+                        if (sourceTail is long sourceTripOne && loop.MaximumIterations > 1)
+                            lastSource = sourceTripOne + (long)(loop.MaximumIterations - 2) * sourceStep;
+                        long lastUpdate = scale * lastSource + offset;
                         if (firstUpdate < int.MinValue || firstUpdate > int.MaxValue ||
-                            lastUpdate < int.MinValue || lastUpdate > int.MaxValue) return false;
+                            (loop.MaximumIterations > 1 && (secondUpdate < int.MinValue || secondUpdate > int.MaxValue)) ||
+                            lastUpdate < int.MinValue || lastUpdate > int.MaxValue ||
+                            (loop.MaximumIterations > 1 && commonSecondSeed is < int.MinValue or > int.MaxValue) ||
+                            (loop.MaximumIterations > 2 && commonTailFirst is < int.MinValue or > int.MaxValue)) return false;
                         long transformedDelta = scale * sourceStep;
                         if (commonDelta is long priorDelta && priorDelta != transformedDelta) return false;
                         commonDelta = transformedDelta;
@@ -417,32 +445,36 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 if (commonDelta is not long provenDelta) return false;
                 delta = provenDelta;
                 initialValue = unchecked((int)(uint)initialBits);
+                affineSecondSeed = commonSecondSeed;
                 affineTailFirst = commonTailFirst;
-                long finalValue = commonTailFirst is long tail
-                    ? tail + (long)Math.Max(0, loop.MaximumIterations - 1) * delta
-                    : initialValue + (long)loop.MaximumIterations * delta;
-                // The final latch executes even when its value is only used by the failed header.
-                if (finalValue < int.MinValue || finalValue > int.MaxValue) return false;
+                // For a self recurrence the final latch value is not otherwise sampled.
+                // Transformed recurrences checked their exact last update in AcceptTransform.
+                if (selfRecurrence)
+                {
+                    long finalValue = initialValue + (long)loop.MaximumIterations * delta;
+                    if (finalValue < int.MinValue || finalValue > int.MaxValue) return false;
+                }
                 active.Remove(candidate.Id);
-                cache[candidate.Id] = (initialValue, delta, affineTailFirst);
+                cache[candidate.Id] = (initialValue, delta, affineSecondSeed, affineTailFirst);
                 return true;
             }
         }
         bool TryComposite(RamLoopBound loop, string block, string address, int useOrder,
-            out long first, out long last, out long? tailFirst)
+            out long first, out long last, out long? secondSeed, out long? tailFirst)
         {
             first = last = 0;
+            secondSeed = null;
             tailFirst = null;
             if (root is null || !root.NestedLoops.IsDefault || loop.MaximumIterations <= 0) return false;
-            Dictionary<(string Id, int Before), (bool Varies, long Seed, long First, long Last, bool SplitSeed)?> memo = new();
+            Dictionary<(string Id, int Before), (bool Varies, long Seed, long First, long Second, long Last, int Prefix)?> memo = new();
             int budget = 256;
-            (bool Varies, long Seed, long First, long Last, bool SplitSeed)? Visit(string id, int before, int depth)
+            (bool Varies, long Seed, long First, long Second, long Last, int Prefix)? Visit(string id, int before, int depth)
             {
                 token.ThrowIfCancellationRequested();
                 if (depth >= 32 || --budget < 0) return null;
                 var key = (id, before);
                 if (memo.TryGetValue(key, out var cached)) return cached;
-                (bool Varies, long Seed, long First, long Last, bool SplitSeed)? result = null;
+                (bool Varies, long Seed, long First, long Second, long Last, int Prefix)? result = null;
                 if (definitions.TryGetValue(id, out var definition) && definition.Block == block)
                 {
                     BehavioralInstruction instruction = definition.Instruction;
@@ -452,7 +484,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                         instruction.ConstantBits is { } bits && bits >= 0 && bits <= uint.MaxValue)
                     {
                         long value = unchecked((int)(uint)bits);
-                        result = (false, value, value, value, false);
+                        result = (false, value, value, value, value, 0);
                     }
                     else if (instruction.Opcode is BehavioralOpcode.Copy or BehavioralOpcode.UnaryPlus &&
                              instruction.Operands is [var source])
@@ -469,6 +501,12 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                             BehavioralOpcode.Subtract => a.First - b.First,
                             _ => a.First * b.First
                         };
+                        long z = instruction.Opcode switch
+                        {
+                            BehavioralOpcode.Add => a.Second + b.Second,
+                            BehavioralOpcode.Subtract => a.Second - b.Second,
+                            _ => a.Second * b.Second
+                        };
                         long y = instruction.Opcode switch
                         {
                             BehavioralOpcode.Add => a.Last + b.Last,
@@ -481,21 +519,36 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                             BehavioralOpcode.Subtract => a.Seed - b.Seed,
                             _ => a.Seed * b.Seed
                         };
-                        if (x >= int.MinValue && x <= int.MaxValue && y >= int.MinValue && y <= int.MaxValue &&
-                            seed >= int.MinValue && seed <= int.MaxValue)
-                            result = (a.Varies || b.Varies, seed, x, y, a.SplitSeed || b.SplitSeed);
+                        bool varies = a.Varies || b.Varies;
+                        int prefix = Math.Max(a.Varies ? a.Prefix : 0, b.Varies ? b.Prefix : 0);
+                        bool inRange = seed >= int.MinValue && seed <= int.MaxValue &&
+                            (loop.MaximumIterations <= 1 || (x >= int.MinValue && x <= int.MaxValue)) &&
+                            (loop.MaximumIterations <= 2 || (z >= int.MinValue && z <= int.MaxValue)) &&
+                            y >= int.MinValue && y <= int.MaxValue;
+                        if (inRange) result = (varies, seed, x, z, y, prefix);
                     }
                 }
-                else if (TryProgression(loop, block, id, out _, out long start, out long step, out long? explicitTail, before))
+                else if (TryProgression(loop, block, id, out _, out long start, out long step,
+                    out long? explicitSecond, out long? explicitTail, before))
                 {
-                    long seed = start;
-                    long tail = loop.MaximumIterations == 1 ? seed : explicitTail ?? (start + step);
-                    long end = explicitTail is null
-                        ? start + (loop.MaximumIterations - 1L) * step
-                        : loop.MaximumIterations == 1 ? seed : tail + (loop.MaximumIterations - 2L) * step;
-                    if (seed >= int.MinValue && seed <= int.MaxValue && tail >= int.MinValue && tail <= int.MaxValue &&
-                        end >= int.MinValue && end <= int.MaxValue)
-                        result = (true, seed, tail, end, explicitTail is not null);
+                    long trip1 = explicitSecond ?? explicitTail ?? start + step;
+                    long trip2 = explicitSecond is not null ? explicitTail ?? trip1 + step
+                        : explicitTail is not null ? explicitTail.Value + step : start + 2 * step;
+                    int prefix = explicitSecond is not null ? 2 : explicitTail is not null ? 1 : 0;
+                    if (prefix == 2 && loop.MaximumIterations > 2 && explicitTail is null) return null;
+                    long end = loop.MaximumIterations switch
+                    {
+                        1 => start,
+                        2 => trip1,
+                        _ when prefix == 2 && explicitTail is not null => explicitTail.Value + (long)(loop.MaximumIterations - 3) * step,
+                        _ when prefix == 2 => trip1,
+                        _ when prefix == 1 => explicitTail!.Value + (long)(loop.MaximumIterations - 2) * step,
+                        _ => start + (long)(loop.MaximumIterations - 1) * step
+                    };
+                    bool inRange = start >= int.MinValue && start <= int.MaxValue && end >= int.MinValue && end <= int.MaxValue &&
+                        (loop.MaximumIterations <= 1 || (trip1 >= int.MinValue && trip1 <= int.MaxValue)) &&
+                        (loop.MaximumIterations <= 2 || (trip2 >= int.MinValue && trip2 <= int.MaxValue));
+                    if (inRange) result = (true, start, trip1, trip2, end, prefix);
                 }
                 memo[key] = result;
                 return result;
@@ -503,7 +556,12 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             if (Visit(address, useOrder, 0) is not { Varies: true } proof) return false;
             first = proof.Seed;
             last = proof.Last;
-            if (proof.SplitSeed && loop.MaximumIterations > 1) tailFirst = proof.First;
+            if (loop.MaximumIterations > 1 && proof.Prefix == 1) tailFirst = proof.First;
+            else if (loop.MaximumIterations > 1 && proof.Prefix == 2)
+            {
+                secondSeed = proof.First;
+                if (loop.MaximumIterations > 2) tailFirst = proof.Second;
+            }
             return true;
         }
         // SSA IDs are unique across frames. Refine only the address at its use
@@ -522,6 +580,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             ulong cells = 0;
             string? induction = null;
             long first = 0, stride = 0;
+            long? secondSeed = null;
             long? tailFirst = null;
             int trips = 0;
             if (address.May >= target.ElementCount)
@@ -530,10 +589,12 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 RamLoopBound? compositeLoop = null;
                 long compositeLast = 0;
                 foreach (RamLoopBound candidate in root.AllLoops())
-                    if (TryComposite(candidate, effect.BlockId, effect.IndexValueId, effect.Order, out long compositeFirst, out compositeLast, out long? compositeTail))
+                    if (TryComposite(candidate, effect.BlockId, effect.IndexValueId, effect.Order,
+                        out long compositeFirst, out compositeLast, out long? compositeSecond, out long? compositeTail))
                     {
                         compositeLoop = candidate;
                         first = compositeFirst;
+                        secondSeed = compositeSecond;
                         tailFirst = compositeTail;
                         break;
                     }
@@ -552,29 +613,47 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                     }
                     RamLoopBound? loop = null;
                     foreach (RamLoopBound candidate in root.AllLoops())
-                        if (TryProgression(candidate, effect.BlockId, counter, out string phi, out long origin, out long delta, out long? originTail))
+                        if (TryProgression(candidate, effect.BlockId, counter, out string phi, out long origin,
+                            out long delta, out long? originSecond, out long? originTail))
                         {
                             loop = candidate;
                             induction = phi;
                             first = origin;
                             stride = delta;
+                            secondSeed = originSecond;
                             tailFirst = originTail;
                             break;
                         }
                     if (loop is null)
                         throw new InvalidDataException("Transaction index is not proven within its logical bank.");
                     trips = loop.MaximumIterations;
-                    if (trips == 1) tailFirst = null;
-                    long legacyLast = tailFirst is long initialTail
-                        ? initialTail + Math.Max(0, trips - 2L) * stride
-                        : first + (trips - 1L) * stride;
+                    if (trips == 1) { secondSeed = null; tailFirst = null; }
+                    else if (trips <= 2 && secondSeed.HasValue) tailFirst = null;
+                    if (trips > 2 && secondSeed.HasValue && tailFirst is null)
+                        throw new InvalidDataException("Transaction induction proof is missing its affine tail.");
+                    long legacyLast = secondSeed is long second
+                        ? trips <= 2 ? (trips == 1 ? first : second) : tailFirst!.Value + (long)(trips - 3) * stride
+                        : tailFirst is long initialTail
+                            ? trips == 1 ? first : initialTail + (long)(trips - 2) * stride
+                            : first + (trips - 1L) * stride;
                     while (count != 0)
                     {
                         var transform = steps[--count];
-                        first = first * transform.Scale + transform.Offset;
-                        if (tailFirst is long tail) tailFirst = tail * transform.Scale + transform.Offset;
-                        legacyLast = legacyLast * transform.Scale + transform.Offset;
+                        long firstProduct = first * transform.Scale;
+                        long secondProduct = secondSeed is long secondValue ? secondValue * transform.Scale : 0;
+                        long tailProduct = tailFirst is long tail ? tail * transform.Scale : 0;
+                        long lastProduct = legacyLast * transform.Scale;
+                        if (firstProduct < int.MinValue || firstProduct > int.MaxValue ||
+                            secondSeed.HasValue && (secondProduct < int.MinValue || secondProduct > int.MaxValue) ||
+                            tailFirst.HasValue && (tailProduct < int.MinValue || tailProduct > int.MaxValue) ||
+                            lastProduct < int.MinValue || lastProduct > int.MaxValue)
+                            throw new InvalidDataException("Transaction induction address product overflows Int32.");
+                        first = firstProduct + transform.Offset;
+                        if (secondSeed is not null) secondSeed = secondProduct + transform.Offset;
+                        if (tailFirst is not null) tailFirst = tailProduct + transform.Offset;
+                        legacyLast = lastProduct + transform.Offset;
                         if (first < int.MinValue || first > int.MaxValue || legacyLast < int.MinValue || legacyLast > int.MaxValue ||
+                            secondSeed is < int.MinValue or > int.MaxValue ||
                             tailFirst is < int.MinValue or > int.MaxValue)
                             throw new InvalidDataException("Transaction induction address intermediate overflows Int32.");
                     }
@@ -586,12 +665,20 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 long last = compositeLast;
                 if (first < 0 || first >= target.ElementCount || last < 0 || last >= target.ElementCount)
                     throw new InvalidDataException("Transaction induction address exceeds its logical bank.");
-                long progressionStart = tailFirst ?? first;
-                if (progressionStart < 0 || progressionStart >= target.ElementCount)
+                if (trips > 1 && secondSeed is long secondAddress &&
+                    (secondAddress < 0 || secondAddress >= target.ElementCount))
                     throw new InvalidDataException("Transaction induction address exceeds its logical bank.");
-                int countInProgression = trips - (tailFirst.HasValue ? 1 : 0);
+                int affineStart = secondSeed.HasValue ? 2 : tailFirst.HasValue ? 1 : 0;
+                if (trips > 2 && secondSeed.HasValue && tailFirst is null)
+                    throw new InvalidDataException("Transaction induction proof is missing its affine tail.");
+                long progressionStart = tailFirst ?? first;
+                if (trips > affineStart && (progressionStart < 0 || progressionStart >= target.ElementCount))
+                    throw new InvalidDataException("Transaction induction address exceeds its logical bank.");
+                int countInProgression = Math.Max(0, trips - affineStart);
                 stride = countInProgression <= 1 ? 0 : (last - progressionStart) / (countInProgression - 1);
-                cells = (1UL << (int)first) | (1UL << (int)progressionStart);
+                cells = 1UL << (int)first;
+                if (trips > 1 && secondSeed is long secondCell) cells |= 1UL << (int)secondCell;
+                if (trips > affineStart) cells |= 1UL << (int)progressionStart;
                 if (stride != 0)
                     for (int trip = 1; trip < countInProgression; trip++)
                         cells |= 1UL << (int)(progressionStart + trip * stride);
@@ -603,7 +690,11 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                         cells |= 1UL << cell;
             }
             if (cells == 0) throw new InvalidDataException("Inconsistent transaction address facts.");
-            ranges[effect.IndexValueId] = new(cells, induction, first, stride, trips) { TailFirst = tailFirst };
+            ranges[effect.IndexValueId] = new(cells, induction, first, stride, trips)
+            {
+                SecondSeed = secondSeed,
+                TailFirst = tailFirst
+            };
         }
         return ranges;
     }

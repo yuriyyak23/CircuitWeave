@@ -1,4 +1,5 @@
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
 
@@ -116,8 +117,13 @@ internal static class OwnedScalarExpressions
     internal static bool HasSwitchReturn(ISwitchOperation selection) =>
         selection.DescendantsAndSelf().Any(op => op is IReturnOperation);
 
-    internal static IReadOnlyList<SwitchSection>? SwitchSections(ISwitchOperation selection)
+    internal static IReadOnlyList<SwitchSection>? SwitchSections(ISwitchOperation selection) =>
+        SwitchSections(selection, out _);
+
+    internal static IReadOnlyList<SwitchSection>? SwitchSections(ISwitchOperation selection,
+        out IReadOnlyList<IBranchOperation> caseTransfers)
     {
+        caseTransfers = [];
         if (selection.Syntax is not SwitchStatementSyntax || selection.Cases.Length is < 1 or > 5 ||
             RoslynBehavioralScalarBuilder.ScalarType(selection.Value.Type) is null || !Total(selection.Value))
             return null;
@@ -125,17 +131,23 @@ internal static class OwnedScalarExpressions
         int labelCount = 0;
         bool seenDefault = false;
         List<SwitchSection> sections = [];
+        List<IBranchOperation> transfers = [];
+        Dictionary<ILabelSymbol, (int Section, bool IsDefault)> targetSections =
+            new(SymbolEqualityComparer.Default);
         foreach (var section in selection.Cases)
         {
             if (section.Clauses.IsDefaultOrEmpty || section.Body.IsDefaultOrEmpty) return null;
             List<ICaseClauseOperation> labels = [];
             bool hasDefault = false;
+            int sectionIndex = sections.Count;
             foreach (var clause in section.Clauses)
             {
                 if (clause is IDefaultCaseClauseOperation)
                 {
                     if (seenDefault) return null;
                     seenDefault = hasDefault = true;
+                    if (clause.Label is { } defaultLabel &&
+                        !targetSections.TryAdd(defaultLabel, (sectionIndex, true))) return null;
                     continue;
                 }
                 if (++labelCount > 4) return null;
@@ -148,11 +160,22 @@ internal static class OwnedScalarExpressions
                     value.ConstantValue is not { HasValue: true, Value: { } key } ||
                     !SymbolEqualityComparer.Default.Equals(value.Type, selection.Value.Type) ||
                     !constants.Add(key)) return null;
+                if (clause is ISingleValueCaseClauseOperation && clause.Label is { } caseLabel &&
+                    !targetSections.TryAdd(caseLabel, (sectionIndex, false))) return null;
                 labels.Add(clause);
             }
             var body = section.Body is [IBlockOperation block] ? block.Operations : section.Body;
             if (body.IsDefaultOrEmpty || body.Length > MaxLocalSteps + 1) return null;
             var exit = body[^1];
+            if (exit is IBranchOperation { BranchKind: BranchKind.GoTo } transfer)
+            {
+                if (transfer.Syntax is not GotoStatementSyntax goTo ||
+                    goTo.Kind() is not (SyntaxKind.GotoCaseStatement or SyntaxKind.GotoDefaultStatement) ||
+                    (goTo.Expression is null) != goTo.IsKind(SyntaxKind.GotoDefaultStatement)) return null;
+                transfers.Add(transfer);
+                sections.Add(new(labels, hasDefault, exit, body.Take(body.Length - 1).ToArray()));
+                continue;
+            }
             // Both branches may exit, leaving no direct trailing return or break operation.
             if (exit is IConditionalOperation or IBlockOperation or ISwitchOperation && EndsInSectionExit(exit, selection))
             {
@@ -170,7 +193,44 @@ internal static class OwnedScalarExpressions
             }
             else sections.Add(new(labels, hasDefault, exit, body.Take(body.Length - 1).ToArray()));
         }
-        return labelCount == 0 ? null : sections;
+        if (labelCount == 0) return null;
+        if (transfers.Count == 0) return sections;
+
+        foreach (var branch in selection.DescendantsAndSelf().OfType<IBranchOperation>())
+            if (branch.BranchKind == BranchKind.GoTo && branch.Target is { } target &&
+                targetSections.ContainsKey(target) && !transfers.Any(transfer => ReferenceEquals(transfer, branch))) return null;
+
+        SwitchSection?[] resolved = new SwitchSection?[sections.Count];
+        byte[] visitState = new byte[sections.Count];
+        SwitchSection? Resolve(int index)
+        {
+            if (visitState[index] == 1) return null;
+            if (visitState[index] == 2) return resolved[index];
+            visitState[index] = 1;
+            SwitchSection current = sections[index];
+            if (current.Exit is not IBranchOperation { BranchKind: BranchKind.GoTo } transfer)
+            {
+                visitState[index] = 2;
+                return resolved[index] = current;
+            }
+            if (transfer.Target is not { } label || !targetSections.TryGetValue(label, out var destination))
+                return null;
+            bool isDefault = transfer.Syntax.IsKind(SyntaxKind.GotoDefaultStatement);
+            if (destination.IsDefault != isDefault) return null;
+            int target = destination.Section;
+            if (target == index || Resolve(target) is not { } targetSection) return null;
+            IOperation[] expanded = current.Statements.Concat(targetSection.Statements).ToArray();
+            // Keep declarations out of the concatenated section paths.
+            if (expanded.Length > MaxLocalSteps || expanded.Any(statement => statement.DescendantsAndSelf()
+                    .Any(operation => operation is IVariableDeclaratorOperation))) return null;
+            visitState[index] = 2;
+            return resolved[index] = current with { Exit = targetSection.Exit, Statements = expanded };
+        }
+
+        for (int index = 0; index < sections.Count; index++)
+            if (Resolve(index) is null) return null;
+        caseTransfers = transfers;
+        return resolved.Select(section => section!).ToArray();
     }
 
     private static bool EndsInSectionExit(IOperation? operation, ISwitchOperation selection)

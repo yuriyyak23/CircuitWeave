@@ -240,6 +240,28 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         if (variable.Initializer is { } initializer) Scan(initializer.Value, depth + 1);
                         actions.Add((variable.Symbol, variable.Initializer?.Value, false, false));
                         break;
+                    case IIncrementOrDecrementOperation
+                    {
+                        Parent: IExpressionStatementOperation,
+                        Kind: OperationKind.Increment,
+                        OperatorMethod: null,
+                        IsChecked: false,
+                        IsLifted: false,
+                        Type.SpecialType: SpecialType.System_Int32,
+                        Target: ILocalReferenceOperation
+                        {
+                            Local: { RefKind: RefKind.None, Type.SpecialType: SpecialType.System_Int32 } incrementLocal
+                        } incrementTarget
+                    } increment
+                        when SymbolEqualityComparer.Default.Equals(increment.Type, incrementTarget.Type):
+                        // Keep the possible-bit fact conservative. The numeric count
+                        // transfer separately proves whether the increment stays <= 16.
+                        actions.Add((incrementLocal, increment, false, true));
+                        break;
+                    case IIncrementOrDecrementOperation { Target: ILocalReferenceOperation decrementTarget } decrement
+                        when Behavioral.TransactionBoundaryProjector.IsStandaloneInt32Decrement(decrement):
+                        actions.Add((decrementTarget.Local, decrement, false, true));
+                        break;
                     case IIncrementOrDecrementOperation { Target: ILocalReferenceOperation increment }:
                         actions.Add((increment.Local, null, false, false));
                         break;
@@ -313,6 +335,10 @@ public sealed partial class BoundedRoslynHardwareFrontend
         {
             [entry] = new(SymbolEqualityComparer.Default)
         };
+        Dictionary<BasicBlock, Dictionary<ILocalSymbol, int>> lowerInputs = new Dictionary<BasicBlock, Dictionary<ILocalSymbol, int>>
+        {
+            [entry] = new(SymbolEqualityComparer.Default)
+        };
         Queue<BasicBlock> pending = new Queue<BasicBlock>();
         HashSet<BasicBlock> queued = new HashSet<BasicBlock> { entry };
         pending.Enqueue(entry);
@@ -323,6 +349,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
             queued.Remove(block);
             Dictionary<ILocalSymbol, uint> facts = new Dictionary<ILocalSymbol, uint>(inputs[block], SymbolEqualityComparer.Default);
             Dictionary<ILocalSymbol, int> numericFacts = new Dictionary<ILocalSymbol, int>(upperInputs[block], SymbolEqualityComparer.Default);
+            Dictionary<ILocalSymbol, int> numericMinimums = new Dictionary<ILocalSymbol, int>(lowerInputs[block], SymbolEqualityComparer.Default);
             uint Mask(IOperation? value) =>
                 value is not ICompoundAssignmentOperation && !PureIndexValue(value) ? uint.MaxValue : value switch
             {
@@ -887,19 +914,21 @@ public sealed partial class BoundedRoslynHardwareFrontend
             }
 
             int? UpperBound(IOperation? value, int depth = 0, IReadOnlyDictionary<ISymbol, int>? frame = null,
-                bool update = false)
+                bool update = false, IReadOnlyDictionary<ISymbol, int>? frameLower = null)
             {
                 if (--remaining < 0) throw new InvalidOperationException("Memory index dataflow budget exhausted.");
                 if (value is null || depth >= 32) return null;
-                int? Bound(IOperation operand) => UpperBound(operand, depth + 1, frame);
+                int? Bound(IOperation operand) => UpperBound(operand, depth + 1, frame, frameLower: frameLower);
                 if (update && value is IIncrementOrDecrementOperation increment &&
                     Behavioral.OwnedScalarExpressions.UpdateTarget(increment) is { } incrementTarget &&
                     incrementTarget.Type?.SpecialType is SpecialType.System_Int32 or SpecialType.System_UInt32 &&
                     SymbolEqualityComparer.Default.Equals(increment.Type, incrementTarget.Type))
                 {
-                    // An upper bound alone cannot prove a decrement stays nonnegative.
-                    return increment.Kind == OperationKind.Increment && Bound(incrementTarget) is int prior && prior < 16
-                        ? prior + 1 : null;
+                    int? prior = Bound(incrementTarget);
+                    if (increment.Kind == OperationKind.Increment) return prior is int upper && upper < 16 ? upper + 1 : null;
+                    int? minimum = LowerBound(incrementTarget, depth + 1, frame, frameLower);
+                    return increment.Kind == OperationKind.Decrement && minimum is int lower && lower >= 1 && prior is int upperBound
+                        ? upperBound - 1 : null;
                 }
                 if (update && value is ICompoundAssignmentOperation divisionUpdate &&
                     divisionUpdate.Type?.SpecialType == SpecialType.System_UInt32 &&
@@ -943,6 +972,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     IMethodSymbol method = call.TargetMethod;
                     if (call.Arguments.Length != method.Parameters.Length || activeHelpers.Count >= 8) return null;
                     Dictionary<ISymbol, int> arguments = new(SymbolEqualityComparer.Default);
+                    Dictionary<ISymbol, int> lowerArguments = new(SymbolEqualityComparer.Default);
                     HashSet<IParameterSymbol> seen = new(SymbolEqualityComparer.Default);
                     foreach (IArgumentOperation actual in Behavioral.TransactionHelperFlow.Actuals(call))
                     {
@@ -953,15 +983,21 @@ public sealed partial class BoundedRoslynHardwareFrontend
                             !SymbolEqualityComparer.Default.Equals(actual.Value.Type, formal.Type) ||
                             !seen.Add(formal)) return null;
                         if (Bound(actual.Value) is int bound) arguments.Add(formal, bound);
+                        if (LowerBound(actual.Value, depth + 1, frame, frameLower) is int minimum)
+                            lowerArguments.Add(formal, minimum);
                     }
                     // Bound actuals in the caller's frame, then analyze the result
                     // using only the callee's exact formal symbols.
                     if (!activeHelpers.Add(method)) return null;
                     try
                     {
-                        return expression is IBlockOperation block
-                            ? HelperBlockUpperBound(block, method, depth + 1, arguments)
-                            : UpperBound(expression, depth + 1, arguments);
+                        if (expression is IBlockOperation block)
+                        {
+                            int? pairedMaximum = HelperBlockLowerBound(block, method, depth + 1,
+                                new(lowerArguments, SymbolEqualityComparer.Default), new(arguments, SymbolEqualityComparer.Default), out int? pairedUpper);
+                            return pairedMaximum is not null ? pairedUpper : HelperBlockUpperBound(block, method, depth + 1, arguments);
+                        }
+                        return UpperBound(expression, depth + 1, arguments, frameLower: lowerArguments);
                     }
                     finally { activeHelpers.Remove(method); }
                 }
@@ -1016,6 +1052,162 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 // represented signed value nonnegative; the mask itself bounds its maximum.
                 uint possible = Mask(value);
                 return possible <= 16 ? (int)possible : null;
+            }
+
+            int? HelperBlockLowerBound(IBlockOperation block, IMethodSymbol method, int depth,
+                Dictionary<ISymbol, int> minimums, Dictionary<ISymbol, int> maximums, out int? maximumResult)
+            {
+                maximumResult = null;
+                foreach (IOperation statement in block.Operations)
+                {
+                    if (statement is IReturnOperation { ReturnedValue: { } result })
+                    {
+                        if (!SymbolEqualityComparer.Default.Equals(result.Type, method.ReturnType)) return null;
+                        maximumResult = UpperBound(result, depth + 1, maximums, frameLower: minimums);
+                        return LowerBound(result, depth + 1, maximums, minimums);
+                    }
+                    IOperation operation = statement is IExpressionStatementOperation expression
+                        ? expression.Operation : statement;
+                    if (operation is IVariableDeclarationGroupOperation
+                        { Declarations: [{ Initializer: not null, Declarators: var variables }] })
+                    {
+                        foreach (IVariableDeclaratorOperation variable in variables)
+                        {
+                            if (variable.Initializer?.Value is not { } rhs ||
+                                !SymbolEqualityComparer.Default.Equals(rhs.Type, variable.Symbol.Type)) return null;
+                            if (UpperBound(rhs, depth + 1, maximums) is int max) maximums[variable.Symbol] = max;
+                            else maximums.Remove(variable.Symbol);
+                            if (LowerBound(rhs, depth + 1, maximums, minimums) is int min) minimums[variable.Symbol] = min;
+                            else minimums.Remove(variable.Symbol);
+                        }
+                        continue;
+                    }
+                    if (Behavioral.OwnedScalarExpressions.UpdateTarget(operation) is not { } target ||
+                        operation is not IIncrementOrDecrementOperation increment ||
+                        !TransactionBoundaryProjector.IsStandaloneInt32Decrement(increment)) return null;
+                    int? updatedMax = UpperBound(operation, depth + 1, maximums, update: true, frameLower: minimums);
+                    int? updatedMin = LowerBound(operation, depth + 1, maximums, minimums, update: true);
+                    if (updatedMax is int upperValue) maximums[target.Local] = upperValue;
+                    else maximums.Remove(target.Local);
+                    if (updatedMin is int lowerValue) minimums[target.Local] = lowerValue;
+                    else minimums.Remove(target.Local);
+                }
+                return null;
+            }
+            int? LowerBound(IOperation? value, int depth = 0,
+                IReadOnlyDictionary<ISymbol, int>? frame = null,
+                IReadOnlyDictionary<ISymbol, int>? frameLower = null, bool update = false)
+            {
+                if (--remaining < 0) throw new InvalidOperationException("Memory index analysis exceeded the CFG operation budget.");
+                if (value is null || depth >= 32) return null;
+                if (update && value is IIncrementOrDecrementOperation increment &&
+                    Behavioral.OwnedScalarExpressions.UpdateTarget(increment) is { } target &&
+                    target.Type?.SpecialType == SpecialType.System_Int32 &&
+                    SymbolEqualityComparer.Default.Equals(increment.Type, target.Type))
+                {
+                    int? priorMinimum = LowerBound(target, depth + 1, frame, frameLower);
+                    int? priorMaximum = UpperBound(target, depth + 1, frame, frameLower: frameLower);
+                    if (increment.Kind == OperationKind.Increment && priorMinimum is int beforeIncrement &&
+                        priorMaximum is int upper && upper < 16) return beforeIncrement + 1;
+                    if (increment.Kind == OperationKind.Decrement && priorMinimum is int beforeDecrement &&
+                        beforeDecrement >= 1 && priorMaximum is int decrementUpper && decrementUpper <= 16)
+                        return beforeDecrement - 1;
+                    return null;
+                }
+                if (!PureIndexValue(value, IsOwnedHelper)) return null;
+                int? Minimum(IOperation operand) => LowerBound(operand, depth + 1, frame, frameLower);
+                int? Maximum(IOperation operand) => UpperBound(operand, depth + 1, frame, frameLower: frameLower);
+                if (value.ConstantValue is { HasValue: true, Value: int constant } && constant >= 0 && constant <= 16)
+                    return constant;
+                if (value is ILocalReferenceOperation { Local.RefKind: RefKind.None } local)
+                {
+                    if (frameLower is not null)
+                        return frameLower.TryGetValue(local.Local, out int helperMinimum) ? helperMinimum : null;
+                    return numericMinimums.TryGetValue(local.Local, out int localMinimum) ? localMinimum : null;
+                }
+                if (value is IParameterReferenceOperation parameter && frameLower is not null &&
+                    frameLower.TryGetValue(parameter.Parameter, out int parameterMinimum))
+                    return parameterMinimum;
+                if (value is IInvocationOperation call && HelperBody(call) is { } expression)
+                {
+                    IMethodSymbol method = call.TargetMethod;
+                    if (call.Arguments.Length != method.Parameters.Length || activeHelpers.Count >= 8) return null;
+                    Dictionary<ISymbol, int> minimums = new(SymbolEqualityComparer.Default);
+                    Dictionary<ISymbol, int> maximums = new(SymbolEqualityComparer.Default);
+                    HashSet<IParameterSymbol> seen = new(SymbolEqualityComparer.Default);
+                    foreach (IArgumentOperation actual in Behavioral.TransactionHelperFlow.Actuals(call))
+                    {
+                        if (actual is not { ArgumentKind: ArgumentKind.Explicit, Parameter: { RefKind: RefKind.None } formal } ||
+                            (uint)formal.Ordinal >= (uint)method.Parameters.Length ||
+                            !SymbolEqualityComparer.Default.Equals(method.Parameters[formal.Ordinal], formal) ||
+                            !SymbolEqualityComparer.Default.Equals(actual.Value.Type, formal.Type) || !seen.Add(formal)) return null;
+                        if (UpperBound(actual.Value, depth + 1, frame, frameLower: frameLower) is int max) maximums.Add(formal, max);
+                        if (LowerBound(actual.Value, depth + 1, frame, frameLower) is int min) minimums.Add(formal, min);
+                    }
+                    if (!activeHelpers.Add(method)) return null;
+                    try
+                    {
+                        if (expression is IBlockOperation block)
+                        {
+                            int? minimum = HelperBlockLowerBound(block, method, depth + 1, minimums, maximums,
+                                out int? maximum);
+                            return minimum is int lower && maximum is int upper && lower <= upper ? lower : null;
+                        }
+                        return LowerBound(expression, depth + 1, maximums, minimums);
+                    }
+                    finally { activeHelpers.Remove(method); }
+                }
+                if (value is IParenthesizedOperation group) return Minimum(group.Operand);
+                if (value is IConditionalOperation { WhenTrue: { } yes, WhenFalse: { } no })
+                    return Minimum(yes) is int onTrue && Minimum(no) is int onFalse ? Math.Min(onTrue, onFalse) : null;
+                if (value is IConversionOperation { OperatorMethod: null } conversion &&
+                    conversion.Conversion.Exists && (conversion.Conversion.IsIdentity || conversion.Conversion.IsNumeric) &&
+                    SymbolEqualityComparer.Default.Equals(conversion.Type, conversion.Operand.Type))
+                    return Minimum(conversion.Operand);
+                if (value is IBinaryOperation binary && binary.OperatorMethod is null && !binary.IsLifted &&
+                    !binary.IsChecked && binary.Type?.SpecialType is SpecialType.System_Int32 or SpecialType.System_UInt32 &&
+                    SymbolEqualityComparer.Default.Equals(binary.LeftOperand.Type, binary.Type) &&
+                    SymbolEqualityComparer.Default.Equals(binary.RightOperand.Type, binary.Type))
+                {
+                    if (binary.OperatorKind == BinaryOperatorKind.And &&
+                        (TryConstantMask(binary.LeftOperand, out uint leftMask) && leftMask <= 16 ||
+                         TryConstantMask(binary.RightOperand, out uint rightMask) && rightMask <= 16) &&
+                        Maximum(binary) is <= 16)
+                        return 0;
+                    if (binary.OperatorKind is BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr)
+                    {
+                        bool constantLeft = TryConstantMask(binary.LeftOperand, out uint leftBits) && leftBits <= 16;
+                        bool constantRight = TryConstantMask(binary.RightOperand, out uint rightBits) && rightBits <= 16;
+                        int? sourceMinimum = constantLeft ? Minimum(binary.RightOperand) :
+                            constantRight ? Minimum(binary.LeftOperand) : null;
+                        if (sourceMinimum is int nonnegative && nonnegative >= 0 && Maximum(binary) is <= 16)
+                            return binary.OperatorKind == BinaryOperatorKind.Or
+                                ? (int)(constantLeft ? leftBits : rightBits) : 0;
+                    }
+                    int? leftMinimum = Minimum(binary.LeftOperand), rightMinimum = Minimum(binary.RightOperand);
+                    if (binary.OperatorKind == BinaryOperatorKind.Add && leftMinimum is int addLeft &&
+                        rightMinimum is int addRight && Maximum(binary) is <= 16)
+                        return addLeft + addRight;
+                    if (binary.OperatorKind == BinaryOperatorKind.Subtract && leftMinimum is int subtractLeft &&
+                        Maximum(binary.RightOperand) is int subtractRight && Maximum(binary) is <= 16 &&
+                        subtractLeft >= subtractRight)
+                        return subtractLeft - subtractRight;
+                    if (binary.OperatorKind == BinaryOperatorKind.Multiply && leftMinimum is int multiplyLeft &&
+                        rightMinimum is int multiplyRight && Maximum(binary) is <= 16)
+                        return multiplyLeft * multiplyRight;
+                }
+                if (value is IBinaryOperation shift &&
+                    Behavioral.BehavioralScalarExpressionLowerer.SupportsShiftExpression(shift) &&
+                    Minimum(shift.LeftOperand) is int shiftMinimum &&
+                    TryConstantMask(shift.RightOperand, out uint rawCount))
+                {
+                    int amount = (int)(rawCount & 31);
+                    if (shift.OperatorKind is BinaryOperatorKind.RightShift or BinaryOperatorKind.UnsignedRightShift)
+                        return shiftMinimum >> amount;
+                    if (shift.OperatorKind == BinaryOperatorKind.LeftShift && Maximum(shift) is <= 16)
+                        return shiftMinimum << amount;
+                }
+                return null;
             }
             uint ShiftMask(IOperation left, IOperation right, BinaryOperatorKind kind)
             {
@@ -1166,10 +1358,15 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     int? upper = needsNumericCopyBounds && available && value is not null &&
                         SymbolEqualityComparer.Default.Equals(local.Type, value.Type)
                         ? UpperBound(value, update: update) : null;
+                    int? lower = needsNumericCopyBounds && available && value is not null &&
+                        SymbolEqualityComparer.Default.Equals(local.Type, value.Type)
+                        ? LowerBound(value, update: update) : null;
                     if (bits == uint.MaxValue) facts.Remove(local);
                     else facts[local] = bits;
                     if (upper is { } knownUpper) numericFacts[local] = knownUpper;
                     else numericFacts.Remove(local);
+                    if (lower is { } knownLower) numericMinimums[local] = knownLower;
+                    else numericMinimums.Remove(local);
                 }
             }
             foreach (BasicBlock next in successors[block])
@@ -1179,6 +1376,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 {
                     inputs.Add(next, new(facts, SymbolEqualityComparer.Default));
                     upperInputs.Add(next, new(numericFacts, SymbolEqualityComparer.Default));
+                    lowerInputs.Add(next, new(numericMinimums, SymbolEqualityComparer.Default));
                     changed = true;
                 }
                 else
@@ -1206,6 +1404,22 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         int maximum = Math.Max(prior, incoming);
                         if (maximum == prior) continue;
                         numericMerged[local] = maximum;
+                        changed = true;
+                    }
+                    Dictionary<ILocalSymbol, int> lowerMerged = lowerInputs[next];
+                    // A lower bound is also a must fact. Join with Min across all
+                    // predecessors and drop it as soon as one path is unknown.
+                    foreach ((ILocalSymbol? local, int prior) in lowerMerged.ToArray())
+                    {
+                        if (!numericMinimums.TryGetValue(local, out int incoming))
+                        {
+                            lowerMerged.Remove(local);
+                            changed = true;
+                            continue;
+                        }
+                        int minimum = Math.Min(prior, incoming);
+                        if (minimum == prior) continue;
+                        lowerMerged[local] = minimum;
                         changed = true;
                     }
                 }

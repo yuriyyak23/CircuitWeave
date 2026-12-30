@@ -12,6 +12,12 @@ namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 /// <summary>Projects a source-admitted transaction into the common typed CFG.</summary>
 internal static class TransactionBoundaryProjector
 {
+    internal static bool IsStandaloneInt32Decrement(IIncrementOrDecrementOperation operation) =>
+        operation is { Kind: OperationKind.Decrement, Parent: IExpressionStatementOperation,
+            Type.SpecialType: SpecialType.System_Int32, OperatorMethod: null, IsChecked: false, IsLifted: false,
+            Target: ILocalReferenceOperation { Type.SpecialType: SpecialType.System_Int32,
+                Local: { RefKind: RefKind.None, IsConst: false, Type.SpecialType: SpecialType.System_Int32 } } };
+
     internal static BehavioralOpcode? LocalUpdate(ICompoundAssignmentOperation operation) =>
         operation is { Target: ILocalReferenceOperation { Local.RefKind: RefKind.None,
                 Type.SpecialType: SpecialType.System_Int32 }, Value.Type.SpecialType: SpecialType.System_Int32,
@@ -327,12 +333,10 @@ internal static class TransactionBoundaryProjector
                         string address = Address(array), value = Lower(store.Value);
                         memory.Write(array, address, value, order++, receivers.Backing(array.ArrayReference));
                         break;
-                    case IIncrementOrDecrementOperation { Kind: OperationKind.Increment, IsChecked: false,
-                        OperatorMethod: null, Target: ILocalReferenceOperation target }:
-                        BehavioralScalarType type = Scalar(target.Local.Type);
-                        string one = Emit(BehavioralOpcode.Constant, [], type, operation, BigInteger.One, null, null);
-                        values[target.Local] = Emit(BehavioralOpcode.Add, [values[target.Local], one], type,
-                            operation, null, null, null);
+                    case IIncrementOrDecrementOperation { IsChecked: false, OperatorMethod: null,
+                        Target: ILocalReferenceOperation } localStep
+                        when localStep.Kind == OperationKind.Increment || IsStandaloneInt32Decrement(localStep):
+                        lowerer!.LowerLocalIncrement(localStep);
                         break;
                     case IVariableDeclaratorOperation { Initializer.Value: { } initializer } declaration:
                         values[declaration.Symbol] = Lower(initializer);

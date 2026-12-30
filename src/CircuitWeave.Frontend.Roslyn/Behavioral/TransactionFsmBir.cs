@@ -106,12 +106,33 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
 
         IParameterSymbol? formal = null;
         int remaining = 256;
-        (int Minimum, int Maximum)? Range(IOperation operation, int depth)
+        (int Minimum, int Maximum)? Range(IOperation operation, int depth, bool allowFullSignedInput = false)
         {
             operation = Ungroup(operation);
             if (depth > 8 || --remaining < 0) return null;
             if (operation is ILocalReferenceOperation local)
-                return resolveLocal(local) is { } definition ? Range(definition, depth + 1) : null;
+                return resolveLocal(local) is { } definition ? Range(definition, depth + 1, allowFullSignedInput) : null;
+            if (allowFullSignedInput && operation is IParameterReferenceOperation
+                { Parameter: { RefKind: RefKind.None, Type.SpecialType: SpecialType.System_Int32 } parameter })
+            {
+                if (formal is not null && !SymbolEqualityComparer.Default.Equals(formal, parameter)) return null;
+                formal = parameter;
+                return (int.MinValue, int.MaxValue);
+            }
+            if (operation is IBinaryOperation { OperatorKind: BinaryOperatorKind.UnsignedRightShift,
+                    OperatorMethod: null, IsLifted: false, Type.SpecialType: SpecialType.System_Int32 } logicalShift)
+            {
+                IOperation count = Ungroup(logicalShift.RightOperand);
+                if (count.ConstantValue is not { HasValue: true, Value: int shiftCount }) return null;
+                int amount = shiftCount & 31;
+                if (Range(logicalShift.LeftOperand, depth + 1, allowFullSignedInput: amount != 0) is not { } source)
+                    return null;
+                if (amount == 0) return source;
+                uint minimum = unchecked((uint)source.Minimum), maximum = unchecked((uint)source.Maximum);
+                if (source.Minimum < 0 && source.Maximum >= 0)
+                    return (0, (int)(uint.MaxValue >> amount));
+                return ((int)(minimum >> amount), (int)(maximum >> amount));
+            }
             if (operation is IBinaryOperation { OperatorKind: BinaryOperatorKind.RightShift or BinaryOperatorKind.LeftShift,
                     OperatorMethod: null, IsLifted: false,
                     Type.SpecialType: SpecialType.System_Int32 } shift)
@@ -126,6 +147,21 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                 long maximum = (long)shifted.Maximum << amount;
                 return minimum >= int.MinValue && maximum <= int.MaxValue
                     ? ((int)minimum, (int)maximum) : null;
+            }
+            if (operation is IBinaryOperation { OperatorKind: BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr,
+                    OperatorMethod: null, IsLifted: false, Type.SpecialType: SpecialType.System_Int32 } bitwise)
+            {
+                IOperation bitwiseLeft = Ungroup(bitwise.LeftOperand), bitwiseRight = Ungroup(bitwise.RightOperand);
+                bool bitwiseConstantLeft = bitwiseLeft.ConstantValue is { HasValue: true, Value: int };
+                IOperation bitwiseLiteral = bitwiseConstantLeft ? bitwiseLeft : bitwiseRight;
+                IOperation bitwiseSource = bitwiseConstantLeft ? bitwiseRight : bitwiseLeft;
+                if (bitwiseLiteral.ConstantValue is not { HasValue: true, Value: int bitwiseBits } || bitwiseBits < 0 ||
+                    Range(bitwiseSource, depth + 1) is not { Minimum: >= 0 } sourceRange) return null;
+                uint possibleBits = sourceRange.Maximum == 0 ? 0u :
+                    uint.MaxValue >> System.Numerics.BitOperations.LeadingZeroCount((uint)sourceRange.Maximum);
+                long bitwiseUpper = possibleBits | (uint)bitwiseBits;
+                return bitwiseUpper <= int.MaxValue
+                    ? (bitwise.OperatorKind == BinaryOperatorKind.Or ? bitwiseBits : 0, (int)bitwiseUpper) : null;
             }
             if (operation is IBinaryOperation { OperatorKind: BinaryOperatorKind.And,
                     OperatorMethod: null, IsLifted: false, Type.SpecialType: SpecialType.System_Int32 } masked &&

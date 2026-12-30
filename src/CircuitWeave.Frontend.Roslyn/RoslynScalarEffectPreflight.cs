@@ -170,6 +170,7 @@ public sealed class RoslynScalarEffectPreflight
         if (!IsExactTwoLocalAssignedBranchMerge()) twoLocalAssignedBranchMergeConditionals.Clear();
         HashSet<ISwitchOperation> assignedLocalSwitchMerges = new(ReferenceEqualityComparer.Instance);
         HashSet<IBranchOperation> assignedLocalSwitchBreaks = new(ReferenceEqualityComparer.Instance);
+        HashSet<IBranchOperation> admittedCaseTransfers = new(ReferenceEqualityComparer.Instance);
         HashSet<IPatternCaseClauseOperation> scalarCasePatterns = new(ReferenceEqualityComparer.Instance);
         void RegisterConditionalSwitchBreaks(IOperation? operation, ISwitchOperation selection, int depth)
         {
@@ -238,7 +239,7 @@ public sealed class RoslynScalarEffectPreflight
                 case IParenthesizedOperation:
                     break;
                 case IBranchOperation branch:
-                    if (!assignedLocalSwitchBreaks.Contains(branch))
+                    if (!assignedLocalSwitchBreaks.Contains(branch) && !admittedCaseTransfers.Contains(branch))
                         Error("HWR0401", "Expected a section or conditional exit targeting the admitted scalar switch.", operation);
                     break;
                 case IForLoopOperation loop:
@@ -279,8 +280,9 @@ public sealed class RoslynScalarEffectPreflight
                     break;
                 case ISwitchOperation switchStatement:
                     if (requireBehavioralCfg &&
-                        Behavioral.OwnedScalarExpressions.SwitchSections(switchStatement) is { } sections)
+                        Behavioral.OwnedScalarExpressions.SwitchSections(switchStatement, out var caseTransfers) is { } sections)
                     {
+                        admittedCaseTransfers.UnionWith(caseTransfers);
                         foreach (var section in sections)
                         {
                             foreach (var label in section.Labels.OfType<IPatternCaseClauseOperation>())
@@ -296,7 +298,7 @@ public sealed class RoslynScalarEffectPreflight
                         !assignedLocalSwitchMerges.Contains(switchStatement))
                         Error("HWR0409",
                             requireBehavioralCfg
-                                ? "Expected one to four scalar labels without bindings, pure guards, at most one default and terminal break or scalar return."
+                                ? "Expected a bounded scalar switch with pure guards and supported section exits, including acyclic terminal case transfers."
                                 : "Expected a bounded integral direct-return or single-local switch with a final default.",
                             operation);
                     break;

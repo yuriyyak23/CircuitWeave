@@ -275,6 +275,9 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
                     {
                         if (depth > 8 || --remaining < 0) return null;
                         id = Select(id, $"cw_pc_{boundPhase}");
+                        if (id == argument && nodes.GetValueOrDefault(id) is HwRegisterNode
+                            { Type: { Width: 32, Signedness: HwSignedness.Signed } })
+                            return (int.MinValue, int.MaxValue);
                         if (nodes.GetValueOrDefault(id) is not HwOperationNode operation) return null;
                         if (operation.ResultType is not { Width: 32, Signedness: HwSignedness.Signed } ||
                             operation.Overflow != HwOverflowMode.Wrap || operation.Faults != HwFaultSemantics.None)
@@ -282,7 +285,7 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
                         if (operation.Opcode == "bitcast" && operation.Operands is [var shiftedId] &&
                             nodes.GetValueOrDefault(shiftedId) is HwOperationNode
                             {
-                                Opcode: "ashr32_mask5" or "shl32_mask5", ResultType: { Width: 32, Signedness: HwSignedness.Unsigned },
+                                Opcode: "ashr32_mask5" or "lshr32_mask5" or "shl32_mask5", ResultType: { Width: 32, Signedness: HwSignedness.Unsigned },
                                 Overflow: HwOverflowMode.Wrap, Faults: HwFaultSemantics.None,
                                 Operands: [var lhsBitsId, var rhsBitsId]
                             } shifted)
@@ -293,11 +296,6 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
                                     Overflow: HwOverflowMode.Wrap, Faults: HwFaultSemantics.None,
                                     Operands: [var signedValueId]
                                 } ||
-                                nodes.GetValueOrDefault(signedValueId) is not HwOperationNode
-                                {
-                                    ResultType: { Width: 32, Signedness: HwSignedness.Signed },
-                                    Overflow: HwOverflowMode.Wrap, Faults: HwFaultSemantics.None
-                                } ||
                                 nodes.GetValueOrDefault(rhsBitsId) is not HwOperationNode
                                 {
                                     Opcode: "bitcast", ResultType: { Width: 32, Signedness: HwSignedness.Unsigned },
@@ -307,11 +305,23 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
                                 nodes.GetValueOrDefault(signedCountId) is not HwConstantNode
                                 { Type: { Width: 32, Signedness: HwSignedness.Signed } } ||
                                 !Literal(signedCountId, out int shiftCount)) return null;
-                            if (shifted.ResultType != new HwBitVectorType(32, HwSignedness.Unsigned) ||
-                                Range(signedValueId, depth + 1) is not { } signedRange) return null;
                             int amount = shiftCount & 31;
+                            bool fullSignedArgument = shifted.Opcode == "lshr32_mask5" && amount != 0 &&
+                                signedValueId == argument && nodes.GetValueOrDefault(signedValueId) is HwRegisterNode
+                                    { Type: { Width: 32, Signedness: HwSignedness.Signed } };
+                            (int Minimum, int Maximum)? operandRange = fullSignedArgument
+                                ? (int.MinValue, int.MaxValue) : Range(signedValueId, depth + 1);
+                            if (operandRange is not { } signedRange) return null;
                             if (shifted.Opcode == "ashr32_mask5")
                                 return (signedRange.Minimum >> amount, signedRange.Maximum >> amount);
+                            if (shifted.Opcode == "lshr32_mask5")
+                            {
+                                if (amount == 0) return signedRange;
+                                uint minimum = unchecked((uint)signedRange.Minimum), maximum = unchecked((uint)signedRange.Maximum);
+                                return signedRange.Minimum < 0 && signedRange.Maximum >= 0
+                                    ? (0, (int)(uint.MaxValue >> amount))
+                                    : ((int)(minimum >> amount), (int)(maximum >> amount));
+                            }
                             long shiftedMinimum = (long)signedRange.Minimum << amount;
                             long shiftedMaximum = (long)signedRange.Maximum << amount;
                             return shiftedMinimum >= int.MinValue && shiftedMaximum <= int.MaxValue
@@ -328,6 +338,21 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
                             if (mask < 0 || mask > RamLoopBound.IterationLimit) return null;
                             if (!AffineFormal(a, true) && Range(a, depth + 1) is null) return null;
                             return (0, mask);
+                        }
+                        if ((operation.Opcode is "or" or "xor") &&
+                            operation.Operands is [var firstBitwise, var secondBitwise])
+                        {
+                            string bitwiseLeft = Select(firstBitwise, $"cw_pc_{boundPhase}");
+                            string bitwiseRight = Select(secondBitwise, $"cw_pc_{boundPhase}");
+                            bool bitwiseConstantLeft = Literal(bitwiseLeft, out int bits);
+                            if (!bitwiseConstantLeft && !Literal(bitwiseRight, out bits)) return null;
+                            string bitwiseSource = bitwiseConstantLeft ? bitwiseRight : bitwiseLeft;
+                            if (bits < 0 || Range(bitwiseSource, depth + 1) is not { Minimum: >= 0 } sourceRange)
+                                return null;
+                            uint possibleBits = sourceRange.Maximum == 0 ? 0u :
+                                uint.MaxValue >> System.Numerics.BitOperations.LeadingZeroCount((uint)sourceRange.Maximum);
+                            int bitwiseUpper = checked((int)(possibleBits | (uint)bits));
+                            return (operation.Opcode == "or" ? bits : 0, bitwiseUpper);
                         }
                         if (operation.Opcode is "sext" or "bitcast")
                         {
@@ -381,7 +406,7 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
                 }
                 bool matches = nodes[bound] switch
                 {
-                    HwOperationNode { Opcode: "and" or "add" or "sub" or "mul" or "bitcast" } => AffineBound(),
+                    HwOperationNode { Opcode: "and" or "or" or "xor" or "add" or "sub" or "mul" or "bitcast" } => AffineBound(),
                     _ => PromotedArgument(bound, false)
                 };
                 if (!matches) throw Invalid();

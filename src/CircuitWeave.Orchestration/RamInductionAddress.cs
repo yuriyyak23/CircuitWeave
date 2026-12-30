@@ -17,7 +17,7 @@ internal sealed class RamInductionAddress
     private readonly Dictionary<(int Phase, string Value), RamPhaseTransfer> incoming = new();
     private readonly record struct AddressFootprint(ulong Cells, ulong TailCells, int First, int Second, int Tail, int Step, bool Known)
     {
-        // The caller has already checked membership in Cells.
+        // The caller has checked membership in TailCells and a nonzero step.
         internal int TailTrip(int cell) => 2 + (cell - Tail) / Step;
     }
     private readonly Dictionary<(int Phase, int Order, int Depth), AddressFootprint> footprints = new();
@@ -218,12 +218,20 @@ internal sealed class RamInductionAddress
             else if (!TryGetPhiProgression(sourcePhi, chain, out sourceFirst, out sourceSecond, out sourceTail, out sourceStep) ||
                      (loop.MaximumIterations > 2 && sourceTail != sourceSecond + sourceStep)) return false;
             // A transfer computes this phi's next value from the source phi's current value.
-            long firstUpdate = scale * sourceFirst + offset;
-            long secondUpdate = scale * sourceSecond + offset;
-            long tailUpdate = scale * sourceTail + offset;
+            long firstProduct = scale * sourceFirst;
+            long secondProduct = scale * sourceSecond;
+            long tailProduct = scale * sourceTail;
+            if (firstProduct < int.MinValue || firstProduct > int.MaxValue ||
+                secondProduct < int.MinValue || secondProduct > int.MaxValue ||
+                tailProduct < int.MinValue || tailProduct > int.MaxValue) return false;
+            long firstUpdate = firstProduct + offset;
+            long secondUpdate = secondProduct + offset;
+            long tailUpdate = tailProduct + offset;
             int trips = loop.MaximumIterations;
             long sourceLast = trips > 2 ? sourceTail + (trips - 3L) * sourceStep : trips == 2 ? sourceSecond : sourceFirst;
-            long finalUpdate = scale * sourceLast + offset;
+            long finalProduct = scale * sourceLast;
+            if (finalProduct < int.MinValue || finalProduct > int.MaxValue) return false;
+            long finalUpdate = finalProduct + offset;
             if (firstUpdate < int.MinValue || firstUpdate > int.MaxValue || secondUpdate < int.MinValue || secondUpdate > int.MaxValue || tailUpdate < int.MinValue || tailUpdate > int.MaxValue ||
                 finalUpdate < int.MinValue || finalUpdate > int.MaxValue) return false;
             resultFirst = start;
@@ -237,25 +245,35 @@ internal sealed class RamInductionAddress
             out string? sourcePhi, out long scale, out long offset)
         {
             sourcePhi = null; scale = offset = 0;
+            bool TrySourceTerm(string operand, out string? termPhi, out long termScale)
+            {
+                termPhi = null; termScale = 0;
+                if (TryResolveHeaderPhi(operand, definition.Order, out termPhi))
+                { termScale = 1; return termPhi != phi; }
+                if (!definitions.TryGetValue((latch, operand), out var product) || product.Order >= definition.Order ||
+                    product.TypeIdentity != "s32" || product.Opcode != "Multiply" ||
+                    product.ScalarOperands.IsDefault || product.ScalarOperands.Length != 2) return false;
+                if (TryResolveHeaderPhi(product.ScalarOperands[0], product.Order, out termPhi) && termPhi != phi &&
+                    TryReadConstant(latch, product.ScalarOperands[1], product.Order, out long rightFactor) && rightFactor != 0)
+                { termScale = rightFactor; return true; }
+                if (TryResolveHeaderPhi(product.ScalarOperands[1], product.Order, out termPhi) && termPhi != phi &&
+                    TryReadConstant(latch, product.ScalarOperands[0], product.Order, out long leftFactor) && leftFactor != 0)
+                { termScale = leftFactor; return true; }
+                return false;
+            }
             // Preserve source order and require exactly one phi source and one constant.
-            if (TryResolveHeaderPhi(leftOperand, definition.Order, out string? leftPhi) && leftPhi != phi &&
+            if (TrySourceTerm(leftOperand, out string? leftPhi, out long leftScale) &&
                 TryReadConstant(latch, rightOperand, definition.Order, out long rightConstant))
             {
                 sourcePhi = leftPhi;
-                scale = 1;
+                scale = leftScale;
                 offset = definition.Opcode == "Subtract" ? -rightConstant : rightConstant;
                 return true;
             }
-            if (definition.Opcode == "Add" && TryResolveHeaderPhi(rightOperand, definition.Order, out string? rightPhi) && rightPhi != phi &&
+            if (definition.Opcode == "Add" && TrySourceTerm(rightOperand, out string? rightPhi, out long rightScale) &&
                 TryReadConstant(latch, leftOperand, definition.Order, out long leftConstant))
             {
-                sourcePhi = rightPhi; scale = 1; offset = leftConstant;
-                return true;
-            }
-            if (definition.Opcode == "Subtract" && TryReadConstant(latch, leftOperand, definition.Order, out long leadingConstant) &&
-                TryResolveHeaderPhi(rightOperand, definition.Order, out string? reversedPhi) && reversedPhi != phi)
-            {
-                sourcePhi = reversedPhi; scale = -1; offset = leadingConstant;
+                sourcePhi = rightPhi; scale = rightScale; offset = leftConstant;
                 return true;
             }
             return false;
@@ -307,20 +325,6 @@ internal sealed class RamInductionAddress
         int trips = loop.MaximumIterations;
         if (a.First == b.First || (trips > 1 && a.Second == b.Second)) return true;
         if (trips <= 2) return false;
-        for (int cell = 0; cell < depth; cell++)
-        {
-            ulong bit = 1UL << cell;
-            if ((a.TailCells & bit) != 0)
-            {
-                int tailTrip = a.Step == 0 ? 2 : a.TailTrip(cell);
-                if ((b.First == cell && tailTrip == 0) || (trips > 1 && b.Second == cell && tailTrip == 1)) return true;
-            }
-            if ((b.TailCells & bit) != 0)
-            {
-                int tailTrip = b.Step == 0 ? 2 : b.TailTrip(cell);
-                if ((a.First == cell && tailTrip == 0) || (trips > 1 && a.Second == cell && tailTrip == 1)) return true;
-            }
-        }
         int delta = a.Step - b.Step, difference = b.Tail - a.Tail;
         if (delta == 0) return difference == 0;
         int trip = difference / delta;
@@ -341,35 +345,21 @@ internal sealed class RamInductionAddress
         ulong common = from.Cells & to.Cells;
         if (!from.Known || !to.Known || common == 0) return null;
         int nearest = trips;
-        // A consumer seed cannot follow a producer. A producer seed can
-        // precede a repeated visit to the same cell in the consumer tail.
+        // The only prefix-to-prefix dependence is from trip 0 to trip 1.
+        // Every tail trip follows both prefix trips.
         while (common != 0)
         {
             int cell = System.Numerics.BitOperations.TrailingZeroCount(common);
             common &= common - 1;
             ulong bit = 1UL << cell;
-            int[] fromSeeds = trips > 1 ? new[] { from.First, from.Second } : new[] { from.First };
-            int[] toSeeds = trips > 1 ? new[] { to.First, to.Second } : new[] { to.First };
-            for (int origin = 0; origin < fromSeeds.Length; origin++)
-            {
-                if (fromSeeds[origin] != cell) continue;
-                for (int destinationSeed = origin + 1; destinationSeed < toSeeds.Length; destinationSeed++)
-                    if (toSeeds[destinationSeed] == cell) nearest = Math.Min(nearest, destinationSeed - origin);
-                if ((to.TailCells & bit) != 0)
-                {
-                    int destination = to.Step == 0 ? 2 : to.TailTrip(cell);
-                    if (destination > origin) nearest = Math.Min(nearest, destination - origin);
-                }
-            }
-            if ((from.TailCells & bit) == 0) continue;
-            int tailOrigin = from.Step == 0 ? 2 : from.TailTrip(cell);
-            for (int destinationSeed = 0; destinationSeed < toSeeds.Length; destinationSeed++)
-                if (toSeeds[destinationSeed] == cell && destinationSeed > tailOrigin)
-                    nearest = Math.Min(nearest, destinationSeed - tailOrigin);
+            if (from.First == cell && to.Second == cell) return 1;
             if ((to.TailCells & bit) == 0) continue;
             int destinationTail = to.Step == 0 ? 2 : to.TailTrip(cell);
+            if (from.First == cell) nearest = Math.Min(nearest, destinationTail);
+            if (from.Second == cell) nearest = Math.Min(nearest, destinationTail - 1);
             if ((from.TailCells & bit) != 0)
             {
+                int tailOrigin = from.Step == 0 ? 2 : from.TailTrip(cell);
                 if (to.Step == 0 && tailOrigin < trips - 1 || from.Step == 0 && destinationTail > 2)
                     return 1;
                 if (destinationTail > tailOrigin) nearest = Math.Min(nearest, destinationTail - tailOrigin);
@@ -387,7 +377,7 @@ internal sealed class RamInductionAddress
             constant >= 0 && constant < depth)
         {
             ulong cell = 1UL << (int)constant;
-            proof = new(cell, cell, (int)constant, (int)constant, (int)constant, 0, true);
+            proof = new(cell, loop.MaximumIterations > 2 ? cell : 0, (int)constant, (int)constant, (int)constant, 0, true);
         }
         else if (TryGetProgression(access, depth, out int first, out int second, out int tail, out int step))
         {

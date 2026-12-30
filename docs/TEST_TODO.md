@@ -2011,7 +2011,7 @@ The F00 exact bytes/runner and Host context/custody requirements remain Blocked/
 Редактор Codex Core. Владелец проверок Core QA. Core HEAD `1be695d8634f2449c4db915860065c867899975a`; локальные C195–C196 source/BIR/HWIR. SourceReviewed; проверки ниже Synthetic/NotRun. [Передача C196](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c196--fg-0307--c06).
 
 - [ ] Проверить `(input & 255) >> 33`: signed Int32 arithmetic shift count mask к 1 и максимум 127. Проверить `((input & 7) >> -1) + 1`: отрицательный literal остаётся точной signed константой, эффективный count 31 и максимум 1. Сверить source expression, ordered BIR и HWIR `ashr32_mask5`.
-- [ ] Проверить variable shift count, неверную signedness, неожиданный тип/ширину, checked/unsupported форму и BIR/HWIR opcode mismatch как типизированный отказ. Убедиться, что generic shift lowering не меняет отдельные семантические контракты.
+- [ ] Проверить variable shift count, неверную signedness, неожиданный тип/ширину и BIR/HWIR opcode mismatch как типизированный отказ. Сверить одинаковый результат `checked` и `unchecked` для поддержанного `>>` после C198.
 
 Редактор Codex Core. Владелец проверок Core QA. Точные focused runner/commands не назначены в рамках этой передачи. Build, restore, тесты, runtime и qualification — NotRun.
 
@@ -2025,3 +2025,101 @@ The F00 exact bytes/runner and Host context/custody requirements remain Blocked/
 - [ ] Проверить variable count, two formal inputs, неправильную signedness/type/width и BIR/HWIR opcode-envelope mismatch как типизированный отказ. Убедиться, что unrelated shift-right C196 behaviour сохраняется.
 
 Редактор Codex Core. Точный focused runner/command для C198 не установлен. Build, restore, тесты, runtime и qualification — NotRun.
+
+## C199 · FG-04 · M08 · Synthetic/NotRun
+
+Редактор Codex Core. Core HEAD `1e96f098bc13d809d5580a79049090aa5f1631bf`; local changes in shared `OwnedScalarExpressions.cs` planner and `RoslynScalarEffectPreflight.cs` consumer. Core QA owns vectors. Status `SourceReviewed`; all cases below `Synthetic/NotRun`. Focused command not identified. [Передача C199](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c199--fg-04--m08).
+
+- [ ] In one same-Compilation source-owned pinned helper test `int n=0; switch(mode) { case 0: n=7; goto case 1; case 1: n+=1; goto default; default: n+=8; break; } return n;`, with `Array.Copy(src,si,dst,di,count)` where `count` is the helper result. Expect helper results 16/9/8 for mode 0/1/other, maximum count 16, exact source-order lane evaluation, guards for lanes 0–15, source reads before writes, and inactive lanes retaining the admitted no-op behavior.
+- [ ] Check `goto case` to a multi-label section and `goto default` against their exact same-switch bound target. Check a cycle, unknown label, conditional goto, nested-switch goto to an outer switch and any pattern-label destination as typed refusal. An unsupported transfer must not yield a smaller count bound.
+- [ ] Check participating sections with local declarations and expansion over the section-step budget as typed refusal. Check a separate nonparticipating section with an independent local declaration does not block a valid goto chain. Check ordinary switches, existing return/break joins, helper substitutions and direct scalar lowering retain their prior results.
+
+Build, restore, tests, runtime and qualification remain `NotRun`.
+
+## C204 · FG-03/07 · C06 · Synthetic/NotRun
+
+Редактор Codex Core. Core HEAD `1e96f098bc13d809d5580a79049090aa5f1631bf`; local changes include `TransactionFsmBir.cs`, `TransactionLoopBound.cs`, and `RamControlBinding.cs`. Status `SourceReviewed`; expected vectors `Synthetic/NotRun`. Focused runner/command not identified. [Передача C204](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c204--fg-0307--c06).
+
+- [ ] With one signed Int32 formal, verify exact folded signed literal counts: `input >>> 20` → `[0,4095]`, `input >>> -1` (effective 31) → `[0,1]`, and `(input & 255) >>> 33` (effective 1) → `[0,127]`. Check direct input and a source-proven same-block local alias where supported.
+- [ ] Verify effective count 0 preserves a previously proven representable signed expression interval; full signed Int32 input with effective count 0 or 16 must refuse because the loop bound exceeds the cap. Variable count, multiple formals, mismatched type/signedness or unsupported aliases must refuse.
+- [ ] Compare source proof, ordered BIR `Reinterpret` → `ShiftRight` → `Reinterpret`, and physical signed bitcast → `lshr32_mask5` → unsigned bitcasts. Require matching origin/formal ordinal and exact shape; malformed/reordered shape or mismatched physical maximum must refuse.
+- [ ] RTL behavior, runtime, production admission and qualification remain unverified.
+
+Build, restore, tests, runtime and qualification remain `NotRun`.
+
+## C197 · FG-03/04/07/11 · M13/A17 · Synthetic/NotRun
+
+Редактор Codex Core. Владелец проверок Core QA. Core HEAD `1e96f098bc13d809d5580a79049090aa5f1631bf`; source changes in `BehavioralStateSnapshotTransitionInterpreter.Addresses.cs` include `SecondSeed` carried separately from affine `TailFirst`. SourceReviewed only; no runtime/scheduling evidence. [Передача C197](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c197--fg-03040711--m13a17).
+
+- [ ] Проверить `i=0..4; j0=4; k0=2; k=j; j=i`: `j=[4,0,1,2,3]`, `k=[2,4,0,1,2]`. Сверить source CFG и BIR calendar: нет within-phase совпадений; RAW `j→k` имеет `d=1`, self `k` имеет `d=4`, `k→j` имеет `d=3` (`k[0]=j[3]=2`).
+- [ ] Проверить 0, 1 и 2 actual trips, exact occupied cells, prefix seeds и affine continuation. Проверить последний latch overflow вне адресного диапазона: one trip, depth 4, `j0=int.MaxValue-1; k0=3; use bank[k]; k=j+2; j=i`; body footprint остаётся `{3}`, но final latch RHS `k` выходит за Int32 и proof отказывает. Контроль `k=j+1` даёт законный `int.MaxValue` latch RHS вне footprint.
+- [ ] Проверить >2 exceptional prefixes, reversed/misaligned source recurrence, out-of-bank addresses и неподдержанный update/order как typed refusal/консервативный конфликт. Stationary или reversed affine tail не считать отказом только из-за нулевого/отрицательного шага, если in-bank endpoints и exact steps доказаны.
+- [ ] При depth 4 и адресах `k=[2,4,0,1,2]` использовать `j` только как скаляр. Второй seed `4` — единственный адрес вне банка. Сверить типизированный отказ для C# и отдельно для проверки сохранённого BIR, до вычисления битовой маски банка.
+- [ ] Сверить staged и fixed-II допуск на одной unconditional latch/header форме, включая branch-folded исходные ветви в реальные BIR phases. Проверить pending forwarding/commit/done на enabled edge и сохранение порядка retirement при stall/enable.
+
+Точный focused runner/command не установлен. Build, restore, тесты, runtime и qualification — NotRun.
+
+## C200 · FG-04 · M08 · Synthetic/NotRun
+
+Редактор Codex Core. Core HEAD `1e96f098bc13d809d5580a79049090aa5f1631bf`; local source diff in `RoslynMemoryIndexDataflow.cs`. Owner Core QA. `SourceReviewed`; vectors below are `Synthetic/NotRun`. Focused runner/command has not been identified. [Передача C200](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c200--fg-04--m08).
+
+- [ ] Root CFG: `int count = 8; if (mode) count = 15; count++; Array.Copy(src, si, dst, di, count);`. The joined old bound is 15, after standalone unchecked builtin non-lifted Int32 `++` the bound is 16. Verify allocated lanes are guarded by `lane < count`, actual count is evaluated once at its source-order argument position, all active source reads precede writes, and inactive lanes retain their specified no-op behavior.
+- [ ] Previous bound 16 followed by `count++` must not produce an accepted copy bound. Unknown or absent input fact, alias/ref mutation, checked increment and decrement must not manufacture a numeric upper bound. An increment used as a value inside an expression or later argument is outside this exact standalone transfer.
+- [ ] Compare prefix `++count;` and postfix `count++;` when the result is unused. The same incoming bound should yield the same numeric fact, while possible-bit facts remain conservative.
+
+Build, restore, tests, runtime and qualification remain `NotRun`.
+
+## C201 · FG-03/07 · C06 · Synthetic/NotRun
+
+Редактор Codex Core. Core HEAD `1e96f098bc13d809d5580a79049090aa5f1631bf`; local changes in `TransactionFsmBir.cs`, `TransactionLoopBound.cs` and `RamControlBinding.cs`. Core QA owns vectors. Status `SourceReviewed`; expected results below `Synthetic/NotRun`. Focused command not identified. [Передача C201](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c201--fg-0307--c06).
+
+- [ ] Check `i < ((input & 3) | 8)` for signed Int32 input: expected range `[8,11]` and loop maximum 11. Check `(input & 7) ^ 4`: conservative range `[0,7]`, loop maximum 7. Check nested OR/XOR with the same formal ordinal and instruction order.
+- [ ] Require one nonnegative Int32 literal and one recursively bounded nonnegative operand. Negative literal, variable second operand, mixed type/width/signedness, a second formal input and a negative operand range must preserve typed refusal. `(input & 3) | 65536` exceeds the loop limit and must refuse.
+- [ ] Check direct source analysis, exact ordered BIR and independent physical HWIR range reconstruction. Unsupported opcode/envelope, reordered or unavailable operand, and a mismatched physical maximum must refuse. Do not treat an OR/XOR substitution that preserves the conservative maximum as a semantic-digest check.
+- [ ] Verify `or` and `xor` have SystemVerilog lowering in `ClockedRegisterSystemVerilogEmitter`; RTL execution and equivalence remain unverified.
+
+Build, restore, tests, runtime and qualification remain `NotRun`.
+
+## Current source tuple refresh · HEAD `1e96f098bc13d809d5580a79049090aa5f1631bf` · owner inputs still NotRun
+
+Source hashes are working-tree SHA-256 values captured during this read-only refresh. The Core owner thread is still active on C161 and has not replied to the targeted request for C3–C6 and FG-05/06 runner/input owners. The queue contains C197–C198 vector requests from Core QA, both Synthetic/NotRun; no exact focused command was supplied. Existing test dispatchers expose only the previously inventoried FG switches. F00 replies from HB/Host and Studio still report no shared export-byte run or independent custody context. Earlier direct owner replies and runner inventory remain tied to their noted evidence boundaries; no tests/build/restore ran.
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 81489313BF99799CFE9DEE6230C553F4EF11C0BFBD5939CB572A4D4B037540A3
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs 51A76FE4856855BE5550DCB50F0939FEDA54D7E541CD8C60ACE2BDCE01F36413
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs 3833B34874A013CDACE57E59316DA6583283356B81143373ACAB8D83C8750E95
+src/CircuitWeave.Frontend.Roslyn/Behavioral/ProcessOpSourceBinding.cs D955E7219B82C13E7A0B4053579A6BF6DA93B0957BDDF09587A0CE9D755C5B90
+src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedStep.cs FD70D58446C4A4670CF58D9F3FC7B463EC061CD7101156CBA482A59C203FCA65
+src/CircuitWeave.Frontend.Roslyn/Behavioral/StepMemoryBirProjection.cs E427806FA59CC6B3F966209FA981D476BE2F4E7FBDF066C6576AFEA8D869FEA5
+src/CircuitWeave.Frontend.Roslyn/Behavioral/ImmediateReadProjection.cs 2065D707002E6497BA7FD4B9080756571A4202533624DFF9237A7F42B07C2781
+src/CircuitWeave.Frontend.Roslyn/Behavioral/SemanticBirAdmission.cs 17824CE0E59648E25E39FC8670D3B73F24488CE6A4504DA6A1ADDBF39551EF23
+src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedStepSchedule.cs 8F44B401FB56FEE97971A9F30853567E42FD7733CEC9AB7495F7636C725E4393
+src/CircuitWeave.HWIR/HardwareIrStructuralPreflight.cs 855D3A145EB56745508F9C0418750845B2696129A541CC9B32AE6CF26E106F56
+src/CircuitWeave.HWIR/BankedRamDesignCodecV2.cs F0CCC5A9A79550D8EFCC498E8BD510172A180DCC7561D95C1969A4C7252EF159
+src/CircuitWeave.Frontend.Roslyn/Behavioral/NopReaderReadyExportCodecV1.cs 2E8D8FE5DE08BDE373DB68C6C61852B1F6AC05057382648E942F8BD0792C9A4A
+```
+
+### Core QA owner recheck · HEAD `1e96f098bc13d809d5580a79049090aa5f1631bf` · C3–C6/C197–C198/FG-05/06 · NotRun
+
+The RepairPlan test owner rechecked the current queue read-only. No focused runner command exists for C197/C198; the requested vectors remain Synthetic/NotRun. C3–C6 still have no matching runner or complete accepted vectors/expected BIR/refusal outcomes. FG-05 still lacks an accepted same-AttemptId effectful stage and approved `step.next-pc` resource/capacity rows. FG-06 still lacks validator-owned banked-RAM v0.2 transition/read-enable/collision/initialization/NoChange rules, serializer/digest contract and consumer agreement. The owner did not transfer older Pass results to this HEAD. No tests, build, restore or file edits were performed by the owner.
+
+Current working-tree source SHA-256 snapshot:
+
+```text
+src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralScalarExpressionLowerer.cs 81489313BF99799CFE9DEE6230C553F4EF11C0BFBD5939CB572A4D4B037540A3
+src/CircuitWeave.Frontend.Roslyn/Behavioral/OwnedScalarExpressions.cs 5476AFEFA52E9292DC84291663437ACBFE65258DC01D9DFDC29A747619485857
+src/CircuitWeave.Frontend.Roslyn/RoslynScalarEffectPreflight.cs B51F9B21F04CD558D566D9D50863D044842112FB1D8ACDF6FB13695095CA9DF4
+src/CircuitWeave.Frontend.Roslyn/Behavioral/ProcessOpSourceBinding.cs D955E7219B82C13E7A0B4053579A6BF6DA93B0957BDDF09587A0CE9D755C5B90
+src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedStep.cs FD70D58446C4A4670CF58D9F3FC7B463EC061CD7101156CBA482A59C203FCA65
+src/CircuitWeave.Frontend.Roslyn/Behavioral/StepMemoryBirProjection.cs E427806FA59CC6B3F966209FA981D476BE2F4E7FBDF066C6576AFEA8D869FEA5
+src/CircuitWeave.Frontend.Roslyn/Behavioral/ImmediateReadProjection.cs 2065D707002E6497BA7FD4B9080756571A4202533624DFF9237A7F42B07C2781
+src/CircuitWeave.Frontend.Roslyn/Behavioral/SemanticBirAdmission.cs 17824CE0E59648E25E39FC8670D3B73F24488CE6A4504DA6A1ADDBF39551EF23
+src/CircuitWeave.Frontend.Roslyn/Behavioral/PinnedStepSchedule.cs 8F44B401FB56FEE97971A9F30853567E42FD7733CEC9AB7495F7636C725E4393
+src/CircuitWeave.HWIR/HardwareIrStructuralPreflight.cs 855D3A145EB56745508F9C0418750845B2696129A541CC9B32AE6CF26E106F56
+src/CircuitWeave.HWIR/BankedRamDesignCodecV2.cs F0CCC5A9A79550D8EFCC498E8BD510172A180DCC7561D95C1969A4C7252EF159
+src/CircuitWeave.Frontend.Roslyn/Behavioral/NopReaderReadyExportCodecV1.cs 2E8D8FE5DE08BDE373DB68C6C61852B1F6AC05057382648E942F8BD0792C9A4A
+```
+
+### Core QA owner recheck · C199–C201 · HEAD `1e96f098bc13d809d5580a79049090aa5f1631bf` · Synthetic/NotRun
+
+The RepairPlan test owner confirmed by read-only review that C199, C200 and C201 provide scenarios only; no exact focused runner or dispatcher command is present in TEST_TODO or the corresponding handoff entries. The owner reconfirmed C3–C6 still lack focused runners and expected outcomes, and FG-05/06 still lack the accepted resource/capacity inputs and banked-RAM v0.2 semantic/serializer contract. No tests, build, restore or file edits were performed by the owner; no older Pass is transferred to this HEAD.
