@@ -1245,9 +1245,15 @@ internal static class RoslynScalarOperationFacts
         _ => false
     };
 
-    // Match promoted signed operands and a strictly positive power of two.
-    // Division by this range cannot overflow, including in a checked context.
-    internal static bool TrySignedPowerOfTwoDivisor(IBinaryOperation operation, out int shift)
+    // Match promoted signed operands and powers of two with magnitude above one.
+    // These divisors cannot cause quotient overflow, even in a checked context.
+    internal static bool TrySignedPowerOfTwoDivisor(IBinaryOperation operation, out int shift) =>
+        TrySignedPowerOfTwoDivisor(operation, false, out shift);
+
+    internal static bool TrySignedPowerOfTwoOrNegativeDivisor(IBinaryOperation operation, out int shift) =>
+        TrySignedPowerOfTwoDivisor(operation, true, out shift);
+
+    private static bool TrySignedPowerOfTwoDivisor(IBinaryOperation operation, bool allowNegative, out int shift)
     {
         shift = 0;
         if (operation.OperatorKind is not (BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder) ||
@@ -1257,10 +1263,16 @@ internal static class RoslynScalarOperationFacts
             !SymbolEqualityComparer.Default.Equals(operation.RightOperand.Type, operation.Type) ||
             operation.RightOperand.ConstantValue is not { HasValue: true, Value: { } constant })
             return false;
-        return TrySignedDivisorExponent(constant, out shift);
+        return TrySignedDivisorExponent(constant, allowNegative, out shift);
     }
 
-    internal static bool TrySignedPowerOfTwoDivisor(ICompoundAssignmentOperation operation, out int shift)
+    internal static bool TrySignedPowerOfTwoDivisor(ICompoundAssignmentOperation operation, out int shift) =>
+        TrySignedPowerOfTwoDivisor(operation, false, out shift);
+
+    internal static bool TrySignedPowerOfTwoOrNegativeDivisor(ICompoundAssignmentOperation operation, out int shift) =>
+        TrySignedPowerOfTwoDivisor(operation, true, out shift);
+
+    private static bool TrySignedPowerOfTwoDivisor(ICompoundAssignmentOperation operation, bool allowNegative, out int shift)
     {
         shift = 0;
         if (operation.OperatorKind is not (BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder) ||
@@ -1272,13 +1284,24 @@ internal static class RoslynScalarOperationFacts
             operation.OutConversion is not { Exists: true, IsIdentity: true, IsUserDefined: false } ||
             operation.Value.ConstantValue is not { HasValue: true, Value: { } constant })
             return false;
-        return TrySignedDivisorExponent(constant, out shift);
+        return TrySignedDivisorExponent(constant, allowNegative, out shift);
     }
 
-    private static bool TrySignedDivisorExponent(object constant, out int shift)
+    internal static bool IsNegativeSignedDivisor(IOperation divisor) =>
+        divisor.ConstantValue is { HasValue: true, Value: int i } && i < 0 ||
+        divisor.ConstantValue is { HasValue: true, Value: long l } && l < 0;
+
+    private static bool TrySignedDivisorExponent(object constant, bool allowNegative, out int shift)
     {
         shift = 0;
-        ulong divisor = constant switch { int i when i > 1 => (ulong)i, long l when l > 1 => (ulong)l, _ => 0UL };
+        ulong divisor = constant switch
+        {
+            int i when i > 1 => (ulong)i,
+            long l when l > 1 => (ulong)l,
+            int i when allowNegative && i < -1 => (ulong)(-(long)i),
+            long l when allowNegative && l < -1 => unchecked(0UL - (ulong)l),
+            _ => 0UL
+        };
         if (divisor <= 1 || !System.Numerics.BitOperations.IsPow2(divisor)) return false;
         shift = System.Numerics.BitOperations.TrailingZeroCount(divisor);
         return true;
@@ -1547,7 +1570,7 @@ internal static class RoslynScalarOperationFacts
                 value = parenthesized.Operand;
             if (!IsScalar(value.Type)) return false;
             if (allowDivision && value is IBinaryOperation division &&
-                (TryUnsignedPowerOfTwoDivisor(division, out _) || TrySignedPowerOfTwoDivisor(division, out _)))
+                (TryUnsignedPowerOfTwoDivisor(division, out _) || TrySignedPowerOfTwoOrNegativeDivisor(division, out _)))
                 return IsPureScalarLeaf(division.LeftOperand, allowDivision: false);
             return value switch
             {

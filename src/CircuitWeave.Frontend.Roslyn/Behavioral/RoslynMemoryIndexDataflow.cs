@@ -129,6 +129,10 @@ public sealed partial class BoundedRoslynHardwareFrontend
                  TryIntegralShape(unary.Type, out _, out _) &&
                  SymbolEqualityComparer.Default.Equals(unary.Operand.Type, unary.Type) =>
             PureIndexValue(unary.Operand, pureCall),
+        IUnaryOperation { OperatorMethod: null, IsLifted: false, IsChecked: false,
+            OperatorKind: UnaryOperatorKind.Minus, Type.SpecialType: SpecialType.System_Int32 } negate
+            when SymbolEqualityComparer.Default.Equals(negate.Operand.Type, negate.Type) =>
+            PureIndexValue(negate.Operand, pureCall),
         IBinaryOperation checkedIdentity
             when RoslynScalarOperationFacts.TryGetSafeCheckedArithmeticIdentity(checkedIdentity, out _) =>
             PureIndexValue(checkedIdentity.LeftOperand, pureCall),
@@ -432,9 +436,12 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     when (!complement.IsChecked || RoslynScalarOperationFacts.IsSafeCheckedUnaryIdentity(complement)) &&
                          TryIntegralShape(complement.Type, out _, out _) &&
                          SymbolEqualityComparer.Default.Equals(complement.Operand.Type, complement.Type) =>
-                    // A possible one is not a guaranteed one. Only the constant arm above
-                    // has enough information to clear bits after a complement.
-                    NormalizeIntegralMask(uint.MaxValue, complement.Type),
+                    NormalizeIntegralMask(~MustMask(complement.Operand), complement.Type),
+                IUnaryOperation { OperatorKind: UnaryOperatorKind.Minus, OperatorMethod: null,
+                    IsLifted: false, IsChecked: false, Type.SpecialType: SpecialType.System_Int32 } negate
+                    when SymbolEqualityComparer.Default.Equals(negate.Operand.Type, negate.Type) =>
+                    NormalizeIntegralMask(AddAbstractMasks(~Mask(negate.Operand), ~MustMask(negate.Operand), 1, 1, 32).May,
+                        negate.Type),
                 IBinaryOperation checkedIdentity
                     when RoslynScalarOperationFacts.TryGetSafeCheckedArithmeticIdentity(checkedIdentity,
                         out bool checkedIdentityZero) &&
@@ -1281,6 +1288,14 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 if (value is IParenthesizedOperation group) return MustMask(group.Operand, depth + 1);
                 if (value is IConditionalOperation { IsRef: false, WhenTrue: { } yes, WhenFalse: { } no })
                     return MustMask(yes, depth + 1) & MustMask(no, depth + 1);
+                if (value is IUnaryOperation { OperatorMethod: null, IsLifted: false } unary &&
+                    SymbolEqualityComparer.Default.Equals(unary.Operand.Type, unary.Type))
+                {
+                    if (unary.OperatorKind == UnaryOperatorKind.BitwiseNegation)
+                        return ~Mask(unary.Operand);
+                    if (unary is { OperatorKind: UnaryOperatorKind.Minus, IsChecked: false })
+                        return AddAbstractMasks(~Mask(unary.Operand), ~MustMask(unary.Operand, depth + 1), 1, 1, 32).Must;
+                }
                 if (value is not IBinaryOperation { OperatorMethod: null, IsLifted: false, IsChecked: false } binary ||
                     binary.OperatorKind is not (BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr) ||
                     !SymbolEqualityComparer.Default.Equals(binary.LeftOperand.Type, binary.Type) ||

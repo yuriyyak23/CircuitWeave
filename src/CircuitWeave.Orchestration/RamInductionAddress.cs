@@ -199,7 +199,7 @@ internal sealed partial class RamInductionAddress
                     third = trips > 2 ? start + 2 * step : second;
                     tail = trips > 3 ? start + 3 * step : third;
                 }
-                else if (!TryGetPhiProgression(value, new(StringComparer.Ordinal), out start, out second, out third, out tail, out step)) return false;
+                else if (!TryGetPhiProgression(value, new(StringComparer.Ordinal), new PhiBudget(), out start, out second, out third, out tail, out step)) return false;
                 end = trips > 3 ? tail + (trips - 4L) * step : third;
             }
             else if (TryReadConstant(at, value, before, out long constant)) start = second = third = tail = end = constant;
@@ -242,12 +242,15 @@ internal sealed partial class RamInductionAddress
         }
     }
 
-    private bool TryGetPhiProgression(string phi, HashSet<string> chain,
+    // Bound the expanded dependency tree, including repeated sibling uses.
+    private sealed class PhiBudget { internal int Remaining = 256; }
+
+    private bool TryGetPhiProgression(string phi, HashSet<string> chain, PhiBudget budget,
         out long first, out long second, out long third, out long tail, out long step)
     {
         first = second = third = tail = step = 0;
         // Each branch carries its own active path for cycle and depth checks.
-        if (phi == loop.InductionPhi || chain.Count >= 8 || !chain.Add(phi)) return false;
+        if (--budget.Remaining < 0 || phi == loop.InductionPhi || chain.Count >= 8 || !chain.Add(phi)) return false;
         RamPhaseTransfer[] inputs = headerInputs.Where(transfer => transfer.ArgumentId == phi).ToArray();
         if (inputs.Length != 2 || inputs[0].ArgumentOrdinal is not >= 0 ||
             inputs[0].ArgumentOrdinal != inputs[1].ArgumentOrdinal ||
@@ -265,21 +268,22 @@ internal sealed partial class RamInductionAddress
         int trips = loop.MaximumIterations;
         bool hasRecurrence = definitions.TryGetValue((latch, update.IncomingValueId), out var recurrence);
         if (hasRecurrence ? update.ProducerOrder != recurrence!.Order : update.ProducerOrder.HasValue) return false;
-        if (TryResolveHeaderPhi(update.IncomingValueId, int.MaxValue, out string? copiedPhi))
-            return copiedPhi != phi && TryDependent([copiedPhi!], [new(Dependency: 0)], out first, out second, out third, out tail, out step);
-        if (!hasRecurrence || recurrence!.TypeIdentity != "s32" || recurrence.ScalarOperands.IsDefault ||
-            recurrence.ScalarOperands.Length != 2 || recurrence.Opcode is not ("Add" or "Subtract" or "Multiply")) return false;
+        int origin = latch, limit = int.MaxValue;
+        string root = update.IncomingValueId;
+        if (!Peel(ref origin, ref root, ref limit)) return false;
+        if (!definitions.TryGetValue((origin, root), out var operation))
+            return root != phi && TryDependent([root], [new(Dependency: 0)], out first, out second, out third, out tail, out step);
+        if (operation.ScalarOperands is not [var left, var right] ||
+            operation.Opcode is not ("Add" or "Subtract" or "Multiply")) return false;
 
-        string left = recurrence.ScalarOperands[0];
-        string right = recurrence.ScalarOperands[1];
         long stride;
-        if ((recurrence.Opcode is "Add" or "Subtract") && ResolvesToHeaderPhi(left, recurrence.Order) &&
-            TryReadConstant(latch, right, recurrence.Order, out long rightConstant))
-            stride = recurrence.Opcode == "Add" ? rightConstant : -rightConstant;
-        else if (recurrence.Opcode == "Add" && ResolvesToHeaderPhi(right, recurrence.Order) &&
-                 TryReadConstant(latch, left, recurrence.Order, out long leftConstant))
+        if ((operation.Opcode is "Add" or "Subtract") && IsSelf(left) &&
+            TryReadConstant(origin, right, operation.Order, out long rightConstant))
+            stride = operation.Opcode == "Add" ? rightConstant : -rightConstant;
+        else if (operation.Opcode == "Add" && IsSelf(right) &&
+                 TryReadConstant(origin, left, operation.Order, out long leftConstant))
             stride = leftConstant;
-        else if (TryResolveDependentTransform(update.IncomingValueId, out var sources, out var stages))
+        else if (TryResolveDependentTransform(root, out var sources, out var stages))
             return TryDependent(sources, stages, out first, out second, out third, out tail, out step);
         else return false;
 
@@ -299,12 +303,12 @@ internal sealed partial class RamInductionAddress
             out long resultFirst, out long resultSecond, out long resultThird, out long resultTail, out long resultStep)
         {
             resultFirst = resultSecond = resultThird = resultTail = resultStep = 0;
-            Span<long> firstInputs = stackalloc long[2];
-            Span<long> secondInputs = stackalloc long[2];
-            Span<long> thirdInputs = stackalloc long[2];
-            Span<long> penultimateInputs = stackalloc long[2];
-            Span<long> lastInputs = stackalloc long[2];
-            Span<long> slopes = stackalloc long[2];
+            Span<long> firstInputs = stackalloc long[4];
+            Span<long> secondInputs = stackalloc long[4];
+            Span<long> thirdInputs = stackalloc long[4];
+            Span<long> penultimateInputs = stackalloc long[4];
+            Span<long> lastInputs = stackalloc long[4];
+            Span<long> slopes = stackalloc long[4];
             for (int slot = 0; slot < sources.Count; slot++)
             {
                 string sourcePhi = sources[slot];
@@ -318,7 +322,7 @@ internal sealed partial class RamInductionAddress
                     sourceThird = trips > 2 ? sourceSecond + sourceStep : sourceSecond;
                     sourceTail = trips > 3 ? sourceThird + sourceStep : sourceThird;
                 }
-                else if (!TryGetPhiProgression(sourcePhi, new HashSet<string>(chain, StringComparer.Ordinal),
+                else if (!TryGetPhiProgression(sourcePhi, new HashSet<string>(chain, StringComparer.Ordinal), budget,
                              out sourceFirst, out sourceSecond, out sourceThird, out sourceTail, out sourceStep) ||
                          (trips > 3 && sourceTail != sourceThird + sourceStep)) return false;
                 // The input must be affine from trip 2: the latch shifts its
@@ -348,82 +352,80 @@ internal sealed partial class RamInductionAddress
         {
             List<string> dependencies = [];
             List<TransformStep> ordered = [];
-            int remainingStages = 8, remainingDefinitions = 32;
-            bool valid = Read(resultValue, int.MaxValue) && dependencies.Count > 0;
+            int remainingStages = 8;
+            bool valid = Read(origin, resultValue, limit) && dependencies.Count > 0;
             sources = dependencies;
             stages = ordered;
             return valid;
 
-            bool Read(string value, int before)
+            bool Read(int at, string value, int before)
             {
                 token.ThrowIfCancellationRequested();
-                if (TryReadConstant(latch, value, before, out long literal))
+                if (!Peel(ref at, ref value, ref before)) return false;
+                if (TryReadConstant(at, value, before, out long literal))
                 {
                     ordered.Add(new(Constant: (int)literal));
                     return true;
                 }
-                if (TryResolveHeaderPhi(value, before, out string? resolved))
+                if (!definitions.TryGetValue((at, value), out var node))
                 {
-                    if (resolved is null || resolved == phi) return false;
+                    string resolved = value;
+                    if (resolved == phi) return false;
                     int slot = dependencies.IndexOf(resolved);
                     if (slot < 0)
                     {
-                        if (dependencies.Count == 2) return false;
+                        if (dependencies.Count == 4) return false;
                         slot = dependencies.Count;
                         dependencies.Add(resolved);
                     }
                     ordered.Add(new(Dependency: slot));
                     return true;
                 }
-                if (--remainingDefinitions < 0 || !definitions.TryGetValue((latch, value), out var node) ||
-                    node.Order >= before || node.TypeIdentity != "s32" || node.ScalarOperands.IsDefault) return false;
-                if (node.Opcode is "Copy" or "UnaryPlus" && node.ScalarOperands is [var copied])
-                    return Read(copied, node.Order);
                 if (--remainingStages < 0 || node.Opcode is not ("Add" or "Subtract" or "Multiply") ||
                     node.ScalarOperands is not [var a, var b]) return false;
-                bool aConstant = TryReadConstant(latch, a, node.Order, out long aValue);
-                bool bConstant = TryReadConstant(latch, b, node.Order, out long bValue);
+                bool aConstant = TryReadConstant(at, a, node.Order, out long aValue);
+                bool bConstant = TryReadConstant(at, b, node.Order, out long bValue);
                 if (node.Opcode == "Multiply" && (aConstant == bConstant || (aConstant ? aValue : bValue) == 0))
                     return false;
                 if (aConstant && node.Opcode is ("Add" or "Multiply")) (a, b) = (b, a);
-                if (!Read(a, node.Order) || !Read(b, node.Order)) return false;
+                if (!Read(at, a, node.Order) || !Read(at, b, node.Order)) return false;
                 ordered.Add(new(node.Opcode));
                 return true;
             }
         }
 
-        bool TryResolveHeaderPhi(string operand, int producerOrder, out string? target)
+        bool IsSelf(string value)
         {
-            target = null;
-            int phase = latch;
-            string value = operand;
-            int before = producerOrder;
-            while (true)
-            {
-                token.ThrowIfCancellationRequested();
-                if (phase == header && !definitions.ContainsKey((header, value)))
-                {
-                    if (!headerInputs.Any(transfer => transfer.ArgumentId == value)) return false;
-                    target = value;
-                    return true;
-                }
-                if (definitions.TryGetValue((phase, value), out var definition))
-                {
-                    if (definition.Order >= before || definition.TypeIdentity != "s32" ||
-                        definition.ScalarOperands.IsDefault || definition.ScalarOperands.Length != 1 ||
-                        definition.Opcode is not ("Copy" or "UnaryPlus")) return false;
-                    before = definition.Order;
-                    value = definition.ScalarOperands[0];
-                    continue;
-                }
-                if (!TryFollowTransfer(ref phase, ref value, ref before)) return false;
-            }
+            int at = origin, before = operation.Order;
+            return Peel(ref at, ref value, ref before) && at == header && value == phi &&
+                !definitions.ContainsKey((at, value));
         }
 
-        bool ResolvesToHeaderPhi(string operand, int producerOrder, string? target = null)
+        // Follow only the recorded unique-predecessor transfers. Each operand
+        // restarts at its own definition site, never at the consuming latch.
+        bool Peel(ref int at, ref string value, ref int before)
         {
-            target ??= phi;
-            return TryResolveHeaderPhi(operand, producerOrder, out string? resolved) && resolved == target;
+            for (int remaining = 32; remaining > 0; remaining--)
+            {
+                token.ThrowIfCancellationRequested();
+                if (definitions.TryGetValue((at, value), out var node))
+                {
+                    if (node.Order >= before || node.TypeIdentity != "s32" || node.ScalarOperands.IsDefault)
+                        return false;
+                    if (node.Opcode is not ("Copy" or "UnaryPlus")) return true;
+                    if (node.ScalarOperands is not [var copied]) return false;
+                    before = node.Order;
+                    value = copied;
+                    continue;
+                }
+                if (at == header)
+                {
+                    string argument = value;
+                    return headerInputs.Any(transfer => transfer.ArgumentId == argument);
+                }
+                if (!TryFollowTransfer(ref at, ref value, ref before)) return false;
+            }
+            return false;
         }
     }
 
@@ -590,6 +592,21 @@ internal sealed partial class RamInductionAddress
                 value = copied;
                 before = definition.Order;
                 continue;
+            }
+            if (definition.Opcode is "Negate" or "OnesComplement" &&
+                definition.ScalarOperands is [var operand])
+            {
+                if (budget.Operations-- <= 0) return false;
+                var source = access with { Phase = phase, Order = definition.Order, IndexValue = operand };
+                // Modular negation is 0-x, complement is -1 XOR x. The low
+                // bits through the highest requested bit cover every borrow.
+                if (!TryGetFootprintTree(source, 64, ref budget, out var argument, observed)) return false;
+                bool negate = definition.Opcode == "Negate";
+                int literal = negate ? 0 : -1;
+                AddressFootprint constant = new(0, literal, literal, literal, literal, 0, true);
+                proof = new(0, 0, 0, 0, 0, 0, true,
+                    Operation: new(negate ? "Subtract" : "BitwiseXor", constant, argument));
+                return true;
             }
             if (definition.Opcode is "Add" or "Subtract" or "Multiply" or "BitwiseAnd" or "BitwiseOr" or "BitwiseXor" or
                 "ShiftLeft" or "ShiftRight" &&

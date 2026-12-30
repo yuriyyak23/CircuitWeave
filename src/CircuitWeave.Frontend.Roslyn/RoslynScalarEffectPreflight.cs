@@ -473,7 +473,7 @@ public sealed class RoslynScalarEffectPreflight
                 case IBinaryOperation binary:
                     if (RoslynScalarOperationFacts.TryUnsignedPowerOfTwoDivisor(binary, out _))
                         break;
-                    if (RoslynScalarOperationFacts.TrySignedPowerOfTwoDivisor(binary, out _))
+                    if (RoslynScalarOperationFacts.TrySignedPowerOfTwoOrNegativeDivisor(binary, out _))
                         break;
                     if (RoslynScalarOperationFacts.IsSafeConstantDivisionOrRemainder(binary))
                         break;

@@ -521,7 +521,7 @@ internal static class OwnedScalarExpressions
         IArrayElementReferenceOperation or IAssignmentOperation or IIncrementOrDecrementOperation ||
         op is IBinaryOperation { OperatorKind: BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder } division &&
             !RoslynScalarOperationFacts.TryUnsignedPowerOfTwoDivisor(division, out _) &&
-            !RoslynScalarOperationFacts.TrySignedPowerOfTwoDivisor(division, out _) &&
+            !RoslynScalarOperationFacts.TrySignedPowerOfTwoOrNegativeDivisor(division, out _) &&
             !RoslynScalarOperationFacts.IsSafeConstantDivisionOrRemainder(division) &&
             !RoslynScalarOperationFacts.IsSafeCheckedConstantDivisionOrRemainder(division));
 

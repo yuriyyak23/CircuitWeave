@@ -133,6 +133,8 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 // Keep the row operand fixed through phi convergence.
                 Equation(id, instruction.Opcode, constants.ContainsKey(operands[0])
                     ? [operands[1], operands[0]] : [.. operands]);
+            else if (instruction.Opcode is BehavioralOpcode.Negate or BehavioralOpcode.OnesComplement && operands.Count == 1)
+                Equation(id, instruction.Opcode, [operands[0]]);
             else if (instruction.Opcode is BehavioralOpcode.BitwiseAnd or BehavioralOpcode.BitwiseOr or
                      BehavioralOpcode.BitwiseXor && operands.Count == 2)
                 Equation(id, instruction.Opcode, [.. operands]);
@@ -241,6 +243,10 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 };
             }
             if (result is not { } value) continue;
+            if (op == BehavioralOpcode.OnesComplement)
+                value = (~value.May, ~value.Must);
+            else if (op == BehavioralOpcode.Negate)
+                value = AddBits((~value.May, ~value.Must), (1, 1), false);
             if (op is BehavioralOpcode.ShiftLeft or BehavioralOpcode.ShiftRight)
                 value = ShiftBits(value, shift, op == BehavioralOpcode.ShiftLeft, types[id].IsSigned);
             if (masks.TryGetValue(id, out var old) && value == old) continue;
