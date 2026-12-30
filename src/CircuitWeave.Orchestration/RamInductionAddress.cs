@@ -262,6 +262,7 @@ internal sealed class RamInductionAddress
             sourcePhi = null; stages = new();
             string value = resultValue;
             int before = int.MaxValue;
+            int remainingDefinitions = 32;
             while (true)
             {
                 token.ThrowIfCancellationRequested();
@@ -272,7 +273,7 @@ internal sealed class RamInductionAddress
                     stages.Reverse();
                     return stages.Count > 0;
                 }
-                if (!definitions.TryGetValue((latch, value), out var node) || node.Order >= before ||
+                if (--remainingDefinitions < 0 || !definitions.TryGetValue((latch, value), out var node) || node.Order >= before ||
                     node.TypeIdentity != "s32" || node.ScalarOperands.IsDefault) return false;
                 if ((node.Opcode is "Copy" or "UnaryPlus") && node.ScalarOperands is [var copied])
                 {

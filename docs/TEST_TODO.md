@@ -2144,3 +2144,24 @@ The RepairPlan test owner confirmed by read-only review that C199, C200 and C201
 - [ ] Require incoming lower bound ≥1 and known upper bound ≤16; positive upper alone is insufficient. Zero/unknown lower fact, unknown/over-limit upper fact, checked decrement, ref/alias mutation and decrement used as an expression value must retain typed refusal. A count without proof must refuse; do not broaden this into a ban on standalone signed arithmetic. Compare ordinary helper/root count paths and ensure the transfer uses the old fact for decrement.
 
 Build, restore, tests, runtime and qualification remain `NotRun`.
+
+## C205 · FG-03/04/07/11 · M13/A17 · Synthetic/NotRun
+
+Редактор Codex Core. Core HEAD `61214961903d6f99810414956c6d39ffa3aa32b6` (base `d51ffc3f30c570c6e8fe3d39fa0d58ac8a00507d` plus local C205/C206 changes). Source diffs in `RoslynMemoryAccessAnalysis.cs`, `BehavioralStateSnapshotTransitionInterpreter.Addresses.cs` and `RamInductionAddress.cs`. `SourceReviewed`; vectors `Synthetic/NotRun`. Focused runner/command not identified. [Передача C205](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c205--fg-03-04-07-11--m13a17).
+
+- [ ] Check up to eight ordered dependency stages with nonzero literal multiplication, constant add/subtract and reverse subtraction. Preserve the exact old phi; source/BIR normalized transform sequences must match, and each intermediate stage and final latch RHS must remain signed Int32.
+- [ ] For `i=0..4; j0=1; j_next=((2*i+1)*3)-2`, expect body addresses `[1,1,7,13,19]`, footprint `{1,7,13,19}`, final latch 25 outside the footprint and self dependence distance 1. Companion `q=6*i+1` overlaps at `t=0`, with `q→j` distance 1 and no positive `j→q` dependence.
+- [ ] A one-trip `j_next=((int.MaxValue*i+3)*3)-2` at `i=2` must reject the first overflowing multiply even if later unchecked stages wrap to 1. Reject nine stages, reordered old phi, unequal staged latch transform chains, variable or zero factors and signed overflow. Fixed-II accepts only its single latch; staged requires equal transforms at each latch.
+- [ ] Verify enabled-edge pending write visibility, forwarding/commit and retirement order. Runtime and qualification remain unverified.
+
+Build, restore, tests, runtime and qualification remain `NotRun`.
+
+## C206 · FG-03/07 · C06 · Synthetic/NotRun
+
+Редактор Codex Core. Core HEAD `61214961903d6f99810414956c6d39ffa3aa32b6` (base `d51ffc3f30c570c6e8fe3d39fa0d58ac8a00507d` plus local C205/C206 changes). Status `SourceReviewed`; vectors `Synthetic/NotRun`. Focused runner/command not identified. [Передача C206](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c206--fg-03-07--c06).
+
+- [ ] Check `(~input) & 7` for a bare exact signed Int32 formal followed by a supported cap-proving mask; expected maximum 7. Check `12 - ~(input & 3)` → `[13,16]` and `-((input & 7) - 8)` → `[1,8]`.
+- [ ] Check `(-(((input & 1) - 2147483647) - 1)) & 7`: the negate operand may be `Int32.MinValue`, so typed refusal must happen before the following mask. Do not infer safety from unchecked overflow behavior.
+- [ ] Compare source/BIR unary op identity and physical signed `not` for complement and signed `sub(0,x)` for negate. Unsupported shape, type/signedness or intermediate range retains typed refusal.
+
+Build, restore, tests, runtime and qualification remain `NotRun`.

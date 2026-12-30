@@ -385,7 +385,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                         ImmutableArray<(long, long)> foundOperations = ImmutableArray<(long, long)>.Empty;
                         HashSet<string> visited = new(StringComparer.Ordinal);
                         int visitedDefinitions = 0;
-                        bool Visit(string id, int limit)
+                        bool Visit(string id, int limit, int remainingStages)
                         {
                             if (SourcePhi(id, limit) is { } phi)
                             { foundDependency = phi; return true; }
@@ -394,8 +394,9 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                                 definition.Instruction.Type is not { Width: 32, IsSigned: true }) return false;
                             BehavioralInstruction instruction = definition.Instruction;
                             if (instruction.Opcode is BehavioralOpcode.Copy or BehavioralOpcode.UnaryPlus &&
-                                instruction.Operands is [var copied]) return Visit(copied, order);
-                            if (instruction.Opcode is not (BehavioralOpcode.Add or BehavioralOpcode.Subtract or BehavioralOpcode.Multiply) ||
+                                instruction.Operands is [var copied]) return Visit(copied, order, remainingStages);
+                            if (remainingStages == 0 ||
+                                instruction.Opcode is not (BehavioralOpcode.Add or BehavioralOpcode.Subtract or BehavioralOpcode.Multiply) ||
                                 instruction.Operands is not [var operationLeft, var operationRight]) return false;
                             bool operationLeftIsConstant = Constant(operationLeft, order, out long operationLeftValue);
                             bool operationRightIsConstant = Constant(operationRight, order, out long operationRightValue);
@@ -403,8 +404,8 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                             string child = operationLeftIsConstant ? operationRight : operationLeft;
                             int constant = (int)(operationLeftIsConstant ? operationLeftValue : operationRightValue);
                             if ((operationLeftIsConstant ? operationLeftValue : operationRightValue) is < int.MinValue or > int.MaxValue ||
-                                (instruction.Opcode == BehavioralOpcode.Multiply && constant == 0) || foundOperations.Length >= 8 ||
-                                !Visit(child, order)) return false;
+                                (instruction.Opcode == BehavioralOpcode.Multiply && constant == 0) ||
+                                !Visit(child, order, remainingStages - 1)) return false;
                             (long stageScale, long stageOffset) = instruction.Opcode switch
                             {
                                 BehavioralOpcode.Add => (1, constant),
@@ -415,7 +416,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                             foundOperations = foundOperations.Add((stageScale, stageOffset));
                             return true;
                         }
-                        if (!Visit(operand, before) || foundDependency is null || foundOperations.Length is < 1 or > 8) return false;
+                        if (!Visit(operand, before, 8) || foundDependency is null || foundOperations.IsEmpty) return false;
                         dependency = foundDependency;
                         operations = foundOperations;
                         return true;
