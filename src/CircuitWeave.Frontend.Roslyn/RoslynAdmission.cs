@@ -286,7 +286,8 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
                     void VisitCalls(IOperation operation)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
-                        if (operation is IInvocationOperation invocation)
+                        if (operation is IInvocationOperation invocation &&
+                            !OwnedConstantLookup.IsOwnedDimensionCall(invocation, cancellationToken))
                             pending.Enqueue(invocation.TargetMethod.OriginalDefinition);
                         foreach (IOperation child in operation.ChildOperations)
                             VisitCalls(child);
@@ -549,6 +550,11 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
 
     internal static bool RequiresSourceSwitch(IOperation body, IMethodSymbol method)
     {
+        // Keep linear table bodies on the source projection. An if statement
+        // needs edge-specific table bindings alongside the scalar SSA map.
+        if (body.DescendantsAndSelf().Any(op => op is IArrayCreationOperation) &&
+            !body.DescendantsAndSelf().Any(op => op is IConditionalOperation { Syntax: IfStatementSyntax }))
+            return true;
         // Keep only the original single-switch return on its direct topology.
         // Nested switches require their own selector and cannot share that topology.
         var single = OwnedScalarExpressions.ReturnedValue(body);
@@ -574,7 +580,7 @@ public sealed class RoslynHardwareBodyInspector : IRoslynHardwareBodyInspector
         if (graph.Blocks.Length > 66 || method.ReturnsByRef || method.ReturnsByRefReadonly ||
             body is not IBlockOperation || OwnedScalarExpressions.SubstitutionBody(body, method) is null)
             return BehavioralFunctionBoundaryBuildResult.Refuse("BIRCFG0001",
-                "Expected a bounded scalar body with switch expressions and typed returns.");
+                "Expected a bounded scalar source body with typed returns.");
         var built = new RoslynBehavioralScalarBuilder().Build(compilation, method, token, ownedExpressions);
         if (built.Function is not { } scalar)
             return new(null, built.RefusalCode, built.RefusalReason);

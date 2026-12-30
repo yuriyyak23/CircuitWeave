@@ -58,10 +58,8 @@ internal sealed partial class RamInductionAddress
         condition = default;
         // A periodic comparison can have signed operands outside the RAM
         // depth. Only its Boolean result has to fit in the two-entry domain.
-        if (!TryGetPeriodicExpression(use, 2, out var visits, out int period, predicate: true) ||
-            visits is null || period < 1) return false;
-        condition = new(trip => visits[trip < visits.Length ? trip : SampleIndex(trip, period)] != 0,
-            static (_, end) => end, period);
+        if (!TryGetPeriodicSamples(use, true, out var visits, out int period) || period < 1) return false;
+        condition = new(trip => visits(trip) != 0, static (_, end) => end, period);
         return true;
     }
 
@@ -289,9 +287,8 @@ internal sealed partial class RamInductionAddress
         }
         var moving = leftAffine ? a : b;
         if (!TryGetPeriodicSamples(leftAffine ? right : left, false, out var samples, out int period)) return false;
-        condition = MixedWindows(samples, period, moving.At, moving.Tail, moving.Step, !leftAffine,
-            (x, y) => CompareUnsigned(opcode, x, y) ^ invert);
-        return true;
+        return TryMixedWindows(samples, period, moving.At, moving.Tail, moving.Step, !leftAffine,
+            (x, y) => CompareUnsigned(opcode, x, y) ^ invert, out condition);
 
         bool TryOperand(RamBankAccess use, out (Func<int, long> At, long Tail, long Step) result)
         {
@@ -349,33 +346,39 @@ internal sealed partial class RamInductionAddress
         {
             0 => first, 1 => second, 2 => third, _ => tail + (t - (long)PrefixLength) * step
         };
-        condition = MixedWindows(cells, period, Value, tail, step, periodicLeft, compare);
-        return true;
+        return TryMixedWindows(cells, period, Value, tail, step, periodicLeft, compare, out condition);
     }
 
-    private AffineCondition MixedWindows(int[] samples, int period, Func<int, long> moving,
-        long tail, long step, bool periodicLeft, Func<long, long, bool> compare)
+    private bool TryMixedWindows(Func<int, int> samples, int period, Func<int, long> moving,
+        long tail, long step, bool periodicLeft, Func<long, long, bool> compare, out AffineCondition condition)
     {
+        condition = default;
         // Within each window every residue compares identically on each
         // repetition. The sign cut also covers reinterpretation as UInt32.
         var windows = new ComparisonWindows(loop.MaximumIterations);
         windows.Cut(tail, step);
-        for (int i = PrefixLength; i < samples.Length; i++)
+        int horizon = Math.Min(loop.MaximumIterations, PrefixLength + period);
+        for (int i = PrefixLength; step != 0 && i < horizon; i++)
         {
             token.ThrowIfCancellationRequested();
-            windows.Cut(tail - samples[i], step);
+            windows.Cut(tail - samples(i), step);
+            // Preserve the original storage bound of two neighbours per
+            // table entry plus the sign crossing, even for streamed inputs.
+            if (windows.Count > 2 * (MaximumRingPeriod + 1)) return false;
         }
-        return windows.Bind(t =>
+        condition = windows.Bind(t =>
         {
-            int sample = samples[t < samples.Length ? t : SampleIndex(t, period)];
+            int sample = samples(t);
             long value = moving(t);
             return periodicLeft ? compare(sample, value) : compare(value, sample);
         }, period);
+        return true;
     }
 
     private sealed class ComparisonWindows(int trips)
     {
         private readonly HashSet<int> boundaries = [];
+        internal int Count => boundaries.Count;
 
         internal void Cut(long initial, long step)
         {

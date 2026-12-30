@@ -58,6 +58,7 @@ internal sealed partial class RamInductionAddress
     // Close over all header arguments read by the latch. A matching address
     // alone does not establish a cycle in a coupled recurrence.
     private bool TryPeriodicRecurrence(RamBankAccess root, uint observed, ref int remainingNodes, ref int remainingSamples,
+        ref int remainingTransitions,
         [NotNullWhen(true)] out Func<int, int>? at, out int period)
     {
         at = null;
@@ -101,6 +102,21 @@ internal sealed partial class RamInductionAddress
         int[] samples = new int[limit];
         int[] anchor = new int[arguments.Count];
         uint mask = width == 0 ? 0 : uint.MaxValue >> (32 - width);
+        void Advance()
+        {
+            // All assignments read the same old state, even in a swap.
+            for (int slot = 0; slot < arguments.Count; slot++)
+                next[slot] = updates[slot]();
+            (state, next) = (next, state);
+        }
+
+        bool AtAnchor()
+        {
+            for (int i = 0; i < anchor.Length; i++)
+                if ((unchecked((uint)(state[i] ^ anchor[i])) & mask) != 0) return false;
+            return true;
+        }
+
         for (int trip = 0; trip < limit; trip++)
         {
             token.ThrowIfCancellationRequested();
@@ -108,26 +124,68 @@ internal sealed partial class RamInductionAddress
             if (remainingSamples < 0) return false;
             if (trip == PrefixLength) Array.Copy(state, anchor, anchor.Length);
             samples[trip] = state[0];
-            // All assignments read the same old state, even in a swap.
-            for (int slot = 0; slot < arguments.Count; slot++)
-                next[slot] = updates[slot]();
-            (state, next) = (next, state);
+            Advance();
             int length = trip + 1 - PrefixLength;
-            if (length <= 0) continue;
-            int matched = 0;
-            while (matched < anchor.Length && (unchecked((uint)(state[matched] ^ anchor[matched])) & mask) == 0)
-                matched++;
-            if (matched != anchor.Length) continue;
+            if (length <= 0 || !AtAnchor()) continue;
             period = ObservablePeriod(samples, length, observed);
             // Keep the full replay for callers that inspect the original
             // word. Only the demanded bits have the shorter period.
-            at = i => samples[SampleIndex(i, length)];
+            at = TableReader(samples, length);
             return true;
         }
-        if (limit != trips) return false;
-        // Cover the complete finite tail without extrapolating any value.
-        period = Math.Max(1, trips - PrefixLength);
-        at = i => samples[i];
+        if (limit == trips)
+        {
+            // Cover the complete finite tail without extrapolating any value.
+            period = Math.Max(1, trips - PrefixLength);
+            at = TableReader(samples, period);
+            return true;
+        }
+
+        // Continue from the already evaluated state. Save the complete
+        // snapshot before each block, never just the observed address.
+        const int blockSize = 64;
+        List<int[]> checkpoints = [];
+        int visited = limit;
+        bool repeated = false;
+        while (visited < trips && visited < PrefixLength + MaximumReplayPeriod)
+        {
+            token.ThrowIfCancellationRequested();
+            remainingTransitions -= arguments.Count;
+            if (remainingTransitions < 0) return false;
+            if ((visited - limit) % blockSize == 0) checkpoints.Add(state[..arguments.Count]);
+            Advance();
+            visited++;
+            if (AtAnchor())
+            {
+                repeated = true;
+                break;
+            }
+        }
+        if (!repeated && visited != trips) return false;
+        int tailLength = visited - PrefixLength;
+        int[] cache = new int[blockSize];
+        int cachedBlock = -1;
+        int Replay(int trip)
+        {
+            int index = repeated ? SampleIndex(trip, tailLength) : trip;
+            if (index < limit) return samples[index];
+            int block = (index - limit) / blockSize;
+            if (block != cachedBlock)
+            {
+                token.ThrowIfCancellationRequested();
+                checkpoints[block].CopyTo(state, 0);
+                int count = Math.Min(blockSize, visited - limit - block * blockSize);
+                for (int i = 0; i < count; i++)
+                {
+                    cache[i] = state[0];
+                    if (i + 1 < count) Advance();
+                }
+                cachedBlock = block;
+            }
+            return cache[(index - limit) % blockSize];
+        }
+        period = tailLength;
+        at = Replay;
         return true;
 
         // The predicate is evaluated once per snapshot. Its word operands

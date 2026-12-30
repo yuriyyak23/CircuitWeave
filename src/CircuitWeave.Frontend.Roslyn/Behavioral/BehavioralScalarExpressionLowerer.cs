@@ -28,6 +28,8 @@ internal sealed class BehavioralScalarExpressionLowerer(
     private const int MaxOwnedHelperDepth = 8;
     // Linear bodies alone track declarations. CFG callers supply their own incoming SSA map.
     private HashSet<ILocalSymbol>? declaredLocals;
+    private Dictionary<ILocalSymbol, IArrayCreationOperation>? localTables;
+    private IReadOnlyDictionary<ILocalSymbol, IArrayCreationOperation>? Tables => localTables ?? constantTables;
 
     private static readonly BehavioralScalarType BooleanType = new("bool", 1, false, true);
 
@@ -64,8 +66,13 @@ internal sealed class BehavioralScalarExpressionLowerer(
         if (effectExpression?.Invoke(operation) is { } composed) return composed;
         switch (operation)
         {
-            case IPropertyReferenceOperation length when OwnedConstantLookup.TryBindLength(length, constantTables, out int size):
+            case IPropertyReferenceOperation length when OwnedConstantLookup.TryBindLength(length, Tables, out int size):
                 return emit(BehavioralOpcode.Constant, [], type, length, size, null, null);
+            case IPropertyReferenceOperation rowProperty when loadMemory is null &&
+                OwnedConstantLookup.TryRowProperty(rowProperty, Tables, cancellationToken, out var selectedRows):
+                return LowerRowProperty(rowProperty, selectedRows, type);
+            case IInvocationOperation dimension when OwnedConstantLookup.TryBindDimension(dimension, Tables, out int extent):
+                return emit(BehavioralOpcode.Constant, [], type, dimension, extent, null, null);
             case IArrayElementReferenceOperation element when loadMemory is not null:
                 return loadMemory(element);
             case IParenthesizedOperation parenthesized:
@@ -670,6 +677,16 @@ internal sealed class BehavioralScalarExpressionLowerer(
         cancellationToken.ThrowIfCancellationRequested();
         var symbol = variable.Symbol;
         declaredLocals ??= new(SymbolEqualityComparer.Default);
+        if (symbol.Type is IArrayTypeSymbol)
+        {
+            if (!OwnedConstantLookup.TryLocalTable(variable, owner, cancellationToken, out var creation) ||
+                !declaredLocals.Add(symbol))
+                throw new BehavioralExpressionRefusalException("A local table requires one nonescaping constant array initializer.");
+            localTables ??= constantTables is null ? new(SymbolEqualityComparer.Default) :
+                new(constantTables, SymbolEqualityComparer.Default);
+            localTables.Add(symbol, creation);
+            return;
+        }
         if (symbol.RefKind != RefKind.None || RoslynBehavioralScalarBuilder.ScalarType(symbol.Type) is null ||
             !SymbolEqualityComparer.Default.Equals(symbol.ContainingSymbol, owner) ||
             (symbol.IsConst && variable.Initializer is null) || !declaredLocals.Add(symbol))
@@ -1260,7 +1277,8 @@ internal sealed class BehavioralScalarExpressionLowerer(
         values = new(locals, SymbolEqualityComparer.Default);
         var arm = new BehavioralScalarExpressionLowerer(emit, values, arguments, cancellationToken,
             ownedExpressions: ownedExpressions, expansionDepth: expansionDepth,
-            activeMethods: activeMethods, chargeExpansion: chargeExpansion, sourceScalarBody: sourceScalarBody);
+            activeMethods: activeMethods, chargeExpansion: chargeExpansion, constantTables: Tables,
+            sourceScalarBody: sourceScalarBody);
         if (declaredLocals is not null)
             arm.declaredLocals = new(declaredLocals, SymbolEqualityComparer.Default);
         foreach (var step in updates)
@@ -1387,45 +1405,115 @@ internal sealed class BehavioralScalarExpressionLowerer(
 
     private string LowerConstantLookup(IArrayElementReferenceOperation read, BehavioralScalarType type)
     {
-        if (!OwnedConstantLookup.TryBind(read, constantTables, out IOperation? index, out IReadOnlyList<IOperation>? entries,
+        if (OwnedConstantLookup.TryJaggedRead(read, Tables, cancellationToken, out var rows,
+                out int firstAddress, out int lastAddress))
+            return LowerJagged(read, type, rows, firstAddress, lastAddress);
+        if (!OwnedConstantLookup.TryBind(read, Tables, out var dimensions, out var entries,
                 out int minimumIndex, out int maximumIndex,
-                cancellationToken) ||
-            RoslynBehavioralScalarBuilder.ScalarType(index.Type) is not { } addressType)
+                cancellationToken))
             throw new BehavioralExpressionRefusalException(
-                "A constant lookup requires a fresh or proven immutable scalar array and an in-range index.");
+                "A constant lookup requires an immutable scalar array of rank 1 to 4, at most 256 elements and an in-range index on every axis.");
 
         string Constant(IOperation entry) => emit(BehavioralOpcode.Constant, [], type, entry,
             ConstantBits(entry.ConstantValue.Value!, type), null, null);
 
-        // A missing initializer represents an array of default scalar values.
-        // Still lower a dynamic index once so its evaluation and effects remain.
-        if (entries.Count == 0)
+        // Even a single reachable cell or zero-filled table must evaluate
+        // every dynamic coordinate exactly once in source order.
+        if (entries.Count == 0 || minimumIndex == maximumIndex)
         {
-            if (!OwnedConstantLookup.IntegerConstant(index, out _)) Lower(index);
-            return emit(BehavioralOpcode.Constant, [], type, read, BigInteger.Zero, null, null);
+            foreach (var coordinate in read.Indices)
+                if (!OwnedConstantLookup.IntegerConstant(coordinate, out _)) Lower(coordinate);
+            return entries.Count == 0
+                ? emit(BehavioralOpcode.Constant, [], type, read, BigInteger.Zero, null, null)
+                : Constant(entries[minimumIndex]);
         }
-        if (OwnedConstantLookup.IntegerConstant(index, out BigInteger fixedIndex))
-            return Constant(entries[(int)fixedIndex]);
+        IOperation index = dimensions.Length == 1 ? read.Indices[0] : read;
+        BehavioralScalarType addressType;
+        string address;
+        if (dimensions.Length == 1)
+        {
+            addressType = RoslynBehavioralScalarBuilder.ScalarType(index.Type)
+                ?? throw new BehavioralExpressionRefusalException("Unsupported lookup index type.");
+            address = Lower(index);
+        }
+        else
+        {
+            // Each coordinate was proved nonnegative and below its extent.
+            // Every row-major prefix therefore fits in [0,255] as well.
+            addressType = new("int", 32, true, false);
+            address = LowerCoordinate(read.Indices[0], addressType);
+            for (int axis = 1; axis < dimensions.Length; axis++)
+            {
+                var coordinate = read.Indices[axis];
+                string next = LowerCoordinate(coordinate, addressType);
+                string extent = emit(BehavioralOpcode.Constant, [], addressType, coordinate, dimensions[axis], null, null);
+                string row = emit(BehavioralOpcode.Multiply, [address, extent], addressType, read, null, null, null);
+                address = emit(BehavioralOpcode.Add, [row, next], addressType, read, null, null, null);
+            }
+        }
+        return EmitLookup(address, addressType, index, type, read, minimumIndex, maximumIndex,
+            i => ConstantBits(entries[i].ConstantValue.Value!, type), i => entries[i]);
+    }
 
-        // Lower the address once. A balanced tree keeps the lookup depth logarithmic.
-        string address = Lower(index);
-        if (minimumIndex == maximumIndex) return Constant(entries[minimumIndex]);
-        if (emitRom is not null)
-            return emitRom(address, type, read, entries.Take(maximumIndex + 1).Select(entry =>
-                ConstantBits(entry.ConstantValue.Value!, type)).ToImmutableArray());
-        BehavioralScalarType predicateType = new BehavioralScalarType("bool", 1, false, true);
+    private string LowerRowProperty(IPropertyReferenceOperation property,
+        OwnedConstantLookup.JaggedRows rows, BehavioralScalarType type)
+    {
+        string row = LowerCoordinate(rows.Index, type);
+        if (property.Property.Name == "Rank" || rows.MinimumLength == rows.MaximumLength)
+            return emit(BehavioralOpcode.Constant, [], type, property,
+                property.Property.Name == "Rank" ? 1 : rows.MinimumLength, null, null);
+        return EmitLookup(row, type, rows.Index, type, property, rows.First, rows.Last,
+            i => rows.Lengths[i], _ => property);
+    }
+
+    private string LowerJagged(IArrayElementReferenceOperation read, BehavioralScalarType type,
+        OwnedConstantLookup.JaggedRows rows, int first, int last)
+    {
+        BehavioralScalarType addressType = new("int", 32, true, false);
+        string row = LowerCoordinate(rows.Index, addressType);
+        int[] offsets = new int[rows.Last + 1];
+        for (int i = 1; i < offsets.Length; i++)
+            offsets[i] = offsets[i - 1] + rows.Lengths[i - 1];
+        string start = EmitLookup(row, addressType, rows.Index, addressType, read.ArrayReference,
+            rows.First, rows.Last, i => offsets[i], _ => rows.Index);
+        string column = LowerCoordinate(read.Indices[0], addressType);
+        string address = emit(BehavioralOpcode.Add, [start, column], addressType, read, null, null, null);
+        return EmitLookup(address, addressType, read, type, read, first, last,
+            i => rows.Entries[i] is { } entry ? ConstantBits(entry.ConstantValue.Value!, type) : BigInteger.Zero,
+            i => rows.Entries[i] ?? read);
+    }
+
+    private string EmitLookup(string address, BehavioralScalarType addressType, IOperation index,
+        BehavioralScalarType type, IOperation read, int minimumIndex, int maximumIndex,
+        Func<int, BigInteger> bits, Func<int, IOperation> origin)
+    {
+        if (emitRom is not null && minimumIndex != maximumIndex)
+            return emitRom(address, type, read, Enumerable.Range(0, maximumIndex + 1).Select(bits).ToImmutableArray());
         string Build(int first, int last)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (first == last) return Constant(entries[first]);
+            if (first == last) return emit(BehavioralOpcode.Constant, [], type, origin(first), bits(first), null, null);
             int split = first + (last - first + 1) / 2;
             string pivot = emit(BehavioralOpcode.Constant, [], addressType, index, split, null, null);
-            string condition = emit(BehavioralOpcode.LessThan, [address, pivot], predicateType,
+            string condition = emit(BehavioralOpcode.LessThan, [address, pivot], BooleanType,
                 index, null, null, null);
             return emit(BehavioralOpcode.Select, [condition, Build(first, split - 1), Build(split, last)],
                 type, read, null, null, null);
         }
         return Build(minimumIndex, maximumIndex);
+    }
+
+    private string LowerCoordinate(IOperation coordinate, BehavioralScalarType target)
+    {
+        if (RoslynBehavioralScalarBuilder.ScalarType(coordinate.Type) is not { IsBoolean: false } source)
+            throw new BehavioralExpressionRefusalException("A table lookup requires integral coordinates.");
+        if (OwnedConstantLookup.IntegerConstant(coordinate, out var literal))
+            return emit(BehavioralOpcode.Constant, [], target, coordinate, literal, null, null);
+        string value = Lower(coordinate);
+        if (source == target) return value;
+        if (!BehavioralScalarOperationRules.TryGetConversionKind(source, target, out var conversion))
+            throw new BehavioralExpressionRefusalException("Unsupported table coordinate conversion.");
+        return emit(BehavioralOpcode.Convert, [value], target, coordinate, null, null, conversion);
     }
 
     private string LowerOwnedPureHelper(IInvocationOperation invocation)

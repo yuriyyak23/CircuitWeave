@@ -354,7 +354,8 @@ internal static class PackedStateExecutableGraph
                 {
                     if (!tableLocal.IsDeclaration || tableLocal.Local.RefKind != RefKind.None ||
                         Behavioral.OwnedConstantLookup.Unwrap(tableAssignment.Value) is not IArrayCreationOperation creation ||
-                        !Behavioral.OwnedConstantLookup.TryReadTable(creation, out _, out _, out _) ||
+                        !SymbolEqualityComparer.Default.Equals(tableLocal.Local.Type, creation.Type) ||
+                        !Behavioral.OwnedConstantLookup.IsTable(creation) ||
                         !tables.TryAdd(tableLocal.Local, creation))
                         throw new InvalidOperationException("A local lookup table needs one immutable constant initializer.");
                     continue;
@@ -590,10 +591,13 @@ internal static class PackedStateExecutableGraph
                     IOperation operand = array;
                     while (operand.Parent is IParenthesizedOperation) operand = operand.Parent;
                     bool readsElement = operand.Parent is IArrayElementReferenceOperation read &&
-                        ReferenceEquals(read.ArrayReference, operand);
+                        ReferenceEquals(read.ArrayReference, operand) &&
+                        (read.Type is not IArrayTypeSymbol || Behavioral.OwnedConstantLookup.IsRowConsumer(read));
                     bool readsLength = operand.Parent is IPropertyReferenceOperation property &&
                         Behavioral.OwnedConstantLookup.IsLengthReceiver(property, operand);
-                    if (!readsElement && !readsLength)
+                    bool readsDimension = operand.Parent is IInvocationOperation dimension &&
+                        Behavioral.OwnedConstantLookup.IsDimensionReceiver(dimension, operand);
+                    if (!readsElement && !readsLength && !readsDimension)
                         throw new InvalidOperationException("A local lookup table cannot escape or be used as an alias.");
                 }
                 if (operation is IFieldReferenceOperation { Field.IsConst: false } access &&

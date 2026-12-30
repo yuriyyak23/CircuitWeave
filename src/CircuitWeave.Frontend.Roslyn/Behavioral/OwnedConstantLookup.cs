@@ -6,7 +6,7 @@ using Microsoft.CodeAnalysis.Operations;
 namespace CircuitWeave.Frontend.Roslyn.Behavioral;
 
 /// <summary>Recognizes a fresh constant array read whose index cannot fault.</summary>
-internal static class OwnedConstantLookup
+internal static partial class OwnedConstantLookup
 {
     internal static bool IsAllowedAllocation(IArrayCreationOperation creation)
     {
@@ -14,8 +14,12 @@ internal static class OwnedConstantLookup
         while (operand.Parent is IParenthesizedOperation) operand = operand.Parent;
         return operand.Parent switch
         {
-            IArrayElementReferenceOperation read => ReferenceEquals(read.ArrayReference, operand),
+            IArrayElementReferenceOperation read => ReferenceEquals(read.ArrayReference, operand) &&
+                (read.Type is not IArrayTypeSymbol || IsRowConsumer(read)),
+            IArrayInitializerOperation { Parent: IArrayCreationOperation outer } =>
+                TryReadJagged(outer, out _, out _, out _),
             IPropertyReferenceOperation property => IsLengthReceiver(property, operand),
+            IInvocationOperation invocation => IsDimensionReceiver(invocation, operand),
             ISimpleAssignmentOperation { Target: ILocalReferenceOperation { IsDeclaration: true } } assignment =>
                 ReferenceEquals(assignment.Value, operand),
             _ => false
@@ -30,9 +34,10 @@ internal static class OwnedConstantLookup
 
     internal static bool IsLengthReceiver(IPropertyReferenceOperation property, IOperation receiver) =>
         ReferenceEquals(property.Instance, receiver) && property.Arguments.IsEmpty &&
-        property.Property is { Name: "Length", IsStatic: false, Type.SpecialType: SpecialType.System_Int32,
+        property.Property is { Name: "Length" or "Rank", IsStatic: false, Type.SpecialType: SpecialType.System_Int32,
             ContainingType.SpecialType: SpecialType.System_Array } &&
-        receiver.Type is IArrayTypeSymbol { Rank: 1, IsSZArray: true };
+        receiver.Type is IArrayTypeSymbol { Rank: 1, IsSZArray: true } or
+            IArrayTypeSymbol { Rank: >= 2 and <= 4, IsSZArray: false };
 
     internal static bool TryBindLength(IPropertyReferenceOperation property,
         IReadOnlyDictionary<ILocalSymbol, IArrayCreationOperation>? tables, out int length)
@@ -43,15 +48,77 @@ internal static class OwnedConstantLookup
         IArrayCreationOperation? creation = source as IArrayCreationOperation;
         if (source is ILocalReferenceOperation local && tables is not null)
             tables.TryGetValue(local.Local, out creation);
-        return TryReadTable(creation, out _, out length, out _);
+        if (!TryReadTable(creation, out var type, out length, out _))
+        {
+            if (!TryReadJagged(creation, out type, out var lengths, out _)) return false;
+            length = lengths.Length;
+        }
+        if (property.Property.Name == "Rank") length = type.Rank;
+        return true;
+    }
+
+    internal static bool IsDimensionReceiver(IInvocationOperation call, IOperation receiver) =>
+        ReferenceEquals(call.Instance, receiver) && receiver.Type is IArrayTypeSymbol { Rank: >= 1 and <= 4 } array &&
+        call.TargetMethod is { IsStatic: false, MethodKind: MethodKind.Ordinary, Arity: 0,
+            Name: "GetLength" or "GetLowerBound" or "GetUpperBound",
+            ContainingType.SpecialType: SpecialType.System_Array, ReturnType.SpecialType: SpecialType.System_Int32,
+            Parameters: [{ RefKind: RefKind.None, Type.SpecialType: SpecialType.System_Int32 }] } &&
+        call.Arguments is [{ ArgumentKind: ArgumentKind.Explicit, Value.ConstantValue: { HasValue: true, Value: int axis } }] &&
+        axis >= 0 && axis < array.Rank;
+
+    // Closure inventory has no SSA table map. Only remove an intrinsic edge
+    // after proving its exact source allocation in the same semantic model.
+    internal static bool IsOwnedDimensionCall(SemanticModel model, InvocationExpressionSyntax syntax,
+        CancellationToken token) =>
+        syntax.Expression is MemberAccessExpressionSyntax
+            { Name.Identifier.ValueText: "GetLength" or "GetLowerBound" or "GetUpperBound" } &&
+        model.GetOperation(syntax, token) is IInvocationOperation call && IsOwnedDimensionCall(call, token);
+
+    internal static bool IsOwnedDimensionCall(IInvocationOperation call, CancellationToken token)
+    {
+        if (call.Instance is not { } receiver || !IsDimensionReceiver(call, receiver)) return false;
+        if (Unwrap(receiver) is IArrayCreationOperation fresh)
+            return IsTable(fresh);
+        return Unwrap(receiver) is ILocalReferenceOperation local &&
+            call.SemanticModel is { } model &&
+            model.GetEnclosingSymbol(call.Syntax.SpanStart, token) is IMethodSymbol owner &&
+            local.Local.DeclaringSyntaxReferences is [var site] && site.SyntaxTree == model.SyntaxTree &&
+            model.GetOperation(site.GetSyntax(token), token) is IVariableDeclaratorOperation variable &&
+            SymbolEqualityComparer.Default.Equals(variable.Symbol, local.Local) &&
+            TryLocalTable(variable, owner, token, out _);
+    }
+
+    internal static bool TryBindDimension(IInvocationOperation call,
+        IReadOnlyDictionary<ILocalSymbol, IArrayCreationOperation>? tables, out int result)
+    {
+        result = 0;
+        if (call.Instance is not { } receiver || !IsDimensionReceiver(call, receiver) ||
+            call.Arguments[0].Value.ConstantValue.Value is not int axis) return false;
+        IOperation source = Unwrap(receiver);
+        IArrayCreationOperation? creation = source as IArrayCreationOperation;
+        if (source is ILocalReferenceOperation local && tables is not null)
+            tables.TryGetValue(local.Local, out creation);
+        if (!TryReadShape(creation, out _, out var shape, out _, out _))
+        {
+            if (!TryReadJagged(creation, out _, out var lengths, out _)) return false;
+            shape = [lengths.Length];
+        }
+        if (axis < 0 || axis >= shape.Length) return false;
+        result = call.TargetMethod.Name switch
+        {
+            "GetLowerBound" => 0,
+            "GetUpperBound" => shape[axis] - 1,
+            _ => shape[axis]
+        };
+        return true;
     }
 
     internal static bool TryBind(IArrayElementReferenceOperation read,
         IReadOnlyDictionary<ILocalSymbol, IArrayCreationOperation>? tables,
-        out IOperation index, out IReadOnlyList<IOperation> elements, out int minimumIndex, out int maximumIndex,
+        out int[] dimensions, out IReadOnlyList<IOperation> elements, out int minimumIndex, out int maximumIndex,
         CancellationToken cancellationToken)
     {
-        index = null!;
+        dimensions = [];
         elements = [];
         minimumIndex = maximumIndex = -1;
         IOperation source = Unwrap(read.ArrayReference);
@@ -60,26 +127,40 @@ internal static class OwnedConstantLookup
             tables.TryGetValue(local.Local, out creation);
         if (source is IFieldReferenceOperation field)
             creation = ReadPrivateTable(field, cancellationToken);
-        int budget = 2048;
-        if (!TryReadTable(creation, out IArrayTypeSymbol? array, out int length, out IReadOnlyList<IOperation>? values) ||
-            read.Indices is not [var address] ||
+        if (!TryReadShape(creation, out var array, out var shape, out int length, out var values) ||
+            read.Indices.Length != shape.Length ||
+            !SymbolEqualityComparer.Default.Equals(read.ArrayReference.Type, array) ||
             !SymbolEqualityComparer.Default.Equals(read.Type, array.ElementType))
             return false;
-        if (!TryIndexRange(address, tables, ref budget, cancellationToken, out var range))
+        // Check each coordinate before flattening. A column overflow must
+        // not alias the next row even if the linear index is in range.
+        int budget = 2048;
+        if (!TryBounds(true, out int low, out int high))
         {
-            // A large containing method can consume the optional selector proof.
-            // Retain the original independent-operand analysis under its own cap.
             if (budget >= 0) return false;
             budget = 2048;
-            if (!TryIndexRange(address, tables, ref budget, cancellationToken, out range, correlate: false))
-                return false;
+            if (!TryBounds(false, out low, out high)) return false;
         }
-        if (range.Min < 0 || range.Max >= length) return false;
-        index = address;
+        if (low < 0 || high >= length) return false;
+        dimensions = shape;
         elements = values;
-        minimumIndex = (int)range.Min;
-        maximumIndex = (int)range.Max;
+        minimumIndex = low;
+        maximumIndex = high;
         return true;
+
+        bool TryBounds(bool correlate, out int min, out int max)
+        {
+            min = max = 0;
+            for (int axis = 0; axis < shape.Length; axis++)
+            {
+                if (!TryIndexRange(read.Indices[axis], tables, ref budget, cancellationToken, out var range,
+                        correlate: correlate) ||
+                    range.Min < 0 || range.Min > range.Max || range.Max >= shape[axis]) return false;
+                min = min * shape[axis] + (int)range.Min;
+                max = max * shape[axis] + (int)range.Max;
+            }
+            return true;
+        }
     }
 
     // Restrict the proof to one complete source type in the already owned helper tree.
@@ -135,27 +216,7 @@ internal static class OwnedConstantLookup
 
     internal static bool TryReadTable(IArrayCreationOperation? creation,
         out IArrayTypeSymbol array, out int length, out IReadOnlyList<IOperation> entries)
-    {
-        array = null!;
-        length = 0;
-        entries = [];
-        if (creation is not { Type: IArrayTypeSymbol { Rank: 1, IsSZArray: true } type,
-                DimensionSizes: [var dimension] } ||
-            RoslynBehavioralScalarBuilder.ScalarType(type.ElementType) is null ||
-            !IntegerConstant(dimension, out BigInteger size) || size < 1 || size > 256)
-            return false;
-        if (creation.Initializer is { ElementValues: var values })
-        {
-            if (size != values.Length ||
-                values.Any(value => !value.ConstantValue.HasValue || value.ConstantValue.Value is null ||
-                    !SymbolEqualityComparer.Default.Equals(value.Type, type.ElementType)))
-                return false;
-            entries = values;
-        }
-        array = type;
-        length = (int)size;
-        return true;
-    }
+        => TryReadShape(creation, out array, out _, out length, out entries);
 
     internal static bool IntegerConstant(IOperation operation, out BigInteger value)
     {
@@ -164,6 +225,8 @@ internal static class OwnedConstantLookup
 
     private static bool TryIntegerLiteral(IOperation operation, out BigInteger value)
     {
+        value = default;
+        if (!operation.ConstantValue.HasValue) return false;
         BigInteger? constant = operation.ConstantValue.Value switch
         {
             byte x => x, sbyte x => x, ushort x => x, short x => x, char x => (int)x,
@@ -196,6 +259,18 @@ internal static class OwnedConstantLookup
         if (operation is IPropertyReferenceOperation property && TryBindLength(property, tables, out int length))
         {
             range = (length, length);
+            return true;
+        }
+        if (operation is IPropertyReferenceOperation { Instance: { } receiver } rowProperty &&
+            IsLengthReceiver(rowProperty, receiver) &&
+            TryRows(receiver, tables, token, ref budget, depth, correlate, out var rows))
+        {
+            range = rowProperty.Property.Name == "Rank" ? (1, 1) : (rows.MinimumLength, rows.MaximumLength);
+            return true;
+        }
+        if (operation is IInvocationOperation call && TryBindDimension(call, tables, out int dimension))
+        {
+            range = (dimension, dimension);
             return true;
         }
         if (operation is IUnaryOperation { OperatorKind: UnaryOperatorKind.Plus,
@@ -337,10 +412,26 @@ internal static class OwnedConstantLookup
             (conversion.Conversion.IsIdentity ||
              BehavioralScalarOperationRules.TryGetBuiltInConversion(conversion, out _, out _, out _)) &&
             TryIndexRange(conversion.Operand, tables, ref budget, token, out var inner, depth + 1, correlate) &&
-            inner.Min >= typeMin && inner.Max < limit)
+            inner.Min <= inner.Max)
         {
-            range = inner;
-            return true;
+            if (inner.Min >= typeMin && inner.Max < limit)
+            {
+                range = inner;
+                return true;
+            }
+            if (!conversion.IsChecked && !conversion.Conversion.IsIdentity)
+            {
+                // Map the lower endpoint into the destination's signed or
+                // unsigned interval. Keep the span only within one wrap window.
+                BigInteger mask = (BigInteger.One << type.Width) - 1;
+                BigInteger first = typeMin + ((inner.Min - typeMin) & mask);
+                BigInteger last = first + (inner.Max - inner.Min);
+                if (last < limit)
+                {
+                    range = (first, last);
+                    return true;
+                }
+            }
         }
         if (operation is IBinaryOperation dynamicShift &&
             BehavioralScalarExpressionLowerer.SupportsShiftExpression(dynamicShift) &&
@@ -360,25 +451,28 @@ internal static class OwnedConstantLookup
             int count = shiftCount & (type.Width - 1);
             if (shift.OperatorKind == BinaryOperatorKind.LeftShift)
             {
-                if (TryIndexRange(shift.LeftOperand, tables, ref budget, token, out var leftInput, depth + 1, correlate) &&
-                    leftInput.Min >= 0 && leftInput.Max <= (limit - 1) >> count)
+                if (!TryIndexRange(shift.LeftOperand, tables, ref budget, token, out var leftInput, depth + 1, correlate))
+                    return false;
+                // Preserve the original no-wrap fast path without charging
+                // the additional residue proof against the shared budget.
+                if (leftInput.Min >= 0 && leftInput.Max <= (limit - 1) >> count)
                 {
                     range = (leftInput.Min << count, leftInput.Max << count);
                     return true;
                 }
-                return false;
+                if (leftInput.Min < typeMin || leftInput.Max >= limit) return false;
+                range = LeftShiftRange(leftInput, count, type.Width, typeMin);
+                return true;
             }
-            if (TryIndexRange(shift.LeftOperand, tables, ref budget, token, out var rightInput, depth + 1, correlate) &&
-                (rightInput.Min >= 0 || shift.OperatorKind == BinaryOperatorKind.RightShift || count == 0))
+            if (TryIndexRange(shift.LeftOperand, tables, ref budget, token, out var rightInput, depth + 1, correlate))
             {
-                range = (rightInput.Min >> count, rightInput.Max >> count);
+                range = RightShiftRange(rightInput, count, BigInteger.One << type.Width, shift.OperatorKind);
                 return true;
             }
             if (shift.OperatorKind == BinaryOperatorKind.UnsignedRightShift && count != 0)
             {
-                // At least one zero enters at the sign bit, so even a signed
-                // result is nonnegative after the bit reinterpretation.
-                range = (0, (BigInteger.One << (type.Width - count)) - 1);
+                // Unknown input still has at least one zero shifted in.
+                range = (BigInteger.Zero, (BigInteger.One << (type.Width - count)) - 1);
                 return true;
             }
         }
@@ -397,6 +491,8 @@ internal static class OwnedConstantLookup
                 IParameterReferenceOperation { Parameter.RefKind: RefKind.None, Type.SpecialType: SpecialType.System_Boolean } => true,
                 ILocalReferenceOperation { Local.RefKind: RefKind.None, Type.SpecialType: SpecialType.System_Boolean } => true,
                 ILiteralOperation { ConstantValue.HasValue: true, Type.SpecialType: SpecialType.System_Boolean } => true,
+                IUnaryOperation { OperatorKind: UnaryOperatorKind.Not, OperatorMethod: null,
+                    IsLifted: false, Type.SpecialType: SpecialType.System_Boolean } => TrySelector(value, out _, out _),
                 IConversionOperation { OperatorMethod: null, IsChecked: false,
                     Conversion: { Exists: true, IsIdentity: true, IsUserDefined: false }, Operand: { } operand } => IsPureIndexPredicate(operand),
                 _ => false
@@ -418,6 +514,8 @@ internal static class OwnedConstantLookup
         int width = type.Width;
         BigInteger limit = BigInteger.One << (width - (type.IsSigned ? 1 : 0));
         BigInteger typeMin = type.IsSigned ? -limit : BigInteger.Zero;
+        if (kind == BinaryOperatorKind.LeftShift && (value.Min < typeMin || value.Max >= limit))
+            return false;
         int first = (int)(countRange.Min & (width - 1));
         int residues = (int)BigInteger.Min(width, countRange.Max - countRange.Min + 1);
         BigInteger modulus = BigInteger.One << width;
@@ -429,33 +527,46 @@ internal static class OwnedConstantLookup
             int count = (first + i) & (width - 1);
             BigInteger low, high;
             if (kind == BinaryOperatorKind.LeftShift)
-            {
-                // Reject wrap and sign changes in the interval proof.
-                if (value.Min < 0 || value.Max > (limit - 1) >> count) return false;
-                low = value.Min << count;
-                high = value.Max << count;
-            }
-            else if (kind == BinaryOperatorKind.RightShift || count == 0)
-            {
-                low = value.Min >> count;
-                high = value.Max >> count;
-            }
-            else if (value.Min < 0 && value.Max >= 0)
-            {
-                low = 0;
-                high = (modulus - 1) >> count;
-            }
+                (low, high) = LeftShiftRange(value, count, width, typeMin);
             else
-            {
-                low = (value.Min < 0 ? value.Min + modulus : value.Min) >> count;
-                high = (value.Max < 0 ? value.Max + modulus : value.Max) >> count;
-            }
+                (low, high) = RightShiftRange(value, count, modulus, kind);
             if (low < typeMin || high >= limit) return false;
             minimum = BigInteger.Min(minimum, low);
             maximum = BigInteger.Max(maximum, high);
         }
         range = (minimum, maximum);
         return residues > 0;
+    }
+
+    private static (BigInteger Min, BigInteger Max) RightShiftRange(
+        (BigInteger Min, BigInteger Max) value, int count, BigInteger wordModulus,
+        BinaryOperatorKind kind)
+    {
+        if (kind == BinaryOperatorKind.RightShift || count == 0)
+            return (value.Min >> count, value.Max >> count);
+        if (value.Min < 0 && value.Max >= 0)
+            return (BigInteger.Zero, (wordModulus - 1) >> count);
+        BigInteger lowWord = value.Min < 0 ? value.Min + wordModulus : value.Min;
+        BigInteger highWord = value.Max < 0 ? value.Max + wordModulus : value.Max;
+        return (lowWord >> count, highWord >> count);
+    }
+
+    // C# left shift truncates to the result width, including in checked
+    // contexts. The image of an integer interval at one masked count is a
+    // step-spaced interval modulo the word width, so endpoint buckets give
+    // exact extrema without enumerating the values.
+    private static (BigInteger Min, BigInteger Max) LeftShiftRange(
+        (BigInteger Min, BigInteger Max) value, int count, int width, BigInteger typeMin)
+    {
+        BigInteger low = value.Min << count, high = value.Max << count;
+        BigInteger first = (low - typeMin) >> width;
+        if (first == (high - typeMin) >> width)
+        {
+            BigInteger offset = first << width;
+            return (low - offset, high - offset);
+        }
+        // Both the wrap boundary and typeMin are multiples of the step.
+        return (typeMin, typeMin + (BigInteger.One << width) - (BigInteger.One << count));
     }
 
     private static bool TryConditional(IOperation operation, out IConditionalOperation choice)

@@ -115,6 +115,7 @@ public sealed class RoslynOwnedBodyClosureAnalyzer
                     Refuse(RoslynOwnedClosureDiagnosticCodes.DynamicDispatch,
                         $"Invocation has no unique compile-time method: {invocation}");
                 IMethodSymbol target = (IMethodSymbol)info.Symbol!;
+                if (Behavioral.OwnedConstantLookup.IsOwnedDimensionCall(model, invocation, cancellationToken)) continue;
                 if (target.MethodKind == MethodKind.DelegateInvoke || target.IsVirtual ||
                     target.IsAbstract || target.IsOverride || target.IsGenericMethod)
                     Refuse(RoslynOwnedClosureDiagnosticCodes.DynamicDispatch,

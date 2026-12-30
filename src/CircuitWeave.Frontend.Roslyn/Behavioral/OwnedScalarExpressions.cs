@@ -504,6 +504,17 @@ internal static class OwnedScalarExpressions
         foreach (var variable in variables)
         {
             var local = variable.Symbol;
+            if (!speculative && local.Type is IArrayTypeSymbol && local.RefKind == RefKind.None &&
+                SymbolEqualityComparer.Default.Equals(local.ContainingSymbol, method) &&
+                variable.Initializer is { Value: var table } &&
+                SymbolEqualityComparer.Default.Equals(table.Type, local.Type) &&
+                OwnedConstantLookup.Unwrap(table) is IArrayCreationOperation creation &&
+                OwnedConstantLookup.IsTable(creation))
+            {
+                // DeclareLocal validates all uses before publishing this binding.
+                if (!declared.Add(local)) return false;
+                continue;
+            }
             if (local.RefKind != RefKind.None || local.IsConst ||
                 !SymbolEqualityComparer.Default.Equals(local.ContainingSymbol, method) ||
                 RoslynBehavioralScalarBuilder.ScalarType(local.Type) is null ||
@@ -946,6 +957,8 @@ internal static class OwnedScalarExpressions
                 if (++operations > maxOperations)
                     throw new BehavioralExpressionRefusalException("Owned helper operation budget exceeded.");
                 if (operation is not IInvocationOperation invocation) continue;
+                // Use the same ownership gate as source-closure inventory.
+                if (OwnedConstantLookup.IsOwnedDimensionCall(invocation, token)) continue;
                 if (ReferenceEquals(body, root) && isHandledRootIntrinsic?.Invoke(invocation) == true) continue;
                 IMethodSymbol method = invocation.TargetMethod;
                 // Stateful helpers are composed by PackedStateSsaBuilder. Their arguments still

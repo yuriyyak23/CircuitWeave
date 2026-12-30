@@ -345,6 +345,7 @@ public sealed class RoslynIndependentBindingSourceVerifier(
                 foreach (InvocationExpressionSyntax invocation in body.DescendantNodesAndSelf()
                     .OfType<InvocationExpressionSyntax>())
                 {
+                    if (Behavioral.OwnedConstantLookup.IsOwnedDimensionCall(model, invocation, cancellationToken)) continue;
                     IMethodSymbol? called = model.GetSymbolInfo(invocation, cancellationToken).Symbol as IMethodSymbol;
                     if (called is null)
                         Refuse(IndependentBindingSourceDiagnosticCodes.OwnedGraphMismatch,

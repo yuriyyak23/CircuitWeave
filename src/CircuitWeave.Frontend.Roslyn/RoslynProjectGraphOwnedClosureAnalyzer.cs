@@ -122,6 +122,7 @@ public sealed class RoslynProjectGraphOwnedClosureAnalyzer
                     Refuse(RoslynOwnedClosureDiagnosticCodes.DynamicDispatch,
                         "Project graph invocation has no unique statically bound method: " + invocation);
                 IMethodSymbol target = (IMethodSymbol)info.Symbol!;
+                if (Behavioral.OwnedConstantLookup.IsOwnedDimensionCall(model, invocation, cancellationToken)) continue;
                 if (target.MethodKind == MethodKind.DelegateInvoke || target.IsVirtual || target.IsAbstract ||
                     target.IsOverride || target.IsGenericMethod)
                     Refuse(RoslynOwnedClosureDiagnosticCodes.DynamicDispatch,

@@ -29,6 +29,9 @@ internal sealed partial class RamInductionAddress
     private readonly Dictionary<int, (RamPhaseBranch Branch, bool Taken)[]> armGuards = new();
     private const int PrefixLength = 3;
     private const int MaximumRingPeriod = 1024;
+    // Larger expressions are replayed from their operands, never expanded
+    // into a table of their common period.
+    private const int MaximumReplayPeriod = 65536;
 
     private static int SampleIndex(int trip, int period) =>
         trip < PrefixLength ? trip : PrefixLength + (trip - PrefixLength) % period;
@@ -44,10 +47,10 @@ internal sealed partial class RamInductionAddress
         // A zero period belongs to a moving operand. Its window already
         // ends at the next change, so it is stationary inside that window.
         // Never reinterpret an over-budget marker as a real cycle.
-        if (left > MaximumRingPeriod || right > MaximumRingPeriod) return MaximumRingPeriod + 1;
+        if (left > MaximumReplayPeriod || right > MaximumReplayPeriod) return MaximumReplayPeriod + 1;
         left = Math.Max(1, left);
         right = Math.Max(1, right);
-        return Math.Min(MaximumRingPeriod + 1, left / CommonDivisor(left, right) * right);
+        return (int)Math.Min(MaximumReplayPeriod + 1L, (long)left / CommonDivisor(left, right) * right);
     }
 
     private readonly record struct RingLayout(int Mask, int Shift, int Flip, int Offset, int Period,
@@ -65,7 +68,7 @@ internal sealed partial class RamInductionAddress
 
     private readonly record struct AddressFootprint(ulong Cells, int First, int Second, int Third,
         int Tail, int Step, bool Known, RingLayout Ring = default,
-        byte[]? SampledCells = null, int SamplePeriod = 0, SegmentedSelect? Select = null,
+        Func<int, int>? ReadCell = null, int SamplePeriod = 0, SegmentedSelect? Select = null,
         AddressOperation? Operation = null, AffineCondition? Activity = null)
     {
         internal bool ActiveAt(int trip) => Activity is not { } guard || guard.At(trip);
@@ -76,8 +79,7 @@ internal sealed partial class RamInductionAddress
                 return choice.ArmAt(trip).CellAt(trip);
             if (Operation is { } op)
                 return ApplyAddressOperation(op.Opcode, op.Left.CellAt(trip), op.Right.CellAt(trip));
-            if (SampledCells is { } samples)
-                return samples[SampleIndex(trip, SamplePeriod)];
+            if (ReadCell is { } read) return read(trip);
             if (trip == 0) return First;
             if (trip == 1) return Second;
             if (trip == 2) return Third;
@@ -122,7 +124,7 @@ internal sealed partial class RamInductionAddress
             : Operation is { } op ? CombinePeriods(op.Left.MaximumWindowPeriod, op.Right.MaximumWindowPeriod)
             : Math.Max(1, AddressPeriod);
         internal int PeriodAt(int trip) => CombinePeriods(Activity?.Period ?? 1, AddressPeriodAt(trip));
-        private int AddressPeriodAt(int trip) => Select is { } choice ? choice.PeriodAt(trip) :
+        internal int AddressPeriodAt(int trip) => Select is { } choice ? choice.PeriodAt(trip) :
             Operation is { } op ? CombinePeriods(op.Left.PeriodAt(trip), op.Right.PeriodAt(trip)) : AddressPeriod;
     }
 
@@ -787,6 +789,7 @@ internal sealed partial class RamInductionAddress
             }
             proof = proof with { Activity = active };
             ulong cells = 0;
+            int replayBudget = 4 * MaximumReplayPeriod;
             int samples = proof.Period == 0 ? loop.MaximumIterations :
                 Math.Min(loop.MaximumIterations, PrefixLength + proof.Period);
             for (int visit = 0; visit < samples;)
@@ -794,15 +797,26 @@ internal sealed partial class RamInductionAddress
                 token.ThrowIfCancellationRequested();
                 int boundary = visit < PrefixLength ? visit + 1 : proof.BlockEnd(visit, samples);
                 int windowPeriod = proof.PeriodAt(visit);
-                if (windowPeriod > MaximumRingPeriod && boundary - visit > MaximumRingPeriod)
+                int count = Math.Min(boundary - visit, windowPeriod);
+                if (visit >= PrefixLength && count > MaximumRingPeriod && proof.Activity.HasValue &&
+                    GuardedCost(proof, null, visit, 0) < count &&
+                    TryGuardedCells(proof, null, depth, visit, 0, boundary - visit, ref replayBudget, out ulong enabled))
+                {
+                    cells |= enabled;
+                    visit = boundary;
+                    continue;
+                }
+                if (windowPeriod > MaximumRingPeriod) replayBudget -= count;
+                if (replayBudget < 0 || count > MaximumReplayPeriod)
                 {
                     proof = new(ulong.MaxValue, 0, 0, 0, 0, 0, false);
                     footprints.Add(key, proof);
                     return proof;
                 }
-                int end = visit + Math.Min(boundary - visit, windowPeriod);
+                int end = visit + count;
                 for (int sample = visit; sample < end; sample++)
                 {
+                    if ((sample & 255) == 0) token.ThrowIfCancellationRequested();
                     int cell = proof.CellAt(sample);
                     // Operands may be wider than the bank. Validate the final
                     // address before any mask shift or latest[] lookup.
@@ -822,6 +836,63 @@ internal sealed partial class RamInductionAddress
         return proof;
     }
 
+    private static int GuardedCost(AddressFootprint proof, AddressFootprint? partner, int start, int offset)
+    {
+        int p = CombinePeriods(proof.AddressPeriodAt(start), partner?.AddressPeriodAt(start + offset) ?? 1);
+        int q = CombinePeriods(proof.Activity?.Period ?? 1, partner?.Activity?.Period ?? 1);
+        return p > MaximumReplayPeriod || q > MaximumReplayPeriod ? int.MaxValue : p + 2 * q;
+    }
+
+    // An address phase i recurs at i + k*p. A guard of period q sees
+    // exactly the orbit reached by advancing p modulo q. Walking backwards
+    // finds the first enabled occurrence without expanding the joint period.
+    // At a fixed distance, compose the two address periods separately from
+    // the two guard periods. Each pair can fit even when their LCM does not.
+    private bool TryGuardedCells(AddressFootprint proof, AddressFootprint? partner,
+        int depth, int start, int offset, int length,
+        ref int budget, out ulong cells)
+    {
+        cells = 0;
+        int other = start + offset;
+        int p = CombinePeriods(proof.AddressPeriodAt(start), partner?.AddressPeriodAt(other) ?? 1);
+        int q = CombinePeriods(proof.Activity?.Period ?? 1, partner?.Activity?.Period ?? 1);
+        if (p is < 1 or > MaximumReplayPeriod || q is < 1 or > MaximumReplayPeriod ||
+            length < Math.Max(p, q) || (budget -= p + 2 * q) < 0) return false;
+        int divisor = CommonDivisor(p, q);
+        int orbit = q / divisor;
+        int step = p % q;
+        int work = 0;
+        for (int origin = 0; origin < divisor; origin++)
+        {
+            int j = origin;
+            int wait = orbit;
+            // The first pass supplies wraparound lookahead. On the second
+            // pass visit each address phase once, including inactive cells
+            // for the unconditional bank-depth check.
+            for (int k = 0; k < 2 * orbit; k++)
+            {
+                if ((work++ & 255) == 0) token.ThrowIfCancellationRequested();
+                bool active = proof.ActiveAt(start + j) && (partner?.ActiveAt(other + j) ?? true);
+                wait = active ? 0 : Math.Min(orbit, wait + 1);
+                if (k >= orbit)
+                {
+                    for (int i = j; i < p; i += q)
+                    {
+                        if ((work++ & 255) == 0) token.ThrowIfCancellationRequested();
+                        int cell = proof.CellAt(start + i);
+                        if (cell < 0 || cell >= depth) return false;
+                        if (wait < orbit && i + (long)wait * p < length &&
+                            (partner is null || partner.Value.CellAt(other + i) == cell))
+                            cells |= 1UL << cell;
+                    }
+                }
+                j -= step;
+                if (j < 0) j += q;
+            }
+        }
+        return true;
+    }
+
     private bool TryGetUnsegmentedFootprint(RamBankAccess access, int depth, out AddressFootprint proof)
     {
         // Preserve the full word, including negative offsets and high-bit masks.
@@ -835,7 +906,7 @@ internal sealed partial class RamInductionAddress
         if (TryGetRing(access, depth, out proof) || TryGetProgression(access, depth, out proof))
             return true;
         if (!TryGetPeriodicExpression(access, depth, out var visits, out int period)) return false;
-        proof = new(0, 0, 0, 0, 0, 0, true, SampledCells: visits, SamplePeriod: period);
+        proof = new(0, 0, 0, 0, 0, 0, true, ReadCell: visits, SamplePeriod: period);
         return true;
     }
 
@@ -870,10 +941,10 @@ internal sealed partial class RamInductionAddress
             int width = 32 - System.Numerics.BitOperations.LeadingZeroCount(observed);
             int zeros = System.Numerics.BitOperations.TrailingZeroCount(unchecked((uint)step));
             long period = 1L << Math.Max(0, width - zeros);
-            if (period <= MaximumRingPeriod || trips <= PrefixLength + MaximumRingPeriod)
+            if (period <= MaximumReplayPeriod || trips <= PrefixLength + MaximumReplayPeriod)
             {
                 proof = new(0, (int)first, (int)second, (int)third, (int)tail, step, true,
-                    SamplePeriod: (int)Math.Min(period, MaximumRingPeriod));
+                    SamplePeriod: (int)Math.Min(period, MaximumReplayPeriod));
                 return true;
             }
         }
@@ -1007,6 +1078,8 @@ internal sealed partial class RamInductionAddress
         latest.Fill(-1);
         int nearest = trips;
         int boundary = PrefixLength, skipAt = -1, resumeAt = -1;
+        int replayBudget = 8 * MaximumReplayPeriod;
+        bool triedOffsets = false;
         for (int trip = 0; trip < trips; trip++)
         {
             if ((trip & 255) == 0 || trip == boundary) token.ThrowIfCancellationRequested();
@@ -1016,16 +1089,51 @@ internal sealed partial class RamInductionAddress
                 skipAt = -1;
                 int length = boundary - trip;
                 int p = from.PeriodAt(trip), q = to.PeriodAt(trip);
-                if (p <= MaximumRingPeriod && q <= MaximumRingPeriod)
+                if (length > MaximumRingPeriod && Math.Max(p, q) > MaximumRingPeriod &&
+                    (from.Activity.HasValue || to.Activity.HasValue) &&
+                    GuardedCost(from, to, trip, 0) < Math.Min(length, Math.Max(p, q)))
+                {
+                    if (sameIteration)
+                    {
+                        if (!TryGuardedCells(from, to, 64, trip, 0, length, ref replayBudget, out ulong common))
+                            return false;
+                        if (common != 0)
+                        {
+                            distance = 0;
+                            return true;
+                        }
+                        trip = boundary - 1;
+                        continue;
+                    }
+                    if (!triedOffsets)
+                    {
+                        // Spend at most one direct pass on speculative short
+                        // distances. Failure must not discard the general proof.
+                        triedOffsets = true;
+                        int allowance = Math.Min(trips, replayBudget / 2);
+                        if (TryShortGuardedDistance(from, to, trips, nearest, ref allowance, out distance))
+                            return true;
+                    }
+                }
+                if (p <= MaximumReplayPeriod && q <= MaximumReplayPeriod)
                 {
                     int divisor = CommonDivisor(p, q);
-                    int cycle = p / divisor * q;
-                    if (cycle > MaximumRingPeriod && length > p + 2 * q)
+                    long cycle = (long)p / divisor * q;
+                    bool complete = length >= cycle + (sameIteration ? 0 : divisor);
+                    bool reverse = !complete && q > p;
+                    int edges = p + q + (complete ? 0 : reverse ? p : q);
+                    if (cycle > MaximumRingPeriod && length > edges)
                     {
-                        bool complete = length >= cycle + (sameIteration ? 0 : divisor);
+                        if (Math.Max(p, q) > MaximumRingPeriod && (replayBudget -= p + q) < 0)
+                            return false;
+                        // Reversing time and exchanging the two accesses
+                        // preserves positive distances. It keeps the rotation
+                        // table on the shorter side of an asymmetric pair.
                         int local = complete
                             ? WindowDistance(from, to, trip, p, q, divisor, sameIteration)
-                            : PartialWindowDistance(from, to, trip, length, p, q, sameIteration);
+                            : reverse
+                                ? PartialWindowDistance(to, from, boundary - 1, length, q, p, sameIteration, -1)
+                                : PartialWindowDistance(from, to, trip, length, p, q, sameIteration, 1);
                         if (local == (sameIteration ? 0 : 1))
                         {
                             distance = local;
@@ -1035,16 +1143,36 @@ internal sealed partial class RamInductionAddress
                         // The first consumer cycle preserves incoming distances.
                         // The final producer cycle restores every outgoing cell.
                         // Partial windows also need the ungrouped suffix.
-                        skipAt = trip + q;
-                        resumeAt = boundary - p - (complete ? 0 : q);
+                        skipAt = trip + q + (reverse ? p : 0);
+                        resumeAt = boundary - p - (complete || reverse ? 0 : q);
                     }
                     else if (cycle <= MaximumRingPeriod && length > 3 * cycle)
                     {
-                        skipAt = trip + 2 * cycle;
-                        resumeAt = boundary - cycle;
+                        skipAt = trip + 2 * (int)cycle;
+                        resumeAt = boundary - (int)cycle;
                     }
                 }
-                else if (length > MaximumRingPeriod) return false;
+                else if (length > MaximumReplayPeriod)
+                {
+                    // Both operands were already checked against the actual
+                    // bank depth in Footprint. This pass only compares them.
+                    if (!sameIteration)
+                        return TryShortGuardedDistance(from, to, trips, nearest, ref replayBudget, out distance);
+                    if (!TryGuardedCells(from, to, 64, trip, 0, length, ref replayBudget, out ulong common))
+                        return false;
+                    if (common != 0)
+                    {
+                        distance = 0;
+                        return true;
+                    }
+                    trip = boundary - 1;
+                    continue;
+                }
+                if (Math.Max(p, q) > MaximumRingPeriod)
+                {
+                    int scan = length - (skipAt < 0 ? 0 : resumeAt - skipAt);
+                    if ((replayBudget -= scan) < 0) return false;
+                }
             }
             if (trip == skipAt) trip = resumeAt;
             int producerCell = from.CellAt(trip);
@@ -1075,38 +1203,115 @@ internal sealed partial class RamInductionAddress
         return true;
     }
 
+    // Revisit the whole horizon at increasing positive offsets. A local
+    // witness is sufficient only after every smaller distance has been
+    // ruled out, including pairs that cross a guard or prefix boundary.
+    private bool TryShortGuardedDistance(AddressFootprint from, AddressFootprint to, int trips,
+        int priorWitness, ref int budget, out int? distance)
+    {
+        distance = null;
+        const int searchLimit = 64;
+        for (int d = 1; d <= searchLimit && d < priorWitness; d++)
+        {
+            int horizon = trips - d;
+            for (int start = 0; start < horizon;)
+            {
+                token.ThrowIfCancellationRequested();
+                int end = start < PrefixLength ? start + 1 :
+                    Math.Min(from.BlockEnd(start, horizon), to.BlockEnd(start + d, trips) - d);
+                if (end <= start) return false;
+                int length = end - start;
+                if (length > MaximumReplayPeriod || start >= PrefixLength &&
+                    GuardedCost(from, to, start, d) < length)
+                {
+                    if (!TryGuardedCells(from, to, 64, start, d, length, ref budget, out ulong common))
+                        return false;
+                    if (common != 0)
+                    {
+                        distance = d;
+                        return true;
+                    }
+                }
+                else
+                {
+                    if ((budget -= length) < 0) return false;
+                    for (int i = start; i < end; i++)
+                    {
+                        if ((i & 255) == 0) token.ThrowIfCancellationRequested();
+                        if (!from.ActiveAt(i) || !to.ActiveAt(i + d) ||
+                            from.CellAt(i) != to.CellAt(i + d)) continue;
+                        distance = d;
+                        return true;
+                    }
+                }
+                start = end;
+            }
+        }
+        if (priorWitness > searchLimit + 1) return false;
+        if (priorWitness < trips) distance = priorWitness;
+        return true;
+    }
+
+    // Scratch belongs to this synchronous schedule analysis. No cached
+    // footprint or predicate captures it. Only the smaller period is stored.
+    private ulong[] rotationMasks = [];
+    private byte[] rotationCells = [];
+
     // Group whole producer cycles with room for a full consumer cycle
     // after their last producer. The caller scans the remaining < p+q
     // visits directly. Only the finite set of reachable rotations counts.
     private int PartialWindowDistance(AddressFootprint from, AddressFootprint to, int start,
-        int length, int p, int q, bool sameIteration)
+        int length, int p, int q, bool sameIteration, int direction)
     {
         int blocks = (length - q) / p;
-        var single = new ulong[q];
+        if (rotationMasks.Length < q)
+        {
+            int capacity = (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)q);
+            rotationMasks = new ulong[capacity];
+            rotationCells = new byte[capacity];
+        }
+        Span<ulong> masks = rotationMasks.AsSpan(0, q);
+        Span<byte> cellsAt = rotationCells.AsSpan(0, q);
         for (int i = 0; i < q; i++)
         {
             if ((i & 255) == 0) token.ThrowIfCancellationRequested();
-            if (to.ActiveAt(start + i)) single[i] = 1UL << to.CellAt(start + i);
+            int trip = start + direction * i;
+            cellsAt[i] = to.ActiveAt(trip) ? (byte)to.CellAt(trip) : byte.MaxValue;
         }
 
-        // masks[j] contains consumer cells at offsets j + k*p for
-        // 0 <= k < covered. Append an equally long rotated copy, then
-        // one more block if the next binary digit of blocks is set.
-        var masks = new ulong[q];
-        var scratch = new ulong[q];
-        int covered = 0;
-        for (int bit = System.Numerics.BitOperations.Log2((uint)blocks); bit >= 0; bit--)
+        // Adding p modulo q partitions consumer phases into gcd(p,q)
+        // orbits. At j the active multiset covers j + k*p, 0 <= k < blocks.
+        // Slide by one producer period, retaining repeated cells until
+        // their last occurrence leaves. In a partial window blocks <= q/gcd.
+        int divisor = CommonDivisor(p, q);
+        int orbit = q / divisor;
+        Span<int> counts = stackalloc int[64];
+        int work = 0;
+        for (int origin = 0; origin < divisor; origin++)
         {
-            token.ThrowIfCancellationRequested();
-            int shift = covered * p % q;
-            bool append = ((blocks >> bit) & 1) != 0;
-            for (int j = 0; j < q; j++)
+            counts.Clear();
+            ulong active = 0;
+            int head = origin, tail = origin;
+            for (int k = 0; k < blocks - 1; k++)
             {
-                scratch[j] = masks[j] | masks[(j + shift) % q];
-                if (append) scratch[j] |= single[(j + 2 * shift) % q];
+                if ((work++ & 255) == 0) token.ThrowIfCancellationRequested();
+                int cell = cellsAt[tail];
+                if (cell != byte.MaxValue && ++counts[cell] == 1) active |= 1UL << cell;
+                tail = (tail + p) % q;
             }
-            covered = 2 * covered + (append ? 1 : 0);
-            (masks, scratch) = (scratch, masks);
+            for (int k = 0; k < orbit; k++)
+            {
+                if ((work++ & 255) == 0) token.ThrowIfCancellationRequested();
+                int incomingCell = cellsAt[tail];
+                if (incomingCell != byte.MaxValue && ++counts[incomingCell] == 1)
+                    active |= 1UL << incomingCell;
+                masks[head] = active;
+                int outgoingCell = cellsAt[head];
+                if (outgoingCell != byte.MaxValue && --counts[outgoingCell] == 0)
+                    active &= ~(1UL << outgoingCell);
+                head = (head + p) % q;
+                tail = (tail + p) % q;
+            }
         }
 
         // Every grouped producer has the same cell at phase i. Search
@@ -1119,9 +1324,9 @@ internal sealed partial class RamInductionAddress
         {
             if ((i & 255) == 0) token.ThrowIfCancellationRequested();
             ulong cells = masks[i % q];
-            if (i < p && from.ActiveAt(start + i))
+            if (i < p && from.ActiveAt(start + direction * i))
             {
-                int cell = from.CellAt(start + i);
+                int cell = from.CellAt(start + direction * i);
                 if (sameIteration)
                 {
                     if ((cells & (1UL << cell)) != 0) return 0;
@@ -1149,33 +1354,48 @@ internal sealed partial class RamInductionAddress
     private int WindowDistance(AddressFootprint from, AddressFootprint to, int start,
         int p, int q, int divisor, bool sameIteration)
     {
-        Span<ulong> producers = stackalloc ulong[divisor];
-        Span<ulong> consumers = stackalloc ulong[divisor];
-        producers.Clear();
-        consumers.Clear();
-        for (int i = 0; i < Math.Max(p, q); i++)
-        {
-            if ((i & 255) == 0) token.ThrowIfCancellationRequested();
-            int trip = start + i;
-            int residue = i % divisor;
-            if (i < p && from.ActiveAt(trip)) producers[residue] |= 1UL << from.CellAt(trip);
-            if (i < q && to.ActiveAt(trip)) consumers[residue] |= 1UL << to.CellAt(trip);
-        }
+        // Visit residue classes in order instead of allocating two masks
+        // per residue. Each operand is evaluated for exactly one period.
+        Span<int> lastProducer = stackalloc int[64];
+        Span<int> firstConsumer = stackalloc int[64];
+        lastProducer.Fill(-1);
+        firstConsumer.Fill(-1);
         int nearest = int.MaxValue;
-        for (int i = 0; i < divisor; i++)
+        int work = 0;
+        for (int residue = 0; residue < divisor; residue++)
         {
-            if ((i & 31) == 0) token.ThrowIfCancellationRequested();
-            if (sameIteration)
+            ulong consumers = 0;
+            // Read first so a producer in the same class cannot supply
+            // a zero distance for a carried dependence.
+            for (int i = residue; i < q; i += divisor)
             {
-                if ((producers[i] & consumers[i]) != 0) return 0;
-                continue;
+                if ((work++ & 255) == 0) token.ThrowIfCancellationRequested();
+                if (!to.ActiveAt(start + i)) continue;
+                int cell = to.CellAt(start + i);
+                if (sameIteration) consumers |= 1UL << cell;
+                else
+                {
+                    if (firstConsumer[cell] < 0) firstConsumer[cell] = residue;
+                    if (lastProducer[cell] >= 0)
+                        nearest = Math.Min(nearest, residue - lastProducer[cell]);
+                    if (nearest == 1) return nearest;
+                }
             }
-            if (producers[i] == 0) continue;
-            for (int d = 1; d <= divisor && d < nearest; d++)
-                if ((producers[i] & consumers[(i + d) % divisor]) != 0)
-                    nearest = d;
-            if (nearest == 1) return nearest;
+            for (int i = residue; i < p; i += divisor)
+            {
+                if ((work++ & 255) == 0) token.ThrowIfCancellationRequested();
+                if (!from.ActiveAt(start + i)) continue;
+                int cell = from.CellAt(start + i);
+                if (!sameIteration) lastProducer[cell] = residue;
+                else if ((consumers & (1UL << cell)) != 0) return 0;
+            }
         }
+        // Across the residue boundary the last producer and first consumer
+        // give the strongest distance, including one full turn for equality.
+        if (!sameIteration)
+            for (int cell = 0; cell < lastProducer.Length; cell++)
+                if (lastProducer[cell] >= 0 && firstConsumer[cell] >= 0)
+                    nearest = Math.Min(nearest, divisor - lastProducer[cell] + firstConsumer[cell]);
         return nearest;
     }
 
@@ -1299,10 +1519,16 @@ internal sealed partial class RamInductionAddress
         {
             // A high-bit projection may have an enormous theoretical period
             // but cross only a few aligned blocks before the loop exits.
-            blockBits = System.Numerics.BitOperations.TrailingZeroCount(inputBits);
-            long blocks = 1 + Math.Abs((end >> blockBits) - (tail >> blockBits));
-            if (blockBits == 0 || blocks > 64) return false;
-            period = 0;
+            int alignment = System.Numerics.BitOperations.TrailingZeroCount(inputBits);
+            long blocks = 1 + Math.Abs((end >> alignment) - (tail >> alignment));
+            if (alignment > 0 && blocks <= 64)
+            {
+                blockBits = alignment;
+                period = 0;
+            }
+            else if (exactPeriod <= MaximumReplayPeriod || trips <= PrefixLength + MaximumReplayPeriod)
+                period = (int)Math.Min(exactPeriod, trips - PrefixLength);
+            else return false;
         }
         var layout = new RingLayout(tailMask, shift, tailFlip, offset, period, blockBits, signBits);
         ring = new(0, prefix.Map((int)first), prefix.Map((int)second), prefix.Map((int)third),

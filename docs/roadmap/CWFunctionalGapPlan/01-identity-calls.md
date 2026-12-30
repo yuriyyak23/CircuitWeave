@@ -77,3 +77,8 @@ IsSafeCheckedNarrowUpdate proves checked 8/16-bit storage updates before scalar 
 ### C365 · FG-02/03/10 · T01/T13
 
 PackedStateExecutableGraph.LocalUpdateTarget admits standalone checked narrow updates through C364 and exact checked integral or Boolean bitwise updates. PackedStateSsaBuilder.LowerAssignedValue handles exact checked bitwise operations with identity conversions. Checked overflow, lifted and unsupported forms retain refusal. Packed storage identity and evaluation order remain unchanged. SourceReviewed, Synthetic/NotRun.
+
+
+### C409 · FG-02 · T01/T02 · unchecked-преобразование целых
+
+`OwnedConstantLookup.TryIndexRange` переносит интервал через встроенное unchecked-преобразование целого: первое значение отображается в диапазон целевого типа, а ширина интервала сохраняется, только если последнее значение не пересекает границу destination range. Исходный `Convert` остаётся в BIR, координата вычисляется общим lowering-путём. Для checked conversion сохраняется прежний gate точного попадания в тип. Пересечение границы переполнения, неподдержанное преобразование или недоказанный диапазон сохраняют отказ. `unchecked((byte)(256 + (x & 3)))` доказывает диапазон 0..3, а `unchecked((byte)(254 + (x & 3)))` отклоняется для extent 4. SourceReviewed, Synthetic/NotRun.

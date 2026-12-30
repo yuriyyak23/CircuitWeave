@@ -5,31 +5,37 @@ namespace CircuitWeave.Orchestration;
 
 internal sealed partial class RamInductionAddress
 {
-    private bool TryGetPeriodicExpression(RamBankAccess access, int depth, out byte[]? visits, out int tailPeriod,
-        bool predicate = false)
+    // Keep only the finished table alive when the expression can be folded.
+    private static Func<int, int> TableReader(int[] table, int period) =>
+        trip => table[SampleIndex(trip, period)];
+
+    private bool TryGetPeriodicExpression(RamBankAccess access, int depth, out Func<int, int>? visits, out int tailPeriod)
     {
         visits = null;
         tailPeriod = 0;
         if (depth is < 1 or > 64 ||
-            !TryGetPeriodicSamples(access, predicate, out var rootValues, out tailPeriod)) return false;
-        byte[] cells = new byte[rootValues.Length];
-        for (int trip = 0; trip < rootValues.Length; trip++)
+            !TryGetPeriodicSamples(access, false, out var rootValues, out tailPeriod)) return false;
+        // The narrow-comparison path relies on this bound even before a
+        // final bank footprint is assembled. Check every reachable residue.
+        int horizon = Math.Min(loop.MaximumIterations, PrefixLength + tailPeriod);
+        for (int trip = 0; trip < horizon; trip++)
         {
-            if (rootValues[trip] < 0 || rootValues[trip] >= depth)
+            if ((trip & 255) == 0) token.ThrowIfCancellationRequested();
+            int cell = rootValues(trip);
+            if (cell < 0 || cell >= depth)
             {
                 tailPeriod = 0;
                 return false;
             }
-            cells[trip] = (byte)rootValues[trip];
         }
-        visits = cells;
+        visits = rootValues;
         return true;
     }
 
     // Signed comparison operands need not fit a RAM cell. Keep their full
     // values until the comparison is evaluated, including the exact prefix.
     private bool TryGetPeriodicSamples(RamBankAccess access, bool predicate,
-        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out int[]? samplesAtRoot, out int tailPeriod)
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out Func<int, int>? samplesAtRoot, out int tailPeriod)
     {
         samplesAtRoot = null;
         tailPeriod = 0;
@@ -37,10 +43,12 @@ internal sealed partial class RamInductionAddress
         if (!hasInductionInputs || !bodyPhases.Contains(access.Phase) || trips < 1) return false;
         int remainingNodes = 512;
         int remainingSamples = 32 * (PrefixLength + MaximumRingPeriod);
+        int remainingTransitions = MaximumReplayPeriod;
+        int remainingCounts = 2 * MaximumReplayPeriod;
         return TrySample(access, uint.MaxValue, 0, out samplesAtRoot, out tailPeriod);
 
         bool TrySample(RamBankAccess use, uint requiredBits, int nesting,
-            [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out int[]? values, out int period)
+            [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out Func<int, int>? values, out int period)
         {
             values = null;
             period = 0;
@@ -187,8 +195,26 @@ internal sealed partial class RamInductionAddress
                 if (!TryResolveShift(terminal, first, second, out var shiftedAt, out exactPeriod)) return false;
                 valueAt = shiftedAt;
             }
-            if (exactPeriod > MaximumRingPeriod && trips > PrefixLength + MaximumRingPeriod) return false;
-            period = Math.Min(exactPeriod, MaximumRingPeriod);
+            if (exactPeriod <= 0 || exactPeriod > MaximumReplayPeriod && trips > PrefixLength + MaximumReplayPeriod)
+                return false;
+            // A finite trace shorter than the common cycle is never wrapped
+            // within its horizon. Do not treat the overflow marker as a cycle.
+            period = Math.Min(exactPeriod, Math.Max(1, trips - PrefixLength));
+            int Read(int trip)
+            {
+                int cell = valueAt(trip);
+                for (int i = suffix.Count - 1; i >= 0; i--)
+                {
+                    var (op, literal, reverseSubtract) = suffix[i];
+                    cell = reverseSubtract ? ApplyAddressOperation(op, literal, cell) : ApplyAddressOperation(op, cell, literal);
+                }
+                return trip < PrefixLength ? cell : cell & unchecked((int)requiredBits);
+            }
+            if (period > MaximumRingPeriod)
+            {
+                values = Read;
+                return true;
+            }
             int samples = Math.Min(trips, PrefixLength + period);
             remainingSamples -= samples;
             if (remainingSamples < 0) return false;
@@ -196,17 +222,11 @@ internal sealed partial class RamInductionAddress
             for (int trip = 0; trip < samples; trip++)
             {
                 token.ThrowIfCancellationRequested();
-                int cell = valueAt(trip);
-                for (int i = suffix.Count - 1; i >= 0; i--)
-                {
-                    var (op, literal, reverseSubtract) = suffix[i];
-                    cell = reverseSubtract ? ApplyAddressOperation(op, literal, cell) : ApplyAddressOperation(op, cell, literal);
-                }
-                table[trip] = trip < PrefixLength ? cell : cell & unchecked((int)requiredBits);
+                table[trip] = Read(trip);
             }
             if (samples == PrefixLength + period)
                 period = ObservablePeriod(table, period, uint.MaxValue);
-            values = table;
+            values = TableReader(table, period);
             return true;
 
             bool ResolvePhi(PhiSource source,
@@ -242,14 +262,15 @@ internal sealed partial class RamInductionAddress
                 // Prefix visits are replayed individually. The tail period only has to
                 // preserve operand bits selected by a reachable tail count.
                 uint residues = 0;
-                int countHorizon = Math.Min(trips, PrefixLength + Math.Min(countPeriod, MaximumRingPeriod));
-                if (countPeriod > MaximumRingPeriod && countHorizon < trips) return false;
-                remainingSamples -= Math.Max(0, countHorizon - PrefixLength);
-                if (remainingSamples < 0) return false;
+                int countHorizon = Math.Min(trips, PrefixLength + Math.Min(countPeriod, MaximumReplayPeriod));
+                if (countPeriod > MaximumReplayPeriod && countHorizon < trips) return false;
+                remainingCounts -= Math.Max(0, countHorizon - PrefixLength);
+                if (remainingCounts < 0) return false;
                 for (int trip = PrefixLength; trip < countHorizon; trip++)
                 {
                     token.ThrowIfCancellationRequested();
                     residues |= 1u << (countAt(trip) & 31);
+                    if (residues == uint.MaxValue) break;
                 }
                 bool leftShift = shift.Opcode == "ShiftLeft";
                 uint demanded = 0;
@@ -277,7 +298,7 @@ internal sealed partial class RamInductionAddress
                 if (operandAccess.Phase == header && operandBits == 1 &&
                     TryBooleanSeed(operandAccess.IndexValue, out _))
                     return TryPeriodicRecurrence(operandAccess, operandBits,
-                        ref remainingNodes, ref remainingSamples, out at, out operandPeriod);
+                        ref remainingNodes, ref remainingSamples, ref remainingTransitions, out at, out operandPeriod);
                 return Resolve(operandAccess, operandBits, out at, out operandPeriod);
             }
 
@@ -306,12 +327,8 @@ internal sealed partial class RamInductionAddress
                     if (operandAccess.Phase == header &&
                         !definitions.ContainsKey((header, operandAccess.IndexValue)))
                         return TryPeriodicRecurrence(operandAccess, operandBits,
-                            ref remainingNodes, ref remainingSamples, out at, out operandPeriod);
-                    if (!TrySample(operandAccess, operandBits, nesting + 1, out var nested, out operandPeriod))
-                        return false;
-                    int nestedPeriod = operandPeriod;
-                    at = trip => trip < nested.Length ? nested[trip] : nested[SampleIndex(trip, nestedPeriod)];
-                    return true;
+                            ref remainingNodes, ref remainingSamples, ref remainingTransitions, out at, out operandPeriod);
+                    return TrySample(operandAccess, operandBits, nesting + 1, out at, out operandPeriod);
                 }
                 long step = trips > 4 ? (last - tail) / (trips - 4L) : 0;
                 at = trip => unchecked((int)(trip switch { 0 => first, 1 => second, 2 => third, _ => tail + (trip - 3L) * step }));
@@ -323,7 +340,7 @@ internal sealed partial class RamInductionAddress
                 uint delta = unchecked((uint)step);
                 int exponent = Math.Max(0, width - BitOperations.TrailingZeroCount(delta));
                 long exact = 1L << exponent;
-                operandPeriod = (int)Math.Min(exact, MaximumRingPeriod + 1L);
+                operandPeriod = (int)Math.Min(exact, MaximumReplayPeriod + 1L);
                 return true;
             }
         }

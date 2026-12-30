@@ -220,6 +220,7 @@ public sealed class RoslynScalarEffectPreflight
         if (body is not IBlockOperation and not IMethodBodyOperation && !ownedExpressionBody)
             Error("HWR0401", "Expected an owned block, method body, or exact expression body.");
         HashSet<IOperation> seen = new HashSet<IOperation>(ReferenceEqualityComparer.Instance);
+        Dictionary<ILocalSymbol, IArrayCreationOperation> tables = new(SymbolEqualityComparer.Default);
         void Visit(IOperation operation)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -378,6 +379,31 @@ public sealed class RoslynScalarEffectPreflight
                           IsDirectPrunedRoot(shortCircuit)))
                         Error("HWR0405", "Only built-in Boolean && and || without overloaded operators are supported.", operation);
                     break;
+                // Only behavioral lowering consumes these immutable bindings. The
+                // direct path still rejects allocations and non-scalar locals.
+                case IVariableDeclaratorOperation table when requireBehavioralCfg &&
+                    table.Symbol.Type is IArrayTypeSymbol &&
+                    Behavioral.OwnedConstantLookup.TryLocalTable(table, method, cancellationToken, out var creation) &&
+                    tables.TryAdd(table.Symbol, creation):
+                    return;
+                case IArrayElementReferenceOperation jagged when requireBehavioralCfg &&
+                    Behavioral.OwnedConstantLookup.TryJaggedRead(jagged, tables, cancellationToken, out var rows, out _, out _):
+                    Visit(rows.Index);
+                    Visit(jagged.Indices[0]);
+                    return;
+                case IPropertyReferenceOperation rowProperty when requireBehavioralCfg &&
+                    Behavioral.OwnedConstantLookup.TryRowProperty(rowProperty, tables, cancellationToken, out var selectedRows):
+                    Visit(selectedRows.Index);
+                    return;
+                case IArrayElementReferenceOperation lookup when requireBehavioralCfg &&
+                    Behavioral.OwnedConstantLookup.TryBind(lookup, tables, out _, out _, out _, out _, cancellationToken):
+                    foreach (var coordinate in lookup.Indices) Visit(coordinate);
+                    return;
+                case IPropertyReferenceOperation size when requireBehavioralCfg &&
+                    Behavioral.OwnedConstantLookup.TryBindLength(size, tables, out _):
+                case IInvocationOperation dimension when requireBehavioralCfg &&
+                    Behavioral.OwnedConstantLookup.TryBindDimension(dimension, tables, out _):
+                    return;
                 case IVariableDeclaratorOperation variable:
                     if (!(tupleLocalCopy && (SymbolEqualityComparer.Default.Equals(variable.Symbol, tupleShape!.Original) ||
                                               SymbolEqualityComparer.Default.Equals(variable.Symbol, tupleShape.Copy))) && !Scalar(variable.Symbol.Type) ||

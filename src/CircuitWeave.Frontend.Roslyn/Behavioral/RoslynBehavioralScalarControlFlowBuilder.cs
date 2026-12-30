@@ -833,6 +833,16 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
             }
 
             Dictionary<BasicBlock, Dictionary<ILocalSymbol, string>> valuesAtExit = new Dictionary<BasicBlock, Dictionary<ILocalSymbol, string>>();
+            Dictionary<BasicBlock, Dictionary<ILocalSymbol, IArrayCreationOperation>> tablesAtExit = [];
+            Dictionary<ILocalSymbol, IVariableDeclaratorOperation> tableDeclarations = new(SymbolEqualityComparer.Default);
+            if (!allowMultiResult)
+                foreach (var variable in cfg.OriginalOperation.DescendantsAndSelf().OfType<IVariableDeclaratorOperation>())
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (variable.Symbol.Type is IArrayTypeSymbol &&
+                        (tableDeclarations.Count >= 16 || !tableDeclarations.TryAdd(variable.Symbol, variable)))
+                        return Refuse("Expected at most 16 distinct local table declarations.");
+                }
             Dictionary<BasicBlock, Dictionary<CaptureId, (string Value, BehavioralScalarType Type)>> capturesAtExit = new Dictionary<BasicBlock,
                 Dictionary<CaptureId, (string Value, BehavioralScalarType Type)>>();
             Dictionary<BasicBlock, BehavioralTerminator> terminatorsByBlock = new Dictionary<BasicBlock, BehavioralTerminator>();
@@ -916,9 +926,18 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                     }
                 }
 
+                // A table has no scalar phi. A binding survives only when the
+                // identical declaration reaches every incoming edge.
+                Dictionary<ILocalSymbol, IArrayCreationOperation> tables = new(SymbolEqualityComparer.Default);
+                if (predecessors.Length != 0)
+                    foreach (var pair in tablesAtExit[predecessors[0]])
+                        if (predecessors.All(p => tablesAtExit[p].TryGetValue(pair.Key, out var other) &&
+                            ReferenceEquals(other, pair.Value)))
+                            tables.Add(pair.Key, pair.Value);
                 var lowerer = new BehavioralScalarExpressionLowerer(EmitOperation,
                     current, parameterValues, cancellationToken,
-                    currentCaptures, ownedExpressions, chargeExpansion: ChargeExpansion, emitRom: EmitRom);
+                    currentCaptures, ownedExpressions, chargeExpansion: ChargeExpansion, emitRom: EmitRom,
+                    constantTables: tables);
                 string Lower(IOperation operation) => lowerer.Lower(operation);
                 foreach (IOperation operation in block.Operations)
                 {
@@ -1081,6 +1100,19 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                         ISimpleAssignmentOperation value => value,
                         _ => null
                     };
+                    if (assignment is { IsRef: false, Target: ILocalReferenceOperation
+                        { IsDeclaration: true, Type: IArrayTypeSymbol } tableTarget })
+                    {
+                        if (!tableDeclarations.TryGetValue(tableTarget.Local, out var declarationSite) ||
+                            !OwnedConstantLookup.TryLocalTable(declarationSite, method, cancellationToken, out var sourceTable) ||
+                            OwnedConstantLookup.Unwrap(assignment.Value) is not IArrayCreationOperation allocated ||
+                            allocated.Syntax.SyntaxTree != sourceTable.Syntax.SyntaxTree ||
+                            allocated.Syntax.Span != sourceTable.Syntax.Span ||
+                            !SymbolEqualityComparer.Default.Equals(allocated.Type, sourceTable.Type) ||
+                            !tables.TryAdd(tableTarget.Local, sourceTable))
+                            return Refuse("Expected one exact immutable source table at its CFG declaration.");
+                        continue;
+                    }
                     if (assignment?.Target is ILocalReferenceOperation simpleTarget &&
                         simpleTarget.Local.RefKind != RefKind.None)
                         return Refuse("By-reference local declarations and assignment targets are unsupported.");
@@ -1130,6 +1162,7 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                 if (currentCaptures.Count > 64)
                     return Refuse("CFG flow-capture state exceeds the 64-capture cap.");
                 valuesAtExit.Add(block, current);
+                tablesAtExit.Add(block, tables);
                 capturesAtExit.Add(block, currentCaptures);
             }
 
