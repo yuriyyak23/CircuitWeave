@@ -2014,3 +2014,13 @@ The F00 exact bytes/runner and Host context/custody requirements remain Blocked/
 - [ ] Проверить variable shift count, неверную signedness, неожиданный тип/ширину, checked/unsupported форму и BIR/HWIR opcode mismatch как типизированный отказ. Убедиться, что generic shift lowering не меняет отдельные семантические контракты.
 
 Редактор Codex Core. Владелец проверок Core QA. Точные focused runner/commands не назначены в рамках этой передачи. Build, restore, тесты, runtime и qualification — NotRun.
+
+## C198 · FG-03/07 · C06 · Synthetic/NotRun
+
+Редактор Codex Core. Владелец проверок Core QA. Core HEAD `3a658c45104a24dddb0474f4afb2d6c8136be53f`; проверен commit diff для source CFG, BIR и HWIR. SourceReviewed; ожидаемые результаты Synthetic/NotRun. [Передача C198](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c198--fg-0307--c06).
+
+- [ ] Проверить `i < ((input & 7) << 2)` при bounded signed Int32 input: source interval и bound должны быть `[0,28]`; сверить исходный CFG, BIR `TransactionLoopBound.Derive` и физический validator `RamControlBinding.ValidatePhysical`.
+- [ ] Проверить literal count masking: `(input & 1) << 32` эквивалентен count 0 и даёт `[0,1]`; `(input & 1) << -1` использует count 31 и должен отказать по signed Int32 диапазону. Проверить HWIR `shl32_mask5` и ожидаемый типизированный refusal при widened interval overflow.
+- [ ] Проверить variable count, two formal inputs, неправильную signedness/type/width и BIR/HWIR opcode-envelope mismatch как типизированный отказ. Убедиться, что unrelated shift-right C196 behaviour сохраняется.
+
+Редактор Codex Core. Точный focused runner/command для C198 не установлен. Build, restore, тесты, runtime и qualification — NotRun.

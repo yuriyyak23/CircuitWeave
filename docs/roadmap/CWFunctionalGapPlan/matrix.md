@@ -63,7 +63,7 @@
 | C03 | Runtime `for` | Ограничено | Счётчик и условие в FSM | FG-03 | [Ф02](02-control-memory.md) | Core CFG/FSM |
 | C04 | Runtime `while` | Ограничено | Проверять условие на входе | FG-03 | [Ф02](02-control-memory.md) | Core CFG/FSM |
 | C05 | `do/while` | Ограничено Не общий профиль | Сохранить первый безусловный проход | FG-03 | [Ф02](02-control-memory.md) | Core CFG/FSM |
-| C06 | Вложенные runtime-циклы | Динамический предел допускает Add/Sub двух выражений от одного формального входа, умножение на константу, ранее вычисленные локалы того же блока, вложенную маску после проверки внутреннего выражения и signed Int32 arithmetic shift с literal count mask5; глубина до 8 | Согласовать v2 для нескольких входов | FG-03 | [Ф02](02-control-memory.md) | Core CFG/FSM |
+| C06 | Вложенные runtime-циклы | Динамический предел допускает Add/Sub двух выражений от одного формального входа, умножение на константу, ранее вычисленные локалы того же блока, вложенную маску после проверки внутреннего выражения и signed Int32 shifts с literal count mask5 при доказуемом диапазоне; глубина до 8 | Согласовать v2 для нескольких входов | FG-03 | [Ф02](02-control-memory.md) | Core CFG/FSM |
 | C07 | `break`, `continue`, ранний `return` | Ограниченный транзакционный CFG сводит обычные раздельные возвраты в общий эпилог с результатом, состоянием и версиями памяти по предшественникам | Расширить профиль выходов и подтвердить retirement для раздельных ветвей | FG-03 | [Ф02](02-control-memory.md) | Core CFG/FSM |
 | C08 | Бесконечный управляющий цикл | Ограничено Явный clocked transition | Явный clocked service с reset | FG-03 | [Ф02](02-control-memory.md) | Core CFG/FSM |
 | C09 | Генерация FSM из программного CFG | Ограничено Bounded RAM/FSM | Построить состояния из допущенного CFG | FG-03 | [Ф02](02-control-memory.md) | Core CFG/FSM |
@@ -200,3 +200,7 @@
 ### C196 · FG-03/07 · C06 signed arithmetic shift
 
 Для signed Int32 `>>` исходный lowerer сохраняет arithmetic shift и точное signed значение literal count; BIR и HWIR независимо проверяют форму, а физическая операция задаётся `ashr32_mask5` с младшими пятью битами счётчика, включая отрицательный literal. `(input & 255) >> 33` имеет максимум 127; `((input & 7) >> -1) + 1` имеет максимум 1. Переменный shift count и неподдержанная форма сохраняют типизированный отказ. [Сценарии C196](../../TEST_TODO.md#c196--fg-0307--c06--syntheticnotrun).
+
+### C198 · FG-03/07 · C06 signed bounded left shift
+
+Signed Int32 `<<` с literal count анализируется по эффективному count `count & 31`. Исходный CFG, BIR `TransactionLoopBound.Derive` и физический validator вычисляют крайние значения в widened арифметике и принимают результат только если весь интервал помещается в Int32. `(input & 7) << 2` даёт `[0,28]`; переполняющая bounded форма, переменный count и неверная форма BIR/HWIR сохраняют типизированный отказ. HWIR ожидает `shl32_mask5` в установленном bitcast/wrap envelope. [Сценарии C198](../../TEST_TODO.md#c198--fg-0307--c06--syntheticnotrun).

@@ -245,13 +245,13 @@ public sealed partial class BoundedRoslynHardwareFrontend
 
     private static bool TrySecondaryInductionExtent(Compilation compilation, BasicBlock[] blocks,
         ILocalReferenceOperation address, CancellationToken token, out (int Lower, int End) bounds,
-        out long signedStride, out int firstAddress, out int tailFirstAddress, out int tailLastAddress,
-        out bool hasExceptionalSeed, HashSet<ILocalSymbol> chain, int depth)
+        out long signedStride, out int firstAddress, out int tailFirstAddress, out int tailSecondAddress,
+        out int tailLastAddress, out int exceptionalPrefix, HashSet<ILocalSymbol> chain, int depth)
     {
         bounds = default;
         signedStride = 0;
-        firstAddress = tailFirstAddress = tailLastAddress = 0;
-        hasExceptionalSeed = false;
+        firstAddress = tailFirstAddress = tailSecondAddress = tailLastAddress = 0;
+        exceptionalPrefix = 0;
         ILocalSymbol secondary = address.Local;
         if (depth >= 8 || !chain.Add(secondary) || secondary.Type.SpecialType != SpecialType.System_Int32 ||
             secondary.RefKind != RefKind.None)
