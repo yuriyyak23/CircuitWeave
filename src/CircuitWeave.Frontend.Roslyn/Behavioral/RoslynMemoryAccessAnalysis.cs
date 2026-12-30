@@ -1147,7 +1147,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
                             return true;
                         case ICompoundAssignmentOperation localUpdate when receivers is not null &&
                             (Behavioral.TransactionBoundaryProjector.LocalUpdate(localUpdate) is not null ||
-                             Behavioral.BehavioralScalarExpressionLowerer.SupportsUnsignedPowerOfTwoCompoundDivision(localUpdate)):
+                             Behavioral.BehavioralScalarExpressionLowerer.SupportsUnsignedPowerOfTwoCompoundDivision(localUpdate) ||
+                             Behavioral.BehavioralScalarExpressionLowerer.SupportsSignedPowerOfTwoCompoundDivision(localUpdate)):
                             return Visit(localUpdate.Value, depth + 1);
                         case ICompoundAssignmentOperation { Target: IFieldReferenceOperation } compound when activeHelpers.Count != 0:
                             return Visit(compound.Value, depth + 1);
@@ -1211,7 +1212,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
                                  Behavioral.BehavioralScalarOperationRules.TryGetBuiltInConversion(conversion, out _, out _, out _) ||
                                  Behavioral.BehavioralScalarOperationRules.IsImplicitIntegerLiteral(conversion):
                         case IBinaryOperation division
-                            when RoslynScalarOperationFacts.TryUnsignedPowerOfTwoDivisor(division, out _):
+                            when RoslynScalarOperationFacts.TryUnsignedPowerOfTwoDivisor(division, out _) ||
+                                 RoslynScalarOperationFacts.TrySignedPowerOfTwoDivisor(division, out _):
                         case IBinaryOperation checkedShift
                             when Behavioral.BehavioralScalarExpressionLowerer.SupportsShiftExpression(checkedShift):
                         case IBinaryOperation binary

@@ -401,6 +401,7 @@ public sealed class RoslynScalarEffectPreflight
                     if (compound.Parent is IExpressionStatementOperation &&
                         compound.Target is ILocalReferenceOperation { Local: { RefKind: RefKind.None, IsConst: false } } &&
                         (Behavioral.BehavioralScalarExpressionLowerer.SupportsUnsignedPowerOfTwoCompoundDivision(compound) ||
+                         Behavioral.BehavioralScalarExpressionLowerer.SupportsSignedPowerOfTwoCompoundDivision(compound) ||
                          Behavioral.BehavioralScalarExpressionLowerer.SupportsCompoundShift(compound) ||
                          Behavioral.BehavioralScalarExpressionLowerer.SupportsNarrowCompoundAssignment(compound)))
                         break;
@@ -471,6 +472,8 @@ public sealed class RoslynScalarEffectPreflight
                     break;
                 case IBinaryOperation binary:
                     if (RoslynScalarOperationFacts.TryUnsignedPowerOfTwoDivisor(binary, out _))
+                        break;
+                    if (RoslynScalarOperationFacts.TrySignedPowerOfTwoDivisor(binary, out _))
                         break;
                     if (RoslynScalarOperationFacts.IsSafeConstantDivisionOrRemainder(binary))
                         break;

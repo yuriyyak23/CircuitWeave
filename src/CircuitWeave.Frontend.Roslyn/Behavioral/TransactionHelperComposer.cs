@@ -283,6 +283,10 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
                         when BehavioralScalarExpressionLowerer.SupportsUnsignedPowerOfTwoCompoundDivision(division):
                         rhs!.LowerLocalUnsignedPowerOfTwoCompoundDivision(division);
                         return default;
+                    case ICompoundAssignmentOperation division
+                        when BehavioralScalarExpressionLowerer.SupportsSignedPowerOfTwoCompoundDivision(division):
+                        rhs!.LowerLocalSignedPowerOfTwoCompoundDivision(division);
+                        return default;
                     case ICompoundAssignmentOperation { Target: ILocalReferenceOperation accumulator } update
                         when TransactionBoundaryProjector.LocalUpdate(update) is { } localOpcode:
                     {

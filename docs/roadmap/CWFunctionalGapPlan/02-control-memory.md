@@ -1,5 +1,30 @@
 # P0 · Управление Cpu.Step и память процессора
 
+### C234 · FG-04/06/07/11 · owned helper index bounds
+
+Roslyn memory index analysis can use the existing numeric proof for a pure scalar helper bound to the exact symbol in the same Compilation. An interval with nonnegative lower bound and upper bound ≤16 supplies a dense possible-bit envelope, intersected with the existing mask. Other calls and unproved bounds retain the prior fallback.
+
+For `static int Pick(int i) => (i&1)==0 ? (i&3) : ((i&3)|4);`, the bounded index is usable in `bank[Pick(i)]` at depth 8. This does not establish support for arbitrary CFG diamonds. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C234 QA](../../TEST_TODO.md#c234--fg-04060711--m11m13a17--syntheticnotrun).
+
+
+### C229 · FG-04/06/07/11 · dynamic count bit bounds
+
+`RoslynMemoryIndexDataflow.CountMust` tracks required low count bits through Int32 literal AND/OR/XOR with depth 8 and the existing analysis budget. It filters count residues together with May bits. The executable SSA transfer and `PossibleCells`/`MayOverlap` retain the conservative materializer path. For `(x&63)>>((x&1)|4)`, counts 4 and 5 give cells within depth 4. Bounds alone do not prove an exact cross-iteration distance.
+
+On the retirement path, the same enabled clock holds live state, pending state, PC and `cw_done` during stalls. The forwarded image may be visible while a write is pending, and a fused exit PC may assert with capture. `cw_done` occurs on the return-to-idle edge. Physical commit may coincide with done and must not be inferred from the earlier exit PC. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C229 QA](../../TEST_TODO.md#c229--fg-04060711--m11--syntheticnotrun).
+
+
+### C227 · FG-04/06/07/11 · dynamic address shifts
+
+Executable address SSA enumerates up to 32 count residues allowed by the count Must/May bits. It transfers the shifted value's Must/May bits for each residue, including negative counts and signed right-shift sign replication, then intersects Must and unions May. The existing `PossibleCells`, `MayOverlap` and materializer ports consume the result. Inconclusive proofs retain baseline ordering.
+
+`((x&7)<<(x&3))` has conservative Must=0, May=63. `((x&7)<<((x&1)|2))` has May=60. These bit bounds do not establish an exact modulo distance. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C227 QA](../../TEST_TODO.md#c227--fg-04060711--m11--syntheticnotrun).
+
+
+### C225 · FG-03/07 · динамический логический сдвиг
+
+Roslyn, BIR и проверка HWIR допускают `>>>` для двух выражений от одного формального входа `Int32`. При нулевом эффективном счётчике сохраняется исходный знаковый диапазон. При остальных остатках используются беззнаковые границы или консервативный диапазон для операнда, который может менять знак. Итоговый предел цикла по-прежнему должен укладываться в лимит. [Сценарии C225](../../TEST_TODO.md#c225--fg-0307--c06--syntheticnotrun)
+
 ### C223 · FG-03/07 · dynamic signed shifts
 
 The source, BIR and HWIR loop-bound proofs accept signed Int32 left/right shifts whose value and count derive from the same formal. A direct signed Int32 count formal is also accepted. Check interval endpoints over at most 32 masked count residues. The resulting dynamic interval drops possible-bit precision. Left-shift overflow and mixed formals refuse. Dynamic unsigned right shift is outside this profile.
@@ -226,3 +251,23 @@ Source and executable SSA address analysis preserve a third exceptional visit be
 ### C214 · FG-03/07 · C06 · signed Int32 dynamic multiplication
 
 Source CFG, BIR and HWIR independently support multiplication of two proven signed Int32 expressions from one exact formal. The interval proof evaluates all four endpoint products in Int64 and rejects any result outside Int32 before an outer mask can apply. The result retains a conservative interval and drops positional bit information. `(x & 7) * (x & 3)` yields `[0,21]`. `((x & 7) - 4) * ((x & 3) - 2)` yields `[-6,8]`. `((x & 3) - 4) * ((x & 1) - 2)` yields `[1,8]`. Mixed formals, unsupported types, intermediate overflow and a mismatched physical maximum retain typed refusal. The final loop maximum must still satisfy the existing cap. Status `SourceReviewed`, QA `Synthetic/NotRun`. [Сценарии C214](../../TEST_TODO.md#c214--fg-03-07--c06--syntheticnotrun).
+
+<a id="c236--fg-04--m11--conditional-index-composition"></a>
+
+### C236 · FG-04 · M01 · conditional index composition
+
+Pure conditional index values with matching arms and total predicates can participate in enclosing masks and scalar operations. Both arms contribute to the possible-bit join; existing helper, identity and effect gates remain. For `(condition ? (i & 3) : (i & 7)) & 3`, the result is bounded by 3. Ref or effectful arms retain refusal. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C236 vectors](../../TEST_TODO.md#c236--fg-04060711--m01m11m13a17--syntheticnotrun).
+
+<a id="c237--fg-04--m11--nonnegative-signed-index-division"></a>
+
+### C237 · FG-04 · M01 · nonnegative signed index division
+
+A built-in Int32 AND with a nonnegative literal proves a nonnegative dividend. The source index bit and numeric-bound paths can use the existing power-of-two transfer for signed division and remainder. `(i & 31) / 4` is bounded by 7 and `(i & 31) % 4` by 3. Other signed dividends retain conservative index treatment. Final depth and ordinary address admission still apply. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C237 vectors](../../TEST_TODO.md#c237--fg-020410--t11m01--syntheticnotrun).
+
+### C239 · FG-04 · M01 · arithmetic bit bounds
+
+The source index analysis carries guaranteed and possible one-bits through bitwise joins, addition, subtraction and multiplication by a constant. Carry and borrow are tracked conservatively. The transaction address interpreter propagates corresponding SSA bounds and signed shift bits. Dynamic products without a constant retain conservative bounds. Analysis budgets and ordinary address admission remain in force. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C239 vectors](../../TEST_TODO.md#c239--fg-040711--m01a12m13a17--syntheticnotrun).
+
+### C240 · FG-04 · M01 · dynamic product bits
+
+The source ProductMask and transaction MultiplyBits propagate Must/May bits through signed Int32 products. The transaction proof accepts up to eight possible multiplier row bits for a dynamic operand. Each possible row contributes to May and only guaranteed rows contribute to Must. Carry propagation remains conservative. A wider dynamic multiplier returns unknown bounds. Constant products retain the existing path. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C240 vectors](../../TEST_TODO.md#c240--fg-040711--m01a12m13a17--syntheticnotrun).

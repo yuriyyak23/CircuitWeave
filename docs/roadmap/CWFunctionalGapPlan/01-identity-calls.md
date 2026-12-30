@@ -29,3 +29,9 @@ Cpu.Step хранит объектное состояние, вызывает м
 ## Граница реализации FG-01/02
 
 <a id="c23"></a><a id="c24"></a><a id="c25"></a><a id="c27"></a><a id="c28"></a><a id="c29"></a><a id="c30"></a><a id="c31"></a><a id="c37"></a><a id="c38"></a>При встраивании помощников сохранять локальные области, версии внешних переменных, приоритет ранних выходов и принадлежность break конкретному switch. Проверять возврат и продолжение отдельно.
+
+### C237 · FG-02/10 · T11 · signed power-of-two division
+
+The scalar Roslyn, owned helper and transaction paths (FG-02) and bounded hardware paths (FG-10) lower signed Int32/Int64 division and remainder by a positive constant power of two greater than one. The sign mask supplies a bias of divisor minus one for negative dividends, preserving truncation toward zero. Remainder is reconstructed from the quotient. Initialized by-value local compound updates use the same lowering. A nonnegative Int32 mask permits the simpler shift or low-bit remainder.
+
+For `-7 / 4` the quotient is -1 and the remainder is -3. Minimum signed values divided by 4 remain representable. Checked and unchecked contexts agree for these positive divisors. Zero, negative divisors, nonconstant divisors and user-defined operators retain existing admission rules. General division and MinValue/-1 require separate proof. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C237 vectors](../../TEST_TODO.md#c237--fg-020410--t11m01--syntheticnotrun).

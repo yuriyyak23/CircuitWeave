@@ -1245,7 +1245,46 @@ internal static class RoslynScalarOperationFacts
         _ => false
     };
 
-    // Match the promoted operands. Signed division would require rounding toward zero.
+    // Match promoted signed operands and a strictly positive power of two.
+    // Division by this range cannot overflow, including in a checked context.
+    internal static bool TrySignedPowerOfTwoDivisor(IBinaryOperation operation, out int shift)
+    {
+        shift = 0;
+        if (operation.OperatorKind is not (BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder) ||
+            operation.OperatorMethod is not null || operation.IsLifted ||
+            operation.Type?.SpecialType is not (SpecialType.System_Int32 or SpecialType.System_Int64) ||
+            !SymbolEqualityComparer.Default.Equals(operation.LeftOperand.Type, operation.Type) ||
+            !SymbolEqualityComparer.Default.Equals(operation.RightOperand.Type, operation.Type) ||
+            operation.RightOperand.ConstantValue is not { HasValue: true, Value: { } constant })
+            return false;
+        return TrySignedDivisorExponent(constant, out shift);
+    }
+
+    internal static bool TrySignedPowerOfTwoDivisor(ICompoundAssignmentOperation operation, out int shift)
+    {
+        shift = 0;
+        if (operation.OperatorKind is not (BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder) ||
+            operation.OperatorMethod is not null || operation.IsLifted ||
+            operation.Type?.SpecialType is not (SpecialType.System_Int32 or SpecialType.System_Int64) ||
+            !SymbolEqualityComparer.Default.Equals(operation.Target.Type, operation.Type) ||
+            !SymbolEqualityComparer.Default.Equals(operation.Value.Type, operation.Type) ||
+            operation.InConversion is not { Exists: true, IsIdentity: true, IsUserDefined: false } ||
+            operation.OutConversion is not { Exists: true, IsIdentity: true, IsUserDefined: false } ||
+            operation.Value.ConstantValue is not { HasValue: true, Value: { } constant })
+            return false;
+        return TrySignedDivisorExponent(constant, out shift);
+    }
+
+    private static bool TrySignedDivisorExponent(object constant, out int shift)
+    {
+        shift = 0;
+        ulong divisor = constant switch { int i when i > 1 => (ulong)i, long l when l > 1 => (ulong)l, _ => 0UL };
+        if (divisor <= 1 || !System.Numerics.BitOperations.IsPow2(divisor)) return false;
+        shift = System.Numerics.BitOperations.TrailingZeroCount(divisor);
+        return true;
+    }
+
+    // Match the promoted unsigned operands.
     internal static bool TryUnsignedPowerOfTwoDivisor(IBinaryOperation operation, out int shift)
     {
         shift = 0;
@@ -1508,7 +1547,7 @@ internal static class RoslynScalarOperationFacts
                 value = parenthesized.Operand;
             if (!IsScalar(value.Type)) return false;
             if (allowDivision && value is IBinaryOperation division &&
-                TryUnsignedPowerOfTwoDivisor(division, out _))
+                (TryUnsignedPowerOfTwoDivisor(division, out _) || TrySignedPowerOfTwoDivisor(division, out _)))
                 return IsPureScalarLeaf(division.LeftOperand, allowDivision: false);
             return value switch
             {
@@ -1590,6 +1629,21 @@ internal static class RoslynScalarOperationFacts
         return operation is IParameterReferenceOperation or ILocalReferenceOperation or ILiteralOperation or
             IFieldReferenceOperation or IInvocationOperation;
     }
+
+    // A built-in AND with either sign-clearing operand proves that arithmetic
+    // right shift rounds toward zero and that a low-bit remainder is nonnegative.
+    internal static bool HasNonnegativeInt32Mask(IOperation value)
+    {
+        while (value is IParenthesizedOperation group) value = group.Operand;
+        return value is IBinaryOperation { OperatorKind: BinaryOperatorKind.And,
+            Type.SpecialType: SpecialType.System_Int32, OperatorMethod: null, IsLifted: false } mask &&
+            (mask.LeftOperand.ConstantValue is { HasValue: true, Value: int left } && left >= 0 ||
+             mask.RightOperand.ConstantValue is { HasValue: true, Value: int right } && right >= 0);
+    }
+
+    internal static bool TryNonnegativePowerOfTwoDivisor(IBinaryOperation operation, out int shift) =>
+        TryUnsignedPowerOfTwoDivisor(operation, out shift) ||
+        (TrySignedPowerOfTwoDivisor(operation, out shift) && HasNonnegativeInt32Mask(operation.LeftOperand));
 
     private static bool IsScalar(ITypeSymbol? type) =>
         BehavioralScalarTypeRules.IsSupportedArithmeticSourceType(type);

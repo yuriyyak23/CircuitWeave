@@ -980,6 +980,11 @@ internal sealed class RoslynBehavioralScalarControlFlowBuilder(int maxInstructio
                             lowerer.LowerLocalUnsignedPowerOfTwoCompoundDivision(compoundAssignment);
                             continue;
                         }
+                        if (BehavioralScalarExpressionLowerer.SupportsSignedPowerOfTwoCompoundDivision(compoundAssignment))
+                        {
+                            lowerer.LowerLocalSignedPowerOfTwoCompoundDivision(compoundAssignment);
+                            continue;
+                        }
                         if (BehavioralScalarExpressionLowerer.SupportsCompoundShift(compoundAssignment))
                         {
                             lowerer.LowerLocalShift(compoundAssignment);

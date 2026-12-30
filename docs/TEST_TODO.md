@@ -2494,6 +2494,14 @@ The authorized `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Deb
 - [ ] Check `(x&7)<<(x&3)` → [0,56] and `(x&7)>>x` → [0,7] across source, BIR and HWIR proofs.
 - [ ] Exercise negative counts, direct same-ordinal formal counts and all 32 residues. Mixed formals, signed left overflow and dynamic unsigned right shift must refuse. Check final loop cap.
 
+## C225 · FG-03/07 · C06 · Synthetic/NotRun
+
+Редактор Codex Core. Ревизия `a79896303e7582dae8211d38c5a969fbb762d657`. Core QA проверяет штатный путь Roslyn → BIR → HWIR. [Передача C225](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c225--fg-0307--c06)
+
+- [ ] `x >>> ((x & 3) + 28)` даёт консервативный диапазон `[0,15]`. Сверить точный максимум свидетеля HWIR.
+- [ ] `x >>> ((x & 1) + 31)` покрывает остатки 31 и 0. При 0 требуется исходный знак. Проверить отказ по лимиту для немаскированной границы и принятие с внешней маской `& 15`.
+- [ ] Проверить отказ при разных формальных входах, неверном порядке SSA, изменённом типе или несовпадающем физическом максимуме.
+
 ## C224 · FG-04/06/07/11 · M11/M13/A17 · Synthetic/NotRun
 
 Редактор Codex Core. Core HEAD `6c02fa2` plus local C222–C224. Status `SourceReviewed`. Core QA owns functional vectors. [Передача C224](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c224--fg-04060711--m11m13a17).
@@ -2503,3 +2511,147 @@ The authorized `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Deb
 - [ ] Compare directed retirement and pending-write visibility to baseline, including conflicts inside blocks and across boundaries. Full bank scheduling remains separate.
 
 The authorized `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Debug --no-restore -clp:ErrorsOnly -v:minimal` at `6c02fa2` plus local C222–C224 returned exit 0, 0 errors, 2059 warnings, 4.63 s. `BuildConfirmed` applies to this CLI Debug build only. Functional vectors, tests, runtime, qualification and restore remain `NotRun`.
+
+## C226 · FG-04/06/07/11 · M13/A17 · Synthetic/NotRun
+
+Редактор Codex Core. Core HEAD `a798963` plus local C226/C227. Status `SourceReviewed`. Core QA owns functional vectors. [Передача C226](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c226--fg-04060711--m13a17).
+
+- [ ] Check `A=(((i-5)>>31)&3)`, `B=A^3` at `i=0..7`. No same-phase overlap; both directed distances are 1.
+- [ ] Check sign-only projections over `i=0..4095` with threshold 2048, descending and negative inputs, exceptional prefixes and the aligned-block boundary.
+- [ ] Check sign folding and nonconstant sign dependency. Verify pending write visibility and directed retirement against baseline.
+
+## C227 · FG-04/06/07/11 · M11 · Synthetic/NotRun
+
+Редактор Codex Core. Core HEAD `a798963` plus local C226/C227. Status `SourceReviewed`. Core QA owns functional vectors. [Передача C227](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c227--fg-04060711--m11).
+
+- [ ] Check `((x&7)<<(x&3))` Must=0, May=63 and `((x&7)<<((x&1)|2))` May=60 as conservative bit bounds.
+- [ ] Exercise negative count residues, signed right shift, phi widening and unknown counts. Verify possible cells and required read orders against baseline.
+- [ ] Check last-write pending visibility, forwarding and retirement. These masks do not prove exact cross-iteration distances.
+
+The authorized `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Debug --no-restore -clp:ErrorsOnly -v:minimal` at `a798963` plus local C226/C227 returned exit 0, 0 errors, 3207 warnings, 7.87 s. `BuildConfirmed` applies to this CLI Debug build only. Functional vectors, tests, runtime, qualification and restore remain `NotRun`.
+
+## C228 · FG-04/06/07/11 · M13/A17 · Synthetic/NotRun
+
+Редактор Codex Core. Core HEAD `a798963` plus local C226–C229. Status `SourceReviewed`. Core QA owns functional vectors. [Передача C228](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c228--fg-04060711--m13a17).
+
+- [ ] Check `A=(i&3)<<(i&1)`, `Q=i&3`, `i=0..7`: A=[0,2,2,6,0,2,2,6], A→Q distance 1, Q→A distance 3, A self distance 1.
+- [ ] Exercise signed and logical right shift, exact reinterpret ordering, outer literal masks, three prefix visits, period 1024 and finite horizon 1027. Unknown or out-of-bank profiles retain baseline.
+- [ ] Check `((i-4) >>> ((i&1)|30)) & 3` for `i=0..7`: [3,1,3,1,0,0,0,0]. Preserve the first and third visits and verify no sign fill at residue 31.
+- [ ] Check directed ordering with pending writes and retirement separately.
+
+## C229 · FG-04/06/07/11 · M11 · Synthetic/NotRun
+
+Редактор Codex Core. Core HEAD `a798963` plus local C226–C229. Status `SourceReviewed`. Core QA owns functional vectors. [Передача C229](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c229--fg-04060711--m11).
+
+- [ ] Check `(x&63)>>((x&1)|4)`: only residues 4 and 5, cells within depth 4. Exercise literal AND/OR/XOR, depth/budget exhaustion, phi widening and unknown counts.
+- [ ] Check last-write pending visibility and forwarded image. A fused exit PC may coincide with capture; `cw_done` is on return-to-idle, and physical commit may coincide with done.
+- [ ] Check stalls hold live/pending/PC/done on the same enabled clock. Exercise reset during pending write and verify retirement against baseline. No runtime evidence yet.
+
+The authorized `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Debug --no-restore -clp:ErrorsOnly -v:minimal` at `a798963` plus local C226–C229 returned exit 0, 0 errors, 2196 warnings, 5.71 s. `BuildConfirmed` applies to this CLI Debug build only. Functional vectors, tests, runtime, qualification and restore remain `NotRun`.
+
+The final incremental run of the same CLI Debug command after removing the duplicate using returned exit 0, 0 errors, 1047 warnings, 2.63 s. The 2196 warnings above belong to the preceding build. `BuildConfirmed` applies to the final CLI Debug configuration only. Functional vectors remain `Synthetic/NotRun`.
+
+## C230 · FG-04/06/07/11 · M13/A17 · Synthetic/NotRun
+
+Редактор Codex Core. Core HEAD `a798963` plus local C226–C231. Status `SourceReviewed`. Core QA owns functional vectors. [Передача C230](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c230--fg-04060711--m13a17).
+
+- [ ] Check `A=((i>>(i&3))&7)` over `i=0..2047`: count period 4, observed low six value bits, common period 64 and self distance 1.
+- [ ] Check signed and logical right shift with selected sign-replicated and nonreplicated bits. Verify the three prefix visits, finite horizon and unknown fallback.
+
+## C231 · FG-04/06/07/11 · M13/A17 · Synthetic/NotRun
+
+Редактор Codex Core. Core HEAD `a798963` plus local C226–C231. Status `SourceReviewed`. Core QA owns functional vectors. [Передача C231](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c231--fg-04060711--m13a17).
+
+- [ ] Check A and A+8 disjoint at depth 16. For `i=0..7`, `((A+1)&2)` visits [0,0,0,0,0,2,2,0].
+- [ ] Exercise literal addition, subtraction and reverse subtraction with carry/borrow, wrapping and outer masks. Verify operand proof failures and final bank bounds retain baseline.
+- [ ] Check visibility and retirement separately. Full bank scheduling remains unconfirmed.
+
+The authorized `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Debug --no-restore -clp:ErrorsOnly -v:minimal` at `a798963` plus local C226–C231 returned exit 0, 0 errors, 1047 warnings, 3.44 s. `BuildConfirmed` applies to this CLI Debug build only. Functional vectors, tests, runtime, qualification and restore remain `NotRun`.
+
+## C232 · FG-04/06/07/11 · M13/A17 · Synthetic/NotRun
+
+Редактор Codex Core. Core HEAD `a798963` plus local C226–C232. Status `SourceReviewed`. Core QA owns functional vectors. [Передача C232](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c232--fg-04060711--m13a17).
+
+- [ ] Check `((i >> ((i>>1)&3))&7)` for `i=0..2047`, common period 64. Check `((i>>(1<<(i&1)))&7)` for `i=0..7`: [0,0,1,0,2,1,3,1], period 32 over the longer profile.
+- [ ] Check `(((i-4) >>> ((i&1)|30)) << (i&1)) & 7` for `i=0..7`: [3,2,3,2,0,0,0,0]. Include negative counts and short prefixes.
+- [ ] Check nested inner values outside bank depth that are masked later. Exercise four-level limit, shared node/sample budgets, period and final bank bounds. Unsupported proofs retain baseline.
+- [ ] Check forwarding, pending write visibility and retirement separately.
+
+The authorized `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Debug --no-restore -clp:ErrorsOnly -v:minimal` at `a798963` plus local C226–C232 returned exit 0, 0 errors, 2059 warnings, 6.23 s. `BuildConfirmed` applies to this CLI Debug build only. Functional vectors, tests, runtime, qualification and restore remain `NotRun`.
+
+## C233 · FG-04/06/07/11 · M13/A17 · Synthetic/NotRun
+
+Редактор Codex Core. Core HEAD `a798963` plus local C226–C233. Status `SourceReviewed`. Core QA owns functional vectors. [Передача C233](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c233--fg-04060711--m13a17).
+
+- [ ] For `i=0..7`, check `A=(i&3)<<(i&1)`, `B=(i&1)<<(i&1)`, `R=(A+B)&15`, `Q=(i+1)&3`. R=[0,4,2,8,0,4,2,8], no same-phase overlap, R→Q distance 3 and Q→R distance 1.
+- [ ] Check `(B-A)&15` = [0,0,14,12] and `(A*B)&15` = [0,4,0,12] repeating. Exercise signed wrapping, operand order, bitwise composition and carry/borrow/partial-product dependencies.
+- [ ] Check three exact prefixes, period and finite-horizon limits, shared work budgets and final bank bounds. Missing proofs retain baseline. Verify pending-write visibility and retirement separately.
+
+The authorized `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Debug --no-restore -clp:ErrorsOnly -v:minimal` at `a798963` plus local C226–C233 returned exit 0, 0 errors, 1047 warnings, 2.27 s. `BuildConfirmed` applies to this CLI Debug build only. Functional vectors, tests, runtime, qualification and restore remain `NotRun`.
+
+## C234 · FG-04/06/07/11 · M11/M13/A17 · Synthetic/NotRun
+
+Редактор Codex Core. Core HEAD `a798963` plus local C226–C234. Status `SourceReviewed`. Core QA owns functional vectors. [Передача C234](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c234--fg-04060711--m11m13a17).
+
+- [ ] Check `static int Pick(int i) => (i&1)==0 ? (i&3) : ((i&3)|4);` in `bank[Pick(i)]` at depth 8. A=[0,5,2,7] repeating; Q=(i+1)&3 over i=0..7 has no same-phase overlap, A→Q distance 3 and Q→A distance 1.
+- [ ] Exercise negation and all six ordered/equality signed comparisons, both arms, exact prefix visits and period bounds. Mismatched operands, unknown conditions and unsupported phases retain baseline.
+- [ ] Check same-Compilation helper binding, nonnegative range and mask intersection. Direct ternary may lower to a CFG phi; general diamond support remains unproved.
+- [ ] Verify pending visibility, forwarding and retirement separately.
+
+The authorized `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Debug --no-restore -clp:ErrorsOnly -v:minimal` at `a798963` plus local C226–C234 returned exit 0, 0 errors, 2046 warnings, 8.07 s. `BuildConfirmed` applies to this CLI Debug build only. Functional vectors, tests, runtime, qualification and restore remain `NotRun`.
+
+## C235 · FG-04/06/07/11 · M13/A17 · Synthetic/NotRun
+
+Редактор Codex Core. Core HEAD `a798963` plus local C226–C235. Status `SourceReviewed`. Core QA owns functional vectors. [Передача C235](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c235--fg-04060711--m13a17).
+
+- [ ] Check `Pick(i) = i<2048 ? (i&3) : ((i&3)|4)` and the opposite-lane selection for `i=0..4095`: no same-phase overlap, both directed distances 4.
+- [ ] Exercise descending signed comparisons, short prefixes and switches near a period or block boundary. Check both independently proved arms and cross-boundary directed ordering.
+- [ ] Unknown operands, unsupported phases, equality extensions and general CFG diamonds retain baseline or refuse. Check stall, pending write visibility and retirement separately.
+
+The authorized `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Debug --no-restore -clp:ErrorsOnly -v:minimal` at `a798963` plus local C226–C235 returned exit 0, 0 errors, 2059 warnings, 6.02 s. `BuildConfirmed` applies to this CLI Debug build only. Functional vectors, tests, runtime, qualification and restore remain `NotRun`.
+
+<a id="c236--fg-04060711--m11m13a17--syntheticnotrun"></a>
+
+### C236 · FG-04/06/07/11 · M01/M11/M13/A17 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD `a79896303e7582dae8211d38c5a969fbb762d657` plus local C226–C236. SourceReviewed. Request independent source-to-calendar checks, with original and canonical bytes and target pins when available.
+
+- Check `(condition ? (i & 3) : (i & 7)) & 3` for both arms and exact bounded range. Reject effectful or ref arms.
+- For `i=0..7`, `i==4 ? 7 : (i<3 ? 0 : 1)` visits [0,0,0,1,7,1,1,1]. Against constant 7 expect same-phase overlap only at visit 4 and minimum positive distance 1 in both directions. Against a second selection returning 7 only at visit 6 and 2 elsewhere, expect no same-phase overlap, forward distance 2 and no reverse edge. Check equality with no integral hit, a hit at the first or last visit, !=, descending induction, and Boolean conjunction and disjunction.
+- Check segment transitions, same-phase overlap, directed RAW/WAR/WAW, stalls, pending-write visibility and retirement separately. Exceeding proof budgets or missing target/certificate pins must retain baseline or typed refusal.
+- `git diff --check` covers tracked changes. Review untracked calendar source files separately. Build, restore, tests, runtime and qualification remain NotRun.
+
+<a id="c237--fg-0204--t11m01--syntheticnotrun"></a>
+
+### C237 · FG-02/04/10 · T11/M01 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD `a79896303e7582dae8211d38c5a969fbb762d657` plus local C226–C237. SourceReviewed. Request independent source-to-BIR/HWIR checks using the same compilation and pinned inputs.
+
+- Verify `-7 / 4 == -1`, `-7 % 4 == -3`, positive and zero dividends, Int32/Int64 MinValue and MaxValue. Include checked and unchecked expressions and initialized local `/=` and `%=` updates.
+- Inline an owned helper containing signed division and remainder. Check single evaluation, value-copy and transaction effects. Verify `(i & 31) / 4` in a RAM index has bound 7 and remainder bound 3.
+- Check zero and negative divisors, MinValue/-1, nonconstant and overloaded operators against existing refusal paths. Verify index depth and unsupported alias handling independently.
+- `git diff --check` covers tracked changes. Build, restore, tests, runtime and qualification remain NotRun.
+
+### C238 · FG-07/11 · A12/M13/A17 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD `a79896303e7582dae8211d38c5a969fbb762d657` plus local C226–C238. SourceReviewed. Request independent source-to-calendar and dependency checks.
+
+- For `i=0..7`, depth 8, `a=(i & 3) | (i<4 ? 0 : 4)`, `b=(a+1)&7`, expected visits are a=[0,1,2,3,4,5,6,7], b=[1,2,3,4,5,6,7,0]. No same-phase overlap. Write a/read b gives RAW 7, WAR 1. Write both gives directed WAW 7 and 1.
+- Check reversed accesses, descending induction, signed shifts and counts, composed operations on either side, and nested Select boundaries. Reject final cells outside depth, including negative values. Exceed 12 operations or 7 segmented Select nodes and verify conservative ordering.
+- Verify forwarding, commit, retirement and stalls separately. FG-06 replay requires target and certificate pins. `git diff --check` covers tracked changes. Review untracked source separately. Build, restore, tests, runtime and qualification remain NotRun.
+
+### C239 · FG-04/07/11 · M01/A12/M13/A17 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD `a79896303e7582dae8211d38c5a969fbb762d657` plus local C226–C239. SourceReviewed. Request independent source-to-calendar checks.
+
+- For `i=0..4095`, depth 8, use `n=i<1024 ? 1 : (i<2048 ? 3 : 5)`, `a=(i+n)&7`, `b=(a+1)&7`. Expect no same-visit overlap. Within a branch a→b needs distance 7. Across either switch n increases by 2, so d+2+1 must be divisible by 8. The minimum a→b is 5 (a[1019]=b[1024]=4), b→a is 1. Check RAW and WAR with a written and b read. For two writes check WAW per ordered pair before minimization by physical endpoint.
+- Check carry, borrow, constant multiplication, sparse masks, signed shifts and negative intermediates against independent Int32 evaluation. Check final depth and conservative refusal when the proof budget or address bounds fail.
+- Verify forwarding, commit, retirement and stalls separately. FG-06 replay requires target and certificate pins. `git diff --check` covers tracked changes. Review untracked source separately. Build, restore, tests, runtime and qualification remain NotRun.
+
+### C240 · FG-04/07/11 · M01/A12/M13/A17 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD `a79896303e7582dae8211d38c5a969fbb762d657` plus local C226–C240. SourceReviewed. Request independent source, transaction SSA and calendar checks.
+
+- At depth 8, `i=0..7`, evaluate `(i<4 ? 1 : 2) * (i==3 ? 3 : 1)`. Expected visits [1,1,1,3,2,2,2,2]. Compare against a second access for same-phase overlap and directed RAW/WAR/WAW.
+- Check signed Int32 negative intermediates, wrap, guaranteed and possible row bits. Verify the eight-row dynamic proof limit, wider unknown fallback, and final depth rejection. Check constant multiplication separately.
+- Verify forwarding, commit, retirement and stalls separately. FG-06 replay requires target and certificate pins. `git diff --check` covers tracked changes. Review untracked source separately. Build, restore, tests, runtime and qualification remain NotRun.

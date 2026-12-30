@@ -1,5 +1,56 @@
 # Фаза 04 · циклический scheduling и размещение массивов
 
+### C235 · FG-04/06/07/11 · segmented affine Select
+
+A root signed Int32 Select may use a Boolean constant, copy, negation or signed affine relational comparison. The first three visits are explicit. A nonwrapping affine tail changes the relational result at most once; binary search finds the first switch. Both arms must independently pass the existing unsegmented proof over the horizon. Each segment may use a bounded periodic, moving affine or aligned-block layout. The calendar checks opening and final cycles across boundaries to preserve directed hazards. Equality extension and general CFG diamonds remain outside this profile.
+
+For the owned helper `Pick(i) = i<2048 ? (i&3) : ((i&3)|4)`, compare its address with the opposite-lane selection over `i=0..4095`. There is no same-phase overlap. Both directed minimum positive distances are 4, including across the switch. Visibility and retirement need separate evidence. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C235 QA](../../TEST_TODO.md#c235--fg-04060711--m13a17--syntheticnotrun).
+
+
+### C234 · FG-04/06/07/11 · periodic Select
+
+The periodic resolver supports Boolean constants, copies, negation and six signed Int32 comparisons. Both signed Select arms and the condition must have proved periods. It uses their maximum power-of-two period, with three exact prefix visits, the existing work budgets and the 1024-period/1027-horizon bounds. Final cells must fit depth ≤64. Unknown conditions, unsupported phases and general CFG diamonds retain baseline.
+
+For `static int Pick(int i) => (i&1)==0 ? (i&3) : ((i&3)|4);`, `A=Pick(i)` at bank depth 8 visits [0,5,2,7] repeatedly. With `Q=(i+1)&3` over `i=0..7`, there is no same-phase overlap. A→Q has distance 3 and Q→A distance 1. Visibility and retirement remain separate evidence. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C234 QA](../../TEST_TODO.md#c234--fg-04060711--m11m13a17--syntheticnotrun).
+
+
+### C233 · FG-04/06/07/11 · composed periodic expressions
+
+`TryGetPeriodicExpression` composes two proved signed SSA operands through Add/Subtract/Multiply and AND/OR/XOR. Replay preserves wrapping Int32 operations and subtraction order. Arithmetic expands observed bits down through the lowest bit to cover carries, borrows and partial products. The common tail period must fit 1024, or the complete finite horizon must fit 1027. Three prefix visits remain exact. Shared recursion and work limits apply. Only the final cell must fit bank depth ≤64. Unknown or over-budget proofs retain baseline.
+
+For `i=0..7`, let `A=(i&3)<<(i&1)`, `B=(i&1)<<(i&1)`, `R=(A+B)&15` and `Q=(i+1)&3`. R visits [0,4,2,8,0,4,2,8] and has no same-phase overlap with Q. R→Q has distance 3 and Q→R distance 1. `(B-A)&15` repeats [0,0,14,12] and `(A*B)&15` repeats [0,4,0,12]. Explicit masks keep final addresses within the admitted bank. Visibility and retirement remain separate evidence. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C233 QA](../../TEST_TODO.md#c233--fg-04060711--m13a17--syntheticnotrun).
+
+
+### C232 · FG-04/06/07/11 · recursive periodic shifts
+
+The periodic resolver recursively proves shift values and counts, up to four shift levels. Shared limits are 512 walk nodes and 32×(3+1024) samples. Each level keeps the first three visits exact and may mask only the tail. Signed inner values remain Int32. The common period must fit 1024 or the entire finite horizon must fit 1027. The final cell must fit bank depth ≤64. Unknown or over-budget proofs retain baseline ordering.
+
+For `i=0..2047`, `((i >> ((i>>1)&3))&7)` has common period 64. For `i=0..7`, `((i>>(1<<(i&1)))&7)` visits [0,0,1,0,2,1,3,1] and has period 32 over the longer profile. `(((i-4) >>> ((i&1)|30)) << (i&1)) & 7` visits [3,2,3,2,0,0,0,0]. Visibility and retirement remain separate evidence. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C232 QA](../../TEST_TODO.md#c232--fg-04060711--m13a17--syntheticnotrun).
+
+
+### C230/C231 · FG-04/06/07/11 · observed shift bits and arithmetic suffixes
+
+The periodic resolver first collects reachable count residues, then projects the observed result bits back onto the value. Arithmetic right shift needs the sign bit only when selected output bits replicate it. Logical right shift never sign-fills. Three prefix visits are replayed individually. The tail period must fit 1024, or the full finite horizon must fit 1027.
+
+C231 walks literal addition and subtraction, including reverse subtraction, backwards through the suffix. Carry and borrow require the lower bits through the highest observed bit. Replay uses wrapping Int32 arithmetic and checks the final bank bounds. The underlying operand range proof remains required.
+
+For `i=0..2047`, `A=((i>>(i&3))&7)` has count period 4, demand for the low six value bits and common period 64. Its self distance is 1. `A+8` is disjoint from A over this horizon at depth 16. For `i=0..7`, `((A+1)&2)` visits [0,0,0,0,0,2,2,0]. Unknown or out-of-bank profiles retain baseline. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C230/C231 QA](../../TEST_TODO.md#c230--fg-04060711--m13a17--syntheticnotrun).
+
+
+### C228 · FG-04/06/07/11 · periodic dynamic shifts
+
+`RamInductionAddress.PeriodicShift` resolves the value and count separately from ordered SSA. Signed left and arithmetic right shifts and logical right shifts through exact same-phase reinterpret nodes are supported, with optional outer literal AND/OR/XOR. The final cell must fit the bank at depth ≤64. Three prefix visits are explicit. The common power-of-two tail period must be ≤1024, or the full finite horizon must be ≤1027. Unresolved operands and unsupported layouts retain baseline ordering.
+
+For `i=0..7`, `A=(i&3)<<(i&1)` visits [0,2,2,6,0,2,2,6], and `Q=i&3`. The minimum positive distance is 1 for A→Q, 3 for Q→A, and 1 for A→A. Full bank scheduling, visibility and retirement need separate evidence. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C228 QA](../../TEST_TODO.md#c228--fg-04060711--m13a17--syntheticnotrun).
+
+
+### C226 · FG-04/06/07/11 · replicated sign in ring layouts
+
+A terminal arithmetic right shift can replicate the operand sign into selected address bits. The resolver retains these bits separately and folds the sign when it is constant over the affine tail. Otherwise bit 31 remains a dependency in the period or aligned-block proof. The C222/C224 horizon and block limits still apply. Unsupported inputs retain baseline ordering.
+
+For `i=0..7`, `A=(((i-5)>>31)&3)` visits [3,3,3,3,3,0,0,0] and `B=A^3` has no same-phase overlap with A. Both directed minimum positive distances are 1 across the sign transition. Also check a sign-only projection over `i=0..4095` with threshold 2048. Visibility and retirement remain separate evidence. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C226 QA](../../TEST_TODO.md#c226--fg-04060711--m13a17--syntheticnotrun).
+
+
 ### C224 · FG-04/06/07/11 · aligned blocks for long-period rings
 
 For long periods, the resolver admits a proved monotone signed affine tail crossing at most 64 aligned blocks at the lowest selected source bit. `BlockEnd` finds the next boundary for ascending or descending values, including negative values. Three exceptional visits remain separate. `VisitDistance` checks block boundaries and the opening two partner periods and final partner period within each block. This preserves internal conflicts, earliest consumers and latest producers for directed distance.
@@ -144,3 +195,27 @@ The aligned bounded postfix admits at most two distinct signed Int32 old phi val
 ### C192 · FG-03/07 · предел из двух выражений
 
 `TransactionLoopBound.Derive` требует одинаковый ordinal обеих ветвей Add/Sub. `RamControlBinding.ValidatePhysical` проверяет каждую ветвь относительно единственного `BoundInput` и сверяет итоговый максимум с пределом контроллера. Разные входы, переполнение промежуточного узла и неподдержанные физические операции дают отказ. [Сценарии C192](../../TEST_TODO.md#c192--fg-0307--c06--syntheticnotrun).
+
+<a id="c236--fg-04060711--m11m13a17--nested-affine-selection"></a>
+
+### C236 · FG-04/07/11 · M01/M11/M13/A17 · nested affine selection
+
+The standard RAM footprint path accepts up to seven segmented Select nodes. Each predicate permits up to 32 Boolean nodes, including pure Select, Boolean bitwise operations and signed affine comparisons. Equality can hit one visit even when both endpoints are unequal. The calendar partitions at predicate boundaries, checks both independently proved arms and preserves directed order across segments. Existing periodic expression proof handles supported masks around Select. General CFG diamonds and unproved arithmetic retain conservative ordering. FG-06 replay remains blocked on approved target and certificate pins.
+
+For `i=0..7`, `i==4 ? 7 : (i<3 ? 0 : 1)` visits [0,0,0,1,7,1,1,1]. Compare against a constant 7 access to isolate the single hit. Check the reverse predicate, descending induction and boundary crossings independently. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C236 vectors](../../TEST_TODO.md#c236--fg-04060711--m01m11m13a17--syntheticnotrun).
+
+### C238 · FG-07/11 · A12/M13/A17 · composed segmented addresses
+
+The RAM footprint path composes signed Int32 Add, Subtract, Multiply, bitwise operations and masked shifts around independently proved Select arms. The shared proof budget permits 12 operations and 7 segmented Select nodes. Both operands and both arms are resolved in SSA order. Calendar windows intersect on both sides of each dependence. Final cells are checked against the actual bank depth before bit masks or calendar indexing. Unsupported operations and exhausted budgets preserve conservative ordering. FG-06 replay remains blocked on approved target and certificate pins.
+
+For `i=0..7`, let `a=(i & 3) | (i<4 ? 0 : 4)` and `b=(a+1)&7`. At depth 8, `a` visits [0,1,2,3,4,5,6,7] and `b` visits [1,2,3,4,5,6,7,0]. They do not overlap in the same visit. With writes at a and reads at b, the minimum positive RAW distance is 7 and WAR distance is 1. With writes at both addresses, the directed WAW distances are 7 and 1. Check the reverse order, negative intermediates, shifts and invalid final depth independently. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C238 vectors](../../TEST_TODO.md#c238--fg-0711--a12m13a17--syntheticnotrun).
+
+### C239 · FG-04/07/11 · M01/A12/M13/A17 · demanded affine bits
+
+The footprint proof carries observed bits through composed operations and nested Select arms. An affine intermediate can exceed bank depth when the final masked address remains within it. Carry and borrow require a contiguous low-bit demand. Shift counts use five bits and signed right shifts retain the sign dependency. Periodic proof remains bounded and final cells must pass the actual depth check. Unproved shapes retain baseline ordering.
+
+For `i=0..4095`, depth 8, use `n=i<1024 ? 1 : (i<2048 ? 3 : 5)` and `a=(i+n)&7`. The tail within each branch repeats every 8 visits while the unmasked induction spans the full horizon. Check both branch boundaries and compare with `b=(a+1)&7` in both dependence directions. Verify source bit bounds and calendar addresses independently. FG-06 replay still requires approved target and certificate pins. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C239 vectors](../../TEST_TODO.md#c239--fg-040711--m01a12m13a17--syntheticnotrun).
+
+### C240 · FG-04/07/11 · M01/A12/M13/A17 · dynamic product addresses
+
+The existing composed footprint path resolves both operands of a signed Int32 multiply and validates final bank depth. Independent source and transaction bounds must still admit the expression. For `(i<4 ? 1 : 2) * (i==3 ? 3 : 1)` at depth 8 and `i=0..7`, the visits are [1,1,1,3,2,2,2,2]. Compare against a separately proved access to check same-phase overlap and directed dependencies. Unknown operands, exhausted budgets and out-of-depth final addresses retain conservative ordering. FG-06 replay remains blocked on approved target and certificate pins. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C240 vectors](../../TEST_TODO.md#c240--fg-040711--m01a12m13a17--syntheticnotrun).

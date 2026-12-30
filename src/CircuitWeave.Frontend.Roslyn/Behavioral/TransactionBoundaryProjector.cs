@@ -306,6 +306,10 @@ internal static class TransactionBoundaryProjector
                         when BehavioralScalarExpressionLowerer.SupportsUnsignedPowerOfTwoCompoundDivision(division):
                         lowerer!.LowerLocalUnsignedPowerOfTwoCompoundDivision(division);
                         break;
+                    case ICompoundAssignmentOperation division
+                        when BehavioralScalarExpressionLowerer.SupportsSignedPowerOfTwoCompoundDivision(division):
+                        lowerer!.LowerLocalSignedPowerOfTwoCompoundDivision(division);
+                        break;
                     case ICompoundAssignmentOperation { Target: ILocalReferenceOperation accumulator } update
                         when LocalUpdate(update) is { } opcode:
                     {

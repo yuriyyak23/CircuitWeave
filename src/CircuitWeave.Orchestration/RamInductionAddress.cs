@@ -4,7 +4,7 @@ using CircuitWeave.Frontend;
 namespace CircuitWeave.Orchestration;
 
 /// <summary>Reconstructs a bounded signed offset from checked phase-local SSA.</summary>
-internal sealed class RamInductionAddress
+internal sealed partial class RamInductionAddress
 {
     private readonly RamLoopBound loop;
     private readonly int header;
@@ -18,9 +18,10 @@ internal sealed class RamInductionAddress
     private const int PrefixLength = 3;
     private const int MaximumRingPeriod = 1024;
 
-    private readonly record struct RingLayout(int Mask, int Shift, int Flip, int Offset, int Period, int BlockBits = 0)
+    private readonly record struct RingLayout(int Mask, int Shift, int Flip, int Offset, int Period,
+        int BlockBits = 0, int SignBits = 0)
     {
-        internal int Map(int input) => (Move(input & Mask, Shift) ^ Flip) + Offset;
+        internal int Map(int input) => (Move(input & Mask, Shift) ^ Flip ^ (input < 0 ? SignBits : 0)) + Offset;
 
         internal static int Move(int bits, int shift) => shift switch
         {
@@ -31,10 +32,18 @@ internal sealed class RamInductionAddress
     }
 
     private readonly record struct AddressFootprint(ulong Cells, int First, int Second, int Third,
-        int Tail, int Step, bool Known, RingLayout Ring = default)
+        int Tail, int Step, bool Known, RingLayout Ring = default,
+        byte[]? SampledCells = null, int SamplePeriod = 0, SegmentedSelect? Select = null,
+        AddressOperation? Operation = null)
     {
         internal int CellAt(int trip)
         {
+            if (Select is { } choice)
+                return choice.ArmAt(trip).CellAt(trip);
+            if (Operation is { } op)
+                return ApplyAddressOperation(op.Opcode, op.Left.CellAt(trip), op.Right.CellAt(trip));
+            if (SampledCells is { } samples)
+                return trip < samples.Length ? samples[trip] : samples[PrefixLength + ((trip - PrefixLength) & (SamplePeriod - 1))];
             if (trip == 0) return First;
             if (trip == 1) return Second;
             if (trip == 2) return Third;
@@ -50,6 +59,13 @@ internal sealed class RamInductionAddress
         // stays fixed. Use floor division also for negative values and strides.
         internal int BlockEnd(int trip, int horizon)
         {
+            if (Select is { } choice)
+            {
+                int limit = choice.Condition.WindowEnd(trip, horizon);
+                return choice.ArmAt(trip).BlockEnd(trip, limit);
+            }
+            if (Operation is { } op)
+                return op.Left.BlockEnd(trip, op.Right.BlockEnd(trip, horizon));
             if (Ring.BlockBits == 0) return Period == 0 ? trip + 1 : horizon;
             long width = 1L << Ring.BlockBits;
             long position = RawAt(trip) & (width - 1);
@@ -59,7 +75,33 @@ internal sealed class RamInductionAddress
 
         // A nonstationary unmasked progression inside the bank can visit
         // at most 64 distinct cells. A constant tail repeats in one trip.
-        internal int Period => Ring.Period > 0 ? Ring.Period : Step == 0 ? 1 : 0;
+        internal int Period => Select is not null || Operation is not null ? 0 :
+            SamplePeriod != 0 ? SamplePeriod : Ring.Period > 0 ? Ring.Period : Step == 0 ? 1 : 0;
+        internal int PeriodAt(int trip) => Select is { } choice ? choice.ArmAt(trip).PeriodAt(trip) :
+            // Within the intersection of both windows the periods are powers
+            // of two. A moving or blocked operand shortens the window itself.
+            Operation is { } op ? Math.Max(op.Left.PeriodAt(trip), op.Right.PeriodAt(trip)) : Period;
+        internal bool HasBlocks => Select is not null || Operation is not null || Ring.BlockBits != 0;
+    }
+
+    private static int ApplyAddressOperation(string op, int left, int right) => op switch
+    {
+        "BitwiseAnd" => left & right,
+        "BitwiseOr" => left | right,
+        "BitwiseXor" => left ^ right,
+        "Add" => unchecked(left + right),
+        "Subtract" => unchecked(left - right),
+        "Multiply" => unchecked(left * right),
+        "ShiftLeft" => left << (right & 31),
+        "ShiftRight" => left >> (right & 31),
+        _ => throw new InvalidDataException("Unsupported composed address operation.")
+    };
+
+    private sealed record AddressOperation(string Opcode, AddressFootprint Left, AddressFootprint Right);
+
+    private sealed record SegmentedSelect(AffineCondition Condition, AddressFootprint WhenTrue, AddressFootprint WhenFalse)
+    {
+        internal AddressFootprint ArmAt(int trip) => Condition.At(trip) ? WhenTrue : WhenFalse;
     }
     private readonly Dictionary<(int Phase, int Order, int Depth), AddressFootprint> footprints = new();
     private readonly CancellationToken token;
@@ -454,13 +496,9 @@ internal sealed class RamInductionAddress
     {
         var key = (access.Phase, access.Order, depth);
         if (footprints.TryGetValue(key, out var proof)) return proof;
-        if (TryReadConstant(access.Phase, access.IndexValue, access.Order, out long constant) &&
-            constant >= 0 && constant < depth)
-        {
-            int cell = (int)constant;
-            proof = new(0, cell, cell, cell, cell, 0, true);
-        }
-        else if (!TryGetRing(access, depth, out proof) && !TryGetProgression(access, depth, out proof))
+        // Bound total work even when a shared SSA subtree occurs in both arms.
+        var budget = (Selects: 7, Operations: 12);
+        if (!TryGetFootprintTree(access, depth, ref budget, out proof))
             proof = new(ulong.MaxValue, 0, 0, 0, 0, 0, false);
 
         if (proof.Known)
@@ -470,15 +508,127 @@ internal sealed class RamInductionAddress
                 Math.Min(loop.MaximumIterations, PrefixLength + proof.Period);
             for (int visit = 0; visit < samples;)
             {
-                if ((visit & 255) == 0) token.ThrowIfCancellationRequested();
-                cells |= 1UL << proof.CellAt(visit);
-                visit = visit < PrefixLength || proof.Ring.BlockBits == 0
-                    ? visit + 1 : proof.BlockEnd(visit, samples);
+                token.ThrowIfCancellationRequested();
+                int boundary = visit < PrefixLength ? visit + 1 : proof.BlockEnd(visit, samples);
+                int end = visit + Math.Min(boundary - visit, Math.Max(1, proof.PeriodAt(visit)));
+                for (int sample = visit; sample < end; sample++)
+                {
+                    int cell = proof.CellAt(sample);
+                    // Operands may be wider than the bank. Validate the final
+                    // address before any mask shift or latest[] lookup.
+                    if (cell < 0 || cell >= depth)
+                    {
+                        proof = new(ulong.MaxValue, 0, 0, 0, 0, 0, false);
+                        footprints.Add(key, proof);
+                        return proof;
+                    }
+                    cells |= 1UL << cell;
+                }
+                visit = boundary;
             }
             proof = proof with { Cells = cells };
         }
         footprints.Add(key, proof);
         return proof;
+    }
+
+    private bool TryGetUnsegmentedFootprint(RamBankAccess access, int depth, out AddressFootprint proof)
+    {
+        // Preserve the signed literal, including negative offsets and shift counts.
+        // Footprint validates all reachable final addresses at the actual depth.
+        if (TryReadConstant(access.Phase, access.IndexValue, access.Order, out long constant))
+        {
+            int cell = (int)constant;
+            proof = new(0, cell, cell, cell, cell, 0, true);
+            return true;
+        }
+        if (TryGetRing(access, depth, out proof) || TryGetProgression(access, depth, out proof))
+            return true;
+        if (!TryGetPeriodicExpression(access, depth, out var visits, out int period)) return false;
+        proof = new(0, 0, 0, 0, 0, 0, true, SampledCells: visits, SamplePeriod: period);
+        return true;
+    }
+
+    private bool TryGetFootprintTree(RamBankAccess access, int depth, ref (int Selects, int Operations) budget,
+        out AddressFootprint proof, uint observed = uint.MaxValue)
+    {
+        if (TryGetUnsegmentedFootprint(access, depth, out proof)) return true;
+        if (!hasInductionInputs || !predecessors.ContainsKey(access.Phase) || loop.MaximumIterations < 1)
+            return false;
+        // An intermediate induction value need not fit the bank. Only its
+        // demanded low bits must repeat. Keep raw values for exact prefix replay.
+        if (observed != uint.MaxValue &&
+            TryResolveProgression(access.Phase, access.IndexValue, access.Order, 256,
+                out long first, out long second, out long third, out long tail, out long last))
+        {
+            int trips = loop.MaximumIterations;
+            int step = trips <= 4 ? 0 : unchecked((int)((last - tail) / (trips - 4L)));
+            int width = 32 - System.Numerics.BitOperations.LeadingZeroCount(observed);
+            int zeros = System.Numerics.BitOperations.TrailingZeroCount(unchecked((uint)step));
+            long period = 1L << Math.Max(0, width - zeros);
+            if (period <= MaximumRingPeriod || trips <= PrefixLength + MaximumRingPeriod)
+            {
+                proof = new(0, (int)first, (int)second, (int)third, (int)tail, step, true,
+                    SamplePeriod: (int)Math.Min(period, MaximumRingPeriod));
+                return true;
+            }
+        }
+        int phase = access.Phase, before = access.Order;
+        string value = access.IndexValue;
+        for (int remaining = 32; remaining > 0; remaining--)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!definitions.TryGetValue((phase, value), out var definition))
+            {
+                if (!TryFollowTransfer(ref phase, ref value, ref before)) return false;
+                continue;
+            }
+            if (definition.Order >= before || definition.TypeIdentity != "s32" || definition.ScalarOperands.IsDefault)
+                return false;
+            if (definition.Opcode is "Copy" or "UnaryPlus" && definition.ScalarOperands is [var copied])
+            {
+                value = copied;
+                before = definition.Order;
+                continue;
+            }
+            if (definition.Opcode is "Add" or "Subtract" or "Multiply" or "BitwiseAnd" or "BitwiseOr" or "BitwiseXor" or
+                "ShiftLeft" or "ShiftRight" &&
+                definition.ScalarOperands is [var lhs, var rhs])
+            {
+                if (budget.Operations-- <= 0) return false;
+                var left = access with { Phase = phase, Order = definition.Order, IndexValue = lhs };
+                var right = left with { IndexValue = rhs };
+                // Carry and borrow can propagate from any lower bit. Pass a
+                // contiguous demand even for sparse masks. A right shift can
+                // expose high bits, and both shifts use only five count bits.
+                uint demand = observed == 0 ? 0 : uint.MaxValue >> System.Numerics.BitOperations.LeadingZeroCount(observed);
+                uint leftBits = demand, rightBits = demand;
+                if (definition.Opcode == "BitwiseAnd")
+                {
+                    if (TryReadConstant(phase, rhs, definition.Order, out long mask)) leftBits &= unchecked((uint)mask);
+                    if (TryReadConstant(phase, lhs, definition.Order, out long other)) rightBits &= unchecked((uint)other);
+                }
+                if (definition.Opcode is "ShiftLeft" or "ShiftRight")
+                {
+                    rightBits = 31;
+                    if (definition.Opcode == "ShiftRight") leftBits = uint.MaxValue;
+                }
+                if (!TryGetFootprintTree(left, 64, ref budget, out var a, leftBits) ||
+                    !TryGetFootprintTree(right, 64, ref budget, out var b, rightBits)) return false;
+                proof = new(0, 0, 0, 0, 0, 0, true, Operation: new(definition.Opcode, a, b));
+                return true;
+            }
+            if (definition.Opcode != "Select" || budget.Selects-- <= 0 || definition.ScalarOperands is not [var test, var whenTrue, var whenFalse])
+                return false;
+            var input = access with { Phase = phase, Order = definition.Order, IndexValue = test };
+            if (!TryGetAffineCondition(input, out var condition) ||
+                !TryGetFootprintTree(input with { IndexValue = whenTrue }, depth, ref budget, out var trueArm, observed) ||
+                !TryGetFootprintTree(input with { IndexValue = whenFalse }, depth, ref budget, out var falseArm, observed))
+                return false;
+            proof = new(0, 0, 0, 0, 0, 0, true, Select: new(condition, trueArm, falseArm));
+            return true;
+        }
+        return false;
     }
 
     private int? VisitDistance(AddressFootprint from, AddressFootprint to, int trips, bool sameIteration)
@@ -495,15 +645,16 @@ internal sealed class RamInductionAddress
         int nearest = trips;
         int boundary = PrefixLength, skipAt = -1;
         int partnerPeriod = Math.Max(1, period);
-        bool blocked = from.Ring.BlockBits != 0 || to.Ring.BlockBits != 0;
+        bool blocked = from.HasBlocks || to.HasBlocks;
         for (int trip = 0; trip < horizon; trip++)
         {
             if ((trip & 255) == 0 || trip == boundary) token.ThrowIfCancellationRequested();
             if (blocked && trip == boundary)
             {
                 boundary = Math.Min(from.BlockEnd(trip, horizon), to.BlockEnd(trip, horizon));
-                // Between boundaries, one side is constant. The other side
-                // either stays fixed too or repeats with the partner period.
+                // Between boundaries both sides repeat with the larger period.
+                // A fixed cell repeats every trip.
+                partnerPeriod = Math.Max(1, Math.Max(from.PeriodAt(trip), to.PeriodAt(trip)));
                 // Two opening cycles cover all internal distances and the
                 // first consumer. The final cycle preserves the last producer.
                 skipAt = boundary - trip > 3 * partnerPeriod ? trip + 2 * partnerPeriod : -1;
@@ -538,7 +689,7 @@ internal sealed class RamInductionAddress
         // Walk from the consumer backwards. The already resolved suffix is
         // (Move(value & mask, shift) ^ flip) + offset. OR fixes selected input bits,
         // while XOR toggles only the bits still visible through that suffix.
-        int mask = -1, shift = 0, flip = 0, offset = 0;
+        int mask = -1, shift = 0, flip = 0, offset = 0, signBits = 0;
         bool hasMask = false;
         int remaining = 32;
         while (remaining-- > 0)
@@ -570,14 +721,17 @@ internal sealed class RamInductionAddress
                 }
                 else if (amount != 0 && mask != 0)
                 {
-                    // Selected outputs must refer to actual operand bits.
-                    // A suffix reaching into replicated sign bits is ambiguous.
-                    if (unchecked((uint)mask) > (uint.MaxValue >> amount)) return false;
+                    int directBits = (int)(uint.MaxValue >> amount);
+                    signBits = RingLayout.Move(mask & ~directBits, shift);
                     mask <<= amount;
                     shift -= amount;
                 }
                 beforeAddress = definition.Order;
                 addressValue = input;
+                // Replicated sign bits refer to the sign of this operand.
+                // Resolve it directly as affine SSA, without walking through
+                // more bitwise operations that could change that sign.
+                if (signBits != 0) break;
                 continue;
             }
             bool lane = definition.Opcode == "Add" && mask == -1 && flip == 0 && !hasMask;
@@ -605,7 +759,7 @@ internal sealed class RamInductionAddress
             addressValue = aConstant ? b : a;
             beforeAddress = definition.Order;
         }
-        int possibleBits = RingLayout.Move(mask, shift) | flip;
+        int possibleBits = RingLayout.Move(mask, shift) | flip | signBits;
         if (!hasMask || possibleBits < 0 || possibleBits >= depth - offset) return false;
         long initial = loop.Induction?.Start ?? 0, stride = loop.Induction?.Stride ?? 1;
         Int128 last = (Int128)initial + (Int128)Math.Max(0, loop.MaximumIterations - 1) * stride;
@@ -618,18 +772,25 @@ internal sealed class RamInductionAddress
 
         // Apply the original mapping to the exceptional visits before
         // using the affine endpoints to fold bits that are fixed only in the tail.
-        var prefix = new RingLayout(mask, shift, flip, offset, 1);
+        var prefix = new RingLayout(mask, shift, flip, offset, 1, SignBits: signBits);
         uint differing = unchecked((uint)(tail ^ end));
         uint varyingBits = differing == 0 ? 0u :
             uint.MaxValue >> System.Numerics.BitOperations.LeadingZeroCount(differing);
         int tailMask = mask & unchecked((int)varyingBits);
         int tailFlip = flip ^ RingLayout.Move((int)tail & mask & ~tailMask, shift);
+        if ((tail < 0) == (end < 0))
+        {
+            if (tail < 0) tailFlip ^= signBits;
+            signBits = 0;
+        }
 
         // A masked affine sequence repeats when step * period is zero
         // modulo the power of two covering the highest varying source bit.
         // Keep every lower bit for carries into sparse projections.
         int step = trips > 4 ? unchecked((int)((end - tail) / (trips - 4L))) : 0;
-        int width = 32 - System.Numerics.BitOperations.LeadingZeroCount(unchecked((uint)tailMask));
+        uint inputBits = unchecked((uint)tailMask);
+        if (signBits != 0) inputBits |= 1u << 31;
+        int width = 32 - System.Numerics.BitOperations.LeadingZeroCount(inputBits);
         int zeroBits = System.Numerics.BitOperations.TrailingZeroCount(unchecked((uint)step));
         long exactPeriod = 1L << Math.Max(0, width - zeroBits);
         int blockBits = 0;
@@ -638,12 +799,12 @@ internal sealed class RamInductionAddress
         {
             // A high-bit projection may have an enormous theoretical period
             // but cross only a few aligned blocks before the loop exits.
-            blockBits = System.Numerics.BitOperations.TrailingZeroCount(unchecked((uint)tailMask));
+            blockBits = System.Numerics.BitOperations.TrailingZeroCount(inputBits);
             long blocks = 1 + Math.Abs((end >> blockBits) - (tail >> blockBits));
             if (blockBits == 0 || blocks > 64) return false;
             period = 0;
         }
-        var layout = new RingLayout(tailMask, shift, tailFlip, offset, period, blockBits);
+        var layout = new RingLayout(tailMask, shift, tailFlip, offset, period, blockBits, signBits);
         ring = new(0, prefix.Map((int)first), prefix.Map((int)second), prefix.Map((int)third),
             (int)tail, step, true, layout);
         return true;

@@ -42,3 +42,7 @@
 ## Граница реализации
 
 Для effectful Step нужен профиль перехода памяти и состояния, подтверждённые ресурсы включая step.next-pc и проверяемый календарь. AdmittedStepHwirMaterializer возвращает отказ. Для банков v0.2 владелец HWIR должен определить init, read-enable, порядок коллизий, NoChange и домен digest до включения строгого валидатора.
+
+### C236 · FG-07 · A12 · conditional address distances
+
+The RAM footprint calendar can derive directed distances across nested affine selections and equality boundaries. Modulo scheduling consumes these distances through the existing writeback dependency path. Unproved shapes retain baseline ordering. Certificate replay remains blocked pending FG-06 target and certificate pins. Status `SourceReviewed`, QA `Synthetic/NotRun`. [Calendar profile](04-loop-banking.md#c236--fg-040711--m01m11m13a17--nested-affine-selection) and [C236 vectors](../../TEST_TODO.md#c236--fg-04060711--m01m11m13a17--syntheticnotrun).

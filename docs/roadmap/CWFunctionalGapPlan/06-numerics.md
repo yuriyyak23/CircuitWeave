@@ -20,3 +20,7 @@
 - **RepairPlan/QualificationTrustPlan:** Standard/ExtendedLocal остаётся самостоятельным маршрутом. StrictIndependent требует применимых G1–G5, независимо полученных expected pins, корреляции исходной попытки, подписанных receipts и scoped verdict. Protected/remote требует authority/runtime evidence. Physical FPU/DSP/PPA — pinned tools, constraints, reports и independent receipts. COST — paired workload/cohort. Runtime, qualification и physical checks без факта исполнения имеют NotRun.
 - **Блокер/ближайший результат:** Core semantic profile и exact oracle; Core scheduler calendar; Studio reader; Host same-attempt pins; target-specific FU latency owner. Ближайший результат — fixed-point operation profile с typed BIR, exact semantic oracle и одним timing-aware multi-cycle FU schedule.
 - **Проверки:** сценарий приёмки добавить в `docs/TEST_TODO.md` со статусом NotRun. В этом плановом проходе сборки и runtime не выполнялись.
+
+### C237 · FG-10/02 · T11 · signed constant powers of two
+
+Signed Int32/Int64 division and remainder by positive constant powers of two use sign bias to preserve truncation toward zero. Initialized by-value local updates and owned helper paths retain identity conversions. Checked and unchecked contexts agree for these divisors. General division and MinValue/-1 remain outside this extension. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C237 vectors](../../TEST_TODO.md#c237--fg-020410--t11m01--syntheticnotrun).

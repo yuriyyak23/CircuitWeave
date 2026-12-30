@@ -521,6 +521,7 @@ internal static class OwnedScalarExpressions
         IArrayElementReferenceOperation or IAssignmentOperation or IIncrementOrDecrementOperation ||
         op is IBinaryOperation { OperatorKind: BinaryOperatorKind.Divide or BinaryOperatorKind.Remainder } division &&
             !RoslynScalarOperationFacts.TryUnsignedPowerOfTwoDivisor(division, out _) &&
+            !RoslynScalarOperationFacts.TrySignedPowerOfTwoDivisor(division, out _) &&
             !RoslynScalarOperationFacts.IsSafeConstantDivisionOrRemainder(division) &&
             !RoslynScalarOperationFacts.IsSafeCheckedConstantDivisionOrRemainder(division));
 
@@ -599,6 +600,7 @@ internal static class OwnedScalarExpressions
         ICompoundAssignmentOperation { Target: ILocalReferenceOperation target,
             OperatorMethod: null, IsLifted: false } update
             when BehavioralScalarExpressionLowerer.SupportsUnsignedPowerOfTwoCompoundDivision(update) ||
+                 BehavioralScalarExpressionLowerer.SupportsSignedPowerOfTwoCompoundDivision(update) ||
                  BehavioralScalarExpressionLowerer.SupportsCompoundShift(update) ||
                  BehavioralScalarExpressionLowerer.SupportsSafeConstantCompoundDivisionOrRemainder(update) ||
                  BehavioralScalarExpressionLowerer.SupportsSafeCheckedConstantCompoundDivisionOrRemainder(update) ||

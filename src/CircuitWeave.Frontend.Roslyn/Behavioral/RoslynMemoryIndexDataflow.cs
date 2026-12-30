@@ -132,10 +132,10 @@ public sealed partial class BoundedRoslynHardwareFrontend
         IBinaryOperation checkedIdentity
             when RoslynScalarOperationFacts.TryGetSafeCheckedArithmeticIdentity(checkedIdentity, out _) =>
             PureIndexValue(checkedIdentity.LeftOperand, pureCall),
-        IBinaryOperation unsignedPowerOfTwoDivision
-            when RoslynScalarOperationFacts.TryUnsignedPowerOfTwoDivisor(unsignedPowerOfTwoDivision, out _) =>
-            PureIndexValue(unsignedPowerOfTwoDivision.LeftOperand, pureCall) &&
-            PureIndexValue(unsignedPowerOfTwoDivision.RightOperand, pureCall),
+        IBinaryOperation nonnegativeDivision
+            when RoslynScalarOperationFacts.TryNonnegativePowerOfTwoDivisor(nonnegativeDivision, out _) =>
+            PureIndexValue(nonnegativeDivision.LeftOperand, pureCall) &&
+            PureIndexValue(nonnegativeDivision.RightOperand, pureCall),
         IBinaryOperation checkedDivision
             when RoslynScalarOperationFacts.IsSafeCheckedConstantDivisionOrRemainder(checkedDivision) =>
             PureIndexValue(checkedDivision.LeftOperand, pureCall),
@@ -151,8 +151,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
         IInvocationOperation call when pureCall?.Invoke(call) == true =>
             call.Arguments.All(argument => PureIndexValue(argument.Value, pureCall)),
         IConditionalOperation { IsRef: false, WhenTrue: { } yes, WhenFalse: { } no } choice
-            when pureCall is not null &&
-                 Behavioral.BehavioralScalarExpressionLowerer.ConditionalArmsMatch(choice) &&
+            when Behavioral.BehavioralScalarExpressionLowerer.ConditionalArmsMatch(choice) &&
                  Behavioral.OwnedScalarExpressions.Total(choice.Condition) =>
             PureIndexValue(yes, pureCall) && PureIndexValue(no, pureCall),
         _ => false
@@ -175,6 +174,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
         bool IsOwnedHelper(IInvocationOperation call) => HelperBody(call) is not null;
 
         Dictionary<IOperation, uint> uses = new Dictionary<IOperation, uint>(ReferenceEqualityComparer.Instance);
+        HashSet<IOperation> helperIndexRoots = new(ReferenceEqualityComparer.Instance);
         upperBounds = new Dictionary<IOperation, int>(ReferenceEqualityComparer.Instance);
         Dictionary<BasicBlock, List<(ILocalSymbol? Local, IOperation? Value, bool Read, bool Update)>> transfers = new();
         Dictionary<CaptureId, List<(BasicBlock Block, ControlFlowRegion Region, IOperation Value, int SpanStart)>> captureDefinitions = new();
@@ -352,7 +352,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                                 (pair.Key != block || pair.Value.Any(start => start <= index.Syntax.SpanStart)))
                             ? capturedValue : index;
                         if (indexedValue?.Type?.SpecialType == SpecialType.System_Int32 &&
-                            (PureIndexValue(indexedValue) || indexedValue.DescendantsAndSelf().All(op => op is ILocalReferenceOperation or
+                            (PureIndexValue(indexedValue, IsOwnedHelper) || indexedValue.DescendantsAndSelf().All(op => op is ILocalReferenceOperation or
                                 IParameterReferenceOperation or ILiteralOperation or IParenthesizedOperation or
                                 IBinaryOperation { OperatorMethod: null, IsChecked: false, IsLifted: false } ||
                                 op is IConversionOperation { OperatorMethod: null } conversion &&
@@ -360,7 +360,11 @@ public sealed partial class BoundedRoslynHardwareFrontend
                                     ((!conversion.IsChecked && conversion.Conversion.IsIdentity) ||
                                      Behavioral.BehavioralScalarOperationRules.TryGetBuiltInConversion(
                                          conversion, out _, out _, out _)))))
+                        {
                             actions.Add((null, indexedValue, true, false));
+                            if (indexedValue.DescendantsAndSelf().OfType<IInvocationOperation>().Any(IsOwnedHelper))
+                                helperIndexRoots.Add(indexedValue);
+                        }
                         break;
                     default:
                         foreach (IOperation child in operation.ChildOperations) Scan(child, depth + 1);
@@ -404,6 +408,11 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 ILocalReferenceOperation { Local.RefKind: RefKind.None } local =>
                     facts.GetValueOrDefault(local.Local, uint.MaxValue),
                 IParenthesizedOperation group => Mask(group.Operand),
+                // The selected value may come from either arm. Retain the union of
+                // possible bits so masks and other enclosing index operations can
+                // still prove the final address range.
+                IConditionalOperation { IsRef: false, WhenTrue: { } yes, WhenFalse: { } no } =>
+                    Mask(yes) | Mask(no),
                 IConversionOperation { OperatorMethod: null } conversion
                     when conversion.Conversion.Exists && TryIntegralShape(conversion.Type, out _, out _) &&
                          TryIntegralShape(conversion.Operand.Type, out _, out _) &&
@@ -432,15 +441,14 @@ public sealed partial class BoundedRoslynHardwareFrontend
                          TryIntegralShape(checkedIdentity.Type, out _, out _) =>
                     NormalizeIntegralMask(checkedIdentityZero
                         ? 0u : Mask(checkedIdentity.LeftOperand), checkedIdentity.Type),
-                IBinaryOperation unsignedPowerOfTwoDivision
-                    when RoslynScalarOperationFacts.TryUnsignedPowerOfTwoDivisor(unsignedPowerOfTwoDivision,
-                             out int unsignedDivisorShift) &&
-                         TryIntegralShape(unsignedPowerOfTwoDivision.Type, out _, out bool unsignedResultSigned) &&
-                         !unsignedResultSigned =>
-                    NormalizeIntegralMask(unsignedPowerOfTwoDivision.OperatorKind == BinaryOperatorKind.Divide
-                        ? Mask(unsignedPowerOfTwoDivision.LeftOperand) >> unsignedDivisorShift
-                        : Mask(unsignedPowerOfTwoDivision.LeftOperand) & ((1u << unsignedDivisorShift) - 1),
-                        unsignedPowerOfTwoDivision.Type),
+                IBinaryOperation nonnegativeDivision
+                    when RoslynScalarOperationFacts.TryNonnegativePowerOfTwoDivisor(nonnegativeDivision,
+                             out int divisorExponent) &&
+                         TryIntegralShape(nonnegativeDivision.Type, out _, out _) =>
+                    NormalizeIntegralMask(nonnegativeDivision.OperatorKind == BinaryOperatorKind.Divide
+                        ? Mask(nonnegativeDivision.LeftOperand) >> divisorExponent
+                        : Mask(nonnegativeDivision.LeftOperand) & ((1u << divisorExponent) - 1),
+                        nonnegativeDivision.Type),
                 IBinaryOperation checkedDivision
                     when RoslynScalarOperationFacts.IsSafeCheckedConstantDivisionOrRemainder(checkedDivision) &&
                          TryIntegralShape(checkedDivision.Type, out _, out _) =>
@@ -1065,8 +1073,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     Bound(conversion.Operand) is int converted)
                     return converted; // Every supported integral destination represents 0..16.
 
-                if (value is IBinaryOperation division && division.Type?.SpecialType == SpecialType.System_UInt32 &&
-                    RoslynScalarOperationFacts.TryUnsignedPowerOfTwoDivisor(division, out int divisorShift) &&
+                if (value is IBinaryOperation division && division.Type?.SpecialType is SpecialType.System_UInt32 or SpecialType.System_Int32 &&
+                    RoslynScalarOperationFacts.TryNonnegativePowerOfTwoDivisor(division, out int divisorShift) &&
                     PowerOfTwoUpperBound(division.OperatorKind, divisorShift,
                         Bound(division.LeftOperand)) is int divisionBound)
                     return divisionBound;
@@ -1219,12 +1227,37 @@ public sealed partial class BoundedRoslynHardwareFrontend
             {
                 uint value = Mask(left), count = Mask(right);
                 int? exact = TryConstantMask(right, out uint rawCount) ? (int)(rawCount & 31) : null;
+                uint CountMust(IOperation operand, int depth)
+                {
+                    if (--remaining < 0) throw new InvalidOperationException("Memory index dataflow budget exhausted.");
+                    if (TryConstantMask(operand, out uint constant)) return constant;
+                    if (depth >= 8) return 0;
+                    if (operand is IParenthesizedOperation group) return CountMust(group.Operand, depth + 1);
+                    if (operand is not IBinaryOperation
+                        { OperatorMethod: null, IsLifted: false, Type.SpecialType: SpecialType.System_Int32 } binary ||
+                        binary.OperatorKind is not (BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr))
+                        return 0;
+                    IOperation variable = binary.LeftOperand;
+                    if (!TryConstantMask(binary.RightOperand, out uint literal))
+                    {
+                        if (!TryConstantMask(binary.LeftOperand, out literal)) return 0;
+                        variable = binary.RightOperand;
+                    }
+                    uint required = CountMust(variable, depth + 1);
+                    return binary.OperatorKind switch
+                    {
+                        BinaryOperatorKind.And => required & literal,
+                        BinaryOperatorKind.Or => required | literal,
+                        _ => (required & ~literal) | (~Mask(variable) & literal)
+                    };
+                }
+                uint countMust = exact.HasValue ? 0 : CountMust(right, 0) & 31;
                 uint result = 0;
                 // CLR masks Int32 shift counts to five bits. Enumerate every
-                // possible low-bit combination, including zero for unknown bits.
+                // low-bit combination consistent with both bit bounds.
                 for (int amount = 0; amount < 32; amount++)
                 {
-                    if (exact is { } known ? amount != known : ((uint)amount & ~count) != 0)
+                    if (exact is { } known ? amount != known : ((uint)amount & ~count) != 0 || ((uint)amount & countMust) != countMust)
                         continue;
                     result |= kind switch
                     {
@@ -1237,11 +1270,34 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 }
                 return result;
             }
+            // Guaranteed one-bits complement Mask's possible one-bits. Restrict
+            // nonconstant transfers to full-width values so sign extension cannot
+            // turn a possible sign bit into a guaranteed one.
+            uint MustMask(IOperation value, int depth = 0)
+            {
+                if (--remaining < 0) throw new InvalidOperationException("Memory index dataflow budget exhausted.");
+                if (TryConstantMask(value, out uint constant)) return constant;
+                if (depth >= 16 || value.Type?.SpecialType is not (SpecialType.System_Int32 or SpecialType.System_UInt32)) return 0;
+                if (value is IParenthesizedOperation group) return MustMask(group.Operand, depth + 1);
+                if (value is IConditionalOperation { IsRef: false, WhenTrue: { } yes, WhenFalse: { } no })
+                    return MustMask(yes, depth + 1) & MustMask(no, depth + 1);
+                if (value is not IBinaryOperation { OperatorMethod: null, IsLifted: false, IsChecked: false } binary ||
+                    binary.OperatorKind is not (BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr) ||
+                    !SymbolEqualityComparer.Default.Equals(binary.LeftOperand.Type, binary.Type) ||
+                    !SymbolEqualityComparer.Default.Equals(binary.RightOperand.Type, binary.Type)) return 0;
+                uint left = MustMask(binary.LeftOperand, depth + 1), right = MustMask(binary.RightOperand, depth + 1);
+                return binary.OperatorKind switch
+                {
+                    BinaryOperatorKind.And => left & right,
+                    BinaryOperatorKind.Or => left | right,
+                    BinaryOperatorKind.ExclusiveOr => (left & ~Mask(binary.RightOperand)) | (right & ~Mask(binary.LeftOperand)),
+                    _ => 0
+                };
+            }
             uint ProductMask(IOperation left, IOperation right, int width = 32)
             {
                 uint leftMay = Mask(left), rightMay = Mask(right);
-                uint leftMust = TryConstantMask(left, out uint leftConstant) ? leftConstant : 0;
-                uint rightMust = TryConstantMask(right, out uint rightConstant) ? rightConstant : 0;
+                uint leftMust = MustMask(left), rightMust = MustMask(right);
                 if (width < 32)
                 {
                     uint widthMask = (1u << width) - 1;
@@ -1315,8 +1371,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
             uint ArithmeticMask(IOperation left, IOperation right, bool subtract, int width = 32)
             {
                 uint leftMay = Mask(left), rightMay = Mask(right);
-                uint leftMust = TryConstantMask(left, out uint leftConstant) ? leftConstant : 0;
-                uint rightMust = TryConstantMask(right, out uint rightConstant) ? rightConstant : 0;
+                uint leftMust = MustMask(left), rightMust = MustMask(right);
                 // Track both possible carry values. Unknown bits may be zero or one.
                 // Discard the final carry, matching unchecked Int32 arithmetic.
                 int carries = 1;
@@ -1348,7 +1403,16 @@ public sealed partial class BoundedRoslynHardwareFrontend
             {
                 if (read)
                 {
-                    uses[value!] = Mask(value);
+                    uint useMask = Mask(value);
+                    if (value is not null && helperIndexRoots.Contains(value) && value.Type?.SpecialType == SpecialType.System_Int32 &&
+                        PureIndexValue(value, IsOwnedHelper) && UpperBound(value) is int indexUpper &&
+                        indexUpper is >= 0 and <= 16 && LowerBound(value) is int indexLower && indexLower >= 0 && indexLower <= indexUpper)
+                    {
+                        // Numeric bounds describe an interval. Include every lower bit
+                        // that can occur anywhere in that interval.
+                        useMask &= System.Numerics.BitOperations.RoundUpToPowerOf2((uint)indexUpper + 1) - 1;
+                    }
+                    uses[value!] = useMask;
                     if (needsNumericCopyBounds)
                     {
                         if (UpperBound(value) is { } upper) upperBounds[value!] = upper;

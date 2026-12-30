@@ -127,6 +127,12 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 users.Add(id);
                 Schedule(id);
             }
+            else if (instruction.Opcode is BehavioralOpcode.Add or BehavioralOpcode.Subtract && operands.Count == 2)
+                Equation(id, instruction.Opcode, [.. operands]);
+            else if (instruction.Opcode == BehavioralOpcode.Multiply && operands.Count == 2)
+                // Keep the row operand fixed through phi convergence.
+                Equation(id, instruction.Opcode, constants.ContainsKey(operands[0])
+                    ? [operands[1], operands[0]] : [.. operands]);
             else if (instruction.Opcode is BehavioralOpcode.BitwiseAnd or BehavioralOpcode.BitwiseOr or
                      BehavioralOpcode.BitwiseXor && operands.Count == 2)
                 Equation(id, instruction.Opcode, [.. operands]);
@@ -140,6 +146,11 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             else if (instruction.Opcode == BehavioralOpcode.ShiftRight && operands.Count == 2 &&
                      constants.TryGetValue(operands[1], out ulong count))
                 Equation(id, instruction.Opcode, [operands[0]], (int)(count & 31));
+            else if (instruction.Opcode is BehavioralOpcode.ShiftLeft or BehavioralOpcode.ShiftRight && operands.Count == 2 &&
+                     types.TryGetValue(operands[0], out var valueType) && valueType.Width == 32 &&
+                     valueType.IsSigned == instruction.Type.IsSigned &&
+                     types.TryGetValue(operands[1], out var countType) && countType.Width == 32 && countType.IsSigned)
+                Equation(id, instruction.Opcode, [.. operands]);
             else if (instruction.Opcode == BehavioralOpcode.Select)
                 Equation(id, null, [operands[1], operands[2]]);
             else masks.Add(id, (0, uint.MaxValue));
@@ -171,6 +182,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                     uint unknown = inputUnknown | carryUnknown;
                     bounded = (lower & ~unknown, upper | unknown);
                 }
+                else bounded = AddBits(sourceBits, (add.Lane, add.Lane), false);
                 if (masks.TryGetValue(id, out var previous) && previous == bounded) continue;
                 masks[id] = bounded;
                 if (dependents.TryGetValue(id, out List<string>? addUsers))
@@ -180,6 +192,30 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             var (op, inputs, shift) = equations[id];
             budget -= inputs.Length;
             if (budget < 0) throw new InvalidDataException("Address SSA exceeded its analysis budget.");
+            if (inputs.Length == 2 && op is BehavioralOpcode.ShiftLeft or BehavioralOpcode.ShiftRight)
+            {
+                if (!masks.TryGetValue(inputs[0], out var shifted) || !masks.TryGetValue(inputs[1], out var countBits)) continue;
+                bool signed = types[id].IsSigned;
+                bool left = op == BehavioralOpcode.ShiftLeft;
+                uint required = countBits.Must & 31, allowed = countBits.May & 31;
+                uint must = uint.MaxValue, may = 0;
+                for (int amount = 0; amount < 32; amount++)
+                {
+                    budget--;
+                    if (budget < 0) throw new InvalidDataException("Address SSA exceeded its analysis budget.");
+                    uint residue = (uint)amount;
+                    if ((residue & required) != required || (residue & ~allowed) != 0) continue;
+                    var (resultMust, resultMay) = ShiftBits(shifted, amount, left, signed);
+                    must &= resultMust;
+                    may |= resultMay;
+                }
+                var shiftedValue = (Must: must, May: may);
+                if (masks.TryGetValue(id, out var previousShift) && shiftedValue == previousShift) continue;
+                masks[id] = shiftedValue;
+                if (dependents.TryGetValue(id, out List<string>? shiftUsers))
+                    foreach (string user in shiftUsers) Schedule(user);
+                continue;
+            }
             // A join unions possible bits and intersects guaranteed bits. For a
             // computation wait for every operand before using any guaranteed bit.
             (uint Must, uint May)? result = null;
@@ -198,24 +234,69 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                     BehavioralOpcode.BitwiseXor => (
                         (prior.Must & ~bits.May) | (bits.Must & ~prior.May),
                         (prior.May & ~bits.Must) | (bits.May & ~prior.Must)),
+                    BehavioralOpcode.Add => AddBits(prior, bits, false),
+                    BehavioralOpcode.Subtract => AddBits(prior, bits, true),
+                    BehavioralOpcode.Multiply => MultiplyBits(prior, bits),
                     _ => (prior.Must & bits.Must, prior.May | bits.May)
                 };
             }
             if (result is not { } value) continue;
-            if (op == BehavioralOpcode.ShiftLeft)
-                value = (value.Must << shift, value.May << shift);
-            else if (op == BehavioralOpcode.ShiftRight && types[id].IsSigned)
-            {
-                // Replicate the sign bit separately in each approximation:
-                // a possible sign contributes May bits, a guaranteed sign contributes Must bits.
-                value = (unchecked((uint)((int)value.Must >> shift)), unchecked((uint)((int)value.May >> shift)));
-            }
-            else if (shift != 0)
-                value = (value.Must >> shift, value.May >> shift);
+            if (op is BehavioralOpcode.ShiftLeft or BehavioralOpcode.ShiftRight)
+                value = ShiftBits(value, shift, op == BehavioralOpcode.ShiftLeft, types[id].IsSigned);
             if (masks.TryGetValue(id, out var old) && value == old) continue;
             masks[id] = value;
             if (dependents.TryGetValue(id, out List<string>? users))
                 foreach (string user in users) Schedule(user);
+        }
+        (uint Must, uint May) AddBits((uint Must, uint May) left, (uint Must, uint May) right, bool subtract)
+        {
+            budget -= 32;
+            if (budget < 0) throw new InvalidDataException("Address SSA exceeded its analysis budget.");
+            int carries = 1;
+            uint must = 0, may = 0;
+            for (int bit = 0; bit < 32; bit++)
+            {
+                uint flag = 1u << bit;
+                int next = 0, values = 0;
+                for (int x = 0; x <= 1; x++)
+                for (int y = 0; y <= 1; y++)
+                for (int carry = 0; carry <= 1; carry++)
+                {
+                    if ((carries & (1 << carry)) == 0 ||
+                        x == 0 && (left.Must & flag) != 0 || x == 1 && (left.May & flag) == 0 ||
+                        y == 0 && (right.Must & flag) != 0 || y == 1 && (right.May & flag) == 0) continue;
+                    int value = subtract ? x - y - carry : x + y + carry;
+                    values |= 1 << (value & 1);
+                    next |= 1 << (subtract ? (value < 0 ? 1 : 0) : value >> 1);
+                }
+                if ((values & 2) != 0) may |= flag;
+                if (values == 2) must |= flag;
+                carries = next;
+            }
+            return (must, may);
+        }
+        (uint Must, uint May) MultiplyBits((uint Must, uint May) left, (uint Must, uint May) right)
+        {
+            // Bound dynamic partial products. As May grows, crossing the
+            // limit can only widen the result to unknown.
+            if (right.Must != right.May && System.Numerics.BitOperations.PopCount(right.May) > 8)
+                return (0, uint.MaxValue);
+            (uint Must, uint May) product = (0, 0);
+            for (int shift = 0; shift < 32; shift++)
+            {
+                uint bit = 1u << shift;
+                if ((right.May & bit) == 0) continue;
+                uint required = (right.Must & bit) == 0 ? 0u : left.Must << shift;
+                product = AddBits(product, (required, left.May << shift), false);
+            }
+            return product;
+        }
+        static (uint Must, uint May) ShiftBits((uint Must, uint May) bits, int amount, bool left, bool signed)
+        {
+            if (left) return (bits.Must << amount, bits.May << amount);
+            // Arithmetic shifts replicate possible and guaranteed sign bits independently.
+            if (signed) return (unchecked((uint)((int)bits.Must >> amount)), unchecked((uint)((int)bits.May >> amount)));
+            return (bits.Must >> amount, bits.May >> amount);
         }
         if (dependents.Keys.Any(input => !masks.ContainsKey(input)))
             throw new InvalidDataException("Unresolved transaction address SSA input.");

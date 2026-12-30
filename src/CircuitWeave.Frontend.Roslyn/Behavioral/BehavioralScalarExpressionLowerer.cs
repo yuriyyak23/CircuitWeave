@@ -189,6 +189,10 @@ internal sealed class BehavioralScalarExpressionLowerer(
                 RoslynScalarOperationFacts.TryUnsignedPowerOfTwoDivisor(division, out int exponent):
                 return EmitUnsignedPowerOfTwo(division.OperatorKind, exponent, type,
                     Lower(division.LeftOperand), division.RightOperand, division);
+            case IBinaryOperation division when
+                RoslynScalarOperationFacts.TrySignedPowerOfTwoDivisor(division, out int signedExponent):
+                return EmitSignedPowerOfTwo(division.OperatorKind, signedExponent, type,
+                    Lower(division.LeftOperand), division.RightOperand, division);
             case IBinaryOperation constantDivision when
                 RoslynScalarOperationFacts.IsSafeConstantDivisionOrRemainder(constantDivision):
                 if (constantDivision.OperatorKind == BinaryOperatorKind.Divide)
@@ -485,6 +489,46 @@ internal sealed class BehavioralScalarExpressionLowerer(
     internal static bool SupportsUnsignedPowerOfTwoCompoundDivision(ICompoundAssignmentOperation compound) =>
         RoslynScalarOperationFacts.TryUnsignedPowerOfTwoDivisor(compound, out _) &&
         compound.Target is ILocalReferenceOperation { Local.RefKind: RefKind.None, Local.IsConst: false };
+
+    internal static bool SupportsSignedPowerOfTwoCompoundDivision(ICompoundAssignmentOperation compound) =>
+        RoslynScalarOperationFacts.TrySignedPowerOfTwoDivisor(compound, out _) &&
+        compound.Target is ILocalReferenceOperation { Local.RefKind: RefKind.None, Local.IsConst: false };
+
+    internal void LowerLocalSignedPowerOfTwoCompoundDivision(ICompoundAssignmentOperation compound)
+    {
+        if (!SupportsSignedPowerOfTwoCompoundDivision(compound) ||
+            compound.Target is not ILocalReferenceOperation { Local: { } local } ||
+            !locals.TryGetValue(local, out string? previous) ||
+            !RoslynScalarOperationFacts.TrySignedPowerOfTwoDivisor(compound, out int exponent))
+            throw new BehavioralExpressionRefusalException(
+                "Signed power-of-two compound division requires an initialized by-value local and exact divisor.");
+        BehavioralScalarType type = RoslynBehavioralScalarBuilder.ScalarType(compound.Type)!;
+        locals[local] = EmitSignedPowerOfTwo(compound.OperatorKind, exponent, type, previous, compound.Value, compound);
+    }
+
+    private string EmitSignedPowerOfTwo(BinaryOperatorKind kind, int exponent, BehavioralScalarType type,
+        string dividend, IOperation divisor, IOperation source)
+    {
+        IOperation operand = source is IBinaryOperation binary ? binary.LeftOperand :
+            ((ICompoundAssignmentOperation)source).Target;
+        if (type.Width == 32 && RoslynScalarOperationFacts.HasNonnegativeInt32Mask(operand))
+            return EmitUnsignedPowerOfTwo(kind, exponent, type, dividend, divisor, source);
+        BehavioralScalarType countType = new("int", 32, true, false);
+        string Constant(BigInteger value, BehavioralScalarType t) =>
+            emit(BehavioralOpcode.Constant, [], t, divisor, value, null, null);
+        string Binary(BehavioralOpcode op, string left, string right) =>
+            emit(op, [left, right], type, source, null, null, null);
+
+        // Arithmetic shift supplies an all-ones sign mask for negative dividends.
+        // Adding at most divisor-1 before shifting implements truncation toward zero.
+        string sign = Binary(BehavioralOpcode.ShiftRight, dividend, Constant(type.Width - 1, countType));
+        string bias = Binary(BehavioralOpcode.BitwiseAnd, sign, Constant((BigInteger.One << exponent) - 1, type));
+        string adjusted = Binary(BehavioralOpcode.Add, dividend, bias);
+        string quotient = Binary(BehavioralOpcode.ShiftRight, adjusted, Constant(exponent, countType));
+        if (kind == BinaryOperatorKind.Divide) return quotient;
+        string product = Binary(BehavioralOpcode.ShiftLeft, quotient, Constant(exponent, countType));
+        return Binary(BehavioralOpcode.Subtract, dividend, product);
+    }
 
     internal void LowerLocalUnsignedPowerOfTwoCompoundDivision(ICompoundAssignmentOperation compound)
     {
@@ -1250,6 +1294,10 @@ internal sealed class BehavioralScalarExpressionLowerer(
             case ICompoundAssignmentOperation unsignedPowerOfTwo
                 when SupportsUnsignedPowerOfTwoCompoundDivision(unsignedPowerOfTwo):
                 LowerLocalUnsignedPowerOfTwoCompoundDivision(unsignedPowerOfTwo);
+                return;
+            case ICompoundAssignmentOperation signedPowerOfTwo
+                when SupportsSignedPowerOfTwoCompoundDivision(signedPowerOfTwo):
+                LowerLocalSignedPowerOfTwoCompoundDivision(signedPowerOfTwo);
                 return;
             case ICompoundAssignmentOperation shift when SupportsCompoundShift(shift):
                 LowerLocalShift(shift);

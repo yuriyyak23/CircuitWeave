@@ -1980,6 +1980,34 @@ internal sealed class BoundedScalarOperationLowerer
                 string opcode = quotient ? (bits.Width == 32 ? "lshr32_mask5" : "lshr64_mask6") : "and";
                 return Emit(opcode, [dividend, rhs], bits, owner, division);
             }
+            case IBinaryOperation division when
+                RoslynScalarOperationFacts.TrySignedPowerOfTwoDivisor(division, out int signedExponent):
+            {
+                HwBitVectorType signed = BoundedRoslynHardwareFrontend.ScalarType(division.Type);
+                HwBitVectorType bits = new(signed.Width, HwSignedness.Unsigned);
+                string dividend = Value(division.LeftOperand, values, owner);
+                string Shift(string value, int count, bool left)
+                {
+                    string valueBits = Emit("bitcast", [value], bits, owner, division);
+                    string countBits = Constant((ulong)count, bits, owner, division.RightOperand);
+                    string opcode = left ? (signed.Width == 32 ? "shl32_mask5" : "shl64_mask6") :
+                        (signed.Width == 32 ? "ashr32_mask5" : "ashr64_mask6");
+                    string shifted = Emit(opcode, [valueBits, countBits], bits, owner, division);
+                    return Emit("bitcast", [shifted], signed, owner, division);
+                }
+                if (signed.Width == 32 && RoslynScalarOperationFacts.HasNonnegativeInt32Mask(division.LeftOperand))
+                    return division.OperatorKind == BinaryOperatorKind.Divide
+                        ? Shift(dividend, signedExponent, false)
+                        : Emit("and", [dividend, Constant((1UL << signedExponent) - 1, signed, owner, division.RightOperand)],
+                            signed, owner, division);
+                string sign = Shift(dividend, signed.Width - 1, false);
+                string mask = Constant((1UL << signedExponent) - 1, signed, owner, division.RightOperand);
+                string bias = Emit("and", [sign, mask], signed, owner, division);
+                string adjusted = Emit("add", [dividend, bias], signed, owner, division);
+                string quotient = Shift(adjusted, signedExponent, false);
+                return division.OperatorKind == BinaryOperatorKind.Divide ? quotient :
+                    Emit("sub", [dividend, Shift(quotient, signedExponent, true)], signed, owner, division);
+            }
             case IBinaryOperation binary when binary.OperatorKind == BinaryOperatorKind.Divide &&
                 (_guardedWordDivisions.Contains(binary) || _guardedSignedInt32Divisions.Contains(binary)) &&
                 !binary.IsChecked && !binary.IsLifted &&
