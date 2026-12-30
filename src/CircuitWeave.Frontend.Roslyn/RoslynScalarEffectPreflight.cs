@@ -392,7 +392,8 @@ public sealed class RoslynScalarEffectPreflight
                     if (RoslynScalarOperationFacts.TryGetSafeCheckedCompoundArithmeticIdentity(compound, out _) &&
                         compound.Target is ILocalReferenceOperation { Local.RefKind: RefKind.None, Local.IsConst: false })
                         break;
-                    if (RoslynScalarOperationFacts.IsSafeCheckedBooleanCompoundBitwise(compound) &&
+                    if ((RoslynScalarOperationFacts.IsSafeCheckedBooleanCompoundBitwise(compound) ||
+                         RoslynScalarOperationFacts.IsSafeCheckedIntegralCompoundBitwise(compound)) &&
                         compound.Target is ILocalReferenceOperation { Local.RefKind: RefKind.None, Local.IsConst: false })
                         break;
                     if (RoslynScalarOperationFacts.IsSafeConstantCompoundDivisionOrRemainder(compound) &&
@@ -447,7 +448,8 @@ public sealed class RoslynScalarEffectPreflight
                         !conversion.Conversion.IsIdentity && !conversion.Conversion.IsNumeric &&
                         !Behavioral.BehavioralScalarOperationRules.IsImplicitIntegerLiteral(conversion) ||
                         !Scalar(conversion.Operand.Type) || !Scalar(conversion.Type) ||
-                        conversion.IsChecked && !safeBuiltInConversion)
+                        conversion.IsChecked && !safeBuiltInConversion &&
+                        !RoslynScalarOperationFacts.IsScalarIdentityConversion(conversion))
                         Error("HWR0404", "Checked, non-scalar or user-defined conversion refused.", operation);
                     break;
                 case IUnaryOperation unary:
@@ -481,7 +483,8 @@ public sealed class RoslynScalarEffectPreflight
                         break;
                     if (RoslynScalarOperationFacts.TryGetSafeCheckedArithmeticIdentity(binary, out _))
                         break;
-                    if (RoslynScalarOperationFacts.IsSafeCheckedBooleanBitwise(binary))
+                    if (RoslynScalarOperationFacts.IsSafeCheckedBooleanBitwise(binary) ||
+                        RoslynScalarOperationFacts.IsSafeCheckedIntegralBitwise(binary))
                         break;
                     if (RoslynScalarOperationFacts.IsSafeCheckedComparison(binary))
                         break;

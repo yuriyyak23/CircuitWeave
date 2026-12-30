@@ -2804,3 +2804,141 @@ Source review command: `git diff --check d5171a5 -- src/CircuitWeave.Frontend.Ro
 Редактор Codex Core. Core HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 с локальным C350. Checked byte-bank `+= 0`, `-= 0` and `*= 0/1` are admitted because the zero-extended result is provably byte-safe. Existing update, storage and commit behavior remain unchanged. Other checked arithmetic and dynamic forms retain refusal. SourceReviewed, QA Synthetic/NotRun.
 
 Source review command: `git diff --check d5171a5 -- src/CircuitWeave.Frontend.Roslyn/Behavioral/TransactionBoundaryProjector.cs`. Build, restore, tests, WinUI, runtime and qualification remain NotRun.
+
+
+### C351 · FG-04/10 · M01/T13
+
+Редактор Codex Core. HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальные изменения C351. RoslynMemoryIndexDataflow различает pure index expressions и прямые обновления local. Prefix/postfix сохраняют разные snapshots, finite pairs расходуют общий бюджет. SourceReviewed, Synthetic/NotRun.
+
+
+### C352 · FG-04 · M04
+
+Редактор Codex Core. HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальные изменения C352. OwnedConstantLookup вычисляет extrema по максимум 16 tight-bound состояниям на бит при ширине 1–64 и общем бюджете 2048. Single-known AND сохраняет консервативную границу. SourceReviewed, Synthetic/NotRun.
+
+
+### C353 · FG-02/10 · T01/T13
+
+Редактор Codex Core. HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальные изменения C353. Общие RoslynScalarOperationFacts используются в preflight, memory analysis, scalar admission и прямом BoundedRoslynHardwareFrontend. Compound bitwise требует identity in/out conversions. SourceReviewed, Synthetic/NotRun.
+
+
+### C354 · FG-02/03/04/10 · C12/M01/T01
+
+Редактор Codex Core. HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальные изменения C354. Transaction local updates и helper composition передают shifts в существующий scalar path. Signed logical shift использует unsigned reinterpretation с восстановлением типа. Byte-bank имеет отдельные ограничения. SourceReviewed, Synthetic/NotRun.
+
+
+### C355 · FG-05 · A04/A05
+
+Редактор Codex Core. HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальные изменения C355. Expression-body materializer разделяет точные deterministic multi-node envelopes по typed inputs до generated bridges. Требуются wrapping, fault-free и two-state операции. SourceReviewed, Synthetic/NotRun.
+
+Source review command: `git diff --check HEAD`. Build, restore, tests, WinUI, runtime и qualification — NotRun. Межпроектный контракт не изменён.
+
+
+### C356 · FG-04/06/07/11 · M01/C11/A08/M13
+
+Редактор Codex Core. HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальный C356. RoslynMemoryIndexDataflow и BehavioralStateSnapshotTransitionInterpreter.Addresses используют ShiftAddressCell с маской 31 для конечных неотрицательных клеток. Int32/UInt32 Select, phi и reinterpret допускаются при сохранении границ и бюджета доказательства. RAM timing и commit остаются прежними. SourceReviewed, Synthetic/NotRun.
+
+Source review command: `git diff --check HEAD`. Build, restore, tests, WinUI, runtime и qualification — NotRun.
+
+
+### C357 · FG-04/07 · M01/C11
+
+Редактор Codex Core. HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальный C357. Direct Int32 constant shift counts are masked with 31 in source finite-cell transfer and independent BIR address proof. Negative, 64 and Int32.MinValue counts follow C# masking. Source captures do not guarantee retention of these facts. Ordinary address 64 remains outside the 0..63 cell profile and must never be treated as address 0. Unknown values retain conservative behavior. SourceReviewed, Synthetic/NotRun.
+
+Source review command: `git diff --check HEAD`. Build, restore, tests, WinUI, runtime и qualification — NotRun.
+
+
+### C358 · FG-04/07 · M01/C11
+
+Редактор Codex Core. HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальные изменения C358. CountCells tracks possible low-five-bit shift counts through locals, flow captures, conditional expressions and supported arithmetic. Unknown counts retain all residues. Ordinary address cells remain bounded separately. SourceReviewed, Synthetic/NotRun.
+
+
+### C359 · FG-04 · M04
+
+Редактор Codex Core. HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальные изменения C359. OwnedConstantLookup bounds dynamic shifts by enumerating masked count residues for 32/64-bit types within the shared budget. Left shift rejects wrap and out-of-bank intervals; right shift follows signed or logical semantics. SourceReviewed, Synthetic/NotRun.
+
+
+### C360 · FG-04/07 · M01/C11
+
+Редактор Codex Core. HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальные изменения C360. BIR TryBoundedSelection reduces only shift-count operands modulo 32 through supported operations. Address and data operands retain full bounds. Unsupported operations and exhausted budgets retain fallback. SourceReviewed, Synthetic/NotRun.
+
+
+### C361 · FG-04/06/07/11 · M01/A08/M13/C11
+
+Редактор Codex Core. HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальные изменения C361. BIR records per-arm cells for one exact local Select predicate and block. TransactionAddressRange.IntersectsInPhase feeds NeedsForwarding through the existing ordering path. Only disjoint matching arms remove same-phase intersections. Search and proof budgets are bounded; no binding crosses predecessor edges or loop recurrences. FG-06 target pins remain missing for qualification. SourceReviewed, Synthetic/NotRun.
+
+Source review command: `git diff --check HEAD`. Build, restore, tests, WinUI, runtime и qualification — NotRun. Межпроектный контракт не изменён.
+
+
+### C362 · FG-04/07 · M01/C11
+
+Редактор Codex Core. HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальные изменения C362. UpdatedCounts transfers low-five-bit residues after admitted local increments, decrements and compound updates. CombineCounts handles both pure binary expressions and compound assignments, including 32-bit left shifts. Addition, subtraction, multiplication, bitwise operations and left shift use bounded residue products. Unsupported updates retain unknown counts. Full address cells remain separate. SourceReviewed, Synthetic/NotRun.
+
+
+### C363 · FG-02/03/04/10 · C12/M01
+
+Редактор Codex Core. HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальные изменения C363. WordUpdate shares the identity-conversion 32-bit update gate for locals and Int32 helper fields. Shift updates use the existing bound left operand and count lowering. Storage identity and evaluation order remain unchanged. Checked arithmetic without proof retains refusal. SourceReviewed, Synthetic/NotRun.
+
+
+### C364 · FG-02/04/10 · T01/T13/M01
+
+Редактор Codex Core. HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальные изменения C364. IsSafeCheckedNarrowUpdate proves checked 8/16-bit storage updates before scalar truncation or byte-bank commit. Arithmetic right shift is safe for any count. Unsigned right shift and AND admit dynamic Int32 RHS for unsigned storage. For signed logical right shift the masked constant must be zero or at least 25 for sbyte and 17 for short. Left shift permits only a zero masked count. Other accepted constants must preserve the storage range. SourceReviewed, Synthetic/NotRun.
+
+Source review command: `git diff --check HEAD`. Build, restore, tests, WinUI, runtime и qualification — NotRun. Межпроектный контракт не изменён.
+
+
+### C365 · FG-02/03/10 · T01/T13
+
+Редактор Codex Core. HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальные изменения C365. PackedStateExecutableGraph.LocalUpdateTarget admits standalone checked narrow updates through C364 and exact checked integral or Boolean bitwise updates. PackedStateSsaBuilder.LowerAssignedValue handles exact checked bitwise operations with identity conversions. Checked overflow, lifted and unsupported forms retain refusal. Packed storage identity and evaluation order remain unchanged. SourceReviewed, Synthetic/NotRun.
+
+Source review command: `git diff --check HEAD`. Build, restore, tests, WinUI, runtime и qualification — NotRun. Межпроектный контракт не изменён.
+
+
+### C366 · FG-04 · M04
+
+Редактор Codex Core. HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальные изменения C366. OwnedConstantLookup correlates arithmetic on paired conditionals with the same stable selector and pure arms. It combines matching arms within the proof budget. SourceReviewed, Synthetic/NotRun.
+
+
+### C367 · FG-04/07 · M01/C11
+
+Редактор Codex Core. HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальные изменения C367. RoslynMemoryIndexDataflow records bounded stable Boolean diamond captures. Loop handling admits only stable parameters. Unknown or unstable selectors retain the union. SourceReviewed, Synthetic/NotRun.
+
+
+### C368 · FG-04/06/07/11 · M01/A08/M13/C11
+
+Редактор Codex Core. HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальные изменения C368. BIR records immutable address partitions for one to three local predicate roots. Same-block compatible assignments are compared in IntersectsInPhase. Unknown or over-budget cases retain overlap. SourceReviewed, Synthetic/NotRun.
+
+
+### C369 · FG-06/11 · A08/M13
+
+Редактор Codex Core. HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальные изменения C369. Scheduled RAM ports use proved sparse cell unions for read defaults and fixed-cell lanes. Unknown ranges retain the full bank. Timing and guards remain unchanged. SourceReviewed, Synthetic/NotRun.
+
+
+### C370 · FG-04/11 · M01/M13
+
+Редактор Codex Core. HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальные изменения C370. Direct storage image materialization and VerifyStorage replay use the same proved sparse cells. Effect muxes remain explicit through preserveEffect. Invalid cell proofs are rejected. SourceReviewed, Synthetic/NotRun.
+
+
+### C371 · FG-04/07/11 · M01/C11/M13
+
+Редактор Codex Core. HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальные изменения C371. SelectorRoot normalizes typed Argument ordinals, Copy, LogicalNot and Boolean equality, inequality or XOR with constants. Other values retain exact SSA identity. Local SSA bindings remain block-scoped. C372 separately follows latched argument roots through complete forward diamonds. SourceReviewed, Synthetic/NotRun.
+
+Source review command: `git diff --check HEAD`. Build, restore, tests, WinUI, runtime и qualification — NotRun. Для FG-06 target pins отсутствуют, владелец целевого профиля должен предоставить их для qualification. Межпроектный контракт не изменён.
+
+
+### C372 · FG-04/07/11 · C11/M01/M13
+
+Редактор Codex Core. HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальные изменения C372. SelectorRoot and forward-diamond reconstruction carry latched argument identity across complete phi predecessors. Local SSA selectors remain block-scoped. Incomplete diamonds or exhausted budgets retain conservative proof. SourceReviewed, Synthetic/NotRun.
+
+
+### C373 · FG-04/06/07/11 · A08/M01/M13
+
+Редактор Codex Core. HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальные изменения C373. TransactionGuard flows through TransactionMemoryVersions to NeedsForwarding. Only simultaneously enabled write/read cells constrain same-phase overlap. Full ranges remain for storage. Canonical dependency graph and WAR/WAW remain unchanged. SourceReviewed, Synthetic/NotRun.
+
+Source review command: `git diff --check HEAD`. Build, restore, tests, WinUI, runtime и qualification — NotRun. Межпроектный контракт не изменён.
+
+
+### C374 · FG-04 · M04
+
+Редактор Codex Core. HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальные изменения C374. OwnedConstantLookup correlates paired AND, OR and XOR conditional operands for the same stable Boolean selector, including inversion. Pure arms and exact types are required. The shared proof budget is 2048. On exhaustion, one independent-operand pass gets a separate budget of 2048. Unproved bounds retain refusal. SourceReviewed, Synthetic/NotRun.
+
+Source review command: `git diff --check HEAD`. Build, restore, tests, WinUI, runtime и qualification — NotRun. Межпроектный контракт не изменён.

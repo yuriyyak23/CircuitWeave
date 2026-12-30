@@ -291,20 +291,21 @@ internal sealed class TransactionHelperComposer(TransactionLocalReceivers receiv
                         when TransactionBoundaryProjector.LocalUpdate(update) is { } localOpcode:
                     {
                         if (!locals.TryGetValue(accumulator.Local, out string? previous)) throw Invalid();
-                        string delta = Lower(update.Value);
-                        locals[accumulator.Local] = emit(localOpcode, [previous, delta], Type(accumulator.Local.Type),
-                            update, null, null, null);
+                        locals[accumulator.Local] = localOpcode is BehavioralOpcode.ShiftLeft or BehavioralOpcode.ShiftRight
+                            ? rhs!.LowerCompoundShift(update, previous)
+                            : emit(localOpcode, [previous, Lower(update.Value)], Type(accumulator.Local.Type),
+                                update, null, null, null);
                         return default;
                     }
-                    case ICompoundAssignmentOperation { Target: IFieldReferenceOperation field, IsChecked: false,
-                        IsLifted: false, OperatorMethod: null, InConversion.IsIdentity: true, OutConversion.IsIdentity: true } compound:
+                    case ICompoundAssignmentOperation { Target: IFieldReferenceOperation field } compound
+                        when field.Type?.SpecialType == SpecialType.System_Int32 &&
+                             TransactionBoundaryProjector.WordUpdate(compound) is { } fieldOpcode:
                     {
-                        if (field.Type?.SpecialType != SpecialType.System_Int32) throw Invalid();
                         int slot = Slot(field);
                         string previous = fields[slot];
-                            BehavioralOpcode opcode = TransactionBoundaryProjector.UpdateOpcode(compound.OperatorKind) ?? throw Invalid();
-                        string delta = Lower(compound.Value);
-                        fields[slot] = emit(opcode, [previous, delta], Type(field.Type), compound, null, null, null);
+                        fields[slot] = fieldOpcode is BehavioralOpcode.ShiftLeft or BehavioralOpcode.ShiftRight
+                            ? rhs!.LowerCompoundShift(compound, previous)
+                            : emit(fieldOpcode, [previous, Lower(compound.Value)], Type(field.Type), compound, null, null, null);
                         return default;
                     }
                     case IIncrementOrDecrementOperation { Target: IFieldReferenceOperation field, IsChecked: false,

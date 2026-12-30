@@ -321,8 +321,10 @@ internal static class PackedStateSsaBuilder
             }
             Behavioral.BehavioralOpcode opcode;
             string left, right;
-            if (expression is ICompoundAssignmentOperation { OperatorMethod: null, IsChecked: false,
+            if (expression is ICompoundAssignmentOperation { OperatorMethod: null,
                 IsLifted: false, InConversion.IsIdentity: true, OutConversion.IsIdentity: true } compound &&
+                (!compound.IsChecked || RoslynScalarOperationFacts.IsSafeCheckedIntegralCompoundBitwise(compound) ||
+                    RoslynScalarOperationFacts.IsSafeCheckedBooleanCompoundBitwise(compound)) &&
                 Behavioral.BehavioralScalarOperationRules.TryGetBinaryOpcode(compound.OperatorKind, out opcode) &&
                 Behavioral.RoslynBehavioralScalarBuilder.ScalarType(compound.Value.Type) == type)
             {

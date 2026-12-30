@@ -57,3 +57,23 @@ TransactionArrayCopy preserves a receiver flow-capture reference for the direct 
 ### C270 · FG-01/04 · M01/M08 · immutable local byte-array view
 
 An immutable local view of an admitted `byte[]` formal resolves to that same canonical backing. It creates no additional bank or independent SSA chain. Captured view receivers preserve the same backing identity through C269/C271 capture binding. Reassignment, escape, different backing, mutable alias and unknown receiver remain outside this profile. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C270 vectors](../../TEST_TODO.md#c269-c271--fg-0104--m01m08--syntheticnotrun).
+
+
+### C354 · FG-02/03/04/10 · C12 · transaction shift composition
+
+The transaction helper composer uses the scalar compound shift lowering for local and admitted field updates. The previous SSA value is bound before evaluating the count. Signed logical right shift preserves the unsigned reinterpretation and restores the destination type. SourceReviewed, Synthetic/NotRun.
+
+
+### C363 · FG-02/03/04/10 · C12/M01
+
+WordUpdate shares the identity-conversion 32-bit update gate for locals and Int32 helper fields. Shift updates use the existing bound left operand and count lowering. Storage identity and evaluation order remain unchanged. Checked arithmetic without proof retains refusal. SourceReviewed, Synthetic/NotRun.
+
+
+### C364 · FG-02/04/10 · T01/T13/M01
+
+IsSafeCheckedNarrowUpdate proves checked 8/16-bit storage updates before scalar truncation or byte-bank commit. Arithmetic right shift is safe for any count. Unsigned right shift and AND admit dynamic Int32 RHS for unsigned storage. For signed logical right shift the masked constant must be zero or at least 25 for sbyte and 17 for short. Left shift permits only a zero masked count. Other accepted constants must preserve the storage range. SourceReviewed, Synthetic/NotRun.
+
+
+### C365 · FG-02/03/10 · T01/T13
+
+PackedStateExecutableGraph.LocalUpdateTarget admits standalone checked narrow updates through C364 and exact checked integral or Boolean bitwise updates. PackedStateSsaBuilder.LowerAssignedValue handles exact checked bitwise operations with identity conversions. Checked overflow, lifted and unsupported forms retain refusal. Packed storage identity and evaluation order remain unchanged. SourceReviewed, Synthetic/NotRun.

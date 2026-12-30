@@ -532,7 +532,10 @@ internal static class PackedStateExecutableGraph
             {
                 Parent: IExpressionStatementOperation, Target: ILocalReferenceOperation local,
                 OperatorMethod: null, IsLifted: false
-            } update when BehavioralScalarExpressionLowerer.SupportsCompoundShift(update) => local,
+            } update when BehavioralScalarExpressionLowerer.SupportsCompoundShift(update) ||
+                BehavioralScalarExpressionLowerer.SupportsNarrowCompoundAssignment(update) ||
+                RoslynScalarOperationFacts.IsSafeCheckedIntegralCompoundBitwise(update) ||
+                RoslynScalarOperationFacts.IsSafeCheckedBooleanCompoundBitwise(update) => local,
             ICompoundAssignmentOperation
             {
                 Parent: IExpressionStatementOperation, Target: ILocalReferenceOperation local,

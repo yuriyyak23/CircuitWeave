@@ -86,9 +86,9 @@ internal static partial class TransactionFsmMaterializer
             nodes.Add(new HwOperationNode(id, opcode, operands, type));
             return id;
         }
-        string Mux(string condition, string yes, string no, HwBitVectorType type)
+        string Mux(string condition, string yes, string no, HwBitVectorType type, bool preserveEffect = false)
         {
-            if (yes == no) return yes;
+            if (!preserveEffect && yes == no) return yes;
             string id = Fresh();
             nodes.Add(new HwMuxNode(id, condition, yes, no, type));
             return id;
@@ -144,6 +144,17 @@ internal static partial class TransactionFsmMaterializer
         token.ThrowIfCancellationRequested();
         string[] addresses = Enumerable.Range(0, banks.Max(bank => bank.Registers.Length))
             .Select(i => Const(i, int32)).ToArray();
+        // Unknown ranges keep every physical cell. A proved empty range
+        // cannot supply either a read default or a write destination.
+        ulong BankCells(string blockId, string indexId, int length)
+        {
+            if (length is < 1 or > 64) throw new InvalidDataException("Invalid RAM bank width.");
+            ulong mask = length == 64 ? ulong.MaxValue : (1UL << length) - 1;
+            ulong cells = orders[blockId].PossibleCells(indexId);
+            if (cells == ulong.MaxValue) return mask;
+            if (cells == 0 || (cells & ~mask) != 0) throw new InvalidDataException("Invalid RAM cell proof.");
+            return cells;
+        }
         RamMemorySchedule? schedule = physical.Allocation?.MemorySchedule;
         Dictionary<(int Phase, int Order), RamScheduledMemoryAccess>? portRows = schedule?.Accesses.ToDictionary(a => (a.Phase, a.Order));
         string? result = null;
@@ -217,23 +228,29 @@ internal static partial class TransactionFsmMaterializer
                         throw new InvalidDataException("Invalid scheduled memory data or guard.");
                     continue;
                 }
-                string[] matches = addresses.Take(image.Length).Select(address => Op("eq", bit, index.Wire, address)).ToArray();
+                ulong possible = BankCells(block.Id, effect.IndexValueId, image.Length);
+                // A singleton read can be the very wire written back later.
+                // Keep effect muxes explicit for reverse storage replay even then.
+                int firstCell = System.Numerics.BitOperations.TrailingZeroCount(possible);
+                string Match(int cell) => Op("eq", bit, index.Wire, addresses[cell]);
                 switch (effect)
                 {
                     case BehavioralMemoryReadOperation read:
-                        string value = image[0];
-                        for (int i = 1; i < image.Length; i++)
-                            value = Mux(matches[i], image[i], value, octet);
+                        string value = image[firstCell];
+                        for (int i = firstCell + 1; i < image.Length; i++)
+                            if ((possible & (1UL << i)) != 0)
+                                value = Mux(Match(i), image[i], value, octet, preserveEffect: true);
                         if (read.GuardValueId is { } predicate)
-                            value = Mux(Reference(predicate).Wire, value, Reference(read.HoldValueId!).Wire, octet);
+                            value = Mux(Reference(predicate).Wire, value, Reference(read.HoldValueId!).Wire, octet, preserveEffect: true);
                         Define(read.ResultValueId, value, bank.Target.ElementType);
                         break;
                     case BehavioralMemoryWriteOperation write
                         when Reference(write.ValueId).Type == bank.Target.ElementType:
                         string next = Reference(write.ValueId).Wire;
                         for (int i = 0; i < image.Length; i++)
-                            image[i] = Mux(write.GuardValueId is { } guard
-                                ? Op("and", bit, matches[i], Reference(guard).Wire) : matches[i], next, image[i], octet);
+                            if ((possible & (1UL << i)) != 0)
+                                image[i] = Mux(write.GuardValueId is { } guard
+                                    ? Op("and", bit, Match(i), Reference(guard).Wire) : Match(i), next, image[i], octet, preserveEffect: true);
                         break;
                     default:
                         throw new InvalidDataException("Guarded effects must be represented by an explicit executing BIR block.");
@@ -294,7 +311,7 @@ internal static partial class TransactionFsmMaterializer
             static InvalidDataException BadPort() => new("RAM port steering differs from the ordered schedule.");
             string Wire(RamScheduledMemoryAccess row, string name) => frames[body.Blocks[row.Phase - 1].Id][name].Wire;
             ulong Cells(RamScheduledMemoryAccess row) =>
-                orders[body.Blocks[row.Phase - 1].Id].PossibleCells(row.Address);
+                BankCells(body.Blocks[row.Phase - 1].Id, row.Address, banks[row.Bank].Registers.Length);
             string Sample(RamScheduledMemoryAccess row) => Pc(Launch(row.Phase) + row.Cycle);
             ILookup<int, RamScheduledMemoryAccess> incoming = portsPlan.Dependencies.Where(d => !d.AcrossIteration && d.Hazard == RamMemoryHazard.Raw)
                 .ToLookup(d => d.To, d => portsPlan.Accesses[d.From]);
@@ -308,16 +325,18 @@ internal static partial class TransactionFsmMaterializer
                     // A shared read bus must cover the union across all phases and
                     // iterations, even when forwarding can be excluded in one phase.
                     ulong readable = 0;
-                    string address = addresses[0];
-                    foreach ((RamScheduledMemoryAccess? read, int _) in reads)
-                    {
-                        readable |= Cells(read);
-                        string active = Sample(read);
-                        if (read.Guard is { } predicate) active = Logic("and", active, Wire(read, predicate));
-                        address = Select(active, Wire(read, read.Address), address, int32);
-                    }
-                    string bus = bank.Registers[0];
-                    for (int i = 1; i < bank.Registers.Length; i++)
+                    foreach (var readRow in reads) readable |= Cells(readRow.row);
+                    int first = System.Numerics.BitOperations.TrailingZeroCount(readable);
+                    string address = addresses[first];
+                    if (!System.Numerics.BitOperations.IsPow2(readable))
+                        foreach ((RamScheduledMemoryAccess? read, int _) in reads)
+                        {
+                            string active = Sample(read);
+                            if (read.Guard is { } predicate) active = Logic("and", active, Wire(read, predicate));
+                            address = Select(active, Wire(read, read.Address), address, int32);
+                        }
+                    string bus = bank.Registers[first];
+                    for (int i = first + 1; i < bank.Registers.Length; i++)
                         if ((readable & (1UL << i)) != 0)
                             bus = Select(Logic("eq", address, addresses[i]), bank.Registers[i], bus, octet);
                     foreach ((RamScheduledMemoryAccess? read, int index) in reads)
@@ -355,17 +374,19 @@ internal static partial class TransactionFsmMaterializer
                 {
                     string address = addresses[0], data = bank.Registers[0], active = zero;
                     ulong writable = 0;
+                    foreach (var row in lane) writable |= Cells(row);
+                    bool fixedCell = System.Numerics.BitOperations.IsPow2(writable);
                     foreach (RamScheduledMemoryAccess? write in lane)
                     {
-                        writable |= Cells(write);
                         string pc = Pc(write.Phase);
-                        address = Select(pc, Wire(write, write.Address), address, int32);
+                        if (!fixedCell) address = Select(pc, Wire(write, write.Address), address, int32);
                         data = Select(pc, Wire(write, write.Data), data, octet);
                         active = Select(pc, write.Guard is { } guard ? Wire(write, guard) : one, active, bit);
                     }
                     for (int i = 0; i < next.Length; i++)
                         if ((writable & (1UL << i)) != 0)
-                            next[i] = Select(Logic("and", Logic("eq", address, addresses[i]), active), data, next[i], octet);
+                            next[i] = Select(fixedCell ? active : Logic("and", Logic("eq", address, addresses[i]), active),
+                                data, next[i], octet);
                 }
                 if (check is null) next.CopyTo(bank.Next, 0);
                 else if (!next.SequenceEqual(bank.Next)) throw BadPort();
@@ -489,9 +510,13 @@ internal static partial class TransactionFsmMaterializer
                     BehavioralMemoryOperation[] effects = orders[block.Id].Effects.Values.Where(e => e.TargetId == bank.Target.Id)
                         .OrderByDescending(e => e.Order).ToArray();
                     string[] image = bank.Registers.ToArray();
-                    if (effects.Any(e => e is BehavioralMemoryWriteOperation))
+                    ulong written = 0;
+                    foreach (var store in effects.OfType<BehavioralMemoryWriteOperation>())
+                        written |= BankCells(block.Id, store.IndexValueId, image.Length);
+                    if (written != 0)
                         for (int i = 0; i < image.Length; i++)
                         {
+                            if ((written & (1UL << i)) == 0) continue;
                             if (dedicated.GetValueOrDefault(next[i]) is not HwMuxNode mux ||
                                 mux.Condition != Pc(slots[block.Id]) || mux.ResultType != octet) throw Invalid();
                             image[i] = mux.WhenTrue;
@@ -500,6 +525,7 @@ internal static partial class TransactionFsmMaterializer
                     Dictionary<string, (string Wire, BehavioralScalarType Type)> frame = frames[block.Id];
                     foreach (BehavioralMemoryOperation? effect in effects)
                     {
+                        ulong possible = BankCells(block.Id, effect.IndexValueId, image.Length);
                         string Previous(string wire, int cell, string data)
                         {
                             if (dedicated.GetValueOrDefault(wire) is not HwMuxNode mux || mux.ResultType != octet ||
@@ -519,7 +545,10 @@ internal static partial class TransactionFsmMaterializer
                         }
                         if (effect is BehavioralMemoryWriteOperation write)
                             for (int i = 0; i < image.Length; i++)
-                                image[i] = Previous(image[i], i, frame[write.ValueId].Wire);
+                            {
+                                if ((possible & (1UL << i)) != 0)
+                                    image[i] = Previous(image[i], i, frame[write.ValueId].Wire);
+                            }
                         else if (effect is BehavioralMemoryReadOperation read)
                         {
                             string wire = frame[read.ResultValueId].Wire;
@@ -530,8 +559,10 @@ internal static partial class TransactionFsmMaterializer
                                     gate.WhenFalse != frame[read.HoldValueId!].Wire) throw Invalid();
                                 wire = gate.WhenTrue;
                             }
-                            for (int i = image.Length - 1; i > 0; i--) wire = Previous(wire, i, image[i]);
-                            if (wire != image[0]) throw Invalid();
+                            int first = System.Numerics.BitOperations.TrailingZeroCount(possible);
+                            for (int i = image.Length - 1; i > first; i--)
+                                if ((possible & (1UL << i)) != 0) wire = Previous(wire, i, image[i]);
+                            if (wire != image[first]) throw Invalid();
                         }
                         else throw Invalid();
                     }

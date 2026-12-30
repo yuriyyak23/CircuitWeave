@@ -113,7 +113,7 @@ The HWIR materializer's exact expression-sharing pool now includes generated fix
 
 ### C333 · FG-05 · A04/A05 · multi-node shift envelope sharing
 
-The materializer now recognizes the physical shift node inside its generated bitcast/count envelope. When the physical opcode, shifted operands, operation type and final result type match a prior envelope, all newly generated bridge nodes are removed and the result reuses the first envelope's final signal. This keeps the conversion envelope and masked-count semantics intact while making C332 reachable for actual generated shifts. Status SourceReviewed, QA Synthetic/NotRun.
+The materializer now recognizes the physical shift node inside its generated bitcast/count envelope. The earlier physical-node key could include fresh bridge IDs. C355 instead compares typed BIR inputs before bridge generation. When the source opcode, conversion kind, typed inputs and result type match a prior envelope, all newly generated bridge nodes are removed and the result reuses the first envelope's final signal. This keeps the conversion envelope and masked-count semantics intact while making C332 reachable for actual generated shifts. Status SourceReviewed, QA Synthetic/NotRun.
 
 ### C334 · FG-05 · A04/A05 · comparison envelope sharing
 
@@ -126,3 +126,38 @@ The materializer extends exact pure-expression sharing to generated comparison e
 ### C337 · FG-05 · A04/A05 · negate envelope sharing
 
 The HWIR materializer shares generated `Negate` envelopes when the physical zero-constant plus wrapping `sub` node has the same operation type, operand and final result type as an earlier envelope. The proof requires fault-free two-state nodes and keeps the zero constant, signedness, overflow and result identity semantics intact. Unsupported or differently typed envelopes retain their original nodes. Status SourceReviewed, QA Synthetic/NotRun.
+
+
+### C355 · FG-05 · A04/A05 · typed input sharing
+
+Expression-body HWIR materialization shares deterministic multi-node shifts, inverted comparisons, negation and conversion envelopes using source opcode, conversion kind, result type and typed input signals before generated bridges. Only wrapping, fault-free, two-state operations qualify. The CFG materializer retains its existing behavior. SourceReviewed, Synthetic/NotRun.
+
+
+### C361 · FG-04/06/07/11 · M01/A08/M13/C11
+
+BIR records per-arm cells for one exact local Select predicate and block. TransactionAddressRange.IntersectsInPhase feeds NeedsForwarding through the existing ordering path. Only disjoint matching arms remove same-phase intersections. Search and proof budgets are bounded; no binding crosses predecessor edges or loop recurrences. FG-06 target pins remain missing for qualification. SourceReviewed, Synthetic/NotRun.
+
+
+### C368 · FG-04/06/07/11 · M01/A08/M13/C11
+
+BIR records immutable address partitions for one to three local predicate roots. Same-block compatible assignments are compared in IntersectsInPhase. Unknown or over-budget cases retain overlap. SourceReviewed, Synthetic/NotRun.
+
+
+### C369 · FG-06/11 · A08/M13
+
+Scheduled RAM ports use proved sparse cell unions for read defaults and fixed-cell lanes. Unknown ranges retain the full bank. Timing and guards remain unchanged. SourceReviewed, Synthetic/NotRun.
+
+
+### C370 · FG-04/11 · M01/M13
+
+Direct storage image materialization and VerifyStorage replay use the same proved sparse cells. Effect muxes remain explicit through preserveEffect. Invalid cell proofs are rejected. SourceReviewed, Synthetic/NotRun.
+
+
+### C371 · FG-04/07/11 · M01/C11/M13
+
+SelectorRoot normalizes typed Argument ordinals, Copy, LogicalNot and Boolean equality, inequality or XOR with constants. Other values retain exact SSA identity. Local SSA bindings remain block-scoped. C372 separately follows latched argument roots through complete forward diamonds. SourceReviewed, Synthetic/NotRun.
+
+
+### C373 · FG-04/06/07/11 · A08/M01/M13
+
+TransactionGuard flows through TransactionMemoryVersions to NeedsForwarding. Only simultaneously enabled write/read cells constrain same-phase overlap. Full ranges remain for storage. Canonical dependency graph and WAR/WAW remain unchanged. SourceReviewed, Synthetic/NotRun.

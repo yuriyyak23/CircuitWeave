@@ -2081,8 +2081,8 @@ internal sealed class BoundedScalarOperationLowerer
             case IConversionOperation conversion when
                 conversion.Conversion.Exists && !conversion.Conversion.IsUserDefined &&
                 conversion.OperatorMethod is null &&
-                (!conversion.IsChecked || Behavioral.BehavioralScalarOperationRules.TryGetBuiltInConversion(
-                    conversion, out _, out _, out _)):
+                (!conversion.IsChecked || RoslynScalarOperationFacts.IsScalarIdentityConversion(conversion) ||
+                 Behavioral.BehavioralScalarOperationRules.TryGetBuiltInConversion(conversion, out _, out _, out _)):
             {
                 string value = Value(conversion.Operand, values, owner);
                 HwBitVectorType from = BoundedRoslynHardwareFrontend.ScalarType(conversion.Operand.Type);
@@ -2206,7 +2206,8 @@ internal sealed class BoundedScalarOperationLowerer
                 return invertComparison ? Emit("not", [result], new HwBitVectorType(1), owner, op) : result;
             }
             case IBinaryOperation binary when !binary.IsLifted &&
-                (!binary.IsChecked || RoslynScalarOperationFacts.IsSafeCheckedBooleanBitwise(binary)) &&
+                (!binary.IsChecked || RoslynScalarOperationFacts.IsSafeCheckedBooleanBitwise(binary) ||
+                    RoslynScalarOperationFacts.IsSafeCheckedIntegralBitwise(binary)) &&
                 binary.OperatorMethod is null &&
                 binary.OperatorKind is (BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or
                     BinaryOperatorKind.Multiply or BinaryOperatorKind.And or

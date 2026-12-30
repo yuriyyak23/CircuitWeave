@@ -25,6 +25,11 @@ internal sealed record BehavioralScalarOperationProperties(
 
 internal static class BehavioralScalarOperationRules
 {
+    // Both address proofs enumerate nonnegative cells. The count is masked
+    // before shifting the 32-bit word. Callers must check the resulting cell.
+    internal static int ShiftAddressCell(int cell, int count, bool left) =>
+        left ? cell << (count & 31) : cell >> (count & 31);
+
     private static readonly IReadOnlyDictionary<BehavioralOpcode, BehavioralScalarOperationProperties> Properties =
         new Dictionary<BehavioralOpcode, BehavioralScalarOperationProperties>
         {

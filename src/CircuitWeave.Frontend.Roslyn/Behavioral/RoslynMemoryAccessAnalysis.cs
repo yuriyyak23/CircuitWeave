@@ -1247,6 +1247,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         case IExpressionStatementOperation or IReturnOperation or IParenthesizedOperation or ILiteralOperation:
                         case IConversionOperation { OperatorMethod: null, Conversion.Exists: true } conversion
                             when (!conversion.IsChecked && conversion.Conversion.IsIdentity && !conversion.Conversion.IsUserDefined) ||
+                                 RoslynScalarOperationFacts.IsScalarIdentityConversion(conversion) ||
                                  Behavioral.BehavioralScalarOperationRules.TryGetBuiltInConversion(conversion, out _, out _, out _) ||
                                  Behavioral.BehavioralScalarOperationRules.IsImplicitIntegerLiteral(conversion):
                         case IBinaryOperation division
@@ -1257,6 +1258,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                         case IBinaryOperation binary
                             when (!binary.IsChecked ||
                                   RoslynScalarOperationFacts.IsSafeCheckedBooleanBitwise(binary) ||
+                                  RoslynScalarOperationFacts.IsSafeCheckedIntegralBitwise(binary) ||
                                   RoslynScalarOperationFacts.IsSafeCheckedComparison(binary)) &&
                                  binary.OperatorMethod is null && !binary.IsLifted &&
                                  Behavioral.BehavioralScalarOperationRules.TryGetBinaryOpcode(binary.OperatorKind, out _):

@@ -101,82 +101,44 @@ internal static class BehavioralFunctionHwirMaterializer
         Dictionary<(string Opcode, HwBitVectorType Type, HwOverflowMode Overflow,
             HwFaultSemantics Faults, string Operands), string>? expressions =
             options.SharePureOperations ? new() : null;
-        Dictionary<(string Opcode, HwBitVectorType OperationType, HwBitVectorType ResultType,
-            string Operands), string>? shiftExpressions = options.SharePureOperations ? new() : null;
-        Dictionary<(BehavioralOpcode SourceOpcode, string Opcode, HwBitVectorType OperationType,
-            HwBitVectorType ResultType, string Operands), string>? comparisonExpressions =
-            options.SharePureOperations ? new() : null;
-        Dictionary<(HwBitVectorType OperationType, HwBitVectorType ResultType, string Operand), string>? negateExpressions =
-            options.SharePureOperations ? new() : null;
+        Dictionary<(BehavioralOpcode Opcode, BehavioralConversionKind? Conversion, BehavioralScalarType Result,
+            BehavioralScalarType LeftType, string Left, BehavioralScalarType? RightType, string? Right), string>?
+            envelopes = options.SharePureOperations ? new() : null;
         Dictionary<string, string>? knownBits = options.SimplifyPredicates ? new(StringComparer.Ordinal) : null;
 
-        bool ShareShiftEnvelope(int before, BehavioralInstruction instruction)
+        // Generated bridge IDs are fresh for each instruction. Compare the typed inputs
+        // before those bridges, retaining only an entire, deterministic multi-node result.
+        bool ShareEnvelope(int before, BehavioralInstruction instruction)
         {
-            if (shiftExpressions is null || instruction.Opcode is not (BehavioralOpcode.ShiftLeft or BehavioralOpcode.ShiftRight))
+            if (envelopes is null || nodes.Count - before < 2 ||
+                instruction.Opcode is not (BehavioralOpcode.ShiftLeft or BehavioralOpcode.ShiftRight or
+                    BehavioralOpcode.NotEqual or BehavioralOpcode.LessThanOrEqual or
+                    BehavioralOpcode.GreaterThanOrEqual or BehavioralOpcode.Negate or BehavioralOpcode.Convert))
                 return false;
-            HwOperationNode? shift = nodes.Skip(before).OfType<HwOperationNode>().FirstOrDefault(node =>
-                node.Opcode is "shl32_mask5" or "shl64_mask6" or "ashr32_mask5" or "ashr64_mask6" or
-                    "lshr32_mask5" or "lshr64_mask6");
-            if (shift is null || shift.Faults != HwFaultSemantics.None || shift.Overflow != HwOverflowMode.Wrap ||
-                shift.ResultType.FourState || !signalByValue.TryGetValue(instruction.Result, out string? final))
-                return false;
-            var key = (shift.Opcode, shift.ResultType, ToHwirType(instruction.Type),
-                string.Join('\u001f', shift.Operands));
-            if (shiftExpressions.TryGetValue(key, out string? existing))
+
+            for (int i = before; i < nodes.Count; i++)
             {
-                nodes.RemoveRange(before, nodes.Count - before);
-                signalByValue[instruction.Result] = existing;
-                return true;
-            }
-            shiftExpressions.Add(key, final);
-            return false;
-        }
-        bool ShareComparisonEnvelope(int before, BehavioralInstruction instruction)
-        {
-            if (comparisonExpressions is null || instruction.Opcode is not
-                (BehavioralOpcode.Equal or BehavioralOpcode.NotEqual or BehavioralOpcode.LessThan or
-                 BehavioralOpcode.LessThanOrEqual or BehavioralOpcode.GreaterThan or BehavioralOpcode.GreaterThanOrEqual))
+                if (nodes[i] is HwOperationNode { Overflow: HwOverflowMode.Wrap,
+                        Faults: HwFaultSemantics.None, ResultType.FourState: false }) continue;
+                if (instruction.Opcode == BehavioralOpcode.Negate && i == before &&
+                    nodes[i] is HwConstantNode zero && zero.Type == ToHwirType(instruction.Type) &&
+                    zero.BitPattern.All(bit => bit == '0') && nodes.Count == before + 2 &&
+                    nodes[i + 1] is HwOperationNode { Opcode: "sub", Operands: [var first, _] } &&
+                    first == zero.Id) continue;
                 return false;
-            HwOperationNode? comparison = nodes.Skip(before).OfType<HwOperationNode>().FirstOrDefault(node =>
-                node.Opcode is "eq" or "lt_signed" or "lt_unsigned");
-            if (comparison is null || comparison.Faults != HwFaultSemantics.None ||
-                comparison.Overflow != HwOverflowMode.Wrap || comparison.ResultType.FourState ||
-                !signalByValue.TryGetValue(instruction.Result, out string? final))
-                return false;
-            var key = (instruction.Opcode, comparison.Opcode, comparison.ResultType,
-                ToHwirType(instruction.Type), string.Join('\u001f', comparison.Operands));
-            if (comparisonExpressions.TryGetValue(key, out string? existing))
-            {
-                nodes.RemoveRange(before, nodes.Count - before);
-                signalByValue[instruction.Result] = existing;
-                return true;
             }
-            comparisonExpressions.Add(key, final);
-            return false;
+
+            string left = instruction.Operands[0];
+            string? right = instruction.Operands.Count == 2 ? instruction.Operands[1] : null;
+            var key = (instruction.Opcode, instruction.ConversionKind, instruction.Type,
+                typeByValue[left], signalByValue[left], right is null ? null : typeByValue[right],
+                right is null ? null : signalByValue[right]);
+            if (envelopes.TryAdd(key, signalByValue[instruction.Result])) return false;
+            nodes.RemoveRange(before, nodes.Count - before);
+            signalByValue[instruction.Result] = envelopes[key];
+            return true;
         }
 
-        bool ShareNegateEnvelope(int before, BehavioralInstruction instruction)
-        {
-            if (negateExpressions is null || instruction.Opcode != BehavioralOpcode.Negate)
-                return false;
-            HwOperationNode? negate = nodes.Skip(before).OfType<HwOperationNode>().FirstOrDefault(node =>
-                node is { Opcode: "sub", Operands.Count: 2, Faults: HwFaultSemantics.None,
-                    Overflow: HwOverflowMode.Wrap, ResultType.FourState: false } &&
-                nodes.Skip(before).OfType<HwConstantNode>().Any(constant =>
-                    constant.Id == node.Operands[0] && constant.Type == node.ResultType &&
-                    constant.BitPattern.All(bit => bit == '0')));
-            if (negate is null || !signalByValue.TryGetValue(instruction.Result, out string? final))
-                return false;
-            var key = (negate.ResultType, ToHwirType(instruction.Type), negate.Operands[1]);
-            if (negateExpressions.TryGetValue(key, out string? existing))
-            {
-                nodes.RemoveRange(before, nodes.Count - before);
-                signalByValue[instruction.Result] = existing;
-                return true;
-            }
-            negateExpressions.Add(key, final);
-            return false;
-        }
         foreach (BehavioralInstruction instruction in body.Instructions)
         {
             if (constants is not null && instruction.Opcode == BehavioralOpcode.Constant)
@@ -195,8 +157,7 @@ internal static class BehavioralFunctionHwirMaterializer
             }
             int before = nodes.Count;
             EmitInstruction(instruction, options, nodes, signalByValue, typeByValue, reservedNodeIds);
-            if (ShareShiftEnvelope(before, instruction) || ShareComparisonEnvelope(before, instruction) ||
-                ShareNegateEnvelope(before, instruction))
+            if (ShareEnvelope(before, instruction))
                 continue;
             if (knownBits is not null && nodes.Count == before + 1)
             {
@@ -213,7 +174,7 @@ internal static class BehavioralFunctionHwirMaterializer
                 }
             }
             // Only single-node, wrapping, fault-free bit-vector operations can be shared.
-            // Multi-node conversions and other node kinds keep their original identities.
+            // Multi-node operations have already been handled as a whole.
             if (expressions is not null && nodes.Count == before + 1 &&
                 nodes[before] is HwOperationNode { Overflow: HwOverflowMode.Wrap,
                     Faults: HwFaultSemantics.None, ResultType.FourState: false } operation &&

@@ -3152,3 +3152,123 @@ C276/C277 source review at Core HEAD `357c26c4b09a63a1360a57a5e8f618927a842015` 
 ### C350 · FG-04/10 · M01/T13 · Synthetic/NotRun
 
 Редактор Codex Core, HEAD d5171a54539c933109fcb0d54bd11379aa16cc02 плюс локальный C350. Проверить checked byte-bank `+= 0`, `-= 0`, `*= 0` и `*= 1` через `BankUpdate` и `UpdateByte`, включая promoted Int32 constants и unchanged storage value/visibility. Проверить другие constants, dynamic RHS, division, shifts, lifted и overloaded forms, которые должны сохранить refusal. SourceReviewed, QA Synthetic/NotRun. Build, restore, tests, runtime и qualification остаются NotRun.
+
+
+### C351 · FG-04/10 · M01/T13 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальные изменения C351. Проверить finite cells и mask transfer для checked local bitwise updates, prefix/postfix snapshots и вложенных побочных эффектов. Проверить исчерпание общего бюджета и сохранение консервативного отказа. SourceReviewed. Build, restore, tests, runtime и qualification — NotRun.
+
+
+### C352 · FG-04 · M04 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальные изменения C352. Проверить extrema AND/OR/XOR для независимых неотрицательных интервалов, включая несовпадающие границы и ширины 1 и 64. Проверить single-known AND и отказ при неизвестных границах или исчерпании бюджета. SourceReviewed. Build, restore, tests, runtime и qualification — NotRun.
+
+
+### C353 · FG-02/10 · T01/T13 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальные изменения C353. Проверить checked integral bitwise и exact scalar identity conversions через preflight, helper ownership, memory analysis и scalar lowering. Проверить отказ для overloaded, lifted, nonidentity conversions и checked value-changing arithmetic. SourceReviewed. Build, restore, tests, runtime и qualification — NotRun.
+
+
+### C354 · FG-02/03/04/10 · C12/M01/T01 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальные изменения C354. Проверить Int32/UInt32 local shift updates с Int32 count, signed logical right shift, helper local/field updates и return continuation. Проверить типы BIR, маску счётчика, порядок вычислений и отказ для неподдержанных типов. SourceReviewed. Build, restore, tests, runtime и qualification — NotRun.
+
+
+### C355 · FG-05 · A04/A05 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальные изменения C355. Проверить expression-body HWIR sharing для shifts, inverted comparisons, negation и conversions. Сверить typed input signals, opcode, conversion kind, result type, fault/overflow и four-state guards. Проверить отсутствие sharing для различающихся входов и неизменность CFG path. SourceReviewed. Build, restore, tests, runtime и qualification — NotRun.
+
+
+### C356 · FG-04/06/07/11 · M01/C11/A08/M13 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальный C356. Проверить finite counts 0..63, маску 31, обе стороны сдвига, Int32/UInt32 Select, phi и reinterpret через Roslyn index transfer и независимый BIR address proof. Проверить выход результата за границы банка и исчерпание бюджета, сохранение forwarding, port и commit timing. SourceReviewed. Build, restore, tests, runtime и qualification — NotRun.
+
+
+### C357 · FG-04/07 · M01/C11 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальный C357. Проверить прямые константные counts -1, 64, Int32.MinValue для левого и правого сдвига в source finite-cell transfer и BIR address proof. Проверить отсутствие гарантии сохранения через source captures. Контрпример обычный индекс 64 остаётся вне 0..63 и не превращается в 0. Проверить консервативный отказ при неизвестном значении. SourceReviewed. Build, restore, tests, runtime и qualification — NotRun.
+
+
+### C358 · FG-04/07 · M01/C11 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальный C358. Проверить count facts для locals, flow captures и conditional joins, отрицательные counts, 64 и Int32.MinValue, unknown fallback и обычный индекс 64. SourceReviewed. Build, restore, tests, runtime и qualification — NotRun.
+
+
+### C359 · FG-04 · M04 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальный C359. Проверить dynamic signed/unsigned shifts для 32/64 бит, пересечение count interval с границей маски, sign changes, left wrap и исчерпание бюджета. SourceReviewed. Build, restore, tests, runtime и qualification — NotRun.
+
+
+### C360 · FG-04/07 · M01/C11 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальный C360. Проверить BIR modulo-count для negate, complement, add/subtract/multiply, bitwise и nested shift; divide by zero и right-shift data operand не должны терять значимые биты. SourceReviewed. Build, restore, tests, runtime и qualification — NotRun.
+
+
+### C361 · FG-04/06/07/11 · M01/A08/M13/C11 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальный C361. Проверить два адреса с одним exact Select test в одном блоке и непересекающимися соответствующими arms. Проверить разные SSA tests, блоки, пересечение arms, budget exhaustion и loop recurrence с консервативным forwarding. FG-06 требует target pins от владельца целевого профиля. SourceReviewed. Build, restore, tests, runtime и qualification — NotRun.
+
+
+### C362 · FG-04/07 · M01/C11 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальный C362. Проверить остатки после prefix/postfix и составных присваиваний, включая переполнение в unchecked, неизвестный RHS и исчерпание бюджета. Сопоставить c <<= k и c = c << k при k = -1, 32, 64. Проверить, что residue не становится полным адресом. SourceReviewed. Build, restore, tests, runtime и qualification — NotRun.
+
+
+### C363 · FG-02/03/04/10 · C12/M01 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальный C363. Проверить Int32/UInt32 locals и Int32 helper fields, включая signed logical right shift, nested RHS и continuation. Проверить identity conversions, сохранение старого значения и отказ для неподдержанных targets. SourceReviewed. Build, restore, tests, runtime и qualification — NotRun.
+
+
+### C364 · FG-02/04/10 · T01/T13/M01 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальный C364. Проверить checked signed sbyte >>>= 24 против 25 на отрицательных значениях, signed short на границе 16/17, unsigned AND с dynamic RHS и signed/unsigned right shift с dynamic count. Проверить отказ для unsafe left shift, out-of-range constants и user-defined conversions. Сверить scalar и byte-bank commit. SourceReviewed. Build, restore, tests, runtime и qualification — NotRun.
+
+
+### C365 · FG-02/03/10 · T01/T13 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальный C365. Проверить standalone packed local checked narrow по C364 и exact checked integral/Boolean bitwise для local и packed state. Проверить identity conversions, SSA merge, сохранение storage identity и порядка RHS. Проверить отказ checked overflow, lifted и неподдержанных форм. SourceReviewed. Build, restore, tests, runtime и qualification — NotRun.
+
+
+### C366 · FG-04 · M04 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальный C366. Проверить парные conditional operands для add/subtract/multiply, смену selector, ref escape и побочные эффекты в arms. SourceReviewed. Build, restore, tests, runtime и qualification — NotRun.
+
+
+### C367 · FG-04/07 · M01/C11 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальный C367. Проверить stable bool capture diamonds вне и внутри циклов, изменение local/parameter, ref escape и разные selectors. SourceReviewed. Build, restore, tests, runtime и qualification — NotRun.
+
+
+### C368 · FG-04/06/07/11 · M01/A08/M13/C11 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальный C368. Проверить 1–3 predicates, independent and shared roots, compatible assignments, different blocks и исчерпание бюджета. SourceReviewed. Build, restore, tests, runtime и qualification — NotRun.
+
+
+### C369 · FG-06/11 · A08/M13 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальный C369. Проверить sparse read default, singleton fixed lane и union across phases. Проверить guard, latency, port conflict и commit timing. SourceReviewed. Build, restore, tests, runtime и qualification — NotRun.
+
+
+### C370 · FG-04/11 · M01/M13 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальный C370. Проверить singleton и sparse image, guarded reads/writes, reverse VerifyStorage replay и preserveEffect при одинаковых wires. SourceReviewed. Build, restore, tests, runtime и qualification — NotRun.
+
+
+### C371 · FG-04/07/11 · M01/C11/M13 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальный C371. Проверить typed Argument ordinal, Copy, LogicalNot, bool eq/neq/xor constant, polarity и разные SSA types. Неподтверждённая identity сохраняет консервативный порядок. SourceReviewed. Build, restore, tests, runtime и qualification — NotRun.
+
+
+### C372 · FG-04/07/11 · C11/M01/M13 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальный C372. Проверить forward diamond с latched argument и inverted predicate через phi, разные predecessor edges и local SSA roots. Проверить неполный diamond и loop recurrence с консервативным fallback. SourceReviewed. Build, restore, tests, runtime и qualification — NotRun.
+
+
+### C373 · FG-04/06/07/11 · A08/M01/M13 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальный C373. Проверить совпадающие и противоположные guards для write/read, частично известные selector roots и пересекающиеся активные cells. Сверить полный storage range, canonical graph, WAR/WAW и консервативный forwarding. Для FG-06 target pins остаются необходимыми для qualification. SourceReviewed. Build, restore, tests, runtime и qualification — NotRun.
+
+
+### C374 · FG-04 · M04 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD d3935856841d82533adf6beaddd9219705b54df3 плюс локальный C374. Проверить `(p ? 0 : 7) & (!p ? 0 : 7)` с ожидаемой границей 0, а также OR/XOR, двойную инверсию и разные selectors. Проверить ref escape, side effects, несовпадающие типы, исчерпание бюджета 2048 и единственный независимый проход с бюджетом 2048. При недоказанной границе сохранить отказ. SourceReviewed. Build, restore, tests, runtime и qualification — NotRun.

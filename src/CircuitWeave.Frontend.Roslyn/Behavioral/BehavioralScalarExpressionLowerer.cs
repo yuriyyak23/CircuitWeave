@@ -126,9 +126,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
                  RoslynBehavioralScalarBuilder.ScalarType(defaultConversion.Operand.Type) is not null):
                 return emit(BehavioralOpcode.Constant, [], type, defaultConversion, BigInteger.Zero, null, null);
             case IConversionOperation conversion when
-                conversion.Conversion.Exists && !conversion.Conversion.IsUserDefined &&
-                conversion.OperatorMethod is null && conversion.Conversion.IsIdentity &&
-                SymbolEqualityComparer.Default.Equals(conversion.Operand.Type, conversion.Type):
+                RoslynScalarOperationFacts.IsScalarIdentityConversion(conversion):
                 return emit(BehavioralOpcode.Copy, [Lower(conversion.Operand)], type, conversion, null, null, null);
             case IConversionOperation literalConversion when
                 BehavioralScalarOperationRules.IsImplicitIntegerLiteral(literalConversion):
@@ -245,8 +243,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
             case IBinaryOperation shift when SupportsShiftExpression(shift):
                 return LowerShiftExpression(shift, type);
             case IBinaryOperation binary when binary.OperatorMethod is null && !binary.IsLifted &&
-                (!binary.IsChecked || (binary.OperatorKind is (BinaryOperatorKind.And or BinaryOperatorKind.Or or
-                    BinaryOperatorKind.ExclusiveOr) && binary.Type?.SpecialType is not SpecialType.System_Boolean)):
+                (!binary.IsChecked || RoslynScalarOperationFacts.IsSafeCheckedIntegralBitwise(binary)):
             {
                 if (!BehavioralScalarOperationRules.TryGetBinaryOpcode(binary.OperatorKind, out BehavioralOpcode opcode) ||
                     binary.LeftOperand.Type is null || binary.RightOperand.Type is null)
@@ -417,7 +414,8 @@ internal sealed class BehavioralScalarExpressionLowerer(
             RoslynBehavioralScalarBuilder.ScalarType(shift.Type) is not { IsBoolean: false } type)
             return false;
         return type.Width is 8 or 16
-            ? shift.InConversion.IsNumeric && shift.OutConversion.IsNumeric
+            ? shift.InConversion.IsNumeric && shift.OutConversion.IsNumeric &&
+              (!shift.IsChecked || RoslynScalarOperationFacts.IsSafeCheckedNarrowUpdate(shift))
             : type.Width is 32 or 64 && shift.InConversion.IsIdentity && shift.OutConversion.IsIdentity;
     }
 
@@ -433,13 +431,16 @@ internal sealed class BehavioralScalarExpressionLowerer(
         RoslynBehavioralScalarBuilder.ScalarType(shift.Type) is { IsBoolean: false, Width: 32 or 64 } &&
         RoslynBehavioralScalarBuilder.ScalarType(shift.RightOperand.Type) is { IsBoolean: false };
 
-    private string LowerShiftExpression(IBinaryOperation shift, BehavioralScalarType type)
+    internal string LowerShiftExpression(IBinaryOperation shift, BehavioralScalarType type,
+        string? boundLeft = null, string? boundCount = null)
     {
+        if (!SupportsShiftExpression(shift) || RoslynBehavioralScalarBuilder.ScalarType(shift.Type) != type)
+            throw new BehavioralExpressionRefusalException("Unsupported shift operand or count type.");
         BehavioralScalarType count = RoslynBehavioralScalarBuilder.ScalarType(shift.RightOperand.Type)!;
         BehavioralScalarType operand = type;
         if (shift.OperatorKind == BinaryOperatorKind.UnsignedRightShift && type.IsSigned)
             operand = new BehavioralScalarType(type.Width == 32 ? "uint" : "ulong", type.Width, false, false);
-        string left = Lower(shift.LeftOperand);
+        string left = boundLeft ?? Lower(shift.LeftOperand);
         if (operand != type)
             left = emit(BehavioralOpcode.Convert, [left], operand, shift.LeftOperand, null, null,
                 BehavioralConversionKind.Reinterpret);
@@ -449,12 +450,12 @@ internal sealed class BehavioralScalarExpressionLowerer(
             throw new BehavioralExpressionRefusalException("Shift expression has no defined scalar signature.");
         // A negative literal may arrive as unary minus. Preserve the signed
         // count bits so the shift and its bound verifier see the same constant.
-        string countValue = shift.RightOperand is IUnaryOperation
+        string countValue = boundCount ?? (shift.RightOperand is IUnaryOperation
             { OperatorKind: UnaryOperatorKind.Minus, OperatorMethod: null, IsLifted: false,
               Operand: ILiteralOperation, ConstantValue: { HasValue: true, Value: int literalCount } }
             ? emit(BehavioralOpcode.Constant, [], count, shift.RightOperand,
                 ConstantBits(literalCount, count), null, null)
-            : Lower(shift.RightOperand);
+            : Lower(shift.RightOperand));
         string shifted = emit(opcode, [left, countValue], operand, shift, null, null, null);
         return operand == type ? shifted :
             emit(BehavioralOpcode.Convert, [shifted], type, shift, null, null,
@@ -463,7 +464,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
 
     // Both local SSA and packed state resolve their own target and commit the returned value.
     // The shift itself uses the promoted left width, including its C# shift-count mask.
-    internal string LowerCompoundShift(ICompoundAssignmentOperation shift)
+    internal string LowerCompoundShift(ICompoundAssignmentOperation shift, string? previous = null)
     {
         if (!SupportsCompoundShift(shift))
             throw new BehavioralExpressionRefusalException("Unsupported compound shift or conversion.");
@@ -479,7 +480,7 @@ internal sealed class BehavioralScalarExpressionLowerer(
             : promoted;
         if (!BehavioralScalarOperationRules.HasValidSignature(opcode, [operand, count], operand))
             throw new BehavioralExpressionRefusalException("Compound shift has no defined scalar signature.");
-        string left = Lower(shift.Target);
+        string left = previous ?? Lower(shift.Target);
         if (target != promoted)
             left = emit(BehavioralOpcode.Convert, [left], promoted, shift.Target, null, null,
                 target.IsSigned ? BehavioralConversionKind.SignExtend : BehavioralConversionKind.ZeroExtend);
@@ -625,7 +626,8 @@ internal sealed class BehavioralScalarExpressionLowerer(
 
     internal static bool SupportsNarrowCompoundAssignment(ICompoundAssignmentOperation compound)
     {
-        if (compound.OperatorMethod is not null || compound.IsChecked || compound.IsLifted ||
+        if (compound.OperatorMethod is not null || compound.IsLifted ||
+            compound.IsChecked && !RoslynScalarOperationFacts.IsSafeCheckedNarrowUpdate(compound) ||
             !compound.InConversion.Exists || !compound.OutConversion.Exists ||
             !compound.InConversion.IsNumeric || !compound.OutConversion.IsNumeric ||
             !SymbolEqualityComparer.Default.Equals(compound.Target.Type, compound.Type) ||

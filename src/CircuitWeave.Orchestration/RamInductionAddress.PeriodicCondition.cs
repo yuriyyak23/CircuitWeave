@@ -124,6 +124,26 @@ internal sealed partial class RamInductionAddress
             }
             if (definition.Opcode is not ("Equal" or "NotEqual" or "LessThan" or "LessThanOrEqual" or "GreaterThan" or "GreaterThanOrEqual") ||
                 definition.ScalarOperands is not [var left, var right]) return false;
+            var leftInput = use with { Phase = phase, Order = definition.Order, IndexValue = left };
+            var rightInput = leftInput with { IndexValue = right };
+            string? leftType = WordType(phase, left, definition.Order), rightType = WordType(phase, right, definition.Order);
+            // Unsigned words cannot use the signed progression and window
+            // shortcuts below. Resolve their periodic values as word bits.
+            if (leftType == "u32" || rightType == "u32")
+                return leftType == "u32" && rightType == "u32" && TrySampledCondition(use, out condition);
+            if (leftType != "s32" || rightType != "s32")
+            {
+                int probe = 32;
+                if (definition.Opcode is not ("Equal" or "NotEqual") ||
+                    !IsPeriodicBoolean(leftInput, ref probe) ||
+                    !TryGetAffineCondition(leftInput, budget, out var firstPredicate) ||
+                    !TryGetAffineCondition(rightInput, budget, out var secondPredicate)) return false;
+                bool invertEquality = negate ^ (definition.Opcode == "NotEqual");
+                condition = new(t => invertEquality ^ (firstPredicate.At(t) == secondPredicate.At(t)),
+                    (t, end) => firstPredicate.WindowEnd(t, secondPredicate.WindowEnd(t, end)),
+                    Math.Max(firstPredicate.Period, secondPredicate.Period));
+                return true;
+            }
             if (!TryResolveProgression(phase, left, definition.Order, 256,
                     out long leftFirst, out long leftSecond, out long leftThird, out long leftTail, out long leftLast) ||
                 !TryResolveProgression(phase, right, definition.Order, 256,
@@ -453,11 +473,15 @@ internal sealed partial class RamInductionAddress
                 period = Math.Max(boolLeftPeriod, boolRightPeriod);
                 return true;
             }
+            string? leftType = WordType(phase, left, definition.Order), rightType = WordType(phase, right, definition.Order);
+            if (leftType is not ("s32" or "u32") || leftType != rightType) return false;
             if (!resolve(leftUse, uint.MaxValue, out var leftAt, out int leftPeriod) ||
                 !resolve(rightUse, uint.MaxValue, out var rightAt, out int rightPeriod)) return false;
             string opcode = definition.Opcode;
             bool invert = negate;
-            conditionAt = trip => CompareSigned(opcode, leftAt(trip), rightAt(trip)) ^ invert;
+            conditionAt = trip => (leftType == "u32"
+                ? CompareUnsigned(opcode, leftAt(trip), rightAt(trip))
+                : CompareSigned(opcode, leftAt(trip), rightAt(trip))) ^ invert;
             period = Math.Max(leftPeriod, rightPeriod);
             return true;
         }
@@ -474,4 +498,7 @@ internal sealed partial class RamInductionAddress
         "GreaterThanOrEqual" => a >= b,
         _ => throw new InvalidDataException("Unsupported signed comparison.")
     };
+
+    private static bool CompareUnsigned(string opcode, long a, long b) =>
+        CompareSigned(opcode, unchecked((uint)a), unchecked((uint)b));
 }

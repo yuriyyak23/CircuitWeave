@@ -51,7 +51,7 @@ internal sealed partial class RamInductionAddress
             uint observed = requiredBits;
             RamPhaseOperation? terminal = null;
             PhiSource? phi = null;
-            bool logical = false, join = false;
+            bool logical = false, join = false, sawCast = false;
             bool sampleGuard = predicate && nesting == 0;
             for (int remaining = 32; !sampleGuard && remaining > 0; remaining--)
             {
@@ -59,21 +59,23 @@ internal sealed partial class RamInductionAddress
                 if (--remainingNodes < 0) return false;
                 if (!definitions.TryGetValue((phase, value), out var definition))
                 {
-                    if (phase == header && suffix.Count != 0) break;
+                    if (phase == header && (suffix.Count != 0 || sawCast)) break;
                     if (joins.TryGetValue((phase, value), out phi)) break;
                     if (!TryFollowTransfer(ref phase, ref value, ref before)) return false;
                     continue;
                 }
-                if (definition.Order >= before || definition.TypeIdentity != "s32" || definition.ScalarOperands.IsDefault)
+                if (definition.Order >= before || definition.TypeIdentity is not ("s32" or "u32") || definition.ScalarOperands.IsDefault)
                     return false;
                 if (definition.Opcode is "Copy" or "UnaryPlus" && definition.ScalarOperands is [var copied])
                 {
+                    if (WordType(phase, copied, definition.Order) != definition.TypeIdentity) return false;
                     value = copied;
                     before = definition.Order;
                     continue;
                 }
                 if (definition.Opcode is "Negate" or "OnesComplement" && definition.ScalarOperands is [var unary])
                 {
+                    if (WordType(phase, unary, definition.Order) != definition.TypeIdentity) return false;
                     bool negate = definition.Opcode == "Negate";
                     if (negate && observed != 0) observed = uint.MaxValue >> BitOperations.LeadingZeroCount(observed);
                     suffix.Add(negate ? ("Subtract", 0, true) : ("BitwiseXor", -1, false));
@@ -84,27 +86,32 @@ internal sealed partial class RamInductionAddress
                 if (definition.Opcode is "ShiftLeft" or "ShiftRight" && definition.ScalarOperands.Length == 2)
                 {
                     terminal = definition;
+                    logical = definition.Opcode == "ShiftRight" && definition.TypeIdentity == "u32";
                     break;
                 }
                 if (definition.Opcode == "Select" && definition.ScalarOperands.Length == 3)
                 {
+                    if (WordType(phase, definition.ScalarOperands[1], definition.Order) != definition.TypeIdentity ||
+                        WordType(phase, definition.ScalarOperands[2], definition.Order) != definition.TypeIdentity) return false;
                     terminal = definition;
                     break;
                 }
                 if (definition.Opcode == "Convert" && definition.ScalarConversion == "Reinterpret" &&
-                    definition.ScalarOperands is [var unsignedResult] &&
-                    definitions.TryGetValue((phase, unsignedResult), out var logicalShift) &&
-                    logicalShift.Order < definition.Order && logicalShift.TypeIdentity == "u32" &&
-                    logicalShift.Opcode == "ShiftRight" && !logicalShift.ScalarOperands.IsDefault)
+                    definition.ScalarOperands is [var original])
                 {
-                    terminal = logicalShift;
-                    logical = true;
-                    break;
+                    string? originalType = WordType(phase, original, definition.Order);
+                    if (originalType is not ("s32" or "u32") || originalType == definition.TypeIdentity) return false;
+                    sawCast = true;
+                    value = original;
+                    before = definition.Order;
+                    continue;
                 }
                 if (definition.Opcode is not ("BitwiseAnd" or "BitwiseOr" or "BitwiseXor" or "Add" or "Subtract" or "Multiply") ||
                     definition.ScalarOperands is not [var a, var b]) return false;
-                bool aConstant = TryReadConstant(phase, a, definition.Order, out long av);
-                bool bConstant = TryReadConstant(phase, b, definition.Order, out long bv);
+                if (WordType(phase, a, definition.Order) != definition.TypeIdentity ||
+                    WordType(phase, b, definition.Order) != definition.TypeIdentity) return false;
+                bool aConstant = TryReadWordConstant(phase, a, definition.Order, out int av);
+                bool bConstant = TryReadWordConstant(phase, b, definition.Order, out int bv);
                 if (aConstant && bConstant) return false;
                 // Arithmetic depends on lower bits via carries, borrows or partial products.
                 if (observed != 0 && definition.Opcode is "Add" or "Subtract" or "Multiply")
@@ -115,7 +122,7 @@ internal sealed partial class RamInductionAddress
                     join = true;
                     break;
                 }
-                int literal = unchecked((int)(aConstant ? av : bv));
+                int literal = aConstant ? av : bv;
                 suffix.Add((definition.Opcode, literal, definition.Opcode == "Subtract" && aConstant));
                 if (definition.Opcode == "BitwiseAnd") observed &= unchecked((uint)literal);
                 if (definition.Opcode == "BitwiseOr") observed &= ~unchecked((uint)literal);
@@ -140,7 +147,7 @@ internal sealed partial class RamInductionAddress
             {
                 // A masked suffix can end directly at the induction argument.
                 var induction = use with { Phase = phase, Order = before, IndexValue = value };
-                if (phase != header || suffix.Count == 0 ||
+                if (phase != header || suffix.Count == 0 && !sawCast ||
                     !Resolve(induction, observed, out var inductionAt, out exactPeriod)) return false;
                 valueAt = inductionAt;
             }
@@ -213,15 +220,9 @@ internal sealed partial class RamInductionAddress
             {
                 at = null;
                 shiftPeriod = 0;
+                if (WordType(phase, input, shift.Order) != shift.TypeIdentity || WordType(phase, count, shift.Order) != "s32")
+                    return false;
                 int inputOrder = shift.Order;
-                if (logical)
-                {
-                    if (!definitions.TryGetValue((phase, input), out var cast) || cast.Order >= shift.Order ||
-                        cast.TypeIdentity != "u32" || cast.Opcode != "Convert" || cast.ScalarConversion != "Reinterpret" ||
-                        cast.ScalarOperands.IsDefault || cast.ScalarOperands is not [var signedInput]) return false;
-                    input = signedInput;
-                    inputOrder = cast.Order;
-                }
 
                 // Resolve operands directly. Footprint caches are keyed by the original
                 // access, so synthetic accesses must never pass through that cache.
@@ -265,19 +266,21 @@ internal sealed partial class RamInductionAddress
             {
                 at = null;
                 operandPeriod = 0;
-                if (TryReadConstant(operandAccess.Phase, operandAccess.IndexValue, operandAccess.Order, out long literal))
+                string? wordType = WordType(operandAccess.Phase, operandAccess.IndexValue, operandAccess.Order);
+                if (wordType is not ("s32" or "u32")) return false;
+                if (TryReadWordConstant(operandAccess.Phase, operandAccess.IndexValue, operandAccess.Order, out int literal))
                 {
-                    at = _ => unchecked((int)literal);
+                    at = _ => literal;
                     operandPeriod = 1;
                     return true;
                 }
-                if (TryGetRing(operandAccess, 64, out var ring) && ring.Ring.BlockBits == 0 && ring.Period > 0)
+                if (wordType == "s32" && TryGetRing(operandAccess, 64, out var ring) && ring.Ring.BlockBits == 0 && ring.Period > 0)
                 {
                     at = ring.CellAt;
                     operandPeriod = ring.Period;
                     return true;
                 }
-                if (!TryResolveProgression(operandAccess.Phase, operandAccess.IndexValue, operandAccess.Order, 256,
+                if (wordType != "s32" || !TryResolveProgression(operandAccess.Phase, operandAccess.IndexValue, operandAccess.Order, 256,
                     out long first, out long second, out long third, out long tail, out long last))
                 {
                     if (!TrySample(operandAccess, operandBits, nesting + 1, out var nested, out operandPeriod))

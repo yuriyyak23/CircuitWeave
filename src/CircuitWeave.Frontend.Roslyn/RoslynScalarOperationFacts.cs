@@ -1478,6 +1478,54 @@ internal static class RoslynScalarOperationFacts
             operation.Type?.SpecialType == SpecialType.System_Boolean;
     }
 
+    internal static bool IsSafeCheckedIntegralBitwise(IBinaryOperation operation)
+    {
+        return operation.IsChecked && operation.OperatorMethod is null && !operation.IsLifted &&
+            operation.OperatorKind is (BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr) &&
+            operation.LeftOperand.Type is { } left && operation.RightOperand.Type is { } right &&
+            operation.Type is { } result && SymbolEqualityComparer.Default.Equals(left, result) &&
+            SymbolEqualityComparer.Default.Equals(right, result) &&
+            RoslynBehavioralScalarBuilder.ScalarType(result) is { IsBoolean: false };
+    }
+
+    internal static bool IsScalarIdentityConversion(IConversionOperation operation) =>
+        operation.OperatorMethod is null && operation.Conversion is { Exists: true, IsIdentity: true, IsUserDefined: false } &&
+        operation.Operand.Type is { } source && operation.Type is { } destination &&
+        SymbolEqualityComparer.Default.Equals(source, destination) &&
+        RoslynBehavioralScalarBuilder.ScalarType(destination) is not null;
+
+    // C# promotes the old storage value to Int32. A checked write may use
+    // the ordinary truncate node only if every promoted result fits storage.
+    internal static bool IsSafeCheckedNarrowUpdate(ICompoundAssignmentOperation update)
+    {
+        if (!update.IsChecked || update.OperatorMethod is not null || update.IsLifted ||
+            update.Value.Type?.SpecialType != SpecialType.System_Int32 ||
+            !SymbolEqualityComparer.Default.Equals(update.Type, update.Target.Type) ||
+            update.InConversion is not { Exists: true, IsNumeric: true, IsUserDefined: false } ||
+            update.OutConversion is not { Exists: true, IsNumeric: true, IsUserDefined: false } ||
+            RoslynBehavioralScalarBuilder.ScalarType(update.Target.Type) is not
+                { IsBoolean: false, Width: 8 or 16 } target) return false;
+
+        // Arithmetic right shift preserves the signed range. Zero extension
+        // also makes logical right shift and AND safe for any Int32 RHS.
+        if (update.OperatorKind == BinaryOperatorKind.RightShift ||
+            !target.IsSigned && update.OperatorKind is (BinaryOperatorKind.UnsignedRightShift or BinaryOperatorKind.And))
+            return true;
+        if (update.Value.ConstantValue is not { HasValue: true, Value: int value }) return false;
+        int limit = 1 << (target.Width - (target.IsSigned ? 1 : 0));
+        return update.OperatorKind switch
+        {
+            // Two sign-extended words remain sign-extended after bitwise operations.
+            BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr =>
+                value >= (target.IsSigned ? -limit : 0) && value < limit,
+            BinaryOperatorKind.LeftShift => (value & 31) == 0,
+            BinaryOperatorKind.UnsignedRightShift => (value & 31) == 0 || (value & 31) >= 33 - target.Width,
+            BinaryOperatorKind.Add or BinaryOperatorKind.Subtract => value == 0,
+            BinaryOperatorKind.Multiply => value is 0 or 1,
+            _ => false
+        };
+    }
+
     internal static bool IsSafeCheckedIntegralCompoundBitwise(ICompoundAssignmentOperation operation)
     {
         return operation.IsChecked && operation.OperatorMethod is null && !operation.IsLifted &&

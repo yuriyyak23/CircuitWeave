@@ -63,3 +63,18 @@ Checked byte-bank bitwise compound updates now use the existing zero-extend, bin
 ### C350 · FG-04/10 · M01/T13 · checked byte-bank identity arithmetic
 
 Checked byte-bank identity arithmetic with constant `+= 0`, `-= 0` or `*= 0/1` now uses the existing zero-extend, operation and truncate path because the result remains in byte range. Status SourceReviewed, QA Synthetic/NotRun.
+
+
+### C353 · FG-02/10 · T01/T13 · checked scalar admission
+
+Shared Roslyn predicates admit exact built-in scalar identity conversions and checked integral bitwise operations. Preflight, helper ownership, memory analysis, scalar lowering and the direct BoundedRoslynHardwareFrontend path use the predicates. Compound forms require identity in/out conversions. Checked value-changing arithmetic and overloaded operators retain their existing restrictions. SourceReviewed, Synthetic/NotRun.
+
+
+### C364 · FG-02/04/10 · T01/T13/M01
+
+IsSafeCheckedNarrowUpdate proves checked 8/16-bit storage updates before scalar truncation or byte-bank commit. Arithmetic right shift is safe for any count. Unsigned right shift and AND admit dynamic Int32 RHS for unsigned storage. For signed logical right shift the masked constant must be zero or at least 25 for sbyte and 17 for short. Left shift permits only a zero masked count. Other accepted constants must preserve the storage range. SourceReviewed, Synthetic/NotRun.
+
+
+### C365 · FG-02/03/10 · T01/T13
+
+PackedStateExecutableGraph.LocalUpdateTarget admits standalone checked narrow updates through C364 and exact checked integral or Boolean bitwise updates. PackedStateSsaBuilder.LowerAssignedValue handles exact checked bitwise operations with identity conversions. Checked overflow, lifted and unsupported forms retain refusal. Packed storage identity and evaluation order remain unchanged. SourceReviewed, Synthetic/NotRun.

@@ -1,5 +1,9 @@
 # Фаза 04 · циклический scheduling и размещение массивов
 
+### C356 · FG-04/06/07/11 · M01/C11/A08/M13 · bounded shift cells
+
+The source index dataflow and BIR bounded selection use `ShiftAddressCell` for proved nonnegative 32-bit cells. Shift counts are masked with 31, including counts 32 and 63. Left shifts retain 32-bit wrapping. A result outside 0..63, an unsupported operand or exhausted proof budget preserves conservative ordering. Signed and unsigned right shifts agree for the proved nonnegative cells. The final bank bound and ordered BIR definitions remain independently checked. No loop-carried distance, port or commit rule changes. Status `SourceReviewed`, QA `Synthetic/NotRun`.
+
 ### C235 · FG-04/06/07/11 · segmented affine Select
 
 A root signed Int32 Select may use a Boolean constant, copy, negation or signed affine relational comparison. The first three visits are explicit. A nonwrapping affine tail changes the relational result at most once; binary search finds the first switch. Both arms must independently pass the existing unsegmented proof over the horizon. Each segment may use a bounded periodic, moving affine or aligned-block layout. The calendar checks opening and final cycles across boundaries to preserve directed hazards. Equality extension and general CFG diamonds remain outside this profile.
@@ -387,3 +391,68 @@ The calendar receives the same finite division cell set used by source analysis 
 ### C319 · FG-07/11 · M13 · bounded BIR shift cells
 
 The calendar receives bounded shift-derived cells from the same reconstructed BIR expression tree. This refines address overlap only and does not change loop-carried edges, port reservations or commit timing. Status SourceReviewed, QA Synthetic/NotRun.
+
+
+### C357 · FG-07 · C11 · finite shift counts
+
+Direct Int32 constant shift counts are masked with 31 in source finite-cell transfer and independent BIR address proof. Negative, 64 and Int32.MinValue counts follow C# masking. Source captures do not guarantee retention of these facts. Ordinary address 64 remains outside the 0..63 cell profile and must never be treated as address 0. Unknown values retain conservative behavior. RAM bank and calendar timing remain unchanged. SourceReviewed, Synthetic/NotRun.
+
+
+### C358 · FG-04/07 · M01/C11
+
+CountCells tracks possible low-five-bit shift counts through locals, flow captures, conditional expressions and supported arithmetic. Unknown counts retain all residues. Ordinary address cells remain bounded separately. SourceReviewed, Synthetic/NotRun.
+
+
+### C359 · FG-04 · M04
+
+OwnedConstantLookup bounds dynamic shifts by enumerating masked count residues for 32/64-bit types within the shared budget. Left shift rejects wrap and out-of-bank intervals; right shift follows signed or logical semantics. SourceReviewed, Synthetic/NotRun.
+
+
+### C360 · FG-04/07 · M01/C11
+
+BIR TryBoundedSelection reduces only shift-count operands modulo 32 through supported operations. Address and data operands retain full bounds. Unsupported operations and exhausted budgets retain fallback. SourceReviewed, Synthetic/NotRun.
+
+
+### C361 · FG-04/06/07/11 · M01/A08/M13/C11
+
+BIR records per-arm cells for one exact local Select predicate and block. TransactionAddressRange.IntersectsInPhase feeds NeedsForwarding through the existing ordering path. Only disjoint matching arms remove same-phase intersections. Search and proof budgets are bounded; no binding crosses predecessor edges or loop recurrences. FG-06 target pins remain missing for qualification. SourceReviewed, Synthetic/NotRun.
+
+
+### C362 · FG-04/07 · M01/C11
+
+UpdatedCounts transfers low-five-bit residues after admitted local increments, decrements and compound updates. CombineCounts handles both pure binary expressions and compound assignments, including 32-bit left shifts. Addition, subtraction, multiplication, bitwise operations and left shift use bounded residue products. Unsupported updates retain unknown counts. Full address cells remain separate. SourceReviewed, Synthetic/NotRun.
+
+
+### C364 · FG-02/04/10 · T01/T13/M01
+
+IsSafeCheckedNarrowUpdate proves checked 8/16-bit storage updates before scalar truncation or byte-bank commit. Arithmetic right shift is safe for any count. Unsigned right shift and AND admit dynamic Int32 RHS for unsigned storage. For signed logical right shift the masked constant must be zero or at least 25 for sbyte and 17 for short. Left shift permits only a zero masked count. Other accepted constants must preserve the storage range. SourceReviewed, Synthetic/NotRun.
+
+
+### C367 · FG-04/07 · M01/C11
+
+RoslynMemoryIndexDataflow records bounded stable Boolean diamond captures. Loop handling admits only stable parameters. Unknown or unstable selectors retain the union. SourceReviewed, Synthetic/NotRun.
+
+
+### C368 · FG-04/06/07/11 · M01/A08/M13/C11
+
+BIR records immutable address partitions for one to three local predicate roots. Same-block compatible assignments are compared in IntersectsInPhase. Unknown or over-budget cases retain overlap. SourceReviewed, Synthetic/NotRun.
+
+
+### C369 · FG-06/11 · A08/M13
+
+Scheduled RAM ports use proved sparse cell unions for read defaults and fixed-cell lanes. Unknown ranges retain the full bank. Timing and guards remain unchanged. SourceReviewed, Synthetic/NotRun.
+
+
+### C371 · FG-04/07/11 · M01/C11/M13
+
+SelectorRoot normalizes typed Argument ordinals, Copy, LogicalNot and Boolean equality, inequality or XOR with constants. Other values retain exact SSA identity. Local SSA bindings remain block-scoped. C372 separately follows latched argument roots through complete forward diamonds. SourceReviewed, Synthetic/NotRun.
+
+
+### C372 · FG-04/07/11 · C11/M01/M13
+
+SelectorRoot and forward-diamond reconstruction carry latched argument identity across complete phi predecessors. Local SSA selectors remain block-scoped. Incomplete diamonds or exhausted budgets retain conservative proof. SourceReviewed, Synthetic/NotRun.
+
+
+### C373 · FG-04/06/07/11 · A08/M01/M13
+
+TransactionGuard flows through TransactionMemoryVersions to NeedsForwarding. Only simultaneously enabled write/read cells constrain same-phase overlap. Full ranges remain for storage. Canonical dependency graph and WAR/WAW remain unchanged. SourceReviewed, Synthetic/NotRun.

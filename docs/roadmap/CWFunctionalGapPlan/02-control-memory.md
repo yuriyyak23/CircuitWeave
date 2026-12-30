@@ -460,7 +460,7 @@ Pure unchecked local compound assignments `<<=`, `>>=` and `>>>=` now preserve f
 
 ### C328 · FG-04 · M01 · compound shift boundary admission
 
-The transaction boundary projector now maps built-in unchecked `<<=`, `>>=` and `>>>=` Int32/UInt32 local and byte-bank updates to the existing shift opcodes. Unsigned right shift is explicitly projected to `ShiftRight` after the scalar lowerer validates its unsigned operand envelope. User-defined, checked, lifted and invalid-conversion forms remain refused. Status SourceReviewed, QA Synthetic/NotRun.
+The transaction boundary maps built-in unchecked shift updates to existing opcodes. The original mapping alone did not preserve the signed logical-right-shift envelope or Int32 count for UInt32 locals. C354 corrects the local and helper paths. Byte-bank shifts retain their separate admission gates. Status SourceReviewed, QA Synthetic/NotRun.
 
 ### C330 · FG-04 · M04 · constant-array length left-shift range
 
@@ -493,12 +493,12 @@ The transaction boundary projector now maps built-in unchecked `<<=`, `>>=` and 
 
 ### C342 · FG-04 · M04 · bounded constant bitwise index range
 
-`OwnedConstantLookup.TryIndexRange` now evaluates built-in `|` and `^` when one operand is a nonnegative integer constant and the other range is bounded to at most 4096 values. Each candidate is enumerated under the existing type limit and remaining work budget, with a 4096-cell hard ceiling, so signedness and overflow remain explicit. Nonconstant, wider or over-budget forms retain typed refusal. Status SourceReviewed, QA Synthetic/NotRun.
+C342 introduced bounded bitwise index ranges. C352 replaces candidate enumeration with bit DP for two nonnegative intervals under the shared work budget. Status SourceReviewed, QA Synthetic/NotRun.
 
 
 ### C343 · FG-04 · M04 · exact constant bitwise-and range
 
-The C342 bounded enumeration now also handles built-in `&` with one nonnegative integer constant. It records the exact minimum and maximum of every enumerated candidate before the existing general mask fallback. Nonconstant or over-budget forms retain the prior conservative range. Status SourceReviewed, QA Synthetic/NotRun.
+C343 added exact ranges for constant bitwise AND. C352 supersedes enumeration with bounded bit DP for two nonnegative intervals. A single proven nonnegative operand still permits the conservative AND fallback. Status SourceReviewed, QA Synthetic/NotRun.
 
 
 ### C346 · FG-04/10 · M01/T13 · checked compound bitwise updates
@@ -524,3 +524,106 @@ The C342 bounded enumeration now also handles built-in `&` with one nonnegative 
 ### C350 · FG-04/10 · M01/T13 · checked byte-bank identity arithmetic
 
 The bounded checked byte-bank gate now also admits constant `+= 0`, `-= 0` and `*= 0/1`, whose results are provably inside byte range. The existing update path is reused. Other checked arithmetic, dynamic RHS and non-byte-safe constants retain refusal. Status SourceReviewed, QA Synthetic/NotRun.
+
+
+### C351 · FG-04/10 · M01/T13 · finite index transfer
+
+The index dataflow distinguishes pure expressions from direct local updates. Checked integral bitwise transfer uses the shared Roslyn predicate. Nested side effects cannot be replayed as pure values, and prefix and postfix reads retain their respective snapshots. Finite pair evaluation consumes the shared work budget. SourceReviewed, Synthetic/NotRun.
+
+### C352 · FG-04 · M04 · bitwise interval bounds
+
+Constant-array index proof computes exact extrema for independent nonnegative operand intervals using up to 16 tight-bound states per bit. Width is limited to 1–64 and visited states consume the shared 2048 budget. A single nonnegative operand permits the conservative AND bound. Unknown or over-budget cases retain refusal.
+
+### C354 · FG-02/03/04/10 · C12/M01/T01 · transaction shifts
+
+Int32/UInt32 local updates accept Int32 shift counts through the scalar shift lowerer. Signed logical right shift reinterprets the left operand as unsigned, shifts, then restores its type. Helper local and field updates and admitted return continuations preserve the bound operand and evaluation order. Byte-bank admission remains separate. SourceReviewed, Synthetic/NotRun.
+
+
+### C356 · FG-04/06/07/11 · M01/C11/A08/M13 · finite shift addresses
+
+Finite shift proofs use C# count masking with `count & 31` for 0..63 cells. Source dataflow and the independent BIR address interpreter check each result against the cell or bank bounds. Bounded Int32/UInt32 Select, phi and same-width reinterpret paths preserve proved cells. Unknown or over-budget values retain conservative behavior. RAM latency, forwarding and commit rules remain unchanged. SourceReviewed, Synthetic/NotRun.
+
+
+### C357 · FG-04/07 · M01/C11 · constant shift counts
+
+Direct Int32 constant shift counts are masked with 31 in source finite-cell transfer and independent BIR address proof. Negative, 64 and Int32.MinValue counts follow C# masking. Source captures do not guarantee retention of these facts. Ordinary address 64 remains outside the 0..63 cell profile and must never be treated as address 0. Unknown values retain conservative behavior. SourceReviewed, Synthetic/NotRun.
+
+
+### C358 · FG-04/07 · M01/C11
+
+CountCells tracks possible low-five-bit shift counts through locals, flow captures, conditional expressions and supported arithmetic. Unknown counts retain all residues. Ordinary address cells remain bounded separately. SourceReviewed, Synthetic/NotRun.
+
+
+### C359 · FG-04 · M04
+
+OwnedConstantLookup bounds dynamic shifts by enumerating masked count residues for 32/64-bit types within the shared budget. Left shift rejects wrap and out-of-bank intervals; right shift follows signed or logical semantics. SourceReviewed, Synthetic/NotRun.
+
+
+### C360 · FG-04/07 · M01/C11
+
+BIR TryBoundedSelection reduces only shift-count operands modulo 32 through supported operations. Address and data operands retain full bounds. Unsupported operations and exhausted budgets retain fallback. SourceReviewed, Synthetic/NotRun.
+
+
+### C361 · FG-04/06/07/11 · M01/A08/M13/C11
+
+BIR records per-arm cells for one exact local Select predicate and block. TransactionAddressRange.IntersectsInPhase feeds NeedsForwarding through the existing ordering path. Only disjoint matching arms remove same-phase intersections. Search and proof budgets are bounded; no binding crosses predecessor edges or loop recurrences. FG-06 target pins remain missing for qualification. SourceReviewed, Synthetic/NotRun.
+
+
+### C362 · FG-04/07 · M01/C11
+
+UpdatedCounts transfers low-five-bit residues after admitted local increments, decrements and compound updates. CombineCounts handles both pure binary expressions and compound assignments, including 32-bit left shifts. Addition, subtraction, multiplication, bitwise operations and left shift use bounded residue products. Unsupported updates retain unknown counts. Full address cells remain separate. SourceReviewed, Synthetic/NotRun.
+
+
+### C363 · FG-02/03/04/10 · C12/M01
+
+WordUpdate shares the identity-conversion 32-bit update gate for locals and Int32 helper fields. Shift updates use the existing bound left operand and count lowering. Storage identity and evaluation order remain unchanged. Checked arithmetic without proof retains refusal. SourceReviewed, Synthetic/NotRun.
+
+
+### C364 · FG-02/04/10 · T01/T13/M01
+
+IsSafeCheckedNarrowUpdate proves checked 8/16-bit storage updates before scalar truncation or byte-bank commit. Arithmetic right shift is safe for any count. Unsigned right shift and AND admit dynamic Int32 RHS for unsigned storage. For signed logical right shift the masked constant must be zero or at least 25 for sbyte and 17 for short. Left shift permits only a zero masked count. Other accepted constants must preserve the storage range. SourceReviewed, Synthetic/NotRun.
+
+
+### C365 · FG-02/03/10 · T01/T13
+
+PackedStateExecutableGraph.LocalUpdateTarget admits standalone checked narrow updates through C364 and exact checked integral or Boolean bitwise updates. PackedStateSsaBuilder.LowerAssignedValue handles exact checked bitwise operations with identity conversions. Checked overflow, lifted and unsupported forms retain refusal. Packed storage identity and evaluation order remain unchanged. SourceReviewed, Synthetic/NotRun.
+
+
+### C366 · FG-04 · M04
+
+OwnedConstantLookup correlates arithmetic on paired conditionals with the same stable selector and pure arms. It combines matching arms within the proof budget. SourceReviewed, Synthetic/NotRun.
+
+
+### C367 · FG-04/07 · M01/C11
+
+RoslynMemoryIndexDataflow records bounded stable Boolean diamond captures. Loop handling admits only stable parameters. Unknown or unstable selectors retain the union. SourceReviewed, Synthetic/NotRun.
+
+
+### C368 · FG-04/06/07/11 · M01/A08/M13/C11
+
+BIR records immutable address partitions for one to three local predicate roots. Same-block compatible assignments are compared in IntersectsInPhase. Unknown or over-budget cases retain overlap. SourceReviewed, Synthetic/NotRun.
+
+
+### C370 · FG-04/11 · M01/M13
+
+Direct storage image materialization and VerifyStorage replay use the same proved sparse cells. Effect muxes remain explicit through preserveEffect. Invalid cell proofs are rejected. SourceReviewed, Synthetic/NotRun.
+
+
+### C371 · FG-04/07/11 · M01/C11/M13
+
+SelectorRoot normalizes typed Argument ordinals, Copy, LogicalNot and Boolean equality, inequality or XOR with constants. Other values retain exact SSA identity. Local SSA bindings remain block-scoped. C372 separately follows latched argument roots through complete forward diamonds. SourceReviewed, Synthetic/NotRun.
+
+
+### C372 · FG-04/07/11 · C11/M01/M13
+
+SelectorRoot and forward-diamond reconstruction carry latched argument identity across complete phi predecessors. Local SSA selectors remain block-scoped. Incomplete diamonds or exhausted budgets retain conservative proof. SourceReviewed, Synthetic/NotRun.
+
+
+### C373 · FG-04/06/07/11 · A08/M01/M13
+
+TransactionGuard flows through TransactionMemoryVersions to NeedsForwarding. Only simultaneously enabled write/read cells constrain same-phase overlap. Full ranges remain for storage. Canonical dependency graph and WAR/WAW remain unchanged. SourceReviewed, Synthetic/NotRun.
+
+
+### C374 · FG-04 · M04 · paired bitwise conditionals
+
+OwnedConstantLookup correlates paired AND, OR and XOR conditional operands for the same stable Boolean selector, including inversion. Pure arms and exact types are required. The shared proof budget is 2048. On exhaustion, one independent-operand pass gets a separate budget of 2048. Unproved bounds retain refusal. SourceReviewed, Synthetic/NotRun.

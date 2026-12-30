@@ -18,16 +18,25 @@ internal static class TransactionBoundaryProjector
             Target: ILocalReferenceOperation { Type.SpecialType: SpecialType.System_Int32,
                 Local: { RefKind: RefKind.None, IsConst: false, Type.SpecialType: SpecialType.System_Int32 } } };
 
-    internal static BehavioralOpcode? LocalUpdate(ICompoundAssignmentOperation operation)
+    internal static BehavioralOpcode? LocalUpdate(ICompoundAssignmentOperation operation) =>
+        operation.Target is ILocalReferenceOperation { Local: { RefKind: RefKind.None, IsConst: false } }
+            ? WordUpdate(operation) : null;
+
+    // Word shifts never narrow the result. Checked arithmetic still requires
+    // a separate non-overflow proof before it can enter this transaction.
+    internal static BehavioralOpcode? WordUpdate(ICompoundAssignmentOperation operation)
     {
-        if (operation is not { Target: ILocalReferenceOperation { Local.RefKind: RefKind.None } target,
-                IsLifted: false, OperatorMethod: null,
+        if (operation is not { IsLifted: false, OperatorMethod: null,
                 InConversion.IsIdentity: true, OutConversion.IsIdentity: true } ||
-            operation.IsChecked && !RoslynScalarOperationFacts.IsSafeCheckedIntegralCompoundBitwise(operation) ||
-            target.Type?.SpecialType is not (SpecialType.System_Int32 or SpecialType.System_UInt32) ||
-            operation.Value.Type?.SpecialType is not (SpecialType.System_Int32 or SpecialType.System_UInt32) ||
-            !SymbolEqualityComparer.Default.Equals(target.Type, operation.Value.Type) ||
-            !SymbolEqualityComparer.Default.Equals(target.Type, operation.Type))
+            operation.Target.Type?.SpecialType is not (SpecialType.System_Int32 or SpecialType.System_UInt32) ||
+            !SymbolEqualityComparer.Default.Equals(operation.Target.Type, operation.Type))
+            return null;
+        if (BehavioralScalarExpressionLowerer.SupportsCompoundShift(operation))
+            return UpdateOpcode(operation.OperatorKind);
+        if (operation.IsChecked && !RoslynScalarOperationFacts.IsSafeCheckedIntegralCompoundBitwise(operation) ||
+            !SymbolEqualityComparer.Default.Equals(operation.Target.Type, operation.Value.Type) ||
+            operation.OperatorKind is BinaryOperatorKind.LeftShift or BinaryOperatorKind.RightShift or
+                BinaryOperatorKind.UnsignedRightShift)
             return null;
         return UpdateOpcode(operation.OperatorKind);
     }
@@ -39,24 +48,11 @@ internal static class TransactionBoundaryProjector
             IsLifted: false, OperatorMethod: null,
             InConversion: { Exists: true, IsNumeric: true, IsUserDefined: false },
             OutConversion: { Exists: true, IsNumeric: true, IsUserDefined: false } } &&
-        (!update.IsChecked || IsSafeCheckedByteCompound(update))
+        (!update.IsChecked || RoslynScalarOperationFacts.IsSafeCheckedNarrowUpdate(update))
             ? UpdateOpcode(update.OperatorKind) : null;
 
-    private static bool IsSafeCheckedByteCompound(ICompoundAssignmentOperation update)
-    {
-        if (update.Value.ConstantValue is not { HasValue: true, Value: int value }) return false;
-        if (update.OperatorKind is (BinaryOperatorKind.And or BinaryOperatorKind.Or or BinaryOperatorKind.ExclusiveOr))
-            return value is >= 0 and <= byte.MaxValue;
-        return update.OperatorKind switch
-        {
-            BinaryOperatorKind.Add or BinaryOperatorKind.Subtract => value == 0,
-            BinaryOperatorKind.Multiply => value is 0 or 1,
-            _ => false
-        };
-    }
-
     // C# reads the location before evaluating the RHS, even when a nested
-    // invocation writes that same bank. Narrow only the final unchecked result.
+    // invocation writes that same bank. Checked narrowing needs the shared storage-range proof.
     internal static string UpdateByte(ICompoundAssignmentOperation update, BehavioralOpcode opcode,
         string previous, Func<IOperation, string> lower,
         Func<BehavioralOpcode, IReadOnlyList<string>, BehavioralScalarType, IOperation, BigInteger?, int?, BehavioralConversionKind?, string> emit)
@@ -342,9 +338,10 @@ internal static class TransactionBoundaryProjector
                     {
                         if (!values.TryGetValue(accumulator.Local, out string? previous))
                             throw new InvalidDataException("Missing accumulator value before local update.");
-                        string delta = Lower(update.Value);
-                        values[accumulator.Local] = Emit(opcode, [previous, delta], Scalar(accumulator.Local.Type),
-                            update, null, null, null);
+                        values[accumulator.Local] = opcode is BehavioralOpcode.ShiftLeft or BehavioralOpcode.ShiftRight
+                            ? lowerer!.LowerCompoundShift(update, previous)
+                            : Emit(opcode, [previous, Lower(update.Value)], Scalar(accumulator.Local.Type),
+                                update, null, null, null);
                         break;
                     }
                     case ISimpleAssignmentOperation { IsRef: false, Target: ILocalReferenceOperation target } assign:
@@ -400,7 +397,9 @@ internal static class TransactionBoundaryProjector
                     string operand = rhs.ConstantValue is { HasValue: true, Value: int literal }
                         ? Emit(BehavioralOpcode.Constant, [], type, rhs, new BigInteger(unchecked((uint)literal)), null, null)
                         : Emit(BehavioralOpcode.Argument, [], type, rhs, null, null, null);
-                    branch = Emit(opcode, [branch, operand], type, continuation, null, null, null);
+                    branch = opcode is BehavioralOpcode.ShiftLeft or BehavioralOpcode.ShiftRight
+                        ? lowerer.LowerShiftExpression(continuation, type, branch, operand)
+                        : Emit(opcode, [branch, operand], type, continuation, null, null, null);
                     current = continuation;
                 }
                 if (current.Parent is not IReturnOperation)

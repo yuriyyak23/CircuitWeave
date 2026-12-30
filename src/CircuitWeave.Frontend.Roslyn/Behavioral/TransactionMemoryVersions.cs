@@ -107,9 +107,9 @@ internal static class TransactionMemoryVersions
                 throw new InvalidDataException("Transaction memory has missing or orphan version definitions.");
         }
         Dictionary<string, TransactionBlockOrder> orders = TransactionFrames.Validate(boundary, predecessors, token);
-        var ranges = BehavioralStateSnapshotTransitionInterpreter.CheckTransactionAddresses(boundary, token);
+        var ranges = BehavioralStateSnapshotTransitionInterpreter.CheckTransactionAddresses(boundary, token, out var guards);
         foreach (BehavioralFunctionBodyBlock block in body.Blocks)
-            orders[block.Id] = orders[block.Id] with { AddressRanges = ranges };
+            orders[block.Id] = orders[block.Id] with { AddressRanges = ranges, GuardSelectors = guards };
         return orders;
     }
 }

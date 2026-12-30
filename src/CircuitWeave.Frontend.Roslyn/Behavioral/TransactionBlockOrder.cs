@@ -1,4 +1,59 @@
+using System.Collections.Immutable;
+
 namespace CircuitWeave.Frontend.Roslyn.Behavioral;
+
+// Repeated Argument instructions read one latched input. All other
+// predicates are identified by their exact SSA definition.
+internal readonly record struct TransactionSelector(string? Value, int? Parameter);
+internal readonly record struct TransactionGuard(TransactionSelector Test, bool Required);
+
+// Each bit of an assignment indexes a distinct Boolean SSA value. A pair
+// of rows is feasible unless a shared predicate has opposite values.
+internal sealed record TransactionAddressPartition(string Block, ImmutableArray<TransactionSelector> Tests, ImmutableArray<ulong> Rows)
+{
+    // Restrict only a pair of simultaneously enabled effects. The full
+    // table is retained for bank bounds, read steering and final writeback.
+    internal ulong EnabledCells(TransactionGuard? write, TransactionGuard? read)
+    {
+        if (Tests.IsDefaultOrEmpty || Tests.Length > 3 || Rows.IsDefault ||
+            Rows.Length != 1 << Tests.Length) return ulong.MaxValue;
+        int writeBit = write.HasValue ? Tests.IndexOf(write.Value.Test) : -1;
+        int readBit = read.HasValue ? Tests.IndexOf(read.Value.Test) : -1;
+        if (writeBit < 0 && readBit < 0) return ulong.MaxValue;
+        ulong cells = 0;
+        for (int i = 0; i < Rows.Length; i++)
+        {
+            if (writeBit >= 0 && ((i & (1 << writeBit)) != 0) != write.GetValueOrDefault().Required) continue;
+            if (readBit >= 0 && ((i & (1 << readBit)) != 0) != read.GetValueOrDefault().Required) continue;
+            cells |= Rows[i];
+        }
+        return cells;
+    }
+
+    internal bool Disjoint(TransactionAddressPartition other)
+    {
+        if (Block != other.Block || Tests.IsDefaultOrEmpty || other.Tests.IsDefaultOrEmpty ||
+            Tests.Length > 3 || other.Tests.Length > 3 || Rows.IsDefault || other.Rows.IsDefault ||
+            Rows.Length != 1 << Tests.Length || other.Rows.Length != 1 << other.Tests.Length) return false;
+        int common = 0;
+        Span<int> positions = stackalloc int[3];
+        for (int bit = 0; bit < Tests.Length; bit++)
+        {
+            positions[bit] = other.Tests.IndexOf(Tests[bit]);
+            if (positions[bit] >= 0) common |= 1 << bit;
+        }
+        if (common == 0) return false;
+        for (int j = 0; j < other.Rows.Length; j++)
+        {
+            int aligned = 0;
+            for (int bit = 0; bit < Tests.Length; bit++)
+                if (positions[bit] >= 0 && (j & (1 << positions[bit])) != 0) aligned |= 1 << bit;
+            for (int i = 0; i < Rows.Length; i++)
+                if ((i & common) == aligned && (Rows[i] & other.Rows[j]) != 0) return false;
+        }
+        return true;
+    }
+}
 
 // At most 64 byte cells per transaction bank. Cells covers all iterations;
 // progressions tied to the same loop's induction identity can also be compared
@@ -13,6 +68,8 @@ internal readonly record struct TransactionAddressRange(ulong Cells, string? Ind
     internal string? JoinBlock { get; init; }
     internal IReadOnlyDictionary<string, ulong>? CellsByParent { get; init; }
 
+    internal TransactionAddressPartition? CellsByCondition { get; init; }
+
     internal bool IntersectsInPhase(TransactionAddressRange other)
     {
         if ((Cells & other.Cells) == 0) return false;
@@ -22,6 +79,8 @@ internal readonly record struct TransactionAddressRange(ulong Cells, string? Ind
             CellsByParent is { Count: > 0 } left && other.CellsByParent is { } right &&
             left.Count == right.Count &&
             left.All(edge => right.TryGetValue(edge.Key, out ulong cells) && (edge.Value & cells) == 0))
+            return false;
+        if (CellsByCondition is { } a && other.CellsByCondition is { } b && a.Disjoint(b))
             return false;
         if (InductionPhi is null || InductionPhi != other.InductionPhi || Trips != other.Trips) return true;
         if (First == other.First) return true;
@@ -52,6 +111,7 @@ internal sealed record TransactionBlockOrder(
     // Derived only from the validated executable SSA. Never trust a saved range
     // or a source-level hint when deciding whether a write can be bypassed.
     internal IReadOnlyDictionary<string, TransactionAddressRange>? AddressRanges { get; init; }
+    internal IReadOnlyDictionary<string, TransactionGuard>? GuardSelectors { get; init; }
     private RamGuardExclusion? Guards { get; init; }
 
     internal ulong PossibleCells(string address) =>
@@ -73,8 +133,22 @@ internal sealed record TransactionBlockOrder(
             Effects.GetValueOrDefault(readOrder) is not BehavioralMemoryReadOperation read ||
             write.TargetId != read.TargetId)
             throw new InvalidDataException("RAM forwarding requires an ordered write/read pair in one bank.");
-        return MayOverlap(write.IndexValueId, read.IndexValueId) &&
-            Guards?.Disjoint(write.GuardValueId, writeOrder, read.GuardValueId, readOrder,
+        if (!MayOverlap(write.IndexValueId, read.IndexValueId)) return false;
+        if (GuardSelectors is { } selectors && (write.GuardValueId is not null || read.GuardValueId is not null))
+        {
+            TransactionGuard? Guard(string? id) =>
+                id is not null && selectors.TryGetValue(id, out var guard) ? guard : null;
+            var w = Guard(write.GuardValueId);
+            var r = Guard(read.GuardValueId);
+            if (w is { } wg && r is { } rg && wg.Test == rg.Test && wg.Required != rg.Required) return false;
+            ulong ActiveCells(string address)
+            {
+                if (AddressRanges is not { } ranges || !ranges.TryGetValue(address, out var range)) return ulong.MaxValue;
+                return range.Cells & (range.CellsByCondition?.EnabledCells(w, r) ?? ulong.MaxValue);
+            }
+            if ((ActiveCells(write.IndexValueId) & ActiveCells(read.IndexValueId)) == 0) return false;
+        }
+        return Guards?.Disjoint(write.GuardValueId, writeOrder, read.GuardValueId, readOrder,
                 write.IndexValueId, read.IndexValueId) != true;
     }
 

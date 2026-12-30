@@ -811,7 +811,7 @@ internal sealed partial class RamInductionAddress
     {
         // Preserve the signed literal, including negative offsets and shift counts.
         // Footprint validates all reachable final addresses at the actual depth.
-        if (TryReadConstant(access.Phase, access.IndexValue, access.Order, out long constant))
+        if (TryReadWordConstant(access.Phase, access.IndexValue, access.Order, out int constant))
         {
             int cell = (int)constant;
             proof = new(0, cell, cell, cell, cell, 0, true);
@@ -874,8 +874,18 @@ internal sealed partial class RamInductionAddress
                 if (!TryFollowTransfer(ref phase, ref value, ref before)) return false;
                 continue;
             }
-            if (definition.Order >= before || definition.TypeIdentity != "s32" || definition.ScalarOperands.IsDefault)
+            if (definition.Order >= before || definition.TypeIdentity is not ("s32" or "u32") || definition.ScalarOperands.IsDefault)
                 return false;
+            if (definition is { Opcode: "Convert", ScalarConversion: "Reinterpret", ScalarOperands: [var original] })
+            {
+                if (WordType(phase, original, definition.Order) != (definition.TypeIdentity == "s32" ? "u32" : "s32"))
+                    return false;
+                // Restart the leaf proof at the input, including a signed
+                // induction variable immediately beneath the conversion.
+                if (budget.Operations-- <= 0) return false;
+                return TryGetFootprintTree(access with { Phase = phase, Order = definition.Order, IndexValue = original },
+                    depth, ref budget, out proof, observed);
+            }
             if (definition.Opcode is "Copy" or "UnaryPlus" && definition.ScalarOperands is [var copied])
             {
                 value = copied;
@@ -899,27 +909,18 @@ internal sealed partial class RamInductionAddress
                     Operation: new(negate ? "Subtract" : "BitwiseXor", constant, argument));
                 return true;
             }
-            // The unsigned shift is internal to a pair of exact 32-bit
-            // reinterpretations. Preserve the defining order of each input.
             string opcode = definition.Opcode;
             RamBankAccess left, right;
-            if (opcode == "Convert" && definition.ScalarConversion == "Reinterpret" &&
-                definition.ScalarOperands is [var unsignedResult] &&
-                definitions.TryGetValue((phase, unsignedResult), out var shift) &&
-                shift.Order < definition.Order && shift.TypeIdentity == "u32" && shift.Opcode == "ShiftRight" &&
-                !shift.ScalarOperands.IsDefault && shift.ScalarOperands is [var bits, var countValue] &&
-                definitions.TryGetValue((phase, bits), out var cast) &&
-                cast.Order < shift.Order && cast.TypeIdentity == "u32" && cast.Opcode == "Convert" &&
-                cast.ScalarConversion == "Reinterpret" && !cast.ScalarOperands.IsDefault &&
-                cast.ScalarOperands is [var signedInput])
-            {
-                opcode = "LogicalShiftRight";
-                left = access with { Phase = phase, Order = cast.Order, IndexValue = signedInput };
-                right = access with { Phase = phase, Order = shift.Order, IndexValue = countValue };
-            }
-            else if (opcode is "Add" or "Subtract" or "Multiply" or "BitwiseAnd" or "BitwiseOr" or "BitwiseXor" or
+            if (opcode is "Add" or "Subtract" or "Multiply" or "BitwiseAnd" or "BitwiseOr" or "BitwiseXor" or
                 "ShiftLeft" or "ShiftRight" && definition.ScalarOperands is [var lhs, var rhs])
             {
+                if (definition.TypeIdentity == "u32")
+                {
+                    bool shift = opcode is "ShiftLeft" or "ShiftRight";
+                    if (WordType(phase, lhs, definition.Order) != "u32" ||
+                        WordType(phase, rhs, definition.Order) != (shift ? "s32" : "u32")) return false;
+                    if (opcode == "ShiftRight") opcode = "LogicalShiftRight";
+                }
                 left = access with { Phase = phase, Order = definition.Order, IndexValue = lhs };
                 right = access with { Phase = phase, Order = definition.Order, IndexValue = rhs };
             }
@@ -946,9 +947,9 @@ internal sealed partial class RamInductionAddress
             if (opcode is "BitwiseAnd" or "BitwiseOr")
             {
                 bool isAnd = opcode == "BitwiseAnd";
-                if (TryReadConstant(phase, right.IndexValue, right.Order, out long mask))
+                if (TryReadWordConstant(phase, right.IndexValue, right.Order, out int mask))
                     leftBits &= isAnd ? unchecked((uint)mask) : ~unchecked((uint)mask);
-                if (TryReadConstant(phase, left.IndexValue, left.Order, out long other))
+                if (TryReadWordConstant(phase, left.IndexValue, left.Order, out int other))
                     rightBits &= isAnd ? unchecked((uint)other) : ~unchecked((uint)other);
             }
             if (opcode is "ShiftLeft" or "ShiftRight" or "LogicalShiftRight")
@@ -1149,6 +1150,93 @@ internal sealed partial class RamInductionAddress
         ring = new(0, prefix.Map((int)first), prefix.Map((int)second), prefix.Map((int)third),
             (int)tail, step, true, layout);
         return true;
+    }
+
+    // Phase transfers have no type field. Follow the actual ordered
+    // producer, requiring agreement of every arm at balanced joins.
+    private string? WordType(int phase, string value, int before)
+    {
+        int remaining = 64;
+        return Resolve(phase, value, before);
+
+        string? FromEdge(RamPhaseTransfer edge)
+        {
+            if (definitions.TryGetValue((edge.ProducerPhase, edge.IncomingValueId), out var node)
+                ? edge.ProducerOrder != node.Order : edge.ProducerOrder.HasValue) return null;
+            return Resolve(edge.ProducerPhase, edge.IncomingValueId, int.MaxValue);
+        }
+
+        string? FromJoin(PhiSource source)
+        {
+            if (--remaining < 0) return null;
+            if (source is PhiLeaf leaf) return FromEdge(leaf.Edge);
+            if (source is not PhiSplit split) return null;
+            string? yes = FromJoin(split.Yes);
+            return yes is not null && FromJoin(split.No) == yes ? yes : null;
+        }
+
+        string? Resolve(int at, string id, int limit)
+        {
+            token.ThrowIfCancellationRequested();
+            if (--remaining < 0) return null;
+            if (definitions.TryGetValue((at, id), out var node))
+                return node.Order < limit && node.TypeIdentity is "s32" or "u32" ? node.TypeIdentity : null;
+            if (at == header)
+            {
+                // The admitted BIR already checks the phi signature. Use its
+                // unique initial edge rather than chasing the latch recursively.
+                RamPhaseTransfer? initial = null;
+                foreach (var edge in headerInputs)
+                    if (edge.ArgumentId == id && edge.ProducerPhase == preheader)
+                    {
+                        if (initial is not null) return null;
+                        initial = edge;
+                    }
+                return initial is null ? null : FromEdge(initial);
+            }
+            if (incoming.TryGetValue((at, id), out var transfer)) return FromEdge(transfer);
+            return joins.TryGetValue((at, id), out var join) ? FromJoin(join) : null;
+        }
+    }
+
+    // Interpret the raw word only. Signed affine proofs retain their own
+    // literal reader and must not infer a signed bound from a UInt32 mask.
+    private bool TryReadWordConstant(int phase, string value, int before, out int bits)
+    {
+        bits = 0;
+        int scale = 1, offset = 0;
+        for (int remaining = 32; remaining > 0; remaining--)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!definitions.TryGetValue((phase, value), out var node))
+            {
+                if (!TryFollowTransfer(ref phase, ref value, ref before)) return false;
+                continue;
+            }
+            if (node.Order >= before || node.TypeIdentity is not ("s32" or "u32") ||
+                node.ScalarOperands.IsDefault) return false;
+            if (node.Opcode == "Constant" && node.ScalarOperands.IsEmpty &&
+                node.ScalarConstantBits is { } literal && literal >= 0 && literal <= uint.MaxValue)
+            {
+                bits = unchecked(scale * (int)(uint)literal + offset);
+                return true;
+            }
+            if (node.ScalarOperands is not [var input]) return false;
+            if (node.Opcode == "Convert" && node.ScalarConversion == "Reinterpret")
+            {
+                if (WordType(phase, input, node.Order) != (node.TypeIdentity == "s32" ? "u32" : "s32")) return false;
+            }
+            else
+            {
+                if (node.Opcode is not ("Copy" or "UnaryPlus" or "Negate" or "OnesComplement") ||
+                    WordType(phase, input, node.Order) != node.TypeIdentity) return false;
+                if (node.Opcode == "OnesComplement") offset = unchecked(offset - scale);
+                if (node.Opcode is "Negate" or "OnesComplement") scale = -scale;
+            }
+            before = node.Order;
+            value = input;
+        }
+        return false;
     }
 
     private bool TryReadConstant(int phase, string value, int before, out long constant)
