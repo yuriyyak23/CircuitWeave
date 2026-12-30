@@ -2655,3 +2655,11 @@ The authorized `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Deb
 - At depth 8, `i=0..7`, evaluate `(i<4 ? 1 : 2) * (i==3 ? 3 : 1)`. Expected visits [1,1,1,3,2,2,2,2]. Compare against a second access for same-phase overlap and directed RAW/WAR/WAW.
 - Check signed Int32 negative intermediates, wrap, guaranteed and possible row bits. Verify the eight-row dynamic proof limit, wider unknown fallback, and final depth rejection. Check constant multiplication separately.
 - Verify forwarding, commit, retirement and stalls separately. FG-06 replay requires target and certificate pins. `git diff --check` covers tracked changes. Review untracked source separately. Build, restore, tests, runtime and qualification remain NotRun.
+
+### C241 · FG-07/11 · M13/A12/A17 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD `554982b57a80610b81a678cdd92e13d28d5b587f`. SourceReviewed. Request independent phi and calendar checks.
+
+- For `i=0..5`, initialize `x=1, y=0`, update simultaneously `x'=2*i+1, y'=x+3`. Expect x=[1,1,3,5,7,9], y=[0,4,4,6,8,10], and `y&7`=[0,4,4,6,0,2] at depth 8. Compare a second proved address for same-phase overlap and both directed distances.
+- Check sibling dependencies, copied transfers, descending induction, short horizons, repeated sources and unique predecessor identity. Reject cycles, more than four sources or eight stages, exhausted 256-call or 32-step budgets and overflowing intermediates.
+- Check forwarding, commit, retirement and stalls separately. FG-06 replay requires target and certificate pins. `git diff --check` covers tracked changes. Build, restore, tests, runtime and qualification remain NotRun.

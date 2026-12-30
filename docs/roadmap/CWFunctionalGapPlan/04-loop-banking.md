@@ -219,3 +219,9 @@ For `i=0..4095`, depth 8, use `n=i<1024 ? 1 : (i<2048 ? 3 : 5)` and `a=(i+n)&7`.
 ### C240 · FG-04/07/11 · M01/A12/M13/A17 · dynamic product addresses
 
 The existing composed footprint path resolves both operands of a signed Int32 multiply and validates final bank depth. Independent source and transaction bounds must still admit the expression. For `(i<4 ? 1 : 2) * (i==3 ? 3 : 1)` at depth 8 and `i=0..7`, the visits are [1,1,1,3,2,2,2,2]. Compare against a separately proved access to check same-phase overlap and directed dependencies. Unknown operands, exhausted budgets and out-of-depth final addresses retain conservative ordering. FG-06 replay remains blocked on approved target and certificate pins. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C240 vectors](../../TEST_TODO.md#c240--fg-040711--m01a12m13a17--syntheticnotrun).
+
+### C241 · FG-07/11 · M13/A12/A17 · dependent phi progressions
+
+The RAM address proof follows ordered SSA through unique-predecessor transfers and copies. A dependent transform can use up to four distinct sources and eight arithmetic stages. Each expanded phi tree shares a budget of 256 calls, and each Peel traversal permits 32 steps. Active paths reject cycles and excessive depth. Multiplication requires a nonzero constant operand. Signed Int32 intermediates and the final latch must remain representable. Unsupported or ambiguous transfers retain baseline ordering.
+
+For `i=0..5`, initialize `x=1, y=0` and update simultaneously from old values with `x'=2*i+1, y'=x+3`. Body values are x=[1,1,3,5,7,9], y=[0,4,4,6,8,10]. With depth 8, `y&7` visits [0,4,4,6,0,2]. Check against a second proved address in both directions. FG-06 replay remains blocked on approved target and certificate pins. Status `SourceReviewed`, QA `Synthetic/NotRun`. [C241 vectors](../../TEST_TODO.md#c241--fg-0711--m13a12a17--syntheticnotrun).

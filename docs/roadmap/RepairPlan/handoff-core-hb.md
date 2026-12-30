@@ -2278,3 +2278,9 @@ Source review and `git diff --check` (exit 0, tracked changes) cover the local t
 Редактор Codex Core. Core HEAD `a79896303e7582dae8211d38c5a969fbb762d657` с локальными C226–C240. `SourceReviewed`, QA `Synthetic/NotRun`. Core owns Roslyn ProductMask, transaction MultiplyBits and the composed RAM footprint. Signed Int32 dynamic multiplication retains conservative Must/May bits with up to eight possible multiplier row bits in the transaction proof. Wider dynamic input returns unknown. Final depth and calendar proof remain required. FG-06 replay remains blocked on approved target and certificate pins. No external schema or writer activation changes.
 
 Source review and `git diff --check` (exit 0, tracked changes) cover the local tree. Build, restore, tests, runtime and qualification remain `NotRun`. [C240 QA](../../TEST_TODO.md#c240--fg-040711--m01a12m13a17--syntheticnotrun).
+
+## C241 · FG-07/11 · M13/A12/A17
+
+Редактор Codex Core. Core HEAD `554982b57a80610b81a678cdd92e13d28d5b587f` с локальными изменениями документации. `SourceReviewed`, QA `Synthetic/NotRun`. Core owns `RamInductionAddress.cs` and its dependent phi proof. Unique-predecessor transfers and ordered copies are checked by Peel with 32 steps. The transform supports four sources and eight stages, with 256 calls per expanded phi tree. Cycles, unsupported arithmetic and signed overflow retain conservative ordering. No external schema, writer or target pin changes. FG-06 replay remains blocked on approved target and certificate pins.
+
+Source review and `git diff --check` (exit 0, tracked changes) cover the local tree. Build, restore, tests, runtime and qualification remain `NotRun`. [C241 QA](../../TEST_TODO.md#c241--fg-0711--m13a12a17--syntheticnotrun).
