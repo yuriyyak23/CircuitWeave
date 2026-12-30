@@ -2872,3 +2872,106 @@ The authorized `dotnet build src/CircuitWeave.Cli/CircuitWeave.Cli.csproj -c Deb
 - Check two independently proved Boolean SSA values under `==` and `!=`, including nested Select and phi sources, operand reversal and negation. Verify output polarity and window/period intersection.
 - Exercise exactly 32 proof steps and the over-budget boundary. Unknown leaves keep conservative dependencies and common required control/memory edges.
 - `git diff --check 31171a0 -- src/CircuitWeave.Orchestration/RamInductionAddress.PeriodicCondition.cs` returned exit 0. Build, restore, tests, runtime and qualification remain NotRun.
+
+### C273-C275 · FG-05/07/11 · A04/A05/A12/M11/M13/A17 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD 357c26c4b09a63a1360a57a5e8f618927a842015 plus local C273–C275. SourceReviewed. Request independent source-to-schedule and HWIR checks.
+
+- Check balanced diamond paths with the same retained unit.Id at equal offset, dedicated and shared allocations, one physical FU issue and one-hot PC. Different units on the same lane and offset must report placement refusal.
+- Check every body phi mux chain against complete predecessor sets and exact ordinals. Check header substitution, balanced bank mapping, minimum-phase image ownership and unchanged schema and pin domains.
+- Check folded search and replay for equal-length paths. Reject unequal paths, side entries or exits, header shared issues, non-latch writes and staged ports. Check cancellation and search budgets. Host and target replay pins remain missing.
+- Source whitespace review using git diff --check 357c26c4b09a63a1360a57a5e8f618927a842015 -- src/CircuitWeave.Orchestration/HardwareCompiler.FoldedSearch.cs src/CircuitWeave.Orchestration/HardwareCompiler.Writeback.cs src/CircuitWeave.Orchestration/RamWritebackHeaderFusion.cs src/CircuitWeave.Orchestration/RamWritebackMemoryMapping.cs src/CircuitWeave.Orchestration/RamWritebackSchedule.cs returned exit 0. Build, restore, tests, runtime and qualification remain NotRun.
+
+### C276 · FG-03/04 · C03/C04/C06/M01 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD 357c26c4b09a63a1360a57a5e8f618927a842015 plus local C276. SourceReviewed. Check short sign extension, ushort and char zero extension from the exact formal through source, BIR and HWIR control binding. Include implicit promotion and checked explicit widening to Int32 for 8-bit and 16-bit non-bool integers. Check helper for/while FormalRange with its separate expansion budget of 256. Include n & 15, signed negative values, raw ushort/char maximum 65535, and expressions exceeding 65534. Check EdgeCeiling separately. Reject mismatched extension, identity, overflow or unsupported bounds. The raw maximum has no unconditional admission.
+
+### C277 · FG-07/11 · A12/A17 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD 357c26c4b09a63a1360a57a5e8f618927a842015 plus local C277. SourceReviewed. Check folded header comparison using the exact sampled BoundInput and pure negate, complement, multiply and shifts within 16 operations. Verify sample mux and register clock/enable/reset, initial entry and latch bypass. Reject a live port, different argument, altered sampling, effects, shared header issue or excess operation count. Check stall and reset behavior separately. Build, restore, tests, runtime and qualification remain NotRun.
+
+C276/C277 source review at Core HEAD `357c26c4b09a63a1360a57a5e8f618927a842015` plus local changes. From Core, `git diff --check 357c26c -- src/CircuitWeave.Frontend.Roslyn/Behavioral/TransactionFsmBir.cs src/CircuitWeave.Frontend.Roslyn/Behavioral/TransactionLoopBound.cs src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralStateSnapshotTransitionInterpreter.Transaction.cs src/CircuitWeave.Orchestration/RamControlBinding.cs src/CircuitWeave.Orchestration/RamWritebackHeaderFusion.cs` returned 0. No build configuration was exercised. Restore, build, tests, RTL replay, runtime and qualification remain NotRun.
+
+### C278/C280 · FG-03/04 · C03/C04/C06/M01 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD 357c26c4b09a63a1360a57a5e8f618927a842015 plus local C278/C280. SourceReviewed. Check descending loops with a dynamic nonnegative floor such as n & 15, strict and inclusive comparisons, both operand orientations and zero-trip inputs. Verify the minimum floor bounds maximum trips and HWIR checks the same extremum. Check ascending maximum separately. Exercise both local operands and nested affine locals with a unique earlier same-block definition. Reject mutated bounds, escaping locals, ambiguous carries, negative floors and exceeded trip or edge ceilings. Check stride overshoot and all latch paths.
+
+### C279 · FG-07/11 · A12/M13 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD 357c26c4b09a63a1360a57a5e8f618927a842015 plus local C279. SourceReviewed. Check periodic Boolean Select, AND/OR/XOR and ==/!= with nested proved operands, negation and differing periods. Compare each trip with direct evaluation and directed memory distances. Check unknown operands and shared node-budget exhaustion retain conservative ordering. Build, restore, tests, runtime and qualification remain NotRun.
+
+### C281 · FG-07/11 · A12/M13 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD 357c26c4b09a63a1360a57a5e8f618927a842015 plus local C281. SourceReviewed. Check periodic Boolean and signed Int32 joins with two through eight incoming values, nested splits and complete partitions. Compare selected values and periods with direct per-trip evaluation. Exercise negate, complement and masked suffixes reaching the header, including low-bit demand and sign behavior. Check unknown predicates, ninth input, incomplete partitions and exhausted shared budgets retain conservative ordering. Verify directed memory distances separately. Build, restore, tests, runtime and qualification remain NotRun.
+
+### C282 · FG-03/04 · C03/C04/C06/M01 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD 357c26c4b09a63a1360a57a5e8f618927a842015 plus local C282. SourceReviewed. Compare source, BIR and HWIR bounds for descending i > (n & 65535) and ascending i < ((n & 65535) & 7). The first can use floor zero and the second upper bound seven. Reject ascending i < (n & 65535) when its final extremum exceeds 65534. Check int.MaxValue intermediate masks, negative masks, one-formal identity, expression budgets and trip/edge limits. Build, restore, tests, runtime and qualification remain NotRun.
+
+### C283 · FG-07/11 · A12/M13 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD 357c26c4b09a63a1360a57a5e8f618927a842015 plus local C283. SourceReviewed. Check ((i & 255) ^ 128) < 100 with signed periodic operands outside bank depth. Compare direct per-trip evaluation with local and split-arm activity, Select and phi guards, and both directed memory distances. Check predicate polarity and period boundaries. Check Boolean/phi recursion at depths 31 and 32. Reject selected addresses outside the bank, unknown operands and exhausted node, sample, depth or period budgets with conservative ordering. Build, restore, tests, runtime and qualification remain NotRun.
+
+### C284 · FG-03/04 · C03/C04/C06/M01 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD 357c26c4b09a63a1360a57a5e8f618927a842015 plus local C284. SourceReviewed. Compare source, BIR and HWIR bounds for (n >> 8) & 255 and (n >> (n & 31)) & 7 over signed Int32 endpoints and negative values. Check count 0 and 32, negative counts and the low-five-bit rule. Check logical right shifts separately where admitted. Reject unproved different formals, left-shift or arithmetic overflow, and final extrema or trips outside existing limits. Build, restore, tests, runtime and qualification remain NotRun.
+
+### C285 · FG-07/11 · A12/M13 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD 357c26c4b09a63a1360a57a5e8f618927a842015 plus local C285. SourceReviewed. Compare ((i & 255) ^ 128) < i over a long loop with direct signed evaluation. Reverse operands and comparison direction. Check both affine slopes, zero slope, prefix visits, period wrap and windows before, within and after the periodic value envelope. Verify local and split activity, same-phase overlap and both directed distances. Unknown progressions, excessive periods and exhausted proof budgets retain conservative ordering. Check selected addresses separately against bank depth. Build, restore, tests, runtime and qualification remain NotRun.
+
+### C286/C288 · FG-07/11 · A12/M13 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD 357c26c4b09a63a1360a57a5e8f618927a842015 plus local C286/C288. SourceReviewed. Check ((select ? x : y) >> 5) & 3, literal counts 0 and 32, sparse bitwise masks, complement and negation borrow. Verify signed right shift sign replication and conservative dynamic count demand. Check i < 3000 && ((i & 255) < ((i >> 2) & 255)) against direct evaluation at the threshold and period boundaries. Check negation, split activity and both directed distances. Unknown inputs and exhausted budgets retain conservative order. Build, restore, tests, runtime and qualification remain NotRun.
+
+### C287 · FG-03/04 · C03/C04/C06/M01 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD 357c26c4b09a63a1360a57a5e8f618927a842015 plus local C287. SourceReviewed. Check (n & 255) & ~7 in source, BIR and HWIR. C290 must preserve the signed constant in BIR for C287. Verify possible-bit intersection and reject a negative mask without a nonnegative source proof. Check different formals, intermediate masks and final trip and edge ceilings.
+
+### C289 · FG-07/11 · A12/M13 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD 357c26c4b09a63a1360a57a5e8f618927a842015 plus local C289. SourceReviewed. Compare ((i < 3000 ? -1 : 0) >>> 30) with direct unsigned shift evaluation across the threshold. Check count 0/32, exact reinterpret pairs, signedness and defining order. Verify final bank bounds and directed distances. Malformed casts and exhausted budgets retain conservative ordering. Build, restore, tests, runtime and qualification remain NotRun.
+
+### C290 · FG-03/04 · C03/C04/C06/M01 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD 357c26c4b09a63a1360a57a5e8f618927a842015 plus local C290. SourceReviewed. Check (n & 255) & ~7, ~7 & (n & 255), and literal -8 in both operand orders. Verify exact signed Int32 BIR constant and C287 nonnegative-source proof. Check overloaded, lifted, checked and nonliteral forms retain their prior lowering or refusal. Confirm downstream bounds and trip ceilings remain. Build, restore, tests, runtime and qualification remain NotRun.
+
+### C291 · FG-07/11 · A12/M13 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD 357c26c4b09a63a1360a57a5e8f618927a842015 plus local C291. SourceReviewed. Check ((i < 3000 ? -1 : 0) >>> 30) == 3 before, at and after the threshold. Compare signed segmented operands in both orientations and under negation. Check exact reinterpret order and count masking. Exercise shared seven-select, twelve-operation and 32-Boolean-step limits across multiple numeric comparisons in one Boolean SSA tree, including nested Select and bitwise predicates. Verify internal arm predicates cannot reopen segmented comparison recursively. Check unknown operands, malformed casts, exhausted budgets and out-of-bank addresses retain conservative ordering. Verify same-phase overlap and both directed distances. Build, restore, tests, runtime and qualification remain NotRun.
+
+### C292-C297 · FG-04/06/07/11 · C11/M11/A08/A12/M13 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD 357c26c4b09a63a1360a57a5e8f618927a842015 плюс локальные C292-C297. SourceReviewed. В календаре проверить same-phase accesses with guards p and !p, unknown guards, and two signed s32 Select addresses x ? 1 : 2 and x ? 2 : 1; check distinct literals and C297 comparison proofs separately. Check seven split visits and refusal after budget exhaustion, unknown/nonconstant leaves, malformed order and address identity. Check exact comparison pairs for all six operators, reversed operands, same SSA identity and independent pairs. For C295 verify signed/unsigned 8/16/32/64-bit literal decoding and repeated thresholds such as x < 8, x >= 8, and x >= 12. For C297 verify a guard comparison reused to separate address leaves, including x != y and x < 8 with leaves x and 12. For conditional write then read, verify a proved-disjoint pair suppresses only that forwarding producer edge and the disabled read still selects its hold value. Overlapping or unknown cases retain forwarding. Verify the 64 SSA visit and six opaque atom limits. No change to port issue or atomic commit. Same-phase facts must not remove cross-iteration RAW/WAR/WAW edges or establish distances. FG-06 replay still requires target and certificate pins. Source command: git diff --check 357c26c4b09a63a1360a57a5e8f618927a842015 -- src/Shared/RamGuardExclusion.cs src/CircuitWeave.Orchestration/RamInductionAddress.cs src/CircuitWeave.Frontend.Roslyn/Behavioral/TransactionBlockOrder.cs src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralStateSnapshotTransitionInterpreter.Transaction.cs src/CircuitWeave.Frontend.Roslyn/Behavioral/RamScheduleProjection.cs src/CircuitWeave.Frontend.Roslyn/Behavioral/TransactionFsmMaterializer.cs src/CircuitWeave.Frontend.Roslyn/CircuitWeave.Frontend.Roslyn.csproj src/CircuitWeave.Orchestration/CircuitWeave.Orchestration.csproj. Tracked-file diff-check exit 0; untracked src/Shared/RamGuardExclusion.cs source reviewed separately. Build, restore, tests, runtime and qualification remain NotRun.
+
+### C298 · FG-04/06/07/11 · C11/M11/A08/A12/M13 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD 357c26c4b09a63a1360a57a5e8f618927a842015 плюс локальный C298. SourceReviewed. For same-phase accesses with addresses i & 7 and (i + 1) & 7, compare direct evaluation over shared SSA assignments and verify no address collision across the admitted 64-cell bank domain. Repeat with signed s32 Add/Subtract carry and borrow, unary plus/complement, literal shifts and Select arms. Check repeated uses preserve bit identity, all six low bits are considered, and the 256 evaluation budget and depth below 32 are enforced. Include equal-address controls, unknown input bits, unsupported operators, future/out-of-order definitions and budget exhaustion. In transaction projection, confirm only a proven same-block forwarding producer edge is removed. Verify hold selection, port scheduling, atomic commit and loop-carried RAW/WAR/WAW edges remain unchanged. The proof supplies no cross-iteration distance and no FG-06 replay evidence. Source command: git diff --check 357c26c -- src/Shared/RamGuardExclusion.cs src/CircuitWeave.Frontend.Roslyn/Behavioral/TransactionBlockOrder.cs src/CircuitWeave.Orchestration/RamInductionAddress.cs. Exit 0 for tracked changes; untracked src/Shared/RamGuardExclusion.cs reviewed separately. Build, restore, tests, runtime and qualification remain NotRun.
+
+### C299 · FG-04/06/07/11 · C11/M11/A08/A12/M13 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD 357c26c4b09a63a1360a57a5e8f618927a842015 плюс локальный C299. SourceReviewed. Compare ((i * 3) & 7) with ((i * 3 + 2) & 7) under shared SSA assignments and verify same-phase disjointness. Check low-bit product row accumulation, repeated factor identity, signed wrap, negate and carry/borrow propagation. Check AND/OR pruning when a fixed input bit determines the result. Exercise equal-address controls, unknown values, unsupported multiply widths, bit budget 256 and depth 31/32. In transaction dataflow, confirm only a proved same-block forwarding producer edge is removed. Port issue, atomic commit and loop-carried edges remain unchanged. No replay proof. Build, restore, tests, runtime and qualification remain NotRun.
+
+### C301 · FG-04/06/07/11 · C11/M11/A08/A12/M13 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD 357c26c4b09a63a1360a57a5e8f618927a842015 плюс локальный C301. SourceReviewed. Check dynamic shift address i >>> (k & 1), masked by & 7, against its XOR-1 address form over shared input assignments. Include signed and unsigned 32-bit words and exact reinterpret nodes. Exercise negative counts and 0/32 masking, count-bit partition consistency, logical right zero fill and arithmetic sign propagation. Check 256 evaluations and depth below 32, unknown atoms, out-of-order values and refusal on exhausted work. Verify same-block forwarding only, with unchanged ports, atomic commit and loop-carried dependencies. FG-06 replay remains unproven. Build, restore, tests, runtime and qualification remain NotRun.
+
+### C302 · FG-04/06/07/11 · C11/M11/A08/A12/M13 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD 357c26c4b09a63a1360a57a5e8f618927a842015 плюс локальный C302. SourceReviewed. Under guard x == 2, compare ((x + 1) & 7) with 2 and verify every feasible assignment differs in at least one of the six low bits. Under guard x == y, compare (x & 7) with ((y + 1) & 7) using shared bit assignments. Add control cases where low six bits agree and verify overlap remains possible even if high bits might differ. Check false guards, unknown values and over-budget resolution. In transaction dataflow, remove a forwarding producer only when no feasible low-bit collision remains. Keep hold selection, port scheduling, atomic commit and inter-iteration dependencies unchanged. Test debt only, no execution. SourceReviewed, QA Synthetic/NotRun; build, restore, tests, runtime and qualification remain NotRun.
+
+### C300/C303/C304 · FG-04 · M01/C11 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD 357c26c4b09a63a1360a57a5e8f618927a842015 плюс локальные C300/C303/C304. SourceReviewed. For C300, check a same-block flag ? 3 : 4 index in an eight-cell bank yields the exact union {3,4} without requiring loop-bound derivation. Confirm depth five is rejected because admitted bank depths are powers of two from 2 to 64. Check Copy/UnaryPlus leaves, definition order and same-block scope. For C304, check (flag ? 1 : 2) * 2 yields {2,4} and (flag ? 3 : 4) - 2 yields {1,2}, both at depth eight. Exercise Add/Subtract/Multiply above Select, operand sets restricted to 0..63, exactly 4096 pair budget, out-of-range pair results and conservative fallback. Independently validate the executable BIR address. For C303 helper receiver slice envelopes, check (i & 3) * 4 over extent 16, a conditional flag ? 3 : 4, nested Add/Subtract/Multiply, depth 4/5, negative or overflowing ranges and extent boundaries. Preserve branch guards and verify source range is only an envelope while BIR checks the actual access. Source command: git diff --check 357c26c -- src/CircuitWeave.Frontend.Roslyn/Behavioral/BehavioralStateSnapshotTransitionInterpreter.Addresses.cs src/CircuitWeave.Frontend.Roslyn/Behavioral/RoslynMemoryAccessAnalysis.cs. Exit 0. No build, restore, tests, runtime or qualification ran.
+
+### C305 · FG-04 · M01/C11 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD 357c26c4b09a63a1360a57a5e8f618927a842015 плюс локальный C305. SourceReviewed. Check bounded masks over built-in unary plus, unchecked minus and complement on Int32 expressions. Check exact signed/unsigned 8/16-bit local and formal promotion to Int32 and low-byte preservation in TryBit. Include checked negation overflow, user-defined/lifted conversions, mutable references, calls and unsupported widths as retained refusal/fallback cases. Confirm resulting address proof still checks independently in executable BIR and only supported power-of-two bank depths 2..64 are admitted. Build, restore, tests, runtime and qualification remain NotRun.
+
+### C306 · FG-04 · M01/C11 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD 357c26c4b09a63a1360a57a5e8f618927a842015 плюс локальный C306. SourceReviewed. In a same-block helper at depth eight, check ((flag ? 3 : 4) ^ 1) & 7 produces exactly {2,5}. Check non-ref Boolean local and formal conditions, both pure Int32 arms, and bitwise AND/OR/XOR propagation after Select. Reject ref condition, impure arm, unsupported operator, out-of-range value and exhausted budget. Confirm source range is an envelope and executable BIR independently validates each address. Preserve supported bank depths 2,4,8,16,32,64. Build, restore, tests, runtime and qualification remain NotRun.
+
+### C307 · FG-04/06/07/11 · C11/M11/A08/A12/M13 · Synthetic/NotRun
+
+Редактор Codex Core, HEAD 357c26c4b09a63a1360a57a5e8f618927a842015 плюс локальный C307. SourceReviewed. Check strict chain x < y && y <= z excludes x == z and makes the equality outcome of x versus z impossible under the same feasible guard assignment. Check reversed operand order and each strict/non-strict opcode placement. Check non-strict x <= y && y <= z still permits x == y == z and cannot prove disjointness. Include missing intermediate relation, independent SSA pairs, unknown values and exhausted budget. Verify strict facts remove a forwarding producer only when every feasible address collision is excluded. Preserve conservative ordering otherwise, with no port, commit or loop-carried changes. Build, restore, tests, runtime and qualification remain NotRun.

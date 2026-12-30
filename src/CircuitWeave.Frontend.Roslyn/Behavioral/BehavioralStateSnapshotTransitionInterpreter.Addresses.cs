@@ -58,7 +58,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
         foreach (BehavioralReadState? read in function.StateCommits.SelectMany(c => c.Reads))
         {
             types.Add(read.Value, read.Type);
-            if (read.Type is { Width: 32, IsSigned: true }) masks.Add(read.Value, (0, uint.MaxValue));
+            if (read.Type.Width == 32) masks.Add(read.Value, (0, uint.MaxValue));
         }
         foreach (BehavioralBlockArgument phi in function.Body.BlockArguments)
         {
@@ -138,8 +138,19 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             else if (instruction.Opcode is BehavioralOpcode.BitwiseAnd or BehavioralOpcode.BitwiseOr or
                      BehavioralOpcode.BitwiseXor && operands.Count == 2)
                 Equation(id, instruction.Opcode, [.. operands]);
+            else if (instruction is { Opcode: BehavioralOpcode.Convert,
+                         ConversionKind: BehavioralConversionKind.ZeroExtend or BehavioralConversionKind.SignExtend,
+                         Operands: [var narrow] } && types.TryGetValue(narrow, out var narrowType) &&
+                     narrowType.Width is 1 or 8 or 16)
+            {
+                // Narrow parameters, locals and block arguments do not have
+                // 32-bit mask equations. Seed from the validated conversion
+                // itself, so no arm of a subsequent join loses this input.
+                uint possible = instruction.ConversionKind == BehavioralConversionKind.ZeroExtend
+                    ? (uint)Mask(narrowType.Width) : uint.MaxValue;
+                masks.Add(id, (0, possible));
+            }
             else if (instruction.Opcode is BehavioralOpcode.Copy or BehavioralOpcode.UnaryPlus ||
-                     instruction is { Opcode: BehavioralOpcode.Convert, ConversionKind: BehavioralConversionKind.ZeroExtend } ||
                      instruction is { Opcode: BehavioralOpcode.Convert, ConversionKind: BehavioralConversionKind.Reinterpret })
                 Equation(id, instruction.Opcode, [operands[0]]);
             else if (instruction.Opcode == BehavioralOpcode.ShiftLeft && operands.Count == 2 &&
@@ -756,6 +767,98 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             }
             return true;
         }
+        bool TryBoundedSelection(string block, int elementCount, string id, int before, int depth,
+            ref int remaining, ref int pairs, HashSet<string> active,
+            out ulong selectedCells, out bool sawSelect)
+        {
+            selectedCells = 0;
+            sawSelect = false;
+            if (depth > 16 || --remaining < 0 || !active.Add(id)) return false;
+            try
+            {
+                if (definitions.TryGetValue(id, out var definition))
+                {
+                    BehavioralInstruction instruction = definition.Instruction;
+                    if (definition.Block != block || instruction.EffectOrder is not int order || order >= before ||
+                        instruction.Type is not { Width: 32, IsSigned: true }) return false;
+                    if (instruction.Opcode is BehavioralOpcode.Copy or BehavioralOpcode.UnaryPlus &&
+                        instruction.Operands is [var copied])
+                        return TryBoundedSelection(block, elementCount, copied, order, depth + 1, ref remaining, ref pairs, active,
+                            out selectedCells, out sawSelect);
+                    if (instruction.Opcode == BehavioralOpcode.Select &&
+                        instruction.Operands is [var test, var whenTrue, var whenFalse] &&
+                        types.TryGetValue(test, out BehavioralScalarType testType) && testType.IsBoolean &&
+                        (!definitions.TryGetValue(test, out var testDefinition) ||
+                         testDefinition.Block == block && testDefinition.Instruction.EffectOrder is int testOrder && testOrder < order))
+                    {
+                        if (!TryBoundedSelection(block, elementCount, whenTrue, order, depth + 1, ref remaining, ref pairs, active,
+                                out ulong yes, out _) ||
+                            !TryBoundedSelection(block, elementCount, whenFalse, order, depth + 1, ref remaining, ref pairs, active,
+                                out ulong no, out _)) return false;
+                        selectedCells = yes | no;
+                        sawSelect = true;
+                        return true;
+                    }
+                    // A selected index may be transformed after the join.
+                    // Convolve the possible values, including combinations
+                    // that may not be jointly reachable. Never discard an
+                    // out-of-range pair when deriving the result set.
+                    if (instruction.Opcode is BehavioralOpcode.Add or BehavioralOpcode.Subtract or
+                        BehavioralOpcode.Multiply or BehavioralOpcode.BitwiseAnd or BehavioralOpcode.BitwiseOr or
+                        BehavioralOpcode.BitwiseXor && instruction.Operands is [var lhs, var rhs] &&
+                        TryBoundedSelection(block, 64, lhs, order, depth + 1, ref remaining, ref pairs, active,
+                            out ulong left, out bool leftSelect) &&
+                        TryBoundedSelection(block, 64, rhs, order, depth + 1, ref remaining, ref pairs, active,
+                            out ulong right, out bool rightSelect) && (leftSelect || rightSelect))
+                    {
+                        ulong image = 0;
+                        bool bounded = true;
+                        for (ulong xs = left; xs != 0 && bounded; xs &= xs - 1)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            int x = System.Numerics.BitOperations.TrailingZeroCount(xs);
+                            for (ulong ys = right; ys != 0; ys &= ys - 1)
+                            {
+                                if (--pairs < 0) return false;
+                                int y = System.Numerics.BitOperations.TrailingZeroCount(ys);
+                                int result = instruction.Opcode switch
+                                {
+                                    BehavioralOpcode.Add => x + y,
+                                    BehavioralOpcode.Subtract => x - y,
+                                    BehavioralOpcode.BitwiseAnd => x & y,
+                                    BehavioralOpcode.BitwiseOr => x | y,
+                                    BehavioralOpcode.BitwiseXor => x ^ y,
+                                    _ => x * y
+                                };
+                                if (result < 0 || result >= elementCount)
+                                {
+                                    bounded = false;
+                                    break;
+                                }
+                                image |= 1UL << result;
+                            }
+                        }
+                        if (bounded && image != 0)
+                        {
+                            selectedCells = image;
+                            sawSelect = true;
+                            return true;
+                        }
+                    }
+                    // Other instructions may be leaves only when the bit proof
+                    // already confines every result to this bank.
+                }
+                if (!masks.TryGetValue(id, out var bits) ||
+                    (bits.May & 0x80000000u) != 0 || bits.May >= (uint)elementCount)
+                    return false;
+                for (uint cell = 0; cell <= bits.May; cell++)
+                    if ((cell & bits.Must) == bits.Must && (cell & ~bits.May) == 0)
+                        selectedCells |= 1UL << (int)cell;
+                return selectedCells != 0;
+            }
+            finally { active.Remove(id); }
+        }
+
         // SSA IDs are unique across frames. Refine only the address at its use
         // inside the proved loop body, never the header phi on the exit edge.
         Dictionary<string, TransactionAddressRange> ranges = new(StringComparer.Ordinal);
@@ -776,7 +879,13 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             long? thirdSeed = null;
             long? tailFirst = null;
             int trips = 0;
-            if (address.May >= target.ElementCount)
+            int selectedBudget = 64, pairBudget = 4096;
+            bool selectedAddress = TryBoundedSelection(effect.BlockId, target.ElementCount, effect.IndexValueId, effect.Order, 0,
+                ref selectedBudget, ref pairBudget, new(StringComparer.Ordinal), out ulong selectedCells,
+                out bool selectedHasBranch) && selectedHasBranch;
+            if (selectedAddress)
+                cells = selectedCells;
+            if (!selectedAddress && address.May >= target.ElementCount)
             {
                 root ??= TransactionLoopBound.Derive(function, string.Empty, null);
                 RamLoopBound? compositeLoop = null;
@@ -889,7 +998,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                     for (int trip = 1; trip < countInProgression; trip++)
                         cells |= 1UL << (int)(progressionStart + trip * stride);
             }
-            else
+            else if (!selectedAddress)
             {
                 for (int cell = 0; cell < target.ElementCount; cell++)
                     if (((uint)cell & address.Must) == address.Must && ((uint)cell & ~address.May) == 0)

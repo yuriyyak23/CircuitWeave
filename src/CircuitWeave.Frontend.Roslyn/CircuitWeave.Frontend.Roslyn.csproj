@@ -1,5 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
+    <Compile Include="../Shared/RamGuardExclusion.cs" Link="Shared/RamGuardExclusion.cs" />
+  </ItemGroup>
+  <ItemGroup>
     <PackageReference Include="Microsoft.CodeAnalysis" />
   </ItemGroup>
   <ItemGroup>

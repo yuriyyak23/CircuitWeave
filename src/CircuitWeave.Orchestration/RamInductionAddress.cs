@@ -95,6 +95,12 @@ internal sealed partial class RamInductionAddress
         internal int Period => Activity.HasValue ? 0 : AddressPeriod;
         private int AddressPeriod => Select is not null || Operation is not null ? 0 :
             SamplePeriod != 0 ? SamplePeriod : Ring.Period > 0 ? Ring.Period : Step == 0 ? 1 : 0;
+        // A comparison can span multiple selected arms. Its fixed period
+        // must cover all arms, even ones inactive at the first visit.
+        internal int MaximumWindowPeriod => Select is { } choice
+            ? Math.Max(choice.Condition.Period, Math.Max(choice.WhenTrue.MaximumWindowPeriod, choice.WhenFalse.MaximumWindowPeriod))
+            : Operation is { } op ? Math.Max(op.Left.MaximumWindowPeriod, op.Right.MaximumWindowPeriod)
+            : Math.Max(1, AddressPeriod);
         internal int PeriodAt(int trip) => Math.Max(Activity?.Period ?? 0, AddressPeriodAt(trip));
         private int AddressPeriodAt(int trip) => Select is { } choice ? choice.PeriodAt(trip) :
             // Within the intersection of both windows the periods are powers
@@ -113,6 +119,7 @@ internal sealed partial class RamInductionAddress
         "Multiply" => unchecked(left * right),
         "ShiftLeft" => left << (right & 31),
         "ShiftRight" => left >> (right & 31),
+        "LogicalShiftRight" => left >>> (right & 31),
         _ => throw new InvalidDataException("Unsupported composed address operation.")
     };
 
@@ -601,10 +608,45 @@ internal sealed partial class RamInductionAddress
         return true;
     }
 
+    private readonly Dictionary<int, RamGuardExclusion> guardsByPhase = new();
+
+    private bool GuardsDisjoint(RamBankAccess left, RamBankAccess right)
+    {
+        int phase = left.Phase;
+        if (!guardsByPhase.TryGetValue(phase, out var resolver))
+        {
+            System.Numerics.BigInteger? Literal(string id, int before)
+            {
+                if (!definitions.TryGetValue((phase, id), out var op) || op.Order >= before ||
+                    op.Opcode != "Constant" || op.ScalarOperands.IsDefault || op.ScalarOperands.Length != 0 ||
+                    op.TypeIdentity is not ("s8" or "u8" or "s16" or "u16" or "s32" or "u32" or "s64" or "u64"))
+                    return null;
+                int width = int.Parse(op.TypeIdentity.AsSpan(1), System.Globalization.CultureInfo.InvariantCulture);
+                return RamGuardExclusion.DecodeLiteral(op.ScalarConstantBits, width, op.TypeIdentity[0] == 's');
+            }
+            resolver = new RamGuardExclusion(id =>
+                definitions.TryGetValue((phase, id), out var node) && node.TypeIdentity == "bool" &&
+                !node.ScalarOperands.IsDefault
+                    ? new RamGuardExclusion.Node(node.Order, node.Opcode, node.ScalarOperands, node.ScalarConstantBits)
+                    : null, Literal, id =>
+                definitions.TryGetValue((phase, id), out var word) && word.TypeIdentity is "s32" or "u32" &&
+                !word.ScalarOperands.IsDefault
+                    ? RamGuardExclusion.Node.Word(word.Order, word.Opcode, word.ScalarOperands,
+                        word.TypeIdentity == "s32", word.ScalarConversion)
+                    : null);
+            guardsByPhase.Add(phase, resolver);
+        }
+        return resolver.Disjoint(left.GuardValueId, left.Order, right.GuardValueId, right.Order,
+            left.IndexValue, right.IndexValue);
+    }
+
     internal bool MayOverlapInPhase(RamBankAccess left, RamBankAccess right, int depth)
     {
         token.ThrowIfCancellationRequested();
         if (left.Phase != right.Phase || depth is < 1 or > 64) return true;
+        // An opaque predicate may change on the next visit. This proof
+        // applies only within this phase, never to carried RAW/WAR/WAW.
+        if (GuardsDisjoint(left, right)) return false;
         var a = Footprint(left, depth);
         var b = Footprint(right, depth);
         if ((a.Cells & b.Cells) == 0) return false;
@@ -633,7 +675,7 @@ internal sealed partial class RamInductionAddress
         var key = (access.Phase, access.Order, depth);
         if (footprints.TryGetValue(key, out var proof)) return proof;
         // Bound total work even when a shared SSA subtree occurs in both arms.
-        var budget = (Selects: 7, Operations: 12);
+        var budget = (Selects: 7, Operations: 12, AllowComparison: true);
         if (!TryGetFootprintTree(access, depth, ref budget, out proof))
             proof = new(ulong.MaxValue, 0, 0, 0, 0, 0, false);
 
@@ -705,20 +747,20 @@ internal sealed partial class RamInductionAddress
     }
 
     private bool TryPhiAddress(PhiSource source, RamBankAccess use, int depth,
-        ref (int Selects, int Operations) budget, out AddressFootprint proof, uint observed)
+        ref (int Selects, int Operations, bool AllowComparison) budget, out AddressFootprint proof, uint observed)
     {
         var input = source.Input(use);
         if (source is not PhiSplit split)
             return TryGetFootprintTree(input, depth, ref budget, out proof, observed);
         proof = default;
-        if (budget.Selects-- <= 0 || !TryGetAffineCondition(input, out var predicate) ||
+        if (budget.Selects-- <= 0 || !TryGetAffineCondition(input, out var predicate, budget.AllowComparison) ||
             !TryPhiAddress(split.Yes, use, depth, ref budget, out var yes, observed) ||
             !TryPhiAddress(split.No, use, depth, ref budget, out var no, observed)) return false;
         proof = new(0, 0, 0, 0, 0, 0, true, Select: new(predicate, yes, no));
         return true;
     }
 
-    private bool TryGetFootprintTree(RamBankAccess access, int depth, ref (int Selects, int Operations) budget,
+    private bool TryGetFootprintTree(RamBankAccess access, int depth, ref (int Selects, int Operations, bool AllowComparison) budget,
         out AddressFootprint proof, uint observed = uint.MaxValue)
     {
         if (TryGetUnsegmentedFootprint(access, depth, out proof)) return true;
@@ -769,49 +811,84 @@ internal sealed partial class RamInductionAddress
                 var source = access with { Phase = phase, Order = definition.Order, IndexValue = operand };
                 // Modular negation is 0-x, complement is -1 XOR x. The low
                 // bits through the highest requested bit cover every borrow.
-                if (!TryGetFootprintTree(source, 64, ref budget, out var argument, observed)) return false;
                 bool negate = definition.Opcode == "Negate";
+                uint argumentBits = negate && observed != 0
+                    ? uint.MaxValue >> System.Numerics.BitOperations.LeadingZeroCount(observed) : observed;
+                if (!TryGetFootprintTree(source, 64, ref budget, out var argument, argumentBits)) return false;
                 int literal = negate ? 0 : -1;
                 AddressFootprint constant = new(0, literal, literal, literal, literal, 0, true);
                 proof = new(0, 0, 0, 0, 0, 0, true,
                     Operation: new(negate ? "Subtract" : "BitwiseXor", constant, argument));
                 return true;
             }
-            if (definition.Opcode is "Add" or "Subtract" or "Multiply" or "BitwiseAnd" or "BitwiseOr" or "BitwiseXor" or
-                "ShiftLeft" or "ShiftRight" &&
-                definition.ScalarOperands is [var lhs, var rhs])
+            // The unsigned shift is internal to a pair of exact 32-bit
+            // reinterpretations. Preserve the defining order of each input.
+            string opcode = definition.Opcode;
+            RamBankAccess left, right;
+            if (opcode == "Convert" && definition.ScalarConversion == "Reinterpret" &&
+                definition.ScalarOperands is [var unsignedResult] &&
+                definitions.TryGetValue((phase, unsignedResult), out var shift) &&
+                shift.Order < definition.Order && shift.TypeIdentity == "u32" && shift.Opcode == "ShiftRight" &&
+                !shift.ScalarOperands.IsDefault && shift.ScalarOperands is [var bits, var countValue] &&
+                definitions.TryGetValue((phase, bits), out var cast) &&
+                cast.Order < shift.Order && cast.TypeIdentity == "u32" && cast.Opcode == "Convert" &&
+                cast.ScalarConversion == "Reinterpret" && !cast.ScalarOperands.IsDefault &&
+                cast.ScalarOperands is [var signedInput])
             {
-                if (budget.Operations-- <= 0) return false;
-                var left = access with { Phase = phase, Order = definition.Order, IndexValue = lhs };
-                var right = left with { IndexValue = rhs };
-                // Carry and borrow can propagate from any lower bit. Pass a
-                // contiguous demand even for sparse masks. A right shift can
-                // expose high bits, and both shifts use only five count bits.
-                uint demand = observed == 0 ? 0 : uint.MaxValue >> System.Numerics.BitOperations.LeadingZeroCount(observed);
-                uint leftBits = demand, rightBits = demand;
-                if (definition.Opcode == "BitwiseAnd")
-                {
-                    if (TryReadConstant(phase, rhs, definition.Order, out long mask)) leftBits &= unchecked((uint)mask);
-                    if (TryReadConstant(phase, lhs, definition.Order, out long other)) rightBits &= unchecked((uint)other);
-                }
-                if (definition.Opcode is "ShiftLeft" or "ShiftRight")
-                {
-                    rightBits = 31;
-                    if (definition.Opcode == "ShiftRight") leftBits = uint.MaxValue;
-                }
-                if (!TryGetFootprintTree(left, 64, ref budget, out var a, leftBits) ||
-                    !TryGetFootprintTree(right, 64, ref budget, out var b, rightBits)) return false;
-                proof = new(0, 0, 0, 0, 0, 0, true, Operation: new(definition.Opcode, a, b));
+                opcode = "LogicalShiftRight";
+                left = access with { Phase = phase, Order = cast.Order, IndexValue = signedInput };
+                right = access with { Phase = phase, Order = shift.Order, IndexValue = countValue };
+            }
+            else if (opcode is "Add" or "Subtract" or "Multiply" or "BitwiseAnd" or "BitwiseOr" or "BitwiseXor" or
+                "ShiftLeft" or "ShiftRight" && definition.ScalarOperands is [var lhs, var rhs])
+            {
+                left = access with { Phase = phase, Order = definition.Order, IndexValue = lhs };
+                right = access with { Phase = phase, Order = definition.Order, IndexValue = rhs };
+            }
+            else if (opcode == "Select" && budget.Selects-- > 0 &&
+                definition.ScalarOperands is [var test, var whenTrue, var whenFalse])
+            {
+                var input = access with { Phase = phase, Order = definition.Order, IndexValue = test };
+                if (!TryGetAffineCondition(input, out var condition, budget.AllowComparison) ||
+                    !TryGetFootprintTree(input with { IndexValue = whenTrue }, depth, ref budget, out var trueArm, observed) ||
+                    !TryGetFootprintTree(input with { IndexValue = whenFalse }, depth, ref budget, out var falseArm, observed))
+                    return false;
+                proof = new(0, 0, 0, 0, 0, 0, true, Select: new(condition, trueArm, falseArm));
                 return true;
             }
-            if (definition.Opcode != "Select" || budget.Selects-- <= 0 || definition.ScalarOperands is not [var test, var whenTrue, var whenFalse])
-                return false;
-            var input = access with { Phase = phase, Order = definition.Order, IndexValue = test };
-            if (!TryGetAffineCondition(input, out var condition) ||
-                !TryGetFootprintTree(input with { IndexValue = whenTrue }, depth, ref budget, out var trueArm, observed) ||
-                !TryGetFootprintTree(input with { IndexValue = whenFalse }, depth, ref budget, out var falseArm, observed))
-                return false;
-            proof = new(0, 0, 0, 0, 0, 0, true, Select: new(condition, trueArm, falseArm));
+            else return false;
+
+            if (budget.Operations-- <= 0) return false;
+            // Carry, borrow and multiplication can depend on all lower
+            // bits. Bitwise operations preserve sparse demands.
+            uint demand = observed == 0 ? 0 : uint.MaxValue >> System.Numerics.BitOperations.LeadingZeroCount(observed);
+            uint leftBits = observed, rightBits = observed;
+            if (opcode is "Add" or "Subtract" or "Multiply")
+                leftBits = rightBits = demand;
+            if (opcode is "BitwiseAnd" or "BitwiseOr")
+            {
+                bool isAnd = opcode == "BitwiseAnd";
+                if (TryReadConstant(phase, right.IndexValue, right.Order, out long mask))
+                    leftBits &= isAnd ? unchecked((uint)mask) : ~unchecked((uint)mask);
+                if (TryReadConstant(phase, left.IndexValue, left.Order, out long other))
+                    rightBits &= isAnd ? unchecked((uint)other) : ~unchecked((uint)other);
+            }
+            if (opcode is "ShiftLeft" or "ShiftRight" or "LogicalShiftRight")
+            {
+                rightBits = 31;
+                if (TryReadConstant(phase, right.IndexValue, right.Order, out long count))
+                {
+                    int amount = (int)count & 31;
+                    leftBits = opcode == "ShiftLeft" ? observed >> amount : observed << amount;
+                    // Arithmetic right shift replicates the sign bit.
+                    if (opcode == "ShiftRight" &&
+                        (observed & ~(uint.MaxValue >> amount)) != 0) leftBits |= 1u << 31;
+                }
+                else leftBits = opcode == "ShiftLeft" ? demand : uint.MaxValue;
+            }
+            if (!TryGetFootprintTree(left, 64, ref budget, out var a, leftBits) ||
+                !TryGetFootprintTree(right, 64, ref budget, out var b, rightBits)) return false;
+            proof = new(0, 0, 0, 0, 0, 0, true, Operation: new(opcode, a, b));
             return true;
         }
         return false;

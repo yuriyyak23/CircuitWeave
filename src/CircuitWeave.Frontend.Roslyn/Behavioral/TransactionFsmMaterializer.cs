@@ -327,7 +327,7 @@ internal static partial class TransactionFsmMaterializer
                         {
                             // Use the same proof as the port calendar. A disjoint
                             // write's operands need not be ready when this read issues.
-                            if (!orders[body.Blocks[read.Phase - 1].Id].MayOverlap(prior.Address, read.Address))
+                            if (!orders[body.Blocks[read.Phase - 1].Id].NeedsForwarding(prior.Order, read.Order))
                                 continue;
                             string hit = Logic("eq", address, Wire(prior, prior.Address));
                             if (prior.Guard is { } guard) hit = Logic("and", hit, Wire(prior, guard));

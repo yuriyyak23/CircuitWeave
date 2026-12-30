@@ -48,7 +48,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             // The port scheduler accepts at most 512 accesses. Larger reference-only
             // programs keep the linear conservative barrier instead of scanning pairs.
             var writes = boundary.MemoryOperations.Count <= 512
-                ? targets.Select(_ => new List<(string Address, int[] Inputs)>()).ToArray() : null;
+                ? targets.Select(_ => new List<(int Order, int[] Inputs)>()).ToArray() : null;
             int[][] barriers = new int[targets.Count][];
             TransactionBlockOrder order = orders[phase.Block];
             (Dictionary<int, BehavioralInstruction>? instructions, Dictionary<int, BehavioralMemoryOperation>? effects, int[]? positions) = order;
@@ -78,7 +78,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                     if (write.GuardValueId is { } guard) Use(guard);
                     // Physical writes commit together. Only a later read which can
                     // observe this intent needs its address/data/guard producers.
-                    if (writes is not null) writes[bank].Add((e.IndexValueId, (int[])deps.Clone()));
+                    if (writes is not null) writes[bank].Add((position, (int[])deps.Clone()));
                     // Preserve the full source-ordered write barrier for writeback.
                     Include(barriers[bank]);
                     barriers[bank] = deps;
@@ -91,7 +91,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                     if (writes is null) Include(barriers[bank]);
                     else
                         foreach (var prior in writes[bank])
-                            if (order.MayOverlap(prior.Address, e.IndexValueId)) Include(prior.Inputs);
+                            if (order.NeedsForwarding(prior.Order, position)) Include(prior.Inputs);
                     if (read.GuardValueId is { } predicate) Use(predicate);
                     if (read.HoldValueId is { } hold) Use(hold);
                     accesses[bank].Add(new RamBankAccess(phase.Phase, position, e.IndexValueId,
@@ -342,6 +342,13 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
             foreach (int position in local.Positions)
             {
                 BehavioralInstruction instruction = local.Instructions[position];
+                // The input register is sampled on transaction entry and
+                // held throughout the loop. Never substitute a live port.
+                if (instruction.Opcode == BehavioralOpcode.Argument &&
+                    (instruction.ArgumentOrdinal is not int ordinal || ordinal != loop.BoundInput ||
+                     (uint)ordinal >= (uint)program.Boundary.Parameters.Count ||
+                     instruction.Type != program.Boundary.Parameters[ordinal].Type ||
+                     instruction.Operands.Count != 0)) return false;
                 if (instruction.Type.Width is < 1 or > 64 || !IsScalar(instruction.Opcode) ||
                     instruction.Operands.Any(operand => !available.Contains(operand)) || !available.Add(instruction.Result))
                     return false;
@@ -355,7 +362,9 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
         static bool IsScalar(BehavioralOpcode opcode) => IsComparison(opcode) || opcode is
             BehavioralOpcode.Constant or BehavioralOpcode.Copy or BehavioralOpcode.Convert or
             BehavioralOpcode.Add or BehavioralOpcode.Subtract or BehavioralOpcode.BitwiseAnd or
-            BehavioralOpcode.BitwiseOr or BehavioralOpcode.BitwiseXor or BehavioralOpcode.LogicalNot;
+            BehavioralOpcode.BitwiseOr or BehavioralOpcode.BitwiseXor or BehavioralOpcode.LogicalNot or
+            BehavioralOpcode.Argument or BehavioralOpcode.Negate or BehavioralOpcode.OnesComplement or
+            BehavioralOpcode.ShiftLeft or BehavioralOpcode.ShiftRight or BehavioralOpcode.Multiply;
     }
 
     internal sealed record TransactionProgram(BehavioralFunctionBoundary Boundary, RamLoopBound Bound,

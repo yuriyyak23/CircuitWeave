@@ -198,7 +198,7 @@ internal static class RamWritebackSchedule
         IRamTransactionState reference, RamAllocationPlan allocation, CancellationToken token,
         bool reportProfileRefusal = false)
     {
-        int interval = InitiationInterval(reference.LoopBound, token) - 1;
+        int interval = InitiationInterval(reference.LoopBound, token, allowBalanced: true) - 1;
         (string PlanPin, ScheduleProblemInput Problem, Dictionary<string, ResourceDescriptor> Descriptors, ImmutableArray<ScheduleAssignment> Assignments) projection = Project(plan, reference, interval, token, allocation,
             fullBirSchedule: true, foldHeader: true, reportProfileRefusal: reportProfileRefusal);
         return CreateCertificate(projection, interval, token, fullBirSchedule: true);
@@ -261,7 +261,7 @@ internal static class RamWritebackSchedule
             ArgumentNullException.ThrowIfNull(allocation);
             FoldedControl control = new FoldedControl(reference.LoopBound,
                 reference.GetPhaseTransfers(token), reference.GetPhaseBranches(token));
-            int interval = InitiationInterval(control.Loop, token) - 1;
+            int interval = InitiationInterval(control.Loop, token, allowBalanced: true) - 1;
             (string PlanPin, ScheduleProblemInput Problem, Dictionary<string, ResourceDescriptor> Descriptors, ImmutableArray<ScheduleAssignment> Assignments) projection = Project(plan, reference, interval, token, allocation,
                 fullBirSchedule: true, foldHeader: true, foldedControl: control);
             VerifyProjection(projection, interval, certificate, token, fullBirSchedule: true);
@@ -374,7 +374,10 @@ internal static class RamWritebackSchedule
         RamLoopBound loop = foldedControl?.Loop ?? reference.LoopBound;
         ImmutableArray<RamBankLayout> banks = reference.BankLayouts;
         RamMemorySsaView? memory = reference.MemorySsa;
-        var offsets = PeriodicOffsets(loop, token, fullBirSchedule && !foldHeader && allocation is not null);
+        var offsets = PeriodicOffsets(loop, token, fullBirSchedule && allocation is not null);
+        // Count alternatives before folding. Header and latch intentionally
+        // share a cycle after fusion even on a straight path.
+        bool balancedBody = offsets.Count > offsets[loop.Latch] + 1;
         if (ii != offsets[loop.Latch] + (foldHeader ? 0 : 1) || ii is < 2 or > 1024 ||
             foldHeader && (!fullBirSchedule || allocation is null) ||
             plan.BirSha256 != reference.BirSha256 || loop.BirSha256 != reference.BirSha256 ||
@@ -591,7 +594,7 @@ internal static class RamWritebackSchedule
                         throw new InvalidDataException("Invalid combinational shared-unit issue.");
                     if (!offsets.TryGetValue(phase.Block, out int offset)) continue;
                     bool physicalIssue = true;
-                    if (fullBirSchedule && !foldHeader && offsets.Count > ii)
+                    if (balancedBody)
                     {
                         var key = (binding.ResourceId, binding.Instance, offset);
                         if (laneIssues.TryGetValue(key, out var existing))
@@ -835,7 +838,8 @@ internal static class RamWritebackSchedule
                         string.IsNullOrWhiteSpace(transfer.IncomingValueId) ||
                         !transferIds.Add((transfer.ProducerPhase, transfer.ConsumerPhase, transfer.ArgumentId)))
                         throw new InvalidDataException("Full BIR writeback has an invalid SSA phase transfer.");
-                    if (foldHeader && (transfer.ProducerPhase == plan.HeaderPhase || transfer.ConsumerPhase == plan.HeaderPhase) &&
+                    if (foldHeader && (transfer.ProducerPhase == plan.HeaderPhase || transfer.ConsumerPhase == plan.HeaderPhase ||
+                        balancedBody && nextPhases.ContainsKey(transfer.ConsumerPhase)) &&
                         transfer.ArgumentOrdinal is not >= 0)
                         throw new InvalidDataException("Folded-header placement requires physical phi identities.");
                     // Preheader and exit transfers are part of the checked BIR identity,
@@ -892,7 +896,7 @@ internal static class RamWritebackSchedule
                         ? nextPhases.ContainsKey(branch.FalsePhase)
                         : !alternatives.TryGetValue(branch.Phase, out int otherPhase) || otherPhase != branch.FalsePhase))
                         throw new InvalidDataException("Full BIR writeback requires the checked conditional loop header.");
-                    if (foldHeader && !branch.HeaderFusionEligible)
+                    if (foldHeader && branch.Phase == plan.HeaderPhase && !branch.HeaderFusionEligible)
                         throw new InvalidDataException("The checked BIR does not support evaluating the next header at the latch.");
                     periodicBranches++;
                     string producer = PhaseId(branch.Phase);
@@ -985,7 +989,8 @@ internal static class RamWritebackSchedule
                                 operation.ScalarConversion
                             }),
                         PhiOrdinals = phaseTransfers.Where(transfer =>
-                                transfer.ProducerPhase == plan.HeaderPhase || transfer.ConsumerPhase == plan.HeaderPhase)
+                                transfer.ProducerPhase == plan.HeaderPhase || transfer.ConsumerPhase == plan.HeaderPhase ||
+                                balancedBody && nextPhases.ContainsKey(transfer.ConsumerPhase))
                             .Select(transfer => transfer.ArgumentOrdinal),
                         Phases = orderedPhases.Select(phase => new { phase.Phase, Cycle = offsets[phase.Block] })
                     })

@@ -50,8 +50,8 @@ public sealed record RamLoopBound(string BirSha256, string Entry, string Header,
                 rank <= previous || item.Entry != Entry || item.BirSha256 != BirSha256 ||
                 item.Phases.IsDefault || !Phases.SequenceEqual(item.Phases) ||
                 item.MaximumIterations < 1 || item.MaximumIterations > TripCapacity(Phases.Length) ||
-                item.Induction is { } range && (range.Trips(Phases.Length) != item.MaximumIterations ||
-                    range.Stride < 0 && item.BoundInput is not null) ||
+                item.BoundInput is < 0 ||
+                item.Induction is { } range && range.Trips(Phases.Length) != item.MaximumIterations ||
                 previous != 0 && (!item.NestedLoops.IsDefault ||
                     item.MaximumEnabledEdges != EdgeCeiling(item.MaximumIterations, Phases.Length)) ||
                 item.Banks.IsDefault || item.Banks.Length != Banks.Length ||
@@ -161,7 +161,9 @@ public sealed record RamLoopBound(string BirSha256, string Entry, string Header,
 public sealed record RamControlPhase(string Block, int Phase, string? TrueTarget, string? FalseTarget);
 public sealed record RamLatchBinding(string Block, string Increment, ImmutableArray<int> BankExitVersions);
 
-/// <summary>Exclusive extent bounds the comparison domain. A stride may skip its final addresses.</summary>
+/// <summary>Exclusive extent bounds the comparison domain. For a descending
+/// loop LowerInclusive is the lowest admitted body value across all inputs.
+/// A stride may skip the endpoint.</summary>
 public sealed record RamInductionRange(int Start, int Stride, int ExclusiveExtent, int LowerInclusive = 0)
 {
     public int Trips(int phases)

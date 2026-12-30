@@ -42,6 +42,7 @@ internal sealed record TransactionBlockOrder(
     // Derived only from the validated executable SSA. Never trust a saved range
     // or a source-level hint when deciding whether a write can be bypassed.
     internal IReadOnlyDictionary<string, TransactionAddressRange>? AddressRanges { get; init; }
+    private RamGuardExclusion? Guards { get; init; }
 
     internal ulong PossibleCells(string address) =>
         AddressRanges is { } ranges && ranges.TryGetValue(address, out var range) ? range.Cells : ulong.MaxValue;
@@ -53,6 +54,20 @@ internal sealed record TransactionBlockOrder(
         return a.IntersectsInPhase(b);
     }
 
+    // Consult the admitted BIR, never a schedule-supplied predicate. A
+    // disabled read still needs its hold value but cannot observe this write.
+    internal bool NeedsForwarding(int writeOrder, int readOrder)
+    {
+        if (writeOrder >= readOrder ||
+            Effects.GetValueOrDefault(writeOrder) is not BehavioralMemoryWriteOperation write ||
+            Effects.GetValueOrDefault(readOrder) is not BehavioralMemoryReadOperation read ||
+            write.TargetId != read.TargetId)
+            throw new InvalidDataException("RAM forwarding requires an ordered write/read pair in one bank.");
+        return MayOverlap(write.IndexValueId, read.IndexValueId) &&
+            Guards?.Disjoint(write.GuardValueId, writeOrder, read.GuardValueId, readOrder,
+                write.IndexValueId, read.IndexValueId) != true;
+    }
+
     internal static TransactionBlockOrder Create(BehavioralFunctionBodyBlock block,
         IEnumerable<BehavioralMemoryOperation> memory)
     {
@@ -62,6 +77,23 @@ internal sealed record TransactionBlockOrder(
         int[] order = instructions.Keys.Concat(effects.Keys).Order().ToArray();
         if (order.Distinct().Count() != order.Length || order.Any(i => i < 0))
             throw new InvalidDataException("Cyclic BIR instruction/effect order overlaps.");
-        return new(instructions, effects, order);
+        var byResult = new Lazy<Dictionary<string, BehavioralInstruction>>(
+            () => instructions.Values.ToDictionary(i => i.Result, StringComparer.Ordinal));
+        RamGuardExclusion.Node? Lookup(string id)
+        {
+            if (!byResult.Value.TryGetValue(id, out BehavioralInstruction? instruction) ||
+                !instruction.Type.IsBoolean || instruction.EffectOrder is not int position) return null;
+            return new(position, instruction.Opcode.ToString(), instruction.Operands, instruction.ConstantBits);
+        }
+        System.Numerics.BigInteger? Literal(string id, int before) =>
+            byResult.Value.TryGetValue(id, out var op) && op.Opcode == BehavioralOpcode.Constant &&
+            !op.Type.IsBoolean && op.EffectOrder < before && op.Operands.Count == 0
+                ? RamGuardExclusion.DecodeLiteral(op.ConstantBits, op.Type.Width, op.Type.IsSigned) : null;
+        RamGuardExclusion.Node? AddressNode(string id) =>
+            byResult.Value.TryGetValue(id, out var op) &&
+            op.Type is { Width: 32, IsBoolean: false } && op.EffectOrder is int position
+                ? RamGuardExclusion.Node.Word(position, op.Opcode.ToString(), op.Operands,
+                    op.Type.IsSigned, op.ConversionKind?.ToString()) : null;
+        return new(instructions, effects, order) { Guards = new RamGuardExclusion(Lookup, Literal, AddressNode) };
     }
 }

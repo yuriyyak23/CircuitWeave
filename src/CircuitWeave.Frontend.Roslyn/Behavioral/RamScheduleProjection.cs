@@ -179,7 +179,7 @@ internal static class RamScheduleProjection
                         .OfType<string>().Select(Value).ToList();
                     foreach (RamMemoryDependency? dependency in incomingRaw[index].Where(d => memory!.Accesses[d.From].Phase == phase))
                     {
-                        if (!order.MayOverlap(memory.Accesses[dependency.From].Address, access.Address)) continue;
+                        if (!order.NeedsForwarding(memory.Accesses[dependency.From].Order, position)) continue;
                         if (!intentOps.TryGetValue(dependency.From, out var intent))
                             throw new InvalidDataException("RAM forwarding producer is unavailable.");
                         inputs.Add(intent);

@@ -254,7 +254,23 @@ internal sealed class BehavioralScalarExpressionLowerer(
                 if (left is null || right is null ||
                     !BehavioralScalarOperationRules.HasValidSignature(opcode, [left, right], type))
                     throw new BehavioralExpressionRefusalException("Binary operation has no defined signature in the scalar semantic catalog.");
-                return emit(opcode, [Lower(binary.LeftOperand), Lower(binary.RightOperand)], type, binary, null, null, null);
+                // Keep literal alignment masks (~7, -8) as signed constants
+                // for the ordered loop-bound and memory-address proofs.
+                string LowerOperand(IOperation operand)
+                {
+                    if (opcode == BehavioralOpcode.BitwiseAnd && binary.Type?.SpecialType == SpecialType.System_Int32 &&
+                        operand is IUnaryOperation
+                        {
+                            OperatorKind: UnaryOperatorKind.BitwiseNegation or UnaryOperatorKind.Minus,
+                            OperatorMethod: null, IsLifted: false, Type.SpecialType: SpecialType.System_Int32,
+                            Operand: ILiteralOperation { Type.SpecialType: SpecialType.System_Int32 },
+                            ConstantValue: { HasValue: true, Value: int mask }
+                        })
+                        return emit(BehavioralOpcode.Constant, [], type, operand, ConstantBits(mask, type), null, null);
+                    return Lower(operand);
+                }
+                return emit(opcode, [LowerOperand(binary.LeftOperand), LowerOperand(binary.RightOperand)],
+                    type, binary, null, null, null);
             }
             case IUnaryOperation unary when unary.OperatorMethod is null && !unary.IsChecked && !unary.IsLifted:
             {

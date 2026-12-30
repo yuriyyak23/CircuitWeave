@@ -376,7 +376,7 @@ public sealed partial class HardwareCompiler
             if (bindSharedSchedule == allocation.Units.IsEmpty)
                 throw new InvalidDataException("Certified writeback allocation differs from its profile.");
             int interval = RamWritebackSchedule.InitiationInterval(loop, token,
-                allowBalanced: fullBirSchedule && headerFusion == HeaderFusionMode.None);
+                allowBalanced: fullBirSchedule);
             if (bindSharedSchedule || fullBirSchedule)
             {
                 certificate = RamWritebackSchedule.Create(plan, reference, allocation, interval, token, fullBirSchedule, reportProfileRefusal);

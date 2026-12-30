@@ -45,24 +45,19 @@ internal static class RamWritebackHeaderFusion
             loop.Phases.Single(p => p.Phase == latch).FalseTarget is not null)
             throw Invalid();
         int interval = certificate.InitiationInterval;
-        Dictionary<string, int> placements = new Dictionary<string, int>(StringComparer.Ordinal)
-        {
-            [FormattableString.Invariant($"phase:{header}")] = interval - 1
-        };
-        RamControlPhase? current = loop.Phases.Single(p => p.Phase == yes);
-        for (int cycle = 0; ; cycle++)
+        var offsets = RamWritebackSchedule.PeriodicOffsets(loop, token, allowBalanced: true);
+        if (offsets[loop.Latch] != interval) throw Invalid();
+        bool balancedBody = offsets.Count > interval + 1;
+        Dictionary<string, int> placements = new(StringComparer.Ordinal);
+        HashSet<int> body = new();
+        foreach (var (block, offset) in offsets)
         {
             token.ThrowIfCancellationRequested();
-            if (cycle >= interval ||
-                !placements.TryAdd(FormattableString.Invariant($"phase:{current.Phase}"), cycle))
-                throw Invalid();
-            if (current.Phase == latch)
-            {
-                if (cycle != interval - 1) throw Invalid();
-                break;
-            }
-            if (current.FalseTarget is not null || current.TrueTarget is not { } target ||
-                !phases.TryGetValue(target, out current))
+            int phase = phases[block].Phase;
+            if (phase != header) body.Add(phase);
+            int cycle = phase == header ? interval - 1 : offset - 1;
+            if (cycle < 0 || cycle >= interval ||
+                !placements.TryAdd(FormattableString.Invariant($"phase:{phase}"), cycle))
                 throw Invalid();
         }
         foreach (ScheduleAssignment assignment in certificate.Schedule.Assignments)
@@ -141,6 +136,25 @@ internal static class RamWritebackHeaderFusion
             return required.Count == 0 && selected is not null ? selected : throw Invalid();
         }
 
+        if (balancedBody)
+        {
+            // Only the header is bypassed. All original body mux chains
+            // must still match their complete checked predecessor sets.
+            HashSet<int> slots = new();
+            foreach (var group in transfers.Where(t => t.ConsumerPhase == header || body.Contains(t.ConsumerPhase))
+                         .GroupBy(t => (t.ConsumerPhase, t.ArgumentId)))
+            {
+                token.ThrowIfCancellationRequested();
+                int target = group.Key.ConsumerPhase;
+                var first = group.First();
+                if (first.ArgumentOrdinal is not int ordinal || ordinal < 0 ||
+                    !slots.Add(ordinal) || group.Any(t => t.ArgumentOrdinal != ordinal) ||
+                    !incoming[target].SetEquals(group.Select(t => t.ProducerPhase))) throw Invalid();
+                // PhiInput walks the complete mux chain once per slot.
+                _ = PhiInput(ordinal, target, first.ProducerPhase);
+            }
+        }
+
         RamPhaseTransfer[] headerTransfers = transfers.Where(t => t.ConsumerPhase == header && t.ProducerPhase == latch).ToArray();
         Dictionary<string, string> substitutions = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (RamPhaseTransfer? transfer in headerTransfers)
@@ -207,6 +221,21 @@ internal static class RamWritebackHeaderFusion
             string translated;
             switch (original.GetValueOrDefault(id))
             {
+                case HwRegisterNode input when loop.BoundInput is int ordinal &&
+                    id == FormattableString.Invariant($"cw_arg_{ordinal}"):
+                    // The translated comparison must use the same sampled
+                    // transaction input on the initial and bypassed headers.
+                    if (original.GetValueOrDefault(input.NextValue) is not HwMuxNode sample ||
+                        sample.Condition != Pc(0) || sample.WhenFalse != input.Id || sample.ResultType != input.Type ||
+                        !module.Ports.Any(p => p.Name == sample.WhenTrue && p.Direction == HwPortDirection.Input &&
+                            p.Type == input.Type) ||
+                        original.GetValueOrDefault(Pc(latch)) is not HwRegisterNode control ||
+                        input.Clock != control.Clock || input.Enable != control.Enable ||
+                        input.EnablePolicy != control.EnablePolicy || input.Reset is not { } reset ||
+                        control.Reset != (reset with { Value = "0" }) || reset.Value != new string('0', input.Type.Width))
+                        throw Invalid();
+                    translated = id;
+                    break;
                 case HwConstantNode:
                     translated = id;
                     break;

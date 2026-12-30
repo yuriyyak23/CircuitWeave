@@ -131,12 +131,11 @@ public sealed partial class HardwareCompiler
                 RamLoopBound loop = parent.ReferenceState?.LoopBound ?? throw new InvalidDataException("Missing retained RAM loop.");
                 if (loop.BirSha256 != baseline.BirSha256)
                     throw new InvalidDataException("Retained loop differs from the admitted BIR.");
-                if (!SupportsFoldedLoop(loop, cancellation))
+                if (!SupportsFoldedLoop(loop, cancellation, out int parentII))
                 {
                     CompleteRow(result with { Disposition = RamFoldedDisposition.UnsupportedLoop });
                     continue;
                 }
-                int parentII = RamWritebackSchedule.InitiationInterval(loop, cancellation);
                 if (parentII is < 3 or > 1024 || !SupportsFoldedWrites(parent, retained, loop, cancellation))
                 {
                     CompleteRow(result with { Disposition = RamFoldedDisposition.UnsupportedLoop });
@@ -243,29 +242,22 @@ public sealed partial class HardwareCompiler
             return new(rows.ToImmutable(), rows.Count == baseline.Variants.Length);
         }
     }
-    private static bool SupportsFoldedLoop(RamLoopBound loop, CancellationToken token)
+    private static bool SupportsFoldedLoop(RamLoopBound loop, CancellationToken token, out int parentII)
     {
         token.ThrowIfCancellationRequested();
+        parentII = 0;
         if (!loop.HasCanonicalLoop() || !loop.NestedLoops.IsDefault || loop.Latches.Count() != 1 ||
             !loop.Banks.Any(bank => bank.WriteCount > 0))
             return false;
-        Dictionary<string, RamControlPhase> phases = loop.Phases.ToDictionary(p => p.Block, StringComparer.Ordinal);
-        if (!phases.TryGetValue(loop.Header, out RamControlPhase? header) || header.TrueTarget is null ||
-            header.FalseTarget is null || !phases.TryGetValue(loop.Latch, out RamControlPhase? latch) ||
-            latch.TrueTarget != loop.Header || latch.FalseTarget is not null || loop.Header == loop.Latch)
-            return false;
-        HashSet<string> seen = new HashSet<string>(StringComparer.Ordinal) { loop.Header };
-        string? current = header.TrueTarget;
-        while (current != loop.Latch)
+        try
         {
-            token.ThrowIfCancellationRequested();
-            if (current is null || !seen.Add(current) || !phases.TryGetValue(current, out RamControlPhase? phase) ||
-                phase.FalseTarget is not null)
-                return false;
-            current = phase.TrueTarget;
+            parentII = RamWritebackSchedule.InitiationInterval(loop, token, allowBalanced: true);
+            return true;
         }
-        return !seen.Contains(loop.Latch) && !seen.Contains(header.FalseTarget) &&
-            header.FalseTarget != loop.Latch && !seen.Contains(loop.Preheader) && loop.Latch != loop.Preheader;
+        catch (InvalidDataException)
+        {
+            return false;
+        }
     }
     private static bool SupportsFoldedWrites(MemoryBirCheckpointResult parent, RamAllocationPlan allocation,
         RamLoopBound loop, CancellationToken token)

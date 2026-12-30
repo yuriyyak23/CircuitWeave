@@ -38,10 +38,36 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
         (IOperation? left, IOperation? right) = op.OperatorKind is BinaryOperatorKind.GreaterThan or BinaryOperatorKind.GreaterThanOrEqual
             ? (op.RightOperand, op.LeftOperand) : (op.LeftOperand, op.RightOperand);
         bool inclusive = op.OperatorKind is BinaryOperatorKind.LessThanOrEqual or BinaryOperatorKind.GreaterThanOrEqual;
-        // A decreasing address needs a proved nonnegative floor. Dynamic signed
-        // limits cannot be used as floors without a separate range witness.
-        return left.ConstantValue is { HasValue: true, Value: int } && right is ILocalReferenceOperation
+        // Normalize to limit < counter only when the counter is
+        // unambiguous. A local on each side keeps the existing SSA path.
+        return left is not ILocalReferenceOperation && right is ILocalReferenceOperation
             ? (right, left, inclusive, true) : (left, right, inclusive, false);
+    }
+
+    internal static (IOperation Counter, IOperation Limit, bool Inclusive, bool Descending)? LoopComparison(
+        BasicBlock? header)
+    {
+        if (header is null || Comparison(header.BranchValue) is not { } roles) return null;
+        if (roles.Descending || roles.Counter is not ILocalReferenceOperation left ||
+            roles.Limit is not ILocalReferenceOperation right) return roles;
+
+        // Both locals are header phis. Use the latch direction only to choose
+        // roles. The full induction and invariant checks still follow.
+        bool descending = false;
+        foreach (var edge in header.Predecessors)
+        {
+            if (edge.Source.Ordinal < header.Ordinal) continue;
+            bool decremented = false;
+            foreach (var operation in edge.Source.Operations)
+            {
+                if (operation is not IExpressionStatementOperation statement) continue;
+                if (SignedStride(statement.Operation, left.Local) != 0) return roles;
+                if (SignedStride(statement.Operation, right.Local) < 0) decremented = true;
+            }
+            if (!decremented) return roles;
+            descending = true;
+        }
+        return descending ? (right, left, roles.Inclusive, true) : roles;
     }
 
     // Only the proved latch may lose its checked-overflow guard.
@@ -73,7 +99,7 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
         };
     }
 
-    // C# promotes byte and sbyte to int before applying the mask.
+    // C# promotes 8- and 16-bit integers to int before applying the mask.
     // Preserve the conversion in BIR. Only the range proof uses the mask.
     internal static bool TryMaskedBound(IOperation value, out int mask)
     {
@@ -84,12 +110,8 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
         IOperation literal = andOp.RightOperand;
         if (source.ConstantValue.HasValue) (source, literal) = (literal, source);
         if (literal.ConstantValue is not { HasValue: true, Value: int n } || n < 0 ||
-            source is not (IParameterReferenceOperation { Parameter: { RefKind: RefKind.None,
-                Type.SpecialType: SpecialType.System_Int32 } } or
-                IConversionOperation { IsImplicit: true, IsChecked: false, OperatorMethod: null, Conversion.Exists: true,
-                    Type.SpecialType: SpecialType.System_Int32,
-                    Operand: IParameterReferenceOperation { Parameter: { RefKind: RefKind.None,
-                        Type.SpecialType: SpecialType.System_Byte or SpecialType.System_SByte } } }))
+            source is not IParameterReferenceOperation { Parameter: { RefKind: RefKind.None,
+                Type.SpecialType: SpecialType.System_Int32 } } && PromotedRange(source) is null)
             return false;
         mask = n;
         return true;
@@ -143,7 +165,7 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                 bool leftShift = shift.OperatorKind == BinaryOperatorKind.LeftShift;
                 if (count.ConstantValue is not { HasValue: true, Value: int shiftCount })
                 {
-                    if (Range(shift.LeftOperand, depth + 1, allowFullSignedInput: logical) is not { } dynamicValue ||
+                    if (Range(shift.LeftOperand, depth + 1, allowFullSignedInput: true) is not { } dynamicValue ||
                         Range(count, depth + 1, allowFullSignedInput: true) is not { } dynamicCount) return null;
                     var bounds = TransactionLoopBound.DynamicShiftBounds(dynamicValue.Minimum, dynamicValue.Maximum,
                         dynamicCount.Minimum, dynamicCount.Maximum,
@@ -151,7 +173,7 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                     return bounds is { } interval ? (interval.Minimum, interval.Maximum, null) : null;
                 }
                 int amount = shiftCount & 31;
-                if (Range(shift.LeftOperand, depth + 1, allowFullSignedInput: logical && amount != 0) is not { } shifted)
+                if (Range(shift.LeftOperand, depth + 1, allowFullSignedInput: true) is not { } shifted)
                     return null;
                 if (amount == 0) return shifted;
                 if (logical)
@@ -224,9 +246,16 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
             {
                 IOperation operand = Ungroup(masked.LeftOperand), literalMask = Ungroup(masked.RightOperand);
                 if (operand.ConstantValue.HasValue) (operand, literalMask) = (literalMask, operand);
-                if (literalMask.ConstantValue is not { HasValue: true, Value: int bits } ||
-                    bits < 0 || bits > RamLoopBound.IterationLimit ||
-                    Range(operand, depth + 1, allowFullSignedInput: true) is null)
+                if (literalMask.ConstantValue is not { HasValue: true, Value: int bits }) return null;
+                if (bits < 0)
+                {
+                    // Clearing bits is bounded only after proving the source
+                    // nonnegative. Preserve the same formal through the proof.
+                    if (Range(operand, depth + 1) is not { Minimum: >= 0 } source) return null;
+                    uint mayBits = PossibleBits(source.MayBits, source.Maximum) & unchecked((uint)bits);
+                    return (0, Math.Min(source.Maximum, (int)mayBits), mayBits);
+                }
+                if (Range(operand, depth + 1, allowFullSignedInput: true) is null)
                     return null;
                 return (0, bits, (uint)bits);
             }
@@ -235,7 +264,6 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                     OperatorKind: BinaryOperatorKind.Add or BinaryOperatorKind.Subtract or BinaryOperatorKind.Multiply } binary)
             {
                 bool hasMask = TryMaskedBound(operation, out int mask);
-                if (hasMask && mask > RamLoopBound.IterationLimit) return null;
                 if (FormalRange(operation) is not { } primitive ||
                     operation.DescendantsAndSelf().OfType<IParameterReferenceOperation>().SingleOrDefault() is not { } leaf ||
                     formal is not null && !SymbolEqualityComparer.Default.Equals(formal, leaf.Parameter)) return null;
@@ -276,22 +304,29 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
         }
 
         var result = Range(value, 0);
-        return result is { Maximum: >= 0 and <= RamLoopBound.IterationLimit } rangeResult
+        return result is { } rangeResult
             ? (rangeResult.Minimum, rangeResult.Maximum) : null;
     }
 
     internal static (int Minimum, int Maximum)? FormalRange(IOperation value)
     {
         if (TryMaskedBound(value, out int mask)) return (0, mask);
-        if (value is not IConversionOperation { IsImplicit: true, IsChecked: false, OperatorMethod: null, Conversion.Exists: true,
-            Type.SpecialType: SpecialType.System_Int32,
-            Operand: IParameterReferenceOperation { Parameter.RefKind: RefKind.None } source }) return null;
-        return source.Parameter.Type.SpecialType switch
-        {
-            SpecialType.System_Byte => (byte.MinValue, byte.MaxValue),
-            SpecialType.System_SByte => (sbyte.MinValue, sbyte.MaxValue),
-            _ => null
-        };
+        return PromotedRange(value);
+    }
+
+    // Use the lowering rule for both implicit promotions and explicit casts.
+    // Checked widening is valid only when the complete source domain fits.
+    private static (int Minimum, int Maximum)? PromotedRange(IOperation value)
+    {
+        if (value is not IConversionOperation
+                { Type.SpecialType: SpecialType.System_Int32,
+                  Operand: IParameterReferenceOperation { Parameter.RefKind: RefKind.None } } conversion ||
+            !BehavioralScalarOperationRules.TryGetBuiltInConversion(conversion, out var source, out _, out var kind) ||
+            source.Width is not (8 or 16) ||
+            kind != (source.IsSigned ? BehavioralConversionKind.SignExtend : BehavioralConversionKind.ZeroExtend))
+            return null;
+        int sign = source.IsSigned ? 1 << (source.Width - 1) : 0;
+        return (-sign, (1 << source.Width) - 1 - sign);
     }
 
     internal static bool EscapesLocal(ILocalReferenceOperation reference) =>
@@ -305,7 +340,7 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
     internal static int SourceLimit(BasicBlock[] blocks, BasicBlock conditionBlock,
         CancellationToken cancellationToken)
     {
-        if (Comparison(conditionBlock.BranchValue) is not { } comparison) return -1;
+        if (LoopComparison(conditionBlock) is not { } comparison) return -1;
         // Roslyn stores branch and return expressions outside BasicBlock.Operations.
         // A write there cannot be a standalone latch step or a preheader definition.
         HashSet<ILocalSymbol> branchWrites = new HashSet<ILocalSymbol>(SymbolEqualityComparer.Default);
@@ -410,14 +445,15 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                 ? d.Assignment.Value : null;
         }
 
-        int upper = limit switch
-        {
-            { ConstantValue: { HasValue: true, Value: int n } } when n is >= 0 and <= RamLoopBound.IterationLimit => n,
-            _ when FormalRange(limit) is { Maximum: <= RamLoopBound.IterationLimit } range => range.Maximum,
-            _ when AffineFormalRange(limit, ResolveNestedLocal) is { Maximum: <= RamLoopBound.IterationLimit } range => range.Maximum,
-            _ => -1
-        };
-        return upper;
+        // Bound the trip count, not the live comparison. For descending
+        // loops even a large unsigned floor is safe if its minimum is known.
+        if (limit.ConstantValue is { HasValue: true, Value: int literal })
+            return literal is >= 0 and <= RamLoopBound.IterationLimit ? literal : -1;
+        // A wide nonnegative mask may be narrowed later or supply a descending floor.
+        var range = FormalRange(limit) ?? AffineFormalRange(limit, ResolveNestedLocal);
+        if (range is not { } proven) return -1;
+        int extremum = comparison.Descending ? proven.Minimum : proven.Maximum;
+        return extremum is >= 0 and <= RamLoopBound.IterationLimit ? extremum : -1;
     }
 
     internal static TransactionFsmBir? Build(ControlFlowGraph graph, IMethodSymbol method,
@@ -462,12 +498,12 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
             foreach (IGrouping<BasicBlock, (BasicBlock Source, BasicBlock Target)>? group in backEdges.GroupBy(e => e.Target).OrderBy(g => g.Key.Ordinal))
             {
                 BasicBlock conditionBlock = group.Key;
-                if (Comparison(conditionBlock.BranchValue) is not { Counter: ILocalReferenceOperation counter })
+                if (LoopComparison(conditionBlock) is not { Counter: ILocalReferenceOperation counter })
                 { refusal = "Backedge target must compare a local induction value."; return null; }
                 ILocalSymbol inductionSymbol = counter.Local;
                 int limit = SourceLimit(blocks, conditionBlock, cancellationToken);
                 if (limit < 0)
-                { refusal = $"Loop requires a constant, byte/sbyte formal, or masked int/byte/sbyte formal (1..{RamLoopBound.TripCapacity(blocks.Length)} maximum trips across {blocks.Length} CFG blocks), directly or via a single-definition invariant int local."; return null; }
+                { refusal = $"Loop requires a proved nonnegative comparison extremum from a constant or one bounded input (at most {RamLoopBound.TripCapacity(blocks.Length)} trips across {blocks.Length} CFG blocks)."; return null; }
                 ControlFlowBranch[] preheaders = conditionBlock.Predecessors.Where(p =>
                     p.Source.Kind == BasicBlockKind.Block && !group.Any(back =>
                         back.Source.Ordinal == p.Source.Ordinal && back.Target.Ordinal == conditionBlock.Ordinal)).ToArray();
@@ -514,7 +550,7 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                 { refusal = "Each latch must perform the same standalone induction step."; return null; }
                 IOperation step = steps[0][0];
                 int start = InitialValue(preheaders[0].Source.Operations.SelectMany(Flatten).Single(IsInitializer));
-                (IOperation Counter, IOperation Limit, bool Inclusive, bool Descending) comparison = Comparison(conditionBlock.BranchValue)!.Value;
+                (IOperation Counter, IOperation Limit, bool Inclusive, bool Descending) comparison = LoopComparison(conditionBlock)!.Value;
                 int stride = SignedStride(step, inductionSymbol);
                 if ((stride < 0) != comparison.Descending)
                 { refusal = "Induction step does not progress towards the proved limit."; return null; }

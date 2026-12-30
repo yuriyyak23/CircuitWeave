@@ -38,7 +38,7 @@ internal static class RamWritebackMemoryMapping
             return new(operation, resource, resource + "#0", assignment.StartCycle, latency, 1, 1);
         }
         RamLoopBound loop = reference.LoopBound;
-        var offsets = RamWritebackSchedule.PeriodicOffsets(loop, token, allowBalanced: !foldHeader);
+        var offsets = RamWritebackSchedule.PeriodicOffsets(loop, token, allowBalanced: true);
         int ii = certificate.InitiationInterval;
         if (ii != offsets[loop.Latch] + (foldHeader ? 0 : 1) ||
             !loop.Phases.Any(p => p.Block == loop.Header && p.Phase == plan.HeaderPhase) ||

@@ -143,7 +143,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
         (BasicBlock From, ControlFlowBranch Edge)[] edges = blocks.SelectMany(b => new[] { b.FallThroughSuccessor, b.ConditionalSuccessor }
             .Where(e => e?.Destination is { } d && d.Ordinal <= b.Ordinal)
             .Select(e => (From: b, Edge: e!)))
-            .Where(e => Behavioral.TransactionFsmBir.Comparison(e.Edge.Destination?.BranchValue)
+            .Where(e => Behavioral.TransactionFsmBir.LoopComparison(e.Edge.Destination)
                 is { Counter: ILocalReferenceOperation induction } &&
                 SymbolEqualityComparer.Default.Equals(induction.Local, local)).ToArray();
         if (edges.Length == 0 || edges.Any(e => e.Edge.Semantics != ControlFlowBranchSemantics.Regular ||
@@ -151,7 +151,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
             new[] { e.From.FallThroughSuccessor, e.From.ConditionalSuccessor }
                 .Count(s => s?.Destination == e.Edge.Destination) != 1) ||
             edges[0].Edge.Destination is not { } header ||
-            Behavioral.TransactionFsmBir.Comparison(header.BranchValue) is not { Counter: ILocalReferenceOperation counter } roles ||
+            Behavioral.TransactionFsmBir.LoopComparison(header) is not { Counter: ILocalReferenceOperation counter } roles ||
             !SymbolEqualityComparer.Default.Equals(counter.Local, local)) return false;
         ControlFlowBranch[] pre = header.Predecessors.Where(p => !edges.Any(e => e.From == p.Source)).ToArray();
         if (pre is not [var predecessor] || predecessor.Source.Kind != BasicBlockKind.Block ||
@@ -290,7 +290,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 edge.Source.ConditionalSuccessor?.Destination is not null)) return false;
 
         token.ThrowIfCancellationRequested();
-        if (Behavioral.TransactionFsmBir.Comparison(header.BranchValue) is not
+        if (Behavioral.TransactionFsmBir.LoopComparison(header) is not
             { Counter: ILocalReferenceOperation primary } ||
             SymbolEqualityComparer.Default.Equals(primary.Local, secondary)) return false;
         ControlFlowBranch[] back = header.Predecessors.Where(edge => edge.Source.Ordinal >= header.Ordinal).ToArray();
@@ -609,7 +609,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
             .Where(e => e?.Destination is { } d && d.Ordinal <= e.Source.Ordinal)
             .Select(e => e!.Destination).Distinct().ToArray();
         if (headers is not [var header] || header is null ||
-            Behavioral.TransactionFsmBir.Comparison(header.BranchValue) is not { Counter: ILocalReferenceOperation primary })
+            Behavioral.TransactionFsmBir.LoopComparison(header) is not { Counter: ILocalReferenceOperation primary })
             return false;
 
         int remaining = 32;
@@ -979,6 +979,12 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     }
                     else if (TryMaskedAddress(boundedAddress, view.Extent, out _, out int mask, allowExpression: true))
                         length = (ulong)mask + 1;
+                    else if (receivers is not null && TrySliceRange(boundedAddress, receivers, view.Extent,
+                                 out ulong composedOffset, out ulong composedLength, composed: true))
+                    {
+                        offset = composedOffset;
+                        length = composedLength;
+                    }
                     else return false;
                     if (span is not null)
                     {
@@ -1413,7 +1419,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
     // A dynamic window is a range on the original backing, never a separate
     // version chain. Preserve the original addition in executable SSA.
     private static bool TrySliceRange(IOperation address, Behavioral.TransactionLocalReceivers receivers,
-        ulong extent, out ulong offset, out ulong length)
+        ulong extent, out ulong offset, out ulong length, bool composed = false)
     {
         offset = length = 0;
         bool Range(IOperation expression, int depth, out long low, out long high)
@@ -1437,15 +1443,31 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 high = mask;
                 return true;
             }
-            if (expression is not IBinaryOperation { OperatorKind: BinaryOperatorKind.Add,
-                OperatorMethod: null, IsChecked: false, IsLifted: false } sum ||
-                !Range(sum.LeftOperand, depth + 1, out long a, out long b) ||
-                !Range(sum.RightOperand, depth + 1, out long c, out long d)) return false;
-            low = a + c;
-            high = b + d;
-            return high <= int.MaxValue;
+            // Only derive an envelope. Both branches retain their original
+            // evaluation guards, and the executable SSA is checked separately.
+            if (composed && expression is IConditionalOperation
+                { IsRef: false, WhenTrue: { } yes, WhenFalse: { } no })
+            {
+                if (!Range(yes, depth + 1, out long yesLow, out long yesHigh) ||
+                    !Range(no, depth + 1, out long noLow, out long noHigh)) return false;
+                low = Math.Min(yesLow, noLow);
+                high = Math.Max(yesHigh, noHigh);
+                return true;
+            }
+            if (expression is not IBinaryOperation
+                { OperatorMethod: null, IsChecked: false, IsLifted: false } binary ||
+                !Range(binary.LeftOperand, depth + 1, out long a, out long b) ||
+                !Range(binary.RightOperand, depth + 1, out long c, out long d)) return false;
+            (low, high) = binary.OperatorKind switch
+            {
+                BinaryOperatorKind.Add => (a + c, b + d),
+                BinaryOperatorKind.Subtract when composed => (a - d, b - c),
+                BinaryOperatorKind.Multiply when composed => (a * c, b * d),
+                _ => (-1L, -1L)
+            };
+            return low >= 0 && high >= low && high <= int.MaxValue;
         }
-        if (address is not IBinaryOperation { OperatorKind: BinaryOperatorKind.Add } ||
+        if (!composed && address is not IBinaryOperation { OperatorKind: BinaryOperatorKind.Add } ||
             !Range(address, 0, out long first, out long last) || (ulong)last >= extent) return false;
         offset = (ulong)first;
         length = (ulong)(last - first + 1);
@@ -1500,7 +1522,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
 
     // The mask bounds the result independently of intermediate unchecked
     // arithmetic. Preserve the expression itself in BIR; this proves only its
-    // address range. Exclude calls, mutable references, faults and conversions.
+    // address range. Only built-in widening of simple narrow values may
+    // change the input width. Exclude calls, mutable references and faults.
     private static bool IsPureIntExpression(IOperation operation)
     {
         int budget = 64;
@@ -1516,6 +1539,22 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 IParenthesizedOperation group => Visit(group.Operand, depth + 1),
                 IConversionOperation { OperatorMethod: null, IsChecked: false, Conversion: { Exists: true, IsIdentity: true, IsUserDefined: false } } copy =>
                     Visit(copy.Operand, depth + 1),
+                IConditionalOperation { IsRef: false, WhenTrue: { } yes, WhenFalse: { } no,
+                    Condition: IParameterReferenceOperation { Parameter: { RefKind: RefKind.None,
+                        Type.SpecialType: SpecialType.System_Boolean } } or
+                        ILocalReferenceOperation { Local: { RefKind: RefKind.None,
+                            Type.SpecialType: SpecialType.System_Boolean } } } =>
+                    --budget >= 0 && Visit(yes, depth + 1) && Visit(no, depth + 1),
+                IConversionOperation promotion when
+                    promotion.Operand is IParameterReferenceOperation { Parameter.RefKind: RefKind.None } or
+                        ILocalReferenceOperation { Local.RefKind: RefKind.None } &&
+                    BehavioralScalarOperationRules.TryGetBuiltInConversion(promotion, out var source, out _, out var kind) &&
+                    source.Width is 8 or 16 &&
+                    kind == (source.IsSigned ? BehavioralConversionKind.SignExtend : BehavioralConversionKind.ZeroExtend) => true,
+                IUnaryOperation { OperatorMethod: null, IsLifted: false,
+                    OperatorKind: UnaryOperatorKind.Plus or UnaryOperatorKind.Minus or UnaryOperatorKind.BitwiseNegation } unary
+                    when !unary.IsChecked || RoslynScalarOperationFacts.IsSafeCheckedUnaryIdentity(unary) =>
+                    Visit(unary.Operand, depth + 1),
                 IBinaryOperation shift when
                     Behavioral.BehavioralScalarExpressionLowerer.SupportsShiftExpression(shift) =>
                     Visit(shift.LeftOperand, depth + 1) && Visit(shift.RightOperand, depth + 1),

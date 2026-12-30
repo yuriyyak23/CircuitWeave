@@ -5,17 +5,13 @@ namespace CircuitWeave.Orchestration;
 
 internal sealed partial class RamInductionAddress
 {
-    private bool TryGetPeriodicExpression(RamBankAccess access, int depth, out byte[]? visits, out int tailPeriod)
+    private bool TryGetPeriodicExpression(RamBankAccess access, int depth, out byte[]? visits, out int tailPeriod,
+        bool predicate = false)
     {
         visits = null;
         tailPeriod = 0;
-        int trips = loop.MaximumIterations;
-        if (!hasInductionInputs || !bodyPhases.Contains(access.Phase) || depth is < 1 or > 64 || trips < 1)
-            return false;
-
-        int remainingNodes = 512;
-        int remainingSamples = 32 * (PrefixLength + MaximumRingPeriod);
-        if (!TrySample(access, uint.MaxValue, 0, out var rootValues, out tailPeriod)) return false;
+        if (depth is < 1 or > 64 ||
+            !TryGetPeriodicSamples(access, predicate, out var rootValues, out tailPeriod)) return false;
         byte[] cells = new byte[rootValues.Length];
         for (int trip = 0; trip < rootValues.Length; trip++)
         {
@@ -28,6 +24,20 @@ internal sealed partial class RamInductionAddress
         }
         visits = cells;
         return true;
+    }
+
+    // Signed comparison operands need not fit a RAM cell. Keep their full
+    // values until the comparison is evaluated, including the exact prefix.
+    private bool TryGetPeriodicSamples(RamBankAccess access, bool predicate,
+        [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out int[]? samplesAtRoot, out int tailPeriod)
+    {
+        samplesAtRoot = null;
+        tailPeriod = 0;
+        int trips = loop.MaximumIterations;
+        if (!hasInductionInputs || !bodyPhases.Contains(access.Phase) || trips < 1) return false;
+        int remainingNodes = 512;
+        int remainingSamples = 32 * (PrefixLength + MaximumRingPeriod);
+        return TrySample(access, uint.MaxValue, 0, out samplesAtRoot, out tailPeriod);
 
         bool TrySample(RamBankAccess use, uint requiredBits, int nesting,
             [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out int[]? values, out int period)
@@ -40,13 +50,17 @@ internal sealed partial class RamInductionAddress
             List<(string Op, int Literal, bool ReverseSubtract)> suffix = [];
             uint observed = requiredBits;
             RamPhaseOperation? terminal = null;
+            PhiSource? phi = null;
             bool logical = false, join = false;
-            for (int remaining = 32; remaining > 0; remaining--)
+            bool sampleGuard = predicate && nesting == 0;
+            for (int remaining = 32; !sampleGuard && remaining > 0; remaining--)
             {
                 token.ThrowIfCancellationRequested();
                 if (--remainingNodes < 0) return false;
                 if (!definitions.TryGetValue((phase, value), out var definition))
                 {
+                    if (phase == header && suffix.Count != 0) break;
+                    if (joins.TryGetValue((phase, value), out phi)) break;
                     if (!TryFollowTransfer(ref phase, ref value, ref before)) return false;
                     continue;
                 }
@@ -55,6 +69,15 @@ internal sealed partial class RamInductionAddress
                 if (definition.Opcode is "Copy" or "UnaryPlus" && definition.ScalarOperands is [var copied])
                 {
                     value = copied;
+                    before = definition.Order;
+                    continue;
+                }
+                if (definition.Opcode is "Negate" or "OnesComplement" && definition.ScalarOperands is [var unary])
+                {
+                    bool negate = definition.Opcode == "Negate";
+                    if (negate && observed != 0) observed = uint.MaxValue >> BitOperations.LeadingZeroCount(observed);
+                    suffix.Add(negate ? ("Subtract", 0, true) : ("BitwiseXor", -1, false));
+                    value = unary;
                     before = definition.Order;
                     continue;
                 }
@@ -100,10 +123,28 @@ internal sealed partial class RamInductionAddress
                 value = aConstant ? b : a;
                 before = definition.Order;
             }
-            if (terminal is null) return false;
             Func<int, int> valueAt;
             int exactPeriod;
-            if (terminal.Opcode == "Select")
+            if (sampleGuard)
+            {
+                if (!TryGetPeriodicCondition(use, Resolve, ref remainingNodes, out var guardAt, out exactPeriod))
+                    return false;
+                valueAt = trip => guardAt(trip) ? 1 : 0;
+            }
+            else if (phi is not null)
+            {
+                if (!ResolvePhi(phi, out var phiAt, out exactPeriod)) return false;
+                valueAt = phiAt;
+            }
+            else if (terminal is null)
+            {
+                // A masked suffix can end directly at the induction argument.
+                var induction = use with { Phase = phase, Order = before, IndexValue = value };
+                if (phase != header || suffix.Count == 0 ||
+                    !Resolve(induction, observed, out var inductionAt, out exactPeriod)) return false;
+                valueAt = inductionAt;
+            }
+            else if (terminal.Opcode == "Select")
             {
                 if (terminal.ScalarOperands is not [var condition, var whenTrue, var whenFalse]) return false;
                 var testUse = use with { Phase = phase, Order = terminal.Order, IndexValue = condition };
@@ -150,6 +191,22 @@ internal sealed partial class RamInductionAddress
             }
             values = table;
             return true;
+
+            bool ResolvePhi(PhiSource source,
+                [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out Func<int, int>? at, out int phiPeriod)
+            {
+                var input = source.Input(use);
+                if (source is not PhiSplit split)
+                    return Resolve(input, observed, out at, out phiPeriod);
+                at = null;
+                phiPeriod = 0;
+                if (!TryGetPeriodicCondition(input, Resolve, ref remainingNodes, out var testAt, out int testPeriod) ||
+                    !ResolvePhi(split.Yes, out var yes, out int yesPeriod) ||
+                    !ResolvePhi(split.No, out var no, out int noPeriod)) return false;
+                at = trip => testAt(trip) ? yes(trip) : no(trip);
+                phiPeriod = Math.Max(testPeriod, Math.Max(yesPeriod, noPeriod));
+                return true;
+            }
 
             bool TryResolveShift(RamPhaseOperation shift, string input, string count,
                 [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out Func<int, int>? at, out int shiftPeriod)
