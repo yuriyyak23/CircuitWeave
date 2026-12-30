@@ -2036,6 +2036,17 @@ The F00 exact bytes/runner and Host context/custody requirements remain Blocked/
 
 Build, restore, tests, runtime and qualification remain `NotRun`.
 
+## C203 · FG-03/04/07/11 · M13/A17 · Synthetic/NotRun
+
+Редактор Codex Core. Core HEAD `d51ffc3f30c570c6e8fe3d39fa0d58ac8a00507d`; source changes in `RoslynMemoryAccessAnalysis.cs`, `BehavioralStateSnapshotTransitionInterpreter.Addresses.cs` and `RamInductionAddress.cs`. Status `SourceReviewed`; vectors below `Synthetic/NotRun`. Focused runner/command not identified. [Передача C203](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c203--fg-03-04-07-11--m13a17).
+
+- [ ] Check one recurrence dependency × nonzero signed Int32 literal in either operand order, with optional signed literal add/subtract including literal minus product. Prove raw multiply and final RHS signed Int32 ranges from actual body source endpoints and final latch; preserve exact predecessor and old-phi order.
+- [ ] For `i=2..5; j0=1; j_next=2*i-3` before `i++`, expect body addresses `[1,1,3,5]`, footprint `{1,3,5}`, final latch 7 outside the footprint and self dependence distance 1. Companion `q=2*i-3` yields `[1,3,5,7]`; same-phase overlap is `t=0`, `q→j` distance 1, and no positive `j→q` dependence.
+- [ ] Check equal transforms at all staged latches and fixed-II refusal unless there is one latch. Check negative multiplier, reverse subtraction and signed stage overflow. In the C197 exceptional-source chain, exercise scaled affine continuation and final latch range.
+- [ ] For one trip with `j_next=int.MaxValue*i+3`, require raw product overflow refusal/conservative conflict even though unchecked wrap could produce 1. Verify existing enabled-edge pending write, forwarding/commit visibility and retirement ordering.
+
+Build, restore, tests, runtime and qualification remain `NotRun`.
+
 ## C204 · FG-03/07 · C06 · Synthetic/NotRun
 
 Редактор Codex Core. Core HEAD `1e96f098bc13d809d5580a79049090aa5f1631bf`; local changes include `TransactionFsmBir.cs`, `TransactionLoopBound.cs`, and `RamControlBinding.cs`. Status `SourceReviewed`; expected vectors `Synthetic/NotRun`. Focused runner/command not identified. [Передача C204](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c204--fg-0307--c06).
@@ -2123,3 +2134,13 @@ src/CircuitWeave.Frontend.Roslyn/Behavioral/NopReaderReadyExportCodecV1.cs 2E8D8
 ### Core QA owner recheck · C199–C201 · HEAD `1e96f098bc13d809d5580a79049090aa5f1631bf` · Synthetic/NotRun
 
 The RepairPlan test owner confirmed by read-only review that C199, C200 and C201 provide scenarios only; no exact focused runner or dispatcher command is present in TEST_TODO or the corresponding handoff entries. The owner reconfirmed C3–C6 still lack focused runners and expected outcomes, and FG-05/06 still lack the accepted resource/capacity inputs and banked-RAM v0.2 semantic/serializer contract. No tests, build, restore or file edits were performed by the owner; no older Pass is transferred to this HEAD.
+
+## C202 · FG-04 · M08 · Synthetic/NotRun
+
+Редактор Codex Core. Core HEAD `d51ffc3f30c570c6e8fe3d39fa0d58ac8a00507d`; local source changes are owned by parallel implementation agents. `SourceReviewed`; expected vectors below `Synthetic/NotRun`. Focused runner/command not identified. [Передача C202](roadmap/RepairPlan/handoff-core-hb.md#cwfg-functional-c202--fg-04--m08).
+
+- [ ] Check root CFG and source-owned helper `int n=(input & 15)+1; --n;` with all positive incoming cases: expected bound `[0,15]`. Exercise incoming alternatives through `if` and `switch`; check a helper with all returns at least 1 preserves that minimum.
+- [ ] Check an early return of zero lowers the caller minimum and does not leave a stale positive bound. Verify the length bound reaches the normal `Array.Copy` lane guards while source reads complete before destination writes.
+- [ ] Require incoming lower bound ≥1 and known upper bound ≤16; positive upper alone is insufficient. Zero/unknown lower fact, unknown/over-limit upper fact, checked decrement, ref/alias mutation and decrement used as an expression value must retain typed refusal. A count without proof must refuse; do not broaden this into a ban on standalone signed arithmetic. Compare ordinary helper/root count paths and ensure the transfer uses the old fact for decrement.
+
+Build, restore, tests, runtime and qualification remain `NotRun`.

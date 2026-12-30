@@ -191,7 +191,8 @@ internal static class TransactionLoopBound
             }
             else if (bound.Opcode is BehavioralOpcode.Convert or BehavioralOpcode.Add or BehavioralOpcode.Subtract or
                      BehavioralOpcode.Multiply or BehavioralOpcode.BitwiseAnd or BehavioralOpcode.BitwiseOr or
-                     BehavioralOpcode.BitwiseXor or BehavioralOpcode.ShiftRight or BehavioralOpcode.ShiftLeft)
+                     BehavioralOpcode.BitwiseXor or BehavioralOpcode.ShiftRight or BehavioralOpcode.ShiftLeft or
+                     BehavioralOpcode.Negate or BehavioralOpcode.OnesComplement)
             {
                 int remaining = 256;
                 var (sourceOrdinal, _, sourceMaximum) = Range(bound, 0);
@@ -248,6 +249,19 @@ internal static class TransactionLoopBound
                         long shiftedMaximum = (long)maximum << amount;
                         if (shiftedMinimum < int.MinValue || shiftedMaximum > int.MaxValue) throw Invalid();
                         return (ordinal, (int)shiftedMinimum, (int)shiftedMaximum);
+                    }
+                    if (instruction.Opcode is BehavioralOpcode.Negate or BehavioralOpcode.OnesComplement)
+                    {
+                        if (instruction.Operands is not [var unaryValue]) throw Invalid();
+                        BehavioralInstruction unarySource = Definition(owner, unaryValue);
+                        if (unarySource.Type != induction.Type || unarySource.Type is not { Width: 32, IsSigned: true } ||
+                            unarySource.EffectOrder is not int unarySourceOrder || unarySourceOrder >= order)
+                            throw Invalid();
+                        var (unaryOrdinal, unaryMinimum, unaryMaximum) = Range(unarySource, depth + 1);
+                        if (instruction.Opcode == BehavioralOpcode.OnesComplement)
+                            return (unaryOrdinal, ~unaryMaximum, ~unaryMinimum);
+                        if (unaryMinimum == int.MinValue) throw Invalid();
+                        return (unaryOrdinal, -unaryMaximum, -unaryMinimum);
                     }
                     if (instruction.Opcode is BehavioralOpcode.BitwiseOr or BehavioralOpcode.BitwiseXor)
                     {

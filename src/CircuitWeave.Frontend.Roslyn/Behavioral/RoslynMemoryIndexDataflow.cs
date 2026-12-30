@@ -6,6 +6,52 @@ namespace CircuitWeave.Frontend.Roslyn;
 
 public sealed partial class BoundedRoslynHardwareFrontend
 {
+    private readonly record struct CopyCountRange(int Minimum, int Maximum)
+    {
+        internal static CopyCountRange Hull(CopyCountRange left, CopyCountRange right) =>
+            new(Math.Min(left.Minimum, right.Minimum), Math.Max(left.Maximum, right.Maximum));
+
+        internal static CopyCountRange? Join(CopyCountRange? left, CopyCountRange? right) =>
+            left is { } a && right is { } b ? Hull(a, b) : left ?? right;
+    }
+
+    private sealed class CopyCountFrame
+    {
+        internal Dictionary<ISymbol, int> Maximums { get; }
+        internal Dictionary<ISymbol, int> Minimums { get; }
+
+        internal CopyCountFrame() : this(new(SymbolEqualityComparer.Default), new(SymbolEqualityComparer.Default)) { }
+
+        internal CopyCountFrame(Dictionary<ISymbol, int> maximums, Dictionary<ISymbol, int> minimums)
+        {
+            Maximums = maximums;
+            Minimums = minimums;
+        }
+
+        internal CopyCountFrame(CopyCountFrame source) :
+            this(new(source.Maximums, SymbolEqualityComparer.Default), new(source.Minimums, SymbolEqualityComparer.Default)) { }
+
+        internal bool TryGetValue(ISymbol symbol, out CopyCountRange range)
+        {
+            range = default;
+            if (!Maximums.TryGetValue(symbol, out int maximum)) return false;
+            range = new(Minimums.GetValueOrDefault(symbol), maximum);
+            return true;
+        }
+
+        internal void Set(ISymbol symbol, CopyCountRange range)
+        {
+            Maximums[symbol] = range.Maximum;
+            Minimums[symbol] = range.Minimum;
+        }
+
+        internal void Remove(ISymbol symbol)
+        {
+            Maximums.Remove(symbol);
+            Minimums.Remove(symbol);
+        }
+    }
+
     private static bool IsRegionAncestor(ControlFlowRegion ancestor, ControlFlowRegion region)
     {
         for (ControlFlowRegion? current = region; current is not null; current = current.EnclosingRegion)
@@ -539,8 +585,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
 
             // Missing means the value may be outside the bounded copy profile.
             HashSet<IMethodSymbol> activeHelpers = new(SymbolEqualityComparer.Default);
-            int? HelperBlockUpperBound(IBlockOperation block, IMethodSymbol method, int depth,
-                Dictionary<ISymbol, int> frame)
+            CopyCountRange? HelperBlockBounds(IBlockOperation block, IMethodSymbol method, int depth,
+                CopyCountFrame frame)
             {
                 HashSet<ILocalSymbol> declared = new(SymbolEqualityComparer.Default);
                 for (int i = 0; i < block.Operations.Length; i++)
@@ -549,7 +595,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     if (statement is IReturnOperation { ReturnedValue: { } result })
                         return i == block.Operations.Length - 1 &&
                             SymbolEqualityComparer.Default.Equals(result.Type, method.ReturnType)
-                            ? UpperBound(result, depth + 1, frame) : null;
+                            ? Evaluate(result, frame) : null;
 
                     int planBudget = Behavioral.OwnedScalarExpressions.MaxLocalSteps;
                     if ((statement is IConditionalOperation guard && Behavioral.OwnedScalarExpressions.IsReturnGuard(guard)) ||
@@ -558,7 +604,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     {
                         var plan = Behavioral.OwnedScalarExpressions.PlanGuardSequence(block, i, method,
                             new(declared, SymbolEqualityComparer.Default), ref planBudget);
-                        return plan is null ? null : ReturnUpperBound(plan, frame, declared);
+                        return plan is null ? null : ReturnBounds(plan, frame, declared);
                     }
                     if (statement is IConditionalOperation branch)
                     {
@@ -582,59 +628,59 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 }
                 return null;
 
-                int? ReturnUpperBound(Behavioral.OwnedScalarExpressions.ReturnTree node,
-                    Dictionary<ISymbol, int> incoming, HashSet<ILocalSymbol> incomingLocals)
+                CopyCountRange? ReturnBounds(Behavioral.OwnedScalarExpressions.ReturnTree node,
+                    CopyCountFrame incoming, HashSet<ILocalSymbol> incomingLocals)
                 {
                     token.ThrowIfCancellationRequested();
                     if (--remaining < 0) throw new InvalidOperationException("Memory index dataflow budget exhausted.");
-                    Dictionary<ISymbol, int> values = new(incoming, SymbolEqualityComparer.Default);
+                    CopyCountFrame values = new(incoming);
                     HashSet<ILocalSymbol> locals = new(incomingLocals, SymbolEqualityComparer.Default);
-                    int early = 0;
+                    CopyCountRange? early = null;
                     if (node.ContinuingArm is { } continuing && !ApplyScopedArm(continuing, values, locals, out early) ||
                         node.AfterBranch is { } after && !ApplySteps(after, values, locals) ||
                         node.Prefix is { } prefix && !ApplySteps(prefix, values, locals)) return null;
 
-                    int? body;
+                    CopyCountRange? body;
                     if (node.Switch is { } dispatch)
                     {
-                        if (!ApplySwitch(dispatch.Plan, values, locals, out int exit) ||
+                        if (!ApplySwitch(dispatch.Plan, values, locals, out CopyCountRange? exit) ||
                             dispatch.Plan.IsTerminal != (dispatch.Suffix is null)) return null;
-                        early = Math.Max(early, exit);
-                        body = dispatch.Suffix is { } suffix ? ReturnUpperBound(suffix, values, locals) : exit;
+                        early = CopyCountRange.Join(early, exit);
+                        body = dispatch.Suffix is { } suffix ? ReturnBounds(suffix, values, locals) : exit;
                     }
                     else if (node.ScopedContinuation is { } continuation)
                     {
-                        if (!ApplyScopedArm(continuation.Body, values, locals, out int exit) ||
+                        if (!ApplyScopedArm(continuation.Body, values, locals, out CopyCountRange? exit) ||
                             !ApplySteps(continuation.AfterBlock, values, locals)) return null;
-                        early = Math.Max(early, exit);
-                        body = ReturnUpperBound(continuation.Suffix, values, locals);
+                        early = CopyCountRange.Join(early, exit);
+                        body = ReturnBounds(continuation.Suffix, values, locals);
                     }
                     else if (node.ScopedReturn is { } scoped)
-                        body = ReturnUpperBound(scoped, values, locals);
+                        body = ReturnBounds(scoped, values, locals);
                     else if (node.Join is { } join)
                     {
                         if (node.Value is not IConditionalOperation guard ||
                             !Behavioral.OwnedScalarExpressions.Total(guard.Condition) ||
-                            !ApplyJoinedArms(join.Left, join.Right, values, locals, out int exit)) return null;
-                        early = Math.Max(early, exit);
-                        body = ReturnUpperBound(join.Suffix, values, locals);
+                            !ApplyJoinedArms(join.Left, join.Right, values, locals, out CopyCountRange? exit)) return null;
+                        early = CopyCountRange.Join(early, exit);
+                        body = ReturnBounds(join.Suffix, values, locals);
                     }
                     else if (node.Yes is null && node.No is null)
-                        body = UpperBound(node.Value, depth + 1, values);
+                        body = Evaluate(node.Value, values);
                     else if (node.Yes is { } yes && node.No is { } no &&
                              node.Value is IConditionalOperation choice &&
                              Behavioral.OwnedScalarExpressions.Total(choice.Condition) &&
-                             ReturnUpperBound(yes, values, locals) is int onTrue &&
-                             ReturnUpperBound(no, values, locals) is int onFalse)
-                        body = Math.Max(onTrue, onFalse);
+                             ReturnBounds(yes, values, locals) is CopyCountRange onTrue &&
+                             ReturnBounds(no, values, locals) is CopyCountRange onFalse)
+                        body = CopyCountRange.Join(onTrue, onFalse);
                     else return null;
-                    return body is int bound ? Math.Max(early, bound) : null;
+                    return body is { } bound ? CopyCountRange.Join(early, bound) : null;
                 }
 
                 bool ApplyScopedArm(Behavioral.OwnedScalarExpressions.PartialArm arm,
-                    Dictionary<ISymbol, int> values, HashSet<ILocalSymbol> locals, out int early)
+                    CopyCountFrame values, HashSet<ILocalSymbol> locals, out CopyCountRange? early)
                 {
-                    Dictionary<ISymbol, int> scoped = new(values, SymbolEqualityComparer.Default);
+                    CopyCountFrame scoped = new(values);
                     if (!ApplyPartialArm(arm, scoped, new(locals, SymbolEqualityComparer.Default), out early))
                         return false;
                     ProjectLocals(scoped, values, locals);
@@ -642,32 +688,32 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 }
 
                 bool ApplyJoinedArms(Behavioral.OwnedScalarExpressions.PartialArm left,
-                    Behavioral.OwnedScalarExpressions.PartialArm right, Dictionary<ISymbol, int> values,
-                    HashSet<ILocalSymbol> locals, out int early)
+                    Behavioral.OwnedScalarExpressions.PartialArm right, CopyCountFrame values,
+                    HashSet<ILocalSymbol> locals, out CopyCountRange? early)
                 {
-                    early = 0;
-                    Dictionary<ISymbol, int> yes = new(values, SymbolEqualityComparer.Default);
-                    Dictionary<ISymbol, int> no = new(values, SymbolEqualityComparer.Default);
-                    if (!ApplyPartialArm(left, yes, new(locals, SymbolEqualityComparer.Default), out int leftExit) ||
-                        !ApplyPartialArm(right, no, new(locals, SymbolEqualityComparer.Default), out int rightExit))
+                    early = null;
+                    CopyCountFrame yes = new(values);
+                    CopyCountFrame no = new(values);
+                    if (!ApplyPartialArm(left, yes, new(locals, SymbolEqualityComparer.Default), out CopyCountRange? leftExit) ||
+                        !ApplyPartialArm(right, no, new(locals, SymbolEqualityComparer.Default), out CopyCountRange? rightExit))
                         return false;
-                    early = Math.Max(leftExit, rightExit);
+                    early = CopyCountRange.Join(leftExit, rightExit);
                     MergeLocals(yes, no, values, locals);
                     return true;
                 }
 
                 // Keep the continuing frame separate from early return results.
-                // All proved results are nonnegative, so zero is the neutral maximum.
+                // Null represents no early returns. An unproved return aborts the plan.
                 bool ApplyPartialArm(Behavioral.OwnedScalarExpressions.PartialArm arm,
-                    Dictionary<ISymbol, int> values, HashSet<ILocalSymbol> locals, out int early)
+                    CopyCountFrame values, HashSet<ILocalSymbol> locals, out CopyCountRange? early)
                 {
-                    early = 0;
+                    early = null;
                     foreach (var branch in arm.Exits)
                     {
                         token.ThrowIfCancellationRequested();
                         if (--remaining < 0) throw new InvalidOperationException("Memory index dataflow budget exhausted.");
                         if (!ApplySteps(branch.Before, values, locals)) return false;
-                        int exit;
+                        CopyCountRange? exit;
                         switch (branch)
                         {
                             case Behavioral.OwnedScalarExpressions.PartialScope scope:
@@ -683,40 +729,40 @@ public sealed partial class BoundedRoslynHardwareFrontend
                                 break;
                             case Behavioral.OwnedScalarExpressions.PartialExit returning:
                                 if (!Behavioral.OwnedScalarExpressions.Total(returning.Guard.Condition) ||
-                                    ReturnUpperBound(returning.Result, values, locals) is not int returned ||
-                                    !ApplyScopedArm(returning.Continuing, values, locals, out int nestedExit)) return false;
-                                exit = Math.Max(returned, nestedExit);
+                                    ReturnBounds(returning.Result, values, locals) is not CopyCountRange returned ||
+                                    !ApplyScopedArm(returning.Continuing, values, locals, out CopyCountRange? nestedExit)) return false;
+                                exit = CopyCountRange.Join(returned, nestedExit);
                                 break;
                             default: return false;
                         }
-                        early = Math.Max(early, exit);
+                        early = CopyCountRange.Join(early, exit);
                     }
                     return ApplySteps(arm.Tail, values, locals);
                 }
 
-                static void ProjectLocals(Dictionary<ISymbol, int> source, Dictionary<ISymbol, int> destination,
+                static void ProjectLocals(CopyCountFrame source, CopyCountFrame destination,
                     HashSet<ILocalSymbol> locals)
                 {
                     foreach (ILocalSymbol local in locals)
                     {
-                        if (source.TryGetValue(local, out int bound)) destination[local] = bound;
+                        if (source.TryGetValue(local, out CopyCountRange bound)) destination.Set(local, bound);
                         else destination.Remove(local);
                     }
                 }
 
                 bool ApplySwitch(Behavioral.OwnedScalarExpressions.LocalSwitch plan,
-                    Dictionary<ISymbol, int> values, HashSet<ILocalSymbol> locals, out int early)
+                    CopyCountFrame values, HashSet<ILocalSymbol> locals, out CopyCountRange? early)
                 {
-                    early = 0;
-                    int returned = 0;
+                    early = null;
+                    CopyCountRange? returned = null;
                     // A missing default leaves the incoming frame available on no-match.
-                    Dictionary<ISymbol, int>? continuation = null;
+                    CopyCountFrame? continuation = null;
                     if (!plan.Arms.Any(arm => arm.Section.HasDefault)) RecordBreak(values);
                     foreach (var (section, body) in plan.Arms)
                     {
                         token.ThrowIfCancellationRequested();
                         if (--remaining < 0) throw new InvalidOperationException("Memory index dataflow budget exhausted.");
-                        Dictionary<ISymbol, int> selected = new(values, SymbolEqualityComparer.Default);
+                        CopyCountFrame selected = new(values);
                         if (!ApplySection(body, selected, new(locals, SymbolEqualityComparer.Default))) return false;
                         if (!body.CanContinue) continue;
                         if (section.Exit is IBranchOperation { BranchKind: BranchKind.Break })
@@ -732,25 +778,25 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     early = returned;
                     return true;
 
-                    void RecordBreak(Dictionary<ISymbol, int> from)
+                    void RecordBreak(CopyCountFrame from)
                     {
                         if (continuation is null)
                         {
-                            continuation = new(SymbolEqualityComparer.Default);
+                            continuation = new();
                             ProjectLocals(from, continuation, locals);
                         }
                         else MergeLocals(continuation, from, continuation, locals);
                     }
 
-                    bool RecordReturn(IOperation value, Dictionary<ISymbol, int> from)
+                    bool RecordReturn(IOperation value, CopyCountFrame from)
                     {
-                        if (UpperBound(value, depth + 1, from) is not int bound) return false;
-                        returned = Math.Max(returned, bound);
+                        if (Evaluate(value, from) is not CopyCountRange bound) return false;
+                        returned = CopyCountRange.Join(returned, bound);
                         return true;
                     }
 
                     bool ApplySection(Behavioral.OwnedScalarExpressions.SectionBody body,
-                        Dictionary<ISymbol, int> current, HashSet<ILocalSymbol> declaredInSection)
+                        CopyCountFrame current, HashSet<ILocalSymbol> declaredInSection)
                     {
                         foreach (var point in body.Breaks)
                         {
@@ -760,8 +806,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
                             switch (point)
                             {
                                 case Behavioral.OwnedScalarExpressions.BreakPoint direct:
-                                    Dictionary<ISymbol, int> taken = new(current, SymbolEqualityComparer.Default);
-                                    Dictionary<ISymbol, int> next = new(current, SymbolEqualityComparer.Default);
+                                    CopyCountFrame taken = new(current);
+                                    CopyCountFrame next = new(current);
                                     if (!ApplySteps(direct.Taken, taken, new(declaredInSection, SymbolEqualityComparer.Default)) ||
                                         !ApplySteps(direct.Continuing, next, new(declaredInSection, SymbolEqualityComparer.Default)))
                                         return false;
@@ -769,8 +815,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
                                     ProjectLocals(next, current, declaredInSection);
                                     break;
                                 case Behavioral.OwnedScalarExpressions.NestedBreakPoint nested:
-                                    Dictionary<ISymbol, int> yes = new(current, SymbolEqualityComparer.Default);
-                                    Dictionary<ISymbol, int> no = new(current, SymbolEqualityComparer.Default);
+                                    CopyCountFrame yes = new(current);
+                                    CopyCountFrame no = new(current);
                                     if (!ApplySection(nested.Yes, yes, new(declaredInSection, SymbolEqualityComparer.Default)) ||
                                         !ApplySection(nested.No, no, new(declaredInSection, SymbolEqualityComparer.Default)))
                                         return false;
@@ -780,16 +826,16 @@ public sealed partial class BoundedRoslynHardwareFrontend
                                     else ProjectLocals(nested.Yes.CanContinue ? yes : no, current, declaredInSection);
                                     break;
                                 case Behavioral.OwnedScalarExpressions.ScopedSectionPoint scoped:
-                                    Dictionary<ISymbol, int> child = new(current, SymbolEqualityComparer.Default);
+                                    CopyCountFrame child = new(current);
                                     if (!ApplySection(scoped.Body, child, new(declaredInSection, SymbolEqualityComparer.Default)))
                                         return false;
                                     if (!scoped.Body.CanContinue) return true;
                                     ProjectLocals(child, current, declaredInSection);
                                     break;
                                 case Behavioral.OwnedScalarExpressions.NestedSwitchPoint innerSwitch:
-                                    if (!ApplySwitch(innerSwitch.Plan, current, declaredInSection, out int nestedReturn))
+                                    if (!ApplySwitch(innerSwitch.Plan, current, declaredInSection, out CopyCountRange? nestedReturn))
                                         return false;
-                                    returned = Math.Max(returned, nestedReturn);
+                                    returned = CopyCountRange.Join(returned, nestedReturn);
                                     if (innerSwitch.Plan.IsTerminal) return true;
                                     break;
                                 default: return false;
@@ -801,20 +847,20 @@ public sealed partial class BoundedRoslynHardwareFrontend
 
                         bool ApplySegment(Behavioral.OwnedScalarExpressions.PartialArm segment)
                         {
-                            if (!ApplyPartialArm(segment, current, declaredInSection, out int exit)) return false;
-                            returned = Math.Max(returned, exit);
+                            if (!ApplyPartialArm(segment, current, declaredInSection, out CopyCountRange? exit)) return false;
+                            returned = CopyCountRange.Join(returned, exit);
                             return true;
                         }
                     }
                 }
 
                 bool ApplyChoice(Behavioral.OwnedScalarExpressions.LocalChoice choice,
-                    Dictionary<ISymbol, int> values, HashSet<ILocalSymbol> locals)
+                    CopyCountFrame values, HashSet<ILocalSymbol> locals)
                 {
                     if (!Behavioral.OwnedScalarExpressions.Total(choice.Branch.Condition) ||
                         choice.Targets.Any(local => !locals.Contains(local))) return false;
-                    Dictionary<ISymbol, int> yes = new(values, SymbolEqualityComparer.Default);
-                    Dictionary<ISymbol, int> no = new(values, SymbolEqualityComparer.Default);
+                    CopyCountFrame yes = new(values);
+                    CopyCountFrame no = new(values);
                     if (!ApplySteps(choice.Yes, yes, new(locals, SymbolEqualityComparer.Default)) ||
                         !ApplySteps(choice.No, no, new(locals, SymbolEqualityComparer.Default))) return false;
 
@@ -822,19 +868,19 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     return true;
                 }
 
-                static void MergeLocals(Dictionary<ISymbol, int> yes, Dictionary<ISymbol, int> no,
-                    Dictionary<ISymbol, int> values, IEnumerable<ILocalSymbol> locals)
+                static void MergeLocals(CopyCountFrame yes, CopyCountFrame no,
+                    CopyCountFrame values, IEnumerable<ILocalSymbol> locals)
                 {
                     foreach (ILocalSymbol local in locals)
                     {
-                        if (yes.TryGetValue(local, out int onTrue) && no.TryGetValue(local, out int onFalse))
-                            values[local] = Math.Max(onTrue, onFalse);
+                        if (yes.TryGetValue(local, out CopyCountRange onTrue) && no.TryGetValue(local, out CopyCountRange onFalse))
+                            values.Set(local, CopyCountRange.Hull(onTrue, onFalse));
                         else values.Remove(local);
                     }
                 }
 
                 bool ApplySteps(IReadOnlyList<Behavioral.OwnedScalarExpressions.LocalStep> steps,
-                    Dictionary<ISymbol, int> values, HashSet<ILocalSymbol> locals)
+                    CopyCountFrame values, HashSet<ILocalSymbol> locals)
                 {
                     foreach (var step in steps)
                     {
@@ -859,15 +905,15 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 }
 
                 bool ApplyLocalScope(IReadOnlyList<Behavioral.OwnedScalarExpressions.LocalStep> steps,
-                    Dictionary<ISymbol, int> values, HashSet<ILocalSymbol> locals)
+                    CopyCountFrame values, HashSet<ILocalSymbol> locals)
                 {
-                    Dictionary<ISymbol, int> scoped = new(values, SymbolEqualityComparer.Default);
+                    CopyCountFrame scoped = new(values);
                     if (!ApplySteps(steps, scoped, new(locals, SymbolEqualityComparer.Default))) return false;
                     ProjectLocals(scoped, values, locals);
                     return true;
                 }
 
-                bool ApplyLocal(IOperation statement, Dictionary<ISymbol, int> values, HashSet<ILocalSymbol> locals)
+                bool ApplyLocal(IOperation statement, CopyCountFrame values, HashSet<ILocalSymbol> locals)
                 {
                     if (--remaining < 0) throw new InvalidOperationException("Memory index dataflow budget exhausted.");
                     if (statement is IVariableDeclarationGroupOperation
@@ -897,19 +943,25 @@ public sealed partial class BoundedRoslynHardwareFrontend
 
                     // The update reads the old local before evaluating its pure RHS.
                     // Analyze against the old frame before replacing the local fact.
-                    int? updated = UpperBound(statement, depth + 1, values, update: true);
-                    if (updated is int upper) values[target.Local] = upper;
+                    if (Evaluate(statement, values, update: true) is { } range) values.Set(target.Local, range);
                     else values.Remove(target.Local);
                     return true;
                 }
 
-                bool SetBound(ILocalSymbol local, IOperation rhs, Dictionary<ISymbol, int> values)
+                bool SetBound(ILocalSymbol local, IOperation rhs, CopyCountFrame values)
                 {
                     if (!SymbolEqualityComparer.Default.Equals(rhs.Type, local.Type) ||
                         !PureIndexValue(rhs, IsOwnedHelper)) return false;
-                    if (UpperBound(rhs, depth + 1, values) is int bound) values[local] = bound;
+                    if (Evaluate(rhs, values) is { } range) values.Set(local, range);
                     else values.Remove(local);
                     return true;
+                }
+                CopyCountRange? Evaluate(IOperation value, CopyCountFrame values, bool update = false)
+                {
+                    if (UpperBound(value, depth + 1, values.Maximums, update, values.Minimums) is not int maximum)
+                        return null;
+                    int minimum = LowerBound(value, depth + 1, values.Maximums, values.Minimums, update) ?? 0;
+                    return new(minimum <= maximum ? minimum : 0, maximum);
                 }
             }
 
@@ -926,8 +978,9 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 {
                     int? prior = Bound(incrementTarget);
                     if (increment.Kind == OperationKind.Increment) return prior is int upper && upper < 16 ? upper + 1 : null;
+                    if (!Behavioral.TransactionBoundaryProjector.IsStandaloneInt32Decrement(increment)) return null;
                     int? minimum = LowerBound(incrementTarget, depth + 1, frame, frameLower);
-                    return increment.Kind == OperationKind.Decrement && minimum is int lower && lower >= 1 && prior is int upperBound
+                    return minimum is int lower && lower >= 1 && prior is int upperBound && lower <= upperBound
                         ? upperBound - 1 : null;
                 }
                 if (update && value is ICompoundAssignmentOperation divisionUpdate &&
@@ -992,11 +1045,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     try
                     {
                         if (expression is IBlockOperation block)
-                        {
-                            int? pairedMaximum = HelperBlockLowerBound(block, method, depth + 1,
-                                new(lowerArguments, SymbolEqualityComparer.Default), new(arguments, SymbolEqualityComparer.Default), out int? pairedUpper);
-                            return pairedMaximum is not null ? pairedUpper : HelperBlockUpperBound(block, method, depth + 1, arguments);
-                        }
+                            return HelperBlockBounds(block, method, depth + 1, new(arguments, lowerArguments))?.Maximum;
                         return UpperBound(expression, depth + 1, arguments, frameLower: lowerArguments);
                     }
                     finally { activeHelpers.Remove(method); }
@@ -1054,46 +1103,6 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 return possible <= 16 ? (int)possible : null;
             }
 
-            int? HelperBlockLowerBound(IBlockOperation block, IMethodSymbol method, int depth,
-                Dictionary<ISymbol, int> minimums, Dictionary<ISymbol, int> maximums, out int? maximumResult)
-            {
-                maximumResult = null;
-                foreach (IOperation statement in block.Operations)
-                {
-                    if (statement is IReturnOperation { ReturnedValue: { } result })
-                    {
-                        if (!SymbolEqualityComparer.Default.Equals(result.Type, method.ReturnType)) return null;
-                        maximumResult = UpperBound(result, depth + 1, maximums, frameLower: minimums);
-                        return LowerBound(result, depth + 1, maximums, minimums);
-                    }
-                    IOperation operation = statement is IExpressionStatementOperation expression
-                        ? expression.Operation : statement;
-                    if (operation is IVariableDeclarationGroupOperation
-                        { Declarations: [{ Initializer: not null, Declarators: var variables }] })
-                    {
-                        foreach (IVariableDeclaratorOperation variable in variables)
-                        {
-                            if (variable.Initializer?.Value is not { } rhs ||
-                                !SymbolEqualityComparer.Default.Equals(rhs.Type, variable.Symbol.Type)) return null;
-                            if (UpperBound(rhs, depth + 1, maximums) is int max) maximums[variable.Symbol] = max;
-                            else maximums.Remove(variable.Symbol);
-                            if (LowerBound(rhs, depth + 1, maximums, minimums) is int min) minimums[variable.Symbol] = min;
-                            else minimums.Remove(variable.Symbol);
-                        }
-                        continue;
-                    }
-                    if (Behavioral.OwnedScalarExpressions.UpdateTarget(operation) is not { } target ||
-                        operation is not IIncrementOrDecrementOperation increment ||
-                        !TransactionBoundaryProjector.IsStandaloneInt32Decrement(increment)) return null;
-                    int? updatedMax = UpperBound(operation, depth + 1, maximums, update: true, frameLower: minimums);
-                    int? updatedMin = LowerBound(operation, depth + 1, maximums, minimums, update: true);
-                    if (updatedMax is int upperValue) maximums[target.Local] = upperValue;
-                    else maximums.Remove(target.Local);
-                    if (updatedMin is int lowerValue) minimums[target.Local] = lowerValue;
-                    else minimums.Remove(target.Local);
-                }
-                return null;
-            }
             int? LowerBound(IOperation? value, int depth = 0,
                 IReadOnlyDictionary<ISymbol, int>? frame = null,
                 IReadOnlyDictionary<ISymbol, int>? frameLower = null, bool update = false)
@@ -1148,11 +1157,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     try
                     {
                         if (expression is IBlockOperation block)
-                        {
-                            int? minimum = HelperBlockLowerBound(block, method, depth + 1, minimums, maximums,
-                                out int? maximum);
-                            return minimum is int lower && maximum is int upper && lower <= upper ? lower : null;
-                        }
+                            return HelperBlockBounds(block, method, depth + 1, new(maximums, minimums))?.Minimum;
                         return LowerBound(expression, depth + 1, maximums, minimums);
                     }
                     finally { activeHelpers.Remove(method); }
@@ -1185,16 +1190,16 @@ public sealed partial class BoundedRoslynHardwareFrontend
                                 ? (int)(constantLeft ? leftBits : rightBits) : 0;
                     }
                     int? leftMinimum = Minimum(binary.LeftOperand), rightMinimum = Minimum(binary.RightOperand);
-                    if (binary.OperatorKind == BinaryOperatorKind.Add && leftMinimum is int addLeft &&
-                        rightMinimum is int addRight && Maximum(binary) is <= 16)
-                        return addLeft + addRight;
-                    if (binary.OperatorKind == BinaryOperatorKind.Subtract && leftMinimum is int subtractLeft &&
-                        Maximum(binary.RightOperand) is int subtractRight && Maximum(binary) is <= 16 &&
-                        subtractLeft >= subtractRight)
-                        return subtractLeft - subtractRight;
-                    if (binary.OperatorKind == BinaryOperatorKind.Multiply && leftMinimum is int multiplyLeft &&
-                        rightMinimum is int multiplyRight && Maximum(binary) is <= 16)
-                        return multiplyLeft * multiplyRight;
+                    if (leftMinimum is int leftLow && rightMinimum is int rightLow &&
+                        Maximum(binary.LeftOperand) is int leftHigh && Maximum(binary.RightOperand) is int rightHigh &&
+                        leftLow <= leftHigh && rightLow <= rightHigh)
+                        return binary.OperatorKind switch
+                        {
+                            BinaryOperatorKind.Add when leftHigh + rightHigh <= 16 => leftLow + rightLow,
+                            BinaryOperatorKind.Subtract when leftLow >= rightHigh => leftLow - rightHigh,
+                            BinaryOperatorKind.Multiply when leftHigh * rightHigh <= 16 => leftLow * rightLow,
+                            _ => null
+                        };
                 }
                 if (value is IBinaryOperation shift &&
                     Behavioral.BehavioralScalarExpressionLowerer.SupportsShiftExpression(shift) &&
@@ -1204,7 +1209,8 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     int amount = (int)(rawCount & 31);
                     if (shift.OperatorKind is BinaryOperatorKind.RightShift or BinaryOperatorKind.UnsignedRightShift)
                         return shiftMinimum >> amount;
-                    if (shift.OperatorKind == BinaryOperatorKind.LeftShift && Maximum(shift) is <= 16)
+                    if (shift.OperatorKind == BinaryOperatorKind.LeftShift && Maximum(shift.LeftOperand) is int shiftMaximum &&
+                        shiftMinimum <= shiftMaximum && ((long)shiftMaximum << amount) <= 16)
                         return shiftMinimum << amount;
                 }
                 return null;
@@ -1336,7 +1342,7 @@ public sealed partial class BoundedRoslynHardwareFrontend
                 }
                 return NormalizeIntegralMask(result, left.Type);
             }
-            remaining -= transfers[block].Count + facts.Count + numericFacts.Count + 1;
+            remaining -= transfers[block].Count + facts.Count + numericFacts.Count + numericMinimums.Count + 1;
             if (remaining < 0) throw new InvalidOperationException("Memory index dataflow budget exhausted.");
             foreach ((ILocalSymbol? local, IOperation? value, bool read, bool update) in transfers[block])
             {
@@ -1358,14 +1364,14 @@ public sealed partial class BoundedRoslynHardwareFrontend
                     int? upper = needsNumericCopyBounds && available && value is not null &&
                         SymbolEqualityComparer.Default.Equals(local.Type, value.Type)
                         ? UpperBound(value, update: update) : null;
-                    int? lower = needsNumericCopyBounds && available && value is not null &&
-                        SymbolEqualityComparer.Default.Equals(local.Type, value.Type)
+                    int? lower = upper.HasValue
                         ? LowerBound(value, update: update) : null;
                     if (bits == uint.MaxValue) facts.Remove(local);
                     else facts[local] = bits;
                     if (upper is { } knownUpper) numericFacts[local] = knownUpper;
                     else numericFacts.Remove(local);
-                    if (lower is { } knownLower) numericMinimums[local] = knownLower;
+                    if (lower is { } knownLower && upper is { } maximum && knownLower <= maximum)
+                        numericMinimums[local] = knownLower;
                     else numericMinimums.Remove(local);
                 }
             }

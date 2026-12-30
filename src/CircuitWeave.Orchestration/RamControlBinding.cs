@@ -327,6 +327,16 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
                             return shiftedMinimum >= int.MinValue && shiftedMaximum <= int.MaxValue
                                 ? ((int)shiftedMinimum, (int)shiftedMaximum) : null;
                         }
+                        if (operation.Opcode == "not" && operation.Operands is [var unaryOperand])
+                        {
+                            if (nodes.GetValueOrDefault(unaryOperand) is not HwRegisterNode
+                                    { Type: { Width: 32, Signedness: HwSignedness.Signed } } &&
+                                nodes.GetValueOrDefault(unaryOperand) is not HwOperationNode
+                                    { ResultType: { Width: 32, Signedness: HwSignedness.Signed }, Overflow: HwOverflowMode.Wrap,
+                                      Faults: HwFaultSemantics.None }) return null;
+                            if (Range(unaryOperand, depth + 1) is not { } complementRange) return null;
+                            return (~complementRange.Maximum, ~complementRange.Minimum);
+                        }
                         if (operation.Opcode == "and" && operation.Operands is [var firstMask, var secondMask])
                         {
                             string a = Select(firstMask, $"cw_pc_{boundPhase}"), b = Select(secondMask, $"cw_pc_{boundPhase}");
@@ -406,7 +416,7 @@ public sealed record RamControlBinding(string Schema, RamLoopBound Loop, string 
                 }
                 bool matches = nodes[bound] switch
                 {
-                    HwOperationNode { Opcode: "and" or "or" or "xor" or "add" or "sub" or "mul" or "bitcast" } => AffineBound(),
+                    HwOperationNode { Opcode: "and" or "or" or "xor" or "add" or "sub" or "mul" or "bitcast" or "not" } => AffineBound(),
                     _ => PromotedArgument(bound, false)
                 };
                 if (!matches) throw Invalid();

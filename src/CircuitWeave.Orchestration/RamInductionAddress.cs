@@ -174,21 +174,21 @@ internal sealed class RamInductionAddress
         bool hasRecurrence = definitions.TryGetValue((latch, update.IncomingValueId), out var recurrence);
         if (hasRecurrence ? update.ProducerOrder != recurrence!.Order : update.ProducerOrder.HasValue) return false;
         if (TryResolveHeaderPhi(update.IncomingValueId, int.MaxValue, out string? copiedPhi))
-            return copiedPhi != phi && TryDependent(copiedPhi!, 1, 0, out first, out second, out tail, out step);
+            return copiedPhi != phi && TryDependent(copiedPhi!, new(), out first, out second, out tail, out step);
         if (!hasRecurrence || recurrence!.TypeIdentity != "s32" || recurrence.ScalarOperands.IsDefault ||
-            recurrence.ScalarOperands.Length != 2 || recurrence.Opcode is not ("Add" or "Subtract")) return false;
+            recurrence.ScalarOperands.Length != 2 || recurrence.Opcode is not ("Add" or "Subtract" or "Multiply")) return false;
 
         string left = recurrence.ScalarOperands[0];
         string right = recurrence.ScalarOperands[1];
         long stride;
-        if (ResolvesToHeaderPhi(left, recurrence.Order) &&
+        if ((recurrence.Opcode is "Add" or "Subtract") && ResolvesToHeaderPhi(left, recurrence.Order) &&
             TryReadConstant(latch, right, recurrence.Order, out long rightConstant))
             stride = recurrence.Opcode == "Add" ? rightConstant : -rightConstant;
         else if (recurrence.Opcode == "Add" && ResolvesToHeaderPhi(right, recurrence.Order) &&
                  TryReadConstant(latch, left, recurrence.Order, out long leftConstant))
             stride = leftConstant;
-        else if (TryResolveDependentTransform(left, right, recurrence, out string? source, out long scale, out long offset))
-            return TryDependent(source!, scale, offset, out first, out second, out tail, out step);
+        else if (TryResolveDependentTransform(update.IncomingValueId, out string? source, out var stages))
+            return TryDependent(source!, stages, out first, out second, out tail, out step);
         else return false;
 
         int trips = loop.MaximumIterations;
@@ -203,7 +203,8 @@ internal sealed class RamInductionAddress
         step = stride;
         return true;
 
-        bool TryDependent(string sourcePhi, long scale, long offset, out long resultFirst, out long resultSecond, out long resultTail, out long resultStep)
+        bool TryDependent(string sourcePhi, List<(string Opcode, long Constant, bool ConstantLeft)> stages,
+            out long resultFirst, out long resultSecond, out long resultTail, out long resultStep)
         {
             resultFirst = resultSecond = resultTail = resultStep = 0;
             long sourceFirst, sourceSecond, sourceTail, sourceStep;
@@ -218,63 +219,75 @@ internal sealed class RamInductionAddress
             else if (!TryGetPhiProgression(sourcePhi, chain, out sourceFirst, out sourceSecond, out sourceTail, out sourceStep) ||
                      (loop.MaximumIterations > 2 && sourceTail != sourceSecond + sourceStep)) return false;
             // A transfer computes this phi's next value from the source phi's current value.
-            long firstProduct = scale * sourceFirst;
-            long secondProduct = scale * sourceSecond;
-            long tailProduct = scale * sourceTail;
-            if (firstProduct < int.MinValue || firstProduct > int.MaxValue ||
-                secondProduct < int.MinValue || secondProduct > int.MaxValue ||
-                tailProduct < int.MinValue || tailProduct > int.MaxValue) return false;
-            long firstUpdate = firstProduct + offset;
-            long secondUpdate = secondProduct + offset;
-            long tailUpdate = tailProduct + offset;
+            bool TryMap(long input, out long mapped)
+            {
+                Int128 value = input;
+                foreach (var stage in stages)
+                {
+                    Int128 constant = stage.Constant;
+                    value = stage.Opcode switch
+                    {
+                        "Add" => value + constant,
+                        "Subtract" => stage.ConstantLeft ? constant - value : value - constant,
+                        "Multiply" => value * constant,
+                        _ => (Int128)long.MaxValue + 1
+                    };
+                    if (value < int.MinValue || value > int.MaxValue) { mapped = 0; return false; }
+                }
+                mapped = (long)value;
+                return true;
+            }
             int trips = loop.MaximumIterations;
             long sourceLast = trips > 2 ? sourceTail + (trips - 3L) * sourceStep : trips == 2 ? sourceSecond : sourceFirst;
-            long finalProduct = scale * sourceLast;
-            if (finalProduct < int.MinValue || finalProduct > int.MaxValue) return false;
-            long finalUpdate = finalProduct + offset;
-            if (firstUpdate < int.MinValue || firstUpdate > int.MaxValue || secondUpdate < int.MinValue || secondUpdate > int.MaxValue || tailUpdate < int.MinValue || tailUpdate > int.MaxValue ||
-                finalUpdate < int.MinValue || finalUpdate > int.MaxValue) return false;
+            if (!TryMap(sourceFirst, out long firstUpdate) || !TryMap(sourceSecond, out long secondUpdate) ||
+                !TryMap(sourceTail, out _) ||
+                !TryMap(sourceLast, out _)) return false;
             resultFirst = start;
             resultSecond = loop.MaximumIterations > 1 ? firstUpdate : start;
             resultTail = loop.MaximumIterations > 2 ? secondUpdate : resultSecond;
-            resultStep = scale * sourceStep;
+            Int128 wideStep = sourceStep;
+            foreach (var stage in stages)
+            {
+                if (stage.Opcode == "Multiply") wideStep *= stage.Constant;
+                else if (stage.Opcode == "Subtract" && stage.ConstantLeft) wideStep = -wideStep;
+                if (wideStep < -(long)uint.MaxValue || wideStep > uint.MaxValue) return false;
+            }
+            resultStep = (long)wideStep;
             return true;
         }
 
-        bool TryResolveDependentTransform(string leftOperand, string rightOperand, RamPhaseOperation definition,
-            out string? sourcePhi, out long scale, out long offset)
+        bool TryResolveDependentTransform(string resultValue,
+            out string? sourcePhi, out List<(string Opcode, long Constant, bool ConstantLeft)> stages)
         {
-            sourcePhi = null; scale = offset = 0;
-            bool TrySourceTerm(string operand, out string? termPhi, out long termScale)
+            sourcePhi = null; stages = new();
+            string value = resultValue;
+            int before = int.MaxValue;
+            while (true)
             {
-                termPhi = null; termScale = 0;
-                if (TryResolveHeaderPhi(operand, definition.Order, out termPhi))
-                { termScale = 1; return termPhi != phi; }
-                if (!definitions.TryGetValue((latch, operand), out var product) || product.Order >= definition.Order ||
-                    product.TypeIdentity != "s32" || product.Opcode != "Multiply" ||
-                    product.ScalarOperands.IsDefault || product.ScalarOperands.Length != 2) return false;
-                if (TryResolveHeaderPhi(product.ScalarOperands[0], product.Order, out termPhi) && termPhi != phi &&
-                    TryReadConstant(latch, product.ScalarOperands[1], product.Order, out long rightFactor) && rightFactor != 0)
-                { termScale = rightFactor; return true; }
-                if (TryResolveHeaderPhi(product.ScalarOperands[1], product.Order, out termPhi) && termPhi != phi &&
-                    TryReadConstant(latch, product.ScalarOperands[0], product.Order, out long leftFactor) && leftFactor != 0)
-                { termScale = leftFactor; return true; }
-                return false;
-            }
-            // Preserve source order and require exactly one phi source and one constant.
-            if (TrySourceTerm(leftOperand, out string? leftPhi, out long leftScale) &&
-                TryReadConstant(latch, rightOperand, definition.Order, out long rightConstant))
-            {
-                sourcePhi = leftPhi;
-                scale = leftScale;
-                offset = definition.Opcode == "Subtract" ? -rightConstant : rightConstant;
-                return true;
-            }
-            if (definition.Opcode == "Add" && TrySourceTerm(rightOperand, out string? rightPhi, out long rightScale) &&
-                TryReadConstant(latch, leftOperand, definition.Order, out long leftConstant))
-            {
-                sourcePhi = rightPhi; scale = rightScale; offset = leftConstant;
-                return true;
+                token.ThrowIfCancellationRequested();
+                if (TryResolveHeaderPhi(value, before, out string? resolved))
+                {
+                    if (resolved == phi) return false;
+                    sourcePhi = resolved;
+                    stages.Reverse();
+                    return stages.Count > 0;
+                }
+                if (stages.Count >= 8) return false;
+                if (!definitions.TryGetValue((latch, value), out var node) || node.Order >= before ||
+                    node.TypeIdentity != "s32" || node.Opcode is not ("Add" or "Subtract" or "Multiply") ||
+                    node.ScalarOperands.IsDefault || node.ScalarOperands.Length != 2) return false;
+                string a = node.ScalarOperands[0], b = node.ScalarOperands[1];
+                bool aConstant = TryReadConstant(latch, a, node.Order, out long aValue);
+                bool bConstant = TryReadConstant(latch, b, node.Order, out long bValue);
+                if (aConstant == bConstant) return false;
+                bool constantLeft = aConstant;
+                string chain = aConstant ? b : a;
+                long constant = aConstant ? aValue : bValue;
+                if (constant < int.MinValue || constant > int.MaxValue ||
+                    (node.Opcode == "Multiply" && constant == 0)) return false;
+                stages.Add((node.Opcode, constant, constantLeft));
+                value = chain;
+                before = node.Order;
             }
             return false;
         }

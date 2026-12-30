@@ -119,6 +119,16 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                 formal = parameter;
                 return (int.MinValue, int.MaxValue);
             }
+            if (operation is IUnaryOperation { OperatorMethod: null, IsLifted: false, IsChecked: false,
+                    Type.SpecialType: SpecialType.System_Int32 } unary &&
+                unary.OperatorKind is UnaryOperatorKind.Minus or UnaryOperatorKind.BitwiseNegation)
+            {
+                if (Range(unary.Operand, depth + 1, allowFullSignedInput: true) is not { } unarySource) return null;
+                if (unary.OperatorKind == UnaryOperatorKind.BitwiseNegation)
+                    return (~unarySource.Maximum, ~unarySource.Minimum);
+                return unarySource.Minimum == int.MinValue
+                    ? null : (-unarySource.Maximum, -unarySource.Minimum);
+            }
             if (operation is IBinaryOperation { OperatorKind: BinaryOperatorKind.UnsignedRightShift,
                     OperatorMethod: null, IsLifted: false, Type.SpecialType: SpecialType.System_Int32 } logicalShift)
             {
@@ -170,7 +180,8 @@ internal sealed record TransactionFsmBir(ImmutableArray<TransactionBlock> Blocks
                 IOperation operand = Ungroup(masked.LeftOperand), literalMask = Ungroup(masked.RightOperand);
                 if (operand.ConstantValue.HasValue) (operand, literalMask) = (literalMask, operand);
                 if (literalMask.ConstantValue is not { HasValue: true, Value: int bits } ||
-                    bits < 0 || bits > RamLoopBound.IterationLimit || Range(operand, depth + 1) is null)
+                    bits < 0 || bits > RamLoopBound.IterationLimit ||
+                    Range(operand, depth + 1, allowFullSignedInput: true) is null)
                     return null;
                 return (0, bits);
             }

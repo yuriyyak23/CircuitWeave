@@ -325,7 +325,7 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                 long? commonDelta = null;
                 long? commonSecondSeed = null;
                 long? commonTailFirst = null;
-                (int Scale, long Offset)? commonTransform = null;
+                ImmutableArray<(long Scale, long Offset)>? commonTransform = null;
                 string? commonSource = null;
                 bool selfRecurrence = false;
                 foreach (string latchBlock in latches)
@@ -338,19 +338,20 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
 
                     if (SourcePhi(updateId, int.MaxValue) is { } direct)
                     {
-                        if (!AcceptTransform(direct, 1, 0)) return false;
+                        if (!AcceptTransform(direct, ImmutableArray<(BehavioralOpcode, int, bool)>.Empty)) return false;
                         continue;
                     }
                     if (!definitions.TryGetValue(updateId, out var update) || update.Block != latchBlock ||
                         update.Instruction.Type is not { Width: 32, IsSigned: true } ||
-                        update.Instruction.Opcode is not (BehavioralOpcode.Add or BehavioralOpcode.Subtract) ||
+                        update.Instruction.Opcode is not (BehavioralOpcode.Add or BehavioralOpcode.Subtract or BehavioralOpcode.Multiply) ||
                         update.Instruction.EffectOrder is not int updateOrder ||
                         update.Instruction.Operands is not [var left, var right]) return false;
 
-                    bool Constant(string operand, out long value)
+                    bool Constant(string operand, int producerOrder, out long value)
                     {
                         value = 0;
-                        int before = updateOrder;
+                        int before = producerOrder;
+                        bool negate = false;
                         HashSet<string> visited = new(StringComparer.Ordinal);
                         while (visited.Add(operand) && definitions.TryGetValue(operand, out var definition) &&
                                definition.Block == latchBlock && definition.Instruction.EffectOrder is int order && order < before &&
@@ -361,23 +362,69 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                                 definition.Instruction.ConstantBits is { } bits && bits >= 0 && bits <= uint.MaxValue)
                             {
                                 value = unchecked((int)(uint)bits);
+                                if (negate) value = unchecked(-(int)value);
                                 return true;
                             }
-                            if (definition.Instruction.Opcode is not (BehavioralOpcode.Copy or BehavioralOpcode.UnaryPlus) ||
+                            if (definition.Instruction.Opcode is not (BehavioralOpcode.Copy or BehavioralOpcode.UnaryPlus or BehavioralOpcode.Negate) ||
                                 definition.Instruction.Operands is not [var source]) return false;
+                            if (definition.Instruction.Opcode == BehavioralOpcode.Negate) negate = !negate;
                             operand = source;
                             before = order;
                         }
                         return false;
                     }
 
-                    bool AcceptTransform(BehavioralBlockArgument dependency, int scale, long offset)
+                    bool TryReadTransform(string operand, int before, out BehavioralBlockArgument? dependency,
+                        out ImmutableArray<(long Scale, long Offset)> operations)
                     {
-                        if (selfRecurrence) return false;
-                        var transform = (scale, offset);
-                        if ((commonTransform is { } priorTransform && priorTransform != transform) ||
+                        dependency = null;
+                        operations = ImmutableArray<(long, long)>.Empty;
+                        BehavioralBlockArgument? foundDependency = null;
+                        ImmutableArray<(long, long)> foundOperations = ImmutableArray<(long, long)>.Empty;
+                        HashSet<string> visited = new(StringComparer.Ordinal);
+                        int visitedDefinitions = 0;
+                        bool Visit(string id, int limit)
+                        {
+                            if (SourcePhi(id, limit) is { } phi)
+                            { foundDependency = phi; return true; }
+                            if (!visited.Add(id) || ++visitedDefinitions > 32 || !definitions.TryGetValue(id, out var definition) ||
+                                definition.Block != latchBlock || definition.Instruction.EffectOrder is not int order || order >= limit ||
+                                definition.Instruction.Type is not { Width: 32, IsSigned: true }) return false;
+                            BehavioralInstruction instruction = definition.Instruction;
+                            if (instruction.Opcode is BehavioralOpcode.Copy or BehavioralOpcode.UnaryPlus &&
+                                instruction.Operands is [var copied]) return Visit(copied, order);
+                            if (instruction.Opcode is not (BehavioralOpcode.Add or BehavioralOpcode.Subtract or BehavioralOpcode.Multiply) ||
+                                instruction.Operands is not [var left, var right]) return false;
+                            bool leftConstant = Constant(left, order, out long leftValue);
+                            bool rightConstant = Constant(right, order, out long rightValue);
+                            if (leftConstant == rightConstant) return false;
+                            string child = leftConstant ? right : left;
+                            int constant = (int)(leftConstant ? leftValue : rightValue);
+                            if ((leftConstant ? leftValue : rightValue) is < int.MinValue or > int.MaxValue ||
+                                (instruction.Opcode == BehavioralOpcode.Multiply && constant == 0) || foundOperations.Length >= 8 ||
+                                !Visit(child, order)) return false;
+                            (long stageScale, long stageOffset) = instruction.Opcode switch
+                            {
+                                BehavioralOpcode.Add => (1, constant),
+                                BehavioralOpcode.Subtract when leftConstant => (-1, constant),
+                                BehavioralOpcode.Subtract => (1, -(long)constant),
+                                _ => (constant, 0)
+                            };
+                            foundOperations = foundOperations.Add((stageScale, stageOffset));
+                            return true;
+                        }
+                        if (!Visit(operand, before) || foundDependency is null || foundOperations.Length is < 1 or > 8) return false;
+                        dependency = foundDependency;
+                        operations = foundOperations;
+                        return true;
+                    }
+                    bool AcceptTransform(BehavioralBlockArgument dependency,
+                        ImmutableArray<(long Scale, long Offset)> operations)
+                    {
+                        if (selfRecurrence || operations.Length > 8) return false;
+                        if ((commonTransform is { } priorTransform && !priorTransform.SequenceEqual(operations)) ||
                             (commonSource is not null && commonSource != dependency.Id)) return false;
-                        commonTransform = transform;
+                        commonTransform = operations;
                         commonSource = dependency.Id;
                         long sourceStart = loop.Induction?.Start ?? 0;
                         long sourceStep = loop.Induction?.Stride ?? 1;
@@ -389,57 +436,89 @@ internal static partial class BehavioralStateSnapshotTransitionInterpreter
                             return false;
                         // A two-prefix source would need a third exceptional destination value.
                         if (sourceSecondSeed is not null) return false;
-                        long expectedInitial = scale * (sourceStart - sourceStep) + offset;
+                        Int128 scale = 1;
+                        foreach (var operation in operations)
+                        {
+                            if (operation.Opcode == BehavioralOpcode.Multiply) scale *= operation.Constant;
+                            else if (operation.Opcode == BehavioralOpcode.Subtract && operation.ConstantLeft) scale = -scale;
+                            if (scale < -(Int128)uint.MaxValue || scale > uint.MaxValue) return false;
+                        }
+                        Int128 wideDelta = scale * sourceStep;
+                        if (wideDelta < -(long)uint.MaxValue || wideDelta > uint.MaxValue) return false;
+                        bool TryApply(long source, out long value)
+                        {
+                            Int128 current = source;
+                            foreach (var operation in operations)
+                            {
+                                current = operation.Opcode switch
+                                {
+                                    BehavioralOpcode.Add => current + operation.Constant,
+                                    BehavioralOpcode.Subtract => operation.ConstantLeft ? operation.Constant - current : current - operation.Constant,
+                                    _ => current * operation.Constant
+                                };
+                                if (current < int.MinValue || current > int.MaxValue) { value = 0; return false; }
+                            }
+                            value = (long)current;
+                            return true;
+                        }
                         long seed = unchecked((int)(uint)initialBits);
-                        long candidateSecond = scale * sourceStart + offset;
-                        long candidateTail = sourceTail is long exceptionalSource
-                            ? scale * exceptionalSource + offset
-                            : candidateSecond + scale * sourceStep;
-                        if (sourceTail is not null)
+                        if (!TryApply(sourceStart, out long candidateSecond)) return false;
+                        Int128 mappedPrefix = (Int128)candidateSecond - wideDelta;
+                        long candidateTail;
+                        if (sourceTail is long exceptionalSource)
+                        {
+                            if (!TryApply(exceptionalSource, out candidateTail)) return false;
+                        }
+                        else if (loop.MaximumIterations > 1)
+                        {
+                            if (!TryApply(sourceStart + sourceStep, out candidateTail)) return false;
+                        }
+                        else candidateTail = candidateSecond;
+                        if (loop.MaximumIterations > 1 && sourceTail is not null)
                         {
                             if (commonSecondSeed is long priorSecond && priorSecond != candidateSecond) return false;
                             if (commonTailFirst is long priorTail && priorTail != candidateTail) return false;
                             commonSecondSeed = candidateSecond;
                             commonTailFirst = candidateTail;
                         }
-                        else if (expectedInitial != seed)
+                        else if (loop.MaximumIterations > 1 && mappedPrefix != seed)
                         {
                             if (commonTailFirst is long priorTail && priorTail != candidateSecond) return false;
                             commonTailFirst = candidateSecond;
                         }
-                        long firstUpdate = candidateSecond;
-                        long secondUpdate = sourceTail is long sourceAtOne ? scale * sourceAtOne + offset
-                            : firstUpdate + scale * sourceStep;
                         long lastSource = sourceStart + (long)Math.Max(0, loop.MaximumIterations - 1) * sourceStep;
                         if (sourceTail is long sourceTripOne && loop.MaximumIterations > 1)
                             lastSource = sourceTripOne + (long)(loop.MaximumIterations - 2) * sourceStep;
-                        long lastUpdate = scale * lastSource + offset;
-                        if (firstUpdate < int.MinValue || firstUpdate > int.MaxValue ||
-                            (loop.MaximumIterations > 1 && (secondUpdate < int.MinValue || secondUpdate > int.MaxValue)) ||
-                            lastUpdate < int.MinValue || lastUpdate > int.MaxValue ||
-                            (loop.MaximumIterations > 1 && commonSecondSeed is < int.MinValue or > int.MaxValue) ||
-                            (loop.MaximumIterations > 2 && commonTailFirst is < int.MinValue or > int.MaxValue)) return false;
-                        long transformedDelta = scale * sourceStep;
+                        if (loop.MaximumIterations > 2)
+                        {
+                            long penultimateSource = sourceTail is long exceptionalPenultimate
+                                ? exceptionalPenultimate + (long)(loop.MaximumIterations - 3) * sourceStep
+                                : sourceStart + (long)(loop.MaximumIterations - 2) * sourceStep;
+                            if (!TryApply(penultimateSource, out _)) return false;
+                        }
+                        if (!TryApply(lastSource, out _)) return false;
+                        long transformedDelta = (long)wideDelta;
                         if (commonDelta is long priorDelta && priorDelta != transformedDelta) return false;
                         commonDelta = transformedDelta;
                         return true;
                     }
-                    bool subtract = update.Instruction.Opcode == BehavioralOpcode.Subtract;
-                    bool constantLeft = Constant(left, out long amount);
-                    if (!constantLeft && !Constant(right, out amount)) return false;
-                    string operand = constantLeft ? right : left;
-                    int scale = subtract && constantLeft ? -1 : 1;
-                    long offset = subtract && !constantLeft ? -amount : amount;
-                    if (SourcePhi(operand, updateOrder) is { } dependency)
+                    bool constantLeft = Constant(left, updateOrder, out long leftAmount);
+                    bool constantRight = Constant(right, updateOrder, out long rightAmount);
+                    bool selfLeft = MatchesCounter(loop, latchBlock, left, candidate.Id, updateOrder);
+                    bool selfRight = MatchesCounter(loop, latchBlock, right, candidate.Id, updateOrder);
+                    if (update.Instruction.Opcode is BehavioralOpcode.Add or BehavioralOpcode.Subtract &&
+                        (selfLeft && constantRight || update.Instruction.Opcode == BehavioralOpcode.Add && selfRight && constantLeft))
                     {
-                        if (!AcceptTransform(dependency, scale, offset)) return false;
+                        if (commonTransform is not null || selfRecurrence && commonSource is not null) return false;
+                        long amount = selfLeft ? rightAmount : leftAmount;
+                        long offset = update.Instruction.Opcode == BehavioralOpcode.Subtract ? -amount : amount;
+                        selfRecurrence = true;
+                        if (commonDelta is long prior && prior != offset) return false;
+                        commonDelta = offset;
                         continue;
                     }
-                    if (scale != 1 || commonTransform is not null ||
-                        !MatchesCounter(loop, latchBlock, operand, candidate.Id, updateOrder)) return false;
-                    selfRecurrence = true;
-                    if (commonDelta is long prior && prior != offset) return false;
-                    commonDelta = offset;
+                    if (!TryReadTransform(updateId, int.MaxValue, out BehavioralBlockArgument? dependency,
+                            out var operations) || !AcceptTransform(dependency!, operations)) return false;
                 }
 
                 if (commonDelta is not long provenDelta) return false;
